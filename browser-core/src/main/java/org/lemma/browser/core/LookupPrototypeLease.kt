@@ -26,6 +26,7 @@ internal object LookupPrototypeProtocol {
     const val OPENED = 5
     const val AT_CAPACITY = 6
     const val OPEN_REJECTED = 7
+    const val TAB_RETIRED = 8
     const val PROFILE_ID = "profileId"
     const val DOCUMENT = "document"
     const val MARKER = "marker"
@@ -165,7 +166,8 @@ internal class LookupPrototypeLease(
         when (message.what) {
             LookupPrototypeProtocol.OPENED -> completeOpen(LookupPrototypeOpenResult.OPENED)
             LookupPrototypeProtocol.AT_CAPACITY -> end(LookupPrototypeOpenResult.AT_CAPACITY)
-            LookupPrototypeProtocol.OPEN_REJECTED -> end(LookupPrototypeOpenResult.UNAVAILABLE)
+            LookupPrototypeProtocol.OPEN_REJECTED, LookupPrototypeProtocol.TAB_RETIRED ->
+                end(LookupPrototypeOpenResult.UNAVAILABLE)
             LookupPrototypeProtocol.TITLE -> if (openResult == LookupPrototypeOpenResult.OPENED) {
                 message.data.getString(LookupPrototypeProtocol.MARKER)
                     ?.takeIf { it in LookupPrototypeProtocol.markers }

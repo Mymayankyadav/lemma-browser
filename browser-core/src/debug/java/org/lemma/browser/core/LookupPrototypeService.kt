@@ -24,7 +24,11 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 
 /** The debug-only manifest places this owner in the dedicated process. */
-class LookupPrototypeService : Service() {
+class LookupPrototypeService internal constructor(
+    private val startFixture: ((GeckoSession, String) -> Unit)?,
+) : Service() {
+    constructor() : this(null)
+
     private class Tab(val session: GeckoSession) {
         var confirmed = false
     }
@@ -34,9 +38,10 @@ class LookupPrototypeService : Service() {
     private var stopping = false
     private val handler = Handler(Looper.getMainLooper(), ::receive)
     private val endpoint = Messenger(handler)
+    internal val messageEndpoint: IBinder get() = endpoint.binder
 
     override fun onBind(intent: Intent): IBinder? =
-        endpoint.binder.takeIf {
+        messageEndpoint.takeIf {
             ownsProcess() && LookupPrototypeProtocol.available(this) &&
                 intent.action == LookupPrototypeProtocol.ACTION && !stopping
         }
@@ -46,9 +51,7 @@ class LookupPrototypeService : Service() {
         val client = message.replyTo ?: return true
         when (message.what) {
             LookupPrototypeProtocol.OPEN -> open(client, message.data)
-            LookupPrototypeProtocol.FOLLOW ->
-                tabs[client.binder]?.takeIf { it.confirmed }?.session
-                    ?.loadUri(LookupPrototypeProtocol.CONTROL_TARGET)
+            LookupPrototypeProtocol.FOLLOW -> follow(client)
             LookupPrototypeProtocol.CLOSE -> closeTab(client)
         }
         return true
@@ -77,15 +80,14 @@ class LookupPrototypeService : Service() {
         }
 
         try {
-            val engine = runtime ?: createRuntime().also { runtime = it }
-            openTab(client, profile, document, engine)
+            openTab(client, profile, document)
         } catch (_: Exception) {
             closeTab(client)
             reply(client, LookupPrototypeProtocol.OPEN_REJECTED)
         }
     }
 
-    private fun openTab(client: Messenger, profile: BrowserProfile, document: String, engine: GeckoRuntime) {
+    private fun openTab(client: Messenger, profile: BrowserProfile, document: String) {
         val session = GeckoSession(
             GeckoSessionSettings.Builder()
                 .contextId(profile.id)
@@ -116,9 +118,14 @@ class LookupPrototypeService : Service() {
             }
         }
         session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onCrash(session: GeckoSession) = retireTab(client, tab)
+
+            override fun onKill(session: GeckoSession) = retireTab(client, tab)
+
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 if (!tab.confirmed || tabs[client.binder] !== tab || title !in LookupPrototypeProtocol.pageMarkers) return
                 if (document == LookupPrototypeProtocol.SOCIAL_DOCUMENT && title == "B6:social-blocked") {
+                    val engine = runtime ?: return
                     engine.contentBlockingController.getLog(session).accept({ entries ->
                         val blockedByGecko = entries.orEmpty().any { entry ->
                             entry.origin == LookupPrototypeProtocol.SOCIAL_ORIGIN && entry.blockingData.any {
@@ -136,9 +143,30 @@ class LookupPrototypeService : Service() {
                 }
             }
         }
+        if (startFixture != null) {
+            startFixture.invoke(session, document)
+            return
+        }
+        val engine = runtime ?: createRuntime().also { runtime = it }
         session.open(engine)
         session.setActive(true)
         session.loadUri(document)
+    }
+
+    private fun follow(client: Messenger) {
+        val tab = tabs[client.binder] ?: return
+        if (!tab.confirmed) return
+        if (!tab.session.isOpen) {
+            retireTab(client, tab)
+            return
+        }
+        tab.session.loadUri(LookupPrototypeProtocol.CONTROL_TARGET)
+    }
+
+    private fun retireTab(client: Messenger, tab: Tab) {
+        if (tabs[client.binder] !== tab) return
+        closeTab(client)
+        reply(client, LookupPrototypeProtocol.TAB_RETIRED)
     }
 
     private fun reportTitle(client: Messenger, tab: Tab, title: String?) {
@@ -171,8 +199,9 @@ class LookupPrototypeService : Service() {
     private fun shutDown() {
         if (stopping || !ownsProcess()) return
         stopping = true
-        tabs.values.forEach { it.session.close() }
+        val sessions = tabs.values.map { it.session }
         tabs.clear()
+        sessions.forEach { if (it.isOpen) it.close() }
         // GeckoRuntime is not restartable within a process. Only this dedicated PID ends.
         val engine = runtime
         if (engine == null) {

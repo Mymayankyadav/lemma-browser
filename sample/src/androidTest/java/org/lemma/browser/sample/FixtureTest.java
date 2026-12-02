@@ -30,6 +30,7 @@ import kotlin.Unit;
 import kotlin.jvm.functions.Function1;
 import org.lemma.browser.core.BrowserPage;
 import org.lemma.browser.core.LookupPrototypeControl;
+import org.lemma.browser.core.LookupPrototypeLifecycleFixture;
 import org.lemma.browser.core.LookupPrototypeOpenResult;
 import org.lemma.browser.core.LookupPrototypeSession;
 import org.lemma.browser.core.ProfileManager;
@@ -125,8 +126,8 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         } finally {
             getInstrumentation().runOnMainSync(profiles::stopLookupPrototype);
             while (!seeds.isEmpty()) closeOnMain(seeds.pop());
+            awaitLookupExit(activity);
         }
-        awaitLookupExit(activity);
         verifyCookie(personal, "personal");
         long afterKiB = Debug.getPss();
         String packageAfter = packagePss(activity);
@@ -145,8 +146,8 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             }
         } finally {
             getInstrumentation().runOnMainSync(restarted::stopLookupPrototype);
+            awaitLookupExit(activity);
         }
-        awaitLookupExit(activity);
         Log.i("LemmaB6", "sdk=" + Build.VERSION.SDK_INT + " abi=" + Build.SUPPORTED_ABIS[0] + " build=debug"
                 + " cold_first_title_ms=" + coldMs + " warm_first_title_ms=" + warmMs
                 + " personal_only_pss_kib=" + beforeKiB
@@ -251,6 +252,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             getInstrumentation().runOnMainSync(profiles::stopLookupPrototype);
             if (sibling != null) closeOnMain(sibling);
             closeOnMain(session);
+            awaitLookupExit(context);
         }
     }
 
@@ -312,11 +314,89 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         } finally {
             // Stop before explicitly closing the remaining handles. A leaked rejection binding would keep the PID alive.
             getInstrumentation().runOnMainSync(profiles::stopLookupPrototype);
+            awaitLookupExit(context);
         }
-        awaitLookupExit(context);
         assertTrue("A tab delivered a duplicate terminal result", results.isEmpty());
         assertTrue("An unexpected fixture title was delivered", titles.isEmpty());
         Log.i("LemmaB6", "open_capacity=6 rejected=AT_CAPACITY recovered=OPENED same_process=true cancelled=CANCELLED");
+    }
+
+    public void testB6GeckoLifecycleRetiresTabAndReusesSlot() throws Exception {
+        var fixture = new LookupPrototypeLifecycleFixture(getInstrumentation().getTargetContext());
+        var profiles = new ProfileManager(fixture, () -> true);
+        var results = new LinkedBlockingQueue<LookupPrototypeOpenResult>();
+        var bindingCount = new AtomicReference<Integer>();
+        try {
+            var pending = openLifecycleFixture(profiles, "ai:pending", results);
+            getInstrumentation().runOnMainSync(() -> {
+                fixture.reportKill("ai:pending");
+                fixture.reportCrash("ai:pending");
+                fixture.reportPageStart("ai:pending");
+            });
+            assertEquals(LookupPrototypeOpenResult.UNAVAILABLE, results.poll(5, TimeUnit.SECONDS));
+            var attachment = new AtomicReference<LookupPrototypeControl>();
+            getInstrumentation().runOnMainSync(() -> {
+                attachment.set(pending.attachSyntheticControl(() -> true));
+                bindingCount.set(fixture.bindingCount());
+            });
+            assertNull("A retired pending tab granted control", attachment.get());
+            assertEquals(0, bindingCount.get().intValue());
+            assertTrue("Pending retirement delivered more than one terminal result", results.isEmpty());
+
+            var selected = openLifecycleFixture(profiles, "ai:selected", results);
+            getInstrumentation().runOnMainSync(() -> fixture.reportPageStart("ai:selected"));
+            assertEquals(LookupPrototypeOpenResult.OPENED, results.poll(5, TimeUnit.SECONDS));
+            for (int i = 0; i < 5; i++) {
+                String profile = "ai:held-" + i;
+                openLifecycleFixture(profiles, profile, results);
+                getInstrumentation().runOnMainSync(() -> fixture.reportPageStart(profile));
+                assertEquals(LookupPrototypeOpenResult.OPENED, results.poll(5, TimeUnit.SECONDS));
+            }
+            openLifecycleFixture(profiles, "ai:overflow", results);
+            assertEquals(LookupPrototypeOpenResult.AT_CAPACITY, results.poll(5, TimeUnit.SECONDS));
+
+            getInstrumentation().runOnMainSync(() -> attachment.set(selected.attachSyntheticControl(() -> true)));
+            var oldControl = attachment.get();
+            assertNotNull(oldControl);
+            getInstrumentation().runOnMainSync(() -> {
+                fixture.reportCrash("ai:selected");
+                fixture.reportKill("ai:selected");
+            });
+            getInstrumentation().waitForIdleSync();
+            var oldFollow = new AtomicBoolean(true);
+            getInstrumentation().runOnMainSync(() -> {
+                oldFollow.set(oldControl.followSyntheticTarget());
+                attachment.set(selected.attachSyntheticControl(() -> true));
+                bindingCount.set(fixture.bindingCount());
+            });
+            assertFalse("A retired tab's attachment could still follow", oldFollow.get());
+            assertNull("A retired confirmed tab granted control again", attachment.get());
+            assertEquals(5, bindingCount.get().intValue());
+            assertTrue("Confirmed retirement delivered a second open result", results.isEmpty());
+
+            var replacement = openLifecycleFixture(profiles, "ai:replacement", results);
+            getInstrumentation().runOnMainSync(() -> fixture.reportPageStart("ai:replacement"));
+            assertEquals(LookupPrototypeOpenResult.OPENED, results.poll(5, TimeUnit.SECONDS));
+            getInstrumentation().runOnMainSync(() -> attachment.set(replacement.attachSyntheticControl(() -> true)));
+            assertNotNull("The replacement could not take the freed attachment and slot", attachment.get());
+        } finally {
+            getInstrumentation().runOnMainSync(() -> {
+                profiles.stopLookupPrototype();
+                bindingCount.set(fixture.bindingCount());
+            });
+        }
+        assertEquals(0, bindingCount.get().intValue());
+        assertTrue("Stop delivered another open result", results.isEmpty());
+        Log.i("LemmaB6", "lifecycle_callbacks=pending_kill confirmed_crash duplicate_ignored slot_reused");
+    }
+
+    private LookupPrototypeSession openLifecycleFixture(ProfileManager profiles, String profile,
+            LinkedBlockingQueue<LookupPrototypeOpenResult> results) {
+        var session = new AtomicReference<LookupPrototypeSession>();
+        getInstrumentation().runOnMainSync(() -> session.set(profiles.getLookupSessions().open(
+                profile, COOKIES + "read", results::add, title -> Unit.INSTANCE)));
+        getInstrumentation().waitForIdleSync();
+        return session.get();
     }
 
     private static int lookupPid(Context context) {
