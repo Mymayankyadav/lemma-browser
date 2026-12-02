@@ -1,26 +1,65 @@
 // SPDX-License-Identifier: MPL-2.0
-def lookupSources = rootProject.fileTree(rootProject.projectDir) {
-    include '**/src/main/**/*.kt', '**/src/main/**/*.java'
-    exclude '**/build/**', '**/.gradle/**'
+def sourceFiles = { File directory ->
+    fileTree(directory) {
+        include '**/src/*/**/*.kt', '**/src/*/**/*.java'
+        exclude '**/build/**', '**/.gradle/**', '**/.git/**'
+    }
 }
+
+def classify = { String path, File file ->
+    def directories = path.tokenize('/')
+    def sourceSet = directories[directories.indexOf('src') + 1]
+    // Android's test source sets include derived names such as androidTestDemoRelease.
+    if (sourceSet ==~ /(?:androidTest|testFixtures|test)(?:[A-Z].*)?/) {
+        return 'exclude test'
+    }
+
+    def source = file.getText('UTF-8')
+    def packageLine = source =~ /(?m)^[ \t]*package[ \t]+([`\w]+(?:[ \t]*\.[ \t]*[`\w]+)*)/
+    def packageParts = packageLine.find() ? packageLine.group(1).tokenize('.').collect {
+        it.trim().replace('`', '')
+    } : []
+    if ((directories + packageParts).any { it == 'lookup' || it == 'lookups' }) {
+        def forbidden = source =~ /\b(?:ProfileManager|BrowserPage|BrowserProfile|BrowserRuntime|GeckoRuntime|GeckoSession(?:Settings)?|GeckoView|openPersonal|openPrivate)\b|org\.mozilla\.geckoview\b|"personal"/
+        if (forbidden.find()) {
+            return "deny ${forbidden.group()}"
+        }
+    }
+    return 'allow'
+}
+
+def scan = { File directory ->
+    sourceFiles(directory).files.collectEntries { file ->
+        def path = directory.toPath().relativize(file.toPath()).toString().replace('\\', '/')
+        [(path): classify(path, file)]
+    }.sort()
+}
+
+def fixtures = file('src/test/lookup-lint')
+def expectations = new File(fixtures, 'expected.txt')
+def testLookupProfileLint = tasks.register('testLookupProfileLint') {
+    group = 'verification'
+    description = 'Check lookup lint against synthetic source-set fixtures.'
+    inputs.files(sourceFiles(fixtures), expectations)
+    doLast {
+        def expected = expectations.readLines('UTF-8').findAll { it }.sort()
+        def actual = scan(fixtures).collect { path, result -> "${path} ${result}".toString() }
+        if (actual != expected) {
+            throw new GradleException("Unexpected lookup lint fixture results.\nExpected: ${expected}\nActual: ${actual}")
+        }
+    }
+}
+
 def lintLookupProfiles = tasks.register('lintLookupProfiles') {
     group = 'verification'
     description = 'Enforce the lookup-only browser profile boundary in production sources.'
-    inputs.files(lookupSources)
+    dependsOn testLookupProfileLint
+    inputs.files(sourceFiles(rootProject.projectDir))
     doLast {
-        def failures = []
-        lookupSources.files.sort().each { file ->
-            def path = rootProject.relativePath(file)
-            def source = file.getText('UTF-8')
-            def packageLine = source =~ /(?m)^\s*package\s+([\w.]+)/
-            def directories = path.tokenize('/\\')
-            def packageParts = packageLine.find() ? packageLine.group(1).tokenize('.') : []
-            if ((directories + packageParts).any { it == 'lookup' || it == 'lookups' }) {
-                def forbidden = source =~ /\b(?:ProfileManager|BrowserPage|BrowserProfile|BrowserRuntime|GeckoRuntime|GeckoSession(?:Settings)?|GeckoView|openPersonal|openPrivate)\b|org\.mozilla\.geckoview\b|"personal"/
-                if (forbidden.find()) {
-                    failures << "${path} references ${forbidden.group()}"
-                }
-            }
+        def failures = scan(rootProject.projectDir).findAll { path, result ->
+            result.startsWith('deny ')
+        }.collect { path, result ->
+            "${path} references ${result.substring(5)}"
         }
         if (failures) {
             throw new GradleException("Lookup sources must use LookupSessions:\n" + failures.join('\n'))

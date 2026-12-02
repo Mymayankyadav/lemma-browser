@@ -38,6 +38,8 @@ internal object BrowserRuntime {
     }
 
     private fun create(context: Context): GeckoRuntime {
+        // This draft combines shared classifier defaults with private-mode controls.
+        // The concurrent Mozilla Standard/Strict policy is blocked on the pinned runtime.
         val contentBlocking = ContentBlocking.Settings.Builder()
             .enhancedTrackingProtectionCategory(ContentBlocking.EtpCategory.STANDARD)
             .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.DEFAULT)
