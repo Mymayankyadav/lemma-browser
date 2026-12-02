@@ -1,17 +1,33 @@
 # Lemma Browser Kit
 
-This repository is intended to host the Kotlin Android browser library and its sample app. The first deliverable is B5 in the personal OS plan.
+B5 builds a Kotlin Android library and a minimal Compose sample. The sample opens the repository's two-page catalogue in a private GeckoView session. The activity always opens the same fixture, including when launched by another app.
 
-B5 depends on owner decisions D5 (Android dependencies) and D15 (the browser kit licence). The proposed licence is MPL-2.0. The kit's build, dependency pins, sample APK and CI are pending those decisions.
+## Build and test
 
-See [B5 acceptance and scope](docs/B5.md).
-
-## Local browser fixture
-
-From the repository root, start the synthetic two-page catalogue with Python 3.
+Install JDK 21, Android SDK Platform 36 and Build Tools 35.0.0. Point `ANDROID_HOME` at the SDK. Use the checked-in wrapper from the repository root.
 
 ```sh
-python3 -m http.server --bind 127.0.0.1 --directory testing/fixtures 8765
+./gradlew --dependency-verification strict :testing:check :browser-core:assembleDebug :sample:assembleDebug :sample:testDebugUnitTest :browser-core:lintDebug :sample:lintDebug
 ```
 
-Open `http://127.0.0.1:8765/` and follow the book link. This fixture gives the future sample app a stable page title, relative navigation and back history to check before using external sites.
+To run the sample, start the server in a terminal.
+
+```sh
+./gradlew :testing:startFixtureServer
+```
+
+In a second terminal, start an Android emulator, then run the readiness and device checks. The server binds to host loopback on port 8765. An explicit ADB reverse maps the emulator's loopback port to the host port.
+
+```sh
+adb reverse tcp:8765 tcp:8765
+./gradlew --dependency-verification strict :testing:checkFixtureServer :sample:connectedDebugAndroidTest
+adb reverse --remove tcp:8765
+```
+
+The host probe expects HTTP 200 and the exact readiness marker. Instrumentation requests the same endpoint from inside Android, launches the sample and checks the page title reported by Gecko. Stop the fixture task with Ctrl-C when finished.
+
+## Scope and licensing
+
+`browser-core` owns the GeckoView and session lifecycle. `sample` hosts it with Compose. `testing` serves only the checked-in synthetic pages and readiness marker. B2 will qualify the GeckoView and Android Components release train and measure the APK.
+
+Kit source is licensed under MPL-2.0. The Gradle wrapper retains its upstream licence and notices. See [LICENSE](LICENSE), [wrapper notices](gradle/wrapper/NOTICE) and [B5 scope](docs/B5.md).

@@ -1,0 +1,56 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+import java.time.Duration
+
+plugins {
+    id 'java'
+}
+
+java {
+    toolchain.languageVersion.set(JavaLanguageVersion.of(21))
+}
+
+sourceSets {
+    main.resources.srcDir('fixtures')
+    fixtureTest {
+        compileClasspath += main.output
+        runtimeClasspath += main.output
+    }
+}
+
+def fixturePort = providers.gradleProperty('fixturePort')
+
+tasks.withType(JavaExec).configureEach {
+    javaLauncher.set(javaToolchains.launcherFor(java.toolchain))
+}
+
+tasks.register('startFixtureServer', JavaExec) {
+    group = 'application'
+    description = 'Serves the synthetic catalogue on the host loopback interface.'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass.set('org.lemma.browser.testing.FixtureServer')
+    argumentProviders.add({ fixturePort.isPresent() ? [fixturePort.get()] : [] } as CommandLineArgumentProvider)
+}
+
+tasks.register('checkFixtureServer', JavaExec) {
+    group = 'verification'
+    description = 'Waits up to 10 seconds for the running fixture server readiness response.'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass.set('org.lemma.browser.testing.FixtureReadiness')
+    argumentProviders.add({ fixturePort.isPresent() ? [fixturePort.get()] : [] } as CommandLineArgumentProvider)
+    timeout.set(Duration.ofSeconds(20))
+}
+
+def fixtureServerTest = tasks.register('fixtureServerTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks the fixture server HTTP contract on an ephemeral loopback port.'
+    classpath = sourceSets.fixtureTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.testing.FixtureServerTest')
+    timeout.set(Duration.ofSeconds(20))
+}
+
+tasks.named('check') {
+    dependsOn(fixtureServerTest)
+}

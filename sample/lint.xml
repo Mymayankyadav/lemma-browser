@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<lint>
+    <!-- GeckoView ships this ExoPlayer helper. The catalogue has no media or notification UI.
+         Keep the check enabled for calls from the sample and every other dependency. -->
+    <issue id="NotificationPermission">
+        <ignore regexp="usage from org\.mozilla\.thirdparty\.com\.google\.android\.exoplayer2\.util\.NotificationUtil\)" />
+    </issue>
+</lint>

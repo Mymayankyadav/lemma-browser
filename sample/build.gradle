@@ -1,0 +1,42 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
+android {
+    namespace 'org.lemma.browser.sample'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'org.lemma.browser.sample'
+        minSdk 26
+        targetSdk 35
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+        versionCode 1
+        versionName '0.1'
+        testInstrumentationRunner 'android.test.InstrumentationTestRunner'
+        // The platform runner scans GeckoView's entire dex on the app main thread without a class.
+        testInstrumentationRunnerArguments class: 'org.lemma.browser.sample.FixtureTest'
+    }
+    buildFeatures { compose true }
+    sourceSets.test.resources.srcDir('src/main/res/xml')
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+kotlin {
+    jvmToolchain(21)
+    compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+}
+dependencies {
+    implementation project(':browser-core')
+    implementation 'androidx.activity:activity-compose:1.10.1'
+    implementation 'androidx.compose.ui:ui:1.8.3'
+    androidTestCompileOnly files(androidComponents.sdkComponents.sdkDirectory.map { sdk ->
+        fileTree(sdk.dir("platforms/android-36/optional")) { include 'android.test.*.jar' }
+    })
+    testImplementation 'junit:junit:4.13.2'
+}
