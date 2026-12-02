@@ -13,6 +13,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.os.Process
 import android.os.RemoteException
 
 internal object LookupPrototypeProtocol {
@@ -22,20 +23,28 @@ internal object LookupPrototypeProtocol {
     const val FOLLOW = 2
     const val CLOSE = 3
     const val TITLE = 4
+    const val OPENED = 5
+    const val AT_CAPACITY = 6
+    const val OPEN_REJECTED = 7
     const val PROFILE_ID = "profileId"
     const val DOCUMENT = "document"
     const val MARKER = "marker"
     const val ORIGIN = "http://127.0.0.1:8765/b6/"
+    const val SOCIAL_ORIGIN = "http://localhost:8765"
+    const val SOCIAL_DOCUMENT = ORIGIN + "social"
+    const val SOCIAL_CONFIRMED = "B6:social-blocked-by-gecko"
+    const val SOCIAL_UNCONFIRMED = "B6:social-block-reason-unconfirmed"
     const val CONTROL_TARGET = ORIGIN + "control"
     val documents = setOf(
-        ORIGIN + "read", ORIGIN + "seed-alpha", ORIGIN + "seed-beta", ORIGIN + "social",
-        "http://localhost:8765/b6/social-reachable",
+        ORIGIN + "read", ORIGIN + "seed-alpha", ORIGIN + "seed-beta", SOCIAL_DOCUMENT,
+        SOCIAL_ORIGIN + "/b6/social",
     )
-    val markers = setOf(
+    val pageMarkers = setOf(
         "B6:none", "B6:alpha", "B6:beta", "B6:unexpected",
         "B6:seeded-alpha", "B6:seeded-beta", "B6:social-allowed", "B6:social-blocked",
-        "B6:social-reachable", "B6:control-alpha", "B6:control-beta", "B6:control-none",
+        "B6:control-alpha", "B6:control-beta", "B6:control-none",
     )
+    val markers = pageMarkers + setOf(SOCIAL_CONFIRMED, SOCIAL_UNCONFIRMED)
 
     fun available(context: Context) =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
@@ -50,7 +59,12 @@ internal class LookupPrototypeHost(
     private var controlling: LookupPrototypeLease? = null
     private var stopped = false
 
-    fun open(profileId: String, uri: String, onTitle: (String) -> Unit): LookupPrototypeSession {
+    fun open(
+        profileId: String,
+        uri: String,
+        onOpen: LookupPrototypeOpenCallback,
+        onTitle: (String) -> Unit,
+    ): LookupPrototypeSession {
         BrowserRuntime.requireUiThread()
         val profile = BrowserProfile.lookup(profileId)
         if (!allows()) {
@@ -59,14 +73,9 @@ internal class LookupPrototypeHost(
         }
         check(LookupPrototypeProtocol.available(context)) { "Lookup prototype is unavailable" }
         require(uri in LookupPrototypeProtocol.documents) { "Expected a synthetic lookup fixture" }
-        val lease = LookupPrototypeLease(context, this, profile.id, uri, onTitle)
+        val lease = LookupPrototypeLease(context, this, profile.id, uri, onOpen, onTitle)
         leases.add(lease)
-        try {
-            lease.bind()
-        } catch (failure: Exception) {
-            lease.close()
-            throw failure
-        }
+        lease.bind()
         return lease
     }
 
@@ -99,31 +108,32 @@ internal class LookupPrototypeLease(
     private val host: LookupPrototypeHost,
     private val profileId: String,
     private val document: String,
+    private val onOpen: LookupPrototypeOpenCallback,
     private val onTitle: (String) -> Unit,
 ) : LookupPrototypeSession, ServiceConnection {
     private var bound = false
     private var closed = false
     private var peer: Messenger? = null
     private var control: Control? = null
-    private val endpoint = Messenger(Handler(Looper.getMainLooper()) { message ->
-        if (!closed && message.what == LookupPrototypeProtocol.TITLE) {
-            if (!host.allows()) {
-                host.stop()
-            } else {
-                message.data.getString(LookupPrototypeProtocol.MARKER)
-                    ?.takeIf { it in LookupPrototypeProtocol.markers }
-                    ?.let(onTitle)
-            }
-        }
-        true
-    })
+    private var openResult: LookupPrototypeOpenResult? = null
+    private val handler = Handler(Looper.getMainLooper(), ::receive)
+    private val endpoint = Messenger(handler)
+    private val openDeadline = Runnable { end(LookupPrototypeOpenResult.TIMED_OUT) }
 
     fun bind() {
         val intent = Intent(LookupPrototypeProtocol.ACTION).setClassName(
             context, "org.lemma.browser.core.LookupPrototypeService",
         )
-        bound = context.bindService(intent, this, Context.BIND_AUTO_CREATE)
-        check(bound) { "Could not bind lookup prototype" }
+        bound = try {
+            context.bindService(intent, this, Context.BIND_AUTO_CREATE)
+        } catch (_: SecurityException) {
+            false
+        }
+        if (bound) {
+            handler.postDelayed(openDeadline, 30_000)
+        } else {
+            handler.post { end(LookupPrototypeOpenResult.UNAVAILABLE) }
+        }
     }
 
     override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -137,12 +147,31 @@ internal class LookupPrototypeLease(
             putString(LookupPrototypeProtocol.PROFILE_ID, profileId)
             putString(LookupPrototypeProtocol.DOCUMENT, document)
         }
-        if (!send(LookupPrototypeProtocol.OPEN, data)) close()
+        if (!send(LookupPrototypeProtocol.OPEN, data)) end(LookupPrototypeOpenResult.UNAVAILABLE)
     }
 
-    override fun onServiceDisconnected(name: ComponentName) = close()
-    override fun onBindingDied(name: ComponentName) = close()
-    override fun onNullBinding(name: ComponentName) = close()
+    override fun onServiceDisconnected(name: ComponentName) = end(LookupPrototypeOpenResult.UNAVAILABLE)
+    override fun onBindingDied(name: ComponentName) = end(LookupPrototypeOpenResult.UNAVAILABLE)
+    override fun onNullBinding(name: ComponentName) = end(LookupPrototypeOpenResult.UNAVAILABLE)
+
+    private fun receive(message: Message): Boolean {
+        if (closed || peer == null || message.sendingUid != Process.myUid()) return true
+        if (!host.allows()) {
+            host.stop()
+            return true
+        }
+        when (message.what) {
+            LookupPrototypeProtocol.OPENED -> completeOpen(LookupPrototypeOpenResult.OPENED)
+            LookupPrototypeProtocol.AT_CAPACITY -> end(LookupPrototypeOpenResult.AT_CAPACITY)
+            LookupPrototypeProtocol.OPEN_REJECTED -> end(LookupPrototypeOpenResult.UNAVAILABLE)
+            LookupPrototypeProtocol.TITLE -> if (openResult == LookupPrototypeOpenResult.OPENED) {
+                message.data.getString(LookupPrototypeProtocol.MARKER)
+                    ?.takeIf { it in LookupPrototypeProtocol.markers }
+                    ?.let(onTitle)
+            }
+        }
+        return true
+    }
 
     override fun attachSyntheticControl(gate: LookupPrototypeGate): LookupPrototypeControl? {
         BrowserRuntime.requireUiThread()
@@ -151,12 +180,17 @@ internal class LookupPrototypeLease(
             host.stop()
             return null
         }
+        if (openResult != LookupPrototypeOpenResult.OPENED) return null
         if (!gate.allows() || !host.claimControl(this)) return null
         return Control(gate).also { control = it }
     }
 
     override fun close() {
         BrowserRuntime.requireUiThread()
+        end(LookupPrototypeOpenResult.CANCELLED)
+    }
+
+    private fun end(result: LookupPrototypeOpenResult) {
         if (closed) return
         closed = true
         control = null
@@ -167,6 +201,14 @@ internal class LookupPrototypeLease(
             bound = false
             context.unbindService(this)
         }
+        completeOpen(result)
+    }
+
+    private fun completeOpen(result: LookupPrototypeOpenResult) {
+        if (openResult != null) return
+        openResult = result
+        handler.removeCallbacks(openDeadline)
+        onOpen.onResult(result)
     }
 
     private inner class Control(private val attachmentGate: LookupPrototypeGate) : LookupPrototypeControl {

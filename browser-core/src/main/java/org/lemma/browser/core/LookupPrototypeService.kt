@@ -16,6 +16,7 @@ import android.os.RemoteException
 import java.io.File
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.ContentBlockingController
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -24,7 +25,11 @@ import org.mozilla.geckoview.GeckoSessionSettings
 
 /** The debug-only manifest places this owner in the dedicated process. */
 class LookupPrototypeService : Service() {
-    private val sessions = mutableMapOf<IBinder, GeckoSession>()
+    private class Tab(val session: GeckoSession) {
+        var confirmed = false
+    }
+
+    private val tabs = mutableMapOf<IBinder, Tab>()
     private var runtime: GeckoRuntime? = null
     private var stopping = false
     private val handler = Handler(Looper.getMainLooper(), ::receive)
@@ -42,24 +47,45 @@ class LookupPrototypeService : Service() {
         when (message.what) {
             LookupPrototypeProtocol.OPEN -> open(client, message.data)
             LookupPrototypeProtocol.FOLLOW ->
-                sessions[client.binder]?.loadUri(LookupPrototypeProtocol.CONTROL_TARGET)
-            LookupPrototypeProtocol.CLOSE -> sessions.remove(client.binder)?.close()
+                tabs[client.binder]?.takeIf { it.confirmed }?.session
+                    ?.loadUri(LookupPrototypeProtocol.CONTROL_TARGET)
+            LookupPrototypeProtocol.CLOSE -> closeTab(client)
         }
         return true
     }
 
     private fun open(client: Messenger, args: Bundle) {
-        if (client.binder in sessions || sessions.size >= 6) return
-        val id = args.getString(LookupPrototypeProtocol.PROFILE_ID) ?: return
+        if (client.binder in tabs) {
+            reply(client, LookupPrototypeProtocol.OPEN_REJECTED)
+            return
+        }
+        if (tabs.size >= 6) {
+            reply(client, LookupPrototypeProtocol.AT_CAPACITY)
+            return
+        }
+        val id = args.getString(LookupPrototypeProtocol.PROFILE_ID).orEmpty()
         val profile = try {
             BrowserProfile.lookup(id)
         } catch (_: IllegalArgumentException) {
+            reply(client, LookupPrototypeProtocol.OPEN_REJECTED)
             return
         }
-        val document = args.getString(LookupPrototypeProtocol.DOCUMENT) ?: return
-        if (document !in LookupPrototypeProtocol.documents) return
+        val document = args.getString(LookupPrototypeProtocol.DOCUMENT)
+        if (document == null || document !in LookupPrototypeProtocol.documents) {
+            reply(client, LookupPrototypeProtocol.OPEN_REJECTED)
+            return
+        }
 
-        val engine = runtime ?: createRuntime().also { runtime = it }
+        try {
+            val engine = runtime ?: createRuntime().also { runtime = it }
+            openTab(client, profile, document, engine)
+        } catch (_: Exception) {
+            closeTab(client)
+            reply(client, LookupPrototypeProtocol.OPEN_REJECTED)
+        }
+    }
+
+    private fun openTab(client: Messenger, profile: BrowserProfile, document: String, engine: GeckoRuntime) {
         val session = GeckoSession(
             GeckoSessionSettings.Builder()
                 .contextId(profile.id)
@@ -67,6 +93,8 @@ class LookupPrototypeService : Service() {
                 .useTrackingProtection(true)
                 .build(),
         )
+        val tab = Tab(session)
+        tabs[client.binder] = tab
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLoadRequest(
                 session: GeckoSession,
@@ -76,22 +104,54 @@ class LookupPrototypeService : Service() {
                     request.uri == LookupPrototypeProtocol.CONTROL_TARGET
                 ) GeckoResult.allow() else GeckoResult.deny()
         }
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                if (tab.confirmed || tabs[client.binder] !== tab || url != document) return
+                tab.confirmed = true
+                if (!reply(client, LookupPrototypeProtocol.OPENED)) closeTab(client)
+            }
+        }
         session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) {
-                if (sessions[client.binder] !== session || title !in LookupPrototypeProtocol.markers) return
-                try {
-                    client.send(Message.obtain(null, LookupPrototypeProtocol.TITLE).apply {
-                        data = Bundle().apply { putString(LookupPrototypeProtocol.MARKER, title) }
+                if (!tab.confirmed || tabs[client.binder] !== tab || title !in LookupPrototypeProtocol.pageMarkers) return
+                if (document == LookupPrototypeProtocol.SOCIAL_DOCUMENT && title == "B6:social-blocked") {
+                    engine.contentBlockingController.getLog(session).accept({ entries ->
+                        val blockedByGecko = entries.orEmpty().any { entry ->
+                            entry.origin == LookupPrototypeProtocol.SOCIAL_ORIGIN && entry.blockingData.any {
+                                it.blocked && it.category == ContentBlockingController.Event.BLOCKED_SOCIALTRACKING_CONTENT
+                            }
+                        }
+                        val marker = if (blockedByGecko) LookupPrototypeProtocol.SOCIAL_CONFIRMED
+                        else LookupPrototypeProtocol.SOCIAL_UNCONFIRMED
+                        reportTitle(client, tab, marker)
+                    }, {
+                        reportTitle(client, tab, LookupPrototypeProtocol.SOCIAL_UNCONFIRMED)
                     })
-                } catch (_: RemoteException) {
-                    sessions.remove(client.binder)?.close()
+                } else {
+                    reportTitle(client, tab, title)
                 }
             }
         }
         session.open(engine)
-        sessions[client.binder] = session
         session.setActive(true)
         session.loadUri(document)
+    }
+
+    private fun reportTitle(client: Messenger, tab: Tab, title: String?) {
+        if (tabs[client.binder] !== tab) return
+        val data = Bundle().apply { putString(LookupPrototypeProtocol.MARKER, title) }
+        if (!reply(client, LookupPrototypeProtocol.TITLE, data)) closeTab(client)
+    }
+
+    private fun reply(client: Messenger, what: Int, data: Bundle? = null): Boolean = try {
+        client.send(Message.obtain(null, what).apply { if (data != null) setData(data) })
+        true
+    } catch (_: RemoteException) {
+        false
+    }
+
+    private fun closeTab(client: Messenger) {
+        tabs.remove(client.binder)?.session?.let { if (it.isOpen) it.close() }
     }
 
     override fun onUnbind(intent: Intent): Boolean {
@@ -107,8 +167,8 @@ class LookupPrototypeService : Service() {
     private fun shutDown() {
         if (stopping || !ownsProcess()) return
         stopping = true
-        sessions.values.forEach { it.close() }
-        sessions.clear()
+        tabs.values.forEach { it.session.close() }
+        tabs.clear()
         // GeckoRuntime is not restartable within a process. Only this dedicated PID ends.
         val engine = runtime
         if (engine == null) {

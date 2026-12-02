@@ -30,6 +30,7 @@ import kotlin.Unit;
 import kotlin.jvm.functions.Function1;
 import org.lemma.browser.core.BrowserPage;
 import org.lemma.browser.core.LookupPrototypeControl;
+import org.lemma.browser.core.LookupPrototypeOpenResult;
 import org.lemma.browser.core.LookupPrototypeSession;
 import org.lemma.browser.core.ProfileManager;
 
@@ -71,13 +72,13 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     public void testB6ContextsKeepSeparateCookies() throws Exception {
         MainActivity activity = getActivity();
         ProfileManager profiles = new ProfileManager(activity, () -> true);
-        PageOpener personal = (url, onTitle) ->
+        PageOpener<BrowserPage> personal = (url, onTitle) ->
                 show(activity, profiles.openPersonal(activity, url, onTitle));
-        PageOpener privatePage = (url, onTitle) ->
+        PageOpener<BrowserPage> privatePage = (url, onTitle) ->
                 show(activity, profiles.openPrivate(activity, url, onTitle));
-        PageOpener alpha = (url, onTitle) -> profiles.getLookupSessions().open("ai:alpha", url, onTitle);
-        PageOpener beta = (url, onTitle) -> profiles.getLookupSessions().open("ai:beta", url, onTitle);
-        PageOpener unused = (url, onTitle) -> profiles.getLookupSessions().open("ai:unused", url, onTitle);
+        var alpha = lookupOpener(profiles, "ai:alpha");
+        var beta = lookupOpener(profiles, "ai:beta");
+        var unused = lookupOpener(profiles, "ai:unused");
 
         // Keep the seed sessions alive while reading other jars, including Gecko's private jars.
         ArrayDeque<AutoCloseable> seeds = new ArrayDeque<>();
@@ -116,9 +117,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             verifyCookie(alpha, "alpha");
             verifyCookie(beta, "beta");
             verifyCookie(unused, "none");
-            closeOnMain(openAndExpect(personal, "social", "social-allowed"));
-            closeOnMain(openUrlAndExpect(alpha, "http://localhost:8765/b6/social-reachable", "social-reachable"));
-            closeOnMain(openAndExpect(alpha, "social", "social-blocked"));
+            seeds.push(openAndExpect(personal, "social", "social-allowed"));
+            closeOnMain(openUrlAndExpect(alpha, "http://localhost:8765/b6/social", "social-allowed"));
+            closeOnMain(openAndExpect(alpha, "social", "social-blocked-by-gecko"));
+            Log.i("LemmaB6", "tracking=personal_standard_allowed strict_first_party_allowed"
+                    + " strict_third_party_BLOCKED_SOCIALTRACKING_CONTENT");
         } finally {
             getInstrumentation().runOnMainSync(profiles::stopLookupPrototype);
             while (!seeds.isEmpty()) closeOnMain(seeds.pop());
@@ -132,8 +135,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 new File(lookupStore, "prefs.js").isFile() || new File(lookupStore, "compatibility.ini").isFile());
         ProfileManager restarted = new ProfileManager(activity, () -> true);
         try {
-            AutoCloseable fresh = openAndExpect(
-                    (url, onTitle) -> restarted.getLookupSessions().open("ai:alpha", url, onTitle), "read", "none");
+            AutoCloseable fresh = openAndExpect(lookupOpener(restarted, "ai:alpha"), "read", "none");
             try {
                 assertTrue("Expected a new lookup parent after Stop",
                         lookupPid(activity) > 0 && lookupPid(activity) != firstLookupPid);
@@ -160,7 +162,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         getInstrumentation().runOnMainSync(() -> {
             for (String id : new String[]{"personal", "private", "ai:", "AI:alpha", "ai:../alpha", " ai:alpha"}) {
                 try {
-                    profiles.getLookupSessions().open(id, COOKIES + "read", title -> Unit.INSTANCE);
+                    profiles.getLookupSessions().open(id, COOKIES + "read", result -> {}, title -> Unit.INSTANCE);
                     fail("Lookup accepted profile " + id);
                 } catch (IllegalArgumentException expected) {
                     assertEquals("Expected an ai: profile ID", expected.getMessage());
@@ -176,7 +178,8 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         AtomicReference<Exception> denied = new AtomicReference<>();
         getInstrumentation().runOnMainSync(() -> {
             try {
-                profiles.getLookupSessions().open("ai:alpha", COOKIES + "read", title -> Unit.INSTANCE).close();
+                profiles.getLookupSessions().open(
+                        "ai:alpha", COOKIES + "read", result -> {}, title -> Unit.INSTANCE).close();
             } catch (IllegalStateException expected) {
                 denied.set(expected);
             }
@@ -194,8 +197,8 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         LinkedBlockingQueue<String> titles = new LinkedBlockingQueue<>();
         AtomicReference<LookupPrototypeSession> selected = new AtomicReference<>();
         AtomicReference<LookupPrototypeControl> control = new AtomicReference<>();
-        getInstrumentation().runOnMainSync(() -> selected.set(profiles.getLookupSessions().open(
-                "ai:selected", COOKIES + "seed-alpha", title -> {
+        getInstrumentation().runOnMainSync(() -> selected.set(lookupOpener(profiles, "ai:selected").open(
+                COOKIES + "seed-alpha", title -> {
                     titles.add(title);
                     return Unit.INSTANCE;
                 })));
@@ -203,8 +206,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         LookupPrototypeSession sibling = null;
         try {
             assertEquals("B6:seeded-alpha", titles.poll(75, TimeUnit.SECONDS));
-            sibling = (LookupPrototypeSession) openAndExpect(
-                    (url, onTitle) -> profiles.getLookupSessions().open("ai:sibling", url, onTitle), "read", "none");
+            sibling = openAndExpect(lookupOpener(profiles, "ai:sibling"), "read", "none");
             LookupPrototypeSession other = sibling;
             getInstrumentation().runOnMainSync(() -> control.set(
                     session.attachSyntheticControl(selectionConsent::get)));
@@ -237,7 +239,8 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             AtomicReference<Exception> reopen = new AtomicReference<>();
             getInstrumentation().runOnMainSync(() -> {
                 try {
-                    profiles.getLookupSessions().open("ai:new", COOKIES + "read", title -> Unit.INSTANCE).close();
+                    profiles.getLookupSessions().open(
+                            "ai:new", COOKIES + "read", result -> {}, title -> Unit.INSTANCE).close();
                 } catch (IllegalStateException expected) {
                     reopen.set(expected);
                 }
@@ -249,6 +252,71 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             if (sibling != null) closeOnMain(sibling);
             closeOnMain(session);
         }
+    }
+
+    public void testB6OpenRejectsAtCapacityAndReusesSlot() throws Exception {
+        Context context = getInstrumentation().getTargetContext();
+        ProfileManager profiles = new ProfileManager(context, () -> true);
+        ArrayDeque<LookupPrototypeSession> tabs = new ArrayDeque<>();
+        LinkedBlockingQueue<LookupPrototypeOpenResult> results = new LinkedBlockingQueue<>();
+        LinkedBlockingQueue<String> titles = new LinkedBlockingQueue<>();
+        AtomicReference<LookupPrototypeControl> premature = new AtomicReference<>();
+        AtomicReference<LookupPrototypeControl> afterRejection = new AtomicReference<>();
+        AtomicReference<LookupPrototypeControl> recovered = new AtomicReference<>();
+        AtomicReference<LookupPrototypeSession> candidate = new AtomicReference<>();
+        AtomicBoolean followed = new AtomicBoolean();
+        try {
+            for (int i = 0; i < 6; i++) {
+                tabs.push(openAndExpect(lookupOpener(profiles, "ai:slot-" + i), "read", "none"));
+            }
+            int openPid = lookupPid(context);
+            assertTrue("The lookup process did not start", openPid > 0);
+            getInstrumentation().runOnMainSync(() -> {
+                LookupPrototypeSession pending = profiles.getLookupSessions().open(
+                        "ai:recovery", COOKIES + "read", results::add, title -> {
+                            titles.add(title);
+                            return Unit.INSTANCE;
+                        });
+                candidate.set(pending);
+                premature.set(pending.attachSyntheticControl(() -> true));
+            });
+            assertNull("A pending open granted control", premature.get());
+            assertEquals(LookupPrototypeOpenResult.AT_CAPACITY, results.poll(35, TimeUnit.SECONDS));
+            LookupPrototypeSession rejected = candidate.get();
+            getInstrumentation().runOnMainSync(() -> afterRejection.set(rejected.attachSyntheticControl(() -> true)));
+            assertNull("A rejected tab granted control", afterRejection.get());
+
+            closeOnMain(tabs.pop());
+            getInstrumentation().runOnMainSync(() -> candidate.set(profiles.getLookupSessions().open(
+                    "ai:recovery", COOKIES + "read", results::add, title -> {
+                        titles.add(title);
+                        return Unit.INSTANCE;
+                    })));
+            assertEquals(LookupPrototypeOpenResult.OPENED, results.poll(35, TimeUnit.SECONDS));
+            assertEquals("B6:none", titles.poll(30, TimeUnit.SECONDS));
+            assertEquals("Recovery should reuse the running lookup process", openPid, lookupPid(context));
+            getInstrumentation().runOnMainSync(() -> {
+                LookupPrototypeControl control = candidate.get().attachSyntheticControl(() -> true);
+                recovered.set(control);
+                if (control != null) followed.set(control.followSyntheticTarget());
+            });
+            assertNotNull("The confirmed tab could not be attached", recovered.get());
+            assertTrue("The confirmed tab did not accept the fixture action", followed.get());
+            assertEquals("B6:control-none", titles.poll(30, TimeUnit.SECONDS));
+            getInstrumentation().runOnMainSync(() -> profiles.getLookupSessions().open(
+                    "ai:cancelled", COOKIES + "read", results::add, title -> {
+                        titles.add(title);
+                        return Unit.INSTANCE;
+                    }).close());
+            assertEquals(LookupPrototypeOpenResult.CANCELLED, results.poll(5, TimeUnit.SECONDS));
+        } finally {
+            // Stop before explicitly closing the remaining handles. A leaked rejection binding would keep the PID alive.
+            getInstrumentation().runOnMainSync(profiles::stopLookupPrototype);
+        }
+        awaitLookupExit(context);
+        assertTrue("A tab delivered a duplicate terminal result", results.isEmpty());
+        assertTrue("An unexpected fixture title was delivered", titles.isEmpty());
+        Log.i("LemmaB6", "open_capacity=6 rejected=AT_CAPACITY recovered=OPENED same_process=true cancelled=CANCELLED");
     }
 
     private static int lookupPid(Context context) {
@@ -310,8 +378,14 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         assertEquals("Lookup process survived Stop", -1, lookupPid(context));
     }
 
-    private interface PageOpener {
-        AutoCloseable open(String url, Function1<String, Unit> onTitle);
+    private interface PageOpener<T extends AutoCloseable> {
+        T open(String url, Function1<String, Unit> onTitle);
+    }
+
+    private static PageOpener<LookupPrototypeSession> lookupOpener(ProfileManager profiles, String profile) {
+        return (url, onTitle) -> profiles.getLookupSessions().open(profile, url, result -> {
+            if (result != LookupPrototypeOpenResult.OPENED) onTitle.invoke("B6:open-" + result);
+        }, onTitle);
     }
 
     private static BrowserPage show(MainActivity activity, BrowserPage page) {
@@ -319,16 +393,18 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         return page;
     }
 
-    private void verifyCookie(PageOpener opener, String expected) throws Exception {
+    private void verifyCookie(PageOpener<?> opener, String expected) throws Exception {
         closeOnMain(openAndExpect(opener, "read", expected));
     }
 
-    private AutoCloseable openAndExpect(PageOpener opener, String path, String expected) throws Exception {
+    private <T extends AutoCloseable> T openAndExpect(PageOpener<T> opener, String path, String expected)
+            throws Exception {
         return openUrlAndExpect(opener, COOKIES + path, expected);
     }
 
-    private AutoCloseable openUrlAndExpect(PageOpener opener, String url, String expected) throws Exception {
-        AtomicReference<AutoCloseable> page = new AtomicReference<>();
+    private <T extends AutoCloseable> T openUrlAndExpect(PageOpener<T> opener, String url, String expected)
+            throws Exception {
+        AtomicReference<T> page = new AtomicReference<>();
         AtomicReference<String> title = new AtomicReference<>();
         CountDownLatch received = new CountDownLatch(1);
         getInstrumentation().runOnMainSync(() -> page.set(opener.open(url, value -> {

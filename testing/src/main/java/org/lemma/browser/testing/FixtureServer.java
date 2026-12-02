@@ -80,7 +80,6 @@ public final class FixtureServer {
                 case "/b6/seed-beta" -> seedCookie(exchange, "beta");
                 case "/b6/read" -> readCookie(exchange);
                 case "/b6/control" -> readCookie(exchange, "control-");
-                case "/b6/social-reachable" -> sendTitle(exchange, "social-reachable");
                 case "/b6/social" -> send(exchange, HTML, SOCIAL_PAGE);
                 case "/b6/social-script" -> send(exchange, "text/javascript; charset=utf-8", SOCIAL_SCRIPT);
                 default -> exchange.sendResponseHeaders(404, -1);
