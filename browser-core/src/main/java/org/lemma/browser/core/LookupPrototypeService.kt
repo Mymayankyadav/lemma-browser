@@ -95,6 +95,10 @@ class LookupPrototypeService : Service() {
         )
         val tab = Tab(session)
         tabs[client.binder] = tab
+        if (document == LookupPrototypeProtocol.SOCIAL_DOCUMENT) {
+            // Gecko enables the module that answers getLog only when a delegate is installed.
+            session.contentBlockingDelegate = object : ContentBlocking.Delegate {}
+        }
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLoadRequest(
                 session: GeckoSession,
