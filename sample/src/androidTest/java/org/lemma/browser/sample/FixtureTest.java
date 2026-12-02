@@ -199,6 +199,17 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             getInstrumentation().runOnMainSync(() -> accepted.set(control.get().followSyntheticTarget()));
             assertFalse("Revoked foreground/guard permit still allowed control", accepted.get());
             awaitLookupExit(context);
+            foregroundAndGuard.set(true);
+            AtomicReference<Exception> reopen = new AtomicReference<>();
+            getInstrumentation().runOnMainSync(() -> {
+                try {
+                    profiles.getLookupSessions().open("ai:new", COOKIES + "read", title -> Unit.INSTANCE).close();
+                } catch (IllegalStateException expected) {
+                    reopen.set(expected);
+                }
+            });
+            assertNotNull("A revoked factory must require a new host grant", reopen.get());
+            assertEquals(-1, lookupPid(context));
         } finally {
             getInstrumentation().runOnMainSync(profiles::stopLookupPrototype);
             if (sibling != null) closeOnMain(sibling);

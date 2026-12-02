@@ -48,6 +48,7 @@ internal class LookupPrototypeHost(
 ) {
     private val leases = mutableSetOf<LookupPrototypeLease>()
     private var controlling: LookupPrototypeLease? = null
+    private var stopped = false
 
     fun open(profileId: String, uri: String, onTitle: (String) -> Unit): LookupPrototypeSession {
         BrowserRuntime.requireUiThread()
@@ -69,7 +70,7 @@ internal class LookupPrototypeHost(
         return lease
     }
 
-    fun allows(): Boolean = gate?.allows() == true
+    fun allows(): Boolean = !stopped && gate?.allows() == true
 
     fun claimControl(lease: LookupPrototypeLease): Boolean {
         if (controlling != null) return false
@@ -88,6 +89,7 @@ internal class LookupPrototypeHost(
 
     fun stop() {
         BrowserRuntime.requireUiThread()
+        stopped = true
         leases.toList().forEach { it.close() }
     }
 }
