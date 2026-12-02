@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: MPL-2.0
+def lookupSources = rootProject.fileTree(rootProject.projectDir) {
+    include '**/src/main/**/*.kt', '**/src/main/**/*.java'
+    exclude '**/build/**', '**/.gradle/**'
+}
+def lintLookupProfiles = tasks.register('lintLookupProfiles') {
+    group = 'verification'
+    description = 'Enforce the lookup-only browser profile boundary in production sources.'
+    inputs.files(lookupSources)
+    doLast {
+        def failures = []
+        lookupSources.files.sort().each { file ->
+            def path = rootProject.relativePath(file)
+            def source = file.getText('UTF-8')
+            def packageLine = source =~ /(?m)^\s*package\s+([\w.]+)/
+            def directories = path.tokenize('/\\')
+            def packageParts = packageLine.find() ? packageLine.group(1).tokenize('.') : []
+            if ((directories + packageParts).any { it == 'lookup' || it == 'lookups' }) {
+                def forbidden = source =~ /\b(?:ProfileManager|BrowserPage|BrowserProfile|BrowserRuntime|GeckoRuntime|GeckoSession(?:Settings)?|GeckoView|openPersonal|openPrivate)\b|org\.mozilla\.geckoview\b|"personal"/
+                if (forbidden.find()) {
+                    failures << "${path} references ${forbidden.group()}"
+                }
+            }
+        }
+        if (failures) {
+            throw new GradleException("Lookup sources must use LookupSessions:\n" + failures.join('\n'))
+        }
+    }
+}
+
+tasks.matching { it.name in ['check', 'lint', 'lintDebug', 'lintRelease'] }.configureEach {
+    dependsOn lintLookupProfiles
+}

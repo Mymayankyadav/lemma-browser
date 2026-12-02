@@ -74,9 +74,38 @@ public final class FixtureServer {
                 case READY_PATH -> send(exchange, TEXT, READY_BODY);
                 case "/", "/index.html" -> send(exchange, HTML, catalogue);
                 case "/book.html" -> send(exchange, HTML, book);
+                case "/b6/seed-personal" -> seedCookie(exchange, "personal");
+                case "/b6/seed-private" -> seedCookie(exchange, "private");
+                case "/b6/seed-alpha" -> seedCookie(exchange, "alpha");
+                case "/b6/seed-beta" -> seedCookie(exchange, "beta");
+                case "/b6/read" -> readCookie(exchange);
                 default -> exchange.sendResponseHeaders(404, -1);
             }
         }
+    }
+
+    private static void seedCookie(HttpExchange exchange, String profile) throws IOException {
+        exchange.getResponseHeaders().add(
+                "Set-Cookie", "lemma_b6=" + profile + "; Path=/b6/; HttpOnly; SameSite=Lax");
+        sendTitle(exchange, "seeded-" + profile);
+    }
+
+    private static void readCookie(HttpExchange exchange) throws IOException {
+        String cookie = exchange.getRequestHeaders().getFirst("Cookie");
+        if (cookie != null) {
+            for (String profile : new String[]{"personal", "private", "alpha", "beta"}) {
+                if (cookie.equals("lemma_b6=" + profile)) {
+                    sendTitle(exchange, profile);
+                    return;
+                }
+            }
+        }
+        sendTitle(exchange, cookie == null ? "none" : "unexpected");
+    }
+
+    private static void sendTitle(HttpExchange exchange, String marker) throws IOException {
+        send(exchange, HTML, ("<!doctype html><title>B6:" + marker + "</title>")
+                .getBytes(StandardCharsets.UTF_8));
     }
 
     private static void send(HttpExchange exchange, String contentType, byte[] body) throws IOException {
