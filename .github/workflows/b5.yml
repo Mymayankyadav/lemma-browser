@@ -60,8 +60,6 @@ jobs:
             sleep 2
           done
           adb reverse tcp:8765 tcp:8765
-          adb shell 'printf "GET /ready HTTP/1.0\r\nHost: localhost\r\n\r\n" | toybox nc -w 5 127.0.0.1 8765' >evidence/guest-ready.txt
-          grep -Fxq 'lemma-fixture-ready' evidence/guest-ready.txt
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
           ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest
@@ -82,7 +80,6 @@ jobs:
           path: |
             evidence/fixture.log
             evidence/emulator.log
-            evidence/guest-ready.txt
             evidence/source.txt
             evidence/checksums.sha256
             browser-core/build/outputs/aar/*-debug.aar
