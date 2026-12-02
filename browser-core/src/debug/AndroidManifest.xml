@@ -1,0 +1,9 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <service
+            android:name="org.lemma.browser.core.LookupPrototypeService"
+            android:exported="false"
+            android:process=":lemma_lookup" />
+    </application>
+</manifest>

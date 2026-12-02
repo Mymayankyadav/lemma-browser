@@ -62,13 +62,28 @@ jobs:
           adb reverse tcp:8765 tcp:8765
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
-          ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest
+          status=0
+          ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest || status=$?
+          adb logcat -d -s LemmaB6:I '*:S' | tee evidence/b6-prototype.log
+          if (( status != 0 )); then
+            adb logcat -d -s AndroidRuntime:E GeckoRuntime:W GeckoThread:W GeckoProcessManager:W '*:S' >evidence/b6-errors.log
+          fi
+          (( status == 0 )) || exit "$status"
+          grep -Fq 'cold_first_title_ms=' evidence/b6-prototype.log
           python3 - <<'PYTEST'
           from pathlib import Path
           from xml.etree import ElementTree
           reports = Path('sample/build/outputs/androidTest-results/connected').rglob('TEST-*.xml')
           tests = [t for path in reports for t in ElementTree.parse(path).iter('testcase')]
-          assert any(t.get('name') == 'testGuestReachesReadyFixtureAndGeckoLoadsTitle' and all(t.find(k) is None for k in ('failure', 'error', 'skipped')) for t in tests), 'Fixture instrumentation result missing'
+          required = {
+              'testGuestReachesReadyFixtureAndGeckoLoadsTitle',
+              'testB6ContextsKeepSeparateCookies',
+              'testB6LookupRejectsOtherProfiles',
+              'testB6DisabledLookupDoesNotBind',
+              'testB6ControlAttachmentTakeBackAndStop',
+          }
+          passed = {t.get('name') for t in tests if all(t.find(k) is None for k in ('failure', 'error', 'skipped'))}
+          assert required <= passed, f'Fixture instrumentation results missing: {sorted(required - passed)}'
           PYTEST
           git rev-parse HEAD >evidence/source.txt
           sha256sum sample/build/outputs/apk/debug/*.apk browser-core/build/outputs/aar/*-debug.aar >evidence/checksums.sha256
@@ -80,6 +95,8 @@ jobs:
           path: |
             evidence/fixture.log
             evidence/emulator.log
+            evidence/b6-prototype.log
+            evidence/b6-errors.log
             evidence/source.txt
             evidence/checksums.sha256
             browser-core/build/outputs/aar/*-debug.aar
