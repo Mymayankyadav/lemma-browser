@@ -111,7 +111,7 @@ internal class LookupPrototypeLease(
     private val onOpen: LookupPrototypeOpenCallback,
     private val onTitle: (String) -> Unit,
 ) : LookupPrototypeSession, ServiceConnection {
-    private var bound = false
+    private var bindingRegistered = false
     private var closed = false
     private var peer: Messenger? = null
     private var control: Control? = null
@@ -124,12 +124,14 @@ internal class LookupPrototypeLease(
         val intent = Intent(LookupPrototypeProtocol.ACTION).setClassName(
             context, "org.lemma.browser.core.LookupPrototypeService",
         )
-        bound = try {
+        // Android registers the connection even when the explicit bind is rejected.
+        bindingRegistered = true
+        val starting = try {
             context.bindService(intent, this, Context.BIND_AUTO_CREATE)
         } catch (_: SecurityException) {
             false
         }
-        if (bound) {
+        if (starting) {
             handler.postDelayed(openDeadline, 30_000)
         } else {
             handler.post { end(LookupPrototypeOpenResult.UNAVAILABLE) }
@@ -197,8 +199,8 @@ internal class LookupPrototypeLease(
         host.remove(this)
         send(LookupPrototypeProtocol.CLOSE)
         peer = null
-        if (bound) {
-            bound = false
+        if (bindingRegistered) {
+            bindingRegistered = false
             context.unbindService(this)
         }
         completeOpen(result)
