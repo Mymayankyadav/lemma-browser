@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: MPL-2.0
+name: B2 arm64 APK size
+on: pull_request
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  arm64-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check the Gradle wrapper
+        run: echo '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
+      - name: Install Android SDK packages
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0"'
+      - name: Build and verify the arm64 sample
+        run: |
+          mkdir -p evidence
+          git rev-parse HEAD >evidence/source.txt
+          ./gradlew --console=plain --dependency-verification strict -Pb2Shell :sample:assembleRelease :sample:checkB2ReleaseTrain 2>&1 | tee evidence/build.log
+      - name: Measure and enforce the APK budget
+        run: |
+          python3 spikes/b2/check_apk_size.py sample/build/outputs/apk/release/sample-release-unsigned.apk | tee evidence/apk-size.json
+      - name: Publish the size summary
+        if: always()
+        run: |
+          if [[ -s evidence/apk-size.json ]]; then
+            {
+              echo '### B2 arm64 shell APK'
+              echo '```json'
+              cat evidence/apk-size.json
+              echo '```'
+            } >>"$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Archive B2 evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: b2-${{ github.event.pull_request.head.sha }}
+          path: evidence/
