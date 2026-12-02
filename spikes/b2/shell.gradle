@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: MPL-2.0
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+
+def componentsVersion = '145.0.2'
+def geckoVersion = '145.0.20251124145406'
+def shellModules = [
+    'browser-state',
+    'browser-tabstray',
+    'browser-toolbar',
+    'feature-app-links',
+    'feature-awesomebar',
+    'feature-downloads',
+    'feature-findinpage',
+    'feature-media',
+    'feature-prompts',
+    'feature-share',
+    'feature-tabs',
+]
+
+android.defaultConfig.ndk.abiFilters.clear()
+android.defaultConfig.ndk.abiFilters.add('arm64-v8a')
+// Measure the publisher's native binaries as shipped, independent of installed NDKs.
+android.packaging.jniLibs.keepDebugSymbols.add('**/*.so')
+
+// GeckoView's libxul contains Glean's native bindings, as in Mozilla's engine build.
+configurations.implementation {
+    exclude group: 'org.mozilla.telemetry', module: 'glean-native'
+}
+
+dependencies {
+    shellModules.each { module ->
+        implementation("org.mozilla.components:${module}:${componentsVersion}")
+    }
+}
+
+tasks.register('checkB2ReleaseTrain') {
+    doLast {
+        def runtime = configurations.releaseRuntimeClasspath
+        def selected = runtime.incoming.resolutionResult.allComponents
+            .findAll { it.id instanceof ModuleComponentIdentifier }*.moduleVersion
+        def expectedTrains = [
+            'org.mozilla.components': componentsVersion,
+            'org.mozilla.geckoview': geckoVersion,
+        ]
+        expectedTrains.each { group, version ->
+            def modules = selected.findAll { it.group == group }
+            def required = group == 'org.mozilla.components' ? shellModules : ['geckoview']
+            if (!modules*.name.containsAll(required) || modules.any { it.version != version }) {
+                throw new GradleException("Expected ${required} on ${group}:${version}; resolved ${modules}")
+            }
+        }
+        selected*.toString().sort().each { println it }
+    }
+}
