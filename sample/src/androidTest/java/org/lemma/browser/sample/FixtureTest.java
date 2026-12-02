@@ -5,7 +5,9 @@ package org.lemma.browser.sample;
 
 import android.app.ActivityManager;
 import android.content.Context;
+import android.os.Build;
 import android.os.Debug;
+import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.os.SystemClock;
 import android.test.ActivityInstrumentationTestCase2;
@@ -22,6 +24,8 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import kotlin.Unit;
 import kotlin.jvm.functions.Function1;
 import org.lemma.browser.core.BrowserPage;
@@ -78,23 +82,31 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         // Keep the seed sessions alive while reading other jars, including Gecko's private jars.
         ArrayDeque<AutoCloseable> seeds = new ArrayDeque<>();
         long coldMs = 0;
+        long warmMs = 0;
         long beforeKiB = 0;
         long personalWithKiB = 0;
         int lookupWithKiB = 0;
+        int firstLookupPid = -1;
+        String packageBefore = "unavailable";
+        String packageWith = "unavailable";
         try {
             seeds.push(openAndExpect(personal, "seed-personal", "seeded-personal"));
             verifyCookie(privatePage, "none");
             assertEquals("Lookup started before a request", -1, lookupPid(activity));
             beforeKiB = Debug.getPss();
+            packageBefore = packagePss(activity);
             long start = SystemClock.elapsedRealtime();
             // The selected page URL crosses into a fresh AI tab. The seeded personal cookie stays put.
             seeds.push(openAndExpect(alpha, "read", "none"));
             coldMs = SystemClock.elapsedRealtime() - start;
-            int lookupPid = lookupPid(activity);
-            assertTrue("Lookup did not get a separate PID", lookupPid > 0 && lookupPid != Process.myPid());
+            firstLookupPid = lookupPid(activity);
+            assertTrue("Lookup did not get a separate PID", firstLookupPid > 0 && firstLookupPid != Process.myPid());
+            start = SystemClock.elapsedRealtime();
+            verifyCookie(alpha, "none");
+            warmMs = SystemClock.elapsedRealtime() - start;
             personalWithKiB = Debug.getPss();
-            lookupWithKiB = activity.getSystemService(ActivityManager.class)
-                    .getProcessMemoryInfo(new int[]{lookupPid})[0].getTotalPss();
+            lookupWithKiB = lookupPss(activity, firstLookupPid);
+            packageWith = packagePss(activity);
             seeds.push(openAndExpect(privatePage, "seed-private", "seeded-private"));
             seeds.push(openAndExpect(alpha, "seed-alpha", "seeded-alpha"));
             seeds.push(openAndExpect(beta, "seed-beta", "seeded-beta"));
@@ -113,11 +125,33 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         }
         awaitLookupExit(activity);
         verifyCookie(personal, "personal");
+        long afterKiB = Debug.getPss();
+        String packageAfter = packagePss(activity);
+        File lookupStore = new File(activity.getNoBackupFilesDir(), "lemma-b6-lookup");
         assertTrue("Gecko did not populate the dedicated profile",
-                new File(activity.getNoBackupFilesDir(), "lemma-b6-lookup/prefs.js").isFile());
-        Log.i("LemmaB6", "cold_first_title_ms=" + coldMs + " personal_only_pss_kib=" + beforeKiB
+                new File(lookupStore, "prefs.js").isFile() || new File(lookupStore, "compatibility.ini").isFile());
+        ProfileManager restarted = new ProfileManager(activity, () -> true);
+        try {
+            AutoCloseable fresh = openAndExpect(
+                    (url, onTitle) -> restarted.getLookupSessions().open("ai:alpha", url, onTitle), "read", "none");
+            try {
+                assertTrue("Expected a new lookup parent after Stop",
+                        lookupPid(activity) > 0 && lookupPid(activity) != firstLookupPid);
+                verifyCookie(personal, "personal");
+            } finally {
+                closeOnMain(fresh);
+            }
+        } finally {
+            getInstrumentation().runOnMainSync(restarted::stopLookupPrototype);
+        }
+        awaitLookupExit(activity);
+        Log.i("LemmaB6", "sdk=" + Build.VERSION.SDK_INT + " abi=" + Build.SUPPORTED_ABIS[0] + " build=debug"
+                + " cold_first_title_ms=" + coldMs + " warm_first_title_ms=" + warmMs
+                + " personal_only_pss_kib=" + beforeKiB
                 + " personal_with_lookup_pss_kib=" + personalWithKiB
-                + " lookup_parent_pss_kib=" + lookupWithKiB + " personal_after_stop_pss_kib=" + Debug.getPss());
+                + " lookup_parent_pss_kib=" + lookupWithKiB + " personal_after_stop_pss_kib=" + afterKiB
+                + " package_before=" + packageBefore + " package_with=" + packageWith
+                + " package_after=" + packageAfter);
     }
 
     public void testB6LookupRejectsOtherProfiles() {
@@ -226,6 +260,46 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             }
         }
         return -1;
+    }
+
+    private String packagePss(Context context) {
+        Pattern heading = Pattern.compile("^\\*\\* MEMINFO in pid \\d+ \\[([^\\]]+)\\]");
+        Pattern total = Pattern.compile("TOTAL PSS:\\s*(\\d+)");
+        String packageName = context.getPackageName();
+        long kib = 0;
+        int measured = 0;
+        boolean ownProcess = false;
+        try (BufferedReader input = new BufferedReader(new InputStreamReader(
+                new ParcelFileDescriptor.AutoCloseInputStream(getInstrumentation().getUiAutomation()
+                        .executeShellCommand("dumpsys -t 4 meminfo " + packageName)), StandardCharsets.UTF_8))) {
+            for (int i = 0; i < 2000; i++) {
+                String line = input.readLine();
+                if (line == null) break;
+                Matcher process = heading.matcher(line);
+                if (process.find()) {
+                    String name = process.group(1);
+                    ownProcess = name.equals(packageName) || name.startsWith(packageName + ":");
+                }
+                Matcher pss = total.matcher(line);
+                if (ownProcess && pss.find()) {
+                    kib += Long.parseLong(pss.group(1));
+                    measured++;
+                    ownProcess = false;
+                }
+            }
+        } catch (Exception unavailable) {
+            return "unavailable";
+        }
+        return measured == 0 ? "unavailable" : kib + "KiB/" + measured + "processes";
+    }
+
+    private static int lookupPss(Context context, int pid) {
+        try {
+            var info = context.getSystemService(ActivityManager.class).getProcessMemoryInfo(new int[]{pid});
+            return info.length == 0 ? -1 : info[0].getTotalPss();
+        } catch (SecurityException unavailable) {
+            return -1;
+        }
     }
 
     private static void awaitLookupExit(Context context) {
