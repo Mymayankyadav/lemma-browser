@@ -65,23 +65,34 @@ internal object BrowserRuntime {
     }
 
     private fun create(context: Context, privatePage: Boolean): GeckoRuntime {
+        // Android Components Recommended uses the Standard category and strict annotation level.
         val standard = ContentBlocking.Settings.Builder()
             .enhancedTrackingProtectionCategory(ContentBlocking.EtpCategory.STANDARD)
-            .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.DEFAULT)
-            .antiTracking(ContentBlocking.AntiTracking.STRICT)
+            .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.STRICT)
+            .antiTracking(
+                ContentBlocking.AntiTracking.DEFAULT or ContentBlocking.AntiTracking.STP or
+                    ContentBlocking.AntiTracking.CRYPTOMINING or ContentBlocking.AntiTracking.FINGERPRINTING,
+            )
+            .strictSocialTrackingProtection(false)
             .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
-            .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY)
+            .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+            .cookiePurging(true)
+            .bounceTrackingProtectionMode(
+                ContentBlocking.BounceTrackingProtectionMode.BOUNCE_TRACKING_PROTECTION_MODE_ENABLED_STANDBY,
+            )
+            .allowListBaselineTrackingProtection(true)
+            .allowListConvenienceTrackingProtection(true)
             .emailTrackerBlockingPrivateMode(true)
             .queryParameterStrippingPrivateBrowsingEnabled(true)
             .build()
         val config = File.createTempFile("browser-prefs-", ".yaml", context.noBackupFilesDir)
         try {
-            val modePrefs = when {
-                !privatePage -> "  privacy.trackingprotection.emailtracking.enabled: false"
-                isDebuggable(context) -> "  urlclassifier.features.socialtracking.blacklistHosts: localhost"
-                else -> ""
+            val fixturePrefs = if (privatePage && isDebuggable(context)) {
+                "\n  urlclassifier.features.socialtracking.blacklistHosts: localhost"
+            } else {
+                ""
             }
-            config.writeText("$STARTUP_PREFS\n$modePrefs\n")
+            config.writeText("$STARTUP_PREFS$fixturePrefs\n")
             val builder = GeckoRuntimeSettings.Builder()
                 .configFilePath(config.absolutePath)
                 .contentBlocking(if (privatePage) strictTrackingSettings() else standard)

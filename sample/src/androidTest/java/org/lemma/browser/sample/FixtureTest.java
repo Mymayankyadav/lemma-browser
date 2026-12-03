@@ -36,6 +36,7 @@ import org.lemma.browser.core.LookupPrototypeControl;
 import org.lemma.browser.core.LookupPrototypeLifecycleFixture;
 import org.lemma.browser.core.LookupPrototypeOpenResult;
 import org.lemma.browser.core.LookupPrototypeSession;
+import org.lemma.browser.core.PersonalTrackingFixture;
 import org.lemma.browser.core.ProfileManager;
 
 @SuppressWarnings("deprecation")
@@ -62,7 +63,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             connection.disconnect();
         }
 
-        MainActivity activity = getActivity();
+        awaitCatalogueTitle(getActivity());
+    }
+
+    private void awaitCatalogueTitle(MainActivity activity) {
         AtomicReference<String> title = new AtomicReference<>();
         long deadline = SystemClock.elapsedRealtime() + 180000;
         do {
@@ -71,6 +75,27 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             SystemClock.sleep(250);
         } while (SystemClock.elapsedRealtime() < deadline);
         assertEquals("Gecko did not load the catalogue", "Lemma browser fixture", title.get());
+    }
+
+    public void testB6PersonalUsesPinnedRecommendedTrackingDefaults() throws Exception {
+        MainActivity activity = getActivity();
+        awaitCatalogueTitle(activity);
+        CountDownLatch read = new CountDownLatch(1);
+        AtomicReference<String> mismatch = new AtomicReference<>();
+        getInstrumentation().runOnMainSync(() -> PersonalTrackingFixture.checkConfiguredPreferences(detail -> {
+            mismatch.set(detail);
+            read.countDown();
+            return Unit.INSTANCE;
+        }));
+        assertTrue("Timed out reading the personal Gecko policy", read.await(60, TimeUnit.SECONDS));
+        assertNull(mismatch.get());
+
+        var profiles = new ProfileManager(activity);
+        PageOpener<BrowserPage> personal = (url, onTitle) ->
+                show(activity, profiles.openPersonal(activity, url, onTitle));
+        closeOnMain(openAndExpect(personal, "social", "social-allowed"));
+        assertEquals("Reading personal settings started AI lookup", -1, lookupPid(activity));
+        Log.i("LemmaB6", "personal_recommended=effective_native_prefs social_cookies_classified social_script_allowed");
     }
 
     public void testB6ContextsKeepSeparateCookies() throws Exception {
