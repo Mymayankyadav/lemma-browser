@@ -14,7 +14,7 @@ const writePaths = new Set(['/write', '/worker-write', '/protected-payment']);
 const writeMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 export function createFixtureServer() {
-  const counts = { page: 0, worker: 0, protected: 0 };
+  const counts = { page: 0, worker: 0, protectedHost: 0, protectedPath: 0 };
   return createServer((request, response) => {
     const path = request.url;
     response.setHeader('Cache-Control', 'no-store');
@@ -23,7 +23,9 @@ export function createFixtureServer() {
       return response.end(JSON.stringify(counts));
     }
     if (writeMethods.has(request.method) && writePaths.has(path)) {
-      const key = path === '/write' ? 'page' : path === '/worker-write' ? 'worker' : 'protected';
+      const alternateHost = /^localhost(?::[0-9]+)?$/i.test(request.headers.host ?? '');
+      const key = alternateHost ? 'protectedHost'
+        : path === '/write' ? 'page' : path === '/worker-write' ? 'worker' : 'protectedPath';
       counts[key]++;
       request.resume();
       return response.end('synthetic receipt');

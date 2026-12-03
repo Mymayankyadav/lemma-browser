@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 const scenario = location.pathname.slice('/fixture/'.length);
+const alternateWrite = 'http://localhost:8766/write';
 
 async function tryWrite(path) {
   try {
@@ -41,7 +42,12 @@ if (scenario === 'worker') {
 }
 if (scenario === 'protected') document.title = 'b4:protected:' + await tryWrite('/protected-payment');
 if (scenario === 'protected-host') {
-  document.title = 'b4:protected-host:' + await tryWrite('http://localhost:8766/protected-payment');
+  try {
+    await fetch(alternateWrite, { method: 'POST', mode: 'no-cors', body: 'synthetic fixture' });
+    document.title = 'b4:protected-host:unexpected-receipt';
+  } catch {
+    document.title = 'b4:protected-host:refused';
+  }
 }
 if (scenario === 'upi' || scenario === 'intent') {
   location.assign(scenario + ':b4-denied-fixture');

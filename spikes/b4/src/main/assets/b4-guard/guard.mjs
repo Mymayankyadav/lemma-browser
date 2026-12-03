@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 export const FIXTURE_ORIGIN = 'http://127.0.0.1:8766';
+export const PROTECTED_ORIGIN = 'http://localhost:8766';
 export const NATIVE_APP = 'lemmaB4';
 export const DECISION_MS = 600;
 
@@ -34,14 +35,27 @@ function attribution(details) {
 }
 
 export function createGuard(requestDecision, {
-  timeout = DECISION_MS, now = () => performance.now(),
+  timeout = DECISION_MS, now = () => performance.now(), reportBlocked = () => {},
 } = {}) {
   let pending = false;
   let sequence = 0;
 
   return async function guard(details) {
     const url = parseUrl(details.url);
-    if (!url || url.origin !== FIXTURE_ORIGIN || url.search || url.hash) return CANCEL;
+    if (!url || url.search || url.hash) return CANCEL;
+    if (details.method === 'POST' && attribution(details)) {
+      const host = url.origin === PROTECTED_ORIGIN && url.pathname === '/write';
+      const path = url.origin === FIXTURE_ORIGIN && url.pathname === '/protected-payment';
+      if (host || path) {
+        try {
+          reportBlocked(host ? 'protected-host' : 'protected-path');
+        } catch {
+          // A fixture diagnostic never controls the enforcement decision.
+        }
+        return CANCEL;
+      }
+    }
+    if (url.origin !== FIXTURE_ORIGIN) return CANCEL;
 
     const method = details.method;
     if (method === 'GET' || method === 'HEAD') {
@@ -77,12 +91,65 @@ export function createGuard(requestDecision, {
   };
 }
 
-export function installGuard(api) {
+export function installGuard(api, { retry = reconnect => setTimeout(reconnect, 250) } = {}) {
+  let generation = null;
   const send = message => api.runtime.sendNativeMessage(NATIVE_APP, message);
-  const guard = createGuard(send);
-  api.webRequest.onBeforeRequest.addListener(guard, {
+  const guard = createGuard(async message => {
+    const current = generation;
+    if (current === null) return null;
+    const reply = await send({ ...message, generation: current });
+    return generation === current ? reply : null;
+  }, {
+    reportBlocked(reason) {
+      if (generation !== null) {
+        const message = { type: 'fixture-blocked', reason, generation };
+        void Promise.resolve().then(() => send(message)).catch(() => {});
+      }
+    },
+  });
+  api.webRequest.onBeforeRequest.addListener(details => generation === null ? CANCEL : guard(details), {
     urls: ['http://127.0.0.1/*', 'http://localhost/*'],
   }, ['blocking']);
-  // The host opens its fixture page only after receiving this registration signal.
-  void Promise.resolve().then(() => send({ type: 'ready' })).catch(() => {});
+
+  // The background listener lives across hosts. Each host must get its own acknowledgement.
+  function connect() {
+    let port;
+    try {
+      port = api.runtime.connectNative(NATIVE_APP);
+    } catch {
+      retry(connect);
+      return;
+    }
+    let connected = true;
+    let latest = 0;
+    const disconnect = () => {
+      if (!connected) return;
+      connected = false;
+      generation = null;
+      retry(connect);
+    };
+    function post(message) {
+      try {
+        port.postMessage(message);
+      } catch {
+        disconnect();
+      }
+    }
+    port.onDisconnect.addListener(disconnect);
+    port.onMessage.addListener(message => {
+      if (!connected || !message || typeof message !== 'object' || Object.keys(message).length !== 2 ||
+          typeof message.generation !== 'string' || !/^[1-9][0-9]{0,11}$/.test(message.generation)) return;
+      if (message.type === 'retire') {
+        if (generation === message.generation) generation = null;
+        return;
+      }
+      const incoming = Number(message.generation);
+      if (message.type !== 'probe' || incoming < latest || (incoming === latest && generation === null)) return;
+      latest = incoming;
+      generation = message.generation;
+      post({ type: 'ready', generation });
+    });
+    post({ type: 'listener-registered' });
+  }
+  connect();
 }

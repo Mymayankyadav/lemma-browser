@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.b4;
 
+import android.content.Intent;
 import android.os.SystemClock;
 import android.test.ActivityInstrumentationTestCase2;
 import android.util.Log;
@@ -20,11 +21,11 @@ public final class RequestGuardTest extends ActivityInstrumentationTestCase2<Gua
 
     public void testOwnedFixtureRequestsAndNavigation() throws Exception {
         GuardActivity activity = getActivity();
-        await(activity::ready, "built-in background registration", 60_000);
+        await(activity::ready, "per-host background acknowledgement", 60_000);
         JSONObject before = stats();
         int page = before.getInt("page");
         int worker = before.getInt("worker");
-        int protectedCount = before.getInt("protected");
+        assertNoProtectedReceipts(before);
 
         open(activity, "page");
         GuardActivity.Pending first = request(activity);
@@ -33,6 +34,7 @@ public final class RequestGuardTest extends ActivityInstrumentationTestCase2<Gua
         assertEquals("tab", first.source);
         SystemClock.sleep(40);
         assertEquals("HTTP origin must not see the pending write", page, stats().getInt("page"));
+        assertFalse(onUi(() -> activity.decide("wrong-id", true)));
         long releasedAt = SystemClock.elapsedRealtime();
         assertTrue(onUi(() -> activity.decide(first.id, true)));
         title(activity, "b4:page:accepted");
@@ -55,13 +57,8 @@ public final class RequestGuardTest extends ActivityInstrumentationTestCase2<Gua
         Log.i("LemmaB4Fixture", "timeout-to-refused-page-ms=" + (SystemClock.elapsedRealtime() - expired.receivedAt));
         assertEquals(page + 1, stats().getInt("page"));
 
-        int requests = onUi(activity::receivedCount);
-        for (String scenario : new String[] {"protected", "protected-host"}) {
-            open(activity, scenario);
-            title(activity, "b4:" + scenario + ":refused");
-            assertEquals(requests, (int) onUi(activity::receivedCount));
-            assertEquals(protectedCount, stats().getInt("protected"));
-        }
+        assertProtectedDestination(activity, "protected", 1, 0);
+        assertProtectedDestination(activity, "protected-host", 1, 1);
 
         open(activity, "worker");
         GuardActivity.Pending fromWorker = request(activity);
@@ -78,6 +75,53 @@ public final class RequestGuardTest extends ActivityInstrumentationTestCase2<Gua
             open(activity, scheme);
             await(() -> scheme.equals(activity.lastDeniedScheme()), scheme + " navigation denial", 5_000);
         }
+    }
+
+    public void testWarmReopenKeepsOwnedFixtureGuarded() throws Exception {
+        GuardActivity first = getActivity();
+        await(first::ready, "first per-host background acknowledgement", 60_000);
+        String firstGeneration = onUi(first::readyGeneration);
+        int page = stats().getInt("page");
+        getInstrumentation().runOnMainSync(first::finish);
+        await(first::closed, "first fixture host destruction", 8_000);
+        assertFalse(onUi(first::ready));
+
+        Intent launch = new Intent(getInstrumentation().getTargetContext(), GuardActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        GuardActivity reopened = (GuardActivity) getInstrumentation().startActivitySync(launch);
+        try {
+            assertNotSame(first, reopened);
+            await(reopened::ready, "warm per-host background acknowledgement", 8_000);
+            assertFalse(firstGeneration.equals(onUi(reopened::readyGeneration)));
+            open(reopened, "refuse");
+            GuardActivity.Pending write = request(reopened);
+            assertEquals(page, stats().getInt("page"));
+            assertTrue(onUi(() -> reopened.decide(write.id, false)));
+            title(reopened, "b4:refuse:refused");
+            assertEquals("Warm reopen must not release a refused write", page, stats().getInt("page"));
+            assertNoProtectedReceipts(stats());
+            Log.i("LemmaB4Fixture", "warm-reopen=refused-without-receipt");
+        } finally {
+            getInstrumentation().runOnMainSync(reopened::finish);
+            await(reopened::closed, "reopened fixture host destruction", 8_000);
+        }
+    }
+
+    private void assertProtectedDestination(GuardActivity activity, String scenario, int path, int host)
+            throws Exception {
+        int requests = onUi(activity::receivedCount);
+        open(activity, scenario);
+        title(activity, "b4:" + scenario + ":refused");
+        await(() -> activity.protectedPathBlocks() == path && activity.protectedHostBlocks() == host,
+                scenario + " independent request-listener denial", 8_000);
+        assertEquals(requests, (int) onUi(activity::receivedCount));
+        assertNoProtectedReceipts(stats());
+        Log.i("LemmaB4Fixture", scenario + "=listener-denied-without-receipt");
+    }
+
+    private static void assertNoProtectedReceipts(JSONObject stats) throws Exception {
+        assertEquals("Protected path received a write", 0, stats.getInt("protectedPath"));
+        assertEquals("Protected host received a write", 0, stats.getInt("protectedHost"));
     }
 
     private void open(GuardActivity activity, String scenario) {

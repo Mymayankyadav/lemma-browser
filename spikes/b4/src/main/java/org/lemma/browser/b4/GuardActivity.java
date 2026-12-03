@@ -13,21 +13,21 @@ import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoView;
-import org.mozilla.geckoview.WebExtension;
 
 /** Owned fixture host. It has no intent filter or external navigation delegate. */
 public final class GuardActivity extends Activity {
-    private static final String EXTENSION_ID = "b4-guard@lemma.invalid";
-    private static final String NATIVE_APP = "lemmaB4";
     private static final int DECISION_MS = 600;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private GeckoSession session;
     private GeckoView view;
-    private WebExtension extension;
+    private GuardBridge bridge;
+    private String readyGeneration;
     private Pending pending;
     private String lastDeniedScheme;
     private int receivedCount;
+    private int protectedHostBlocks;
+    private int protectedPathBlocks;
     private boolean closed;
 
     static final class Pending {
@@ -52,34 +52,15 @@ public final class GuardActivity extends Activity {
         view = new GeckoView(this);
         setContentView(view);
 
-        GeckoRuntime runtime = GeckoRuntime.getDefault(getApplicationContext());
-        runtime.getWebExtensionController()
-                .ensureBuiltIn("resource://android/assets/b4-guard/", EXTENSION_ID)
-                .accept(installed -> {
-                    if (closed) return;
-                    extension = installed;
-                    installed.setMessageDelegate(new WebExtension.MessageDelegate() {
-                        @Override
-                        public GeckoResult<Object> onMessage(String nativeApp, Object raw,
-                                                             WebExtension.MessageSender sender) {
-                            return receive(runtime, nativeApp, raw, sender);
-                        }
-                    }, NATIVE_APP);
-                }, error -> {
-                    if (!closed) setTitle("b4:extension-unavailable");
-                });
+        bridge = GuardBridge.forRuntime(GeckoRuntime.getDefault(getApplicationContext()));
+        bridge.attach(this);
     }
 
-    private GeckoResult<Object> receive(GeckoRuntime runtime, String nativeApp, Object raw,
-                                        WebExtension.MessageSender sender) {
-        if (closed || !NATIVE_APP.equals(nativeApp) || !EXTENSION_ID.equals(sender.webExtension.id)
-                || sender.environmentType != WebExtension.MessageSender.ENV_TYPE_EXTENSION
-                || sender.session != null || !(raw instanceof JSONObject message)) {
-            return GeckoResult.fromValue(null);
-        }
-
-        if ("ready".equals(message.opt("type")) && message.length() == 1) {
-            if (session == null) openFixtureSession(runtime);
+    GeckoResult<Object> receive(JSONObject message) {
+        if (!ready()) return GeckoResult.fromValue(null);
+        if ("fixture-blocked".equals(message.opt("type")) && message.length() == 3) {
+            if ("protected-host".equals(message.opt("reason"))) protectedHostBlocks++;
+            if ("protected-path".equals(message.opt("reason"))) protectedPathBlocks++;
             return GeckoResult.fromValue(null);
         }
 
@@ -87,7 +68,7 @@ public final class GuardActivity extends Activity {
         Object method = message.opt("method");
         Object target = message.opt("target");
         Object source = message.opt("source");
-        if (session == null || pending != null || message.length() != 6
+        if (pending != null || message.length() != 7
                 || !"request".equals(message.opt("type"))
                 || !(id instanceof String requestId) || !requestId.matches("[0-9]{1,12}")
                 || !NavigationPolicy.FIXTURE_ORIGIN.equals(message.opt("origin"))
@@ -109,11 +90,13 @@ public final class GuardActivity extends Activity {
                 || "PATCH".equals(method) || "DELETE".equals(method);
     }
 
-    private void openFixtureSession(GeckoRuntime runtime) {
+    void openFixtureSession(GeckoRuntime runtime, String generation) {
+        if (closed || session != null) return;
         session = new GeckoSession();
         session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
             @Override
             public GeckoResult<AllowOrDeny> onLoadRequest(GeckoSession session, LoadRequest request) {
+                if (session != GuardActivity.this.session || closed) return GeckoResult.fromValue(AllowOrDeny.DENY);
                 if (NavigationPolicy.allows(request.uri)) {
                     return GeckoResult.fromValue(AllowOrDeny.ALLOW);
                 }
@@ -130,23 +113,28 @@ public final class GuardActivity extends Activity {
         session.setContentDelegate(new GeckoSession.ContentDelegate() {
             @Override
             public void onTitleChange(GeckoSession session, String title) {
-                if (title != null) setTitle(title);
+                if (session == GuardActivity.this.session && title != null) setTitle(title);
             }
         });
         session.open(runtime);
         view.setSession(session);
+        readyGeneration = generation;
         session.loadUri(NavigationPolicy.FIXTURE_ORIGIN + "/");
     }
 
     // Package-private only, used by the instrumentation on its owned fixture session.
-    boolean ready() { return session != null; }
+    boolean ready() { return readyGeneration != null; }
+    String readyGeneration() { return readyGeneration; }
+    int protectedHostBlocks() { return protectedHostBlocks; }
+    int protectedPathBlocks() { return protectedPathBlocks; }
+    boolean closed() { return closed; }
     Pending pending() { return pending; }
     int receivedCount() { return receivedCount; }
     String lastDeniedScheme() { return lastDeniedScheme; }
 
     void openFixture(String scenario) {
         String url = NavigationPolicy.FIXTURE_ORIGIN + "/fixture/" + scenario;
-        if (session == null || !NavigationPolicy.allows(url)) throw new IllegalStateException("Fixture unavailable");
+        if (!ready() || !NavigationPolicy.allows(url)) throw new IllegalStateException("Fixture unavailable");
         if (pending != null) finish(pending, false);
         session.loadUri(url);
     }
@@ -159,7 +147,7 @@ public final class GuardActivity extends Activity {
     private boolean finish(Pending request, boolean allow) {
         if (pending != request) return false;
         pending = null;
-        boolean authorized = allow && !closed && SystemClock.elapsedRealtime() - request.receivedAt < DECISION_MS;
+        boolean authorized = allow && ready() && SystemClock.elapsedRealtime() - request.receivedAt < DECISION_MS;
         try {
             request.answer.complete(new JSONObject().put("type", "decision")
                     .put("id", request.id).put("allow", authorized));
@@ -170,15 +158,22 @@ public final class GuardActivity extends Activity {
         return !allow || authorized;
     }
 
+    void closeFixtureSession() {
+        readyGeneration = null;
+        if (pending != null) finish(pending, false);
+        if (session != null) {
+            GeckoSession current = session;
+            session = null;
+            view.releaseSession();
+            current.close();
+        }
+    }
+
     @Override
     protected void onDestroy() {
         closed = true;
-        if (pending != null) finish(pending, false);
-        if (extension != null) extension.setMessageDelegate(null, NATIVE_APP);
-        if (session != null) {
-            view.releaseSession();
-            session.close();
-        }
+        bridge.detach(this);
+        closeFixtureSession();
         super.onDestroy();
     }
 }

@@ -16,18 +16,89 @@ const pageRequest = {
 };
 const reply = (message, allow = true) => ({ type: 'decision', id: message.id, allow });
 
-test('registers a blocking listener on only the two fixture hosts before notifying the native host', async () => {
+function deferred() {
+  let resolve;
+  const promise = new Promise(complete => { resolve = complete; });
+  return { promise, resolve };
+}
+
+test('registers one listener and answers each host on the persistent native port', async () => {
   const calls = [];
+  const ports = [];
+  const retries = [];
+  const decisions = [];
+  const createPort = () => {
+    const port = {
+      onMessage: { addListener: handler => { port.message = handler; } },
+      onDisconnect: { addListener: handler => { port.disconnect = handler; } },
+      postMessage: message => calls.push(['port', message]),
+    };
+    ports.push(port);
+    return port;
+  };
   installGuard({
     webRequest: { onBeforeRequest: { addListener: (...args) => calls.push(args) } },
-    runtime: { sendNativeMessage: (...args) => calls.push(args) },
-  });
-  await Promise.resolve();
+    runtime: {
+      connectNative(name) {
+        calls.push(['connect', name]);
+        return createPort();
+      },
+      sendNativeMessage(name, message) {
+        assert.equal(name, NATIVE_APP);
+        const decision = deferred();
+        decisions.push({ message, decision });
+        return decision.promise;
+      },
+    },
+  }, { retry: reconnect => retries.push(reconnect) });
   const [handler, filter, options] = calls[0];
   assert.equal(typeof handler, 'function');
   assert.deepEqual(filter, { urls: ['http://127.0.0.1/*', 'http://localhost/*'] });
   assert.deepEqual(options, ['blocking']);
-  assert.deepEqual(calls[1], [NATIVE_APP, { type: 'ready' }]);
+  assert.deepEqual(calls[1], ['connect', NATIVE_APP]);
+  assert.deepEqual(calls[2], ['port', { type: 'listener-registered' }]);
+  assert.deepEqual(await handler(pageRequest), { cancel: true }, 'write before the first host probe');
+  assert.deepEqual(await handler({ url: FIXTURE_ORIGIN + '/', method: 'GET' }), { cancel: true });
+  assert.equal(decisions.length, 0);
+
+  const probe = generation => ({ type: 'probe', generation });
+  ports[0].message(probe('unexpected'));
+  assert.equal(calls.length, 3);
+  ports[0].message(probe('1'));
+  ports[0].message(probe('1'));
+  assert.deepEqual(calls.slice(3), [
+    ['port', { type: 'ready', generation: '1' }],
+    ['port', { type: 'ready', generation: '1' }],
+  ]);
+
+  const first = handler(pageRequest);
+  await Promise.resolve();
+  assert.equal(decisions[0].message.generation, '1');
+  ports[0].message({ type: 'retire', generation: '1' });
+  ports[0].message(probe('1'));
+  assert.deepEqual(await handler({ url: FIXTURE_ORIGIN + '/', method: 'GET' }), { cancel: true });
+  ports[0].message(probe('2'));
+  ports[0].message({ type: 'retire', generation: '1' });
+  decisions[0].decision.resolve(reply(decisions[0].message));
+  assert.deepEqual(await first, { cancel: true }, 'approval for the closed host is stale');
+  const second = handler(pageRequest);
+  await Promise.resolve();
+  assert.equal(decisions[1].message.generation, '2');
+  decisions[1].decision.resolve(reply(decisions[1].message));
+  assert.deepEqual(await second, { cancel: false });
+
+  ports[0].disconnect();
+  ports[0].disconnect();
+  assert.equal(retries.length, 1);
+  assert.deepEqual(await handler(pageRequest), { cancel: true }, 'disconnected host cannot approve');
+  retries.pop()();
+  ports[0].message(probe('99'));
+  assert.deepEqual(await handler(pageRequest), { cancel: true }, 'stale port cannot announce readiness');
+  ports[1].message(probe('3'));
+  assert.deepEqual(
+    calls.at(-1), ['port', { type: 'ready', generation: '3' }],
+  );
+  assert.equal(calls.filter(([name]) => typeof name === 'function').length, 1);
 });
 
 test('a fixture write is held before native approval and reaches a loopback server once afterward', async t => {
@@ -36,8 +107,8 @@ test('a fixture write is held before native approval and reaches a loopback serv
   await once(server, 'listening');
   const origin = 'http://127.0.0.1:' + server.address().port;
   const stats = async () => (await fetch(origin + '/stats')).json();
-  const asked = Promise.withResolvers();
-  const permission = Promise.withResolvers();
+  const asked = deferred();
+  const permission = deferred();
   const guard = createGuard(message => {
     asked.resolve(message);
     return permission.promise;
@@ -51,28 +122,45 @@ test('a fixture write is held before native approval and reaches a loopback serv
     type: 'request', id: '1', origin: FIXTURE_ORIGIN, method: 'POST', target: 'page', source: 'tab',
   });
   await sleep(45);
-  assert.deepEqual(await stats(), { page: 0, worker: 0, protected: 0 });
+  assert.deepEqual(await stats(), { page: 0, worker: 0, protectedHost: 0, protectedPath: 0 });
   assert.deepEqual(await guard(pageRequest), { cancel: true }, 'one pending decision at a time');
   const released = performance.now();
   permission.resolve(reply(request));
   assert.equal((await write)?.status, 200);
-  assert.deepEqual(await stats(), { page: 1, worker: 0, protected: 0 });
+  assert.deepEqual(await stats(), { page: 1, worker: 0, protectedHost: 0, protectedPath: 0 });
   t.diagnostic('held ' + Math.round(released - began) + ' ms, loopback receipt after ' +
     Math.round(performance.now() - released) + ' ms; handler harness, not Gecko timing');
 });
 
-test('blocks modeled payment even before asking the native host', async () => {
-  let asked = 0;
-  const guard = createGuard(message => { asked++; return reply(message); });
-  for (const url of [FIXTURE_ORIGIN + '/protected-payment', 'http://localhost:8766/protected-payment',
-    'http://localhost:8766/write',
-    'upi:b4-denied-fixture', 'intent:b4-denied-fixture', FIXTURE_ORIGIN + '/write?extra=1']) {
-    for (const method of ['GET', 'POST']) {
-      assert.deepEqual(await guard({ ...pageRequest, url, method }), { cancel: true }, url);
-    }
+test('separately blocks the protected path and alternate host with no loopback write receipts', async t => {
+  const server = createFixtureServer().listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const blocked = [];
+  const asked = [];
+  const guard = createGuard(message => {
+    asked.push(message);
+    return reply(message);
+  }, { reportBlocked: reason => blocked.push(reason) });
+  for (const [url, path, reason] of [
+    [FIXTURE_ORIGIN + '/protected-payment', '/protected-payment', 'protected-path'],
+    ['http://localhost:8766/write', '/write', 'protected-host'],
+  ]) {
+    const decision = await guard({ ...pageRequest, url });
+    if (!decision.cancel) await fetch(origin + path, { method: 'POST' });
+    assert.deepEqual(decision, { cancel: true });
+    assert.equal(blocked.at(-1), reason);
+  }
+  assert.deepEqual(blocked, ['protected-path', 'protected-host']);
+  assert.deepEqual(await (await fetch(origin + '/stats')).json(),
+    { page: 0, worker: 0, protectedHost: 0, protectedPath: 0 });
+  assert.deepEqual(asked, [], 'protected cases never ask native for authorization');
+
+  for (const url of ['upi:b4-denied-fixture', 'intent:b4-denied-fixture', FIXTURE_ORIGIN + '/write?extra=1']) {
+    assert.deepEqual(await guard({ ...pageRequest, url }), { cancel: true }, url);
   }
   assert.deepEqual(await guard({ url: FIXTURE_ORIGIN + '/', method: 'GET' }), { cancel: false });
-  assert.equal(asked, 0, 'protected checks never ask native to authorize');
 });
 
 test('accepts worker-origin evidence without treating an absent tab as proof of ownership', async () => {
@@ -112,7 +200,7 @@ test('denies explicit refusal, bridge errors, and malformed or mismatched replie
 
 test('bounds the wait and ignores a late affirmative native response', async t => {
   assert.equal(DECISION_MS, 600);
-  const permission = Promise.withResolvers();
+  const permission = deferred();
   let request;
   const guard = createGuard(message => {
     request = message;

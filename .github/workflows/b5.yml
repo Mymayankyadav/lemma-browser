@@ -72,6 +72,10 @@ jobs:
           PYTEST
           git rev-parse HEAD >evidence/source.txt
           sha256sum sample/build/outputs/apk/debug/*.apk browser-core/build/outputs/aar/*-debug.aar >evidence/checksums.sha256
+          bash spikes/b4/test/native-ci.sh
+      - name: Retain matched dependency verification evidence
+        if: failure()
+        run: python3 spikes/b4/test/dependency-evidence.py
       - name: Archive B5 evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -88,3 +92,9 @@ jobs:
             sample/build/outputs/androidTest-results/connected/**/*.xml
             browser-core/build/reports/lint-results-debug.*
             sample/build/reports/lint-results-debug.*
+            evidence/b4-source.txt
+            evidence/b4-native.log
+            evidence/b4-counters.json
+            evidence/b4-instrumentation.xml
+            evidence/b4-checksums.sha256
+            evidence/b4-dependency.txt
