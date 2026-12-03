@@ -10,6 +10,7 @@ import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -46,13 +47,14 @@ internal class B3InputFixture private constructor(
             PointF(70 * density, 197 * density)
         }
         tap("open-fixture", fixtureLink)
-        val initial = frame("fixture state") { it.event("script") != null }
+        val initial = frame("rendered fixture state") { it.dom.getBoolean("rendered") && it.event("script") != null }
         check(initial.event("script")?.getBoolean("trusted") == false) { "Script control must be untrusted" }
         check(initial.dom.getInt("taps") == 0 && !initial.dom.getBoolean("menu")) { "Fixture must start untouched" }
         check(onUi { commitConnection(initial) == null }) { "An unfocused editor must refuse input" }
         check(onUi { point(initial, "second") == null }) { "A closed choice must refuse input" }
         Log.i(TAG, "actor=fixture-test refused=unfocused-editor,closed-choice")
 
+        SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout().toLong())
         tap("tap-counter", requirePoint(initial, "target"))
         val tapped = frame("counter click") { it.dom.getInt("taps") == 1 && it.event("tap") != null }
 
@@ -110,7 +112,9 @@ internal class B3InputFixture private constructor(
     }
 
     private fun requirePoint(frame: Frame, element: String, fraction: Float = 0.5f): PointF = onUi {
-        checkNotNull(point(frame, element, fraction)) { "Fixture rectangle unavailable for $element" }
+        checkNotNull(point(frame, element, fraction)) {
+            "Fixture rectangle unavailable for $element in ${view.width}x${view.height}: ${frame.dom}"
+        }
     }
 
     private fun point(frame: Frame, element: String, fraction: Float = 0.5f): PointF? {
@@ -126,7 +130,8 @@ internal class B3InputFixture private constructor(
             frame.dom.getDouble("offsetY") != 0.0 || width <= 0 || height <= 0 || bounds.isEmpty ||
             bounds.left < 0 || bounds.top < 0 || bounds.right > width || bounds.bottom > height
         ) return null
-        val pixelsPerCss = view.width / width
+        val pixelsPerCss = frame.dom.getDouble("density").toFloat()
+        if (pixelsPerCss <= 0 || kotlin.math.abs(width * pixelsPerCss - view.width) > pixelsPerCss) return null
         return PointF(bounds.centerX() * pixelsPerCss, (bounds.top + bounds.height() * fraction) * pixelsPerCss)
     }
 
@@ -154,10 +159,14 @@ internal class B3InputFixture private constructor(
 
     private fun touch(down: Long, action: Int, point: PointF) {
         check(ownedViewVisible() && pointInView(point)) { "Fixture view lost focus or bounds during gesture" }
-        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, point.x, point.y, 0)
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+            point.x + location[0], point.y + location[1], 0)
+        event.offsetLocation(-location[0].toFloat(), -location[1].toFloat())
         event.source = InputDevice.SOURCE_TOUCHSCREEN
         try {
-            check(view.onTouchEvent(event)) { "The owned fixture view refused action $action" }
+            check(view.dispatchTouchEvent(event)) { "The owned fixture view refused action $action" }
         } finally {
             event.recycle()
         }
@@ -182,7 +191,11 @@ internal class B3InputFixture private constructor(
             onUi(sample)?.let { return it }
             SystemClock.sleep(80)
         } while (SystemClock.elapsedRealtime() < deadline)
-        error("Timed out waiting for $description. Last activity title: ${onUi { activity.title }}")
+        val observed = onUi {
+            if (::view.isInitialized) "view=${view.width}x${view.height} title=${activity.title}"
+            else "title=${activity.title}"
+        }
+        error("Timed out waiting for $description. Last activity state: $observed")
     }
 
     private fun <T> onUi(action: () -> T): T {

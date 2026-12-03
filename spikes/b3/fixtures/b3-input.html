@@ -34,6 +34,8 @@
   const ids = ['target', 'field', 'menu', 'disclosure', 'choices', 'second', 'scroll'];
   const els = Object.fromEntries(ids.map(id => [id, document.getElementById(id)]));
   let taps = 0;
+  let rendered = false;
+  let lastPointer = null;
   const events = {};
   let pending = false;
   function report() {
@@ -47,10 +49,10 @@
         return [id, [r.left, r.top, r.right, r.bottom].map(v => Math.round(v * 10) / 10)];
       }));
       document.title = 'B3:' + JSON.stringify({
-        page: 'b3-input', width: viewport.width, height: viewport.height,
+        page: 'b3-input', rendered, width: viewport.width, height: viewport.height, density: devicePixelRatio,
         scale: viewport.scale, offsetX: viewport.offsetLeft, offsetY: viewport.offsetTop,
         rects, taps, focus: document.activeElement.id, value: els.field.value,
-        menu: els.menu.open, choice: els.choices.value, scroll: els.scroll.scrollTop, events
+        menu: els.menu.open, choice: els.choices.value, scroll: els.scroll.scrollTop, lastPointer, events
       });
     });
   }
@@ -66,9 +68,16 @@
   els.menu.addEventListener('toggle', report);
   document.addEventListener('focusin', report);
   document.addEventListener('focusout', report);
+  document.addEventListener('pointerdown', event => {
+    lastPointer = [event.target.id, event.clientX, event.clientY];
+    report();
+  }, {capture: true});
   visualViewport.addEventListener('resize', report);
   visualViewport.addEventListener('scroll', report);
   document.addEventListener('fixture-control', event => observe('script', event));
   document.dispatchEvent(new Event('fixture-control'));
-  report();
+  window.addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => {
+    rendered = true;
+    report();
+  })), {once: true});
 </script>
