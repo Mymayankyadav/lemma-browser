@@ -15,6 +15,7 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import org.json.JSONObject
+import org.mozilla.geckoview.GeckoView
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
@@ -26,6 +27,7 @@ internal class B3InputFixture private constructor(
         private const val TAG = "LemmaB3"
         private const val FIXTURE_TEXT = "sample green"
         private const val PREFIX = "B3:"
+        private const val FIXTURE_URL = "http://127.0.0.1:8765/b3-input.html"
         private const val WAIT_MS = 12_000L
 
         @JvmStatic
@@ -34,7 +36,7 @@ internal class B3InputFixture private constructor(
         }
     }
 
-    private lateinit var view: View
+    private lateinit var view: GeckoView
 
     private fun exercise() {
         await("catalogue starts in a focused window", 180_000) {
@@ -73,7 +75,8 @@ internal class B3InputFixture private constructor(
             it.dom.getString("choice") == "green" && it.event("select") != null
         }
 
-        tap("focus-synthetic-field", requirePoint(selected, "field"))
+        val dropdown = exerciseDropdown(selected)
+        tap("focus-synthetic-field", requirePoint(dropdown, "field"))
         val focused = frame("synthetic field focused") { it.dom.getString("focus") == "field" }
         val connection = await("Gecko input connection available") { commitConnection(focused) }
         val handler = onUi { connection.handler ?: view.handler }
@@ -87,6 +90,7 @@ internal class B3InputFixture private constructor(
         check(typed.dom.getInt("taps") == 1)
         check(typed.dom.getString("choice") == "green")
         check(typed.dom.getDouble("scroll") > 30)
+        check(typed.dom.getString("dropdown") == "green" && typed.dom.getInt("dropdownChanges") == 1)
         for ((operation, type) in mapOf(
             "tap" to "click", "scroll" to "scroll", "menu" to "click", "select" to "change", "type" to "input",
         )) {
@@ -99,21 +103,57 @@ internal class B3InputFixture private constructor(
         Log.i(TAG, "fixture_dom script_control_trusted=false taps=1 selected=green text_match=true scroll_css=${typed.dom.getDouble("scroll")}")
     }
 
+    private fun exerciseDropdown(initial: Frame): Frame {
+        check(initial.hasUnchangedDropdown())
+        val session = onUi { checkNotNull(view.session) }
+        val prompt = B3ChoiceFixture(activity, session) { currentFrame() != null && view.session === session }
+        val previous = onUi { session.promptDelegate.also { session.promptDelegate = prompt } }
+        try {
+            tap("open-dropdown-for-cancel", requirePoint(initial, "dropdown"))
+            await("focused fixture dropdown dialog") { Unit.takeIf { prompt.hasFocusedDialog() } }
+            onUi { prompt.cancel() }
+            val canceled = frame("unchanged dropdown after cancel") { ownedViewVisible() && it.hasUnchangedDropdown() }
+
+            tap("open-dropdown-for-selection", requirePoint(canceled, "dropdown"))
+            await("focused fixture dropdown dialog after reopening") { Unit.takeIf { prompt.hasFocusedDialog() } }
+            onUi { prompt.chooseGreen() }
+            val selected = frame("HTML dropdown value and change event") {
+                ownedViewVisible() && it.dom.getString("dropdown") == "green" &&
+                    it.dom.getInt("dropdownChanges") == 1 && it.event("dropdown")?.getString("type") == "change"
+            }
+            val trusted = checkNotNull(selected.event("dropdown")).getBoolean("trusted")
+            Log.i(TAG, "fixture_dom operation=dropdown value=green changes=1 event=change isTrusted=$trusted")
+            return selected
+        } finally {
+            onUi {
+                prompt.close()
+                session.promptDelegate = previous
+            }
+        }
+    }
+
     private fun commitConnection(frame: Frame): InputConnection? {
         if (frame.dom.getString("focus") != "field" || !ownedViewVisible() || !view.isFocused) return null
         return view.onCreateInputConnection(EditorInfo())
     }
 
     private fun frame(description: String, matches: (Frame) -> Boolean): Frame = await(description) {
+        currentFrame()?.takeIf(matches)
+    }
+
+    private fun currentFrame(): Frame? {
         val title = activity.title.toString()
-        if (!title.startsWith(PREFIX)) return@await null
-        Frame(JSONObject(title.removePrefix(PREFIX))).takeIf {
-            it.dom.getString("page") == "b3-input" && matches(it)
+        if (!title.startsWith(PREFIX)) return null
+        return Frame(JSONObject(title.removePrefix(PREFIX))).takeIf {
+            it.dom.getString("page") == "b3-input" && it.dom.getString("url") == FIXTURE_URL
         }
     }
 
     private class Frame(val dom: JSONObject) {
         fun event(operation: String): JSONObject? = dom.getJSONObject("events").optJSONObject(operation)
+
+        fun hasUnchangedDropdown(): Boolean =
+            dom.getString("dropdown") == "blue" && dom.getInt("dropdownChanges") == 0
     }
 
     private fun requirePoint(frame: Frame, element: String, fraction: Float = 0.5f): PointF = onUi {
@@ -182,8 +222,8 @@ internal class B3InputFixture private constructor(
     private fun pointInView(point: PointF): Boolean =
         point.x >= 0 && point.y >= 0 && point.x < view.width && point.y < view.height
 
-    private fun findGeckoView(root: View): View? {
-        if (root.javaClass.name == "org.mozilla.geckoview.GeckoView") return root
+    private fun findGeckoView(root: View): GeckoView? {
+        if (root is GeckoView) return root
         if (root is ViewGroup) {
             for (index in 0 until root.childCount) findGeckoView(root.getChildAt(index))?.let { return it }
         }
