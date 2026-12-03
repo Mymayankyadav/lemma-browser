@@ -13,6 +13,14 @@ class ProfileManager @JvmOverloads constructor(
     fun openPersonal(context: Context, uri: String, onTitle: (String) -> Unit): BrowserPage =
         BrowserPage(context, BrowserProfile.Personal, uri, onTitle)
 
+    /** Observe top-level locations without exposing the personal session to the manual shell. */
+    fun openPersonal(
+        context: Context,
+        uri: String,
+        onTitle: (String) -> Unit,
+        onLocation: (String) -> Unit,
+    ): BrowserPage = BrowserPage(context, BrowserProfile.Personal, uri, onTitle, onLocation)
+
     fun openPrivate(context: Context, uri: String, onTitle: (String) -> Unit): BrowserPage =
         BrowserPage(context, BrowserProfile.Private, uri, onTitle)
 

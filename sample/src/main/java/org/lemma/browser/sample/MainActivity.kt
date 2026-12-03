@@ -7,39 +7,37 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.Button
-import android.widget.LinearLayout
 import androidx.activity.ComponentActivity
-import org.lemma.browser.core.BrowserPage
-import org.lemma.browser.core.ProfileManager
+import org.lemma.browser.shell.ManualTabView
 
 internal const val CATALOGUE = "http://127.0.0.1:8765/"
 
 class MainActivity : ComponentActivity() {
-    private lateinit var page: BrowserPage
+    private lateinit var tray: ManualTabView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        page = ProfileManager(this).openPersonal(this, CATALOGUE) { title = it }
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+        val privateAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-        ) {
-            layout.addView(Button(this).apply {
-                setText(R.string.open_private_fixture)
-                isAllCaps = false
-                setOnClickListener {
-                    startActivity(Intent().setClassName(packageName, "org.lemma.browser.core.PrivateBrowserFixtureActivity"))
-                }
-            })
-        }
-        layout.addView(page.view, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        setContentView(layout)
+        val privateEntry: (() -> Unit)? = if (privateAvailable) {
+            { openFixture("org.lemma.browser.shell.PrivateTabsActivity") }
+        } else null
+        val b6Fixture = if (privateAvailable) listOf(Button(this).apply {
+            setText(R.string.open_private_fixture)
+            isAllCaps = false
+            setOnClickListener { openFixture("org.lemma.browser.core.PrivateBrowserFixtureActivity") }
+        }) else emptyList()
+        tray = ManualTabView.personal(this, CATALOGUE, setOf(CATALOGUE + "book.html"), privateEntry, b6Fixture)
+        setContentView(tray)
+    }
+
+    private fun openFixture(component: String) {
+        startActivity(Intent().setClassName(packageName, component))
     }
 
     override fun onDestroy() {
-        page.close()
+        if (::tray.isInitialized) tray.close()
         super.onDestroy()
     }
 }

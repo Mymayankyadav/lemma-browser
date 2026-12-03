@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell
+
+import java.io.File
+import java.io.IOException
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class PersonalTabStoreTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    @Test fun restartPreservesOrderSelectionAndSameAddressTabs() {
+        val file = File(folder.root, "tabs")
+        val store = PersonalTabStore(file, setOf(BOOK))
+        val tray = ManualTabs(retainLastTab = true, save = store::save)
+        tray.initialize()
+        tray.remember(tray.snapshot.selected!!, BOOK)
+        tray.open()
+        tray.remember(tray.snapshot.selected!!, BOOK)
+        assertEquals(tray.snapshot, PersonalTabStore(file, setOf(BOOK)).load())
+        assertEquals(listOf(BOOK, BOOK), store.load()!!.tabs.map(ManualTab::address))
+    }
+
+    @Test fun unsupportedAddressAndSecretNeverEnterSnapshot() {
+        val file = File(folder.root, "tabs")
+        val store = PersonalTabStore(file, setOf(BOOK))
+        val tray = ManualTabs(retainLastTab = true, save = store::save)
+        tray.initialize()
+        tray.remember(tray.snapshot.selected!!, "$BOOK?fixture=excluded")
+        assertFalse(file.readText().contains("excluded"))
+        assertNull(store.load()!!.tabs.single().address)
+        assertNull(store.addressFor("$BOOK#ignored"))
+    }
+
+    @Test fun invalidVersionStartsCleanAndDuplicateIdsKeepFirstWithSelectionFallback() {
+        val file = File(folder.root, "tabs")
+        val store = PersonalTabStore(file, setOf(BOOK))
+        file.writeText("future-version\t1\t$ONE\t1\n$ONE\t$BOOK\n")
+        assertNull(store.load())
+        file.writeText("lemma-tabs-v1\t3\t$ONE\t2\n$ONE\t$BOOK\n")
+        assertNull(store.load())
+        file.writeText("lemma-tabs-v1\t3\tinvalid\t4\n$ONE\t$BOOK\n$ONE\t\ninvalid\t$BOOK\n$TWO\t\n")
+        assertEquals(TabSnapshot(3, listOf(ManualTab(ONE, BOOK), ManualTab(TWO)), ONE), store.load())
+    }
+
+    @Test fun staleWriterAndUncommittedTemporaryFileCannotReplaceSnapshot() {
+        val file = File(folder.root, "tabs")
+        val store = PersonalTabStore(file, setOf(BOOK))
+        val tray = ManualTabs(retainLastTab = true, save = store::save)
+        val stale = tray.snapshot
+        tray.initialize()
+        tray.open()
+        val committed = tray.snapshot
+        File(folder.root, "tabsInterrupted.pending").writeText("incomplete")
+        assertThrows(IOException::class.java) { store.save(stale, stale.copy(revision = 1)) }
+        assertEquals(committed, store.load())
+    }
+
+    private companion object {
+        const val BOOK = "http://127.0.0.1:8765/book.html"
+        const val ONE = "00000000-0000-0000-0000-000000000001"
+        const val TWO = "00000000-0000-0000-0000-000000000002"
+    }
+}

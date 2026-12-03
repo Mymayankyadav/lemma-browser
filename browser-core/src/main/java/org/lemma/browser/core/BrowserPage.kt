@@ -5,6 +5,7 @@ package org.lemma.browser.core
 
 import android.content.Context
 import android.view.View
+import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 
 /** One rendered session. Create and close the page on the UI thread. */
@@ -13,6 +14,7 @@ class BrowserPage internal constructor(
     profile: BrowserProfile,
     uri: String,
     onTitle: (String) -> Unit,
+    onLocation: ((String) -> Unit)? = null,
 ) : AutoCloseable {
     /** Open a private page from the dedicated Strict foreground host. */
     constructor(context: Context, uri: String, onTitle: (String) -> Unit) :
@@ -24,6 +26,18 @@ class BrowserPage internal constructor(
 
     init {
         try {
+            if (onLocation != null) {
+                session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+                    override fun onLocationChange(
+                        session: GeckoSession,
+                        url: String?,
+                        permissions: List<GeckoSession.PermissionDelegate.ContentPermission>,
+                        hasUserGesture: Boolean,
+                    ) {
+                        url?.let(onLocation)
+                    }
+                }
+            }
             geckoView.setSession(session)
             session.loadUri(uri)
         } catch (failure: Exception) {

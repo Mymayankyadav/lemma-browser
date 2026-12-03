@@ -1,0 +1,15 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="personal_tabs">Personal tabs</string>
+    <string name="private_tabs">Private tabs</string>
+    <string name="new_tab">New tab</string>
+    <string name="done_private_tabs">Done</string>
+    <string name="personal_tab_number">Personal tab %1$d</string>
+    <string name="private_tab_number">Private tab %1$d</string>
+    <string name="close_tab">Close %1$s</string>
+    <string name="tab_loading">Loading page</string>
+    <string name="tab_restore_failed">Tabs could not be restored</string>
+    <string name="tab_save_failed">Tabs could not be saved</string>
+    <string name="tab_open_failed">This tab could not open</string>
+    <string name="tab_retry">Retry</string>
+</resources>
