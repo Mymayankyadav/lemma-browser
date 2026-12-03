@@ -64,7 +64,7 @@ internal class B3InputFixture private constructor(
         tap("open-choice", requirePoint(scrolled, "disclosure"))
         val open = frame("choice panel opened") { it.dom.getBoolean("menu") && it.event("menu") != null }
         tap("pick-green", requirePoint(open, "second"))
-        val selected = frame("HTML select change") {
+        val selected = frame("disclosed radio choice change") {
             it.dom.getString("choice") == "green" && it.event("select") != null
         }
 
