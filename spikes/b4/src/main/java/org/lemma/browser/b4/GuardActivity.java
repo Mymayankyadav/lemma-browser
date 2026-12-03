@@ -6,8 +6,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import org.json.JSONException;
 import org.json.JSONObject;
+import org.mozilla.gecko.util.GeckoBundle;
 import org.mozilla.geckoview.AllowOrDeny;
 import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoRuntime;
@@ -148,13 +148,12 @@ public final class GuardActivity extends Activity {
         if (pending != request) return false;
         pending = null;
         boolean authorized = allow && ready() && SystemClock.elapsedRealtime() - request.receivedAt < DECISION_MS;
-        try {
-            request.answer.complete(new JSONObject().put("type", "decision")
-                    .put("id", request.id).put("allow", authorized));
-        } catch (JSONException error) {
-            request.answer.complete(null);
-            return false;
-        }
+        // The Gecko callback converts GeckoBundle to a JavaScript object.
+        GeckoBundle reply = new GeckoBundle(3);
+        reply.putString("type", "decision");
+        reply.putString("id", request.id);
+        reply.putBoolean("allow", authorized);
+        request.answer.complete(reply);
         return !allow || authorized;
     }
 
