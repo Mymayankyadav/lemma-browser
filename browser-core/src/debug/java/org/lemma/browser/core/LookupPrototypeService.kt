@@ -16,7 +16,6 @@ import android.os.RemoteException
 import java.io.File
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
-import org.mozilla.geckoview.ContentBlockingController
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -126,18 +125,11 @@ class LookupPrototypeService internal constructor(
                 if (!tab.confirmed || tabs[client.binder] !== tab || title !in LookupPrototypeProtocol.pageMarkers) return
                 if (document == LookupPrototypeProtocol.SOCIAL_DOCUMENT && title == "B6:social-blocked") {
                     val engine = runtime ?: return
-                    engine.contentBlockingController.getLog(session).accept({ entries ->
-                        val blockedByGecko = entries.orEmpty().any { entry ->
-                            entry.origin == LookupPrototypeProtocol.SOCIAL_ORIGIN && entry.blockingData.any {
-                                it.blocked && it.category == ContentBlockingController.Event.BLOCKED_SOCIALTRACKING_CONTENT
-                            }
-                        }
-                        val marker = if (blockedByGecko) LookupPrototypeProtocol.SOCIAL_CONFIRMED
+                    engine.confirmSocialBlock(session, LookupPrototypeProtocol.SOCIAL_ORIGIN) { confirmed ->
+                        val marker = if (confirmed) LookupPrototypeProtocol.SOCIAL_CONFIRMED
                         else LookupPrototypeProtocol.SOCIAL_UNCONFIRMED
                         reportTitle(client, tab, marker)
-                    }, {
-                        reportTitle(client, tab, LookupPrototypeProtocol.SOCIAL_UNCONFIRMED)
-                    })
+                    }
                 } else {
                     reportTitle(client, tab, title)
                 }
@@ -223,26 +215,10 @@ class LookupPrototypeService internal constructor(
         val config = File.createTempFile("lookup-prefs-", ".yaml", noBackupFilesDir)
         try {
             config.writeText(LOOKUP_PREFS)
-            val strict = ContentBlocking.Settings.Builder()
-                .enhancedTrackingProtectionCategory(ContentBlocking.EtpCategory.STRICT)
-                .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.STRICT)
-                .antiTracking(STRICT_CATEGORIES)
-                .strictSocialTrackingProtection(true)
-                .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
-                .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
-                .cookiePurging(true)
-                .bounceTrackingProtectionMode(
-                    ContentBlocking.BounceTrackingProtectionMode.BOUNCE_TRACKING_PROTECTION_MODE_ENABLED,
-                )
-                .allowListBaselineTrackingProtection(true)
-                .allowListConvenienceTrackingProtection(false)
-                .emailTrackerBlockingPrivateMode(true)
-                .queryParameterStrippingPrivateBrowsingEnabled(true)
-                .build()
             val settings = GeckoRuntimeSettings.Builder()
                 .arguments(arrayOf("-profile", profile.absolutePath))
                 .configFilePath(config.absolutePath)
-                .contentBlocking(strict)
+                .contentBlocking(strictTrackingSettings())
                 .isolatedProcessEnabled(true)
                 .allowInsecureConnections(GeckoRuntimeSettings.HTTPS_ONLY)
                 .remoteDebuggingEnabled(false)
@@ -260,11 +236,6 @@ class LookupPrototypeService internal constructor(
     }
 
     private companion object {
-        // The pinned Android Components Strict policy includes the Mozilla social list.
-        val STRICT_CATEGORIES = ContentBlocking.AntiTracking.DEFAULT or ContentBlocking.AntiTracking.STP or
-            ContentBlocking.AntiTracking.CRYPTOMINING or ContentBlocking.AntiTracking.FINGERPRINTING or
-            ContentBlocking.AntiTracking.EMAIL
-
         val LOOKUP_PREFS = """
             prefs:
               urlclassifier.features.socialtracking.blacklistHosts: localhost

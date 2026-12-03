@@ -14,7 +14,7 @@ class BrowserPage internal constructor(
     uri: String,
     onTitle: (String) -> Unit,
 ) : AutoCloseable {
-    /** Preserve the sample's original private entry point. */
+    /** Open a private page from the dedicated Strict foreground host. */
     constructor(context: Context, uri: String, onTitle: (String) -> Unit) :
         this(context, BrowserProfile.Private, uri, onTitle)
 
@@ -36,5 +36,13 @@ class BrowserPage internal constructor(
         BrowserRuntime.requireUiThread()
         geckoView.releaseSession()
         if (session.isOpen) session.close()
+    }
+
+    internal fun confirmPrivateFixtureBlock(context: Context, origin: String, onResult: (Boolean) -> Unit) =
+        BrowserRuntime.confirmPrivateFixtureBlock(context, session, origin, onResult)
+
+    internal fun loadFixture(uri: String) {
+        BrowserRuntime.requireUiThread()
+        session.loadUri(uri)
     }
 }

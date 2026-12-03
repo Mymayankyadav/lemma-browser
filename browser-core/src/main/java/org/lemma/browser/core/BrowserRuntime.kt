@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.core
 
+import android.app.Application
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.os.Build
 import android.os.Looper
 import java.io.File
 import org.mozilla.geckoview.ContentBlocking
@@ -12,11 +15,18 @@ import org.mozilla.geckoview.GeckoSessionSettings
 
 /** Sole process owner. Closing a page only closes its session. */
 internal object BrowserRuntime {
+    const val PRIVATE_PROCESS = ":lemma_private"
     private var runtime: GeckoRuntime? = null
 
     fun open(context: Context, profile: BrowserProfile, onTitle: (String) -> Unit): GeckoSession {
         requireUiThread()
-        val engine = runtime ?: create(context.applicationContext).also { runtime = it }
+        val privatePage = profile === BrowserProfile.Private
+        when (profile) {
+            BrowserProfile.Private -> check(isPrivateProcess(context)) { "Strict private browsing requires its own process" }
+            BrowserProfile.Personal -> check(isPersonalProcess(context)) { "Personal browsing requires the foreground host" }
+            else -> error("Expected a foreground profile")
+        }
+        val engine = runtime ?: create(context.applicationContext, privatePage).also { runtime = it }
         return GeckoSession(
             GeckoSessionSettings.Builder()
                 .contextId(profile.id)
@@ -24,6 +34,10 @@ internal object BrowserRuntime {
                 .useTrackingProtection(profile.isPrivate)
                 .build(),
         ).apply {
+            if (privatePage && isDebuggable(context)) {
+                // Gecko enables its content-blocking log module through this delegate.
+                contentBlockingDelegate = object : ContentBlocking.Delegate {}
+            }
             contentDelegate = object : GeckoSession.ContentDelegate {
                 override fun onTitleChange(session: GeckoSession, title: String?) {
                     title?.let(onTitle)
@@ -33,14 +47,25 @@ internal object BrowserRuntime {
         }
     }
 
+    fun isPrivateProcess(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            Application.getProcessName() == context.packageName + PRIVATE_PROCESS
+
+    fun isPersonalProcess(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.P || Application.getProcessName() == context.applicationInfo.processName
+
+    fun confirmPrivateFixtureBlock(context: Context, session: GeckoSession, origin: String, onResult: (Boolean) -> Unit) {
+        requireUiThread()
+        check(isPrivateProcess(context) && isDebuggable(context))
+        checkNotNull(runtime).confirmSocialBlock(session, origin, onResult)
+    }
+
     fun requireUiThread() {
         check(Looper.myLooper() == Looper.getMainLooper()) { "Browser sessions require the UI thread" }
     }
 
-    private fun create(context: Context): GeckoRuntime {
-        // This draft combines shared classifier defaults with private-mode controls.
-        // The concurrent Mozilla Standard/Strict policy is blocked on the pinned runtime.
-        val contentBlocking = ContentBlocking.Settings.Builder()
+    private fun create(context: Context, privatePage: Boolean): GeckoRuntime {
+        val standard = ContentBlocking.Settings.Builder()
             .enhancedTrackingProtectionCategory(ContentBlocking.EtpCategory.STANDARD)
             .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.DEFAULT)
             .antiTracking(ContentBlocking.AntiTracking.STRICT)
@@ -49,31 +74,42 @@ internal object BrowserRuntime {
             .emailTrackerBlockingPrivateMode(true)
             .queryParameterStrippingPrivateBrowsingEnabled(true)
             .build()
-        // The pinned GeckoView reads this explicit, app-owned preferences file during create().
-        // It contains no launch arguments or environment overrides.
         val config = File.createTempFile("browser-prefs-", ".yaml", context.noBackupFilesDir)
         try {
-            config.writeText(STARTUP_PREFS)
-            val settings = GeckoRuntimeSettings.Builder()
+            val modePrefs = when {
+                !privatePage -> "  privacy.trackingprotection.emailtracking.enabled: false"
+                isDebuggable(context) -> "  urlclassifier.features.socialtracking.blacklistHosts: localhost"
+                else -> ""
+            }
+            config.writeText("$STARTUP_PREFS\n$modePrefs\n")
+            val builder = GeckoRuntimeSettings.Builder()
                 .configFilePath(config.absolutePath)
-                .contentBlocking(contentBlocking)
-                .allowInsecureConnections(GeckoRuntimeSettings.HTTPS_ONLY_PRIVATE)
+                .contentBlocking(if (privatePage) strictTrackingSettings() else standard)
+                .allowInsecureConnections(
+                    if (privatePage) GeckoRuntimeSettings.HTTPS_ONLY else GeckoRuntimeSettings.HTTPS_ONLY_PRIVATE,
+                )
                 .remoteDebuggingEnabled(false)
                 .debugLogging(false)
                 .consoleOutput(false)
                 .aboutConfigEnabled(false)
-                .build()
-            return GeckoRuntime.create(context, settings).also { it.notifyTelemetryPrefChanged(false) }
+            if (privatePage) {
+                val storage = File(context.noBackupFilesDir, "lemma-b6-foreground-private")
+                check(storage.isDirectory || storage.mkdir()) { "Could not create the Strict private Gecko profile" }
+                builder.arguments(arrayOf("-profile", storage.absolutePath)).isolatedProcessEnabled(true)
+            }
+            return GeckoRuntime.create(context, builder.build()).also { it.notifyTelemetryPrefChanged(false) }
         } finally {
             config.delete()
         }
     }
 
+    private fun isDebuggable(context: Context): Boolean =
+        context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+
     private val STARTUP_PREFS = """
         prefs:
           dom.security.https_first: true
           dom.security.https_first_pbm: true
-          privacy.trackingprotection.emailtracking.enabled: false
           privacy.fingerprintingProtection.pbmode: true
           datareporting.healthreport.uploadEnabled: false
           datareporting.policy.dataSubmissionEnabled: false

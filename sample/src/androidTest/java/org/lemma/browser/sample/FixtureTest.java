@@ -12,6 +12,9 @@ import android.os.Process;
 import android.os.SystemClock;
 import android.test.ActivityInstrumentationTestCase2;
 import android.util.Log;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
@@ -75,8 +78,6 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         ProfileManager profiles = new ProfileManager(activity, () -> true);
         PageOpener<BrowserPage> personal = (url, onTitle) ->
                 show(activity, profiles.openPersonal(activity, url, onTitle));
-        PageOpener<BrowserPage> privatePage = (url, onTitle) ->
-                show(activity, profiles.openPrivate(activity, url, onTitle));
         var alpha = lookupOpener(profiles, "ai:alpha");
         var beta = lookupOpener(profiles, "ai:beta");
         var unused = lookupOpener(profiles, "ai:unused");
@@ -93,7 +94,6 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         String packageWith = "unavailable";
         try {
             seeds.push(openAndExpect(personal, "seed-personal", "seeded-personal"));
-            verifyCookie(privatePage, "none");
             assertEquals("Lookup started before a request", -1, lookupPid(activity));
             beforeKiB = Debug.getPss();
             packageBefore = packagePss(activity);
@@ -109,12 +109,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             personalWithKiB = Debug.getPss();
             lookupWithKiB = lookupPss(activity, firstLookupPid);
             packageWith = packagePss(activity);
-            seeds.push(openAndExpect(privatePage, "seed-private", "seeded-private"));
             seeds.push(openAndExpect(alpha, "seed-alpha", "seeded-alpha"));
             seeds.push(openAndExpect(beta, "seed-beta", "seeded-beta"));
 
             verifyCookie(personal, "personal");
-            verifyCookie(privatePage, "private");
             verifyCookie(alpha, "alpha");
             verifyCookie(beta, "beta");
             verifyCookie(unused, "none");
@@ -155,6 +153,94 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 + " lookup_parent_pss_kib=" + lookupWithKiB + " personal_after_stop_pss_kib=" + afterKiB
                 + " package_before=" + packageBefore + " package_with=" + packageWith
                 + " package_after=" + packageAfter);
+    }
+
+    public void testForegroundPrivateEntryUsesSeparateStrictRuntime() throws Exception {
+        MainActivity activity = getActivity();
+        ProfileManager profiles = new ProfileManager(activity, () -> true);
+        PageOpener<BrowserPage> personal = (url, onTitle) ->
+                show(activity, profiles.openPersonal(activity, url, onTitle));
+        var lookup = lookupOpener(profiles, "ai:private-check");
+        var originalContent = new AtomicReference<View>();
+        var wrongProcess = new AtomicReference<IllegalStateException>();
+        getInstrumentation().runOnMainSync(() -> {
+            ViewGroup content = activity.findViewById(android.R.id.content);
+            originalContent.set(content.getChildAt(0));
+            try {
+                profiles.openPrivate(activity, COOKIES + "read", title -> Unit.INSTANCE).close();
+            } catch (IllegalStateException expected) {
+                wrongProcess.set(expected);
+            }
+        });
+        assertNotNull("The personal process admitted a private page", wrongProcess.get());
+        assertEquals(-1, appProcessPid(activity, ":lemma_private"));
+
+        AutoCloseable aiSeed = null;
+        boolean privateVisible = false;
+        try {
+            closeOnMain(openAndExpect(personal, "seed-personal", "seeded-personal"));
+            aiSeed = openAndExpect(lookup, "seed-alpha", "seeded-alpha");
+            getInstrumentation().runOnMainSync(() -> activity.setContentView(originalContent.get()));
+
+            assertTrue("Missing private entry point", fixtureView("Open private fixture", true, 15_000));
+            privateVisible = true;
+            assertTrue("Private fixture did not open with a clean jar", fixtureView("B6:none", false, 75_000));
+            int privatePid = appProcessPid(activity, ":lemma_private");
+            int aiPid = lookupPid(activity);
+            assertTrue("Private, personal and lookup runtimes must have distinct parents",
+                    privatePid > 0 && aiPid > 0 && privatePid != Process.myPid() && privatePid != aiPid);
+
+            clickPrivateFixture("Seed private cookie", "B6:seeded-private");
+            clickPrivateFixture("Read private cookie", "B6:private");
+            clickPrivateFixture("Check first-party script", "B6:social-allowed");
+            clickPrivateFixture("Check third-party script", "B6:private-social-blocked-by-gecko");
+            verifyCookie(lookup, "alpha");
+
+            assertTrue("Private fixture could not close", fixtureView("Close private fixture", true, 10_000));
+            privateVisible = false;
+            assertTrue("The personal host did not resume", fixtureView("Open private fixture", true, 15_000));
+            privateVisible = true;
+            assertTrue("Closing the last private page retained its cookie",
+                    fixtureView("B6:none", false, 30_000));
+            assertTrue("Reopened private fixture could not close", fixtureView("Close private fixture", true, 10_000));
+            privateVisible = false;
+            verifyCookie(personal, "personal");
+            closeOnMain(openAndExpect(personal, "social", "social-allowed"));
+            assertTrue("Missing the separate private Gecko profile", new File(activity.getNoBackupFilesDir(),
+                    "lemma-b6-foreground-private/compatibility.ini").isFile()
+                    || new File(activity.getNoBackupFilesDir(), "lemma-b6-foreground-private/prefs.js").isFile());
+            Log.i("LemmaB6", "foreground_private=separate_parent first_party_allowed third_party_gecko_block"
+                    + " cookie_jars_separate private_reopen_clean personal_standard_allowed");
+        } finally {
+            if (privateVisible) fixtureView("Close private fixture", true, 5_000);
+            getInstrumentation().runOnMainSync(profiles::stopLookupPrototype);
+            if (aiSeed != null) closeOnMain(aiSeed);
+            awaitLookupExit(activity);
+        }
+    }
+
+    private void clickPrivateFixture(String label, String expected) {
+        assertTrue("Missing fixture control: " + label, fixtureView(label, true, 10_000));
+        assertTrue("Missing fixture result: " + expected, fixtureView(expected, false, 30_000));
+    }
+
+    private boolean fixtureView(String text, boolean click, long timeoutMs) {
+        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        do {
+            AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
+            if (root != null) {
+                for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(text)) {
+                    if (!node.isVisibleToUser() || !text.equals(String.valueOf(node.getText()))) continue;
+                    if (click) {
+                        if (node.isClickable() && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                    } else if ("android.widget.TextView".equals(String.valueOf(node.getClassName()))) {
+                        return true;
+                    }
+                }
+            }
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        return false;
     }
 
     public void testB6LookupRejectsOtherProfiles() {
@@ -400,11 +486,15 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private static int lookupPid(Context context) {
+        return appProcessPid(context, ":lemma_lookup");
+    }
+
+    private static int appProcessPid(Context context, String suffix) {
         ActivityManager manager = context.getSystemService(ActivityManager.class);
         var processes = manager.getRunningAppProcesses();
         if (processes != null) {
             for (ActivityManager.RunningAppProcessInfo process : processes) {
-                if ((context.getPackageName() + ":lemma_lookup").equals(process.processName)) return process.pid;
+                if ((context.getPackageName() + suffix).equals(process.processName)) return process.pid;
             }
         }
         return -1;

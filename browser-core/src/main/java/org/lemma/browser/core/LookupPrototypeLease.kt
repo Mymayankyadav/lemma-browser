@@ -73,6 +73,7 @@ internal class LookupPrototypeHost(
             error("Lookup prototype is unavailable")
         }
         check(LookupPrototypeProtocol.available(context)) { "Lookup prototype is unavailable" }
+        check(BrowserRuntime.isPersonalProcess(context)) { "Lookup requires the foreground host process" }
         require(uri in LookupPrototypeProtocol.documents) { "Expected a synthetic lookup fixture" }
         val lease = LookupPrototypeLease(context, this, profile.id, uri, onOpen, onTitle)
         leases.add(lease)

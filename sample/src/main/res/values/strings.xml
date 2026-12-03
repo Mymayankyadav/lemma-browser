@@ -1,2 +1,5 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-<resources><string name="app_name">Lemma fixture browser</string></resources>
+<resources>
+    <string name="app_name">Lemma fixture browser</string>
+    <string name="open_private_fixture">Open private fixture</string>
+</resources>
