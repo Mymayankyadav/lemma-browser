@@ -22,6 +22,14 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B1LifecycleFixture.run(getActivity(), getInstrumentation());
     }
 
+    public void testB1OwnTaskRefusalAndStop() {
+        B1RegressionFixtures.checkTaskOutcomes(getInstrumentation());
+    }
+
+    public void testB1StopClosesAnIncompleteLoopbackRequest() {
+        B1RegressionFixtures.checkIncompleteRequest();
+    }
+
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
         URL ready = new URL("http://127.0.0.1:8765/ready");
         HttpURLConnection connection = (HttpURLConnection) ready.openConnection();

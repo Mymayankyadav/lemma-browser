@@ -26,6 +26,7 @@ import java.util.concurrent.FutureTask
 internal class B1LifecycleFixture private constructor(
     private val activity: MainActivity,
     private val instrumentation: Instrumentation,
+    private val loopback: B1LoopbackPage,
 ) {
     companion object {
         private const val TAG = "LemmaB1"
@@ -35,7 +36,7 @@ internal class B1LifecycleFixture private constructor(
         fun run(activity: MainActivity, instrumentation: Instrumentation) {
             val html = instrumentation.context.assets.open("b1.html").use { it.readBytes() }
             B1LoopbackPage(html).use { page ->
-                B1LifecycleFixture(activity, instrumentation).exercise(page.url)
+                B1LifecycleFixture(activity, instrumentation, page).exercise(page.url)
             }
         }
     }
@@ -111,8 +112,10 @@ internal class B1LifecycleFixture private constructor(
             record(if (reattached) "reattached-report-observed" else "reattached-no-report-observed", snapshot())
 
             background = if (reattached) observeBackground() else "skipped-no-reattach-report"
-            if (!onUi { stopped } && onUi { activity.hasWindowFocus() }) {
-                onUi { check(stopButton.isShown && stopButton.performClick() && stopped) { "Visible Stop control did not finish the fixture" } }
+            onUi {
+                if (!stopped && activity.hasWindowFocus()) {
+                    check(stopButton.isShown && stopButton.performClick() && stopped) { "Visible Stop control did not finish the fixture" }
+                }
             }
         } finally {
             onUi {
@@ -124,6 +127,7 @@ internal class B1LifecycleFixture private constructor(
                 if (!activity.isFinishing) activity.finish()
             }
             val cleanup = await(5000) { activity.isDestroyed && !session.isOpen }
+            loopback.close()
             publish(background, cleanup)
             check(cleanup) { "The B1 fixture activity or Gecko session did not close" }
         }
@@ -152,25 +156,23 @@ internal class B1LifecycleFixture private constructor(
                 ownId == taskId
             }
         } ?: return "owned-task-unavailable"
-        if (!onUi { !stopped && interactive() && !locked() }) return "skipped-after-stop-or-lock"
-        try {
-            if (!onUi { activity.moveTaskToBack(true) }) return "move-to-back-denied"
-        } catch (_: SecurityException) {
-            return "move-to-back-denied"
+        val toBack = onUi {
+            attemptB1TaskMove(stopped || activity.isFinishing || activity.isDestroyed, interactive(), locked()) {
+                activity.moveTaskToBack(true)
+            }
         }
+        if (toBack != B1TaskMove.MOVED) return "move-to-back-${toBack.evidence}"
         if (!await(5000) { !activity.hasWindowFocus() && activity.lifecycle.currentState.name != "RESUMED" }) {
             return "background-not-observed"
         }
         val (_, end) = measure("background-owned-task")
-        val canReturn = onUi { !stopped && interactive() && !locked() }
-        if (!canReturn) return "return-skipped-after-stop-or-lock"
-        try {
-            onUi { task.moveToFront() }
-        } catch (_: SecurityException) {
-            return "move-to-front-denied"
-        } catch (_: IllegalStateException) {
-            return "move-to-front-unavailable"
+        val toFront = onUi {
+            attemptB1TaskMove(stopped || activity.isFinishing || activity.isDestroyed, interactive(), locked()) {
+                task.moveToFront()
+                true
+            }
         }
+        if (toFront != B1TaskMove.MOVED) return "move-to-front-${toFront.evidence}"
         if (!await(5000) { activity.hasWindowFocus() }) return "return-not-observed"
         val resumedReports = await(2500) { pageState?.visibility == "visible" && reports > end.reports }
         record(if (resumedReports) "returned-report-observed" else "returned-no-report-observed", snapshot())
@@ -206,7 +208,11 @@ internal class B1LifecycleFixture private constructor(
         if (stopped) return
         stopSource = source
         Log.i(TAG, "stop=$source elapsedMs=${SystemClock.elapsedRealtime() - initialTime}")
-        activity.finish()
+        try {
+            loopback.stop()
+        } finally {
+            activity.finish()
+        }
     }
 
     private fun publish(background: String, cleanup: Boolean) {
@@ -214,12 +220,11 @@ internal class B1LifecycleFixture private constructor(
             .put("model", Build.MODEL).put("abi", Build.SUPPORTED_ABIS.first())
             .put("gecko", "145.0.20251124145406").put("background", background)
             .put("stopSource", stopSource ?: "cleanup").put("activityAndSessionClosed", cleanup)
-            .put("measurements", windows)
-        val report = "B1 lifecycle evidence $result"
+            .put("loopbackClosed", true)
         for (index in 0 until windows.length()) Log.i(TAG, windows.getJSONObject(index).toString())
-        Log.i(TAG, "sdk=${Build.VERSION.SDK_INT} model=${Build.MODEL} background=$background stopped=$stopped cleanup=$cleanup")
+        Log.i(TAG, result.toString())
         instrumentation.addResults(Bundle().apply {
-            putString("b1_lifecycle_evidence", report)
+            putString("b1_lifecycle_evidence", result.put("measurements", windows).toString())
         })
     }
 
