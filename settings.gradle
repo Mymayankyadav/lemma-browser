@@ -11,7 +11,12 @@ pluginManagement {
             }
         }
         mavenCentral()
-        gradlePluginPortal()
+        gradlePluginPortal {
+            content {
+                // The verified version of this marker POM is published by Maven Central.
+                excludeModule("org.jetbrains.kotlin.android", "org.jetbrains.kotlin.android.gradle.plugin")
+            }
+        }
     }
 }
 
