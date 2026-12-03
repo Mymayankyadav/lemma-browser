@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Browser B11 Rules
+on: pull_request
+permissions:
+  contents: read
+
+jobs:
+  rules:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check the Gradle wrapper
+        run: echo '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
+      - name: Execute the B11 rule engine tests
+        env:
+          EXPECTED_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          test "$head" = "$EXPECTED_PR_HEAD"
+          printf 'B11 checked head %s\n' "$head"
+          log=$(mktemp)
+          trap 'rm -f -- "$log"' EXIT
+          if ./gradlew --console=plain --dependency-verification strict \
+            -Dorg.gradle.dependency.verification.console=verbose \
+            -I rules/include.gradle :rules:clean :rules:check >"$log" 2>&1; then
+            grep -Fx '> Task :rules:ruleEngineTest' "$log"
+            grep -Fx 'B11 PASS: 96 action/decision/scope rows, 192 combined tightening cases, defaults and phone refusals' "$log"
+          else
+            result=$?
+            printf 'The strict B11 target exited with status %s\n' "$result" >&2
+            awk '
+              /^\* What went wrong:/ { diagnostic = 1; next }
+              /^\* Try:/ { diagnostic = 0 }
+              (diagnostic || /^(FAILURE:|Exception in thread|Caused by:)/) && NF && ++lines <= 24 { print }
+            ' "$log" >&2
+            exit "$result"
+          fi
