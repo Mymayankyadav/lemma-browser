@@ -19,10 +19,12 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
+import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.MessageDigest;
 import java.util.List;
 import java.util.ArrayDeque;
 import java.util.concurrent.CountDownLatch;
@@ -86,6 +88,17 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         // The instrumentation APK runs against a disposable sample-app data directory.
         Files.deleteIfExists(snapshot.toPath());
         MainActivity activity = getActivity();
+        try {
+            verifyB7PersonalTray(activity, context, snapshot);
+        } finally {
+            MainActivity current = getActivity();
+            getInstrumentation().runOnMainSync(current::finish);
+            getInstrumentation().waitForIdleSync();
+            Files.deleteIfExists(snapshot.toPath());
+        }
+    }
+
+    private void verifyB7PersonalTray(MainActivity activity, Context context, File snapshot) throws Exception {
         awaitCatalogueTitle(activity);
         List<String> original = Files.readAllLines(snapshot.toPath(), StandardCharsets.UTF_8);
         String first = tabId(original.get(1));
@@ -154,6 +167,21 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         assertEquals(selectedTab(lastClosed) + "\t", lastClosed.get(1));
         Log.i("LemmaB6", "B7 manual_personal=same_url_distinct_ids document_retained committed_restore"
                 + " right_left_close background_close last_reset");
+        Log.i("LemmaB6", "B7 installed_sample_apk_sha256=" + installedApkDigest(context));
+    }
+
+    private static String installedApkDigest(Context context) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream apk = Files.newInputStream(new File(context.getApplicationInfo().sourceDir).toPath())) {
+            byte[] chunk = new byte[64 * 1024];
+            for (int size; (size = apk.read(chunk)) != -1; ) digest.update(chunk, 0, size);
+        }
+        StringBuilder hex = new StringBuilder(64);
+        for (byte value : digest.digest()) {
+            hex.append(Character.forDigit((value & 0xF0) >>> 4, 16));
+            hex.append(Character.forDigit(value & 0x0F, 16));
+        }
+        return hex.toString();
     }
 
     private static File personalTabSnapshot(Context context) {
@@ -185,19 +213,39 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private boolean tabControl(String label, boolean click, long timeoutMs) {
+        String samplePackage = getInstrumentation().getTargetContext().getPackageName();
         long deadline = SystemClock.elapsedRealtime() + timeoutMs;
         do {
             AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
-            if (root != null) {
-                for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(label)) {
+            if (root != null && samplePackage.equals(String.valueOf(root.getPackageName()))) {
+                ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+                queue.add(root);
+                // Gecko supplies virtual children through its node provider, including the owned page link.
+                for (int visited = 0; visited < 192 && !queue.isEmpty(); visited++) {
+                    AccessibilityNodeInfo node = queue.removeFirst();
                     if (node.isVisibleToUser() && (label.equals(String.valueOf(node.getText()))
                             || label.equals(String.valueOf(node.getContentDescription())))) {
-                        if (!click || node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                        if (!click || activateFixtureControl(node, samplePackage)) return true;
+                    }
+                    int children = Math.min(node.getChildCount(), 192 - queue.size());
+                    for (int i = 0; i < children; i++) {
+                        AccessibilityNodeInfo child = node.getChild(i);
+                        if (child != null) queue.addLast(child);
                     }
                 }
             }
             SystemClock.sleep(100);
         } while (SystemClock.elapsedRealtime() < deadline);
+        return false;
+    }
+
+    private static boolean activateFixtureControl(AccessibilityNodeInfo node, String samplePackage) {
+        for (int level = 0; level < 4 && node != null; level++, node = node.getParent()) {
+            if (!node.isVisibleToUser() || !samplePackage.equals(String.valueOf(node.getPackageName()))) return false;
+            if (node.isClickable() || node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)) {
+                return node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            }
+        }
         return false;
     }
 
@@ -375,6 +423,14 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     private void verifyB7PrivateTray(MainActivity activity) throws Exception {
         File snapshot = personalTabSnapshot(activity);
         String before = new String(Files.readAllBytes(snapshot.toPath()), StandardCharsets.UTF_8);
+        try {
+            verifyB7PrivateTrayControls(snapshot, before);
+        } finally {
+            if (tabControl("Done", false, 500)) tabControl("Done", true, 5_000);
+        }
+    }
+
+    private void verifyB7PrivateTrayControls(File snapshot, String before) throws Exception {
         clickTabControl("Private tabs");
         assertTrue("Private tab was not shown", tabControl("Private tab 1", false, 15_000));
         assertFalse("Personal tray appeared inside private host", tabControl("Personal tab 1", false, 500));

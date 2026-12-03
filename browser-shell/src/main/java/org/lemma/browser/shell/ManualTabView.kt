@@ -136,13 +136,13 @@ class ManualTabView private constructor(
     }
 
     private fun renderPage(tab: ManualTab) {
-        pageTitle.text = titles[tab.id] ?: resources.getString(R.string.tab_loading)
+        updateTitle(titles[tab.id] ?: resources.getString(R.string.tab_loading))
         val page = pages[tab.id] ?: openPage(tab)
         if (page != null) {
             viewport.addView(page.view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             return
         }
-        pageTitle.setText(R.string.tab_open_failed)
+        updateTitle(resources.getString(R.string.tab_open_failed))
         viewport.addView(button(R.string.tab_retry) {
             viewport.removeAllViews()
             renderPage(tab)
