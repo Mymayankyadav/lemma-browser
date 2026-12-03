@@ -8,13 +8,36 @@ mapfile -t devices < <(adb devices | awk '$1 ~ /^emulator-[0-9]+$/ && $2 == "dev
 serial=${devices[0]}
 [[ "$(adb -s "$serial" emu avd name | tr -d '\r' | head -n 1)" == b5 ]]
 [[ "$(adb -s "$serial" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
+[[ "$(adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
+[[ "$(adb -s "$serial" shell getprop ro.debuggable | tr -d '\r')" == 1 ]]
 
-# Restrict guest connectivity after the existing B5 checks and before B4 starts.
+# Restrict the disposable AOSP guest after B5. Reverse ADB forwards local sockets.
 adb -s "$serial" shell cmd connectivity airplane-mode enable
 adb -s "$serial" shell svc wifi disable
 adb -s "$serial" shell svc data disable
+adb -s "$serial" root
+for attempt in 1 2 3 4 5; do
+    uid=$(timeout 5s adb -s "$serial" shell id -u 2>/dev/null | tr -d '\r' || true)
+    if [[ "$uid" == 0 ]]; then break; fi
+    if [[ "$attempt" -eq 5 ]]; then
+        echo 'B4 could not verify disposable guest administration.' >&2
+        exit 1
+    fi
+    sleep 1
+done
+adb -s "$serial" shell iptables -w 5 -I OUTPUT 1 '!' -o lo -j DROP
+adb -s "$serial" shell ip6tables -w 5 -I OUTPUT 1 '!' -o lo -j DROP
+adb -s "$serial" shell 'for link in /sys/class/net/*; do
+    iface=${link##*/}
+    if [ "$iface" != lo ]; then ip link set dev "$iface" down || exit 1; fi
+done'
+
 guest_isolated() {
-    local routes4 routes6 addrs
+    local routes4 routes6 addrs rules4 rules6
+    rules4=$(adb -s "$serial" shell iptables -w 5 -S OUTPUT | tr -d '\r') || return 1
+    rules6=$(adb -s "$serial" shell ip6tables -w 5 -S OUTPUT | tr -d '\r') || return 1
+    [[ "$(awk '/^-A OUTPUT / {print; exit}' <<< "$rules4")" == '-A OUTPUT ! -o lo -j DROP' ]] || return 1
+    [[ "$(awk '/^-A OUTPUT / {print; exit}' <<< "$rules6")" == '-A OUTPUT ! -o lo -j DROP' ]] || return 1
     routes4=$(adb -s "$serial" shell ip -4 route show table all) || return 1
     routes6=$(adb -s "$serial" shell ip -6 route show table all) || return 1
     addrs=$(adb -s "$serial" shell ip -o addr show up scope global) || return 1
@@ -24,7 +47,7 @@ guest_isolated() {
 for attempt in 1 2 3 4 5; do
     if guest_isolated; then break; fi
     if [[ "$attempt" -eq 5 ]]; then
-        echo 'B4 requires a guest without global addresses or default routes.' >&2
+        echo 'B4 requires verified loopback-only guest networking.' >&2
         exit 1
     fi
     sleep 1
@@ -71,11 +94,13 @@ assert json.loads(Path("evidence/b4-counters.json").read_text()) == {
 PYTEST
 
 adb -s "$serial" reverse tcp:8766 tcp:8766
+guest_isolated
 status=0
 ANDROID_SERIAL="$serial" ./gradlew --dependency-verification strict -I spikes/b4/include.gradle \
   :b4:connectedDebugAndroidTest || status=$?
 adb -s "$serial" logcat -d -s LemmaB4Fixture:I '*:S' >evidence/b4-native.log
 curl --noproxy '*' --fail --silent --show-error http://127.0.0.1:8766/stats >evidence/b4-counters.json
+guest_isolated
 [[ "$status" -eq 0 ]]
 
 python3 - <<'PYTEST'
