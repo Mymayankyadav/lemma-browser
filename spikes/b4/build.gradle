@@ -31,6 +31,12 @@ androidComponents {
 dependencies {
     // The same B2 GeckoView artifact and strict root verification metadata.
     implementation 'org.mozilla.geckoview:geckoview:145.0.20251124145406'
+    constraints {
+        implementation('org.jetbrains.kotlin:kotlin-stdlib') {
+            version { strictly '2.2.21' }
+            because 'Use the same verified Kotlin runtime as the Browser Kit Android modules.'
+        }
+    }
     androidTestCompileOnly files(androidComponents.sdkComponents.sdkDirectory.map { sdk ->
         fileTree(sdk.dir('platforms/android-36/optional')) { include 'android.test.*.jar' }
     })
