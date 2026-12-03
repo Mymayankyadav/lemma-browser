@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Lemma Browser B11 site rules defaults",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "classDefaults": {
+      "$ref": "#/$defs/decisionTable"
+    },
+    "groups": {
+      "type": "object",
+      "properties": {
+        "reference": {
+          "$ref": "#/$defs/decisionTable"
+        },
+        "general": {
+          "$ref": "#/$defs/decisionTable"
+        },
+        "transaction": {
+          "$ref": "#/$defs/decisionTable"
+        }
+      },
+      "required": [
+        "reference",
+        "general",
+        "transaction"
+      ],
+      "additionalProperties": false
+    },
+    "presets": {
+      "type": "object",
+      "properties": {
+        "standard": {
+          "$ref": "#/$defs/decisionTable"
+        },
+        "read-only": {
+          "$ref": "#/$defs/decisionTable"
+        }
+      },
+      "required": [
+        "standard",
+        "read-only"
+      ],
+      "additionalProperties": false
+    },
+    "sites": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 32,
+      "propertyNames": {
+        "maxLength": 267,
+        "pattern": "^https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$",
+        "not": {
+          "pattern": ":443$"
+        }
+      },
+      "additionalProperties": {
+        "enum": [
+          "reference",
+          "general",
+          "transaction"
+        ]
+      }
+    }
+  },
+  "required": [
+    "version",
+    "classDefaults",
+    "groups",
+    "presets",
+    "sites"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "decision": {
+      "enum": [
+        "blocked",
+        "ask-every-time",
+        "session-only",
+        "allow"
+      ]
+    },
+    "decisionTable": {
+      "type": "object",
+      "properties": {
+        "navigate": {
+          "$ref": "#/$defs/decision"
+        },
+        "read": {
+          "$ref": "#/$defs/decision"
+        },
+        "download": {
+          "$ref": "#/$defs/decision"
+        },
+        "field.edit": {
+          "$ref": "#/$defs/decision"
+        },
+        "form.submit": {
+          "$ref": "#/$defs/decision"
+        },
+        "upload": {
+          "$ref": "#/$defs/decision"
+        },
+        "account.sign_in": {
+          "$ref": "#/$defs/decision"
+        },
+        "sensitive.input": {
+          "const": "blocked"
+        },
+        "send": {
+          "const": "blocked"
+        },
+        "account.create": {
+          "const": "blocked"
+        },
+        "order": {
+          "const": "blocked"
+        },
+        "payment": {
+          "const": "blocked"
+        }
+      },
+      "required": [
+        "navigate",
+        "read",
+        "download",
+        "field.edit",
+        "form.submit",
+        "upload",
+        "account.sign_in",
+        "sensitive.input",
+        "send",
+        "account.create",
+        "order",
+        "payment"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+gradle.settingsEvaluated { settings ->
+    settings.include ':rules'
+    settings.project(':rules').projectDir = new File(settings.rootDir, 'rules')
+}
