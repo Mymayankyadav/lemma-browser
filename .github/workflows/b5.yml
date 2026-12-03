@@ -63,6 +63,7 @@ jobs:
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
           ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest
+          adb logcat -d -s LemmaB1:I '*:S'
           python3 - <<'PYTEST'
           from pathlib import Path
           from xml.etree import ElementTree
