@@ -47,6 +47,11 @@ internal class B3InputFixture private constructor(
             PointF(70 * density, 197 * density)
         }
         tap("open-fixture", fixtureLink)
+        // Catalogue entry is idempotent. Retry only while its settled title still reports the catalogue.
+        SystemClock.sleep(1500)
+        if (onUi { activity.title.toString() == "Lemma browser fixture" }) {
+            tap("retry-open-fixture", fixtureLink)
+        }
         val initial = frame("rendered fixture state") { it.dom.getBoolean("rendered") && it.event("script") != null }
         check(initial.event("script")?.getBoolean("trusted") == false) { "Script control must be untrusted" }
         check(initial.dom.getInt("taps") == 0 && !initial.dom.getBoolean("menu")) { "Fixture must start untouched" }
