@@ -43,6 +43,7 @@ object RuleEngineTest {
         malformedConfiguration()
         originBoundaries()
         phoneSignatures()
+        A5B11InteropTest.run()
         println("B11 PASS: 96 action/decision/scope rows, 192 combined tightening cases, defaults and phone refusals")
     }
 
