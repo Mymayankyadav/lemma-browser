@@ -32,7 +32,13 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' 'emulator' 'system-images;android-35;default;x86_64'
       - name: Build, test and lint
         run: |
-          ./gradlew --dependency-verification strict :testing:check :testing:jar :browser-core:assembleDebug :sample:assembleDebug :sample:assembleDebugAndroidTest :sample:testDebugUnitTest :browser-core:lintDebug :sample:lintDebug
+          log=$(mktemp)
+          trap 'rm -f -- "$log"' EXIT
+          result=0
+          ./gradlew --info --console=plain --dependency-verification strict :testing:check :testing:jar :browser-core:assembleDebug :sample:assembleDebug :sample:assembleDebugAndroidTest :sample:testDebugUnitTest :browser-core:lintDebug :sample:lintDebug >"$log" 2>&1 || result=$?
+          python3 spikes/b4/test/dependency-evidence.py "$log" || echo 'B4 marker evidence unavailable.' >&2
+          grep -E '^> Task [^[:space:]]+ FAILED$|^BUILD (SUCCESSFUL|FAILED)( in [0-9hms ]+)?$' "$log" || true
+          exit "$result"
       - name: Run fixture instrumentation on API 35
         timeout-minutes: 15
         run: |
