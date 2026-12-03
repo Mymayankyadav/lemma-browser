@@ -1,0 +1,74 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>B3 input fixture</title>
+<style>
+  body { margin: 8px; font: 16px sans-serif; max-width: 320px; }
+  h1 { margin: 0 0 8px; font-size: 1.15rem; }
+  button, input, summary, select { font: inherit; }
+  button, input { min-height: 36px; }
+  details { margin: 8px 0; }
+  summary { padding: 8px 0; }
+  select { display: block; width: 100%; }
+  #scroll { height: 136px; overflow-y: auto; border: 1px solid; overscroll-behavior: contain; }
+  #scroll p { height: 80px; padding: 4px; }
+</style>
+<h1>B3 input fixture</h1>
+<button id="target">Tap counter</button>
+<label>Sample text <input id="field" autocomplete="off" maxlength="24"></label>
+<details id="menu">
+  <summary id="disclosure">Choose fixture colour</summary>
+  <select id="choices" aria-label="Fixture colour" size="3">
+    <option value="blue">Blue</option>
+    <option id="second" value="green">Green</option>
+    <option value="orange">Orange</option>
+  </select>
+</details>
+<div id="scroll" tabindex="0" aria-label="Sample scroll panel">
+  <p>One</p><p>Two</p><p>Three</p><p>Four</p><p>Five</p>
+</div>
+<script>
+  const ids = ['target', 'field', 'menu', 'disclosure', 'choices', 'second', 'scroll'];
+  const els = Object.fromEntries(ids.map(id => [id, document.getElementById(id)]));
+  let taps = 0;
+  const events = {};
+  let pending = false;
+  function report() {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      pending = false;
+      const viewport = visualViewport;
+      const rects = Object.fromEntries(ids.filter(id => id !== 'menu' && id !== 'choices').map(id => {
+        const r = els[id].getBoundingClientRect();
+        return [id, [r.left, r.top, r.right, r.bottom].map(v => Math.round(v * 10) / 10)];
+      }));
+      document.title = 'B3:' + JSON.stringify({
+        page: 'b3-input', width: viewport.width, height: viewport.height,
+        scale: viewport.scale, offsetX: viewport.offsetLeft, offsetY: viewport.offsetTop,
+        rects, taps, focus: document.activeElement.id, value: els.field.value,
+        menu: els.menu.open, choice: els.choices.value, scroll: els.scroll.scrollTop, events
+      });
+    });
+  }
+  function observe(key, event) {
+    events[key] = { type: event.type, trusted: event.isTrusted };
+    report();
+  }
+  els.target.addEventListener('click', event => { taps++; observe('tap', event); });
+  els.field.addEventListener('input', event => observe('type', event));
+  els.disclosure.addEventListener('click', event => observe('menu', event));
+  els.choices.addEventListener('change', event => observe('select', event));
+  els.scroll.addEventListener('scroll', event => observe('scroll', event));
+  els.menu.addEventListener('toggle', report);
+  document.addEventListener('focusin', report);
+  document.addEventListener('focusout', report);
+  visualViewport.addEventListener('resize', report);
+  visualViewport.addEventListener('scroll', report);
+  document.addEventListener('fixture-control', event => observe('script', event));
+  document.dispatchEvent(new Event('fixture-control'));
+  report();
+</script>

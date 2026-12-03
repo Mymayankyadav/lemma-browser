@@ -35,6 +35,7 @@ public final class FixtureServerTest {
             require(catalogue.headers().firstValue("Content-Type").orElse("").equals("text/html; charset=utf-8"), "HTML content type");
             require(catalogue.body().contains("Library catalogue"), "catalogue marker");
             require(catalogue.body().contains("href=\"book.html\""), "relative book link");
+            require(catalogue.body().contains("href=\"b3-input.html\""), "relative input fixture link");
             var index = get(client, port, "/index.html");
             require(index.statusCode() == 200 && index.body().equals(catalogue.body()), "index alias");
 
@@ -42,6 +43,8 @@ public final class FixtureServerTest {
             require(book.statusCode() == 200, "book status");
             require(book.body().contains("Catalogue ID L-0001"), "book marker");
             require(book.body().contains("href=\"index.html\""), "relative catalogue link");
+            var input = get(client, port, "/b3-input.html");
+            require(input.statusCode() == 200 && input.body().contains("B3 input fixture"), "input fixture route");
             require(get(client, port, "/missing.html").statusCode() == 404, "missing route status");
             require(get(client, port, "/ready/more").statusCode() == 404, "readiness route matches exactly");
 
