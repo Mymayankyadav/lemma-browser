@@ -37,6 +37,43 @@ internal object B1RegressionFixtures {
     }
 
     @JvmStatic
+    fun checkVanishedTask(instrumentation: Instrumentation) {
+        val task = FutureTask {
+            val expectedId = 17
+            val seen = mutableListOf<String>()
+            val candidates = listOf("no-info", "removed", "other", "owned")
+            val found = findOwnedB1Task(candidates, expectedId) { candidate ->
+                seen += candidate
+                when (candidate) {
+                    "no-info" -> null
+                    "removed" -> throw IllegalArgumentException("Synthetic missing task info")
+                    "other" -> 19
+                    else -> expectedId
+                }
+            }
+            check(found == "owned" && seen == candidates)
+
+            var lookups = 0
+            check(findOwnedB1Task(listOf("removed"), expectedId) {
+                lookups++
+                throw IllegalArgumentException("Synthetic removed owned task")
+            } == null && lookups == 1)
+            check(findOwnedB1Task<String>(null, expectedId) { error("No task list to inspect") } == null)
+
+            var returns = 0
+            check(attemptB1TaskReturn(stopped = false, interactive = true, locked = false) {
+                returns++
+                throw IllegalArgumentException("Synthetic task removed before return")
+            } == B1TaskMove.TASK_UNAVAILABLE && returns == 1)
+            check(attemptB1TaskReturn(stopped = true, interactive = true, locked = false) {
+                error("A stopped fixture must not request return")
+            } == B1TaskMove.STOPPED)
+        }
+        instrumentation.runOnMainSync(task)
+        task.get()
+    }
+
+    @JvmStatic
     fun checkIncompleteRequest() {
         val reading = CountDownLatch(1)
         B1LoopbackPage("<p>Local fixture</p>".toByteArray(), readTimeoutMs = 30_000, onReadStarted = reading::countDown).use { page ->

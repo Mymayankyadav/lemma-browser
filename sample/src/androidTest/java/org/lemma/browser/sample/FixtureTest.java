@@ -26,6 +26,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B1RegressionFixtures.checkTaskOutcomes(getInstrumentation());
     }
 
+    public void testB1VanishedOwnedTaskLookupAndReturn() {
+        B1RegressionFixtures.checkVanishedTask(getInstrumentation());
+    }
+
     public void testB1StopClosesAnIncompleteLoopbackRequest() {
         B1RegressionFixtures.checkIncompleteRequest();
     }

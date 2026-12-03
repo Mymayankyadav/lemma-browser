@@ -9,6 +9,16 @@ internal enum class B1TaskMove(val evidence: String) {
     TASK_UNAVAILABLE("task-unavailable"),
 }
 
+internal fun <Task> findOwnedB1Task(tasks: Iterable<Task>?, expectedId: Int, taskInfoId: (Task) -> Int?): Task? =
+    tasks?.firstOrNull { task ->
+        try {
+            taskInfoId(task) == expectedId
+        } catch (_: IllegalArgumentException) {
+            // Android can remove an AppTask between listing it and reading its task info.
+            false
+        }
+    }
+
 /** Call from the same UI callback that samples device state. */
 internal fun attemptB1TaskMove(stopped: Boolean, interactive: Boolean, locked: Boolean,
     move: () -> Boolean): B1TaskMove {
@@ -21,4 +31,15 @@ internal fun attemptB1TaskMove(stopped: Boolean, interactive: Boolean, locked: B
     } catch (_: IllegalStateException) {
         B1TaskMove.TASK_UNAVAILABLE
     }
+}
+
+/** AppTask.moveToFront can reject a handle whose task was removed after lookup. */
+internal fun attemptB1TaskReturn(stopped: Boolean, interactive: Boolean, locked: Boolean,
+    moveToFront: () -> Unit): B1TaskMove = try {
+    attemptB1TaskMove(stopped, interactive, locked) {
+        moveToFront()
+        true
+    }
+} catch (_: IllegalArgumentException) {
+    B1TaskMove.TASK_UNAVAILABLE
 }

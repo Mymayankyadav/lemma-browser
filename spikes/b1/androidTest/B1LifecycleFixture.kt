@@ -150,10 +150,11 @@ internal class B1LifecycleFixture private constructor(
     private fun observeBackground(): String {
         val task = onUi {
             val taskId = activity.taskId
-            activity.getSystemService(ActivityManager::class.java).appTasks.firstOrNull {
+            val tasks = activity.getSystemService(ActivityManager::class.java)?.appTasks
+            findOwnedB1Task(tasks, taskId) { candidate ->
+                val info: ActivityManager.RecentTaskInfo? = candidate.taskInfo
                 @Suppress("DEPRECATION")
-                val ownId = if (Build.VERSION.SDK_INT >= 29) it.taskInfo.taskId else it.taskInfo.id
-                ownId == taskId
+                if (Build.VERSION.SDK_INT >= 29) info?.taskId else info?.id
             }
         } ?: return "owned-task-unavailable"
         val toBack = onUi {
@@ -167,9 +168,8 @@ internal class B1LifecycleFixture private constructor(
         }
         val (_, end) = measure("background-owned-task")
         val toFront = onUi {
-            attemptB1TaskMove(stopped || activity.isFinishing || activity.isDestroyed, interactive(), locked()) {
+            attemptB1TaskReturn(stopped || activity.isFinishing || activity.isDestroyed, interactive(), locked()) {
                 task.moveToFront()
-                true
             }
         }
         if (toFront != B1TaskMove.MOVED) return "move-to-front-${toFront.evidence}"
