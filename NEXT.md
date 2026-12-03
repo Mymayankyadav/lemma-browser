@@ -1,6 +1,6 @@
 # Browser Kit development queue
 
-Review critical failures and actionable findings first. Then consider dependency-ready items with disjoint scopes, after checking current claims in private coordination. Keep the foundation spikes independently auditable. Accept their relevant measurements before using them to unlock dependent work.
+Review critical failures and actionable findings first. Then consider dependency-ready items with disjoint scopes, after checking current claims in private coordination. Keep the foundation spikes independently auditable. Full B1 and B3 acceptance requires separately authorized validation on the target physical device. Hosted emulator evidence alone covers only the fixture cases. Keep device and account details private. Accept their relevant measurements before using them to unlock dependent work.
 
 | Item | State | Entry requirements |
 | --- | --- | --- |
