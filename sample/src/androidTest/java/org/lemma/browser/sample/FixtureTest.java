@@ -18,6 +18,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         super(MainActivity.class);
     }
 
+    public void testB1PassiveLifecycleFixture() {
+        B1LifecycleFixture.run(getActivity(), getInstrumentation());
+    }
+
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
         URL ready = new URL("http://127.0.0.1:8765/ready");
         HttpURLConnection connection = (HttpURLConnection) ready.openConnection();
