@@ -1,0 +1,22 @@
+{
+  "manifest_version": 2,
+  "name": "Lemma B4 loopback request guard",
+  "version": "1.0",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "b4-guard@lemma.invalid"
+    }
+  },
+  "background": {
+    "page": "background.html",
+    "persistent": true
+  },
+  "permissions": [
+    "webRequest",
+    "webRequestBlocking",
+    "nativeMessaging",
+    "geckoViewAddons",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ]
+}
