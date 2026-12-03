@@ -41,8 +41,36 @@ object RuleEngineTest {
         scopedDecisionTable()
         defaultsAndScopeRefusals()
         malformedConfiguration()
+        originBoundaries()
         phoneSignatures()
         println("B11 PASS: 96 action/decision/scope rows, 192 combined tightening cases, defaults and phone refusals")
+    }
+
+    private fun originBoundaries() {
+        val yaml = checkNotNull(RuleEngineTest::class.java.getResource("/site-rules.defaults.yaml")).readText()
+        val cases = checkNotNull(RuleEngineTest::class.java.getResource("/site-origin-boundaries.tsv")).readText().lines()
+            .filter { it.isNotEmpty() }
+        check(cases.isNotEmpty())
+        for (line in cases) {
+            val (name, expectation, value) = line.split('\t', limit = 3)
+            val accepted = when (expectation) {
+                "accept" -> true
+                "reject" -> false
+                else -> error("Unknown boundary expectation for $name")
+            }
+            val parsed = Origin.parse(value)
+            check((parsed != null) == accepted) { "Origin boundary: $name" }
+            val configuration = yaml.replace(general.value, value)
+            val result = runCatching { RuleDefaults.parse(configuration) }
+            if (accepted) {
+                check(result.getOrThrow().groupFor(checkNotNull(parsed)) == SiteGroup.GENERAL) {
+                    "Accepted origin was not loaded: $name"
+                }
+            } else {
+                check(result.exceptionOrNull() is IllegalArgumentException) { "Defaults boundary: $name" }
+            }
+        }
+        println("B11 origin boundaries: ${cases.size} synthetic configurations")
     }
 
     private fun scopedDecisionTable() {
