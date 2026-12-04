@@ -1,11 +1,5 @@
-# Browser Kit development queue
+# Work queue
 
-| Item | Entry condition | Completion evidence |
-| --- | --- | --- |
-| B5 · Build foundation | Ready — D4/D5/D15 approved on 2026-12-02 | Gradle wrapper, sample, synthetic fixture server, unit tests, lint and instrumentation pass on a clean machine. See [build scope](docs/B5.md). |
-| B2 · Versions and size | B5 | Publish the exact compatible GeckoView/Android Components versions, measured arm64 APK size and dependency verification metadata. |
-| B1 · Background rendering | B5 | Record behaviour with the screen on and locked on the target device. |
-| B3 · Input behaviour | B5 | Record the sample app's input behaviour on controlled fixtures and the target device. |
-| B4 · Request guard | B5 | Test that disallowed requests are blocked and report coverage and gaps on controlled fixtures. |
+Tasks for this repository live in one place: the board at https://github.com/Mymayankyadav/lemma-control (`board/tasks.yaml`, specs in `specs/`, live view in issue #1).
 
-Log each spike independently. Subsequent browser features depend on the applicable measurements.
+Builders get a task through a prompt or an order. Do not pick work from this file.

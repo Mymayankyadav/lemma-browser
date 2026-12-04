@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: MPL-2.0
+name: PR gate
+# Required check `pr-gate` (rules v4). Folds the former b5.yml build, unit test and lint step and runs the gate's own
+# tests. Its jobs run only when the PR carries the `ready` label (the builder adds it with Ready); without it every job,
+# pr-gate included, is skipped, and the merge bot never merges on a skipped pr-gate. Adding the label dispatches this
+# workflow on the PR head (ready-label.yml). The fixture instrumentation and the arm64 APK budget (former b5.yml and
+# b2.yml) run once per PR in full-e2e.yml, after the approvals.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR number (set by ready-label.yml)
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: pr-gate-${{ github.event.pull_request.number || inputs.pr || github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  unit-lint:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'ready')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check the Gradle wrapper
+        run: echo '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
+      - name: Install Android SDK packages
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" "platform-tools"'
+      - name: Build, test and lint
+        run: |
+          ./gradlew --dependency-verification strict :testing:check :testing:jar :browser-core:assembleDebug :sample:assembleDebug :sample:assembleDebugAndroidTest :sample:testDebugUnitTest :browser-core:lintDebug :sample:lintDebug
+      - name: Archive test and lint reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unit-lint-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            sample/build/test-results/testDebugUnitTest/
+            browser-core/build/reports/lint-results-debug.*
+            sample/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
+
+  ci-scripts:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'ready')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Gate and merge bot tests
+        run: node --test scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs
+
+  pr-gate:
+    name: pr-gate
+    needs: [unit-lint, ci-scripts]
+    # skipped as a whole (not failed) when the jobs were skipped for want of the ready label
+    if: always() && needs.unit-lint.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Every job must have succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          bad=$(jq -r 'to_entries[] | select(.value.result != "success") | .key' <<< "$NEEDS")
+          if [ -n "$bad" ]; then echo "::error::pr-gate failed because of: $bad"; exit 1; fi
