@@ -16,6 +16,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -89,22 +90,30 @@ internal class B3OwnerProbe private constructor(
         @JvmStatic
         fun verifyFixture(activity: Activity, instrumentation: Instrumentation) {
             B3OwnerProbe(activity, instrumentation, Site.FIXTURE).useProbe {
-                await("loopback probe", 180_000) { port }
+                val initialPort = await("loopback probe", STARTUP_MS) { port }
                 observeFixtureReports()
+                val typed = measure(Command(Action.TYPE, "#field"))
+                check(typed.trusted > 0 && typed.untrusted == 0 && typed.effect) {
+                    val field = instrumentation.onUi { fixtureReport?.optString("value") }
+                    "Expected trusted owner typing, observed $typed with fixture value '$field'"
+                }
+                await("fixture independently reports the fixed text") {
+                    Unit.takeIf { fixtureReport?.optString("value") == SAMPLE_TEXT }
+                }
+                // The owner runs each measurement against a fresh page. Reset the fixture after typing.
+                instrumentation.onUi {
+                    fixtureReport = null
+                    session.reload()
+                }
+                await("fresh loopback probe after typing", STARTUP_MS) { port?.takeIf { it !== initialPort } }
                 verifyLayoutRefusal()
                 for (command in listOf(
                     Command(Action.TAP, "#target"),
                     Command(Action.PHYSICAL, "#window-control"),
                     Command(Action.SCROLL, "#scroll"),
                     Command(Action.DROPDOWN, "#dropdown", "Dropdown green"),
-                    Command(Action.TYPE, "#field"),
                 )) {
                     val observed = measure(command)
-                    if (command.action == Action.TYPE) {
-                        await("fixture independently reports the fixed text") {
-                            Unit.takeIf { fixtureReport?.optString("value") == SAMPLE_TEXT }
-                        }
-                    }
                     check(observed.trusted > 0 && observed.untrusted == 0 && observed.effect) {
                         "Unexpected loopback probe result for ${command.action}: $observed"
                     }
@@ -456,9 +465,11 @@ internal class B3OwnerProbe private constructor(
             throw failure
         }
         if (command.action == Action.TYPE) {
+            val keyboard = checkNotNull(activity.getSystemService(InputMethodManager::class.java))
             val commit = await("selected editor focus") {
                 view.queueText(instrumentation, SAMPLE_TEXT) {
-                    pointerStarted && fieldFocused && viewReady(active) && view.isFocused
+                    pointerStarted && fieldFocused && viewReady(active) && view.isFocused &&
+                        keyboard.isActive(view) && keyboard.isAcceptingText
                 }
             }
             try {
