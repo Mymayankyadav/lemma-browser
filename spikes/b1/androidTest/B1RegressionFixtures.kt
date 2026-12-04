@@ -2,6 +2,7 @@
 package org.lemma.browser.sample
 
 import android.app.Instrumentation
+import android.view.Display
 import java.net.InetAddress
 import java.net.Socket
 import java.net.SocketException
@@ -11,6 +12,15 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
 internal object B1RegressionFixtures {
+    @JvmStatic
+    fun checkLockedScreenObservation() {
+        check(B1LifecycleFixture.isScreenOffAndLocked(Display.STATE_OFF, locked = true))
+        check(!B1LifecycleFixture.isScreenOffAndLocked(Display.STATE_OFF, locked = false))
+        for (state in listOf(Display.STATE_ON, Display.STATE_DOZE, Display.STATE_DOZE_SUSPEND, Display.STATE_UNKNOWN)) {
+            check(!B1LifecycleFixture.isScreenOffAndLocked(state, locked = true))
+        }
+    }
+
     @JvmStatic
     fun checkTaskOutcomes(instrumentation: Instrumentation) {
         val task = FutureTask {

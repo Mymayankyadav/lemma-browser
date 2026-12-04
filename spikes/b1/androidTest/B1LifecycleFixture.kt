@@ -5,11 +5,13 @@ import android.app.ActivityManager
 import android.app.Instrumentation
 import android.app.KeyguardManager
 import android.app.NotificationManager
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -35,6 +37,8 @@ internal class B1LifecycleFixture private constructor(
         private const val LOCK_WAIT_MS = 30_000L
         private const val LOCK_WINDOW_MS = 60_000L
         private const val LOCK_POLL_MS = 1000L
+
+        fun isScreenOffAndLocked(displayState: Int, locked: Boolean) = displayState == Display.STATE_OFF && locked
 
         @JvmStatic
         @JvmOverloads
@@ -71,12 +75,14 @@ internal class B1LifecycleFixture private constructor(
         val active: Boolean,
         val interactive: Boolean,
         val locked: Boolean,
+        val displayState: Int,
         val native: JSONObject,
     ) {
-        val screenOffAndLocked get() = !interactive && locked
+        val screenOffAndLocked get() = isScreenOffAndLocked(displayState, locked)
 
         fun json() = JSONObject().put("elapsedMs", elapsedMs).put("page", page?.json() ?: JSONObject.NULL)
-            .put("reports", reports).put("native", native.put("interactive", interactive).put("locked", locked))
+            .put("reports", reports).put("native", native.put("interactive", interactive).put("locked", locked)
+                .put("displayState", displayState))
     }
 
     private fun exercise(url: String) {
@@ -249,7 +255,10 @@ internal class B1LifecycleFixture private constructor(
     }
 
     private fun snapshot(): Snapshot = onUi {
+        val displayState = activity.getSystemService(DisplayManager::class.java)
+            ?.getDisplay(Display.DEFAULT_DISPLAY)?.state ?: Display.STATE_UNKNOWN
         Snapshot(SystemClock.elapsedRealtime() - initialTime, pageState, reports, active, interactive(), locked(),
+            displayState,
             JSONObject().put("lifecycle", activity.lifecycle.currentState.name)
                 .put("focus", activity.hasWindowFocus()).put("windowVisible", view.windowVisibility == View.VISIBLE)
                 .put("viewAttached", view.isAttachedToWindow).put("sessionAttached", view.session === session)
