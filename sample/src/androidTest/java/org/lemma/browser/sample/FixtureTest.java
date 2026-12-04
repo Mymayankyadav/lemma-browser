@@ -261,7 +261,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     public void testStrictPrivateEntryConfirmsTheDedicatedRenderedHost() throws Exception {
         MainActivity activity = getActivity();
         awaitCatalogueTitle(activity);
-        awaitActivityFocus(activity);
+        awaitActivityFocus(activity, "Strict entry initial focus");
         var component = new ComponentName(activity.getPackageName(),
                 "org.lemma.browser.core.StrictPrivateHostActivity");
         var info = activity.getPackageManager().getActivityInfo(component, 0);
@@ -271,22 +271,22 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
         var results = new LinkedBlockingQueue<StrictPrivateResult>();
         var onMain = new AtomicBoolean();
-        getInstrumentation().runOnMainSync(() -> StrictPrivateEntry.openPrivate(activity, result -> {
-            onMain.set(Looper.myLooper() == Looper.getMainLooper());
-            results.add(result);
-            return Unit.INSTANCE;
-        }));
-        try {
-            assertEquals(StrictPrivateResult.OPENED_STRICT, results.poll(35, TimeUnit.SECONDS));
-            assertTrue("Entry callback ran outside the main thread", onMain.get());
+        // Always attempt the visible Close after launch and retain any earlier failure.
+        try (AutoCloseable closeHost = this::closeStrictPrivateFixture) {
+            getInstrumentation().runOnMainSync(() -> StrictPrivateEntry.openPrivate(activity, result -> {
+                onMain.set(Looper.myLooper() == Looper.getMainLooper());
+                results.add(result);
+                return Unit.INSTANCE;
+            }));
+            assertEquals("Strict entry confirmation", StrictPrivateResult.OPENED_STRICT,
+                    results.poll(35, TimeUnit.SECONDS));
+            assertTrue("Strict entry confirmation callback ran outside the main thread", onMain.get());
             assertTrue("The installed private host was not rendered",
                     fixtureView("Strict private browsing", false, 10_000));
             int privatePid = appProcessPid(activity, ":lemma_private");
             assertTrue("Expected a distinct private parent", privatePid > 0 && privatePid != Process.myPid());
-        } finally {
-            fixtureView("Close Strict private", true, 5_000);
         }
-        awaitActivityFocus(activity);
+        awaitActivityFocus(activity, "Strict entry return focus after Close");
         awaitCatalogueTitle(activity);
         assertNull("Closing the host delivered a second result", results.poll());
     }
@@ -294,7 +294,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     public void testStrictPrivateEntryRefusesOffMainAndCancelsOnce() throws Exception {
         MainActivity activity = getActivity();
         awaitCatalogueTitle(activity);
-        awaitActivityFocus(activity);
+        awaitActivityFocus(activity, "Refusal/cancellation initial focus");
         int before = appProcessPid(activity, ":lemma_private");
         var results = new LinkedBlockingQueue<StrictPrivateResult>();
         var onMain = new AtomicBoolean();
@@ -304,25 +304,35 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             return Unit.INSTANCE;
         };
         StrictPrivateEntry.openPrivate(activity, callback).close();
-        assertEquals(StrictPrivateResult.WRONG_THREAD, results.poll(5, TimeUnit.SECONDS));
-        assertTrue(onMain.get());
-        assertEquals(before, appProcessPid(activity, ":lemma_private"));
+        assertEquals("Off-main refusal result", StrictPrivateResult.WRONG_THREAD,
+                results.poll(5, TimeUnit.SECONDS));
+        assertTrue("Off-main refusal callback ran outside the main thread", onMain.get());
+        assertEquals("Off-main refusal changed the private process", before, appProcessPid(activity, ":lemma_private"));
 
-        getInstrumentation().runOnMainSync(() -> {
-            var request = StrictPrivateEntry.openPrivate(activity, callback);
-            request.close();
-            request.close();
-        });
-        assertEquals(StrictPrivateResult.CANCELLED, results.poll(10, TimeUnit.SECONDS));
-        assertTrue(onMain.get());
-        assertFalse("A cancelled request rendered a private page", fixtureView("Strict private browsing", false, 1_000));
-        awaitActivityFocus(activity);
-        assertNull("The cancelled request delivered another result", results.poll());
+        var cancellationVerified = new AtomicBoolean();
+        try (AutoCloseable closeUnexpectedHost = () -> {
+            if (!cancellationVerified.get() && fixtureView("Strict private browsing", false, 1_000)) {
+                closeStrictPrivateFixture();
+            }
+        }) {
+            getInstrumentation().runOnMainSync(() -> {
+                var request = StrictPrivateEntry.openPrivate(activity, callback);
+                request.close();
+                request.close();
+            });
+            assertEquals("Cancellation result", StrictPrivateResult.CANCELLED, results.poll(10, TimeUnit.SECONDS));
+            assertTrue("Cancellation callback ran outside the main thread", onMain.get());
+            assertFalse("A cancelled request rendered a private page",
+                    fixtureView("Strict private browsing", false, 1_000));
+            awaitActivityFocus(activity, "Cancellation return focus");
+            assertNull("The cancelled request delivered another result", results.poll());
+            cancellationVerified.set(true);
+        }
     }
 
     public void testStrictPrivateOriginDestroyCancelsPendingRequest() throws Exception {
         MainActivity activity = getActivity();
-        awaitActivityFocus(activity);
+        awaitActivityFocus(activity, "Origin destruction initial focus");
         var results = new LinkedBlockingQueue<StrictPrivateResult>();
         var onMain = new AtomicBoolean();
         var pending = new AtomicReference<StrictPrivateRequest>();
@@ -334,14 +344,19 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             }));
             activity.finish();
         });
-        assertEquals(StrictPrivateResult.CANCELLED, results.poll(10, TimeUnit.SECONDS));
+        assertEquals("Origin destruction cancellation result", StrictPrivateResult.CANCELLED,
+                results.poll(10, TimeUnit.SECONDS));
         assertTrue("The origin callback ran outside the main thread", onMain.get());
         pending.get().close();
         getInstrumentation().waitForIdleSync();
         assertNull("Origin destruction and close delivered separate results", results.poll());
     }
 
-    private void awaitActivityFocus(MainActivity activity) {
+    private void closeStrictPrivateFixture() {
+        assertTrue("Strict entry Close action was absent or rejected", fixtureView("Close Strict private", true, 5_000));
+    }
+
+    private void awaitActivityFocus(MainActivity activity, String stage) {
         var focused = new AtomicBoolean();
         long deadline = SystemClock.elapsedRealtime() + 15_000;
         do {
@@ -349,7 +364,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             if (focused.get()) return;
             SystemClock.sleep(100);
         } while (SystemClock.elapsedRealtime() < deadline);
-        fail("The foreground catalogue activity did not gain focus");
+        fail(stage + " did not reach the foreground catalogue window");
     }
 
     private void clickPrivateFixture(String label, String expected) {
