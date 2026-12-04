@@ -5,11 +5,11 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Starting B1 lifecycle fixture</title>
 <h1>B1 passive lifecycle fixture</h1>
-<p>The counters run for up to 25 seconds while the page is scheduled.</p>
+<p>The counters run for up to two minutes while the page is scheduled.</p>
 <output id="counts">Waiting for the first sample</output>
 <script>
   const start = performance.now();
-  const durationMs = 25000;
+  const durationMs = 120000;
   let ticks = 0;
   let frames = 0;
   let visibilityChanges = 0;
