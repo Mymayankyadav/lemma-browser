@@ -115,6 +115,7 @@ internal class B3OwnerProbe private constructor(
     private var preparation: JSONObject? = null
     private var onValidation: ((JSONObject) -> Unit)? = null
     private var observation: Observation? = null
+    private var pointerStarted = false
     private var fieldFocused = false
     private var awaitingOwner = false
 
@@ -215,6 +216,7 @@ internal class B3OwnerProbe private constructor(
             "ready", "refused" -> preparation = data
             "validated", "invalidated" -> onValidation?.invoke(data)
             "observed" -> observation = Observation(data.getInt("trusted"), data.getInt("untrusted"), data.getBoolean("effect"))
+            "pointer-started" -> pointerStarted = true
             "focus" -> fieldFocused = data.getBoolean("focused")
         }
     }
@@ -258,6 +260,7 @@ internal class B3OwnerProbe private constructor(
         val active = instrumentation.onUi {
             observation = null
             preparation = null
+            pointerStarted = false
             fieldFocused = false
             val active = checkNotNull(port) { "The measurement page is not open" }
             active.postMessage(JSONObject().put("request", ++sequence)
@@ -434,7 +437,9 @@ internal class B3OwnerProbe private constructor(
         }
         if (command.action == Action.TYPE) {
             val commit = await("selected editor focus") {
-                view.queueText(instrumentation, SAMPLE_TEXT) { viewReady(active) && view.isFocused && fieldFocused }
+                view.queueText(instrumentation, SAMPLE_TEXT) {
+                    pointerStarted && fieldFocused && viewReady(active) && view.isFocused
+                }
             }
             try {
                 check(commit.get(5, TimeUnit.SECONDS)) { "Gecko did not accept the fixed text" }

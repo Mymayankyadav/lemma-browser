@@ -6,6 +6,7 @@ import android.graphics.Matrix
 import android.graphics.PointF
 import android.os.Looper
 import android.os.SystemClock
+import android.text.InputType
 import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -39,7 +40,11 @@ internal fun GeckoView.queueText(
     editorFocused: () -> Boolean,
 ): FutureTask<Boolean>? {
     if (!editorFocused()) return null
-    val connection = onCreateInputConnection(EditorInfo()) ?: return null
+    val editor = EditorInfo()
+    val connection = onCreateInputConnection(editor) ?: return null
+    // DOM focus can arrive before Gecko initializes the Android editor's selection.
+    if ((editor.inputType and InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT ||
+        editor.initialSelStart < 0 || editor.initialSelEnd < 0) return null
     val inputHandler = connection.handler ?: handler ?: return null
     return FutureTask {
         val focused = if (Looper.myLooper() == Looper.getMainLooper()) editorFocused()

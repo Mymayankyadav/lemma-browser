@@ -96,6 +96,7 @@ function observeAction(send, action, type, target, scroller) {
     pointerStarted = true;
     if (action === 'dropdown') originalIndex = target.selectedIndex;
     originalScroll = scroller?.scrollTop;
+    if (action === 'type') send('pointer-started');
   };
   const observe = event => {
     if (!pointerStarted) return;
