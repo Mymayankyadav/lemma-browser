@@ -316,7 +316,12 @@ internal class B3InputFixture private constructor(
             onUi { prompt.cancel() }
             val canceled = frame("unchanged dropdown after cancel") { ownedViewVisible() && it.hasUnchangedDropdown() }
 
-            tap("open-dropdown-for-selection", canceled, "dropdown")
+            // Wait for Gecko to process page input after the dialog releases Android window focus.
+            tap("refocus-after-dropdown-cancel", canceled, "second")
+            val refocused = frame("page focus restored after dropdown cancel") {
+                it.dom.getString("focus") == "radio-green" && it.hasUnchangedDropdown()
+            }
+            tap("open-dropdown-for-selection", refocused, "dropdown")
             await("focused fixture dropdown dialog after reopening") { Unit.takeIf { prompt.hasFocusedDialog() } }
             onUi { prompt.chooseGreen() }
             val selected = frame("HTML dropdown value and change event") {

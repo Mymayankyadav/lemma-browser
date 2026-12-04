@@ -101,7 +101,7 @@ function observeAction(send, action, type, target, scroller) {
   const observe = event => {
     if (!pointerStarted) return;
     const matches = scroller ? event.target === (scroller === document.scrollingElement ? document : scroller)
-      : event.composedPath().includes(target);
+      : event.target === target || event.composedPath().includes(target);
     if (!matches) return;
     if (event.isTrusted) trusted++;
     else untrusted++;
@@ -112,15 +112,16 @@ function observeAction(send, action, type, target, scroller) {
     send('observed', {trusted, untrusted, effect});
   };
   const focus = () => send('focus', {focused: document.activeElement === target && target.isConnected});
+  const eventTarget = action === 'type' ? target : document;
   document.addEventListener('pointerdown', pointerDown, true);
-  document.addEventListener(type, observe, true);
+  eventTarget.addEventListener(type, observe, true);
   if (action === 'type') {
     document.addEventListener('focusin', focus, true);
     document.addEventListener('focusout', focus, true);
   }
   removeListeners = () => {
     document.removeEventListener('pointerdown', pointerDown, true);
-    document.removeEventListener(type, observe, true);
+    eventTarget.removeEventListener(type, observe, true);
     document.removeEventListener('focusin', focus, true);
     document.removeEventListener('focusout', focus, true);
     removeListeners = () => {};

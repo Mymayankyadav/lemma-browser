@@ -12,6 +12,8 @@ import android.os.SystemClock
 import android.test.InstrumentationTestRunner
 import android.util.Log
 import android.view.Display
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.Button
@@ -88,6 +90,7 @@ internal class B3OwnerProbe private constructor(
         fun verifyFixture(activity: Activity, instrumentation: Instrumentation) {
             B3OwnerProbe(activity, instrumentation, Site.FIXTURE).useProbe {
                 await("loopback probe", 180_000) { port }
+                observeFixtureReports()
                 verifyLayoutRefusal()
                 for (command in listOf(
                     Command(Action.TAP, "#target"),
@@ -97,6 +100,11 @@ internal class B3OwnerProbe private constructor(
                     Command(Action.TYPE, "#field"),
                 )) {
                     val observed = measure(command)
+                    if (command.action == Action.TYPE) {
+                        await("fixture independently reports the fixed text") {
+                            Unit.takeIf { fixtureReport?.optString("value") == SAMPLE_TEXT }
+                        }
+                    }
                     check(observed.trusted > 0 && observed.untrusted == 0 && observed.effect) {
                         "Unexpected loopback probe result for ${command.action}: $observed"
                     }
@@ -118,6 +126,7 @@ internal class B3OwnerProbe private constructor(
     private var pointerStarted = false
     private var fieldFocused = false
     private var awaitingOwner = false
+    private var fixtureReport: JSONObject? = null
 
     private fun useProbe(exercise: B3OwnerProbe.() -> Unit) {
         val runtime = instrumentation.onUi { GeckoRuntime.getDefault(activity.applicationContext) }
@@ -286,7 +295,9 @@ internal class B3OwnerProbe private constructor(
             }
             val timeout = if (command.action == Action.PHYSICAL && site != Site.FIXTURE) OWNER_WAIT_MS else WAIT_MS
             try {
-                await("${command.action.name.lowercase()} event", timeout) { observation }
+                await("${command.action.name.lowercase()} event", timeout) {
+                    observation?.takeIf { command.action != Action.TYPE || it.effect }
+                }
                 // Let the remaining events from the same gesture reach the probe.
                 SystemClock.sleep(400)
             } catch (_: TimeoutException) {
@@ -317,17 +328,9 @@ internal class B3OwnerProbe private constructor(
         val disclosure = prepare(Command(Action.TAP, "#disclosure")).local
         val dropdown = Command(Action.TAP, "#dropdown")
         val saved = prepare(dropdown)
-        var menuOpen = false
-        instrumentation.onUi {
-            session.contentDelegate = object : GeckoSession.ContentDelegate {
-                override fun onTitleChange(session: GeckoSession, title: String?) {
-                    if (title?.startsWith("B3:") == true) menuOpen = JSONObject(title.removePrefix("B3:")).getBoolean("menu")
-                }
-            }
-        }
         val point = PointF(disclosure.centerX(), disclosure.centerY())
         sendFixtureWindowTap(SystemClock.uptimeMillis(), point)
-        await("disclosure changed layout after the probe snapshot") { Unit.takeIf { menuOpen } }
+        await("disclosure changed layout after the probe snapshot") { Unit.takeIf { fixtureReport?.optBoolean("menu") == true } }
         val touches = instrumentation.onUi { B3TouchFixture(view) }
         try {
             check(beginGesture(dropdown, saved, touches) == null) { "The probe accepted stale layout" }
@@ -338,8 +341,15 @@ internal class B3OwnerProbe private constructor(
         }
         SystemClock.sleep(300)
         sendFixtureWindowTap(SystemClock.uptimeMillis(), point)
-        await("disclosure closed after layout regression") { Unit.takeIf { !menuOpen } }
-        instrumentation.onUi { session.contentDelegate = null }
+        await("disclosure closed after layout regression") { Unit.takeIf { fixtureReport?.optBoolean("menu") == false } }
+    }
+
+    private fun observeFixtureReports() = instrumentation.onUi {
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                if (title?.startsWith("B3:") == true) fixtureReport = JSONObject(title.removePrefix("B3:"))
+            }
+        }
     }
 
     private fun viewReady(active: WebExtension.Port): Boolean = port === active &&
@@ -436,15 +446,20 @@ internal class B3OwnerProbe private constructor(
             throw failure
         }
         if (command.action == Action.TYPE) {
-            val commit = await("selected editor focus") {
-                view.queueText(instrumentation, SAMPLE_TEXT) {
-                    pointerStarted && fieldFocused && viewReady(active) && view.isFocused
-                }
-            }
-            try {
-                check(commit.get(5, TimeUnit.SECONDS)) { "Gecko did not accept the fixed text" }
-            } finally {
-                commit.cancel(false)
+            typeThroughOwnedView(active)
+        }
+    }
+
+    private fun typeThroughOwnedView(active: WebExtension.Port) {
+        fun editorFocused() = pointerStarted && fieldFocused && viewReady(active) && view.isFocused
+        await("selected editor focus") { Unit.takeIf { editorFocused() } }
+        val keyboard = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
+        val keys = checkNotNull(keyboard.getEvents(SAMPLE_TEXT.toCharArray()))
+        for (key in keys) {
+            instrumentation.onUi {
+                check(editorFocused()) { "The selected editor lost focus during typing" }
+                val event = KeyEvent.changeTimeRepeat(key, SystemClock.uptimeMillis(), 0)
+                check(view.dispatchKeyEvent(event)) { "The owned GeckoView refused the keyboard event" }
             }
         }
     }
