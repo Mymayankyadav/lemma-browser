@@ -36,7 +36,7 @@ internal class B3ChoiceFixture(
         val dialog = AlertDialog.Builder(activity)
             .setTitle("B3 fixture dropdown")
             .setItems(labels.toTypedArray()) { _, row ->
-                if (!prompt.isComplete) result.complete(prompt.confirm(prompt.choices[row]))
+                if (!prompt.isComplete && isFixturePage()) result.complete(prompt.confirm(prompt.choices[row]))
             }
             .setNegativeButton("Cancel", null)
             .create()
@@ -51,7 +51,8 @@ internal class B3ChoiceFixture(
 
     fun hasFocusedDialog(): Boolean {
         check(rejected == null) { checkNotNull(rejected) }
-        return active?.window?.decorView?.hasWindowFocus() == true
+        val dialog = active ?: return false
+        return isFixturePage() && dialog.isShowing && dialog.window?.decorView?.hasWindowFocus() == true
     }
 
     fun cancel() {

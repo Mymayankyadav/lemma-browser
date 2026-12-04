@@ -10,6 +10,7 @@
   h1 { margin: 0 0 8px; font-size: 1.15rem; }
   button, input, summary, select { font: inherit; }
   button, #field { min-height: 36px; }
+  #offscreen-control { position: fixed; right: calc(100% + 1px); top: 0; }
   details { margin: 8px 0; }
   summary { padding: 8px 0; }
   fieldset { border: 0; margin: 0; padding: 0; }
@@ -18,13 +19,17 @@
   #scroll p { height: 80px; padding: 4px; }
 </style>
 <h1>B3 input fixture</h1>
-<button id="target">Tap counter</button>
+<div>
+  <button id="target" type="button" data-clicks="0">Tap counter</button>
+  <button id="window-control" type="button" data-clicks="0">Window touch</button>
+  <button id="offscreen-control" type="button" tabindex="-1">Offscreen</button>
+</div>
 <label>Sample text <input id="field" autocomplete="off" maxlength="24"></label>
 <details id="menu">
   <summary id="disclosure">Choose fixture colour</summary>
   <fieldset id="choices" aria-label="Fixture colour">
     <label><input type="radio" name="colour" value="blue" checked> Blue</label>
-    <label id="second"><input type="radio" name="colour" value="green"> Green</label>
+    <label id="second"><input id="radio-green" type="radio" name="colour" value="green"> Green</label>
     <label><input type="radio" name="colour" value="orange"> Orange</label>
   </fieldset>
 </details>
@@ -38,39 +43,62 @@
   <p>One</p><p>Two</p><p>Three</p><p>Four</p><p>Five</p>
 </div>
 <script>
-  const ids = ['target', 'field', 'menu', 'disclosure', 'choices', 'second', 'dropdown', 'scroll'];
+  const rectIds = ['target', 'window-control', 'offscreen-control', 'field', 'disclosure', 'second', 'dropdown', 'scroll'];
+  const ids = [...rectIds, 'menu', 'choices'];
   const els = Object.fromEntries(ids.map(id => [id, document.getElementById(id)]));
-  let taps = 0;
   let rendered = false;
   let dropdownChanges = 0;
   let lastPointer = null;
-  const events = {};
+  let events = {};
   let pending = false;
+  function controls() {
+    return {
+      taps: Number(els.target.dataset.clicks), windowClicks: Number(els['window-control'].dataset.clicks),
+      focus: document.activeElement.id, value: els.field.value,
+      menu: els.menu.open, choice: els.choices.querySelector(':checked').value,
+      dropdown: els.dropdown.value, dropdownChanges, scroll: els.scroll.scrollTop
+    };
+  }
   function report() {
     if (pending) return;
     pending = true;
     requestAnimationFrame(() => {
       pending = false;
       const viewport = visualViewport;
-      const rects = Object.fromEntries(ids.filter(id => id !== 'menu' && id !== 'choices').map(id => {
+      const rects = Object.fromEntries(rectIds.map(id => {
         const r = els[id].getBoundingClientRect();
         return [id, [r.left, r.top, r.right, r.bottom].map(v => Math.round(v * 10) / 10)];
       }));
       document.title = 'B3:' + JSON.stringify({
         page: 'b3-input', url: location.href, rendered, width: viewport.width, height: viewport.height, density: devicePixelRatio,
         scale: viewport.scale, offsetX: viewport.offsetLeft, offsetY: viewport.offsetTop,
-        rects, taps, focus: document.activeElement.id, value: els.field.value,
-        menu: els.menu.open, choice: els.choices.querySelector(':checked').value,
-        dropdown: els.dropdown.value, dropdownChanges,
-        scroll: els.scroll.scrollTop, lastPointer, events
+        rects, ...controls(), lastPointer, events, scriptControl
       });
     });
   }
   function observe(key, event) {
-    events[key] = { type: event.type, trusted: event.isTrusted };
+    const previous = events[key];
+    const trusted = event.isTrusted;
+    const observation = {
+      type: event.type, trusted, target: event.target.id,
+      count: (previous?.count ?? 0) + 1,
+      trustedCount: (previous?.trustedCount ?? 0) + Number(trusted),
+      untrustedCount: (previous?.untrustedCount ?? 0) + Number(!trusted)
+    };
+    if (event.type === 'click') {
+      observation.clientX = event.clientX;
+      observation.clientY = event.clientY;
+    }
+    events[key] = observation;
     report();
   }
-  els.target.addEventListener('click', event => { taps++; observe('tap', event); });
+  function countClick(key, event) {
+    const button = event.currentTarget;
+    button.dataset.clicks = String(Number(button.dataset.clicks) + 1);
+    observe(key, event);
+  }
+  els.target.addEventListener('click', event => countClick('tap', event));
+  els['window-control'].addEventListener('click', event => countClick('windowTouch', event));
   els.field.addEventListener('input', event => observe('type', event));
   els.disclosure.addEventListener('click', event => observe('menu', event));
   els.choices.addEventListener('change', event => observe('select', event));
@@ -88,8 +116,20 @@
   }, {capture: true});
   visualViewport.addEventListener('resize', report);
   visualViewport.addEventListener('scroll', report);
-  document.addEventListener('fixture-control', event => observe('script', event));
-  document.dispatchEvent(new Event('fixture-control'));
+
+  // Dispatch the same event types on the live controls before native input starts.
+  const beforeScript = controls();
+  els.target.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+  els.field.dispatchEvent(new InputEvent('input', {bubbles: true}));
+  els.dropdown.dispatchEvent(new Event('change', {bubbles: true}));
+  els.scroll.dispatchEvent(new Event('scroll'));
+  const scriptControl = {before: beforeScript, after: controls(), events};
+
+  // Keep the native observations independent of the script control.
+  els.target.dataset.clicks = '0';
+  dropdownChanges = 0;
+  events = {};
+
   window.addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => {
     rendered = true;
     report();

@@ -3,25 +3,31 @@ package org.lemma.browser.sample
 
 import android.app.Activity
 import android.app.Instrumentation
+import android.graphics.Point
 import android.graphics.PointF
+import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Looper
 import android.os.SystemClock
+import android.test.InstrumentationTestRunner
 import android.util.Log
-import android.view.InputDevice
+import android.view.Display
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputConnection
 import org.json.JSONObject
+import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 internal class B3InputFixture private constructor(
     private val activity: Activity,
     private val instrumentation: Instrumentation,
+    private val physicalTouch: Boolean,
 ) {
     companion object {
         private const val TAG = "LemmaB3"
@@ -31,117 +37,284 @@ internal class B3InputFixture private constructor(
         private const val WAIT_MS = 12_000L
 
         @JvmStatic
+        @Suppress("DEPRECATION")
         fun run(activity: Activity, instrumentation: Instrumentation) {
-            B3InputFixture(activity, instrumentation).exercise()
+            val extras = (instrumentation as? InstrumentationTestRunner)?.arguments
+            val physicalTouch = extras?.getString("b3PhysicalTouch") == "true"
+            B3InputFixture(activity, instrumentation, physicalTouch).exercise()
         }
     }
 
     private lateinit var view: GeckoView
+    private lateinit var session: GeckoSession
+    private lateinit var touches: B3TouchFixture
+    private var loadingUrl: String? = null
+    private var loadedFixture = false
 
     private fun exercise() {
         await("catalogue starts in a focused window", 180_000) {
             activity.title.toString().takeIf { it == "Lemma browser fixture" && activity.hasWindowFocus() }
         }
-        view = onUi { checkNotNull(findGeckoView(activity.window.decorView)) }
-        val fixtureLink = onUi {
-            // The catalogue's dedicated fixture link has a fixed CSS origin at default zoom.
-            val density = view.resources.displayMetrics.density
-            PointF(70 * density, 197 * density)
-        }
-        tap("open-fixture", fixtureLink)
-        // Catalogue entry is idempotent. Retry only while its settled title still reports the catalogue.
-        SystemClock.sleep(1500)
-        if (onUi { activity.title.toString() == "Lemma browser fixture" }) {
-            tap("retry-open-fixture", fixtureLink)
-        }
-        val initial = frame("rendered fixture state") { it.dom.getBoolean("rendered") && it.event("script") != null }
-        check(initial.event("script")?.getBoolean("trusted") == false) { "Script control must be untrusted" }
-        check(initial.dom.getInt("taps") == 0 && !initial.dom.getBoolean("menu")) { "Fixture must start untouched" }
-        check(onUi { commitConnection(initial) == null }) { "An unfocused editor must refuse input" }
-        check(onUi { point(initial, "second") == null }) { "A closed choice must refuse input" }
-        Log.i(TAG, "actor=fixture-test refused=unfocused-editor,closed-choice")
+        val previous = onUi {
+            view = checkNotNull(findGeckoView(activity.window.decorView))
+            session = checkNotNull(view.session)
+            touches = B3TouchFixture(view)
+            session.progressDelegate.also {
+                session.progressDelegate = object : GeckoSession.ProgressDelegate {
+                    override fun onPageStart(session: GeckoSession, url: String) {
+                        loadingUrl = url
+                        loadedFixture = false
+                    }
 
-        SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout().toLong())
-        tap("tap-counter", requirePoint(initial, "target"))
+                    override fun onPageStop(session: GeckoSession, success: Boolean) {
+                        loadedFixture = success && loadingUrl == FIXTURE_URL
+                    }
+                }
+            }
+        }
+        try {
+            onUi { session.loadUri(FIXTURE_URL) }
+            exerciseLoadedFixture()
+        } finally {
+            onUi {
+                loadedFixture = false
+                touches.close()
+                session.progressDelegate = previous
+            }
+        }
+    }
+
+    private fun exerciseLoadedFixture() {
+        val initial = frame("rendered fixture with script controls") {
+            it.dom.getBoolean("rendered") && it.dom.has("scriptControl")
+        }
+        assertScriptControls(initial.dom.getJSONObject("scriptControl"))
+        check(initial.dom.getJSONObject("events").length() == 0)
+        check(initial.dom.getInt("taps") == 0 && initial.dom.getInt("windowClicks") == 0 &&
+            !initial.dom.getBoolean("menu") && initial.dom.getString("value").isEmpty() &&
+            initial.dom.getDouble("scroll") == 0.0 && initial.hasUnchangedDropdown()
+        ) { "Fixture must start untouched" }
+
+        val beforeRefusal = onUi { touches.count }
+        check(onUi { queueFixedText() == null }) { "An unfocused editor must refuse input" }
+        check(!gesture("closed-choice", initial, "second")) { "A closed choice must refuse input" }
+        check(checkNotNull(initial.rectangle("offscreen-control")).right <= 0)
+        check(!gesture("offscreen-control", initial, "offscreen-control")) { "An offscreen control must refuse input" }
+        check(onUi { touches.count == beforeRefusal }) { "A refused gesture reached the owned view" }
+        Log.i(TAG, "refused=unfocused-editor,closed-choice,offscreen-control")
+
+        tap("tap-counter", initial, "target")
         val tapped = frame("counter click") { it.dom.getInt("taps") == 1 && it.event("tap") != null }
+        val click = assertTrusted(tapped, "tap", "click", "target")
+        checkClickPosition(click, checkNotNull(initial.rectangle("target")), atCentre = true)
+        SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout().toLong())
+        val windowTapped = exerciseWindowTouch(tapped)
 
-        gesture("scroll-panel", requirePoint(tapped, "scroll", 0.82f), requirePoint(tapped, "scroll", 0.18f))
+        check(gesture("scroll-panel", windowTapped, "scroll", 0.82f, 0.18f))
         val scrolled = frame("panel scrolled") { it.dom.getDouble("scroll") > 30 && it.event("scroll") != null }
+        assertTrusted(scrolled, "scroll", "scroll", "scroll", once = false)
 
-        tap("open-choice", requirePoint(scrolled, "disclosure"))
+        tap("open-choice", scrolled, "disclosure")
         val open = frame("choice panel opened") { it.dom.getBoolean("menu") && it.event("menu") != null }
-        tap("pick-green", requirePoint(open, "second"))
+        assertTrusted(open, "menu", "click", "disclosure")
+        val beforeStale = onUi { touches.count }
+        check(scrolled.rectangle("dropdown") != open.rectangle("dropdown"))
+        check(onUi { resolveTarget(open, "dropdown") != null })
+        check(!gesture("stale-dropdown", scrolled, "dropdown")) { "A stale rectangle must refuse input" }
+        check(onUi { touches.count == beforeStale }) { "The stale rectangle reached the owned view" }
+        Log.i(TAG, "refused=stale-dropdown-rectangle")
+
+        tap("pick-green", open, "second")
         val selected = frame("disclosed radio choice change") {
             it.dom.getString("choice") == "green" && it.event("select") != null
         }
-
+        assertTrusted(selected, "select", "change", "radio-green")
         val dropdown = exerciseDropdown(selected)
-        tap("focus-synthetic-field", requirePoint(dropdown, "field"))
-        val focused = frame("synthetic field focused") { it.dom.getString("focus") == "field" }
-        val connection = await("Gecko input connection available") { commitConnection(focused) }
-        val handler = onUi { connection.handler ?: view.handler }
-        Log.i(TAG, "actor=fixture-test command=commit-fixed-text route=owned-input-connection")
-        val committed = FutureTask { connection.commitText(FIXTURE_TEXT, 1) }
-        check(handler.post(committed))
-        check(committed.get(5, TimeUnit.SECONDS)) { "Gecko rejected the fixture input connection command" }
+
+        tap("focus-synthetic-field", dropdown, "field")
+        frame("synthetic field focused") { it.dom.getString("focus") == "field" }
+        val committed = await("Gecko input connection available") { queueFixedText() }
+        try {
+            check(committed.get(5, TimeUnit.SECONDS)) { "Gecko rejected the fixture input connection command" }
+        } finally {
+            committed.cancel(false)
+        }
         val typed = frame("fixture text changed") {
             it.dom.getString("value") == FIXTURE_TEXT && it.event("type") != null
         }
-        check(typed.dom.getInt("taps") == 1)
-        check(typed.dom.getString("choice") == "green")
-        check(typed.dom.getDouble("scroll") > 30)
-        check(typed.dom.getString("dropdown") == "green" && typed.dom.getInt("dropdownChanges") == 1)
-        for ((operation, type) in mapOf(
-            "tap" to "click", "scroll" to "scroll", "menu" to "click", "select" to "change", "type" to "input",
+        for ((operation, type, target) in listOf(
+            Triple("tap", "click", "target"),
+            Triple("windowTouch", "click", "window-control"),
+            Triple("scroll", "scroll", "scroll"),
+            Triple("menu", "click", "disclosure"),
+            Triple("select", "change", "radio-green"),
+            Triple("dropdown", "change", "dropdown"),
+            Triple("type", "input", "field"),
         )) {
-            val observation = checkNotNull(typed.event(operation))
-            check(observation.getString("type") == type)
-            val trusted = observation.getBoolean("trusted")
-            Log.i(TAG, "fixture_dom operation=$operation event=$type isTrusted=$trusted")
-            check(trusted) { "Gecko reported isTrusted=false for the fixture $operation event" }
+            assertTrusted(typed, operation, type, target, once = operation != "scroll" && operation != "type")
         }
-        Log.i(TAG, "fixture_dom script_control_trusted=false taps=1 selected=green text_match=true scroll_css=${typed.dom.getDouble("scroll")}")
+        check(typed.dom.getInt("taps") == 1 && typed.dom.getInt("windowClicks") == 1 &&
+            typed.dom.getString("choice") == "green" && typed.dom.getDouble("scroll") > 30 &&
+            typed.dom.getString("dropdown") == "green" && typed.dom.getInt("dropdownChanges") == 1
+        ) { "A later action changed a previous operation's fixture result" }
+        Log.i(TAG, "fixture_dom taps=1 windowClicks=1 selected=green text_match=true scroll_css=${typed.dom.getDouble("scroll")}")
+    }
+
+    private fun assertScriptControls(control: JSONObject) {
+        val events = control.getJSONObject("events")
+        for ((operation, type, target) in listOf(
+            Triple("tap", "click", "target"),
+            Triple("type", "input", "field"),
+            Triple("dropdown", "change", "dropdown"),
+            Triple("scroll", "scroll", "scroll"),
+        )) {
+            assertEvent(events.getJSONObject(operation), operation, type, target, trusted = false, once = true)
+        }
+        val before = control.getJSONObject("before")
+        val after = control.getJSONObject("after")
+        check(before.getInt("taps") == 0 && after.getInt("taps") == 1)
+        check(before.getInt("dropdownChanges") == 0 && after.getInt("dropdownChanges") == 1)
+        check(before.getString("value").isEmpty() && after.getString("value").isEmpty() &&
+            before.getString("dropdown") == "blue" && after.getString("dropdown") == "blue" &&
+            before.getDouble("scroll") == 0.0 && after.getDouble("scroll") == 0.0
+        ) { "Synthetic observations must leave the controls' values and scroll position unchanged" }
+    }
+
+    private fun exerciseWindowTouch(initial: Frame): Frame {
+        val element = "window-control"
+        val target = onUi { checkNotNull(resolveTarget(initial, element)) }
+        val before = onUi { touches.count }
+        if (physicalTouch) {
+            Log.i(TAG, "physical_touch_check: tap Window touch once on the phone within 90 seconds")
+        } else {
+            val screen = target.localPoint().apply { offset(target.origin.x.toFloat(), target.origin.y.toFloat()) }
+            val downTime = SystemClock.uptimeMillis()
+            B3TouchFixture.sendPlatformPointer(instrumentation, downTime, MotionEvent.ACTION_DOWN, screen)
+            try {
+                SystemClock.sleep(20)
+                check(onUi { resolveTarget(initial, element) == target }) { "Window touch target moved" }
+                B3TouchFixture.sendPlatformPointer(instrumentation, downTime, MotionEvent.ACTION_UP, screen)
+            } catch (failure: Exception) {
+                runCatching {
+                    B3TouchFixture.sendPlatformPointer(instrumentation, downTime, MotionEvent.ACTION_CANCEL, screen)
+                }.onFailure(failure::addSuppressed)
+                throw failure
+            }
+        }
+        val timeout = if (physicalTouch) 90_000L else WAIT_MS
+        val tapped = frame("unmarked window touch click", timeout) {
+            it.dom.getInt("windowClicks") == 1 && it.event("windowTouch") != null
+        }
+        val deliveries = onUi { touches.since(before) }
+        check(deliveries.size >= 2 && deliveries.first().action == MotionEvent.ACTION_DOWN &&
+            deliveries.last().action == MotionEvent.ACTION_UP &&
+            deliveries.all {
+                !it.marked && it.downTime == deliveries.first().downTime &&
+                    it.touchscreen && target.pixels.contains(it.local.x, it.local.y) &&
+                    abs(it.screen.x - it.local.x - target.origin.x) < 1 &&
+                    abs(it.screen.y - it.local.y - target.origin.y) < 1
+            }
+        ) { "The window touch did not arrive unmarked at the owned view control: $deliveries" }
+        val click = assertTrusted(tapped, "windowTouch", "click", element)
+        checkClickPosition(click, target.css, atCentre = !physicalTouch)
+        val method = if (physicalTouch) "physical-touch-check" else "platform-instrumentation"
+        Log.i(TAG, "native_touch verified_unmarked=$method actions=${deliveries.size}")
+        return tapped
+    }
+
+    private fun checkClickPosition(click: JSONObject, css: RectF, atCentre: Boolean) {
+        val x = click.getDouble("clientX").toFloat()
+        val y = click.getDouble("clientY").toFloat()
+        check(css.contains(x, y)) { "Click landed outside its reported CSS rectangle: $click in $css" }
+        if (atCentre) {
+            check(abs(x - css.centerX()) <= 2 && abs(y - css.centerY()) <= 2) {
+                "Click was not at the centre of its reported CSS rectangle: $click in $css"
+            }
+        }
+    }
+
+    private fun assertTrusted(
+        frame: Frame,
+        operation: String,
+        type: String,
+        target: String,
+        once: Boolean = true,
+    ): JSONObject = checkNotNull(frame.event(operation)).also {
+        assertEvent(it, operation, type, target, trusted = true, once = once)
+    }
+
+    private fun assertEvent(
+        observation: JSONObject,
+        operation: String,
+        type: String,
+        target: String,
+        trusted: Boolean,
+        once: Boolean,
+    ) {
+        val count = observation.getInt("count")
+        val trustedCount = observation.getInt("trustedCount")
+        val untrustedCount = observation.getInt("untrustedCount")
+        val allMatchTrust = if (trusted) trustedCount == count && untrustedCount == 0
+        else untrustedCount == count && trustedCount == 0
+        Log.i(TAG, "fixture_dom operation=$operation expected_trusted=$trusted observation=$observation")
+        check(observation.getString("type") == type && observation.getString("target") == target &&
+            observation.getBoolean("trusted") == trusted && allMatchTrust && (if (once) count == 1 else count > 0)
+        ) { "Unexpected fixture $operation observation: $observation" }
     }
 
     private fun exerciseDropdown(initial: Frame): Frame {
         check(initial.hasUnchangedDropdown())
-        val session = onUi { checkNotNull(view.session) }
-        val prompt = B3ChoiceFixture(activity, session) { currentFrame() != null && view.session === session }
+        val prompt = B3ChoiceFixture(activity, session) { currentFrame() != null }
         val previous = onUi { session.promptDelegate.also { session.promptDelegate = prompt } }
         try {
-            tap("open-dropdown-for-cancel", requirePoint(initial, "dropdown"))
+            tap("open-dropdown-for-cancel", initial, "dropdown")
             await("focused fixture dropdown dialog") { Unit.takeIf { prompt.hasFocusedDialog() } }
             onUi { prompt.cancel() }
             val canceled = frame("unchanged dropdown after cancel") { ownedViewVisible() && it.hasUnchangedDropdown() }
 
-            tap("open-dropdown-for-selection", requirePoint(canceled, "dropdown"))
+            tap("open-dropdown-for-selection", canceled, "dropdown")
             await("focused fixture dropdown dialog after reopening") { Unit.takeIf { prompt.hasFocusedDialog() } }
             onUi { prompt.chooseGreen() }
             val selected = frame("HTML dropdown value and change event") {
                 ownedViewVisible() && it.dom.getString("dropdown") == "green" &&
-                    it.dom.getInt("dropdownChanges") == 1 && it.event("dropdown")?.getString("type") == "change"
+                    it.dom.getInt("dropdownChanges") == 1 && it.event("dropdown") != null
             }
-            val trusted = checkNotNull(selected.event("dropdown")).getBoolean("trusted")
-            Log.i(TAG, "fixture_dom operation=dropdown value=green changes=1 event=change isTrusted=$trusted")
+            assertTrusted(selected, "dropdown", "change", "dropdown")
             return selected
         } finally {
             onUi {
-                prompt.close()
-                session.promptDelegate = previous
+                try {
+                    prompt.close()
+                } finally {
+                    session.promptDelegate = previous
+                }
             }
         }
     }
 
-    private fun commitConnection(frame: Frame): InputConnection? {
-        if (frame.dom.getString("focus") != "field" || !ownedViewVisible() || !view.isFocused) return null
-        return view.onCreateInputConnection(EditorInfo())
+    private fun queueFixedText(): FutureTask<Boolean>? {
+        if (!fixtureEditorFocused()) return null
+        val connection = view.onCreateInputConnection(EditorInfo()) ?: return null
+        val handler = connection.handler ?: view.handler ?: return null
+        return FutureTask {
+            val focused = if (Looper.myLooper() == Looper.getMainLooper()) fixtureEditorFocused()
+            else onUi { fixtureEditorFocused() }
+            if (!focused) false
+            else {
+                Log.i(TAG, "actor=fixture-test command=commit-fixed-text route=owned-input-connection")
+                connection.commitText(FIXTURE_TEXT, 1)
+            }
+        }.also { check(handler.post(it)) }
     }
 
-    private fun frame(description: String, matches: (Frame) -> Boolean): Frame = await(description) {
-        currentFrame()?.takeIf(matches)
-    }
+    private fun fixtureEditorFocused(): Boolean =
+        ownedViewVisible() && view.isFocused && currentFrame()?.dom?.getString("focus") == "field"
+
+    private fun frame(description: String, timeout: Long = WAIT_MS, matches: (Frame) -> Boolean): Frame =
+        await(description, timeout) { currentFrame()?.takeIf(matches) }
 
     private fun currentFrame(): Frame? {
+        if (!loadedFixture || view.session !== session) return null
         val title = activity.title.toString()
         if (!title.startsWith(PREFIX)) return null
         return Frame(JSONObject(title.removePrefix(PREFIX))).takeIf {
@@ -149,78 +322,134 @@ internal class B3InputFixture private constructor(
         }
     }
 
+    private data class Viewport(val width: Float, val height: Float, val density: Float)
+
     private class Frame(val dom: JSONObject) {
         fun event(operation: String): JSONObject? = dom.getJSONObject("events").optJSONObject(operation)
 
         fun hasUnchangedDropdown(): Boolean =
-            dom.getString("dropdown") == "blue" && dom.getInt("dropdownChanges") == 0
-    }
+            dom.getString("dropdown") == "blue" && dom.getInt("dropdownChanges") == 0 && event("dropdown") == null
 
-    private fun requirePoint(frame: Frame, element: String, fraction: Float = 0.5f): PointF = onUi {
-        checkNotNull(point(frame, element, fraction)) {
-            "Fixture rectangle unavailable for $element in ${view.width}x${view.height}: ${frame.dom}"
+        fun rectangle(element: String): RectF? {
+            // Gecko can expose a layout rectangle for an option in a closed disclosure.
+            if (element == "second" && !dom.getBoolean("menu")) return null
+            val rect = dom.getJSONObject("rects").optJSONArray(element) ?: return null
+            if (rect.length() != 4) return null
+            val values = List(4) { rect.optDouble(it).toFloat() }
+            if (values.any { !it.isFinite() }) return null
+            return RectF(values[0], values[1], values[2], values[3])
+        }
+
+        fun viewport(): Viewport? {
+            if (!dom.getBoolean("rendered") || dom.getDouble("scale") != 1.0 ||
+                dom.getDouble("offsetX") != 0.0 || dom.getDouble("offsetY") != 0.0
+            ) return null
+            val width = dom.optDouble("width").toFloat()
+            val height = dom.optDouble("height").toFloat()
+            val density = dom.optDouble("density").toFloat()
+            if (listOf(width, height, density).any { !it.isFinite() || it <= 0 }) return null
+            return Viewport(width, height, density)
         }
     }
 
-    private fun point(frame: Frame, element: String, fraction: Float = 0.5f): PointF? {
-        if (!ownedViewVisible()) return null
-        // Gecko can report a layout rectangle for a choice while its disclosure is closed.
-        if (element == "second" && !frame.dom.getBoolean("menu")) return null
-        val rect = frame.dom.getJSONObject("rects").getJSONArray(element)
-        val bounds = RectF(rect.getDouble(0).toFloat(), rect.getDouble(1).toFloat(),
-            rect.getDouble(2).toFloat(), rect.getDouble(3).toFloat())
-        val width = frame.dom.getDouble("width").toFloat()
-        val height = frame.dom.getDouble("height").toFloat()
-        if (frame.dom.getDouble("scale") != 1.0 || frame.dom.getDouble("offsetX") != 0.0 ||
-            frame.dom.getDouble("offsetY") != 0.0 || width <= 0 || height <= 0 || bounds.isEmpty ||
-            bounds.left < 0 || bounds.top < 0 || bounds.right > width || bounds.bottom > height
+    private data class TouchTarget(val css: RectF, val pixels: RectF, val origin: Point, val viewport: Viewport) {
+        fun localPoint(fraction: Float = 0.5f): PointF =
+            PointF(pixels.centerX(), pixels.top + pixels.height() * fraction)
+    }
+
+    private fun resolveTarget(expected: Frame, element: String): TouchTarget? {
+        if (!ownedViewVisible() || !hasUntransformedView()) return null
+        val current = currentFrame() ?: return null
+        val viewport = current.viewport() ?: return null
+        val css = current.rectangle(element) ?: return null
+        if (expected.viewport() != viewport || expected.rectangle(element) != css || css.isEmpty ||
+            !RectF(0f, 0f, viewport.width, viewport.height).contains(css)
         ) return null
-        val pixelsPerCss = frame.dom.getDouble("density").toFloat()
-        if (pixelsPerCss <= 0 || kotlin.math.abs(width * pixelsPerCss - view.width) > pixelsPerCss) return null
-        return PointF(bounds.centerX() * pixelsPerCss, (bounds.top + bounds.height() * fraction) * pixelsPerCss)
-    }
 
-    private fun tap(label: String, location: PointF) = gesture(label, location, location)
-
-    private fun gesture(label: String, start: PointF, end: PointF) {
-        val down = onUi {
-            check(ownedViewVisible() && pointInView(start) && pointInView(end)) { "Fixture view cannot receive $label" }
-            Log.i(TAG, "actor=fixture-test command=$label route=owned-view view_px=${view.width}x${view.height} " +
-                "start_px=${start.x},${start.y} end_px=${end.x},${end.y}")
-            SystemClock.uptimeMillis().also { touch(it, MotionEvent.ACTION_DOWN, start) }
-        }
-        if (start != end) {
-            // Deliver a short, fixed progression across the scroll panel using view-local coordinates.
-            for (step in 1..6) {
-                SystemClock.sleep(16)
-                val progress = step / 6f
-                val next = PointF(start.x + (end.x - start.x) * progress, start.y + (end.y - start.y) * progress)
-                onUi { touch(down, MotionEvent.ACTION_MOVE, next) }
-            }
-        }
-        SystemClock.sleep(20)
-        onUi { touch(down, MotionEvent.ACTION_UP, end) }
-    }
-
-    private fun touch(down: Long, action: Int, point: PointF) {
-        check(ownedViewVisible() && pointInView(point)) { "Fixture view lost focus or bounds during gesture" }
+        val density = viewport.density
+        if (abs(viewport.width * density - view.width) > density ||
+            abs(viewport.height * density - view.height) > density
+        ) return null
+        val pixels = RectF(css.left * density, css.top * density, css.right * density, css.bottom * density)
+        val visible = Rect()
+        if (!view.getLocalVisibleRect(visible) || !RectF(visible).contains(pixels)) return null
         val location = IntArray(2)
         view.getLocationOnScreen(location)
-        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
-            point.x + location[0], point.y + location[1], 0)
-        event.offsetLocation(-location[0].toFloat(), -location[1].toFloat())
-        event.source = InputDevice.SOURCE_TOUCHSCREEN
-        try {
-            check(view.dispatchTouchEvent(event)) { "The owned fixture view refused action $action" }
-        } finally {
-            event.recycle()
+        return TouchTarget(css, pixels, Point(location[0], location[1]), viewport)
+    }
+
+    private fun tap(label: String, frame: Frame, element: String) {
+        check(gesture(label, frame, element)) {
+            val dimensions = onUi { "${view.width}x${view.height}" }
+            "Fixture rectangle unavailable for $element in $dimensions: ${frame.dom}"
         }
     }
 
-    private fun ownedViewVisible(): Boolean = view.isAttachedToWindow && view.isShown && view.hasWindowFocus()
+    private fun gesture(
+        label: String,
+        expected: Frame,
+        element: String,
+        startFraction: Float = 0.5f,
+        endFraction: Float = startFraction,
+    ): Boolean {
+        check(startFraction > 0f && startFraction < 1f && endFraction > 0f && endFraction < 1f)
+        var downTime = 0L
+        var last: PointF? = null
+        try {
+            val target = onUi {
+                resolveTarget(expected, element)?.also {
+                    downTime = SystemClock.uptimeMillis()
+                    val start = it.localPoint(startFraction)
+                    last = start
+                    Log.i(TAG, "actor=fixture-test command=$label route=owned-view target=$element local_px=$start")
+                    touches.dispatch(downTime, MotionEvent.ACTION_DOWN, start)
+                }
+            } ?: return false
+            if (startFraction != endFraction) {
+                for (step in 1..6) {
+                    SystemClock.sleep(16)
+                    val progress = startFraction + (endFraction - startFraction) * (step / 6f)
+                    onUi {
+                        check(resolveTarget(expected, element) == target) { "Fixture target changed during $label" }
+                        val point = target.localPoint(progress)
+                        last = point
+                        touches.dispatch(downTime, MotionEvent.ACTION_MOVE, point)
+                    }
+                }
+            }
+            SystemClock.sleep(20)
+            onUi {
+                check(resolveTarget(expected, element) == target) { "Fixture target changed during $label" }
+                touches.dispatch(downTime, MotionEvent.ACTION_UP, target.localPoint(endFraction))
+                last = null
+            }
+            return true
+        } catch (failure: Exception) {
+            last?.let { point ->
+                runCatching {
+                    onUi {
+                        if (view.isAttachedToWindow && view.session === session) {
+                            touches.dispatch(downTime, MotionEvent.ACTION_CANCEL, point)
+                        }
+                    }
+                }.onFailure(failure::addSuppressed)
+            }
+            throw failure
+        }
+    }
 
-    private fun pointInView(point: PointF): Boolean =
-        point.x >= 0 && point.y >= 0 && point.x < view.width && point.y < view.height
+    private fun ownedViewVisible(): Boolean =
+        view.session === session && view.isAttachedToWindow && view.isShown && view.isEnabled &&
+            view.hasWindowFocus() && view.display?.displayId == Display.DEFAULT_DISPLAY
+
+    private fun hasUntransformedView(): Boolean {
+        var ancestor: View? = view
+        while (ancestor != null) {
+            if (!ancestor.matrix.isIdentity) return false
+            ancestor = ancestor.parent as? View
+        }
+        return true
+    }
 
     private fun findGeckoView(root: View): GeckoView? {
         if (root is GeckoView) return root
@@ -237,7 +466,7 @@ internal class B3InputFixture private constructor(
             SystemClock.sleep(80)
         } while (SystemClock.elapsedRealtime() < deadline)
         val observed = onUi {
-            if (::view.isInitialized) "view=${view.width}x${view.height} title=${activity.title}"
+            if (::view.isInitialized) "view=${view.width}x${view.height} fixture=${currentFrame()?.dom}"
             else "title=${activity.title}"
         }
         error("Timed out waiting for $description. Last activity state: $observed")
