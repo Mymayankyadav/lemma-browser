@@ -5,6 +5,7 @@ import java.net.URI
 import java.net.URISyntaxException
 import java.time.Clock
 
+/** Declaration order is used to select the strictest applicable decision. */
 enum class Decision(val wireName: String) {
     BLOCKED("blocked"),
     ASK_EVERY_TIME("ask-every-time"),

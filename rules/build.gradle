@@ -26,3 +26,11 @@ def ruleEngineTest = tasks.register('ruleEngineTest', JavaExec) {
 tasks.named('check') {
     dependsOn ruleEngineTest
 }
+
+// The existing repository verification entry point also checks the pure policy module.
+// This adds no application dependency or runtime feature activation.
+project(':testing').plugins.withId('java') {
+    project(':testing').tasks.named('check') {
+        dependsOn ':rules:check'
+    }
+}

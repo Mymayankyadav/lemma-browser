@@ -29,8 +29,9 @@ class RuleDefaults private constructor(
         }
 
         /**
-         * Reads the schema's indentation-only YAML profile. Quoting, aliases, tags and implicit
-         * scalar forms are outside this format. Callers must stop initialization on rejection.
+         * Reads trusted installation defaults in the schema's indentation-only YAML profile.
+         * Callers must stop initialization on rejection. Supply per-request rules through
+         * [RuleEngine.evaluate].
          */
         fun parse(yaml: String): RuleDefaults {
             require(yaml.length in 1..MAX_CONFIG_BYTES && yaml.all { it == '\n' || it in ' '..'~' }) {
