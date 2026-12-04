@@ -659,6 +659,12 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 fixture.acceptsBindingAfterServiceRecreation()));
     }
 
+    public void testB6LookupServiceRetiresAfterBootstrapShutdownFailure() throws Throwable {
+        var fixture = new LookupPrototypeLifecycleFixture(getInstrumentation().getTargetContext());
+        runTestOnUiThread(() -> assertFalse("The retired lookup process accepted a bind after Gecko failed to shut down",
+                fixture.acceptsBindingAfterBootstrapShutdownFailure()));
+    }
+
     public void testB6GeckoLifecycleRetiresTabAndReusesSlot() throws Exception {
         var fixture = new LookupPrototypeLifecycleFixture(getInstrumentation().getTargetContext());
         var profiles = new ProfileManager(fixture, () -> true);

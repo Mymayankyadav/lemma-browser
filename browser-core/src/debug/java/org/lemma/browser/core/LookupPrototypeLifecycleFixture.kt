@@ -17,9 +17,10 @@ internal class LookupPrototypeLifecycleFixture(context: Context) : ContextWrappe
     private val processOwner = LookupPrototypeService.ProcessOwner { exitRequests++ }
     private val service = newService()
 
-    private fun newService() = LookupPrototypeService(processOwner) { session, document ->
-        pages[checkNotNull(session.settings.contextId)] = Page(session, document)
-    }
+    private fun newService(shutdown: (() -> Unit)? = null) =
+        LookupPrototypeService(processOwner, shutdown) { session, document ->
+            pages[checkNotNull(session.settings.contextId)] = Page(session, document)
+        }
 
     override fun getApplicationContext(): Context = this
 
@@ -37,11 +38,23 @@ internal class LookupPrototypeLifecycleFixture(context: Context) : ContextWrappe
 
     fun bindingCount(): Int = connections.size
 
-    fun acceptsBindingAfterServiceRecreation(): Boolean {
+    fun acceptsBindingAfterServiceRecreation(): Boolean = recreateAfterUnbind(service)
+
+    fun acceptsBindingAfterBootstrapShutdownFailure(): Boolean {
+        var shutdownCalls = 0
+        val bound = recreateAfterUnbind(newService {
+            shutdownCalls++
+            throw UnsatisfiedLinkError("Fixture native shutdown unavailable")
+        })
+        check(shutdownCalls == 1)
+        return bound
+    }
+
+    private fun recreateAfterUnbind(initialService: LookupPrototypeService): Boolean {
         check(connections.isEmpty())
         val intent = Intent(LookupPrototypeProtocol.ACTION)
-        checkNotNull(service.onBind(intent))
-        service.onUnbind(intent)
+        checkNotNull(initialService.onBind(intent))
+        initialService.onUnbind(intent)
         check(exitRequests == 1)
         return newService().onBind(intent) != null
     }

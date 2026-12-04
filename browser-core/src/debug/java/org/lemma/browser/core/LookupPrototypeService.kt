@@ -13,6 +13,7 @@ import android.os.Message
 import android.os.Messenger
 import android.os.Process
 import android.os.RemoteException
+import android.util.Log
 import java.io.File
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
@@ -25,9 +26,10 @@ import org.mozilla.geckoview.GeckoSessionSettings
 /** The debug-only manifest places this owner in the dedicated process. */
 class LookupPrototypeService internal constructor(
     private val processOwner: ProcessOwner,
+    private val shutdownFixture: (() -> Unit)? = null,
     private val startFixture: ((GeckoSession, String) -> Unit)?,
 ) : Service() {
-    constructor() : this(lookupProcess, null)
+    constructor() : this(lookupProcess, startFixture = null)
 
     internal class ProcessOwner(val exit: () -> Unit) {
         var runtime: GeckoRuntime? = null
@@ -198,12 +200,20 @@ class LookupPrototypeService internal constructor(
         tabs.clear()
         sessions.forEach { if (it.isOpen) it.close() }
         // GeckoRuntime is not restartable within a process. Only this dedicated PID ends.
-        val engine = processOwner.runtime
-        if (engine == null) {
+        val shutdown = shutdownFixture ?: processOwner.runtime?.let { it::shutdown }
+        if (shutdown == null) {
             processOwner.exit()
-        } else {
-            handler.postDelayed({ processOwner.exit() }, 5_000)
-            engine.shutdown()
+            return
+        }
+        val exit = Runnable(processOwner.exit)
+        handler.postDelayed(exit, 5_000)
+        try {
+            shutdown()
+        } catch (failure: UnsatisfiedLinkError) {
+            // GeckoRuntime can exist before the native shutdown method is linked.
+            Log.w(TAG, "Gecko native shutdown was unavailable", failure)
+            handler.removeCallbacks(exit)
+            exit.run()
         }
     }
 
@@ -239,6 +249,8 @@ class LookupPrototypeService internal constructor(
     }
 
     private companion object {
+        const val TAG = "LemmaLookup"
+
         // Android can recreate the service while the old engine is still shutting down.
         // Keep the runtime and shutdown state for the lifetime of this process.
         val lookupProcess = ProcessOwner { Process.killProcess(Process.myPid()) }
