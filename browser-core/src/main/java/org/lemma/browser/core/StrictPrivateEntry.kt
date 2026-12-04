@@ -2,6 +2,7 @@
 package org.lemma.browser.core
 
 import android.app.Activity
+import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
@@ -56,7 +57,7 @@ object StrictPrivateEntry {
         if (refusal != null) {
             request.finish(refusal)
         } else {
-            request.startDeadline()
+            request.watchOrigin(activity)
             try {
                 val launch = Intent().setComponent(component).putExtra(StrictPrivateProtocol.REQUEST, request.payload())
                 activity.startActivity(launch)
@@ -89,6 +90,7 @@ class StrictPrivateRequest internal constructor(
     private val timeout = Runnable { finish(StrictPrivateResult.TIMED_OUT) }
     private var callback: ((StrictPrivateResult) -> Unit)? = onResult
     private var hostGeneration = 0L
+    private var stopWatching: (() -> Unit)? = null
     private val endpoint = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             if (code !in StrictPrivateProtocol.CLAIM..StrictPrivateProtocol.FAILED) {
@@ -113,7 +115,28 @@ class StrictPrivateRequest internal constructor(
         putBinder(StrictPrivateProtocol.ENDPOINT, endpoint)
     }
 
-    internal fun startDeadline() {
+    @Synchronized
+    internal fun watchOrigin(activity: Activity) {
+        if (callback == null || stopWatching != null) return
+        val application = activity.application
+        val watcher = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityPreDestroyed(owner: Activity) {
+                if (owner === activity) close()
+            }
+
+            override fun onActivityDestroyed(owner: Activity) {
+                if (owner === activity) close()
+            }
+
+            override fun onActivityCreated(owner: Activity, state: Bundle?) = Unit
+            override fun onActivityStarted(owner: Activity) = Unit
+            override fun onActivityResumed(owner: Activity) = Unit
+            override fun onActivityPaused(owner: Activity) = Unit
+            override fun onActivityStopped(owner: Activity) = Unit
+            override fun onActivitySaveInstanceState(owner: Activity, state: Bundle) = Unit
+        }
+        stopWatching = { application.unregisterActivityLifecycleCallbacks(watcher) }
+        application.registerActivityLifecycleCallbacks(watcher)
         ui.postDelayed(timeout, StrictPrivateProtocol.TIMEOUT_MS)
     }
 
@@ -142,8 +165,13 @@ class StrictPrivateRequest internal constructor(
     internal fun finish(result: StrictPrivateResult): Boolean {
         val listener = callback ?: return false
         callback = null
+        val release = stopWatching
+        stopWatching = null
         ui.removeCallbacks(timeout)
-        ui.post { listener(result) }
+        ui.post {
+            release?.invoke()
+            listener(result)
+        }
         return true
     }
 

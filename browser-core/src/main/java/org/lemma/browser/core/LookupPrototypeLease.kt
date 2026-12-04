@@ -17,7 +17,7 @@ import android.os.Process
 import android.os.RemoteException
 
 internal object LookupPrototypeProtocol {
-    const val PROCESS = ":lemma_lookup"
+    const val PROCESS = ForegroundProcessRole.LOOKUP_SUFFIX
     const val ACTION = "org.lemma.browser.core.BIND_LOOKUP_FIXTURE"
     const val OPEN = 1
     const val FOLLOW = 2

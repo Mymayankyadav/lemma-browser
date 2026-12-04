@@ -41,6 +41,8 @@ import org.lemma.browser.core.LookupPrototypeSession;
 import org.lemma.browser.core.PersonalTrackingFixture;
 import org.lemma.browser.core.ProfileManager;
 import org.lemma.browser.core.StrictPrivateEntry;
+import org.lemma.browser.core.StrictPrivateLifecycleFixture;
+import org.lemma.browser.core.StrictPrivateRequest;
 import org.lemma.browser.core.StrictPrivateResult;
 
 @SuppressWarnings("deprecation")
@@ -316,6 +318,27 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         assertFalse("A cancelled request rendered a private page", fixtureView("Strict private browsing", false, 1_000));
         awaitActivityFocus(activity);
         assertNull("The cancelled request delivered another result", results.poll());
+    }
+
+    public void testStrictPrivateOriginDestroyCancelsPendingRequest() throws Exception {
+        MainActivity activity = getActivity();
+        awaitActivityFocus(activity);
+        var results = new LinkedBlockingQueue<StrictPrivateResult>();
+        var onMain = new AtomicBoolean();
+        var pending = new AtomicReference<StrictPrivateRequest>();
+        getInstrumentation().runOnMainSync(() -> {
+            pending.set(StrictPrivateLifecycleFixture.pendingRequest(activity, result -> {
+                onMain.set(Looper.myLooper() == Looper.getMainLooper());
+                results.add(result);
+                return Unit.INSTANCE;
+            }));
+            activity.finish();
+        });
+        assertEquals(StrictPrivateResult.CANCELLED, results.poll(10, TimeUnit.SECONDS));
+        assertTrue("The origin callback ran outside the main thread", onMain.get());
+        pending.get().close();
+        getInstrumentation().waitForIdleSync();
+        assertNull("Origin destruction and close delivered separate results", results.poll());
     }
 
     private void awaitActivityFocus(MainActivity activity) {
