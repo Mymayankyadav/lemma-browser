@@ -21,7 +21,7 @@ public final class RequestGuardTest extends ActivityInstrumentationTestCase2<Gua
 
     public void testOwnedFixtureRequestsAndNavigation() throws Exception {
         GuardActivity activity = getActivity();
-        await(activity::ready, "per-host background acknowledgement", 60_000);
+        awaitStartPage(activity, 60_000);
         JSONObject before = stats();
         int page = before.getInt("page");
         int worker = before.getInt("worker");
@@ -98,7 +98,7 @@ public final class RequestGuardTest extends ActivityInstrumentationTestCase2<Gua
 
     public void testWarmReopenKeepsOwnedFixtureGuarded() throws Exception {
         GuardActivity first = getActivity();
-        await(first::ready, "first per-host background acknowledgement", 60_000);
+        awaitStartPage(first, 60_000);
         JSONObject counts = stats();
         int page = counts.getInt("page");
         int worker = counts.getInt("worker");
@@ -136,7 +136,7 @@ public final class RequestGuardTest extends ActivityInstrumentationTestCase2<Gua
         GuardActivity reopened = (GuardActivity) getInstrumentation().startActivitySync(launch);
         try {
             assertNotSame(first, reopened);
-            await(reopened::ready, "warm per-host background acknowledgement", 8_000);
+            awaitStartPage(reopened, 8_000);
             assertFalse(firstGeneration.equals(onUi(reopened::readyGeneration)));
             open(reopened, "refuse");
             GuardActivity.Pending write = request(reopened);
@@ -193,6 +193,12 @@ public final class RequestGuardTest extends ActivityInstrumentationTestCase2<Gua
 
     private void title(GuardActivity activity, String expected) {
         await(() -> expected.contentEquals(activity.getTitle()), expected, 8_000);
+    }
+
+    private void awaitStartPage(GuardActivity activity, long timeout) {
+        await(() -> activity.ready() && "/".equals(activity.committedFixturePath())
+                        && "b4:start:ready".contentEquals(activity.getTitle()),
+                "background acknowledgement and committed start page", timeout);
     }
 
     private void await(Supplier<Boolean> condition, String description, long timeout) {

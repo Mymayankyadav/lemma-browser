@@ -32,7 +32,7 @@ async function workerWrite() {
   });
 }
 
-document.title = 'b4:' + scenario + ':ready';
+document.title = 'b4:' + (scenario || 'start') + ':ready';
 if (['page', 'refuse', 'expire'].includes(scenario)) {
   document.title = 'b4:' + scenario + ':' + await tryWrite('/write');
 }
