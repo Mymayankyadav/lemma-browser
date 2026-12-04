@@ -14,7 +14,11 @@ serial=${devices[0]%% *}
 # Restrict the disposable AOSP guest after B5. Reverse ADB forwards local sockets.
 adb -s "$serial" shell cmd connectivity airplane-mode enable
 adb -s "$serial" shell svc wifi disable
-adb -s "$serial" shell svc data disable
+# The cellular service can be unavailable on an emulator. The output filters and
+# interface checks below enforce loopback-only networking for every guest.
+if [[ "$(adb -s "$serial" shell service check phone | tr -d '\r')" == 'Service phone: found' ]]; then
+    adb -s "$serial" shell svc data disable
+fi
 adb -s "$serial" root
 for attempt in 1 2 3 4 5; do
     uid=$(timeout 5s adb -s "$serial" shell id -u 2>/dev/null | tr -d '\r' || true)
