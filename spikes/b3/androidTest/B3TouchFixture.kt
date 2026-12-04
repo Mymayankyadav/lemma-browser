@@ -2,13 +2,51 @@
 package org.lemma.browser.sample
 
 import android.app.Instrumentation
+import android.graphics.Matrix
 import android.graphics.PointF
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.inputmethod.EditorInfo
+import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
+import java.util.concurrent.FutureTask
 import kotlin.math.abs
+
+// The compositor can move before a DOM scroll event and its title report arrive.
+internal fun GeckoSession.matchesDocumentScroll(position: PointF): Boolean {
+    val clientOrigin = floatArrayOf(0f, 0f)
+    val pagePosition = floatArrayOf(position.x, position.y)
+    val transform = Matrix()
+    getClientToSurfaceMatrix(transform)
+    transform.mapPoints(clientOrigin)
+    getPageToSurfaceMatrix(transform)
+    transform.mapPoints(pagePosition)
+    return abs(clientOrigin[0] - pagePosition[0]) <= 1f && abs(clientOrigin[1] - pagePosition[1]) <= 1f
+}
+
+internal fun <T> Instrumentation.onUi(action: () -> T): T {
+    val task = FutureTask(action)
+    runOnMainSync(task)
+    return task.get()
+}
+
+internal fun GeckoView.queueText(
+    instrumentation: Instrumentation,
+    text: String,
+    editorFocused: () -> Boolean,
+): FutureTask<Boolean>? {
+    if (!editorFocused()) return null
+    val connection = onCreateInputConnection(EditorInfo()) ?: return null
+    val inputHandler = connection.handler ?: handler ?: return null
+    return FutureTask {
+        val focused = if (Looper.myLooper() == Looper.getMainLooper()) editorFocused()
+        else instrumentation.onUi(editorFocused)
+        focused && connection.commitText(text, 1)
+    }.also { check(inputHandler.post(it)) }
+}
 
 /** Observes input at the owned view without intercepting it. All observation state is UI-thread confined. */
 internal class B3TouchFixture(private val view: GeckoView) {

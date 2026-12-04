@@ -7,7 +7,6 @@ import android.graphics.Point
 import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
-import android.os.Looper
 import android.os.SystemClock
 import android.test.InstrumentationTestRunner
 import android.util.Log
@@ -16,10 +15,11 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
-import android.view.inputmethod.EditorInfo
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.PanZoomController
+import org.mozilla.geckoview.ScreenLength
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -124,7 +124,7 @@ internal class B3InputFixture private constructor(
         check(onUi { touches.count == beforeStale }) { "The stale rectangle reached the owned view" }
         Log.i(TAG, "refused=stale-dropdown-rectangle")
 
-        tap("pick-green", open, "second")
+        tap("pick-green", exerciseDocumentScroll(open), "second")
         val selected = frame("disclosed radio choice change") {
             it.dom.getString("choice") == "green" && it.event("select") != null
         }
@@ -158,6 +158,47 @@ internal class B3InputFixture private constructor(
             typed.dom.getString("dropdown") == "green" && typed.dom.getInt("dropdownChanges") == 1
         ) { "A later action changed a previous operation's fixture result" }
         Log.i(TAG, "fixture_dom taps=1 windowClicks=1 selected=green text_match=true scroll_css=${typed.dom.getDouble("scroll")}")
+    }
+
+    private fun exerciseDocumentScroll(before: Frame): Frame {
+        check(onUi { resolveTarget(before, "field") != null })
+        onUi { scrollDocumentTo(41.0) }
+        val scrolled = frame("document scroll moved the field") {
+            it.documentScroll != before.documentScroll && it.rectangle("field") != before.rectangle("field") &&
+                session.matchesDocumentScroll(it.documentScroll)
+        }
+        val deliveries = onUi { touches.count }
+        check(!gesture("stale-field-after-document-scroll", before, "field"))
+        check(onUi { touches.count == deliveries }) { "The stale field received native input after document scroll" }
+        // Reproduce the case where the compositor has scrolled and Android still has the old title.
+        val (delegate, refreshedTitle) = onUi {
+            (session.contentDelegate to activity.title).also {
+                session.contentDelegate = null
+                activity.title = PREFIX + before.dom.toString()
+            }
+        }
+        try {
+            check(!gesture("stale-field-before-title-refresh", before, "field"))
+            check(onUi { touches.count == deliveries }) { "The stale title permitted native input after document scroll" }
+        } finally {
+            onUi {
+                activity.title = refreshedTitle
+                session.contentDelegate = delegate
+            }
+        }
+        check(scrolled.dom.getBoolean("menu") && scrolled.event("menu")?.getInt("count") == 1)
+        Log.i(TAG, "refused=stale-field-after-document-scroll native_deliveries=0")
+        onUi { scrollDocumentTo(0.0) }
+        return frame("document returned to the original position") {
+            it.documentScroll == before.documentScroll && it.rectangle("field") == before.rectangle("field") &&
+                session.matchesDocumentScroll(it.documentScroll)
+        }
+    }
+
+    private fun scrollDocumentTo(y: Double) {
+        session.panZoomController.scrollTo(
+            ScreenLength.zero(), ScreenLength.fromPixels(y), PanZoomController.SCROLL_BEHAVIOR_AUTO,
+        )
     }
 
     private fun assertScriptControls(control: JSONObject) {
@@ -292,20 +333,7 @@ internal class B3InputFixture private constructor(
         }
     }
 
-    private fun queueFixedText(): FutureTask<Boolean>? {
-        if (!fixtureEditorFocused()) return null
-        val connection = view.onCreateInputConnection(EditorInfo()) ?: return null
-        val handler = connection.handler ?: view.handler ?: return null
-        return FutureTask {
-            val focused = if (Looper.myLooper() == Looper.getMainLooper()) fixtureEditorFocused()
-            else onUi { fixtureEditorFocused() }
-            if (!focused) false
-            else {
-                Log.i(TAG, "actor=fixture-test command=commit-fixed-text route=owned-input-connection")
-                connection.commitText(FIXTURE_TEXT, 1)
-            }
-        }.also { check(handler.post(it)) }
-    }
+    private fun queueFixedText(): FutureTask<Boolean>? = view.queueText(instrumentation, FIXTURE_TEXT, ::fixtureEditorFocused)
 
     private fun fixtureEditorFocused(): Boolean =
         ownedViewVisible() && view.isFocused && currentFrame()?.dom?.getString("focus") == "field"
@@ -325,6 +353,8 @@ internal class B3InputFixture private constructor(
     private data class Viewport(val width: Float, val height: Float, val density: Float)
 
     private class Frame(val dom: JSONObject) {
+        val documentScroll: PointF get() = PointF(dom.getDouble("documentX").toFloat(), dom.getDouble("documentY").toFloat())
+
         fun event(operation: String): JSONObject? = dom.getJSONObject("events").optJSONObject(operation)
 
         fun hasUnchangedDropdown(): Boolean =
@@ -362,7 +392,9 @@ internal class B3InputFixture private constructor(
         val current = currentFrame() ?: return null
         val viewport = current.viewport() ?: return null
         val css = current.rectangle(element) ?: return null
-        if (expected.viewport() != viewport || expected.rectangle(element) != css || css.isEmpty ||
+        if (expected.viewport() != viewport || expected.rectangle(element) != css ||
+            expected.documentScroll != current.documentScroll || !session.matchesDocumentScroll(current.documentScroll) ||
+            css.isEmpty ||
             !RectF(0f, 0f, viewport.width, viewport.height).contains(css)
         ) return null
 
@@ -472,9 +504,5 @@ internal class B3InputFixture private constructor(
         error("Timed out waiting for $description. Last activity state: $observed")
     }
 
-    private fun <T> onUi(action: () -> T): T {
-        val task = FutureTask(action)
-        instrumentation.runOnMainSync(task)
-        return task.get()
-    }
+    private fun <T> onUi(action: () -> T): T = instrumentation.onUi(action)
 }

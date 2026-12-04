@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
 <title>B3 input fixture</title>
 <style>
-  body { margin: 8px; font: 16px sans-serif; max-width: 320px; }
+  body { margin: 8px; font: 16px sans-serif; max-width: 320px; min-height: calc(100vh + 80px); }
   h1 { margin: 0 0 8px; font-size: 1.15rem; }
   button, input, summary, select { font: inherit; }
   button, #field { min-height: 36px; }
@@ -72,6 +72,7 @@
       document.title = 'B3:' + JSON.stringify({
         page: 'b3-input', url: location.href, rendered, width: viewport.width, height: viewport.height, density: devicePixelRatio,
         scale: viewport.scale, offsetX: viewport.offsetLeft, offsetY: viewport.offsetTop,
+        documentX: window.scrollX, documentY: window.scrollY,
         rects, ...controls(), lastPointer, events, scriptControl
       });
     });
@@ -107,6 +108,7 @@
     observe('dropdown', event);
   });
   els.scroll.addEventListener('scroll', event => observe('scroll', event));
+  window.addEventListener('scroll', report);
   els.menu.addEventListener('toggle', report);
   document.addEventListener('focusin', report);
   document.addEventListener('focusout', report);
