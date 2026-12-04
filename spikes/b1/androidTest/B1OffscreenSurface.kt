@@ -59,9 +59,9 @@ internal class B1OffscreenSurface private constructor(
         reader.setOnImageAvailableListener({ readFrame() }, Handler(thread.looper))
     }
 
-    fun snapshot(): Frames? = synchronized(lock) {
+    fun <T> withFrames(capture: (Frames?) -> T): T = synchronized(lock) {
         readFailure?.let { throw IllegalStateException("B1 could not receive off-screen buffers", it) }
-        if (closed) null else frames
+        capture(if (closed) null else frames)
     }
 
     private fun readFrame() = synchronized(lock) {

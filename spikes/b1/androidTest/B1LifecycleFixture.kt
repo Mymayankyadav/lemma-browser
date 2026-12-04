@@ -194,17 +194,17 @@ internal class B1LifecycleFixture private constructor(
             check(view.releaseSession() === session && view.session == null && session.isOpen)
             offscreen = B1OffscreenSurface.attach(session, initialTime)
         }) return false
-        check(await(5000) { !active || (offscreen?.snapshot()?.fixtureColored ?: 0) > 0 }) {
-            "Gecko did not deliver the fixture's pixels to the off-screen surface: ${snapshot().offscreenFrames}"
+        val initialPixels = await(5000) {
+            !active || offscreen?.withFrames { (it?.fixtureColored ?: 0) > 0 } == true
         }
         if (!onUi { active }) return false
         val (start, end) = measure("foreground-offscreen")
         if (!onUi { active }) return false
-        check(end.deliveredFrames > start.deliveredFrames &&
-            checkNotNull(end.offscreenFrames).fixtureColored > checkNotNull(start.offscreenFrames).fixtureColored &&
-            checkNotNull(end.page).ticks > checkNotNull(start.page).ticks) {
-            "The off-screen surface did not receive further fixture frames and timer ticks"
-        }
+        checkB1OffscreenControl(
+            observeLockedScreen, initialPixels,
+            timerAdvanced = checkNotNull(end.page).ticks > checkNotNull(start.page).ticks,
+            fixtureFrameArrived = checkNotNull(end.offscreenFrames).fixtureColored > checkNotNull(start.offscreenFrames).fixtureColored,
+        )
         return true
     }
 
@@ -296,15 +296,16 @@ internal class B1LifecycleFixture private constructor(
             .put("sessionOpen", session.isOpen)
             .put("notificationsEnabled", activity.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
             .put("contentPaints", contentPaints).put("paintResets", paintResets)
-        val frames = offscreen?.snapshot()
-        // Take the lock and display readings after collecting counters so a wake frame
-        // cannot be included using the device state from before it was acquired.
         val interactive = interactive()
-        val locked = locked()
-        val displayState = activity.getSystemService(DisplayManager::class.java)
-            ?.getDisplay(Display.DEFAULT_DISPLAY)?.state ?: Display.STATE_UNKNOWN
-        Snapshot(SystemClock.elapsedRealtime() - initialTime, pageState, reports, active, interactive, locked,
-            displayState, lastTimerAdvanceElapsedMs, frames, native)
+        fun capture(frames: B1OffscreenSurface.Frames?): Snapshot {
+            val locked = locked()
+            val displayState = activity.getSystemService(DisplayManager::class.java)
+                ?.getDisplay(Display.DEFAULT_DISPLAY)?.state ?: Display.STATE_UNKNOWN
+            return Snapshot(SystemClock.elapsedRealtime() - initialTime, pageState, reports, active, interactive, locked,
+                displayState, lastTimerAdvanceElapsedMs, frames, native)
+        }
+        // Keep frame acquisition and the lock-state/timestamp boundary in a single order.
+        offscreen?.withFrames(::capture) ?: capture(null)
     }
 
     private fun interactive() = activity.getSystemService(PowerManager::class.java).isInteractive

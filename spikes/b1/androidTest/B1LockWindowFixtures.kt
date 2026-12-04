@@ -17,6 +17,16 @@ internal object B1LockWindowFixtures {
 
     @JvmStatic
     fun checkObservation() {
+        for (initialPixels in listOf(false, true)) {
+            for (timerAdvanced in listOf(false, true)) {
+                for (fixtureFrameArrived in listOf(false, true)) {
+                    checkB1OffscreenControl(true, initialPixels, timerAdvanced, fixtureFrameArrived)
+                    val automated = runCatching { checkB1OffscreenControl(false, initialPixels, timerAdvanced, fixtureFrameArrived) }
+                    check(automated.isSuccess == (initialPixels && timerAdvanced && fixtureFrameArrived))
+                }
+            }
+        }
+
         val lateLock = Sample(70_000)
         val missed = observe(Sample(0, screenOffAndLocked = false), lateLock)
         check(missed.outcome == "not-observed" && missed.start == null && missed.end == null &&

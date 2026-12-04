@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
+internal fun checkB1OffscreenControl(
+    ownerRun: Boolean, initialPixels: Boolean, timerAdvanced: Boolean, fixtureFrameArrived: Boolean,
+) {
+    if (ownerRun) return  // A quiet off-screen control is a measurement on the owner's device.
+    check(initialPixels) { "Gecko did not deliver the fixture's pixels during off-screen setup" }
+    check(timerAdvanced && fixtureFrameArrived) { "The off-screen surface did not receive further fixture frames and timer ticks" }
+}
+
 internal interface B1LockSample {
     val elapsedMs: Long
     val active: Boolean
