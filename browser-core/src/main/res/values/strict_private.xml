@@ -3,4 +3,5 @@
     <bool name="lemma_strict_private_entry_enabled">false</bool>
     <string name="lemma_strict_private_title">Strict private browsing</string>
     <string name="lemma_strict_private_close">Close Strict private</string>
+    <item name="lemma_strict_private_close_button" type="id" />
 </resources>

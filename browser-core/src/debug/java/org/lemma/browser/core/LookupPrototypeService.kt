@@ -24,29 +24,32 @@ import org.mozilla.geckoview.GeckoSessionSettings
 
 /** The debug-only manifest places this owner in the dedicated process. */
 class LookupPrototypeService internal constructor(
+    private val processOwner: ProcessOwner,
     private val startFixture: ((GeckoSession, String) -> Unit)?,
 ) : Service() {
-    constructor() : this(null)
+    constructor() : this(lookupProcess, null)
+
+    internal class ProcessOwner(val exit: () -> Unit) {
+        var runtime: GeckoRuntime? = null
+        var stopping = false
+    }
 
     private class Tab(val session: GeckoSession) {
         var confirmed = false
     }
 
     private val tabs = mutableMapOf<IBinder, Tab>()
-    private var runtime: GeckoRuntime? = null
-    private var stopping = false
     private val handler = Handler(Looper.getMainLooper(), ::receive)
     private val endpoint = Messenger(handler)
-    internal val messageEndpoint: IBinder get() = endpoint.binder
 
     override fun onBind(intent: Intent): IBinder? =
-        messageEndpoint.takeIf {
-            ownsProcess() && LookupPrototypeProtocol.available(this) &&
-                intent.action == LookupPrototypeProtocol.ACTION && !stopping
+        endpoint.binder.takeIf {
+            !processOwner.stopping && intent.action == LookupPrototypeProtocol.ACTION &&
+                (startFixture != null || (ownsProcess() && LookupPrototypeProtocol.available(this)))
         }
 
     private fun receive(message: Message): Boolean {
-        if (stopping || message.sendingUid != Process.myUid()) return true
+        if (processOwner.stopping || message.sendingUid != Process.myUid()) return true
         val client = message.replyTo ?: return true
         when (message.what) {
             LookupPrototypeProtocol.OPEN -> open(client, message.data)
@@ -124,7 +127,7 @@ class LookupPrototypeService internal constructor(
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 if (!tab.confirmed || tabs[client.binder] !== tab || title !in LookupPrototypeProtocol.pageMarkers) return
                 if (document == LookupPrototypeProtocol.SOCIAL_DOCUMENT && title == "B6:social-blocked") {
-                    val engine = runtime ?: return
+                    val engine = processOwner.runtime ?: return
                     engine.confirmSocialBlock(session, LookupPrototypeProtocol.SOCIAL_ORIGIN) { confirmed ->
                         val marker = if (confirmed) LookupPrototypeProtocol.SOCIAL_CONFIRMED
                         else LookupPrototypeProtocol.SOCIAL_UNCONFIRMED
@@ -139,7 +142,7 @@ class LookupPrototypeService internal constructor(
             startFixture.invoke(session, document)
             return
         }
-        val engine = runtime ?: createRuntime().also { runtime = it }
+        val engine = processOwner.runtime ?: createRuntime().also { processOwner.runtime = it }
         session.open(engine)
         session.setActive(true)
         session.loadUri(document)
@@ -189,17 +192,17 @@ class LookupPrototypeService internal constructor(
     }
 
     private fun shutDown() {
-        if (stopping || !ownsProcess()) return
-        stopping = true
+        if (processOwner.stopping || (startFixture == null && !ownsProcess())) return
+        processOwner.stopping = true
         val sessions = tabs.values.map { it.session }
         tabs.clear()
         sessions.forEach { if (it.isOpen) it.close() }
         // GeckoRuntime is not restartable within a process. Only this dedicated PID ends.
-        val engine = runtime
+        val engine = processOwner.runtime
         if (engine == null) {
-            Process.killProcess(Process.myPid())
+            processOwner.exit()
         } else {
-            handler.postDelayed({ Process.killProcess(Process.myPid()) }, 5_000)
+            handler.postDelayed({ processOwner.exit() }, 5_000)
             engine.shutdown()
         }
     }
@@ -227,7 +230,7 @@ class LookupPrototypeService internal constructor(
                 .aboutConfigEnabled(false)
                 .build()
             return GeckoRuntime.create(applicationContext, settings).also {
-                it.delegate = GeckoRuntime.Delegate { Process.killProcess(Process.myPid()) }
+                it.delegate = GeckoRuntime.Delegate { processOwner.exit() }
                 it.notifyTelemetryPrefChanged(false)
             }
         } finally {
@@ -236,6 +239,10 @@ class LookupPrototypeService internal constructor(
     }
 
     private companion object {
+        // Android can recreate the service while the old engine is still shutting down.
+        // Keep the runtime and shutdown state for the lifetime of this process.
+        val lookupProcess = ProcessOwner { Process.killProcess(Process.myPid()) }
+
         val LOOKUP_PREFS = """
             prefs:
               urlclassifier.features.socialtracking.blacklistHosts: localhost

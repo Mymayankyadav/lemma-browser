@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 package org.lemma.browser.sample;
 
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.ActivityManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -53,6 +54,7 @@ import org.lemma.browser.core.StrictPrivateResult;
 @SuppressWarnings("deprecation")
 public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> {
     private static final String COOKIES = "http://127.0.0.1:8765/b6/";
+    private static final String STRICT_PRIVATE_TITLE = "Strict private browsing";
 
     public FixtureTest() {
         super(MainActivity.class);
@@ -287,13 +289,14 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                     results.poll(35, TimeUnit.SECONDS));
             assertTrue("Strict entry confirmation callback ran outside the main thread", onMain.get());
             assertTrue("The installed private host was not rendered",
-                    fixtureView("Strict private browsing", false, 10_000));
+                    fixtureView(STRICT_PRIVATE_TITLE, false, 10_000));
             int privatePid = appProcessPid(activity, ":lemma_private");
             assertTrue("Expected a distinct private parent", privatePid > 0 && privatePid != Process.myPid());
             tapStrictPrivateClose(activity);
             awaitActivityFocus(activity, "Strict entry return focus after Close");
             awaitCatalogueTitle(activity);
-            assertNull("Closing the host delivered a second result", results.poll());
+            releaseStrictPrivateRequest(pending);
+            assertNull("Closing the host delivered a second result", results.poll(250, TimeUnit.MILLISECONDS));
         }
         Log.i("LemmaB6", "strict_entry_dedicated_host=passed");
     }
@@ -329,7 +332,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             assertEquals("Cancellation result", StrictPrivateResult.CANCELLED, results.poll(10, TimeUnit.SECONDS));
             assertTrue("Cancellation callback ran outside the main thread", onMain.get());
             assertFalse("A cancelled request rendered a private page",
-                    fixtureView("Strict private browsing", false, 1_000));
+                    fixtureView(STRICT_PRIVATE_TITLE, false, 1_000));
             awaitActivityFocus(activity, "Cancellation return focus");
             assertNull("The cancelled request delivered another result", results.poll());
         }
@@ -364,13 +367,18 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     private void tapStrictPrivateClose(MainActivity activity) {
         var automation = getInstrumentation().getUiAutomation();
+        var service = automation.getServiceInfo();
+        service.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+        automation.setServiceInfo(service);
+        String closeId = activity.getResources().getResourceName(
+                org.lemma.browser.core.R.id.lemma_strict_private_close_button);
         long deadline = SystemClock.elapsedRealtime() + 5_000;
         do {
             var root = automation.getRootInActiveWindow();
             if (isOwnedFixtureWindow(root, activity)) {
-                var buttons = root.findAccessibilityNodeInfosByText("Close Strict private").stream()
-                        .filter(FixtureTest::isVisibleStrictClose)
-                        .filter(AccessibilityNodeInfo::isEnabled)
+                var buttons = root.findAccessibilityNodeInfosByViewId(closeId).stream()
+                        .filter(node -> node.isVisibleToUser() && node.isEnabled() && node.isClickable()
+                                && Button.class.getName().equals(String.valueOf(node.getClassName())))
                         .toArray(AccessibilityNodeInfo[]::new);
                 if (buttons.length == 1) {
                     var bounds = new Rect();
@@ -402,11 +410,6 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         return root != null && activity.getPackageName().equals(String.valueOf(root.getPackageName()));
     }
 
-    private static boolean isVisibleStrictClose(AccessibilityNodeInfo node) {
-        return node.isVisibleToUser() && Button.class.getName().equals(String.valueOf(node.getClassName()))
-                && "Close Strict private".equals(String.valueOf(node.getText()));
-    }
-
     private static void releaseStrictPrivateRequest(AtomicReference<StrictPrivateRequest> pending) {
         var request = pending.getAndSet(null);
         if (request != null) request.close();
@@ -421,17 +424,16 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private void recoverStrictPrivateWindow(MainActivity activity) {
+        if (activityHasFocus(activity)) return;
         var automation = getInstrumentation().getUiAutomation();
-        long deadline = SystemClock.elapsedRealtime() + 1_000;
+        long deadline = SystemClock.elapsedRealtime() + 5_000;
         do {
             if (activityHasFocus(activity)) return;
             var root = automation.getRootInActiveWindow();
             if (isOwnedFixtureWindow(root, activity)
-                    && (root.findAccessibilityNodeInfosByText("Close Strict private").stream()
-                            .anyMatch(FixtureTest::isVisibleStrictClose)
-                    || root.findAccessibilityNodeInfosByText("Strict private browsing").stream()
+                    && root.findAccessibilityNodeInfosByText(STRICT_PRIVATE_TITLE).stream()
                             .anyMatch(node -> node.isVisibleToUser()
-                                    && "Strict private browsing".equals(String.valueOf(node.getText()))))) {
+                                    && STRICT_PRIVATE_TITLE.equals(String.valueOf(node.getText())))) {
                 assertTrue("Strict fixture cleanup Back down was rejected",
                         automation.injectInputEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK), false));
                 assertTrue("Strict fixture cleanup Back up was rejected",
@@ -487,10 +489,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         return false;
     }
 
-    public void testB6LookupRejectsOtherProfiles() {
+    public void testB6LookupRejectsOtherProfiles() throws Throwable {
         Context context = getInstrumentation().getTargetContext();
         ProfileManager profiles = new ProfileManager(context, () -> true);
-        getInstrumentation().runOnMainSync(() -> {
+        runTestOnUiThread(() -> {
             for (String id : new String[]{"personal", "private", "ai:", "AI:alpha", "ai:../alpha", " ai:alpha"}) {
                 try {
                     profiles.getLookupSessions().open(id, COOKIES + "read", result -> {}, title -> Unit.INSTANCE);
@@ -649,6 +651,12 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         assertTrue("A tab delivered a duplicate terminal result", results.isEmpty());
         assertTrue("An unexpected fixture title was delivered", titles.isEmpty());
         Log.i("LemmaB6", "open_capacity=6 rejected=AT_CAPACITY recovered=OPENED same_process=true cancelled=CANCELLED");
+    }
+
+    public void testB6LookupServiceRecreationKeepsProcessRetired() throws Throwable {
+        var fixture = new LookupPrototypeLifecycleFixture(getInstrumentation().getTargetContext());
+        runTestOnUiThread(() -> assertFalse("The recreated lookup service accepted a bind during process shutdown",
+                fixture.acceptsBindingAfterServiceRecreation()));
     }
 
     public void testB6GeckoLifecycleRetiresTabAndReusesSlot() throws Exception {

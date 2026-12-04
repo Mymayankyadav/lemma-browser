@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: MPL-2.0
+name: full-e2e
+# Once per PR (rules v4, lemma-control gate/SPEC.md): the merge bot dispatches this for head `sha` after the approvals
+# are in. It runs the synthetic fixture instrumentation on API 35 (former b5.yml) and the arm64 APK budget (former
+# b2.yml), unchanged, and posts the commit status `full-e2e` on `sha`; the bot merges only when it is success. One
+# automatic retry after an infrastructure failure (emulator boot timeout), never more.
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR number
+        required: true
+      sha:
+        description: Head commit to test (40 hex characters)
+        required: true
+      attempt:
+        description: 1, or 2 for the single infrastructure retry
+        required: false
+        default: '1'
+permissions:
+  contents: read
+  statuses: write
+  actions: write
+concurrency:
+  group: full-e2e-${{ inputs.pr }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  start:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Mark full-e2e as running
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+          ATTEMPT: ${{ inputs.attempt }}
+          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=pending -f context=full-e2e \
+            -f description="running (attempt $ATTEMPT)" -f target_url="$URL"
+
+  instrumentation:
+    needs: start
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      infra: ${{ steps.classify.outputs.infra }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check the Gradle wrapper
+        run: echo '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
+      - name: Install Android SDK packages
+        run: |
+          if ! dpkg-query -W -f='${Status}' libpulse0 2>/dev/null | grep -q 'install ok installed'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libpulse0
+          fi
+          echo "ANDROID_USER_HOME=$RUNNER_TEMP/b5-android" >>"$GITHUB_ENV"
+          echo "ANDROID_AVD_HOME=$RUNNER_TEMP/b5-android/avd" >>"$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >>"$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >>"$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' 'emulator' 'system-images;android-35;default;x86_64'
+      - name: Build the fixture server, the sample and its instrumentation
+        run: |
+          ./gradlew --dependency-verification strict :testing:jar :browser-core:assembleDebug :sample:assembleDebug :sample:assembleDebugAndroidTest
+      - name: Run fixture instrumentation on API 35
+        timeout-minutes: 15
+        run: |
+          mkdir -p evidence
+          java -cp testing/build/libs/testing.jar org.lemma.browser.testing.FixtureServer >evidence/fixture.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          ./gradlew --dependency-verification strict :testing:checkFixtureServer
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n b5 --path "$ANDROID_AVD_HOME/b5.avd" -k 'system-images;android-35;default;x86_64' --device pixel_2
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx b5
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          df -h "$ANDROID_AVD_HOME"
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd b5 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect >evidence/emulator.log 2>&1 &
+          emulator=$!
+          trap 'kill "$emulator" "$server" 2>/dev/null || true' EXIT
+          deadline=$((SECONDS + 300))
+          until [[ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; do
+            if ! kill -0 "$emulator" 2>/dev/null || (( SECONDS >= deadline )); then
+              echo 'emulator did not boot' >"$RUNNER_TEMP/infra"
+              tail -n 100 evidence/emulator.log
+              exit 1
+            fi
+            sleep 2
+          done
+          adb reverse tcp:8765 tcp:8765
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest
+          python3 - <<'PYTEST'
+          from pathlib import Path
+          from xml.etree import ElementTree
+          reports = Path('sample/build/outputs/androidTest-results/connected').rglob('TEST-*.xml')
+          tests = [t for path in reports for t in ElementTree.parse(path).iter('testcase')]
+          assert any(t.get('name') == 'testGuestReachesReadyFixtureAndGeckoLoadsTitle' and all(t.find(k) is None for k in ('failure', 'error', 'skipped')) for t in tests), 'Fixture instrumentation result missing'
+          PYTEST
+          git rev-parse HEAD >evidence/source.txt
+          sha256sum sample/build/outputs/apk/debug/*.apk browser-core/build/outputs/aar/*-debug.aar >evidence/checksums.sha256
+      - name: Classify a failure
+        id: classify
+        if: failure()
+        run: if [[ -f "$RUNNER_TEMP/infra" ]]; then echo "infra=$(cat "$RUNNER_TEMP/infra")" >>"$GITHUB_OUTPUT"; fi
+      - name: Archive B5 evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: b5-${{ inputs.sha }}-${{ inputs.attempt }}
+          path: |
+            evidence/fixture.log
+            evidence/emulator.log
+            evidence/source.txt
+            evidence/checksums.sha256
+            browser-core/build/outputs/aar/*-debug.aar
+            sample/build/outputs/apk/debug/*.apk
+            sample/build/outputs/androidTest-results/connected/**/*.xml
+
+  apk-size:
+    needs: start
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check the Gradle wrapper
+        run: echo '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
+      - name: Install Android SDK packages
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0"'
+      - name: Build and verify the arm64 sample
+        run: |
+          mkdir -p evidence
+          git rev-parse HEAD >evidence/source.txt
+          ./gradlew --console=plain --dependency-verification strict -Pb2Shell :sample:assembleRelease :sample:checkB2ReleaseTrain 2>&1 | tee evidence/build.log
+      - name: Measure and enforce the APK budget
+        run: |
+          python3 spikes/b2/check_apk_size.py sample/build/outputs/apk/release/sample-release-unsigned.apk | tee evidence/apk-size.json
+      - name: Publish the size summary
+        if: always()
+        run: |
+          if [[ -s evidence/apk-size.json ]]; then
+            {
+              echo '### B2 arm64 shell APK'
+              echo '```json'
+              cat evidence/apk-size.json
+              echo '```'
+            } >>"$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Archive B2 evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: b2-${{ inputs.sha }}-${{ inputs.attempt }}
+          path: evidence/
+
+  report:
+    needs: [start, instrumentation, apk-size]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Post the full-e2e status and wake the merge bot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+          PR: ${{ inputs.pr }}
+          ATTEMPT: ${{ inputs.attempt }}
+          INSTRUMENTATION: ${{ needs.instrumentation.result }}
+          APK_SIZE: ${{ needs.apk-size.result }}
+          INFRA: ${{ needs.instrumentation.outputs.infra }}
+          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          status() { gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$1" -f context=full-e2e -f description="$2" -f target_url="$URL"; }
+          if [[ $INSTRUMENTATION == success && $APK_SIZE == success ]]; then
+            status success "instrumentation and APK size passed (attempt $ATTEMPT)"
+          elif [[ -n $INFRA && $ATTEMPT == 1 && $APK_SIZE != failure ]]; then
+            status pending "infrastructure failure ($INFRA): retrying, attempt 2"
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/full-e2e.yml/dispatches" \
+              -f ref="$GITHUB_REF_NAME" -f "inputs[pr]=$PR" -f "inputs[sha]=$SHA" -f "inputs[attempt]=2"
+            exit 0
+          else
+            status failure "instrumentation $INSTRUMENTATION, APK size $APK_SIZE${INFRA:+ ($INFRA)} (attempt $ATTEMPT)"
+          fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/review-merge.yml/dispatches" \
+            -f ref="$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)" -f "inputs[pr]=$PR"

@@ -1,9 +1,11 @@
 fixture/src/androidTestDemoRelease/java/lookup/DeviceTest.java exclude test
 fixture/src/demo/kotlin/AliasedHost.kt deny ProfileManager
+fixture/src/demo/kotlin/ColocatedLookup.kt deny ProfileManager
 fixture/src/demoRelease/kotlin/lookup/RawEngine.kt deny org.mozilla.geckoview
 fixture/src/main/kotlin/Foreground.kt allow
 fixture/src/main/kotlin/lookup/Allowed.kt allow
 fixture/src/release/java/lookup/AllowedFactory.java allow
+fixture/src/release/java/EscapedProfileLookup.java deny "personal"
 fixture/src/release/java/ProfileId.java deny "personal"
 fixture/src/test/kotlin/lookup/UnitTest.kt exclude test
 fixture/src/testFixtures/kotlin/lookup/SharedTest.kt exclude test

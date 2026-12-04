@@ -16,9 +16,8 @@ import java.util.concurrent.atomic.AtomicLong
 internal class StrictPrivateHostActivity : Activity() {
     private var request: Bundle? = null
     private var page: BrowserPage? = null
-    private var attempted = false
     private val ui = Handler(Looper.getMainLooper())
-    private val dismiss = Runnable { finish() }
+    private val dismiss = Runnable(::closeHost)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -38,8 +37,7 @@ internal class StrictPrivateHostActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         val pending = request ?: return
-        if (!hasFocus || attempted || isFinishing || isDestroyed) return
-        attempted = true
+        if (!hasFocus || isFinishing || isDestroyed) return
         request = null
         val generation = hostGenerations.incrementAndGet()
         if (generation <= 0 || !StrictPrivateProtocol.send(pending, generation, StrictPrivateProtocol.CLAIM)) {
@@ -55,8 +53,10 @@ internal class StrictPrivateHostActivity : Activity() {
                 visibility = View.INVISIBLE
                 addView(TextView(this@StrictPrivateHostActivity).apply { setText(R.string.lemma_strict_private_title) })
                 addView(Button(this@StrictPrivateHostActivity).apply {
+                    id = R.id.lemma_strict_private_close_button
                     setText(R.string.lemma_strict_private_close)
-                    setOnClickListener { finish() }
+                    isAllCaps = false
+                    setOnClickListener { closeHost() }
                 })
                 addView(opened.view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
             }
@@ -68,21 +68,38 @@ internal class StrictPrivateHostActivity : Activity() {
                 ui.removeCallbacks(dismiss)
             } else {
                 StrictPrivateProtocol.send(pending, generation, StrictPrivateProtocol.FAILED)
-                finish()
+                closeHost()
             }
         } catch (_: StrictPrivatePolicyUnavailable) {
             StrictPrivateProtocol.send(pending, generation, StrictPrivateProtocol.POLICY_FAILED)
-            finish()
+            closeHost()
         } catch (_: Exception) {
             StrictPrivateProtocol.send(pending, generation, StrictPrivateProtocol.FAILED)
+            closeHost()
+        }
+    }
+
+    private fun closeHost() {
+        request = null
+        ui.removeCallbacks(dismiss)
+        try {
+            closePage()
+        } finally {
             finish()
         }
     }
 
+    private fun closePage() {
+        val current = page
+        page = null
+        current?.close()
+    }
+
     override fun onDestroy() {
+        request = null
         ui.removeCallbacks(dismiss)
         try {
-            page?.close()
+            closePage()
         } finally {
             super.onDestroy()
         }
