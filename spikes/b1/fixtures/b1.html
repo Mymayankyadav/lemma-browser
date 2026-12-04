@@ -11,6 +11,7 @@
   const start = performance.now();
   const durationMs = 120000;
   let ticks = 0;
+  let lastTimerPageMs = -1;
   let frames = 0;
   let visibilityChanges = 0;
   let frame;
@@ -18,8 +19,9 @@
   let stopped = false;
   function publish() {
     const elapsed = Math.floor(performance.now() - start);
+    document.documentElement.style.backgroundColor = ticks % 2 === 0 ? '#2080e0' : '#e08020';
     document.getElementById('counts').textContent = `${ticks} timer ticks, ${frames} frame callbacks. ${document.visibilityState}.`;
-    document.title = `B1|${elapsed}|${ticks}|${frames}|${document.visibilityState}|${visibilityChanges}|${stopped}`;
+    document.title = `B1|${elapsed}|${ticks}|${frames}|${document.visibilityState}|${visibilityChanges}|${stopped}|${lastTimerPageMs}`;
   }
   function stop() {
     if (stopped) return;
@@ -37,8 +39,14 @@
     frame = requestAnimationFrame(animate);
   }
   timer = setInterval(() => {
-    if (performance.now() - start >= durationMs) stop();
-    else { ticks++; publish(); }
+    const elapsed = performance.now() - start;
+    if (elapsed >= durationMs) {
+      stop();
+    } else {
+      ticks++;
+      lastTimerPageMs = Math.floor(elapsed);
+      publish();
+    }
   }, 250);
   frame = requestAnimationFrame(animate);
   document.addEventListener('visibilitychange', () => {

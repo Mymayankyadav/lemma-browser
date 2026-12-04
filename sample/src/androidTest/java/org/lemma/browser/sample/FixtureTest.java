@@ -26,6 +26,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B1RegressionFixtures.checkLockedScreenObservation();
     }
 
+    public void testB1LockedWindowDeadlinesAndProgress() {
+        B1LockWindowFixtures.checkObservation();
+    }
+
     public void testB1OwnTaskRefusalAndStop() {
         B1RegressionFixtures.checkTaskOutcomes(getInstrumentation());
     }
