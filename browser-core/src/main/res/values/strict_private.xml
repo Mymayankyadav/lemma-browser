@@ -1,0 +1,6 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <bool name="lemma_strict_private_entry_enabled">false</bool>
+    <string name="lemma_strict_private_title">Strict private browsing</string>
+    <string name="lemma_strict_private_close">Close Strict private</string>
+</resources>

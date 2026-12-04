@@ -4,9 +4,11 @@
 package org.lemma.browser.sample;
 
 import android.app.ActivityManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.os.Build;
 import android.os.Debug;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.os.SystemClock;
@@ -38,6 +40,8 @@ import org.lemma.browser.core.LookupPrototypeOpenResult;
 import org.lemma.browser.core.LookupPrototypeSession;
 import org.lemma.browser.core.PersonalTrackingFixture;
 import org.lemma.browser.core.ProfileManager;
+import org.lemma.browser.core.StrictPrivateEntry;
+import org.lemma.browser.core.StrictPrivateResult;
 
 @SuppressWarnings("deprecation")
 public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> {
@@ -188,6 +192,8 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         var lookup = lookupOpener(profiles, "ai:private-check");
         var originalContent = new AtomicReference<View>();
         var wrongProcess = new AtomicReference<IllegalStateException>();
+        var legacyWrongProcess = new AtomicReference<IllegalStateException>();
+        int privatePidBeforeRefusal = appProcessPid(activity, ":lemma_private");
         getInstrumentation().runOnMainSync(() -> {
             ViewGroup content = activity.findViewById(android.R.id.content);
             originalContent.set(content.getChildAt(0));
@@ -196,9 +202,15 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             } catch (IllegalStateException expected) {
                 wrongProcess.set(expected);
             }
+            try {
+                new BrowserPage(activity, COOKIES + "read", title -> Unit.INSTANCE).close();
+            } catch (IllegalStateException expected) {
+                legacyWrongProcess.set(expected);
+            }
         });
         assertNotNull("The personal process admitted a private page", wrongProcess.get());
-        assertEquals(-1, appProcessPid(activity, ":lemma_private"));
+        assertNotNull("The legacy constructor admitted a private page in the personal process", legacyWrongProcess.get());
+        assertEquals(privatePidBeforeRefusal, appProcessPid(activity, ":lemma_private"));
 
         AutoCloseable aiSeed = null;
         boolean privateVisible = false;
@@ -242,6 +254,79 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             if (aiSeed != null) closeOnMain(aiSeed);
             awaitLookupExit(activity);
         }
+    }
+
+    public void testStrictPrivateEntryConfirmsTheDedicatedRenderedHost() throws Exception {
+        MainActivity activity = getActivity();
+        awaitCatalogueTitle(activity);
+        awaitActivityFocus(activity);
+        var component = new ComponentName(activity.getPackageName(),
+                "org.lemma.browser.core.StrictPrivateHostActivity");
+        var info = activity.getPackageManager().getActivityInfo(component, 0);
+        assertTrue(info.enabled);
+        assertFalse(info.exported);
+        assertEquals(activity.getPackageName() + ":lemma_private", info.processName);
+
+        var results = new LinkedBlockingQueue<StrictPrivateResult>();
+        var onMain = new AtomicBoolean();
+        getInstrumentation().runOnMainSync(() -> StrictPrivateEntry.openPrivate(activity, result -> {
+            onMain.set(Looper.myLooper() == Looper.getMainLooper());
+            results.add(result);
+            return Unit.INSTANCE;
+        }));
+        try {
+            assertEquals(StrictPrivateResult.OPENED_STRICT, results.poll(35, TimeUnit.SECONDS));
+            assertTrue("Entry callback ran outside the main thread", onMain.get());
+            assertTrue("The installed private host was not rendered",
+                    fixtureView("Strict private browsing", false, 10_000));
+            int privatePid = appProcessPid(activity, ":lemma_private");
+            assertTrue("Expected a distinct private parent", privatePid > 0 && privatePid != Process.myPid());
+        } finally {
+            fixtureView("Close Strict private", true, 5_000);
+        }
+        awaitActivityFocus(activity);
+        awaitCatalogueTitle(activity);
+        assertNull("Closing the host delivered a second result", results.poll());
+    }
+
+    public void testStrictPrivateEntryRefusesOffMainAndCancelsOnce() throws Exception {
+        MainActivity activity = getActivity();
+        awaitCatalogueTitle(activity);
+        awaitActivityFocus(activity);
+        int before = appProcessPid(activity, ":lemma_private");
+        var results = new LinkedBlockingQueue<StrictPrivateResult>();
+        var onMain = new AtomicBoolean();
+        Function1<StrictPrivateResult, Unit> callback = result -> {
+            onMain.set(Looper.myLooper() == Looper.getMainLooper());
+            results.add(result);
+            return Unit.INSTANCE;
+        };
+        StrictPrivateEntry.openPrivate(activity, callback).close();
+        assertEquals(StrictPrivateResult.WRONG_THREAD, results.poll(5, TimeUnit.SECONDS));
+        assertTrue(onMain.get());
+        assertEquals(before, appProcessPid(activity, ":lemma_private"));
+
+        getInstrumentation().runOnMainSync(() -> {
+            var request = StrictPrivateEntry.openPrivate(activity, callback);
+            request.close();
+            request.close();
+        });
+        assertEquals(StrictPrivateResult.CANCELLED, results.poll(10, TimeUnit.SECONDS));
+        assertTrue(onMain.get());
+        assertFalse("A cancelled request rendered a private page", fixtureView("Strict private browsing", false, 1_000));
+        awaitActivityFocus(activity);
+        assertNull("The cancelled request delivered another result", results.poll());
+    }
+
+    private void awaitActivityFocus(MainActivity activity) {
+        var focused = new AtomicBoolean();
+        long deadline = SystemClock.elapsedRealtime() + 15_000;
+        do {
+            getInstrumentation().runOnMainSync(() -> focused.set(activity.hasWindowFocus()));
+            if (focused.get()) return;
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        fail("The foreground catalogue activity did not gain focus");
     }
 
     private void clickPrivateFixture(String label, String expected) {

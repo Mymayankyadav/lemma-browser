@@ -14,11 +14,12 @@ class BrowserPage internal constructor(
     uri: String,
     onTitle: (String) -> Unit,
 ) : AutoCloseable {
-    /** Open a private page from the dedicated Strict foreground host. */
+    /** The old View constructor remains available only inside the Strict foreground host. */
+    @Deprecated("Use StrictPrivateEntry.openPrivate to launch; use ProfileManager.openPrivate in the Strict host.")
     constructor(context: Context, uri: String, onTitle: (String) -> Unit) :
         this(context, BrowserProfile.Private, uri, onTitle)
 
-    private val geckoView = GeckoView(context)
+    private val geckoView = GeckoView(context.also { BrowserRuntime.requireProfileHost(it, profile) })
     val view: View get() = geckoView
     private val session = BrowserRuntime.open(context, profile, onTitle)
 
@@ -34,8 +35,11 @@ class BrowserPage internal constructor(
 
     override fun close() {
         BrowserRuntime.requireUiThread()
-        geckoView.releaseSession()
-        if (session.isOpen) session.close()
+        try {
+            geckoView.releaseSession()
+        } finally {
+            if (session.isOpen) session.close()
+        }
     }
 
     internal fun confirmPrivateFixtureBlock(context: Context, origin: String, onResult: (Boolean) -> Unit) =

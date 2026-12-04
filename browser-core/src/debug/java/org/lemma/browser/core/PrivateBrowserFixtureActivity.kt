@@ -16,6 +16,7 @@ class PrivateBrowserFixtureActivity : Activity() {
     private lateinit var status: TextView
     private var requested = READ
 
+    @Suppress("DEPRECATION") // Exercise the embeddable legacy entry in its supported process.
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!BrowserRuntime.isPrivateProcess(this)) {
@@ -24,7 +25,7 @@ class PrivateBrowserFixtureActivity : Activity() {
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         status = TextView(this).apply { setText(R.string.private_fixture_loading) }
-        page = ProfileManager(this).openPrivate(this, READ, ::showResult)
+        page = BrowserPage(this, READ, ::showResult)
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         layout.addView(status)
         layout.addView(button(R.string.private_fixture_seed) { navigate(SEED) })

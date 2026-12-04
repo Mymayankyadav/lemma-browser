@@ -19,14 +19,18 @@ internal object BrowserRuntime {
     private var runtime: GeckoRuntime? = null
 
     fun open(context: Context, profile: BrowserProfile, onTitle: (String) -> Unit): GeckoSession {
-        requireUiThread()
+        requireProfileHost(context, profile)
         val privatePage = profile === BrowserProfile.Private
-        when (profile) {
-            BrowserProfile.Private -> check(isPrivateProcess(context)) { "Strict private browsing requires its own process" }
-            BrowserProfile.Personal -> check(isPersonalProcess(context)) { "Personal browsing requires the foreground host" }
-            else -> error("Expected a foreground profile")
-        }
         val engine = runtime ?: create(context.applicationContext, privatePage).also { runtime = it }
+        if (privatePage) {
+            val settings = engine.settings
+            val policy = settings.contentBlocking
+            if (policy.enhancedTrackingProtectionCategory != ContentBlocking.EtpCategory.STRICT ||
+                !policy.strictSocialTrackingProtection ||
+                settings.allowInsecureConnections != GeckoRuntimeSettings.HTTPS_ONLY ||
+                settings.remoteDebuggingEnabled
+            ) throw StrictPrivatePolicyUnavailable()
+        }
         return GeckoSession(
             GeckoSessionSettings.Builder()
                 .contextId(profile.id)
@@ -44,6 +48,17 @@ internal object BrowserRuntime {
                 }
             }
             open(engine)
+        }
+    }
+
+    fun requireProfileHost(context: Context, profile: BrowserProfile) {
+        requireUiThread()
+        when (profile) {
+            BrowserProfile.Private -> check(isPrivateProcess(context)) {
+                "Strict private browsing requires the dedicated host. Use StrictPrivateEntry.openPrivate to launch it."
+            }
+            BrowserProfile.Personal -> check(isPersonalProcess(context)) { "Personal browsing requires the foreground host" }
+            else -> error("Expected a foreground profile")
         }
     }
 
@@ -129,3 +144,5 @@ internal object BrowserRuntime {
           toolkit.telemetry.archive.enabled: false
     """.trimIndent()
 }
+
+internal class StrictPrivatePolicyUnavailable : IllegalStateException("Strict private policy is unavailable")
