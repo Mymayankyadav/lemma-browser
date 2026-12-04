@@ -57,10 +57,11 @@ internal class B3OwnerProbe private constructor(
 
     companion object {
         private const val TAG = "LemmaB3"
-        private const val NATIVE_APP = "b3-probe"
+        private const val NATIVE_APP = "lemma.b3_probe"
         private const val EXTENSION_ID = "b3-probe@lemma.invalid"
         private const val SAMPLE_TEXT = "sample green"
         private const val WAIT_MS = 15_000L
+        private const val STARTUP_MS = 180_000L
         private const val OWNER_WAIT_MS = 300_000L
 
         @JvmStatic
@@ -120,9 +121,11 @@ internal class B3OwnerProbe private constructor(
     private fun useProbe(exercise: B3OwnerProbe.() -> Unit) {
         val runtime = instrumentation.onUi { GeckoRuntime.getDefault(activity.applicationContext) }
         val controller = runtime.webExtensionController
-        val extension = controller.ensureBuiltIn("resource://android/assets/b3-probe/", EXTENSION_ID).waitForResult()
+        val extension = awaitExtension(STARTUP_MS) {
+            controller.ensureBuiltIn("resource://android/assets/b3-probe/", EXTENSION_ID)
+        }
         try {
-            val enabled = controller.setAllowedInPrivateBrowsing(extension, true).waitForResult()
+            val enabled = awaitExtension { controller.setAllowedInPrivateBrowsing(extension, true) }
             instrumentation.onUi {
                 createView(runtime)
                 session.webExtensionController.setMessageDelegate(enabled, this, NATIVE_APP)
@@ -140,7 +143,7 @@ internal class B3OwnerProbe private constructor(
                     }
                 }
             } finally {
-                controller.uninstall(extension).waitForResult()
+                awaitExtension { controller.uninstall(extension) }
             }
         }
     }
@@ -478,11 +481,12 @@ internal class B3OwnerProbe private constructor(
         throw TimeoutException("Timed out waiting for $description")
     }
 
-    private fun <T> GeckoResult<T>.waitForResult(): T {
+    private fun <T> awaitExtension(timeout: Long = WAIT_MS, begin: () -> GeckoResult<T>): T {
         val future = CompletableFuture<T>()
         instrumentation.onUi {
-            accept({ value -> future.complete(value) }, { failure -> future.completeExceptionally(failure) })
+            // Results use the looper where they were created. Keep that looper free to deliver callbacks.
+            begin().accept({ value -> future.complete(value) }, { failure -> future.completeExceptionally(failure) })
         }
-        return future.get(WAIT_MS, TimeUnit.MILLISECONDS)
+        return future.get(timeout, TimeUnit.MILLISECONDS)
     }
 }

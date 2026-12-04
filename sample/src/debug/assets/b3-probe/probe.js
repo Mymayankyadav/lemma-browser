@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-const port = browser.runtime.connectNative('b3-probe');
+const port = browser.runtime.connectNative('lemma.b3_probe');
 const eventTypes = { tap: 'click', physical: 'click', type: 'input', scroll: 'scroll', dropdown: 'change' };
 const sampleText = 'sample green';
 let removeListeners = () => {};

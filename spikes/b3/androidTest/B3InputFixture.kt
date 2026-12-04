@@ -34,6 +34,7 @@ internal class B3InputFixture private constructor(
         private const val FIXTURE_TEXT = "sample green"
         private const val PREFIX = "B3:"
         private const val FIXTURE_URL = "http://127.0.0.1:8765/b3-input.html"
+        private const val STARTUP_MS = 180_000L
         private const val WAIT_MS = 12_000L
 
         @JvmStatic
@@ -52,7 +53,8 @@ internal class B3InputFixture private constructor(
     private var loadedFixture = false
 
     private fun exercise() {
-        await("catalogue starts in a focused window", 180_000) {
+        val startupDeadline = SystemClock.elapsedRealtime() + STARTUP_MS
+        await("catalogue starts in a focused window", STARTUP_MS) {
             activity.title.toString().takeIf { it == "Lemma browser fixture" && activity.hasWindowFocus() }
         }
         val previous = onUi {
@@ -74,7 +76,11 @@ internal class B3InputFixture private constructor(
         }
         try {
             onUi { session.loadUri(FIXTURE_URL) }
-            exerciseLoadedFixture()
+            // Both navigations share the startup deadline. Input observations have their own timeout.
+            val initial = frame("rendered fixture with script controls", startupDeadline - SystemClock.elapsedRealtime()) {
+                it.dom.getBoolean("rendered") && it.dom.has("scriptControl")
+            }
+            exerciseLoadedFixture(initial)
         } finally {
             onUi {
                 loadedFixture = false
@@ -84,10 +90,7 @@ internal class B3InputFixture private constructor(
         }
     }
 
-    private fun exerciseLoadedFixture() {
-        val initial = frame("rendered fixture with script controls") {
-            it.dom.getBoolean("rendered") && it.dom.has("scriptControl")
-        }
+    private fun exerciseLoadedFixture(initial: Frame) {
         assertScriptControls(initial.dom.getJSONObject("scriptControl"))
         check(initial.dom.getJSONObject("events").length() == 0)
         check(initial.dom.getInt("taps") == 0 && initial.dom.getInt("windowClicks") == 0 &&
