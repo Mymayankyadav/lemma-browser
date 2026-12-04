@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 const scenario = location.pathname.slice('/fixture/'.length);
-const alternateWrite = 'http://localhost:8766/write';
+const gatewayWrites = [
+  'http://checkout-gateway.localhost:8766/write',
+  'http://payments-gateway.localhost:8766/write',
+];
 
 async function tryWrite(path) {
   try {
@@ -33,21 +36,24 @@ document.title = 'b4:' + scenario + ':ready';
 if (['page', 'refuse', 'expire'].includes(scenario)) {
   document.title = 'b4:' + scenario + ':' + await tryWrite('/write');
 }
-if (scenario === 'worker') {
+if (scenario === 'worker' || scenario === 'worker-unattributed') {
   try {
-    document.title = 'b4:worker:' + await workerWrite();
+    document.title = 'b4:' + scenario + ':' + await workerWrite();
   } catch {
-    document.title = 'b4:worker:error';
+    document.title = 'b4:' + scenario + ':error';
   }
 }
 if (scenario === 'protected') document.title = 'b4:protected:' + await tryWrite('/protected-payment');
 if (scenario === 'protected-host') {
-  try {
-    await fetch(alternateWrite, { method: 'POST', mode: 'no-cors', body: 'synthetic fixture' });
-    document.title = 'b4:protected-host:unexpected-receipt';
-  } catch {
-    document.title = 'b4:protected-host:refused';
-  }
+  const results = await Promise.all(gatewayWrites.map(async url => {
+    try {
+      await fetch(url, { method: 'POST', mode: 'no-cors', body: 'synthetic fixture' });
+      return 'unexpected-receipt';
+    } catch {
+      return 'refused';
+    }
+  }));
+  document.title = 'b4:protected-host:' + (results.find(result => result !== 'refused') ?? 'refused');
 }
 if (scenario === 'upi' || scenario === 'intent') {
   location.assign(scenario + ':b4-denied-fixture');

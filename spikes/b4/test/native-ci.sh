@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
 
-# The existing B5 job owns the single fresh emulator and its port 8765 fixture.
-mapfile -t devices < <(adb devices | awk '$1 ~ /^emulator-[0-9]+$/ && $2 == "device" {print $1}')
-[[ "${#devices[@]}" -eq 1 ]]
-serial=${devices[0]}
+# The test requires a single fresh emulator.
+mapfile -t devices < <(adb devices | awk 'NR > 1 && NF {print $1, $2}')
+[[ "${#devices[@]}" -eq 1 && ${devices[0]} =~ ^emulator-[0-9]+[[:space:]]device$ ]]
+serial=${devices[0]%% *}
 [[ "$(adb -s "$serial" emu avd name | tr -d '\r' | head -n 1)" == b5 ]]
 [[ "$(adb -s "$serial" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
 [[ "$(adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
@@ -106,6 +106,7 @@ guest_isolated
 python3 - <<'PYTEST'
 import json
 from pathlib import Path
+import re
 from xml.etree import ElementTree as ET
 
 expected = {
@@ -126,9 +127,15 @@ for test in tests:
     ET.SubElement(summary, "testcase", {key: test.get(key, "") for key in ("classname", "name", "time")})
 ET.ElementTree(summary).write("evidence/b4-instrumentation.xml", encoding="utf-8", xml_declaration=True)
 log = Path("evidence/b4-native.log").read_text()
-for event in ("protected=listener-denied-without-receipt", "protected-host=listener-denied-without-receipt",
-              "warm-reopen=refused-without-receipt", "native-request-to-page-ms=", "worker source="):
+for event in ("protected=listener-denied-without-receipt",
+              "protected-host=checkout-and-payments-denied-without-receipt",
+              "worker source=service-worker initiating-origin=http://127.0.0.1:8766 tab-origin=http://127.0.0.1:8766",
+              "worker-unattributed=native-denied-without-receipt", "upi=delegate-denied", "intent=delegate-denied",
+              "navigation=revoked-worker-without-receipt", "warm-reopen=refused-without-receipt",
+              "native-request-to-page-ms=", "timeout-to-refused-page-ms="):
     assert event in log, event
+bridge_timing = re.search(r"native-bridge-round-trip-ms=(\d+)", log)
+assert bridge_timing and 0 < int(bridge_timing.group(1)) < 600, "missing or expired native bridge measurement"
 counts = json.loads(Path("evidence/b4-counters.json").read_text())
 assert counts == {"page": 1, "worker": 1, "protectedHost": 0, "protectedPath": 0}, counts
 PYTEST

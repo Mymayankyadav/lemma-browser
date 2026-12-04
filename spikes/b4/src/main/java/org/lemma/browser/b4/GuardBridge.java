@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.b4;
 
+import java.net.URI;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.mozilla.geckoview.GeckoResult;
@@ -51,6 +52,16 @@ final class GuardBridge implements WebExtension.MessageDelegate, WebExtension.Po
                         if (active != null) active.setTitle("b4:extension-unavailable");
                     });
         }
+        probe();
+    }
+
+    void navigate(GuardActivity activity, URI page) {
+        if (active != activity || !activity.ready() || !activity.readyGeneration().equals(generation)) {
+            throw new IllegalStateException("Fixture unavailable");
+        }
+        activity.prepareFixture(page);
+        retire();
+        // The new page starts only after the extension has retired the previous generation.
         probe();
     }
 
@@ -109,7 +120,7 @@ final class GuardBridge implements WebExtension.MessageDelegate, WebExtension.Po
             probe();
         } else if ("ready".equals(message.opt("type")) && message.length() == 2
                 && generation != null && generation.equals(message.opt("generation")) && active != null) {
-            active.openFixtureSession(runtime, generation);
+            active.loadFixture(runtime, generation);
         }
     }
 
@@ -126,7 +137,7 @@ final class GuardBridge implements WebExtension.MessageDelegate, WebExtension.Po
     public GeckoResult<Object> onMessage(String nativeApp, Object raw, WebExtension.MessageSender sender) {
         if (!NATIVE_APP.equals(nativeApp) || !trusted(sender) || !(raw instanceof JSONObject message)
                 || active == null || !active.ready() || generation == null
-                || !generation.equals(message.opt("generation"))) {
+                || !generation.equals(active.readyGeneration()) || !generation.equals(message.opt("generation"))) {
             return GeckoResult.fromValue(null);
         }
         return active.receive(message);

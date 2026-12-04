@@ -10,19 +10,33 @@ final class NavigationPolicy {
     private NavigationPolicy() {}
 
     static boolean allows(String destination) {
-        if (destination == null) return false;
+        return fixturePage(destination) != null;
+    }
+
+    static URI fixturePage(String destination) {
+        if (destination == null) return null;
         try {
             URI uri = new URI(destination);
             if (!"http".equals(uri.getScheme()) || !"127.0.0.1:8766".equals(uri.getRawAuthority())
-                    || uri.getRawQuery() != null || uri.getRawFragment() != null) return false;
+                    || uri.getRawQuery() != null || uri.getRawFragment() != null) return null;
             return switch (uri.getRawPath()) {
                 case "/", "/fixture/page", "/fixture/refuse", "/fixture/expire",
-                     "/fixture/worker", "/fixture/protected", "/fixture/protected-host",
-                     "/fixture/upi", "/fixture/intent" -> true;
-                default -> false;
+                     "/fixture/worker", "/fixture/worker-unattributed", "/fixture/protected",
+                     "/fixture/protected-host", "/fixture/upi", "/fixture/intent" -> uri;
+                default -> null;
             };
         } catch (URISyntaxException error) {
-            return false;
+            return null;
         }
+    }
+
+    static String writeTabOrigin(URI tabPage, boolean worker) {
+        if (tabPage == null) return null;
+        boolean matchesFixture = switch (tabPage.getRawPath()) {
+            case "/fixture/worker" -> worker;
+            case "/fixture/page", "/fixture/refuse", "/fixture/expire" -> !worker;
+            default -> false;
+        };
+        return matchesFixture ? tabPage.getScheme() + "://" + tabPage.getRawAuthority() : null;
     }
 }

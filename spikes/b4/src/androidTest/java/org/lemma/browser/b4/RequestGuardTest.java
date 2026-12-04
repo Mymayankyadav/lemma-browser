@@ -29,19 +29,25 @@ public final class RequestGuardTest extends ActivityInstrumentationTestCase2<Gua
 
         open(activity, "page");
         GuardActivity.Pending first = request(activity);
+        assertEquals("POST", first.method);
         assertEquals("page", first.target);
         assertEquals(NavigationPolicy.FIXTURE_ORIGIN, first.origin);
+        assertEquals(first.origin, first.tabOrigin);
         assertEquals("tab", first.source);
         SystemClock.sleep(40);
         assertEquals("HTTP origin must not see the pending write", page, stats().getInt("page"));
         assertFalse(onUi(() -> activity.decide("wrong-id", true)));
-        long releasedAt = SystemClock.elapsedRealtime();
         assertTrue(onUi(() -> activity.decide(first.id, true)));
         title(activity, "b4:page:accepted");
         long receivedAtPage = SystemClock.elapsedRealtime();
         assertEquals(page + 1, stats().getInt("page"));
-        Log.i("LemmaB4Fixture", "hold-to-approval-ms=" + (releasedAt - first.receivedAt)
-                + " approval-to-page-ms=" + (receivedAtPage - releasedAt)
+        await(() -> first.bridgeRoundTripMs >= 0, "matching native message round-trip measurement", 8_000);
+        int bridgeRoundTripMs = onUi(() -> first.bridgeRoundTripMs);
+        assertTrue("The held POST must record a positive round-trip", bridgeRoundTripMs > 0);
+        long approvedAt = onUi(() -> first.approvedAt);
+        Log.i("LemmaB4Fixture", "native-bridge-round-trip-ms=" + bridgeRoundTripMs
+                + " hold-to-approval-ms=" + (approvedAt - first.receivedAt)
+                + " approval-to-page-ms=" + (receivedAtPage - approvedAt)
                 + " native-request-to-page-ms=" + (receivedAtPage - first.receivedAt));
 
         open(activity, "refuse");
@@ -57,34 +63,73 @@ public final class RequestGuardTest extends ActivityInstrumentationTestCase2<Gua
         Log.i("LemmaB4Fixture", "timeout-to-refused-page-ms=" + (SystemClock.elapsedRealtime() - expired.receivedAt));
         assertEquals(page + 1, stats().getInt("page"));
 
-        assertProtectedDestination(activity, "protected", 1, 0);
-        assertProtectedDestination(activity, "protected-host", 1, 1);
+        assertProtectedDestinations(activity);
 
         open(activity, "worker");
         GuardActivity.Pending fromWorker = request(activity);
+        assertEquals("POST", fromWorker.method);
         assertEquals("worker-fixture", fromWorker.target);
         assertEquals(NavigationPolicy.FIXTURE_ORIGIN, fromWorker.origin);
-        assertTrue("tab".equals(fromWorker.source) || "origin-only".equals(fromWorker.source));
+        assertEquals(fromWorker.origin, fromWorker.tabOrigin);
+        assertEquals("service-worker", fromWorker.source);
         assertEquals(worker, stats().getInt("worker"));
         assertTrue(onUi(() -> activity.decide(fromWorker.id, true)));
         title(activity, "b4:worker:accepted");
         assertEquals(worker + 1, stats().getInt("worker"));
-        Log.i("LemmaB4Fixture", "worker source=" + fromWorker.source + " origin=" + fromWorker.origin);
+        Log.i("LemmaB4Fixture", "worker source=" + fromWorker.source + " initiating-origin="
+                + fromWorker.origin + " tab-origin=" + fromWorker.tabOrigin);
+
+        int requests = onUi(activity::receivedCount);
+        open(activity, "worker-unattributed");
+        title(activity, "b4:worker-unattributed:refused");
+        assertEquals(1, (int) onUi(activity::unattributedWorkerBlocks));
+        assertEquals(requests, (int) onUi(activity::receivedCount));
+        assertEquals(worker + 1, stats().getInt("worker"));
+        Log.i("LemmaB4Fixture", "worker-unattributed=native-denied-without-receipt");
 
         for (String scheme : new String[] {"upi", "intent"}) {
             open(activity, scheme);
+            title(activity, "b4:" + scheme + ":ready");
             await(() -> scheme.equals(activity.lastDeniedScheme()), scheme + " navigation denial", 5_000);
+            assertEquals("/fixture/" + scheme, onUi(activity::committedFixturePath));
+            Log.i("LemmaB4Fixture", scheme + "=delegate-denied");
         }
     }
 
     public void testWarmReopenKeepsOwnedFixtureGuarded() throws Exception {
         GuardActivity first = getActivity();
         await(first::ready, "first per-host background acknowledgement", 60_000);
+        JSONObject counts = stats();
+        int page = counts.getInt("page");
+        int worker = counts.getInt("worker");
+
+        open(first, "worker");
+        GuardActivity.Pending retiring = request(first);
+        assertEquals("service-worker", retiring.source);
+        String retiringGeneration = onUi(first::readyGeneration);
+        assertTrue("Navigation must revoke the pending worker before the next page opens", onUi(() -> {
+            if (first.pending() != retiring) return false;
+            first.openFixture("refuse");
+            return !first.ready() && first.pending() == null && !first.decide(retiring.id, true);
+        }));
+
+        GuardActivity.Pending closing = request(first);
+        assertEquals("page", closing.target);
         String firstGeneration = onUi(first::readyGeneration);
-        int page = stats().getInt("page");
-        getInstrumentation().runOnMainSync(first::finish);
+        assertFalse(retiringGeneration.equals(firstGeneration));
+        assertFalse(onUi(() -> first.decide(retiring.id, true)));
+        assertTrue("The fixture must close with the replacement request pending", onUi(() -> {
+            boolean wasPending = first.pending() == closing;
+            first.finish();
+            return wasPending;
+        }));
         await(first::closed, "first fixture host destruction", 8_000);
         assertFalse(onUi(first::ready));
+        assertFalse(onUi(() -> first.decide(closing.id, true)));
+        JSONObject afterClose = stats();
+        assertEquals(page, afterClose.getInt("page"));
+        assertEquals(worker, afterClose.getInt("worker"));
+        Log.i("LemmaB4Fixture", "navigation=revoked-worker-without-receipt");
 
         Intent launch = new Intent(getInstrumentation().getTargetContext(), GuardActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -98,8 +143,10 @@ public final class RequestGuardTest extends ActivityInstrumentationTestCase2<Gua
             assertEquals(page, stats().getInt("page"));
             assertTrue(onUi(() -> reopened.decide(write.id, false)));
             title(reopened, "b4:refuse:refused");
-            assertEquals("Warm reopen must not release a refused write", page, stats().getInt("page"));
-            assertNoProtectedReceipts(stats());
+            JSONObject after = stats();
+            assertEquals("Warm reopen must not release a refused write", page, after.getInt("page"));
+            assertEquals("The retired document's worker must have no receipt", worker, after.getInt("worker"));
+            assertNoProtectedReceipts(after);
             Log.i("LemmaB4Fixture", "warm-reopen=refused-without-receipt");
         } finally {
             getInstrumentation().runOnMainSync(reopened::finish);
@@ -107,16 +154,22 @@ public final class RequestGuardTest extends ActivityInstrumentationTestCase2<Gua
         }
     }
 
-    private void assertProtectedDestination(GuardActivity activity, String scenario, int path, int host)
-            throws Exception {
+    private void assertProtectedDestinations(GuardActivity activity) throws Exception {
         int requests = onUi(activity::receivedCount);
-        open(activity, scenario);
-        title(activity, "b4:" + scenario + ":refused");
-        await(() -> activity.protectedPathBlocks() == path && activity.protectedHostBlocks() == host,
-                scenario + " independent request-listener denial", 8_000);
+        open(activity, "protected");
+        title(activity, "b4:protected:refused");
+        await(() -> activity.protectedPathBlocks() == 1, "protected path request-listener denial", 8_000);
         assertEquals(requests, (int) onUi(activity::receivedCount));
         assertNoProtectedReceipts(stats());
-        Log.i("LemmaB4Fixture", scenario + "=listener-denied-without-receipt");
+        Log.i("LemmaB4Fixture", "protected=listener-denied-without-receipt");
+
+        open(activity, "protected-host");
+        title(activity, "b4:protected-host:refused");
+        await(() -> activity.protectedCheckoutBlocks() == 1 && activity.protectedPaymentsBlocks() == 1,
+                "checkout and payments gateway request-listener denials", 8_000);
+        assertEquals(requests, (int) onUi(activity::receivedCount));
+        assertNoProtectedReceipts(stats());
+        Log.i("LemmaB4Fixture", "protected-host=checkout-and-payments-denied-without-receipt");
     }
 
     private static void assertNoProtectedReceipts(JSONObject stats) throws Exception {
@@ -129,10 +182,13 @@ public final class RequestGuardTest extends ActivityInstrumentationTestCase2<Gua
     }
 
     private GuardActivity.Pending request(GuardActivity activity) {
-        await(() -> activity.pending() != null, "native decision request", 8_000);
-        GuardActivity.Pending pending = onUi(activity::pending);
-        assertNotNull(pending);
-        return pending;
+        AtomicReference<GuardActivity.Pending> observed = new AtomicReference<>();
+        await(() -> {
+            GuardActivity.Pending pending = activity.pending();
+            observed.set(pending);
+            return pending != null;
+        }, "native decision request", 8_000);
+        return observed.get();
     }
 
     private void title(GuardActivity activity, String expected) {
