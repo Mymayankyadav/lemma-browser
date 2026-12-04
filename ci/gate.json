@@ -1,0 +1,13 @@
+{
+ "_comment": "Rules v4 gate and merge bot settings (scripts/ci). Changed only by a rules: PR from Mymayankyadav. protected: paths only a rules: PR may change. manifests: files whose dependency lines need the spec's Dependencies: line (whole = any change counts).",
+ "repo": "lemma-browser",
+ "controlRepo": "Mymayankyadav/lemma-control",
+ "owner": "Mymayankyadav",
+ "requiredChecks": ["gate", "pr-gate"],
+ "protected": ["AGENTS.md", ".github/**", "ci/**", "scripts/ci/**", "spikes/b2/check_apk_size.py"],
+ "manifests": {
+  "whole": ["gradle/libs.versions.toml", "gradle/verification-metadata.xml"],
+  "gradle": ["*.gradle", "*.gradle.kts"],
+  "npm": []
+ }
+}
