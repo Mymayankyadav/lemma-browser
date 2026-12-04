@@ -91,9 +91,17 @@ internal class B1LifecycleFixture private constructor(
         }) { "The sample did not reach its foreground catalogue" }
 
         val timeout = Runnable { stop("deadline") }
-        val stopButton = onUi {
+        val (stopButton, original) = onUi {
+            if (!active) return@onUi null
             view = checkNotNull(findGeckoView(activity.window.decorView))
             session = checkNotNull(view.session)
+            val previous = session.contentDelegate to session.navigationDelegate
+            session.contentDelegate = observationDelegate()
+            session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+                override fun onLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny> =
+                    GeckoResult.fromValue(if (request.uri == url) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
+            }
+            session.loadUri(url)
             val button = Button(activity).apply {
                 text = "Stop B1 fixture"
                 setOnClickListener { stop("button") }
@@ -103,18 +111,8 @@ internal class B1LifecycleFixture private constructor(
             params.bottomMargin = (48 * activity.resources.displayMetrics.density).toInt()
             activity.addContentView(button, params)
             button.postDelayed(timeout, if (observeLockedScreen) 120_000 else 30_000)
-            button
-        }
-        val original = onUi {
-            val previous = session.contentDelegate to session.navigationDelegate
-            session.contentDelegate = observationDelegate()
-            session.navigationDelegate = object : GeckoSession.NavigationDelegate {
-                override fun onLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny> =
-                    GeckoResult.fromValue(if (request.uri == url) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
-            }
-            session.loadUri(url)
-            previous
-        }
+            button to previous
+        } ?: return
         var background = "not-attempted"
         var ownerLock = "not-attempted"
         try {
