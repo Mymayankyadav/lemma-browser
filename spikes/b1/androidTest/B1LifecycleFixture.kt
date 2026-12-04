@@ -128,6 +128,7 @@ internal class B1LifecycleFixture private constructor(
         } ?: return
         var background = "not-attempted"
         var ownerLock = "not-attempted"
+        var measurementFailure: Throwable? = null
         try {
             val measured = measureSurfaces()
             check(measured || observeLockedScreen) { "The automated fixture stopped before measuring both surfaces" }
@@ -150,25 +151,32 @@ internal class B1LifecycleFixture private constructor(
                     check(stopButton.isShown && stopButton.performClick() && stopped) { "Visible Stop control did not finish the fixture" }
                 }
             }
+        } catch (failure: Throwable) {
+            measurementFailure = failure
+            throw failure
         } finally {
-            onUi {
-                stopButton.removeCallbacks(timeout)
-                try {
-                    offscreen?.close()
-                } finally {
-                    if (session.isOpen) {
-                        session.contentDelegate = original.first
-                        session.navigationDelegate = original.second
+            try {
+                onUi {
+                    stopButton.removeCallbacks(timeout)
+                    try {
+                        if (session.isOpen) {
+                            session.contentDelegate = original.first
+                            session.navigationDelegate = original.second
+                        }
+                    } finally {
+                        finishFixture()
                     }
-                    if (!activity.isFinishing) activity.finish()
                 }
+                val cleanup = await(5000) { activity.isDestroyed && !session.isOpen }
+                val surfaceClosed = offscreen?.awaitClosed() ?: true
+                loopback.close()
+                publish(background, ownerLock, cleanup, surfaceClosed)
+                check(surfaceClosed) { "The B1 off-screen frame reader did not close" }
+                check(cleanup) { "The B1 fixture activity or Gecko session did not close" }
+            } catch (cleanupFailure: Throwable) {
+                if (measurementFailure == null) throw cleanupFailure
+                measurementFailure.addSuppressed(cleanupFailure)
             }
-            val cleanup = await(5000) { activity.isDestroyed && !session.isOpen }
-            val surfaceClosed = offscreen?.awaitClosed() ?: true
-            loopback.close()
-            publish(background, ownerLock, cleanup, surfaceClosed)
-            check(surfaceClosed) { "The B1 off-screen frame reader did not close" }
-            check(cleanup) { "The B1 fixture activity or Gecko session did not close" }
         }
     }
 
@@ -186,8 +194,8 @@ internal class B1LifecycleFixture private constructor(
             check(view.releaseSession() === session && view.session == null && session.isOpen)
             offscreen = B1OffscreenSurface.attach(session, initialTime)
         }) return false
-        check(await(5000) { !active || checkNotNull(offscreen).snapshot()?.fixtureColored?.let { it > 0 } == true }) {
-            "Gecko did not deliver the fixture's pixels to the off-screen surface"
+        check(await(5000) { !active || (offscreen?.snapshot()?.fixtureColored ?: 0) > 0 }) {
+            "Gecko did not deliver the fixture's pixels to the off-screen surface: ${snapshot().offscreenFrames}"
         }
         if (!onUi { active }) return false
         val (start, end) = measure("foreground-offscreen")
@@ -282,10 +290,6 @@ internal class B1LifecycleFixture private constructor(
     }
 
     private fun snapshot(): Snapshot = onUi {
-        val displayState = activity.getSystemService(DisplayManager::class.java)
-            ?.getDisplay(Display.DEFAULT_DISPLAY)?.state ?: Display.STATE_UNKNOWN
-        val interactive = interactive()
-        val locked = locked()
         val native = JSONObject().put("lifecycle", activity.lifecycle.currentState.name)
             .put("focus", activity.hasWindowFocus()).put("windowVisible", view.windowVisibility == View.VISIBLE)
             .put("viewAttached", view.isAttachedToWindow).put("sessionAttached", view.session === session)
@@ -293,6 +297,12 @@ internal class B1LifecycleFixture private constructor(
             .put("notificationsEnabled", activity.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
             .put("contentPaints", contentPaints).put("paintResets", paintResets)
         val frames = offscreen?.snapshot()
+        // Take the lock and display readings after collecting counters so a wake frame
+        // cannot be included using the device state from before it was acquired.
+        val interactive = interactive()
+        val locked = locked()
+        val displayState = activity.getSystemService(DisplayManager::class.java)
+            ?.getDisplay(Display.DEFAULT_DISPLAY)?.state ?: Display.STATE_UNKNOWN
         Snapshot(SystemClock.elapsedRealtime() - initialTime, pageState, reports, active, interactive, locked,
             displayState, lastTimerAdvanceElapsedMs, frames, native)
     }
@@ -304,13 +314,24 @@ internal class B1LifecycleFixture private constructor(
         if (stopped) return
         stopSource = source
         Log.i(TAG, "stop=$source elapsedMs=${SystemClock.elapsedRealtime() - initialTime}")
+        finishFixture()
+    }
+
+    private fun finishFixture() {
         try {
             loopback.stop()
         } finally {
             try {
                 offscreen?.close()
             } finally {
-                activity.finish()
+                try {
+                    if (session.isOpen) {
+                        if (view.session === session) view.releaseSession()
+                        session.close()
+                    }
+                } finally {
+                    if (!activity.isFinishing && !activity.isDestroyed) activity.finish()
+                }
             }
         }
     }

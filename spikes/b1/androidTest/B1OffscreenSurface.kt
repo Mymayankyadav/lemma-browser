@@ -46,7 +46,8 @@ internal class B1OffscreenSurface private constructor(
         val lastArrivalMs: Long? = null,
     )
 
-    private val reader = ImageReader.newInstance(WIDTH, HEIGHT, PixelFormat.RGBA_8888, 3)
+    // Gecko's opaque EGL window produces RGBX buffers.
+    private val reader = ImageReader.newInstance(WIDTH, HEIGHT, PixelFormat.RGBX_8888, 3)
     private val thread = HandlerThread("B1 off-screen frames").apply { start() }
     private val lock = Any()
     private var frames = Frames()
