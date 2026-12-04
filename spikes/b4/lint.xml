@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<lint>
+    <!-- The fixture has no media or notification UI. Keep this check enabled for other callers. -->
+    <issue id="NotificationPermission">
+        <ignore regexp="usage from org\.mozilla\.thirdparty\.com\.google\.android\.exoplayer2\.util\.NotificationUtil\)" />
+    </issue>
+</lint>

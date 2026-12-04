@@ -42,15 +42,15 @@ final class GuardBridge implements WebExtension.MessageDelegate, WebExtension.Po
             installing = true;
             runtime.getWebExtensionController()
                     .ensureBuiltIn("resource://android/assets/b4-guard/", EXTENSION_ID)
-                    .accept(extension -> {
+                    .accept(extension -> activity.runOnUiThread(() -> {
                         installing = false;
                         if (!EXTENSION_ID.equals(extension.id)) return;
                         installed = true;
                         extension.setMessageDelegate(this, NATIVE_APP);
-                    }, error -> {
+                    }), error -> activity.runOnUiThread(() -> {
                         installing = false;
                         if (active != null) active.setTitle("b4:extension-unavailable");
-                    });
+                    }));
         }
         probe();
     }
