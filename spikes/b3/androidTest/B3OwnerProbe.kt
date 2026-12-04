@@ -12,11 +12,12 @@ import android.os.SystemClock
 import android.test.InstrumentationTestRunner
 import android.util.Log
 import android.view.Display
-import android.view.KeyCharacterMap
-import android.view.KeyEvent
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONObject
@@ -25,7 +26,6 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.ChoicePrompt
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse
-import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
 import java.util.concurrent.CompletableFuture
@@ -136,8 +136,11 @@ internal class B3OwnerProbe private constructor(
         }
         try {
             val enabled = awaitExtension { controller.setAllowedInPrivateBrowsing(extension, true) }
+            await("owned sample view", STARTUP_MS) {
+                findGeckoView(activity.window.decorView)?.takeIf { it.session != null && it.hasWindowFocus() }
+            }
             instrumentation.onUi {
-                createView(runtime)
+                attachToView()
                 session.webExtensionController.setMessageDelegate(enabled, this, NATIVE_APP)
                 session.loadUri(site.url)
             }
@@ -148,8 +151,7 @@ internal class B3OwnerProbe private constructor(
                     if (::session.isInitialized) {
                         closePort()
                         session.webExtensionController.setMessageDelegate(extension, null, NATIVE_APP)
-                        view.releaseSession()
-                        session.close()
+                        activity.finish()
                     }
                 }
             } finally {
@@ -158,8 +160,9 @@ internal class B3OwnerProbe private constructor(
         }
     }
 
-    private fun createView(runtime: GeckoRuntime) {
-        session = GeckoSession(GeckoSessionSettings.Builder().usePrivateMode(true).build())
+    private fun attachToView() {
+        view = checkNotNull(findGeckoView(activity.window.decorView))
+        session = checkNotNull(view.session)
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 closePort()
@@ -176,21 +179,28 @@ internal class B3OwnerProbe private constructor(
                 pageUrl = url
             }
         }
-        session.open(runtime)
-        view = GeckoView(activity)
-        view.setSession(session)
         status = TextView(activity).apply {
             setLines(2)
             text = "B3 ${site.name} · Waiting for page"
         }
         button = Button(activity).apply { text = "Measure"; isEnabled = false }
-        activity.setContentView(LinearLayout(activity).apply {
+        val content = activity.findViewById<FrameLayout>(android.R.id.content)
+        val page = content.getChildAt(0)
+        val chrome = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             fitsSystemWindows = true
             addView(status)
             addView(button)
-            addView(view, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        })
+        }
+        chrome.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+            val pageLayout = page.layoutParams as FrameLayout.LayoutParams
+            val height = bottom - top
+            if (pageLayout.bottomMargin != height) {
+                pageLayout.bottomMargin = height
+                page.layoutParams = pageLayout
+            }
+        }
+        content.addView(chrome, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
     }
 
     override fun onConnect(port: WebExtension.Port) {
@@ -446,20 +456,15 @@ internal class B3OwnerProbe private constructor(
             throw failure
         }
         if (command.action == Action.TYPE) {
-            typeThroughOwnedView(active)
-        }
-    }
-
-    private fun typeThroughOwnedView(active: WebExtension.Port) {
-        fun editorFocused() = pointerStarted && fieldFocused && viewReady(active) && view.isFocused
-        await("selected editor focus") { Unit.takeIf { editorFocused() } }
-        val keyboard = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
-        val keys = checkNotNull(keyboard.getEvents(SAMPLE_TEXT.toCharArray()))
-        for (key in keys) {
-            instrumentation.onUi {
-                check(editorFocused()) { "The selected editor lost focus during typing" }
-                val event = KeyEvent.changeTimeRepeat(key, SystemClock.uptimeMillis(), 0)
-                check(view.dispatchKeyEvent(event)) { "The owned GeckoView refused the keyboard event" }
+            val commit = await("selected editor focus") {
+                view.queueText(instrumentation, SAMPLE_TEXT) {
+                    pointerStarted && fieldFocused && viewReady(active) && view.isFocused
+                }
+            }
+            try {
+                check(commit.get(5, TimeUnit.SECONDS)) { "Gecko did not accept the fixed text" }
+            } finally {
+                commit.cancel(false)
             }
         }
     }

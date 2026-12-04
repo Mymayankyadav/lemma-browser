@@ -14,7 +14,6 @@ import android.view.Display
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.ViewGroup
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
@@ -489,14 +488,6 @@ internal class B3InputFixture private constructor(
             ancestor = ancestor.parent as? View
         }
         return true
-    }
-
-    private fun findGeckoView(root: View): GeckoView? {
-        if (root is GeckoView) return root
-        if (root is ViewGroup) {
-            for (index in 0 until root.childCount) findGeckoView(root.getChildAt(index))?.let { return it }
-        }
-        return null
     }
 
     private fun <T> await(description: String, timeout: Long = WAIT_MS, sample: () -> T?): T {

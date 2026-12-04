@@ -10,11 +10,21 @@ import android.text.InputType
 import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import java.util.concurrent.FutureTask
 import kotlin.math.abs
+
+internal fun findGeckoView(root: View): GeckoView? {
+    if (root is GeckoView) return root
+    if (root is ViewGroup) {
+        for (index in 0 until root.childCount) findGeckoView(root.getChildAt(index))?.let { return it }
+    }
+    return null
+}
 
 // The compositor can move before a DOM scroll event and its title report arrive.
 internal fun GeckoSession.matchesDocumentScroll(position: PointF): Boolean {
