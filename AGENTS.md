@@ -1,18 +1,29 @@
-# Working on Lemma Browser Kit
+# Lemma Browser Kit · agent rules (v4)
 
-Use [NEXT.md](NEXT.md) for item scope, dependencies and acceptance. Before claiming work, check current PRs, CI, review findings and upstream dependencies. Handle critical failures first, then dependency-ready items with disjoint write scopes.
+The rules are in https://github.com/Mymayankyadav/lemma-control/blob/main/RULES.md. Builders follow `roles/BUILDER.md`, reviewers `roles/REVIEWER.md`. Your task spec is `specs/<ID>.md` there. This file only adds facts about this repository. It changes only through a `rules:` PR by `Mymayankyadav`.
 
-## Claims and handoffs
+## Repository facts
 
-- Keep claim, heartbeat, transfer and handoff records in private coordination. One approved claim and one PR per item. The Owner authorizes transferable claims. Reuse the existing branch and PR on an authorized transfer.
-- Sign in within five minutes of assignment and wait for the orchestrator's acknowledgement before starting. Edit the same heartbeat record every 15 minutes while assigned. Record progress, the head under test and any CI or review wait there.
-- The orchestrator may revoke the claim 30 minutes after the last acknowledged sign-in or heartbeat. The Owner may order immediate reassignment. Missed sign-in triggers a check, never a duplicate assignment. Before enabling a replacement to write, verify the previous session stopped or isolate the work. Give every assignment and transfer a distinct generation. Before editing, pushing, changing PR state or reporting a verdict, confirm that the acknowledged generation authorizes the action. Stop writes if the claim changed or cannot be confirmed.
-- On an ordinary handoff, stop writes and provide the item, existing PR, exact head, scope delivered, checks and evidence, findings and remaining gates. Obtain acknowledgement of the evidence and handoff before treating the handoff as complete. A new claimant signs in and waits for fresh acknowledgement.
+- Kotlin Android library on GeckoView and selected Mozilla Android Components; licence MPL-2.0 (D15).
+- Build and unit tests: `./gradlew test lint`. Fixture instrumentation (emulator, API 35 x86_64) runs once per PR on the approved head in `full-e2e`; run it locally only if you changed instrumented code.
+- Dependency verification is strict (`gradle/verification-metadata.xml`). A new dependency must be named in the spec.
+- Security-sensitive modules (🔒 tasks need two approvals): `rules/`, `guard-extension/`, `approvals-ui/`, `agent/classify/`, `agent/StepRunner*`.
+- Synthetic fixtures only. No personal accounts, devices or live sites in tests.
+- Protected paths (only a `rules:` PR by `Mymayankyadav`): `AGENTS.md`, `.github/**`, `ci/**`, `scripts/ci/**` and the APK budget `spikes/b2/check_apk_size.py` (`ci/gate.json`). Changes to `gradle/verification-metadata.xml`, `gradle/libs.versions.toml` or Gradle dependency lines need a spec that names the dependency under `Dependencies:`.
+- Security invariants: see `RULES.md`.
 
-## Implementation and review
+## CI (rules v4)
 
-- Submit one complete initial implementation commit with affected tests and a `docs/current/<item>.md` note. Further commits require a real CI failure, an actionable review finding, or a specifically authorized completion exception documented privately. Run affected checks locally and reserve full end-to-end runs for hosted CI.
-- The author records the outcome against the exact head. Every final SHA needs a fresh independent GPT-6.2 Astra Max review. Route actionable findings to the existing claimant and obtain fresh sign-off after any change. Only the current acknowledged author marks their PR ready. Required Owner review and repository protections still apply.
-- Obtain Owner review for changes to CI, rule enforcement, the guard or approval UI. Obtain Owner approval for new dependencies and licence decisions. Preserve MPL-2.0, verified dependency pins and browser privacy boundaries.
-- Keep the existing unit, lint, synthetic fixture instrumentation and arm64 size checks with strict dependency verification. Leave merges, releases and deployments to the existing authorization process.
-- Use synthetic fixtures for public validation. Keep personal configuration and signing material in their private locations. Obtain separate approval for any restricted work before implementation or testing.
+- `gate` runs on every push and takes about a minute. It checks:
+  - the title is `<ID> <title>` and line 1 is `Task: <ID> · Agent: <name>`;
+  - the task is known and open, with one PR per task;
+  - the changes stay inside the spec's Scope;
+  - protected paths and dependencies.
+  When it fails, one PR comment names the rule and how to comply.
+- `pr-gate` runs only with the `ready` label: build, JVM unit tests and lint (`./gradlew :testing:check :sample:testDebugUnitTest :browser-core:lintDebug :sample:lintDebug` and the assemble tasks), plus the gate's own tests.
+- After the approvals, the merge bot starts `full-e2e` once on that head: fixture instrumentation on API 35 and the arm64 APK budget.
+- CI merges when all of these hold:
+  - `gate`, `pr-gate` and `full-e2e` are green;
+  - Ready and the approvals name the head;
+  - the PR has `ready` and no `hold`.
+  Any push voids Ready and the approvals.
