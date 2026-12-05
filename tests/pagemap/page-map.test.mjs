@@ -39,7 +39,11 @@ test('page maps redact fields and hidden text, traverse frames and shadows, and 
   assert.equal(map.untrusted, true);
   assert.equal(map.title, 'Catalogue map');
   assert.match(map.url, /^http:\/\/127\.0\.0\.1:/);
-  const text = JSON.stringify(map);
+  const { id, url, ...content } = map;
+  // Entry names and values own the credential assertions. IDs and the loopback port are random.
+  const text = JSON.stringify(content, (key, value) =>
+    ['href', 'action'].includes(key) && typeof value === 'string' ? new URL(value).pathname : value);
+
   for (const secret of ['HiddenSecret', 'DisplaySecret', 'InvisibleSecret', 'TransparentSecret', 'AriaSecret',
     'ClippedSecret', 'OverflowSecret', 'FixturePass', 'Fix ture Pass', 'FixtureRevealed', 'FixtureToken', 'FrameSecret',
     '675431', '832', '803639', '4111', 'OpaqueSecret', 'opaque-query', '\u200b']) {
@@ -133,4 +137,36 @@ test('map destinations with URL-encoded credentials are suppressed', { timeout: 
   assert.equal(data.elements.find(entry => entry.name === 'Submit fixture').form.action, null);
   assert.match(data.elements.find(entry => entry.name === 'Public link').href, /caf%C3%A9$/);
   assert.ok(!JSON.stringify(data).includes(encoded));
+});
+
+test('map labels and ordinary inline text share the correct privacy boundaries', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html>
+      <span id="public">Public label</span><span id="hidden" style="visibility:hidden">Private label</span>
+      <button aria-labelledby="public hidden"></button>
+      <label for="query">Search query</label><label for="query" style="visibility:hidden">Private query</label>
+      <input id="query" type="search">
+      <input type="password" value="FixtureRunPass">
+      <p>Before <span role="region" id="fragment">FixtureRun</span><strong id="suffix">Pass</strong> after</p>
+      <p>Browse <span>this</span> <strong>catalogue</strong></p>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const { data: page } = await browser.evaluate("call('read', {scope:'page'})", true);
+  assert.equal(page.elements.find(entry => entry.role === 'button').name, 'Public label');
+  assert.equal(page.elements.find(entry => entry.role === 'searchbox').name, 'Search query');
+  const text = page.elements.filter(entry => entry.role === 'text').map(entry => entry.name);
+  assert.ok(text.includes('Browse this catalogue'));
+  assert.ok(text.includes('••••'));
+  assert.doesNotMatch(JSON.stringify(page.elements), /FixtureRun|\bPass\b|Private label|Private query/);
+  const fragment = page.elements.find(entry => entry.role === 'region');
+  const scoped = await browser.evaluate(`call('read', {scope:'element', element:${JSON.stringify(fragment.ref)},
+    snapshot:${JSON.stringify(page.id)}}).data`, true);
+  assert.ok(scoped.elements.some(entry => entry.role === 'text' && entry.name === '••••'));
+  const mask = await browser.evaluate("call('screenshot-mask', {}).data", true);
+  const points = await browser.evaluate(`['fragment', 'suffix'].map(id => {
+    const rect = document.getElementById(id).getBoundingClientRect();
+    return [(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2];
+  })`);
+  for (const [x, y] of points) assert.ok(mask.rectangles.some(([left, top, right, bottom]) =>
+    left <= x && top <= y && right >= x && bottom >= y));
 });
