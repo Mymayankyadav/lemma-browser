@@ -289,6 +289,30 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         });
     }
 
+    public void testB18AnswerArrivingInFullscreenAppearsAfterExit() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9-media.html");
+            awaitManualTitle(activity, "Fixture browser media");
+            var chat = new Bf1AskFixtures.FakeChat();
+            getInstrumentation().runOnMainSync(() -> {
+                Bf1AskFixtures.attach(activity, chat);
+                Bf1AskFixtures.edit(activity, "Which orchid is blue?");
+            });
+            clickTabControl("Ask attached chat");
+            assertEquals("Which orchid is blue?", chat.takeMessage().getPayload().getText());
+            clickTabControl("Open fixture full screen");
+            assertTrue("The page did not enter full screen", tabControl("Exit full screen", false, 10_000));
+
+            String title = "Fixture answer received in full screen";
+            chat.answer(new org.lemma.browser.shell.ask.AskSayAnswer("Fixture answer", List.of(), title));
+            getInstrumentation().waitForIdleSync();
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.assertPanelHidden(activity));
+
+            clickTabControl("Exit full screen");
+            assertTrue("The reply was lost after full screen", tabControl(title, false, 10_000));
+        });
+    }
+
     public void testB7SignInPopupReturnsToRetainedOpener() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             enterAddress(activity, CATALOGUE + "b7-opener.html");

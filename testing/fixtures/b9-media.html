@@ -4,12 +4,14 @@
 <h1>Fixture browser media</h1>
 <button id="play">Play fixture audio</button>
 <button id="full">Open full-screen fixture video</button>
+<button id="full-page">Open fixture full screen</button>
 <audio loop src="/b9/tone.wav"></audio>
 <video playsinline muted></video>
 <canvas hidden width="320" height="180"></canvas>
 <script>
   const audio = document.querySelector('audio');
   const video = document.querySelector('video');
+  document.querySelector('#full-page').onclick = () => document.documentElement.requestFullscreen();
   document.querySelector('#play').onclick = async () => {
     navigator.mediaSession.metadata = new MediaMetadata({title: 'Lemma test tone'});
     await audio.play();

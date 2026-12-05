@@ -7,6 +7,10 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.AtomicFile
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.FrameLayout
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,7 +30,11 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
     private var closed = false
     private var pinList: AlertDialog? = null
 
-    val view = AskAnswerPanel(activity, openSource)
+    private val panel = AskAnswerPanel(activity, openSource)
+    // Fullscreen hides the container while an arriving answer can still update the panel.
+    val view = FrameLayout(activity).apply {
+        addView(panel, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
 
     private class Attachment(val chat: AskChatTransport) {
         var answers: AutoCloseable? = null
@@ -39,7 +47,7 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         attachment = current
         busy = false
         version++
-        view.hide()
+        panel.hide()
         runCatching { previous?.answers?.close() }
         if (current != null) {
             current.answers = try {
@@ -49,7 +57,7 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
                     }
                 }
             } catch (_: RuntimeException) {
-                view.showStatus(R.string.ask_chat_unavailable)
+                panel.showStatus(R.string.ask_chat_unavailable)
                 null
             }
         }
@@ -61,13 +69,13 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         val event = ownerMessage(current.chat.sessionId, addressBarInput(question)) ?: return
         busy = true
         val request = ++version
-        view.showStatus(R.string.ask_waiting)
+        panel.showStatus(R.string.ask_waiting)
         val complete = { ok: Boolean ->
             ui.post {
                 if (attachment === current) {
                     busy = false
                     if (ok) accepted()
-                    if (!ok && version == request) view.showStatus(R.string.ask_send_failed)
+                    if (!ok && version == request) panel.showStatus(R.string.ask_send_failed)
                 }
             }
             Unit
@@ -99,10 +107,10 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
 
     private fun show(answer: AskSayAnswer) {
         val shown = ++version
-        view.show(answer, false) { setPinned(answer, shown, true) }
+        panel.show(answer, false) { setPinned(answer, shown, true) }
         pins.run({ answer in list() }) { result ->
-            if (!closed && version == shown && view.isShown && result.getOrDefault(false)) {
-                view.show(answer, true) { setPinned(answer, shown, false) }
+            if (!closed && version == shown && panel.visibility == View.VISIBLE && result.getOrDefault(false)) {
+                panel.show(answer, true) { setPinned(answer, shown, false) }
             }
         }
     }
@@ -111,7 +119,7 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         pins.run({ setPinned(answer, desired) }) { result ->
             if (closed) return@run
             val pinned = result.getOrElse { pinError(); return@run }
-            if (version == shown && view.isShown) view.show(answer, pinned) { setPinned(answer, shown, !pinned) }
+            if (version == shown && panel.visibility == View.VISIBLE) panel.show(answer, pinned) { setPinned(answer, shown, !pinned) }
         }
     }
 
@@ -122,7 +130,7 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         closed = true
         pinList?.dismiss()
         pinList = null
-        view.hide()
+        panel.hide()
     }
 }
 
