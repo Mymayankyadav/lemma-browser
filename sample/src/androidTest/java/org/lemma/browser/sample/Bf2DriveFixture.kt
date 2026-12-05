@@ -9,6 +9,7 @@ import android.graphics.RectF
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
 import android.widget.Button
 import org.json.JSONObject
 import org.lemma.browser.agent.*
@@ -147,6 +148,12 @@ internal object Bf2DriveFixture {
             val choiceMap = snapshot()
             val choice = target(choiceMap, "Section").getJSONArray("options").getJSONObject(1)
             applied(DriveStep.Select(ref(choiceMap, "Section"), ElementRef(choiceMap.getString("id"), choice.getString("ref"))))
+            val editionMap = snapshot()
+            val editions = target(editionMap, "Edition").getJSONArray("options")
+            check(editions.getJSONObject(0).getString("name") == editions.getJSONObject(1).getString("name"))
+            applied(DriveStep.Select(ref(editionMap, "Edition"), ElementRef(editionMap.getString("id"),
+                editions.getJSONObject(1).getString("ref"))))
+            check(target(snapshot(), "Edition digital", text = true).getString("role") == "text")
             applied(DriveStep.Check(ref(snapshot(), "Mark fixture")))
             applied(DriveStep.Download(ref(snapshot(), "Download fixture")))
             check(downloaded.get(10, TimeUnit.SECONDS) == "lemma-drive-fixture\n")
@@ -237,6 +244,18 @@ internal object Bf2DriveFixture {
             check(instrumentation.onUi { runner.state.pauseReason } == PauseReason.KEY)
 
             check(instrumentation.onUi(runner::giveBack))
+            val bandPause = instrumentation.onUi {
+                afterNextApplied = {
+                    val views = arrayListOf<View>()
+                    chrome.findViewsWithText(views, "Claude is driving", View.FIND_VIEWS_WITH_TEXT)
+                    dispatchBandTouch(chrome, views.single())
+                }
+                runner.run(listOf(DriveStep.Reload, DriveStep.Back))
+            }
+            check(bandPause.get(20, TimeUnit.SECONDS).map { it.outcome } == listOf(StepOutcome.APPLIED, StepOutcome.PAUSED))
+            check(instrumentation.onUi { runner.state.pauseReason } == PauseReason.TOUCH)
+
+            check(instrumentation.onUi(runner::giveBack))
             val interruptedOpen = instrumentation.onUi {
                 val future = runner.run(listOf(DriveStep.OpenTab(URI("$ROOT/bf2-hold.html"))))
                 check(runner.tabs().size == 2)
@@ -252,10 +271,15 @@ internal object Bf2DriveFixture {
             val stoppedLoad = instrumentation.onUi {
                 check(runner.giveBack())
                 val future = runner.run(listOf(DriveStep.Navigate(URI("$ROOT/bf2-hold.html"))))
-                AndroidDriveScheduler().after(250, runner::stop)
+                scheduler.after(250) {
+                    val views = arrayListOf<View>()
+                    chrome.findViewsWithText(views, "Stop Claude's drive session", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                    dispatchBandTouch(chrome, views.single())
+                }
                 future
             }
             check(stoppedLoad.get(5, TimeUnit.SECONDS).single().outcome == StepOutcome.PAUSED)
+            check(instrumentation.onUi { runner.state.mode } == DriveMode.STOPPED)
             SystemClock.sleep(2_750)
             check(snapshot().getString("title") == beforeStop)
         } finally {
@@ -264,6 +288,18 @@ internal object Bf2DriveFixture {
                 lifecycle.close()
                 browser.close()
             }
+        }
+    }
+
+    private fun dispatchBandTouch(chrome: DriveChrome, target: View) {
+        val chromeOrigin = IntArray(2).also(chrome::getLocationOnScreen)
+        val targetOrigin = IntArray(2).also(target::getLocationOnScreen)
+        val x = targetOrigin[0] - chromeOrigin[0] + target.width / 2f
+        val y = targetOrigin[1] - chromeOrigin[1] + target.height / 2f
+        val time = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL)) {
+            val event = MotionEvent.obtain(time, time, action, x, y, 0)
+            try { chrome.dispatchTouchEvent(event) } finally { event.recycle() }
         }
     }
 

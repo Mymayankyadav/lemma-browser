@@ -99,6 +99,16 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
   await browser.evaluate("document.querySelector('#choice').disabled = true");
   assert.equal(await call('input-validate', { ticket: replacement.ticket }), null);
 
+  const edition = await awaitRef('Edition');
+  const [print, digital] = edition.node.options;
+  assert.equal(print.name, digital.name);
+  const duplicate = await call('input-prepare', {
+    action: 'select', snapshot: edition.snapshot, ref: edition.node.ref, option: digital.ref,
+  });
+  assert.equal(duplicate.eligible, true);
+  assert.equal(duplicate.choiceId, '2');
+  assert.equal(duplicate.already, false);
+
   const download = await prepare('Download fixture', 'download');
   assert.equal(download.eligible, true);
   assert.match(download.destination, /\/bf2-download\.txt$/);

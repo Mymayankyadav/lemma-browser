@@ -283,7 +283,7 @@ class GeckoDriveBrowser(
             val point = toSurface(tab, proof)?.let { PointF(it.centerX(), it.centerY()) }
             if (!current() || point == null) return@thenCompose done(false)
             if (proof.optBoolean("already")) return@thenCompose done(true)
-            if (step is DriveStep.Select) installChoice(tab, proof.getString("choice"), ::current)
+            if (step is DriveStep.Select) installChoice(tab, args, proof, ::current)
             val downloads = if (step is DriveStep.Download) {
                 val uri = prepared.context.destination ?: return@thenCompose done(false)
                 Download(tab.id, uri, ::running).also { download = it }
@@ -378,7 +378,9 @@ class GeckoDriveBrowser(
         return result
     }
 
-    private fun installChoice(tab: Tab, label: String, authorized: () -> Boolean) {
+    private fun installChoice(tab: Tab, args: JSONObject, proof: JSONObject, authorized: () -> Boolean) {
+        val id = proof.getString("choiceId")
+        val label = proof.getString("choice")
         val previous = tab.session.promptDelegate
         val delegate = object : GeckoSession.PromptDelegate {
             override fun onChoicePrompt(session: GeckoSession, prompt: ChoicePrompt): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
@@ -386,14 +388,20 @@ class GeckoDriveBrowser(
                 choiceCleanup = null
                 if (session !== tab.session || !authorized()) return GeckoResult.fromValue(prompt.dismiss())
                 val choices = flattenChoices(prompt.choices)
-                val choice = choices.singleOrNull { !it.disabled && it.label == label }
+                val choice = choices.singleOrNull { !it.disabled && it.id == id && it.label == label }
                     ?: return GeckoResult.fromValue(prompt.dismiss())
-                val response = when (prompt.type) {
-                    ChoicePrompt.Type.MULTIPLE -> prompt.confirm(choices.filter { it.selected || it === choice }.toTypedArray())
-                    ChoicePrompt.Type.SINGLE, ChoicePrompt.Type.MENU -> prompt.confirm(choice)
-                    else -> prompt.dismiss()
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                tab.mapper.input("confirm-choice", args).whenComplete { message, _ ->
+                    val fresh = message?.optJSONObject("data")
+                    val response = if (!authorized() || fresh?.optString("choiceId") != id) prompt.dismiss()
+                    else when (prompt.type) {
+                        ChoicePrompt.Type.MULTIPLE -> prompt.confirm(choices.filter { it.selected || it === choice }.toTypedArray())
+                        ChoicePrompt.Type.SINGLE, ChoicePrompt.Type.MENU -> prompt.confirm(choice)
+                        else -> prompt.dismiss()
+                    }
+                    result.complete(response)
                 }
-                return GeckoResult.fromValue(response)
+                return result
             }
         }
         choiceCleanup = { if (tab.session.promptDelegate === delegate) tab.session.promptDelegate = previous }

@@ -101,6 +101,24 @@ const lemmaPageInput = (() => {
     };
   }
 
+  function choiceId(select, option) {
+    // Match the pinned GeckoView prompt's IDs, including visible groups and separators.
+    const win = pagePrivacy.ownerDocument(select).defaultView;
+    let index = 0;
+    let id = null;
+    function visit(parent) {
+      for (const child of parent.children) {
+        if (win.getComputedStyle(child).display === 'none') continue;
+        if (child.localName === 'optgroup') visit(child);
+        else if (!['option', 'hr'].includes(child.localName)) continue;
+        if (child === option) id = String(index);
+        index++;
+      }
+    }
+    visit(select);
+    return id;
+  }
+
   function inspect(item, options) {
     if (!item) return null;
     const { node, frames } = item;
@@ -118,6 +136,7 @@ const lemmaPageInput = (() => {
     const form = submit?.preview ?? null;
     let eligible = false;
     let choice = null;
+    let selectedId = null;
     let choiceProof = null;
     let already = false;
     const downloadTarget = node.matches('a[href][download]');
@@ -133,9 +152,9 @@ const lemmaPageInput = (() => {
         const option = map.currentTarget(options.option, options.snapshot)?.node;
         if (node.localName !== 'select' || option?.closest('select') !== node ||
             option.matches(':disabled')) break;
-        const label = option.label;
-        if (!label || label.length > 160 || pagePrivacy.clean(label, secrets) !== label ||
-            Array.from(node.options).filter(value => value.label === label && !value.matches(':disabled')).length !== 1) break;
+        const label = option.label || option.text;
+        selectedId = choiceId(node, option);
+        if (selectedId === null || !label || label.length > 160 || pagePrivacy.clean(label, secrets) !== label) break;
         choice = label;
         choiceProof = [option.index, option.value, Array.from(node.selectedOptions, selected => [selected.index, selected.value])];
         eligible = true;
@@ -159,7 +178,7 @@ const lemmaPageInput = (() => {
       options.action === 'type' && Array.from(formControls(node)).some(pagePrivacy.sensitive);
     const description = {
       role, name: nameOf(node, role, initial), type, sensitive, eligible: eligible && !sensitive,
-      destination, form, rect, view, choice, already, downloadTarget,
+      destination, form, rect, view, choice, choiceId: selectedId, already, downloadTarget,
     };
     // These values are compared in the isolated world. The text typed by the owner is never sent.
     const proof = JSON.stringify([
@@ -259,6 +278,11 @@ const lemmaPageInput = (() => {
       if (!fresh?.description.eligible || fresh.proof !== active.proof) return null;
       observe(active, node);
       return fresh.description;
+    }
+    if (operation === 'input-confirm-choice') {
+      if (active.options.action !== 'select' || active.pointer === null) return null;
+      const fresh = inspect(current, active.options);
+      return fresh?.description.eligible && fresh.proof === active.proof ? fresh.description : null;
     }
     if (operation === 'input-editor') {
       if (active.releasedAt === null || performance.now() - active.releasedAt < EDITOR_SETTLE_MS ||

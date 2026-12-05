@@ -14,6 +14,11 @@ main { display: grid; gap: 8px; justify-items: start; }
 <label>Shelf <input id="plain" name="shelf" type="text"></label>
 <label>Password <input id="secret" name="pass" type="text" autocomplete="current-password" value="OnlyFixtureKnows"></label>
 <label>Section <select id="choice"><option>Red</option><option hidden>Hidden choice</option><option>Green</option></select></label>
+<label>Edition <select id="edition">
+  <optgroup label="Print"><option value="print">Standard</option></optgroup>
+  <optgroup label="Digital"><option value="digital">Standard</option></optgroup>
+</select></label>
+<p id="edition-result">Edition print</p>
 <label><input id="check" type="checkbox"> Mark fixture</label>
 <a id="file" download href="/bf2-download.txt">Download fixture</a>
 <p id="result">Fixture ready</p>
@@ -34,4 +39,7 @@ for (const [id, event, key] of [['click','click','click'], ['plain','input','inp
   });
 }
 window.addEventListener('scroll', event => { if (event.isTrusted) state.scroll++; show(); });
+document.querySelector('#edition').addEventListener('change', event => {
+  if (event.isTrusted) document.querySelector('#edition-result').textContent = 'Edition ' + event.target.value;
+});
 </script></html>

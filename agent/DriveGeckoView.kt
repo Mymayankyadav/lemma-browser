@@ -101,9 +101,25 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
 }
 
 /** Routes input aimed at owner chrome through the same gate as input aimed at Gecko. */
-class DriveInputFrame(context: Context, private val ownerAction: (PauseReason) -> Unit) : FrameLayout(context) {
+class DriveInputFrame(
+    context: Context,
+    private val ownerAction: (PauseReason) -> Unit,
+    private val touchCommand: (MotionEvent) -> Boolean = { false },
+    private val keyCommand: (KeyEvent) -> Boolean = { false },
+) : FrameLayout(context) {
+    private var handledGesture = false
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) ownerAction(PauseReason.TOUCH)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            handledGesture = touchCommand(event)
+            if (!handledGesture) ownerAction(PauseReason.TOUCH)
+        }
+        if (handledGesture) {
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                handledGesture = false
+            }
+            return true
+        }
         return super.dispatchTouchEvent(event)
     }
 
@@ -113,7 +129,10 @@ class DriveInputFrame(context: Context, private val ownerAction: (PauseReason) -
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN) ownerAction(PauseReason.KEY)
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (keyCommand(event)) return true
+            ownerAction(PauseReason.KEY)
+        }
         return super.dispatchKeyEvent(event)
     }
 }

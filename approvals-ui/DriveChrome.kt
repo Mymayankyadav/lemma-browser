@@ -12,6 +12,8 @@ import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import android.view.View
 import android.view.ViewGroup
@@ -56,6 +58,8 @@ class DriveChrome(
     private val column = stack()
     private val page = FrameLayout(context)
     private val band = stack()
+    private var bandStop: View? = null
+    private val bandInput = DriveInputFrame(context, ownerInput, ::stopOnBandTouch, ::stopOnBandKey)
     private val handOff = stack()
     private val handOffOverlay = ScrollView(context).apply {
         visibility = GONE
@@ -91,7 +95,8 @@ class DriveChrome(
         page.addView(highlight, LayoutParams(MATCH, MATCH))
         page.addView(handOffOverlay, LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
         column.addView(page, LinearLayout.LayoutParams(MATCH, 0, 1f))
-        column.addView(band, LinearLayout.LayoutParams(MATCH, WRAP))
+        bandInput.addView(band, LayoutParams(MATCH, WRAP))
+        column.addView(bandInput, LinearLayout.LayoutParams(MATCH, WRAP))
         column.addView(toolbar, LinearLayout.LayoutParams(MATCH, WRAP))
         addView(column, LayoutParams(MATCH, MATCH))
         trayColumn.addView(trayStatus, LinearLayout.LayoutParams(MATCH, WRAP))
@@ -225,7 +230,8 @@ class DriveChrome(
         locating = false
         highlight.set(null, null, palette.trustYours)
         val visible = sessionEnd > 0 && state.mode != DriveMode.STOPPED
-        band.visibility = if (visible) VISIBLE else GONE
+        bandInput.visibility = if (visible) VISIBLE else GONE
+        bandStop = null
         handOffOverlay.visibility = GONE
         renderTrayStatus()
         if (visible) {
@@ -292,8 +298,29 @@ class DriveChrome(
         } else if (state.mode == DriveMode.YOU_ARE_DRIVING) {
             row.addView(button("Give back", "Give back to $client", press = giveBack))
         }
-        row.addView(button("Stop", "Stop $client's drive session", danger = true, press = stop))
+        val stopButton = button("Stop", "Stop $client's drive session", danger = true, press = stop)
+        bandStop = stopButton
+        row.addView(stopButton)
         band.addView(row)
+    }
+
+    private fun stopOnBandTouch(event: MotionEvent): Boolean {
+        val button = bandStop ?: return false
+        val bandPosition = IntArray(2).also(bandInput::getLocationOnScreen)
+        val buttonPosition = IntArray(2).also(button::getLocationOnScreen)
+        val x = bandPosition[0] + event.x - buttonPosition[0]
+        val y = bandPosition[1] + event.y - buttonPosition[1]
+        if (x < 0 || y < 0 || x >= button.width || y >= button.height) return false
+        stop()
+        return true
+    }
+
+    private fun stopOnBandKey(event: KeyEvent): Boolean {
+        val activate = event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+            event.keyCode == KeyEvent.KEYCODE_SPACE
+        if (bandStop?.hasFocus() != true || !activate) return false
+        stop()
+        return true
     }
 
     private fun showHandOff(info: DriveHandOff) {
