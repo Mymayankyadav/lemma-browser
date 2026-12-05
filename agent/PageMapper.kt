@@ -79,6 +79,11 @@ class PageMapper(
         return send(active, "input-$operation", options)
     }
 
+    internal fun holdRequest(token: String): CompletableFuture<Boolean> {
+        val active = port ?: return CompletableFuture.completedFuture(false)
+        return send(active, "hold-request", JSONObject().put("token", token)).thenApply { it.optBoolean("data") }
+    }
+
     internal fun crop(view: GeckoView, rect: TargetRect): CompletableFuture<Bitmap?> =
         port?.let { capture(it, view) { mask, bitmap -> mask.crop(bitmap, rect) } }
             ?: CompletableFuture.completedFuture(null)

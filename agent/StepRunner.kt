@@ -31,8 +31,8 @@ class StepRunner(
         var guard: GuardLease? = null
         var deadline: AutoCloseable? = null
         var offered: StepPermission.Ask? = null
-        var heldForm: HeldForm? = null
-        var reviewedForm: StepContext? = null
+        var heldRequest: HeldRequest? = null
+        var reviewedRequest: StepContext? = null
     }
 
     private val sessionApprovals = mutableSetOf<String>()
@@ -91,7 +91,7 @@ class StepRunner(
             expire(batch, approval)
             return false
         }
-        if (choice != ApprovalChoice.BLOCK && now - approval.shownAt < APPROVAL_TAP_GUARD_MS) return false
+        if (now - approval.shownAt < APPROVAL_TAP_GUARD_MS) return false
         if (choice == ApprovalChoice.ALLOW_FOR_SESSION && !approval.allowForSession) return false
         if (choice == ApprovalChoice.BLOCK) {
             interrupt(DriveState(DriveMode.DRIVING), StepOutcome.BLOCKED)
@@ -105,16 +105,16 @@ class StepRunner(
         }
         val prepared = batch.prepared ?: return false
         val current = permission(prepared.context)
-        val reviewed = batch.reviewedForm
-        val held = batch.heldForm
+        val reviewed = batch.reviewedRequest
+        val held = batch.heldRequest
         if (current !is StepPermission.Ask || current != batch.offered ||
             reviewed != null && permission(reviewed) != current
         ) {
             finish(batch, StepOutcome.BLOCKED)
         } else if (held != null) {
-            val lease = batch.guard as? FormRequestLease
+            val lease = batch.guard as? RequestApprovalLease
             if (lease == null) finish(batch, StepOutcome.BLOCKED)
-            else releaseForm(batch, prepared, lease, held, current, remember = choice == ApprovalChoice.ALLOW_FOR_SESSION)
+            else releaseRequest(batch, prepared, lease, held, current, remember = choice == ApprovalChoice.ALLOW_FOR_SESSION)
         } else {
             execute(batch, current, remember = choice == ApprovalChoice.ALLOW_FOR_SESSION)
         }
@@ -156,7 +156,7 @@ class StepRunner(
                         StepPermission.Allow -> execute(batch, permission)
                         StepPermission.Block -> finish(batch, StepOutcome.BLOCKED)
                         is StepPermission.Ask -> {
-                            if (prepared.context.target?.formMethod != null ||
+                            if (prepared.context.target?.formMethod != null || permission.awaitRequest ||
                                 permission.sessionKey in sessionApprovals
                             ) {
                                 execute(batch, permission)
@@ -206,7 +206,8 @@ class StepRunner(
         batch.deadline?.close()
         val now = scheduler.nowMillis()
         batch.offered = permission
-        val approval = DriveApproval(++approvalSequence, context, permission.sessionKey != null, now, now + APPROVAL_TIMEOUT_MS)
+        val approval = DriveApproval(++approvalSequence, context, permission.sessionKey != null, now,
+            now + APPROVAL_TIMEOUT_MS, permission.sessionOrigins)
         batch.deadline = scheduler.after(APPROVAL_TIMEOUT_MS) { expire(batch, approval) }
         publish(DriveState(DriveMode.WAITING_FOR_YOU, approval = approval))
     }
@@ -236,6 +237,7 @@ class StepRunner(
         }
         if (state.activeTarget != prepared.context.target) publish(state.copy(activeTarget = prepared.context.target))
         timeout(batch)
+        val requiresRequest = prepared.context.target?.formMethod != null || approved is StepPermission.Ask && approved.awaitRequest
         try {
             guard.arm(prepared.context).deliver arm@{ lease, error ->
                 if (!authorized()) {
@@ -249,33 +251,49 @@ class StepRunner(
                     return@arm
                 }
                 batch.guard = lease
-                val form = prepared.context.target?.formMethod != null
-                if (form && (lease !is FormRequestLease || !lease.begin(prepared.context))) {
-                    finish(batch, StepOutcome.BLOCKED)
-                    return@arm
-                }
-                try {
-                    browser.perform(prepared, ::authorized).deliver effect@{ applied, failure ->
-                        if (active !== batch || batch.prepared !== prepared) return@effect
-                        val succeeded = applied == true && failure == null
-                        if (form) {
-                            if (succeeded) awaitForm(batch, prepared, lease as FormRequestLease, approved)
-                            else finish(batch, StepOutcome.FAILED)
-                        } else completeGuarded(batch, prepared, lease, succeeded, approved, remember)
+                if (requiresRequest) {
+                    browser.holdRequest(prepared, lease).deliver binding@{ heldLease, bindingError ->
+                        if (!authorized() || bindingError != null || heldLease == null || !heldLease.begin(prepared.context)) {
+                            if (heldLease !== lease) runCatching { heldLease?.cancel() }
+                            if (active === batch && batch.prepared === prepared) finish(batch, StepOutcome.BLOCKED)
+                            return@binding
+                        }
+                        batch.guard = heldLease
+                        dispatchPrepared(batch, prepared, approved, remember, heldLease, heldLease, ::authorized)
                     }
-                } catch (_: RuntimeException) {
-                    finish(batch, StepOutcome.FAILED)
-                }
+                } else dispatchPrepared(batch, prepared, approved, remember, lease, null, ::authorized)
             }
         } catch (_: RuntimeException) {
             finish(batch, StepOutcome.FAILED)
         }
     }
 
-    private fun awaitForm(
+    private fun dispatchPrepared(
         batch: Batch,
         prepared: PreparedBrowserStep,
-        lease: FormRequestLease,
+        approved: StepPermission,
+        remember: Boolean,
+        lease: GuardLease,
+        request: RequestApprovalLease?,
+        authorized: () -> Boolean,
+    ) {
+        try {
+            browser.perform(prepared, authorized).deliver effect@{ applied, failure ->
+                if (active !== batch || batch.prepared !== prepared) return@effect
+                val succeeded = applied == true && failure == null
+                if (request == null) completeGuarded(batch, prepared, lease, succeeded, approved, remember)
+                else if (succeeded) awaitRequest(batch, prepared, request, approved)
+                else finish(batch, StepOutcome.FAILED)
+            }
+        } catch (_: RuntimeException) {
+            finish(batch, StepOutcome.FAILED)
+        }
+    }
+
+    private fun awaitRequest(
+        batch: Batch,
+        prepared: PreparedBrowserStep,
+        lease: RequestApprovalLease,
         approved: StepPermission,
     ) {
         lease.submission.deliver { held, error ->
@@ -285,27 +303,28 @@ class StepRunner(
                 return@deliver
             }
             val captured = prepared.context.copy(destination = held.destination, target = prepared.context.target?.copy(
-                destination = held.destination, fields = held.fields, sensitive = held.containsCredentials,
+                destination = held.destination, formMethod = held.method.lowercase(java.util.Locale.ROOT),
+                fields = held.fields, sensitive = held.containsCredentials,
             ))
             val current = permission(captured)
             when {
                 current is StepPermission.YourTurn -> handOff(captured, current)
                 current != approved || permission(prepared.context) != approved -> finish(batch, StepOutcome.BLOCKED)
                 current is StepPermission.Ask && current.sessionKey !in sessionApprovals -> {
-                    batch.heldForm = held
-                    batch.reviewedForm = captured
+                    batch.heldRequest = held
+                    batch.reviewedRequest = captured
                     ask(batch, captured, current)
                 }
-                else -> releaseForm(batch, prepared, lease, held, approved)
+                else -> releaseRequest(batch, prepared, lease, held, approved)
             }
         }
     }
 
-    private fun releaseForm(
+    private fun releaseRequest(
         batch: Batch,
         prepared: PreparedBrowserStep,
-        lease: FormRequestLease,
-        held: HeldForm,
+        lease: RequestApprovalLease,
+        held: HeldRequest,
         approved: StepPermission,
         remember: Boolean = false,
     ) {
@@ -349,8 +368,8 @@ class StepRunner(
         val lease = batch.guard
         batch.prepared = null
         batch.offered = null
-        batch.heldForm = null
-        batch.reviewedForm = null
+        batch.heldRequest = null
+        batch.reviewedRequest = null
         batch.guard = null
         val deadline = batch.deadline
         batch.deadline = null

@@ -523,8 +523,8 @@ const lemmaPageMap = (() => {
   }
 
   function currentTarget(ref, id) {
-    const versions = id ? [snapshots.get(id)] : [...snapshots.values()].reverse();
-    for (const version of versions) {
+    const versions = id ? [[id, snapshots.get(id)]] : [...snapshots.entries()].reverse();
+    for (const [snapshotId, version] of versions) {
       const item = version?.targets.get(ref);
       if (!item?.node.isConnected || item.node.nodeType !== Node.ELEMENT_NODE || hiddenAncestry(item.node)) continue;
       const select = item.node.localName === 'option' ? item.node.closest('select') : null;
@@ -538,7 +538,7 @@ const lemmaPageMap = (() => {
         }
         parentDocument = frame.contentDocument;
       }
-      if (valid && parentDocument === pagePrivacy.ownerDocument(item.node)) return item;
+      if (valid && parentDocument === pagePrivacy.ownerDocument(item.node)) return { ...item, snapshotId };
     }
     return null;
   }

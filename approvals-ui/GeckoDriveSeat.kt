@@ -18,10 +18,12 @@ import org.lemma.browser.agent.GeckoDriveBrowser
 import org.lemma.browser.agent.GuardLease
 import org.lemma.browser.agent.MappedPage
 import org.lemma.browser.agent.PageRead
+import org.lemma.browser.agent.PageScope
 import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepRunner
+import org.lemma.browser.agent.StepTarget
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
@@ -61,6 +63,7 @@ class GeckoDriveSeat(
         val reply = CompletableFuture<MappedPage>()
         var lease: GuardLease? = null
         var deadline: AutoCloseable? = null
+        var target: StepTarget? = null
     }
 
     private var reading: Read? = null
@@ -110,20 +113,35 @@ class GeckoDriveSeat(
                     completeRead(job, null)
                 } else {
                     job.lease = lease
-                    browser.read(binding, request).deliver { page, failure ->
-                        if (reading !== job || failure != null || page == null) {
-                            page?.screenshot?.recycle()
-                            completeRead(job, null)
-                        } else {
-                            verifyRead(job, lease, page)
+                    if (request.scope == PageScope.ELEMENT) {
+                        browser.readTarget(binding, request).deliver { target, failure ->
+                            if (reading !== job || target == null || failure != null) completeRead(job, null)
+                            else {
+                                job.target = target
+                                try {
+                                    renderState(runner.state)
+                                    readPage(job, request, lease)
+                                } catch (_: RuntimeException) {
+                                    completeRead(job, null)
+                                }
+                            }
                         }
-                    }
+                    } else readPage(job, request, lease)
                 }
             }
         } catch (_: RuntimeException) {
             completeRead(job, null)
         }
         return job.reply
+    }
+
+    private fun readPage(job: Read, request: PageRead, lease: GuardLease) {
+        browser.read(job.binding, request).deliver { page, failure ->
+            if (reading !== job || failure != null || page == null) {
+                page?.screenshot?.recycle()
+                completeRead(job, null)
+            } else verifyRead(job, lease, page)
+        }
     }
 
     private fun verifyRead(job: Read, lease: GuardLease, page: MappedPage) {
@@ -148,6 +166,7 @@ class GeckoDriveSeat(
         }
         reading = null
         job.deadline?.close()
+        if (job.target != null) runCatching { renderState(runner.state) }
         val context = job.binding.context
         val allowed = page != null && job.state === runner.state &&
             browser.readBinding() == job.binding && runner.canRead(context)
@@ -187,12 +206,17 @@ class GeckoDriveSeat(
         val keepOn = state.mode == DriveMode.DRIVING || state.mode == DriveMode.WAITING_FOR_YOU
         if (keepOn) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else if (!hadKeepScreenOn) activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        view.update(state, client, task, endAt)
+        renderState(state)
         if (state.mode == DriveMode.STOPPED) {
             expiry?.close()
             expiry = null
             onStop()
         }
+    }
+
+    private fun renderState(state: DriveState) {
+        val target = reading?.takeIf { it.state === state }?.target
+        view.update(if (target == null) state else state.copy(activeTarget = target), client, task, endAt)
     }
 
     override fun close() {

@@ -254,7 +254,12 @@ const lemmaPageInput = (() => {
       if (!item) return null;
       const view = map.viewport();
       const rect = map.viewportRect(item.node, item.frames, view);
-      return rect ? { view, rect } : null;
+      if (!options.describe) return rect ? { view, rect } : null;
+      const secrets = map.redactionSecrets();
+      if (!secrets) return null;
+      const role = map.roleOf(item.node) ?? 'region';
+      const name = map.liveNames(secrets)(item.node, role, pagePrivacy.sensitive(item.node));
+      return { view, rect, role, name, snapshot: item.snapshotId };
     }
     if (operation === 'input-prepare') {
       clear();

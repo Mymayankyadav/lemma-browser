@@ -26,6 +26,7 @@ import org.mozilla.geckoview.WebResponse
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
@@ -89,6 +90,7 @@ class GeckoDriveBrowser(
     private var agentLoad: GeckoSession? = null
     private var opening: Opening? = null
     private var formCrop: FormCrop? = null
+    private var requestStep: Prepared? = null
     private var closed = false
 
     /** Open the owner's initial page before Drive starts. Subsequent command loads use StepRunner. */
@@ -119,6 +121,19 @@ class GeckoDriveBrowser(
             }
             tab.title = it.data.optString("title")
             it
+        }
+    }
+
+    internal fun readTarget(binding: ReadBinding, request: PageRead): CompletableFuture<StepTarget?> {
+        val tab = tabs[activeId] ?: return done(null)
+        val ref = request.element ?: return done(null)
+        if (readBinding() != binding) return done(null)
+        val options = JSONObject().put("snapshot", request.snapshot).put("ref", ref).put("describe", true)
+        return tab.mapper.input("locate", options).thenApply { reply ->
+            val info = reply.optJSONObject("data") ?: return@thenApply null
+            if (readBinding() != binding) return@thenApply null
+            StepTarget(ElementRef(info.getString("snapshot"), ref), info.getString("role"), info.getString("name"),
+                "", false, null, null, emptyList(), true, readRect(info) ?: TargetRect(0f, 0f, 0f, 0f))
         }
     }
 
@@ -159,6 +174,7 @@ class GeckoDriveBrowser(
 
     override fun prepare(step: DriveStep): CompletableFuture<PreparedBrowserStep?> {
         clearFormCrop()
+        requestStep = null
         val initial = tabs[activeId] ?: return done(null)
         val source = when (step) {
             is DriveStep.CloseTab -> tabs[step.tabId]
@@ -197,6 +213,15 @@ class GeckoDriveBrowser(
                 metadata.destination?.let { !allowsUri(it) } == true
             ) return@thenApply null
             Prepared(StepContext(step, tabId, page, metadata.destination, metadata), source, initial.id, revision, data)
+        }
+    }
+
+    override fun holdRequest(step: PreparedBrowserStep, network: GuardLease): CompletionStage<RequestApprovalLease?> {
+        val prepared = step as? Prepared ?: return done(null)
+        if (!isAvailable() || tabs[activeId] !== prepared.source || prepared.context.target == null) return done(null)
+        return GeckoRequestGate.arm(extension, prepared.source.mapper, prepared.context, network, allowsUri).thenApply { lease ->
+            if (lease != null) requestStep = prepared
+            lease
         }
     }
 
@@ -247,7 +272,7 @@ class GeckoDriveBrowser(
             }
             else -> {
                 val target = prepared.context.target
-                if (target?.formMethod == null) elementInput(prepared, ::beforeDispatch, stillAuthorized)
+                if (requestStep !== prepared || target == null) elementInput(prepared, ::beforeDispatch, stillAuthorized)
                 else crop(target).thenCompose { bitmap ->
                     if (bitmap == null || !beforeDispatch()) {
                         bitmap?.recycle()
@@ -292,7 +317,7 @@ class GeckoDriveBrowser(
             agentLoad = tab.session
             tap(point, ::current) { toSurface(tab, proof)?.contains(point.x, point.y) == true }.thenCompose { tapped ->
                 if (!tapped) return@thenCompose done(false)
-                if (prepared.context.target?.formMethod != null) return@thenCompose done(true)
+                if (requestStep === prepared) return@thenCompose done(true)
                 if (downloads != null) return@thenCompose poll(::running, 8_000L) { done(downloads.received) }
                 val committed = if (step is DriveStep.Type) type(tab, args, step.text, ::current) else done(true)
                 committed.thenCompose { typed ->
@@ -554,6 +579,7 @@ class GeckoDriveBrowser(
 
     override fun cancelInput() {
         clearFormCrop()
+        requestStep = null
         val load = agentLoad
         agentLoad = null
         val pending = opening

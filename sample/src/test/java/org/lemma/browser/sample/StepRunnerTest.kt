@@ -147,12 +147,21 @@ class StepRunnerTest {
         val id = checkNotNull(fixture.runner.state.approval).id
         fixture.time.advance(399)
         assertFalse(fixture.runner.decide(id, ApprovalChoice.ALLOW_ONCE))
+        assertFalse(fixture.runner.decide(id, ApprovalChoice.BLOCK))
         assertTrue(fixture.browser.applied.isEmpty())
         fixture.time.advance(1)
         assertFalse(fixture.runner.decide(id + 1, ApprovalChoice.ALLOW_ONCE))
         assertTrue(fixture.runner.decide(id, ApprovalChoice.ALLOW_ONCE))
         assertEquals(StepOutcome.APPLIED, result.get(1, TimeUnit.SECONDS).single().outcome)
         assertFalse(fixture.runner.decide(id, ApprovalChoice.ALLOW_ONCE))
+
+        val another = fixture.runner.run(listOf(DriveStep.Reload))
+        val blockId = checkNotNull(fixture.runner.state.approval).id
+        fixture.time.advance(399)
+        assertFalse(fixture.runner.decide(blockId, ApprovalChoice.BLOCK))
+        fixture.time.advance(1)
+        assertTrue(fixture.runner.decide(blockId, ApprovalChoice.BLOCK))
+        assertEquals(StepOutcome.BLOCKED, another.get(1, TimeUnit.SECONDS).single().outcome)
     }
 
     @Test fun approvalExpiresAtTwoMinutesAndIsAuditedAsBlock() {
@@ -258,9 +267,9 @@ class StepRunnerTest {
         val browser = Browser()
         val click = browser.form()
         val clock = Clock()
-        lateinit var lease: FormRequestLease
+        lateinit var lease: RequestApprovalLease
         val runner = StepRunner(browser, { StepPermission.Ask() }, { context ->
-            FormRequestLease(context, allowNetwork()).also { lease = it }.let { CompletableFuture.completedFuture(it) }
+            RequestApprovalLease(context, allowNetwork()).also { lease = it }.let { CompletableFuture.completedFuture(it) }
         }, {}, clock)
         assertTrue(runner.giveBack())
         val result = runner.run(listOf(click))
@@ -291,18 +300,18 @@ class StepRunnerTest {
         val browser = Browser()
         val click = browser.form("post")
         val clock = Clock()
-        lateinit var lease: FormRequestLease
+        lateinit var lease: RequestApprovalLease
         var canceled = 0
         val audit = mutableListOf<DriveAuditEvent>()
         val runner = StepRunner(browser, { StepPermission.Ask() }, { context ->
-            FormRequestLease(context, allowNetwork { canceled++ }).also { lease = it }.let { CompletableFuture.completedFuture(it) }
+            RequestApprovalLease(context, allowNetwork { canceled++ }).also { lease = it }.let { CompletableFuture.completedFuture(it) }
         }, { audit.add(it) }, clock)
         assertTrue(runner.giveBack())
         val result = runner.run(listOf(click))
         val url = browser.uri.resolve("/catalogue")
         assertFalse(lease.hold("t1", "POST", url).toCompletableFuture().get())
         val held = lease.hold("t1", "POST", url, listOf(
-            FormRequestField("query", "fiction"), FormRequestField("sort", "price"), FormRequestField("nonce", "fixture-nonce"),
+            RequestField("query", "fiction"), RequestField("sort", "price"), RequestField("nonce", "fixture-nonce"),
         )).toCompletableFuture()
         assertEquals(listOf("fiction", "price", "••••"), runner.state.approval?.context?.target?.fields?.map { it.value })
         clock.advance(119_999)
@@ -321,10 +330,10 @@ class StepRunnerTest {
             val clock = Clock()
             val events = mutableListOf<DriveAuditEvent>()
             var revoked = 0
-            lateinit var lease: FormRequestLease
+            lateinit var lease: RequestApprovalLease
             lateinit var held: CompletableFuture<Boolean>
             val runner = StepRunner(browser, { StepPermission.Ask() }, { context ->
-                CompletableFuture.completedFuture(FormRequestLease(context, allowNetwork { revoked++ }).also { lease = it })
+                CompletableFuture.completedFuture(RequestApprovalLease(context, allowNetwork { revoked++ }).also { lease = it })
             }, { events.add(it) }, clock, onState = {
                 if (it.mode == DriveMode.DRIVING && events.isNotEmpty()) {
                     assertFalse(held.get(1, TimeUnit.SECONDS))
@@ -339,7 +348,10 @@ class StepRunnerTest {
             assertFalse(held.isDone)
             val id = checkNotNull(runner.state.approval).id
             val failure = runCatching {
-                if (expires) clock.advance(StepRunner.APPROVAL_TIMEOUT_MS) else runner.decide(id, ApprovalChoice.BLOCK)
+                if (expires) clock.advance(StepRunner.APPROVAL_TIMEOUT_MS) else {
+                    clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS)
+                    runner.decide(id, ApprovalChoice.BLOCK)
+                }
             }.exceptionOrNull()
             assertEquals("fixture observer closes the sheet", failure?.message)
             assertNull(runner.state.approval)
@@ -359,9 +371,9 @@ class StepRunnerTest {
         assertTrue(browser.applied.isEmpty())
 
         for (field in listOf("otp_code", "OTPCode", "credentials%5Bverification_code%5D")) {
-            lateinit var lease: FormRequestLease
+            lateinit var lease: RequestApprovalLease
             val owner = StepRunner(browser, { StepPermission.Ask() }, { context ->
-                CompletableFuture.completedFuture(FormRequestLease(context, allowNetwork()).also { lease = it })
+                CompletableFuture.completedFuture(RequestApprovalLease(context, allowNetwork()).also { lease = it })
             }, {}, Clock())
             assertTrue(owner.giveBack())
             val result = owner.run(listOf(click))

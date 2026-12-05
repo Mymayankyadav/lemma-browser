@@ -59,12 +59,16 @@ class DriveRulePolicy(
         }
         val source = canonicalOrigin(context.page) ?: return StepPermission.Block
         val destination = context.destination?.let { canonicalOrigin(it) ?: return StepPermission.Block }
-        val permissions = listOfNotNull(source, destination).distinct().map { evaluateOrigin(it, action) }
-        if (permissions.any { it == StepPermission.Block }) return StepPermission.Block
-        val asks = permissions.filterIsInstance<StepPermission.Ask>()
+        val permissions = listOfNotNull(source, destination).distinct().associateWith { evaluateOrigin(it, action) }
+        if (permissions.values.any { it == StepPermission.Block }) return StepPermission.Block
+        val asks = permissions.mapNotNull { (origin, permission) ->
+            (permission as? StepPermission.Ask)?.let { origin to it }
+        }
         if (asks.isEmpty()) return StepPermission.Allow
-        if (asks.any { it.sessionKey == null }) return StepPermission.Ask()
-        return StepPermission.Ask(asks.mapNotNull { it.sessionKey }.joinToString("->"))
+        val awaitRequest = action == ActionClass.FORM_SUBMIT
+        if (asks.any { it.second.sessionKey == null }) return StepPermission.Ask(awaitRequest = awaitRequest)
+        return StepPermission.Ask(asks.mapNotNull { it.second.sessionKey }.joinToString("->"),
+            asks.map { it.first.value }, awaitRequest)
     }
 
     private fun evaluateOrigin(origin: Origin, action: ActionClass): StepPermission {

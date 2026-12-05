@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent
+
+import org.json.JSONObject
+import org.mozilla.geckoview.WebExtension
+import java.net.URI
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+
+/** Bridges a verified top-level content port to the extension's blocking request listener. */
+internal object GeckoRequestGate : WebExtension.MessageDelegate {
+    private const val APP = "lemma.request_hold"
+    private const val EXTENSION = "page-map@lemma.invalid"
+    private val waiting = mutableMapOf<String, Binding>()
+
+    fun arm(
+        extension: WebExtension,
+        mapper: PageMapper,
+        context: StepContext,
+        network: GuardLease,
+        allowsUri: (URI) -> Boolean,
+    ): CompletionStage<RequestApprovalLease?> {
+        extension.setMessageDelegate(this, APP)
+        val binding = Binding(UUID.randomUUID().toString(), context, network, allowsUri)
+        waiting[binding.token] = binding
+        return mapper.holdRequest(binding.token).handle { ready, _ ->
+            if (ready == true && binding.port != null) binding.lease
+            else {
+                binding.lease.cancel()
+                null
+            }
+        }
+    }
+
+    override fun onConnect(port: WebExtension.Port) {
+        val sender = port.sender
+        if (sender.webExtension.id != EXTENSION || sender.session != null ||
+            sender.environmentType != WebExtension.MessageSender.ENV_TYPE_EXTENSION
+        ) {
+            port.disconnect()
+            return
+        }
+        port.setDelegate(object : WebExtension.PortDelegate {
+            private var binding: Binding? = null
+
+            override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                if (message !is JSONObject) return port.disconnect()
+                val owner = binding
+                if (owner == null) {
+                    val pending = waiting.remove(message.optString("token"))
+                    if (message.optString("type") != "bind" || pending == null ||
+                        message.optInt("tab", -1) < 0 || uri(message.optString("page")) != pending.context.page
+                    ) {
+                        pending?.lease?.cancel()
+                        port.disconnect()
+                        return
+                    }
+                    binding = pending
+                    pending.bind(port)
+                } else owner.receive(message)
+            }
+
+            override fun onDisconnect(port: WebExtension.Port) {
+                binding?.disconnected(port)
+            }
+        })
+    }
+
+    private class Binding(
+        val token: String,
+        val context: StepContext,
+        private val network: GuardLease,
+        private val allowsUri: (URI) -> Boolean,
+    ) : GuardLease {
+        val lease = RequestApprovalLease(context, this)
+        private val settled = CompletableFuture<Boolean>()
+        var port: WebExtension.Port? = null
+            private set
+        private var requestId: String? = null
+        private var canceled = false
+
+        fun bind(port: WebExtension.Port) {
+            this.port = port
+            val endpoint = context.destination ?: context.page
+            post(JSONObject().put("type", "bound").put("endpoint", endpoint.toASCIIString())
+                .put("method", context.target?.formMethod?.uppercase(Locale.ROOT)))
+        }
+
+        fun receive(message: JSONObject) {
+            if (canceled || port == null) return
+            val id = message.optString("requestId")
+            when (message.optString("type")) {
+                "held" -> {
+                    val url = uri(message.optString("url"))
+                    val fields = fields(message)
+                    if (id.length !in 1..128 || requestId != null || url == null || fields == null ||
+                        !runCatching { allowsUri(url) }.getOrDefault(false)
+                    ) {
+                        lease.cancel()
+                        return
+                    }
+                    requestId = id
+                    lease.hold(context.tabId, message.optString("method"), url, fields).whenComplete { allow, _ ->
+                        post(JSONObject().put("type", "decision").put("requestId", id).put("allow", allow == true))
+                        if (allow != true) lease.cancel()
+                    }
+                }
+                "settled" -> {
+                    if (id != requestId || requestId == null) return
+                    closePort()
+                    settled.complete(message.optBoolean("sent"))
+                }
+            }
+        }
+
+        fun disconnected(port: WebExtension.Port) {
+            if (this.port !== port) return
+            this.port = null
+            lease.cancel()
+        }
+
+        override fun finish(): CompletionStage<Boolean> = settled.thenCompose { sent ->
+            if (sent) network.finish() else CompletableFuture.completedFuture(false)
+        }
+
+        override fun cancel() {
+            if (canceled) return
+            canceled = true
+            closePort()
+            settled.complete(false)
+            network.cancel()
+        }
+
+        private fun closePort() {
+            waiting.remove(token)
+            val previous = port
+            port = null
+            previous?.disconnect()
+        }
+
+        private fun post(message: JSONObject) {
+            try {
+                port?.postMessage(message)
+            } catch (_: RuntimeException) {
+                lease.cancel()
+            }
+        }
+
+        private fun fields(message: JSONObject): List<RequestField>? {
+            val fields = message.optJSONArray("fields") ?: return null
+            if (fields.length() > 40) return null
+            return (0 until fields.length()).map { index ->
+                val pair = fields.optJSONArray(index) ?: return null
+                if (pair.length() != 2) return null
+                RequestField(pair.opt(0) as? String ?: return null, pair.opt(1) as? String ?: return null)
+            }
+        }
+    }
+
+    private fun uri(text: String): URI? = runCatching { URI(text).takeIf(URI::isWebUri) }.getOrNull()
+}

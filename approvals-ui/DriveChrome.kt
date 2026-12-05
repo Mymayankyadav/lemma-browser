@@ -40,6 +40,7 @@ import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.core.R
 import java.util.concurrent.CompletableFuture
+import java.net.URI
 import kotlin.math.roundToInt
 
 /** View root for the B15 browser chrome. Mount the Gecko view and the host's toolbar here. */
@@ -84,6 +85,8 @@ class DriveChrome(
     private var rev = 0L
     private var bandDetail: TextView? = null
     private var approvalClock: TextView? = null
+    private var approvalRing: ApprovalRing? = null
+    private var blockChoice: Button? = null
     private var approvalButtons: List<Button> = emptyList()
     private var cropReady = false
     private var locating = false
@@ -346,7 +349,9 @@ class DriveChrome(
         val height = if (width <= 0 || page.height <= 0) WRAP else {
             handOff.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-            minOf(available, handOff.measuredHeight)
+            val uncovered = minOf(available, handOff.measuredHeight)
+            if (uncovered >= minOf(handOff.measuredHeight, page.height / 3)) uncovered
+            else minOf(handOff.measuredHeight, page.height / 2)
         }
         val gravity = if (top) Gravity.TOP else Gravity.BOTTOM
         if (params.gravity != gravity || params.height != height) {
@@ -387,7 +392,8 @@ class DriveChrome(
         content.addView(label("$client wants to", LemmaTokens.Type.caption, palette.trustAi, bold = true))
         content.addView(heading(actionName(request.step, target)))
         val destination = request.destination ?: request.page
-        content.addView(label(destination.host.orEmpty(), LemmaTokens.Type.caption, palette.textSecondary, mono = true))
+        val requestAddress = origin(destination) + destination.rawPath.orEmpty().takeIf { it != "/" }.orEmpty()
+        content.addView(label(requestAddress, LemmaTokens.Type.caption, palette.textSecondary, mono = true))
         val image = ImageView(context).apply {
             contentDescription = "Preview of ${target?.name.orEmpty().ifEmpty { "the selected element" }}"
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -426,8 +432,11 @@ class DriveChrome(
         }
         if (task.isNotBlank()) fieldRow(content, "Your task", task)
         val choices = horizontal()
-        choices.addView(button("Block", "Block this step", press = { decide(approval.id, ApprovalChoice.BLOCK) }),
-            LinearLayout.LayoutParams(0, WRAP, 1f))
+        val block = button("Block", "Block this step", press = { decide(approval.id, ApprovalChoice.BLOCK) }).apply {
+            isEnabled = false
+        }
+        blockChoice = block
+        choices.addView(block, LinearLayout.LayoutParams(0, WRAP, 1f))
         val allow = button("Allow once", "Allow this step once", primary = true) {
             decide(approval.id, ApprovalChoice.ALLOW_ONCE)
         }.apply { isEnabled = false }
@@ -435,14 +444,27 @@ class DriveChrome(
         content.addView(choices, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
         val footer = horizontal().apply { gravity = Gravity.CENTER_VERTICAL }
         val allowSession = if (approval.allowForSession) {
-            button("Allow on this site for this session", "Allow on this site for this session") {
+            val sites = approval.sessionOrigins.ifEmpty { listOf(origin(request.page)) }
+            val action = if (sites.size == 1) "Allow on this site for this session" else "Allow on these sites for this session"
+            val description = "$action, ${sites.joinToString(", ")}"
+            button(action, description) {
                 decide(approval.id, ApprovalChoice.ALLOW_FOR_SESSION)
             }.apply { isEnabled = false }.also { footer.addView(it, LinearLayout.LayoutParams(0, WRAP, 1f)) }
         } else null
-        approvalButtons = listOfNotNull(allow, allowSession)
-        approvalClock = label("", LemmaTokens.Type.caption, palette.textSecondary, mono = true).also {
-            footer.addView(it, if (allowSession == null) LinearLayout.LayoutParams(MATCH, WRAP) else LinearLayout.LayoutParams(WRAP, WRAP))
+        if (approval.allowForSession) {
+            val sites = approval.sessionOrigins.ifEmpty { listOf(origin(request.page)) }
+            content.addView(label(sites.joinToString(" · "), LemmaTokens.Type.caption, palette.textSecondary, mono = true))
         }
+        approvalButtons = listOfNotNull(allow, allowSession)
+        val timer = FrameLayout(context).apply {
+            approvalRing = ApprovalRing(context, palette.trustAi.toInt(), palette.borderSubtle.toInt()).also {
+                addView(it, LayoutParams(MATCH, MATCH))
+            }
+            approvalClock = label("", LemmaTokens.Type.caption, palette.textSecondary, mono = true).also {
+                addView(it, LayoutParams(WRAP, WRAP, Gravity.CENTER))
+            }
+        }
+        footer.addView(timer, LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginStart = dp(8) })
         content.addView(footer)
         content.addView(label("Orders, payments and passwords come back to you.", LemmaTokens.Type.caption, palette.textSecondary))
         modal(content, "Approve a step")
@@ -460,8 +482,11 @@ class DriveChrome(
             val seconds = ((approval.expiresAt - now + 999L) / 1_000L).coerceAtLeast(0)
             approvalClock?.text = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
             approvalClock?.contentDescription = "Approval time left, ${seconds / 60} minutes ${seconds % 60} seconds"
-            val enable = now >= approval.shownAt + StepRunner.APPROVAL_TAP_GUARD_MS && now < approval.expiresAt && cropReady
-            approvalButtons.forEach { it.isEnabled = enable }
+            val ready = now >= approval.shownAt + StepRunner.APPROVAL_TAP_GUARD_MS && now < approval.expiresAt
+            blockChoice?.isEnabled = ready
+            approvalButtons.forEach { it.isEnabled = ready && cropReady }
+            val total = (approval.expiresAt - approval.shownAt).coerceAtLeast(1)
+            approvalRing?.update((approval.expiresAt - now).toFloat() / total)
         }
         val tracking = state.mode == DriveMode.YOUR_TURN || state.mode == DriveMode.DRIVING && state.activeTarget != null
         if (tracking && isAttachedToWindow) refreshHighlight(version)
@@ -500,11 +525,41 @@ class DriveChrome(
         sheet?.let(::removeView)
         sheet = null
         approvalClock = null
+        approvalRing = null
+        blockChoice = null
         approvalButtons = emptyList()
         cropReady = false
         tabTray.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO
         column.importantForAccessibility = if (tabTray.visibility == VISIBLE) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             else IMPORTANT_FOR_ACCESSIBILITY_AUTO
+    }
+
+    private fun origin(uri: URI): String = URI(uri.scheme, null, uri.host, uri.port, null, null, null).toASCIIString()
+
+    private class ApprovalRing(context: Context, private val foreground: Int, private val track: Int) : View(context) {
+        private val bounds = RectF()
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2 * resources.displayMetrics.density
+            strokeCap = Paint.Cap.ROUND
+        }
+        private var fraction = 1f
+
+        init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+
+        fun update(fraction: Float) {
+            this.fraction = fraction.coerceIn(0f, 1f)
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val inset = paint.strokeWidth * 2
+            bounds.set(inset, inset, width - inset, height - inset)
+            paint.color = track
+            canvas.drawOval(bounds, paint)
+            paint.color = foreground
+            canvas.drawArc(bounds, -90f, fraction * 360f, false, paint)
+        }
     }
 
     internal fun startAfterEditing(editor: EditText, start: () -> Unit) {

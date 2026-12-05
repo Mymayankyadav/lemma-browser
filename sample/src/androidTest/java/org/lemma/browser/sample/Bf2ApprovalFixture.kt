@@ -23,6 +23,7 @@ internal object Bf2ApprovalFixture {
         instrumentation.onUi {
             val clock = Clock()
             val decisions = mutableListOf<ApprovalChoice>()
+            var targetBounds = RectF(70f, 95f, 260f, 150f)
             val chrome = DriveChrome(activity, palette, clock, {}, {}, {}, { id, choice ->
                 check(id == 17L)
                 decisions.add(choice)
@@ -32,7 +33,7 @@ internal object Bf2ApprovalFixture {
                 CompletableFuture.completedFuture(Bitmap.createBitmap(128, 48, Bitmap.Config.ARGB_8888).apply {
                     eraseColor(palette.statusSuccess.toInt())
                 })
-            }, { CompletableFuture.completedFuture(RectF(70f, 95f, 260f, 150f)) })
+            }, { CompletableFuture.completedFuture(targetBounds) })
             val page = View(activity).apply { setBackgroundColor(palette.surfacePage.toInt()) }
             chrome.setBrowserView(page)
             activity.setContentView(chrome)
@@ -40,11 +41,12 @@ internal object Bf2ApprovalFixture {
             val task = "Compare fixture catalogue entries"
             val ref = ElementRef("123-456-789:1", "e1")
             val origin = URI("https://general.fixture.invalid")
-            val target = StepTarget(ref, "button", "Add to cart", "submit", false, origin, "post",
+            val destination = URI("https://destination.fixture.invalid:8443/cart")
+            val target = StepTarget(ref, "button", "Add to cart", "submit", false, destination, "post",
                 listOf(PreviewField("quantity", "2", false), PreviewField("session", "••••", true)),
                 true, TargetRect(70f, 95f, 260f, 150f))
-            val approval = DriveApproval(17, StepContext(DriveStep.Click(ref), "t1", origin, origin, target),
-                allowForSession = true, shownAt = 0, expiresAt = 120_000)
+            val approval = DriveApproval(17, StepContext(DriveStep.Click(ref), "t1", origin, destination, target),
+                allowForSession = true, shownAt = 0, expiresAt = 120_000, sessionOrigins = listOf(origin.toString()))
 
             chrome.update(DriveState(DriveMode.DRIVING, activeTarget = target), "Claude", task, sessionEnd)
             screenshotHas(chrome, palette.trustAiSubtle, palette.trustAi)
@@ -68,20 +70,24 @@ internal object Bf2ApprovalFixture {
             check(chrome.text("Waiting for you") != null)
             val block = chrome.control("Block this step")
             val allow = chrome.control("Allow this step once")
-            val allowSite = chrome.control("Allow on this site for this session")
+            val allowSite = chrome.control("Allow on this site for this session, $origin")
             check(chrome.accessible("quantity, 2") != null)
             check(chrome.accessible("session, sensitive value masked") != null)
             check(chrome.accessible("Preview of Add to cart") != null)
             check(chrome.text("Tap Add to cart") != null)
-            check(block.createAccessibilityNodeInfo().isEnabled)
+            check(chrome.text(destination.toString()) != null && chrome.text(origin.toString()) != null)
+            check(chrome.accessible("Approval time left, 2 minutes 0 seconds") != null)
+            check(!block.createAccessibilityNodeInfo().isEnabled)
             check(!allow.createAccessibilityNodeInfo().isEnabled && !allowSite.isEnabled)
             allow.performClick()
+            block.performClick()
             clock.advance(399)
-            check(decisions.isEmpty() && !allow.isEnabled)
+            check(decisions.isEmpty() && !allow.isEnabled && !block.isEnabled)
             clock.advance(1)
-            check(allow.isEnabled && allowSite.isEnabled)
+            check(allow.isEnabled && block.isEnabled && allowSite.isEnabled)
             allow.performClick()
-            check(decisions == listOf(ApprovalChoice.ALLOW_ONCE))
+            block.performClick()
+            check(decisions == listOf(ApprovalChoice.ALLOW_ONCE, ApprovalChoice.BLOCK))
 
             chrome.update(DriveState(DriveMode.YOUR_TURN,
                 handOff = DriveHandOff("Place the order yourself", "Orders come back to you.", target)),
@@ -89,6 +95,15 @@ internal object Bf2ApprovalFixture {
             screenshotHas(chrome, palette.trustYoursSubtle, palette.trustYours)
             check(chrome.text("Your turn: place the order yourself") != null)
             check(chrome.control("Give back to Claude").createAccessibilityNodeInfo().isClickable)
+
+            targetBounds = RectF(0f, 0f, page.width.toFloat(), page.height.toFloat())
+            chrome.update(DriveState(DriveMode.YOUR_TURN,
+                handOff = DriveHandOff("Place the order yourself", "Orders come back to you.", target)),
+                "Claude", task, sessionEnd)
+            screenshotHas(chrome, palette.trustYoursSubtle, palette.trustYours)
+            check((chrome.text("Your turn: place the order yourself")?.height ?: 0) > 0)
+            check(chrome.control("Give back to Claude").height > 0)
+            check(page.height == drivingPageHeight)
 
             chrome.update(DriveState(DriveMode.YOU_ARE_DRIVING, pauseReason = PauseReason.TOUCH), "Claude", task, sessionEnd)
             check(chrome.text("You are driving") != null)

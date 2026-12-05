@@ -13,6 +13,21 @@ import org.lemma.browser.rules.RuleRequest
 import java.net.URI
 
 class DriveRulePolicyTest {
+    @Test fun sessionConsentNamesOnlyTheOriginsThatNeedIt() {
+        val page = URI("https://general.fixture.invalid/home")
+        val destination = URI("https://destination.fixture.invalid:8443/other")
+        val defaultsText = checkNotNull(RuleDefaults::class.java.getResourceAsStream("/site-rules.defaults.yaml"))
+            .bufferedReader().use { it.readText() }
+        val defaults = RuleDefaults.parse(defaultsText.replace("  https://general.fixture.invalid: general",
+            "  https://general.fixture.invalid: general\n  https://destination.fixture.invalid:8443: general"))
+        val policy = DriveRulePolicy(RuleEngine(defaults), { origin, action ->
+            DriveRuleInputs(RuleRequest("owner", "phone", "session", defaults.revision, origin, action, Preset.STANDARD),
+                approvedInSetup = origin.value == "https://destination.fixture.invalid:8443")
+        }) { ActionClass.NAVIGATE }
+        val result = policy.evaluate(StepContext(DriveStep.Navigate(destination), "t1", page, destination)) as StepPermission.Ask
+        assertEquals(listOf("https://general.fixture.invalid"), result.sessionOrigins)
+    }
+
     @Test fun downloadCannotBypassClassifierOrTreatAnOrdinaryLinkAsAFile() {
         val page = URI("https://general.fixture.invalid")
         val ref = ElementRef("123-456-789:1", "e1")

@@ -3,7 +3,9 @@
   "name": "Lemma Page Map",
   "version": "1.0",
   "browser_specific_settings": { "gecko": { "id": "page-map@lemma.invalid" } },
-  "permissions": ["geckoViewAddons", "nativeMessaging", "nativeMessagingFromContent"],
+  "permissions": ["geckoViewAddons", "nativeMessaging", "nativeMessagingFromContent", "webRequest",
+    "webRequestBlocking", "http://*/*", "https://*/*"],
+  "background": { "scripts": ["owned-request.js"] },
   "content_scripts": [{
     "matches": ["http://*/*", "https://*/*"],
     "all_frames": false,

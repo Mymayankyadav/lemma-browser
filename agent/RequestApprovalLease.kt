@@ -7,10 +7,11 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 
 /** Submitted names and values from the guard's fully decoded HTTP request body. */
-data class FormRequestField(val name: String, val value: String)
+data class RequestField(val name: String, val value: String)
 
-internal class HeldForm(
+internal class HeldRequest(
     val destination: URI,
+    val method: String,
     val fields: List<PreviewField>,
     val containsCredentials: Boolean,
 ) {
@@ -18,45 +19,47 @@ internal class HeldForm(
 }
 
 /**
- * The network guard returns this lease for a form target and holds the original request by
- * awaiting [hold]'s decision. It keeps the ordinary request rules active and does not forward
- * additional or unmatched form requests. A plain lease cannot authorize a form tap.
+ * Holds one assembled browser request while the host's ordinary request rules stay active.
+ * A browser adapter must await [hold]'s decision before releasing the original request.
  */
-class FormRequestLease(private val context: StepContext, private val network: GuardLease) : GuardLease {
+class RequestApprovalLease(private val context: StepContext, private val network: GuardLease) : GuardLease {
     private val lock = Any()
     private var begun = false
     private var retired = false
-    private var request: HeldForm? = null
-    internal val submission = CompletableFuture<HeldForm?>()
+    private var request: HeldRequest? = null
+    internal val submission = CompletableFuture<HeldRequest?>()
 
     internal fun begin(step: StepContext): Boolean = synchronized(lock) {
-        if (begun || retired || context != step || context.target?.formMethod == null) return@synchronized false
+        if (begun || retired || context != step || context.target == null) return@synchronized false
         begun = true
         true
     }
 
     /**
      * Call at the blocking network boundary, using the owned session and request destination.
-     * GET fields come from the actual query. POST requires the complete body fields, including repeats.
+     * GET fields come from the actual query. Writes require all body fields, including repeats.
      * Incomplete or unsupported bodies must be passed as null. Await the result before sending.
      */
     fun hold(
         tabId: String,
         method: String,
         destination: URI,
-        body: List<FormRequestField>? = null,
+        body: List<RequestField>? = null,
     ): CompletionStage<Boolean> {
         val target = context.target ?: return blocked()
-        val planned = context.destination ?: return blocked()
-        if (tabId != context.tabId || !method.equals(target.formMethod, ignoreCase = true) ||
-            !destination.isWebUri() || destination.rawFragment != null ||
+        val planned = context.destination ?: context.page
+        val expected = target.formMethod
+        if (tabId != context.tabId || !destination.isWebUri() || destination.rawFragment != null ||
             destination.scheme != planned.scheme || !destination.host.equals(planned.host, ignoreCase = true) ||
-            port(destination) != port(planned) || path(destination) != path(planned)
+            port(destination) != port(planned)
+        ) return blocked()
+        if (expected != null && (!method.equals(expected, ignoreCase = true) || path(destination) != path(planned) ||
+                method != "GET" && destination.rawQuery != planned.rawQuery)
         ) return blocked()
 
         val fields = when (method) {
-            "GET" -> queryFields(destination.rawQuery)
-            "POST" -> if (destination.rawQuery == planned.rawQuery) body else null
+            "GET" -> if (expected != null) queryFields(destination.rawQuery) else null
+            "POST", "PUT", "PATCH", "DELETE" -> body?.let { data -> queryFields(destination.rawQuery)?.plus(data) }
             else -> null
         } ?: return blocked()
         if (fields.size > 40 || fields.any { !displayable(it.name, 160) || !displayable(it.value, 512) }) return blocked()
@@ -71,7 +74,7 @@ class FormRequestLease(private val context: StepContext, private val network: Gu
             val masked = credential || field.name in alreadyMasked || privateField.containsMatchIn(words)
             PreviewField(field.name, if (masked) "••••" else field.value, masked)
         }
-        val candidate = HeldForm(destination, preview, containsCredentials)
+        val candidate = HeldRequest(destination, method, preview, containsCredentials)
         synchronized(lock) {
             if (!begun || retired || request != null) return blocked()
             request = candidate
@@ -81,7 +84,7 @@ class FormRequestLease(private val context: StepContext, private val network: Gu
     }
 
     /** Release only the same suspended request from which the owner saw the preview. */
-    internal fun release(candidate: HeldForm): Boolean {
+    internal fun release(candidate: HeldRequest): Boolean {
         val matched = synchronized(lock) { !retired && request === candidate && !candidate.containsCredentials }
         return matched && candidate.decision.complete(true)
     }
@@ -99,13 +102,13 @@ class FormRequestLease(private val context: StepContext, private val network: Gu
         network.cancel()
     }
 
-    private fun queryFields(raw: String?): List<FormRequestField>? {
+    private fun queryFields(raw: String?): List<RequestField>? {
         if (raw.isNullOrEmpty()) return emptyList()
         if (raw.length > 32_768) return null
         return try {
             raw.split('&').filter(String::isNotEmpty).map { field ->
                 val pair = field.split('=', limit = 2)
-                FormRequestField(URLDecoder.decode(pair.first(), "UTF-8"),
+                RequestField(URLDecoder.decode(pair.first(), "UTF-8"),
                     URLDecoder.decode(pair.getOrElse(1) { "" }, "UTF-8"))
             }
         } catch (_: IllegalArgumentException) {

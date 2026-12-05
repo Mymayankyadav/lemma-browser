@@ -2,6 +2,7 @@
 package org.lemma.browser.agent
 
 import java.net.URI
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 
 enum class StepKind { NAVIGATE, BACK, FORWARD, RELOAD, TAB_OPEN, TAB_SWITCH, TAB_CLOSE, CLICK, TYPE, SELECT, CHECK, SCROLL, DOWNLOAD, READ_MAP }
@@ -71,10 +72,12 @@ interface DriveBrowser {
     fun tabs(): List<DriveTab>
     fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?>
     fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean>
+    fun holdRequest(step: PreparedBrowserStep, network: GuardLease): CompletionStage<RequestApprovalLease?> =
+        CompletableFuture.completedFuture(network as? RequestApprovalLease)
     fun cancelInput()
 }
 
-/** A form arm supplies a FormRequestLease whose hold is wired to the original network request. */
+/** Arms the host's request rules around a prepared browser step. */
 fun interface DriveGuard {
     fun arm(context: StepContext): CompletionStage<GuardLease?>
 }
@@ -88,7 +91,11 @@ interface GuardLease {
 sealed interface StepPermission {
     data object Allow : StepPermission
     data object Block : StepPermission
-    data class Ask(val sessionKey: String? = null) : StepPermission
+    data class Ask(
+        val sessionKey: String? = null,
+        val sessionOrigins: List<String> = emptyList(),
+        val awaitRequest: Boolean = false,
+    ) : StepPermission
     data class YourTurn(val prompt: String, val explanation: String) : StepPermission
 }
 
@@ -123,6 +130,7 @@ data class DriveApproval(
     val allowForSession: Boolean,
     val shownAt: Long,
     val expiresAt: Long,
+    val sessionOrigins: List<String> = emptyList(),
 )
 
 data class DriveHandOff(val prompt: String, val explanation: String, val target: StepTarget?)

@@ -112,6 +112,10 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
   const download = await prepare('Download fixture', 'download');
   assert.equal(download.eligible, true);
   assert.match(download.destination, /\/bf2-download\.txt$/);
+  const element = await awaitRef('Activate result');
+  const readTarget = await call('input-locate', { ref: element.node.ref, describe: true });
+  assert.equal(readTarget.name, 'Activate result');
+  assert.equal(readTarget.snapshot, element.snapshot);
 });
 
 test('approval proofs show actual hidden payload controls and revoke on a hidden nonce change', { timeout: 30_000 }, async t => {
