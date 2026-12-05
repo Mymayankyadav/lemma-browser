@@ -93,7 +93,7 @@ const lemmaPageMap = (() => {
 
   function scan(root, frames, limit = MAX_INSPECTED, pixels = false) {
     const nodes = [];
-    const stack = [{ children: [root][Symbol.iterator](), frames, textOwner: false }];
+    const stack = [{ children: [root][Symbol.iterator](), frames, textOwner: false, privateInk: false }];
     let hiddenTextRemoved = 0;
     let inspected = 0;
     while (stack.length && inspected < limit) {
@@ -106,7 +106,11 @@ const lemmaPageMap = (() => {
       inspected++;
       const node = next.value;
       if (node.nodeType === Node.TEXT_NODE) {
-        nodes.push({ node, frames: branch.frames, named: branch.textOwner });
+        if (!pixels && pagePrivacy.plain(node.data) && boundsFor(node, false) === null) {
+          hiddenTextRemoved++;
+          continue;
+        }
+        nodes.push({ node, frames: branch.frames, named: branch.textOwner, privateInk: branch.privateInk });
         continue;
       }
       if (node.nodeType !== Node.ELEMENT_NODE) continue;
@@ -116,12 +120,15 @@ const lemmaPageMap = (() => {
         continue;
       }
       const role = roleOf(node);
-      nodes.push({ node, frames: branch.frames, role, sensitive });
-      if (sensitive || pagePrivacy.editable(node) && node.localName !== 'select') continue;
+      const editable = pagePrivacy.editable(node);
+      const privateInk = pixels && (branch.privateInk || sensitive || editable);
+      nodes.push({ node, frames: branch.frames, role, sensitive, privateInk });
+      if (!pixels && (sensitive || editable && node.localName !== 'select')) continue;
       stack.push({
         children: children(node, pixels)[Symbol.iterator](),
         frames: node.localName === 'iframe' ? [...branch.frames, node] : branch.frames,
         textOwner: branch.textOwner || titleAttrRoles.has(role),
+        privateInk,
       });
     }
     return { nodes, hiddenTextRemoved, limited: stack.length > 0 };
@@ -172,11 +179,35 @@ const lemmaPageMap = (() => {
     if (node.nodeType === Node.ELEMENT_NODE) return node.getBoundingClientRect();
     const parent = parentOf(node);
     if (!parent) return null;
-    const style = pagePrivacy.ownerDocument(parent).defaultView.getComputedStyle(parent);
-    if (!pixels && (style.fontSize === '0px' || /^(transparent|rgba\([^)]*,\s*0\))$/.test(style.color))) return null;
     const range = pagePrivacy.ownerDocument(node).createRange();
     range.selectNodeContents(node);
-    return range.getBoundingClientRect();
+    const bounds = range.getBoundingClientRect();
+    return !pixels && hiddenTextPaint(parent, bounds) ? null : bounds;
+  }
+
+  function hiddenTextPaint(parent, bounds) {
+    const doc = pagePrivacy.ownerDocument(parent);
+    const win = doc.defaultView;
+    const style = win.getComputedStyle(parent);
+    if (style.fontSize === '0px') return true;
+    if (style.textShadow !== 'none' || Number.parseFloat(style.webkitTextStrokeWidth) > 0) return false;
+    const color = style.webkitTextFillColor || style.color;
+    const transparent = value => /^(transparent|rgba\([^)]*,\s*0\))$/.test(value);
+    if (transparent(color)) return true;
+    if (!/^rgb\(/.test(color) || win.matchMedia('(forced-colors: active)').matches) return false;
+
+    for (let element = parent; element; element = parentOf(element)) {
+      const paint = win.getComputedStyle(element);
+      if (paint.backgroundImage !== 'none' || paint.mixBlendMode !== 'normal' || paint.filter !== 'none' ||
+          paint.opacity !== '1' || paint.backgroundClip === 'text') return false;
+      if (transparent(paint.backgroundColor)) continue;
+      if (paint.backgroundColor !== color || paint.backgroundClip !== 'border-box' || paint.borderRadius !== '0px') return false;
+      const background = element.getBoundingClientRect();
+      return bounds.left >= background.left && bounds.right <= background.right &&
+        bounds.top >= background.top && bounds.bottom <= background.bottom;
+    }
+    const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
+    return color === 'rgb(255, 255, 255)' && (scheme === 'normal' || scheme === 'light' || scheme === 'only light');
   }
 
   function intersect(a, b) {
@@ -191,7 +222,7 @@ const lemmaPageMap = (() => {
     let current = node;
     for (let depth = frames.length; depth >= 0; depth--) {
       // Mask clipped overflow and off-canvas text. Scrollable content remains in page-scoped maps.
-      for (let ancestor = parentOf(current); ancestor; ancestor = parentOf(ancestor)) {
+      for (let ancestor = pixels ? null : parentOf(current); ancestor; ancestor = parentOf(ancestor)) {
         if (ancestor === pagePrivacy.ownerDocument(current).scrollingElement || ancestor.localName === 'body') continue;
         const style = pagePrivacy.ownerDocument(ancestor).defaultView.getComputedStyle(ancestor);
         const clips = axis => axis === 'hidden' || axis === 'clip' || viewOnly && axis !== 'visible';
@@ -643,7 +674,8 @@ const lemmaPageMap = (() => {
       for (let element = start; element; element = parentOf(element)) {
         if (!inkEffects.has(element)) {
           const style = pagePrivacy.ownerDocument(element).defaultView.getComputedStyle(element);
-          inkEffects.set(element, style.textShadow !== 'none' || style.filter !== 'none' ||
+          inkEffects.set(element, style.textShadow !== 'none' || style.filter !== 'none' || style.boxShadow !== 'none' ||
+            style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) > 0 ||
             Number.parseFloat(style.webkitTextStrokeWidth) > 0 ||
             Boolean(style.webkitBoxReflect && style.webkitBoxReflect !== 'none'));
         }
@@ -651,16 +683,16 @@ const lemmaPageMap = (() => {
       }
       return false;
     };
-    for (const { node, frames, role, sensitive } of nodes) {
+    for (const { node, frames, role, sensitive, privateInk } of nodes) {
       const text = node.nodeType === Node.TEXT_NODE;
       if (!text && hasGeneratedInk(node)) return null;
       const background = !text && pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node).backgroundImage;
-      const needsMask = text
+      const needsMask = privateInk || (text
         ? runs.byNode.get(node)?.masked
         : sensitive || pagePrivacy.editable(node) ||
           node.matches('iframe, img, svg, canvas, video, object, embed, input[type="image" i]') ||
           node.localName.includes('-') || !node.shadowRoot && Boolean(pagePrivacy.shadowTree(node)) ||
-          /url\(|image-set\(/i.test(background) || labelRedacts(node, role, secrets, runs);
+          /url\(|image-set\(/i.test(background) || labelRedacts(node, role, secrets, runs));
       if (!needsMask) continue;
       // Layout bounds cannot prove coverage of CSS ink extending beyond the box.
       if (unboundedInk(text ? parentOf(node) : node) || frames.some(unboundedInk)) return null;

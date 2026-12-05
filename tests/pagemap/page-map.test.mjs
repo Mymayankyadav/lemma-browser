@@ -167,7 +167,10 @@ test('a screenshot proof retires when the painted document changes', { timeout: 
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><input id="private" type="password" value="FixtureOnly">
       <div><p id="echo">FixtureOnly</p></div><p>Public fixture</p><div id="closed-host"></div>
-      <p id="generated" data-value="FixtureOnly"></p>`,
+      <p id="generated" data-value="FixtureOnly"></p>
+      <div contenteditable style="width:40px;height:24px;position:relative;overflow:visible">
+        <div id="editable-overflow" style="position:absolute;left:180px;top:12px;width:56px;height:30px;background:#ff00ff"></div>
+      </div>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
   await browser.evaluate(`{
@@ -199,6 +202,12 @@ test('a screenshot proof retires when the painted document changes', { timeout: 
   };
   const first = await start();
   assert.ok(first && first.rectangles.length >= 5);
+  const overflow = await browser.evaluate(`(() => {
+    const box = document.querySelector('#editable-overflow').getBoundingClientRect();
+    return [box.left, box.top, box.right, box.bottom];
+  })()`);
+  assert.ok(first.rectangles.some(([l, t, r, b]) => l <= overflow[0] && t <= overflow[1] &&
+    r >= overflow[2] && b >= overflow[3]), 'cover the private paint outside the editable box');
   assert.equal(await painted(first), true);
   assert.equal(await end(first.id), true);
   const second = await start();
@@ -226,6 +235,26 @@ test('a screenshot proof retires when the painted document changes', { timeout: 
   assert.equal(zoomed.view.scale, 1.5);
   assert.equal(await painted(zoomed), true);
   assert.equal(await end(zoomed.id), true);
+});
+
+test('same-color text stays out of viewport and page entries and referenced labels', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>body { background:white } .concealed { color:white }</style>
+      <h1 id="concealed" class="concealed">Hidden white heading</h1>
+      <button aria-labelledby="concealed">Visible fallback</button>
+      <h2 class="concealed" style="background:#172839">Visible dark-background heading</h2>
+      <h2 class="concealed" style="text-shadow:0 0 1px #000">Visible shadowed heading</h2>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  for (const scope of ['viewport', 'page']) {
+    const map = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+    const names = map.elements.map(entry => entry.name);
+    assert.ok(!names.includes('Hidden white heading'));
+    assert.ok(names.includes('Visible fallback'));
+    assert.ok(names.includes('Visible dark-background heading'));
+    assert.ok(names.includes('Visible shadowed heading'));
+    assert.ok(map.hiddenTextRemoved > 0);
+  }
 });
 
 test('map destinations with URL-encoded credentials are suppressed', { timeout: 30_000 }, async t => {
