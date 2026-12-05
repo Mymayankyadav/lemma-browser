@@ -4,10 +4,13 @@
 package org.lemma.browser.sample;
 
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.Instrumentation;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Debug;
@@ -23,7 +26,9 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
+import android.widget.EditText;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
@@ -58,7 +63,8 @@ import org.lemma.browser.core.StrictPrivateResult;
 
 @SuppressWarnings("deprecation")
 public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> {
-    private static final String COOKIES = "http://127.0.0.1:8765/b6/";
+    private static final String CATALOGUE = "http://127.0.0.1:8765/";
+    private static final String COOKIES = CATALOGUE + "b6/";
     private static final String STRICT_PRIVATE_TITLE = "Strict private browsing";
 
     public FixtureTest() {
@@ -120,13 +126,139 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testB7ManualPersonalTabsKeepSeparateIdsAndRestore() throws Exception {
+        withFreshPersonalTabs(this::verifyB7PersonalTray);
+    }
+
+    public void testB7SignInPopupReturnsToRetainedOpener() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b7-opener.html");
+            awaitManualTitle(activity, "Fixture sign-in opener");
+            awaitAddress(activity, CATALOGUE + "b7-opener.html");
+            List<String> before = Files.readAllLines(snapshot.toPath(), StandardCharsets.UTF_8);
+
+            clickTabControl("Open fixture sign-in");
+            awaitManualTitle(activity, "Fixture sign-in window");
+            assertTrue(tabControl("Close pop-up", false, 5_000));
+            awaitAddress(activity, CATALOGUE + "b7-sign-in.html");
+            assertEquals(before, Files.readAllLines(snapshot.toPath(), StandardCharsets.UTF_8));
+
+            clickTabControl("Complete fixture sign-in");
+            awaitManualTitle(activity, "Fixture sign-in complete");
+            assertTrue("The retained opener did not receive the sign-in result",
+                    tabControl("Fixture sign-in received", false, 10_000));
+            awaitAddress(activity, CATALOGUE + "b7-opener.html");
+            assertFalse(tabControl("Close pop-up", false, 500));
+
+            clickTabControl("Open fixture sign-in");
+            awaitManualTitle(activity, "Fixture sign-in window");
+            clickTabControl("Close pop-up");
+            awaitManualTitle(activity, "Fixture sign-in complete");
+            assertEquals(before, Files.readAllLines(snapshot.toPath(), StandardCharsets.UTF_8));
+            Log.i("LemmaB6", "B7 popup=opener_message restored_selection transient_window");
+        });
+    }
+
+    public void testB7ToolbarActsOnTheSelectedPage() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            clickTabControl("1 tab");
+            assertFalse(tabControl("Personal tab 1", false, 500));
+            clickTabControl("1 tab");
+            assertTrue(tabControl("Personal tab 1", false, 5_000));
+
+            String tools = CATALOGUE + "b7-tools.html";
+            enterAddress(activity, tools);
+            awaitManualTitle(activity, "Mobile fixture load 1");
+            awaitAddress(activity, tools);
+            clickPageMenu("Reload");
+            awaitManualTitle(activity, "Mobile fixture load 2");
+            clickPageMenu("Desktop site");
+            awaitManualTitle(activity, "Desktop fixture load 3");
+
+            Instrumentation.ActivityMonitor chooser = getInstrumentation().addMonitor(
+                    new IntentFilter(Intent.ACTION_CHOOSER),
+                    new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null),
+                    true);
+            try {
+                clickPageMenu("Share");
+                assertEquals("Share did not launch the Android chooser", 1, chooser.getHits());
+            } finally {
+                getInstrumentation().removeMonitor(chooser);
+            }
+
+            clickPageMenu("Find in page");
+            setFindQuery(activity, "Orchid");
+            assertTrue("Gecko did not find the fixture text",
+                    tabControl("1 of 2 matches", false, 5_000) || tabControl("Match found", false, 5_000));
+            clickTabControl("Next");
+            assertTrue("Gecko did not advance to the next match",
+                    tabControl("2 of 2 matches", false, 5_000) || tabControl("Match found", false, 5_000));
+            setFindQuery(activity, "no such fixture text");
+            assertTrue(tabControl("No matches", false, 10_000));
+            clickTabControl("Close find");
+
+            clickTabControl("New tab");
+            awaitCatalogueTitle(activity);
+            enterAddress(activity, tools);
+            awaitManualTitle(activity, "Mobile fixture load 1");
+        });
+    }
+
+    public void testB7AuthorizedAiTabsAndExplicitIsolatedAttachment() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            assertEquals(-1, lookupPid(context));
+            clickTabControl("Allow AI fixture tabs");
+            clickTabControl("Attach AI");
+            assertEquals("Unsupported selection started lookup", -1, lookupPid(context));
+            assertFalse(tabControl("AI controls the isolated tab", false, 500));
+
+            clickTabControl("New AI tab");
+            assertTrue(tabControl("Isolated AI tab · read only", false, 40_000));
+            assertTrue(tabControl("AI tab 1", false, 5_000));
+            assertTrue(tabControl("B6:none", false, 20_000));
+            assertTrue("AI tab did not use a separate process", lookupPid(context) > 0);
+
+            enterAddress(activity, COOKIES + "seed-personal");
+            awaitManualTitle(activity, "B6:seeded-personal");
+            enterAddress(activity, COOKIES + "read");
+            awaitManualTitle(activity, "B6:personal");
+            awaitAddress(activity, COOKIES + "read");
+            List<String> before = Files.readAllLines(snapshot.toPath(), StandardCharsets.UTF_8);
+
+            clickTabControl("Attach AI");
+            assertTrue(tabControl("AI controls the isolated tab", false, 40_000));
+            assertTrue(tabControl("AI tab 2", false, 5_000));
+            clickTabControl("Follow fixture link");
+            assertTrue("Transferred tab inherited the personal cookie or failed to act",
+                    tabControl("B6:control-none", false, 20_000));
+            clickTabControl("Take back");
+            assertTrue(tabControl("Isolated AI tab · read only", false, 5_000));
+            assertFalse(tabControl("Follow fixture link", false, 500));
+            clickTabControl("AI tab 1");
+            assertTrue(tabControl("B6:none", false, 5_000));
+            clickTabControl("AI tab 2");
+            assertTrue(tabControl("B6:control-none", false, 5_000));
+            clickTabControl("Stop AI");
+            awaitLookupExit(context);
+            awaitManualTitle(activity, "B6:personal");
+            assertEquals(before, Files.readAllLines(snapshot.toPath(), StandardCharsets.UTF_8));
+            Log.i("LemmaB6", "B7 ai=authorized_tabs isolated_transfer visible_controls take_back stop");
+        });
+    }
+
+    @FunctionalInterface
+    private interface PersonalTabsCheck {
+        void run(MainActivity activity, Context context, File snapshot) throws Exception;
+    }
+
+    private void withFreshPersonalTabs(PersonalTabsCheck check) throws Exception {
         Context context = getInstrumentation().getTargetContext();
         File snapshot = personalTabSnapshot(context);
         // The instrumentation APK runs against a disposable sample-app data directory.
         Files.deleteIfExists(snapshot.toPath());
         MainActivity activity = getActivity();
         try {
-            verifyB7PersonalTray(activity, context, snapshot);
+            awaitCatalogueTitle(activity);
+            check.run(activity, context, snapshot);
         } finally {
             MainActivity current = getActivity();
             getInstrumentation().runOnMainSync(current::finish);
@@ -135,8 +267,41 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         }
     }
 
+    private void enterAddress(MainActivity activity, String location) {
+        getInstrumentation().runOnMainSync(() -> {
+            EditText field = activity.findViewById(org.lemma.browser.shell.R.id.browser_address);
+            field.setText(location);
+            field.onEditorAction(EditorInfo.IME_ACTION_GO);
+        });
+    }
+
+    private void awaitAddress(MainActivity activity, String expected) {
+        AtomicReference<String> actual = new AtomicReference<>();
+        long deadline = SystemClock.elapsedRealtime() + 10_000;
+        do {
+            getInstrumentation().runOnMainSync(() -> {
+                EditText field = activity.findViewById(org.lemma.browser.shell.R.id.browser_address);
+                actual.set(field.getText().toString());
+            });
+            if (expected.equals(actual.get())) return;
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        assertEquals(expected, actual.get());
+    }
+
+    private void clickPageMenu(String item) {
+        clickTabControl("Menu");
+        clickTabControl(item);
+    }
+
+    private void setFindQuery(MainActivity activity, String query) {
+        getInstrumentation().runOnMainSync(() -> {
+            EditText field = activity.findViewById(org.lemma.browser.shell.R.id.find_query);
+            field.setText(query);
+        });
+    }
+
     private void verifyB7PersonalTray(MainActivity activity, Context context, File snapshot) throws Exception {
-        awaitCatalogueTitle(activity);
         List<String> original = Files.readAllLines(snapshot.toPath(), StandardCharsets.UTF_8);
         String first = tabId(original.get(1));
 

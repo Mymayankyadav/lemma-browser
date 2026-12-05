@@ -3,11 +3,12 @@ package org.lemma.browser.shell
 
 import android.app.Activity
 import android.app.Application
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 
-/** Owned fixture entry. Private tray state lives only as long as this foreground activity. */
+/** The private tray lives only as long as its dedicated foreground activity. */
 class PrivateTabsActivity : Activity() {
     private var tray: ManualTabView? = null
 
@@ -20,7 +21,8 @@ class PrivateTabsActivity : Activity() {
             return
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        tray = ManualTabView.privateTabs(this, "http://127.0.0.1:8765/").also(::setContentView)
+        val startPage = intent.getStringExtra(START_PAGE)?.takeIf { webAddress(it) != null } ?: "about:blank"
+        tray = ManualTabView.privateTabs(this, startPage).also(::setContentView)
     }
 
     override fun finish() {
@@ -31,5 +33,15 @@ class PrivateTabsActivity : Activity() {
     override fun onDestroy() {
         tray?.close()
         super.onDestroy()
+    }
+
+    companion object {
+        private const val START_PAGE = "org.lemma.browser.shell.PRIVATE_START_PAGE"
+
+        fun open(activity: Activity, startPage: String) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                activity.startActivity(Intent(activity, PrivateTabsActivity::class.java).putExtra(START_PAGE, startPage))
+            }
+        }
     }
 }

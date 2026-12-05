@@ -5,42 +5,84 @@ package org.lemma.browser.core
 
 import android.content.Context
 import android.view.View
+import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 
 /** One rendered session. Create and close the page on the UI thread. */
-class BrowserPage internal constructor(
-    context: Context,
-    profile: BrowserProfile,
-    uri: String,
-    onTitle: (String) -> Unit,
-    onLocation: ((String) -> Unit)? = null,
+class BrowserPage private constructor(
+    private val context: Context,
+    private val profile: BrowserProfile,
+    private val events: Events,
+    initialLocation: String?,
 ) : AutoCloseable {
+    interface Events {
+        fun onTitle(title: String)
+        fun onLocation(location: String) {}
+
+        /** Call create once to host and return a new window in the opener's profile. */
+        fun onPopup(location: String, create: (Events) -> BrowserPage): BrowserPage? = null
+        fun onCloseRequest() {}
+    }
+
+    data class FindMatch(val found: Boolean, val current: Int, val total: Int)
+
     /** The old View constructor remains available only inside the Strict foreground host. */
     @Deprecated("Use StrictPrivateEntry.openPrivate to launch; use ProfileManager.openPrivate in the Strict host.")
     constructor(context: Context, uri: String, onTitle: (String) -> Unit) :
         this(context, BrowserProfile.Private, uri, onTitle)
 
-    private val geckoView = GeckoView(context.also { BrowserRuntime.requireProfileHost(it, profile) })
+    internal constructor(context: Context, profile: BrowserProfile, uri: String, onTitle: (String) -> Unit) :
+        this(context, profile, uri, object : Events {
+            override fun onTitle(title: String) = onTitle(title)
+        })
+
+    internal constructor(context: Context, profile: BrowserProfile, uri: String, events: Events) :
+        this(context, profile, events, uri)
+
+    private val session = BrowserRuntime.newSession(context, profile)
+    private val geckoView = GeckoView(context)
     val view: View get() = geckoView
-    private val session = BrowserRuntime.open(context, profile, onTitle)
+    private var closed = false
+    val desktopSite: Boolean
+        get() = session.settings.userAgentMode == GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
 
     init {
         try {
-            if (onLocation != null) {
-                session.navigationDelegate = object : GeckoSession.NavigationDelegate {
-                    override fun onLocationChange(
-                        session: GeckoSession,
-                        url: String?,
-                        permissions: List<GeckoSession.PermissionDelegate.ContentPermission>,
-                        hasUserGesture: Boolean,
-                    ) {
-                        url?.let(onLocation)
-                    }
+            session.contentDelegate = object : GeckoSession.ContentDelegate {
+                override fun onTitleChange(session: GeckoSession, title: String?) {
+                    if (!closed) title?.let(events::onTitle)
+                }
+
+                override fun onCloseRequest(session: GeckoSession) {
+                    if (!closed) events.onCloseRequest()
                 }
             }
+            session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+                override fun onLocationChange(
+                    session: GeckoSession,
+                    url: String?,
+                    permissions: List<GeckoSession.PermissionDelegate.ContentPermission>,
+                    hasUserGesture: Boolean,
+                ) {
+                    if (!closed) url?.let(events::onLocation)
+                }
+
+                override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+                    if (closed) return null
+                    val popup = events.onPopup(uri) { observer ->
+                        BrowserPage(context, profile, observer, null).apply {
+                            useDesktopSite(this@BrowserPage.desktopSite)
+                        }
+                    }
+                    // Gecko opens the child itself with its native opener relationship.
+                    return popup?.let { GeckoResult.fromValue(it.session) }
+                }
+            }
+            if (initialLocation != null) session.open(BrowserRuntime.engine(context, profile))
             geckoView.setSession(session)
-            session.loadUri(uri)
+            if (initialLocation != null) session.loadUri(initialLocation)
         } catch (failure: Exception) {
             close()
             throw failure
@@ -49,6 +91,8 @@ class BrowserPage internal constructor(
 
     override fun close() {
         BrowserRuntime.requireUiThread()
+        if (closed) return
+        closed = true
         try {
             geckoView.releaseSession()
         } finally {
@@ -59,8 +103,51 @@ class BrowserPage internal constructor(
     internal fun confirmPrivateFixtureBlock(context: Context, origin: String, onResult: (Boolean) -> Unit) =
         BrowserRuntime.confirmPrivateFixtureBlock(context, session, origin, onResult)
 
-    internal fun loadFixture(uri: String) {
+    fun navigate(uri: String) {
         BrowserRuntime.requireUiThread()
-        session.loadUri(uri)
+        if (!closed) session.loadUri(uri)
     }
+
+    fun reload() {
+        BrowserRuntime.requireUiThread()
+        if (!closed) session.reload()
+    }
+
+    fun setDesktopSite(enabled: Boolean) {
+        BrowserRuntime.requireUiThread()
+        if (closed || desktopSite == enabled) return
+        useDesktopSite(enabled)
+        reload()
+    }
+
+    private fun useDesktopSite(desktopSite: Boolean) {
+        session.settings.userAgentMode = if (desktopSite) {
+            GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+        } else {
+            GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+        }
+        session.settings.viewportMode = if (desktopSite) {
+            GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+        } else {
+            GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+        }
+    }
+
+    fun find(text: String?, backwards: Boolean, onResult: (FindMatch?) -> Unit) {
+        BrowserRuntime.requireUiThread()
+        if (closed) return
+        session.finder.setDisplayFlags(GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL)
+        val flags = if (backwards) GeckoSession.FINDER_FIND_BACKWARDS else GeckoSession.FINDER_FIND_FORWARD
+        session.finder.find(text, flags).accept(
+            { match -> onResult(match?.let { FindMatch(it.found, it.current, it.total) }) },
+            { onResult(null) },
+        )
+    }
+
+    fun clearFind() {
+        BrowserRuntime.requireUiThread()
+        if (!closed) session.finder.clear()
+    }
+
+    internal fun loadFixture(uri: String) = navigate(uri)
 }

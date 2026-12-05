@@ -12,4 +12,28 @@
     <string name="tab_save_failed">Tabs could not be saved</string>
     <string name="tab_open_failed">This tab could not open</string>
     <string name="tab_retry">Retry</string>
+    <string name="tabs">Tabs</string>
+    <plurals name="tab_count">
+        <item quantity="one">%d tab</item>
+        <item quantity="other">%d tabs</item>
+    </plurals>
+    <string name="address_hint">Web address</string>
+    <string name="invalid_address">Enter a valid web address</string>
+    <string name="page_menu">Menu</string>
+    <string name="close_popup">Close pop-up</string>
+    <string name="popup_capacity">Close a tab to open this pop-up</string>
+    <string name="reload_page">Reload</string>
+    <string name="desktop_site">Desktop site</string>
+    <string name="share_page">Share</string>
+    <string name="share_unavailable">Sharing is unavailable</string>
+    <string name="find_in_page">Find in page</string>
+    <string name="find_previous">Previous</string>
+    <string name="find_next">Next</string>
+    <string name="close_find">Close find</string>
+    <string name="find_unavailable">Could not search this page</string>
+    <string name="find_empty">No matches</string>
+    <string name="find_found">Match found</string>
+    <string name="find_count">%1$d of %2$d matches</string>
+    <item type="id" name="browser_address" />
+    <item type="id" name="find_query" />
 </resources>

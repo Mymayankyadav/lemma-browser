@@ -4,24 +4,17 @@ package org.lemma.browser.shell
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
-/** The personal host supplies its exact, restorable addresses. Empty addresses restore the start page. */
-internal class PersonalTabStore(private val file: File, restorable: Set<String>) {
-    private val restorable = restorable.toSet()
-
-    init {
-        require(this.restorable.all { address ->
-            val uri = URI(address)
-            address.length in 1..2048 && uri.scheme in setOf("http", "https") && uri.host != null &&
-                uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null
-        })
+/** Empty addresses restore the start page. Login query and fragment data never enter the file. */
+internal class PersonalTabStore(private val file: File, private val startPage: String) {
+    fun addressFor(location: String): String? {
+        if (location == startPage || location.length !in 1..2048) return null
+        val address = webAddress(location) ?: return null
+        return location.takeIf { address.rawQuery == null && address.rawFragment == null }
     }
-
-    fun addressFor(location: String): String? = location.takeIf(restorable::contains)
 
     fun load(): TabSnapshot? {
         if (!file.isFile || file.length() !in 1..MAX_BYTES) return null
