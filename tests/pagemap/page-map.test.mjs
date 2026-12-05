@@ -251,13 +251,19 @@ test('a screenshot proof retires when the painted document changes', { timeout: 
   await browser.evaluate(`{
     const decoration = document.querySelector('#generated').appendChild(document.createElement('span'));
     decoration.textContent = 'Category';
-    decoration.animate([{opacity: 1}, {opacity: .5}], {duration: 30_000});
+    decoration.style.display = 'inline-block';
+    decoration.animate([{opacity: 1, transform: 'rotate(0deg)'},
+      {opacity: .5, transform: 'rotate(360deg)'}], {duration: 30_000});
   }`);
   assert.equal(await start(), null);
   const animated = await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true);
   assert.deepEqual(animated.clip, crop.rect);
   assert.equal(await painted(animated), true);
   assert.equal(await end(animated.id), true);
+  await browser.evaluate(`document.querySelector('#generated').animate(
+    [{transform: 'none'}, {transform: 'translateX(-420px)'}], {duration: 30_000})`);
+  assert.equal(await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true), null);
+  await browser.evaluate("document.querySelector('#generated').getAnimations().forEach(animation => animation.cancel())");
   await browser.evaluate(`Object.assign(document.querySelector('#generated').style, {
     left: '${crop.rect[0]}px', top: '${crop.rect[1]}px',
   })`);

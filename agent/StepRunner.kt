@@ -38,6 +38,7 @@ class StepRunner(
     private val sessionApprovals = mutableSetOf<String>()
     private var active: Batch? = null
     private var approvalSequence = 0L
+    private var redirectEpoch = 0L
     var state = DriveState(DriveMode.YOU_ARE_DRIVING)
         private set
 
@@ -76,6 +77,7 @@ class StepRunner(
 
     private fun interrupt(next: DriveState, outcome: StepOutcome) {
         // Revoke authority before any cancellation callback can re-enter the runner.
+        redirectEpoch++
         state = next
         if (next.mode == DriveMode.STOPPED) sessionApprovals.clear()
         active?.let { finish(it, outcome) } ?: runCatching { browser.cancelInput() }
@@ -258,8 +260,9 @@ class StepRunner(
                 }
                 batch.guard = lease
                 if (requiresRequest) {
+                    val redirectConsent = redirectEpoch
                     browser.holdRequest(prepared, lease, expected) { from, to ->
-                        if (!canRun(batch) || batch.prepared !== prepared) false
+                        if (redirectEpoch != redirectConsent || state.mode != DriveMode.DRIVING || !browser.isAvailable()) false
                         else when (val redirect = permission(StepContext(DriveStep.Navigate(to), prepared.context.tabId, from, to))) {
                             StepPermission.Allow -> true
                             is StepPermission.Ask -> redirect.sessionKey in sessionApprovals

@@ -6,9 +6,14 @@ function installOwnedRequestHold(api) {
   const cancel = { cancel: true };
   const methods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
+  function freeTab(session) {
+    if (sessions.get(session.tab) === session) sessions.delete(session.tab);
+  }
+
   function close(session) {
-    if (sessions.get(session.tab) !== session) return;
-    sessions.delete(session.tab);
+    if (session.closed) return;
+    session.closed = true;
+    freeTab(session);
     clearTimeout(session.timer);
     session.arm(false);
     for (const request of session.pending) reject(request);
@@ -16,6 +21,7 @@ function installOwnedRequestHold(api) {
   }
 
   function post(session, message) {
+    if (session.closed) return;
     try {
       session.port.postMessage(message);
     } catch {
@@ -69,7 +75,7 @@ function installOwnedRequestHold(api) {
       session.timer = setTimeout(() => close(session), 140_000);
       port.onDisconnect.addListener(() => close(session));
       port.onMessage.addListener(reply => {
-        if (sessions.get(tab) !== session) return;
+        if (session.closed) return;
         if (reply?.type === 'bound' && session.endpoint === undefined) {
           session.endpoint = new URL(reply.endpoint);
           session.method = reply.method;
@@ -85,7 +91,7 @@ function installOwnedRequestHold(api) {
           } else close(session);
         } else if (reply?.type === 'redirect-decision' && session.request && reply.requestId === session.request.id) {
           const followUp = session.request.followUp;
-          if (!followUp || followUp.hop !== reply.hop) return;
+          if (!followUp || followUp.hop !== reply.hop || followUp.allowed !== undefined) return;
           followUp.allowed = reply.allow === true;
           followUp.decide(followUp.allowed ? { cancel: false } : cancel);
         }
@@ -168,22 +174,31 @@ function installOwnedRequestHold(api) {
     const request = candidates.get(details.requestId);
     if (!request || request.retired || !request.released) return;
     const previous = request.followUp;
-    const original = !previous && request.url === details.url;
+    const original = !request.originalDelivered && !previous && request.url === details.url;
     if (!original && !(previous?.allowed && previous.headersSeen && previous.url === details.url)) return;
     if (!Number.isInteger(details.statusCode) || details.statusCode < 300 || details.statusCode >= 400) return;
-    if (original) request.originalDelivered = true;
+    const session = request.session;
+    if (original) {
+      request.originalDelivered = true;
+      // A receipt belongs to the original action. The redirect retains only
+      // its own exact request ID and read policy, so it cannot hold the tab.
+      freeTab(session);
+      post(session, { type: 'delivered', requestId: request.id });
+    }
+    const hop = (previous?.hop ?? 0) + 1;
+    if (session.closed || hop > 8) return;
     try {
       const url = new URL(details.redirectUrl);
       url.hash = '';
       if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return;
-      request.expectedHop = { from: details.url, url: url.href, hop: (previous?.hop ?? 0) + 1 };
+      request.expectedHop = { from: details.url, url: url.href, hop };
     } catch { /* The original HTTP response still confirms delivery. */ }
   }
 
   function beforeFollowUp(request, details) {
     const hop = request.expectedHop;
     if (!hop || request.retired || !request.originalDelivered || details.tabId !== request.session.tab || details.frameId !== 0 ||
-        details.url !== hop.url || !['GET', 'HEAD'].includes(details.method) || hop.hop > 8) return cancel;
+        details.url !== hop.url || !['GET', 'HEAD'].includes(details.method)) return cancel;
     request.expectedHop = null;
     return new Promise(decide => {
       request.followUp = { ...hop, method: details.method, decide };
@@ -219,8 +234,10 @@ function installOwnedRequestHold(api) {
     candidates.delete(request.id);
     request.session.pending.delete(request);
     if (!request.retired && request.session.request === request) {
-      const sent = Boolean(request.originalDelivered || completed && request.released && details.url === request.url);
-      post(request.session, { type: 'settled', requestId: request.id, sent });
+      freeTab(request.session);
+      const sent = completed && request.released && details.url === request.url;
+      post(request.session, { type: 'settled', requestId: request.id,
+        ...(request.originalDelivered ? {} : { sent }) });
     }
   }
 

@@ -79,7 +79,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         private val canFollowRedirect: (URI, URI) -> Boolean,
     ) : GuardLease {
         val lease = RequestApprovalLease(context, this, expected, ::dispatch)
-        private val settled = CompletableFuture<Boolean>()
+        private val delivered = CompletableFuture<Boolean>()
         private val dispatched = CompletableFuture<Boolean>()
         var port: WebExtension.Port? = null
             private set
@@ -115,10 +115,13 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                         if (allow != true) lease.cancel()
                     }
                 }
+                "delivered" -> {
+                    if (requestId != null && id == requestId) delivered.complete(true)
+                }
                 "settled" -> {
                     if (id != requestId || requestId == null) return
                     closePort()
-                    settled.complete(message.optBoolean("sent"))
+                    delivered.complete(message.optBoolean("sent"))
                 }
                 "redirect" -> {
                     val hop = message.optInt("hop")
@@ -137,10 +140,11 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         fun disconnected(port: WebExtension.Port) {
             if (this.port !== port) return
             this.port = null
-            lease.cancel()
+            if (!delivered.getNow(false)) lease.cancel()
+            else lease.transportClosed.complete(Unit)
         }
 
-        override fun finish(): CompletionStage<Boolean> = settled.thenCompose { sent ->
+        override fun finish(): CompletionStage<Boolean> = delivered.thenCompose { sent ->
             if (sent) network.finish() else CompletableFuture.completedFuture(false)
         }
 
@@ -152,7 +156,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                 network.cancel()
             } finally {
                 dispatched.complete(false)
-                settled.complete(false)
+                delivered.complete(false)
             }
         }
 
@@ -166,14 +170,15 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
             waiting.remove(token)
             val previous = port
             port = null
-            previous?.disconnect()
+            runCatching { previous?.disconnect() }
+            lease.transportClosed.complete(Unit)
         }
 
         private fun post(message: JSONObject) {
             try {
                 port?.postMessage(message)
             } catch (_: RuntimeException) {
-                lease.cancel()
+                if (delivered.getNow(false)) closePort() else lease.cancel()
             }
         }
 

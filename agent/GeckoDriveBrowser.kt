@@ -92,6 +92,7 @@ class GeckoDriveBrowser(
     private var opening: Opening? = null
     private var formCrop: FormCrop? = null
     private var stagedRequest: StagedRequest? = null
+    private val requestTransports = mutableMapOf<RequestApprovalLease, Tab>()
     private var closed = false
 
     /** Open the owner's initial page before Drive starts. Subsequent command loads use StepRunner. */
@@ -225,11 +226,16 @@ class GeckoDriveBrowser(
     ): CompletionStage<RequestApprovalLease?> {
         val prepared = step as? Prepared ?: return done(null)
         if (!isAvailable() || tabs[activeId] !== prepared.source || prepared.context.target == null) return done(null)
-        return GeckoRequestGate.arm(extension, prepared.source.mapper, prepared.context, network, allowsUri, expected,
-            canFollowRedirect).thenApply { lease ->
-                if (lease != null) stagedRequest = StagedRequest(prepared, lease)
-                lease
+        return GeckoRequestGate.arm(extension, prepared.source.mapper, prepared.context, network, allowsUri, expected) { from, to ->
+            isAvailable() && tabs[activeId] === prepared.source && canFollowRedirect(from, to)
+        }.thenApply { lease ->
+            if (lease != null) {
+                stagedRequest = StagedRequest(prepared, lease)
+                requestTransports[lease] = prepared.source
+                lease.transportClosed.whenComplete { _, _ -> requestTransports.remove(lease) }
             }
+            lease
+        }
     }
 
     override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
@@ -603,6 +609,7 @@ class GeckoDriveBrowser(
 
     private fun closeTab(tab: Tab) {
         tabs.remove(tab.id)
+        requestTransports.filterValues { it === tab }.keys.forEach { lease -> runCatching { lease.cancel() } }
         tab.mapper.close()
         if (tab.session.isOpen) tab.session.close()
     }
@@ -621,6 +628,7 @@ class GeckoDriveBrowser(
     override fun cancelInput() {
         clearFormCrop()
         stagedRequest = null
+        requestTransports.keys.toList().forEach { lease -> runCatching { lease.cancel() } }
         val load = agentLoad
         agentLoad = null
         val pending = opening

@@ -323,6 +323,49 @@ class StepRunnerTest {
         assertEquals(1, canceled)
     }
 
+    @Test fun aDeliveredWriteDoesNotExtendRedirectAuthorityPastOwnerPause() {
+        val browser = Browser()
+        val click = browser.form("post")
+        val clock = Clock()
+        lateinit var lease: RequestApprovalLease
+        lateinit var redirectPolicy: (URI, URI) -> Boolean
+        val guarded = object : DriveBrowser by browser {
+            override fun holdRequest(
+                step: PreparedBrowserStep,
+                network: GuardLease,
+                expected: RequestEndpoint?,
+                canFollowRedirect: (URI, URI) -> Boolean,
+            ): CompletionStage<RequestApprovalLease?> {
+                redirectPolicy = canFollowRedirect
+                return CompletableFuture.completedFuture(lease)
+            }
+        }
+        val confirmation = browser.uri.resolve("/confirmation")
+        val runner = StepRunner(guarded, { context ->
+            when (val step = context.step) {
+                is DriveStep.Navigate -> if (step.uri == confirmation) StepPermission.Allow else StepPermission.Block
+                else -> StepPermission.Ask()
+            }
+        }, { context ->
+            lease = RequestApprovalLease(context, allowNetwork())
+            CompletableFuture.completedFuture(lease)
+        }, {}, clock)
+        assertTrue(runner.giveBack())
+        val result = runner.run(listOf(click))
+        val original = browser.uri.resolve("/catalogue")
+        val held = lease.hold("t1", "POST", original, listOf(RequestField("query", "fiction")))
+        clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS)
+        assertTrue(runner.decide(checkNotNull(runner.state.approval).id, ApprovalChoice.ALLOW_ONCE))
+        assertTrue(held.toCompletableFuture().get())
+        assertEquals(StepOutcome.APPLIED, result.get().single().outcome)
+        assertTrue(redirectPolicy(original, confirmation))
+        assertFalse(redirectPolicy(original, browser.uri.resolve("/other")))
+        runner.pause(PauseReason.TOUCH)
+        assertFalse(redirectPolicy(original, confirmation))
+        assertTrue(runner.giveBack())
+        assertFalse(redirectPolicy(original, confirmation))
+    }
+
     @Test fun blockAndExpiryDenyHeldRequestsBeforeAFailingObserver() {
         for (expires in listOf(false, true)) {
             val browser = Browser()

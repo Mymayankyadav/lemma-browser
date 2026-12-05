@@ -5,6 +5,8 @@ const lemmaPageMap = (() => {
   const MAX_INSPECTED = 12000;
   const MAX_SNAPSHOTS = 8;
   const MAX_SECRET_VALUES = 128;
+  const CROP_MOTION_KEYS = new Set(['opacity', 'transform', 'transformOrigin', 'translate', 'rotate', 'scale',
+    'offset', 'computedOffset', 'easing', 'composite']);
   const MAX_CREDENTIAL_NODES = 30000;
   const titleAttrRoles = new Set(['button', 'link', 'heading', 'option', 'summary', 'tab', 'menuitem']);
   const nativeRoles = {
@@ -728,11 +730,7 @@ const lemmaPageMap = (() => {
     const moving = new Set(animations.map(animation => animation.effect?.target));
     for (const animation of animations) {
       const effect = animation.effect;
-      // An opacity change cannot move the paint container or affect its layout.
-      // Other motion needs a stable frame before a capture can be proved.
-      if (!clip || effect?.target?.nodeType !== Node.ELEMENT_NODE || effect.pseudoElement || !effect.getKeyframes ||
-          !effect.getKeyframes().every(frame => Object.keys(frame).every(key =>
-            ['opacity', 'offset', 'computedOffset', 'easing', 'composite'].includes(key)))) return null;
+      if (!clip || effect?.target?.nodeType !== Node.ELEMENT_NODE || effect.pseudoElement || !effect.getKeyframes) return null;
       let contained = false;
       for (let boundary = parentOf(effect.target); boundary; boundary = parentOf(boundary)) {
         if (!paintContainedOutsideCrop(boundary, [], clip, view) || unboundedInk(boundary)) continue;
@@ -748,7 +746,9 @@ const lemmaPageMap = (() => {
           break;
         }
       }
-      if (!contained) return null;
+      // Transform and opacity changes stay within the fixed clip and do not resize it.
+      if (!contained || !effect.getKeyframes().every(frame =>
+        Object.keys(frame).every(key => CROP_MOTION_KEYS.has(key)))) return null;
     }
     for (const { node, frames, role, sensitive, privateInk } of nodes) {
       const text = node.nodeType === Node.TEXT_NODE;

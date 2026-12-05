@@ -5,14 +5,18 @@
   button { display: block; min-height: 38px; margin-bottom: 8px; }
   #category { position: fixed; right: 12px; bottom: 12px; margin: 0; contain: paint; overflow: clip; }
   #category::before { content: '✦ '; visibility: visible !important; }
-  #category span { animation: category-fade 15s infinite alternate; }
-  @keyframes category-fade { from { opacity: 1; } to { opacity: .6; } }
+  #category span { display: inline-block; animation: category-turn 15s infinite alternate; }
+  @keyframes category-turn {
+    from { opacity: 1; transform: rotate(0deg); }
+    to { opacity: .6; transform: rotate(360deg); }
+  }
 </style>
 <h1>Catalogue actions</h1><h2 id="category"><span>Library</span></h2>
 <button type="button" data-operation="allow">Send approved fixture</button>
 <button type="button" data-operation="allow-string">Send approved string fixture</button>
 <button type="button" data-operation="block">Send blocked fixture</button>
 <button type="button" data-operation="expire">Send expired fixture</button>
+<p id="confirmation-result" aria-live="polite"></p>
 <form action="/bf2-approval/form">
   <input type="hidden" name="run">
   <input type="hidden" name="query" value="fiction">
@@ -30,6 +34,10 @@
       const body = JSON.stringify({ item: 'lab book', quantity });
       fetch(`/bf2-approval/${operation}?run=${encodeURIComponent(run)}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+      }).then(response => response.text()).then(receipt => {
+        if (receipt === 'confirmation complete') {
+          document.querySelector('#confirmation-result').textContent = 'Confirmation finished';
+        }
       }).catch(() => {});
     });
   }

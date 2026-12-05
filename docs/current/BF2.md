@@ -2,7 +2,9 @@
 
 BF2 ships B12, B14 and B15 together. The branch started on B3 and merged
 `origin/main` after B3 (#6) merged. PR #11 incorporates Rework on `651e3b9`,
-`8ec9425` and `3657b2d`, including all six findings in the latest two verdicts.
+`8ec9425`, `3657b2d` and `7e746d8`. The latest continuation keeps visible text
+from transparent frames, proves crops beside contained rotation, and records
+an approved write while its confirmation response is still pending.
 
 The merge of `43d3133` retains B6's profile and tracking fixture routes beside
 the BF2 drive and approval routes. The Drive and held-request device fixtures
@@ -11,9 +13,9 @@ their own private sessions with the existing per-seat context ID.
 
 | Member | Done-line evidence |
 | --- | --- |
-| [B12](B12.md) | Chromium covers scoped redaction, equivalent foreground and background colors, hidden labels, closed disclosures, masked selects, address section metadata, split credentials, shadow DOM, frames and the size budget. The frame proof covers overflowing private paint in editable regions. |
+| [B12](B12.md) | Chromium covers scoped redaction, equivalent foreground and background colors, visible text in transparent frames, hidden labels, closed disclosures, masked selects, address section metadata, split credentials, shadow DOM and the size budget. The frame proof covers overflowing private paint in editable regions. |
 | [B14](B14.md) | The runner checks policy and the network guard around trusted Gecko input, audits outcomes and bounds the session to eight tabs. The local fixtures check live layout changes, pending frames, the tab-wide input lease and returning embedded input to the owner. The compiled Gecko fixture covers a verified same-origin frame target, retargeted release, duplicate option refs and pause on Gecko, toolbar and band input. |
-| [B15](B15.md) | Native LemmaTokens chrome includes the four band states, labelled outlines, an accessible handoff, consent origins, a guarded countdown sheet and editable setup. The approval proof is bound to the target crop and can exclude disjoint generated paint and contained opacity changes. Browser and native fixtures cover exact JSON scalar types and delivery accounting when the redirect is evaluated separately. The theme fixtures check screenshots and TalkBack labels. |
+| [B15](B15.md) | Native LemmaTokens chrome includes the four band states, labelled outlines, an accessible handoff, consent origins, a guarded countdown sheet and editable setup. The target crop proof covers disjoint generated paint and contained rotation. Browser and native fixtures cover exact JSON scalar types and record original delivery while a separately governed confirmation is pending. The theme fixtures check screenshots and TalkBack labels. |
 
 ## Verification
 

@@ -94,12 +94,14 @@ internal object Bf2HeldRequestFixture {
                 }
                 return instrumentation.onUi { checkNotNull(runner.state.approval) }
             }
-            fun observe(): String {
-                val connection = root.resolve("/bf2-approval/observed?run=$run").toURL().openConnection() as HttpURLConnection
+            fun fixtureRequest(operation: String, method: String = "GET"): String {
+                val connection = root.resolve("/bf2-approval/$operation?run=$run").toURL().openConnection() as HttpURLConnection
+                connection.requestMethod = method
                 connection.connectTimeout = 5_000
                 connection.readTimeout = 5_000
                 return try { connection.inputStream.bufferedReader().use { it.readText() } } finally { connection.disconnect() }
             }
+            fun observe() = fixtureRequest("observed")
             fun press(label: String) {
                 instrumentation.onUi { clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS) }
                 await("enabled $label button") {
@@ -117,6 +119,7 @@ internal object Bf2HeldRequestFixture {
                 views.any { it.contentDescription == value }
             }
 
+            check(fixtureRequest("hold-confirmation", "POST") == "holding")
             val allowed = click("Send approved fixture")
             val allowedRequest = approval(allowed)
             check(allowedRequest.context.target?.fields == listOf(
@@ -132,10 +135,19 @@ internal object Bf2HeldRequestFixture {
                 }
             }
             check(observe().isEmpty())
-            press("Allow this step once")
-            check(allowed.get(20, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
             val numberSent = """allow {"item":"lab book","quantity":2}""" + "\nconfirmation"
-            check(observe() == numberSent)
+            try {
+                press("Allow this step once")
+                await("the separately allowed confirmation with its body held") { observe() == numberSent }
+                check(allowed.get(5, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
+                check(audit.single().outcome == StepOutcome.APPLIED)
+            } finally {
+                check(fixtureRequest("release-confirmation", "POST") == "released")
+            }
+            await("the confirmation response after release") {
+                runCatching { instrumentation.onUi { browser.read() }.get(4, TimeUnit.SECONDS).data }
+                    .getOrNull()?.toString()?.contains("Confirmation finished") == true
+            }
 
             val stringWrite = click("Send approved string fixture")
             check(approval(stringWrite).context.target?.fields?.contains(
@@ -145,8 +157,10 @@ internal object Bf2HeldRequestFixture {
             press("Allow this step once")
             check(stringWrite.get(20, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
             val sent = numberSent + "\n" + """allow-string {"item":"lab book","quantity":"2"}"""
+            await("a separate policy decision for the refused confirmation") {
+                instrumentation.onUi { redirectChecks == listOf("/bf2-approval/confirmation", "/bf2-approval/blocked-confirmation") }
+            }
             check(observe() == sent)
-            check(redirectChecks == listOf("/bf2-approval/confirmation", "/bf2-approval/blocked-confirmation"))
 
             val blocked = click("Send blocked fixture")
             check(approval(blocked).context.target?.fields?.contains(

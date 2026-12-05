@@ -99,7 +99,7 @@ test('a JSON string value is distinct from its number in the exact fields', asyn
   }
 });
 
-test('a delivered 303 write stays delivered when a separate redirect policy denies the read', async t => {
+test('the 303 delivers the write before the separately governed confirmation completes', async t => {
   for (const allowRead of [true, false]) {
     const { request, arm, dispatch, click, events, sent } = fixture(t);
     await arm();
@@ -114,6 +114,8 @@ test('a delivered 303 write stays delivered when a separate redirect policy deni
 
     const destination = 'http://127.0.0.1:8765/bf2-approval/confirmation';
     events.redirect({ ...details, statusCode: 303, redirectUrl: destination });
+    assert.deepEqual(sent.shift(), { type: 'delivered', requestId: details.requestId });
+    assert.deepEqual(events.before(request({ url: destination, method: 'POST' })), { cancel: true });
     const followed = request({ url: destination, method: 'GET' });
     const pending = events.before(followed);
     assert.deepEqual(sent.shift(), { type: 'redirect', requestId: details.requestId, hop: 1,
@@ -122,9 +124,14 @@ test('a delivered 303 write stays delivered when a separate redirect policy deni
     assert.deepEqual(await pending, { cancel: !allowRead });
     if (allowRead) {
       assert.equal(events.headers(followed), undefined);
+      assert.deepEqual(sent, []);
+      // The confirmation response is still open while the tab can bind a new action.
+      const priorDisconnect = events.disconnect;
+      t.after(priorDisconnect);
+      await arm();
       events.completed(followed);
     } else events.error(followed);
-    assert.deepEqual(sent.shift(), { type: 'settled', requestId: details.requestId, sent: true });
+    assert.deepEqual(sent.shift(), { type: 'settled', requestId: details.requestId });
   }
 });
 
