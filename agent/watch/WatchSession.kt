@@ -173,20 +173,33 @@ class WatchSession(
             require(filters.size <= 64)
             val saved = filters.toList()
             val controller = runtime.webExtensionController
-            return controller.ensureBuiltIn("resource://android/assets/lemma-view/", EXTENSION_ID).then {
+            val result = GeckoResult<WebExtension>()
+            val main = Handler(Looper.getMainLooper())
+            controller.ensureBuiltIn("resource://android/assets/lemma-view/", EXTENSION_ID).then {
                 controller.setAllowedInPrivateBrowsing(checkNotNull(it), true)
-            }.map { installed ->
-                val extension = checkNotNull(installed)
-                extension.setMessageDelegate(object : WebExtension.MessageDelegate {
-                    override fun onMessage(nativeApp: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
-                        val request = message as? JSONObject ?: return null
-                        if (nativeApp != SETTINGS_APP || sender.webExtension.id != EXTENSION_ID || sender.session != null ||
-                            sender.environmentType != WebExtension.MessageSender.ENV_TYPE_EXTENSION || request.opt("type") != "read-filters"
-                        ) return null
-                        return GeckoResult.fromValue(JSONObject().put("filters", JSONArray(saved.map { it.toJson() })))
+            }.accept({ installed ->
+                main.post {
+                    try {
+                        val extension = checkNotNull(installed)
+                        extension.setMessageDelegate(SettingsDelegate(saved), SETTINGS_APP)
+                        result.complete(extension)
+                    } catch (failure: RuntimeException) {
+                        result.completeExceptionally(failure)
                     }
-                }, SETTINGS_APP)
-                extension
+                }
+            }, { failure ->
+                result.completeExceptionally(failure ?: IllegalStateException("Watch extension installation failed"))
+            })
+            return result
+        }
+
+        private class SettingsDelegate(private val filters: List<SavedWatchFilter>) : WebExtension.MessageDelegate {
+            override fun onMessage(nativeApp: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
+                val request = message as? JSONObject ?: return null
+                if (nativeApp != SETTINGS_APP || sender.webExtension.id != EXTENSION_ID || sender.session != null ||
+                    sender.environmentType != WebExtension.MessageSender.ENV_TYPE_EXTENSION || request.opt("type") != "read-filters"
+                ) return null
+                return GeckoResult.fromValue(JSONObject().put("filters", JSONArray(filters.map { it.toJson() })))
             }
         }
 
