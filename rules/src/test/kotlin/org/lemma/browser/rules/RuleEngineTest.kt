@@ -12,6 +12,7 @@ import java.util.Base64
 
 object RuleEngineTest {
     private const val NOW = 1_700_000_000L
+    private const val APPROVAL_KEY_ID = "approval-one"
     private val revision = "a".repeat(64)
     private val general = origin("https://general.fixture.invalid")
     private val reference = origin("https://reference.fixture.invalid")
@@ -22,17 +23,46 @@ object RuleEngineTest {
     private val defaults = RuleDefaults.bundled()
     private val engine = RuleEngine(defaults)
     private val clock = Clock.fixed(Instant.ofEpochSecond(NOW), ZoneOffset.UTC)
+    private val approvalKey = syntheticKey()
 
     @JvmStatic
     fun main(args: Array<String>) {
         PolicyMatrixTest.run()
+        stepBoundPasskey()
         scopeAndRequestRefusals()
         malformedConfiguration()
         configurationBounds()
         originBoundaries()
         phoneSignatures()
+        passkeyRelaxations()
         A5B11InteropTest.run()
-        println("B11 policy matrix, tightening property, defaults and phone signature tests passed")
+        println("Policy matrix, tightening, step binding, defaults and dual-signature tests passed")
+    }
+
+    private fun stepBoundPasskey() {
+        val passkeyEngine = RuleEngine(defaults, passkeyEnabled = true)
+        val request = fixture.copy(action = ActionClass.ORDER)
+        val summary = "abc".toByteArray()
+        val result = passkeyEngine.evaluateStep(request, summary)
+        check(result.decision == Decision.PASSKEY)
+        val binding = checkNotNull(result.passkey)
+        check(binding.action == ActionClass.ORDER && binding.origin == general)
+        check(binding.stepSummaryDigest == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        summary[0] = 'd'.code.toByte()
+        check(passkeyEngine.evaluateStep(request, summary).passkey?.stepSummaryDigest != binding.stepSummaryDigest)
+        check(passkeyEngine.evaluateStep(request.copy(origin = transaction), summary).passkey?.origin == transaction)
+        check(passkeyEngine.evaluateStep(request.copy(action = ActionClass.SEND), summary).passkey?.action == ActionClass.SEND)
+
+        check(passkeyEngine.evaluate(request) == Decision.BLOCKED)
+        for (blocked in listOf(
+            engine.evaluateStep(request, summary),
+            passkeyEngine.evaluateStep(request, null),
+            passkeyEngine.evaluateStep(request, ByteArray(0)),
+            passkeyEngine.evaluateStep(request.copy(preset = Preset.READ_ONLY), summary),
+            passkeyEngine.evaluateStep(request, summary, sessionRule = override(request, RuleScope.SESSION, Decision.BLOCKED)),
+        )) check(blocked.decision == Decision.BLOCKED && blocked.passkey == null)
+        val ordinary = passkeyEngine.evaluateStep(fixture, summary)
+        check(ordinary.decision == Decision.ASK_EVERY_TIME && ordinary.passkey == null)
     }
 
     private fun originBoundaries() {
@@ -105,8 +135,9 @@ object RuleEngineTest {
         check(RuleDefaults.parse(yaml).revision == defaults.revision)
         for (invalid in listOf(
             "",
-            yaml.replace("version: 1", "version: 2"),
-            yaml.replace("version: 1", "version: 01"),
+            yaml.replace("version: 2", "version: 3"),
+            yaml.replace("version: 2", "version: 02"),
+            yaml.replace("version: 2", "version: 1"),
             yaml.substringBefore("sites:\n"),
             yaml.replace("classDefaults:\n", "classDefaults:\nclassDefaults:\n"),
             yaml.replace("  read: session-only\n", ""),
@@ -121,7 +152,8 @@ object RuleEngineTest {
             yaml.replace("  read: session-only", "  read: session-only "),
             yaml.replace("  read: session-only", "   read: session-only"),
             yaml.replace("  read: session-only", "\tread: session-only"),
-            yaml.replace("  send: blocked", "  send: allow"),
+            yaml.replaceFirst("  send: passkey", "  send: allow"),
+            yaml.replaceFirst("  delete: passkey\n", ""),
             yaml.replace("  reference:", "  foreign:"),
             yaml.replace("  general:\n", "  general:\n  general:\n"),
             yaml.replace("  read-only:", "  permissive:"),
@@ -175,7 +207,8 @@ object RuleEngineTest {
     private fun phoneSignatures() {
         val phone = syntheticKey()
         val otherPhone = syntheticKey()
-        val authority = checkNotNull(PhoneAuthority.fromPinnedKey("owner-one", "phone-one", "key-one", phone.public.encoded))
+        val rulesAuthority = checkNotNull(PhoneAuthority.fromPinnedKey("owner-one", "phone-one", "key-one", phone.public.encoded))
+        val authority = checkNotNull(rulesAuthority.withPinnedPasskey(APPROVAL_KEY_ID, approvalKey.public.encoded))
         check(PhoneAuthority.fromPinnedKey("owner-one", "phone-one", "key-one", byteArrayOf(1, 2)) == null)
         check(PhoneAuthority.fromPinnedKey("owner-one", "phone-one", "key-one", syntheticKey("secp384r1").public.encoded) == null)
         check(PhoneAuthority.fromPinnedKey("", "phone-one", "key-one", phone.public.encoded) == null)
@@ -185,12 +218,15 @@ object RuleEngineTest {
         val proof = sign(statement, phone)
         check(signedEngine.evaluate(fixture, relaxation = proof) == Decision.ALLOW)
         check(RuleEngine(defaults, clock = clock).evaluate(fixture, relaxation = proof) == Decision.BLOCKED)
+        check(RuleEngine(defaults, rulesAuthority, clock).evaluate(fixture, relaxation = proof) == Decision.BLOCKED)
         for ((owner, device, keyId) in listOf(
             Triple("owner-two", "phone-one", "key-one"),
             Triple("owner-one", "phone-two", "key-one"),
             Triple("owner-one", "phone-one", "key-two"),
         )) {
-            val other = checkNotNull(PhoneAuthority.fromPinnedKey(owner, device, keyId, phone.public.encoded))
+            val other = PhoneAuthority.fromPinnedKey(owner, device, keyId, phone.public.encoded)
+                ?.withPinnedPasskey(APPROVAL_KEY_ID, approvalKey.public.encoded)
+            checkNotNull(other)
             check(RuleEngine(defaults, other, clock).evaluate(fixture, relaxation = proof) == Decision.BLOCKED)
         }
         check(signedEngine.evaluate(fixture) == Decision.ASK_EVERY_TIME)
@@ -205,6 +241,10 @@ object RuleEngineTest {
 
         val maxLease = sign(statement.copy(issuedAtEpochSecond = NOW, expiresAtEpochSecond = NOW + 300), phone)
         check(signedEngine.evaluate(fixture, relaxation = maxLease) == Decision.ALLOW)
+        for ((age, expected) in listOf(59L to Decision.ALLOW, 60L to Decision.BLOCKED)) {
+            val later = Clock.fixed(Instant.ofEpochSecond(NOW + age), ZoneOffset.UTC)
+            check(RuleEngine(defaults, authority, later).evaluate(fixture, relaxation = maxLease) == expected)
+        }
 
         for (wrongRequest in listOf(
             fixture.copy(ownerId = "owner-two"),
@@ -241,13 +281,21 @@ object RuleEngineTest {
             proof.copy(signatureBase64 = ""),
             proof.copy(signatureBase64 = "!".repeat(96)),
             proof.copy(signatureBase64 = Base64.getEncoder().encodeToString(ByteArray(70))),
+            proof.copy(passkeySignatureBase64 = null),
+            proof.copy(passkeySignatureBase64 = proof.signatureBase64),
+            proof.copy(passkeySignatureBase64 = signature(approvalKey, statement.signingBytes())),
+            proof.copy(passkeySignatureBase64 = signature(otherPhone, statement.approvalSigningBytes(APPROVAL_KEY_ID))),
+            proof.copy(passkeySignatureBase64 = signature(approvalKey, statement.approvalSigningBytes("wrong-key"))),
+            proof.copy(passkeySignatureBase64 = signature(approvalKey, statement.copy(to = Decision.SESSION_ONLY)
+                .approvalSigningBytes(APPROVAL_KEY_ID))),
         )) check(signedEngine.evaluate(fixture, relaxation = invalid) == Decision.BLOCKED)
 
-        for (fixed in listOf(ActionClass.SEND, ActionClass.ACCOUNT_CREATE, ActionClass.ORDER,
-            ActionClass.PAYMENT, ActionClass.SENSITIVE_INPUT)
-        ) {
+        check(rulesAuthority.withPinnedPasskey("key-one", approvalKey.public.encoded) == null)
+        check(rulesAuthority.withPinnedPasskey(APPROVAL_KEY_ID, phone.public.encoded) == null)
+        check(rulesAuthority.withPinnedPasskey(APPROVAL_KEY_ID, byteArrayOf(1, 2)) == null)
+        for (fixed in listOf(ActionClass.PAYMENT, ActionClass.SENSITIVE_INPUT)) {
             val fixedRequest = fixture.copy(action = fixed)
-            val attempted = sign(statement.copy(request = fixedRequest, from = Decision.BLOCKED), phone)
+            val attempted = sign(statement.copy(request = fixedRequest, from = Decision.BLOCKED, to = Decision.PASSKEY), phone)
             check(signedEngine.evaluate(fixedRequest, relaxation = attempted) == Decision.BLOCKED)
         }
 
@@ -264,6 +312,40 @@ object RuleEngineTest {
             "session-one", revision, defaults.revision, general.value, "form.submit", "standard",
             "ask-every-time", "allow", "1699999999", "1700000015", "",
         ))
+        check(statement.approvalSigningBytes(APPROVAL_KEY_ID).toString(Charsets.US_ASCII).split('\n') ==
+            listOf("org.lemma.browser.rules/class-relaxation-approval/v1", APPROVAL_KEY_ID) + bytes)
+        check(runCatching { statement.approvalSigningBytes("bad\nkey") }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    private fun passkeyRelaxations() {
+        val phone = syntheticKey()
+        val authority = checkNotNull(PhoneAuthority.fromPinnedKey("owner-one", "phone-one", "key-one", phone.public.encoded)
+            ?.withPinnedPasskey(APPROVAL_KEY_ID, approvalKey.public.encoded))
+        val summary = "Synthetic approval".toByteArray()
+        val actions = listOf(ActionClass.ORDER, ActionClass.SEND, ActionClass.ACCOUNT_CREATE, ActionClass.DELETE,
+            ActionClass.ACCOUNT_CHANGE, ActionClass.SECRET_FILL_CODE, ActionClass.SECRET_FILL_PASSWORD)
+        for (action in actions) {
+            val request = fixture.copy(action = action)
+            val restricted = RuleDefaults.parse(bundledYaml.replaceFirst("  ${action.wireName}: passkey", "  ${action.wireName}: blocked"))
+            val passkeyEngine = RuleEngine(restricted, authority, clock, passkeyEnabled = true)
+            val statement = RelaxationStatement("key-one", request, restricted.revision,
+                Decision.BLOCKED, Decision.PASSKEY, NOW - 1, NOW + 15)
+            val approved = sign(statement, phone)
+            check(passkeyEngine.evaluateStep(request, summary).decision == Decision.BLOCKED)
+            check(passkeyEngine.evaluateStep(request, summary, relaxation = approved).decision == Decision.PASSKEY)
+            for (preset in Preset.entries) {
+                for (site in listOf(general, reference)) {
+                    val scoped = request.copy(preset = preset, origin = site)
+                    val scopedStatement = statement.copy(request = scoped)
+                    val permitted = if (site == general && preset == Preset.STANDARD) Decision.PASSKEY else Decision.BLOCKED
+                    check(passkeyEngine.evaluateStep(scoped, summary, relaxation = sign(scopedStatement, phone)).decision == permitted)
+                    for (decision in listOf(Decision.ASK_EVERY_TIME, Decision.SESSION_ONLY, Decision.ALLOW)) {
+                        val refused = sign(scopedStatement.copy(to = decision), phone)
+                        check(passkeyEngine.evaluateStep(scoped, summary, relaxation = refused).decision == Decision.BLOCKED)
+                    }
+                }
+            }
+        }
     }
 
     private fun override(request: RuleRequest, scope: RuleScope, decision: Decision) = ScopedRule(
@@ -278,12 +360,16 @@ object RuleEngineTest {
         generateKeyPair()
     }
 
-    private fun sign(statement: RelaxationStatement, key: KeyPair): SignedRelaxation {
+    private fun sign(statement: RelaxationStatement, key: KeyPair): SignedRelaxation = SignedRelaxation(
+        statement, signature(key, statement.signingBytes()), signature(approvalKey, statement.approvalSigningBytes(APPROVAL_KEY_ID)),
+    )
+
+    private fun signature(key: KeyPair, bytes: ByteArray): String {
         val signature = Signature.getInstance("SHA256withECDSA").run {
             initSign(key.private)
-            update(statement.signingBytes())
+            update(bytes)
             sign()
         }
-        return SignedRelaxation(statement, Base64.getEncoder().encodeToString(signature))
+        return Base64.getEncoder().encodeToString(signature)
     }
 }
