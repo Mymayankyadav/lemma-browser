@@ -15,6 +15,7 @@ import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.inputmethod.InputMethodManager
@@ -196,14 +197,20 @@ internal class B3OwnerProbe private constructor(
     }
 
     private fun attachToView() {
-        view = checkNotNull(findGeckoView(activity.window.decorView))
+        val catalogueView = checkNotNull(findGeckoView(activity.window.decorView))
+        val parent = catalogueView.parent as ViewGroup
+        val index = parent.indexOfChild(catalogueView)
+        val layout = catalogueView.layoutParams
+        view = GeckoView(activity)
         session = PersonalRuntimeFixture.openPrivateProbeSession(activity)
-        // MainActivity owns the detached catalogue session and closes it on destruction.
-        view.releaseSession()
+        // Give the probe its own input target. The catalogue's view and session still belong to MainActivity.
         view.setSession(session)
+        parent.removeViewAt(index)
+        parent.addView(view, index, layout)
         check(view.session === session && session.settings.usePrivateMode) {
             "B3 must measure an attached private session"
         }
+        check(view.requestFocus()) { "Could not focus the owned probe view" }
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 closePort()
@@ -541,6 +548,7 @@ internal class B3OwnerProbe private constructor(
         val active = prepared.port
         val keyboard = checkNotNull(activity.getSystemService(InputMethodManager::class.java))
         val deadline = SystemClock.elapsedRealtime() + WAIT_MS
+        var lastState = "no editor response"
         while (SystemClock.elapsedRealtime() < deadline) {
             val commit = requestProbe(active, "authorize-editor", maxOf(1L, deadline - SystemClock.elapsedRealtime())) { answer ->
                 if (!touches.observedSingleGesture(true, prepared.local, downTime)) {
@@ -548,6 +556,7 @@ internal class B3OwnerProbe private constructor(
                 }
                 check(answer.getString("kind") == "editor-checked")
                 val state = answer.getString("state")
+                lastState = state
                 editorAuthorized = state == "allowed"
                 if (state == "pending") return@requestProbe null
                 if (!editorAuthorized) throw MeasurementRefused(EDITOR_CHANGED)
@@ -566,7 +575,11 @@ internal class B3OwnerProbe private constructor(
             }
             SystemClock.sleep(80)
         }
-        throw MeasurementRefused("The selected plain editor did not become ready after touch")
+        val input = instrumentation.onUi {
+            "viewFocused=${view.isFocused}, imeActive=${keyboard.isActive(view)}, " +
+                "acceptingText=${keyboard.isAcceptingText}"
+        }
+        throw MeasurementRefused("The selected plain editor did not become ready after touch ($lastState, $input)")
     }
 
     private fun sendFixtureWindowTap(downTime: Long, point: PointF) {

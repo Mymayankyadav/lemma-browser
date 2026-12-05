@@ -665,7 +665,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         assertTrue("Private book did not render", tabControl("Sample book record", false, 15_000));
         clickTabControl("Private tab 1");
         assertTrue("Private switch did not reattach the catalogue", tabControl("Lemma browser fixture", false, 15_000));
+        assertTrue("Private tray did not report two tabs before close", tabControl("2 tabs", false, 15_000));
         clickTabControl("Close Private tab 2");
+        // The private activity renders in a different process from the instrumentation runner.
+        assertTrue("Private tray did not report one tab after close", tabControl("1 tab", false, 15_000));
+        assertTrue("The remaining private tab was not shown", tabControl("Private tab 1", false, 15_000));
         assertFalse("Closed private tab remained visible", tabControl("Private tab 2", false, 500));
         clickTabControl("Close Private tab 1");
         assertTrue("Last private close did not return to personal", tabControl("Personal tab 1", false, 15_000));
