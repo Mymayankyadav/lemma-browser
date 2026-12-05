@@ -245,22 +245,78 @@ const lemmaPageMap = (() => {
     return rect && rect[2] + window.scrollX > 0 && rect[3] + window.scrollY > 0 ? rect : null;
   }
 
+  function redacts(value, secrets) {
+    return pagePrivacy.clean(value, secrets, 8192) !== pagePrivacy.plain(value);
+  }
+
+  function paintedLineMasks(positioned, secrets, mask) {
+    // Flex and grid items can have block display while their glyphs form one
+    // reading line. Check actual neighbouring boxes across DOM flows as well.
+    positioned.sort((a, b) => a.rect[1] - b.rect[1] || a.rect[0] - b.rect[0]);
+    let row = [];
+    let anchor;
+    const finishRow = () => {
+      row.sort((a, b) => a.rect[0] - b.rect[0]);
+      let segment = [];
+      let previous;
+      const finishSegment = () => {
+        if (segment.length < 2) return;
+        const length = segment.reduce((sum, item) => sum + item.node.data.length, 0);
+        if (length > 8192) {
+          segment.forEach(item => mask(item.run));
+          return;
+        }
+        const fragments = segment.map(item => item.node.data);
+        if (redacts(fragments.join(''), secrets) || redacts(fragments.join(' '), secrets) ||
+            redacts(fragments.reverse().join(''), secrets)) {
+          segment.forEach(item => mask(item.run));
+        }
+      };
+      for (const item of row) {
+        const distance = previous && item.rect[0] - previous.rect[2];
+        const tolerance = Math.min(item.rect[3] - item.rect[1], previous ? previous.rect[3] - previous.rect[1] : 0) / 4;
+        if (previous && distance > Math.max(2, tolerance)) {
+          finishSegment();
+          segment = [];
+        }
+        segment.push(item);
+        previous = item;
+      }
+      finishSegment();
+    };
+    for (const item of positioned) {
+      const [ , top, , bottom] = item.rect;
+      const overlaps = anchor && Math.min(anchor[3], bottom) - Math.max(anchor[1], top) >=
+        Math.min(anchor[3] - anchor[1], bottom - top) / 2;
+      if (!overlaps) {
+        finishRow();
+        row = [];
+        anchor = item.rect;
+      }
+      row.push(item);
+    }
+    finishRow();
+  }
+
   function renderedRuns(nodes, secrets, pixels = false, partial = false) {
     const byNode = new WeakMap();
     const maskedElements = new WeakSet();
     const flows = new WeakMap();
+    const positioned = [];
     let run;
-    const finish = () => {
-      if (!run) return;
-      const raw = run.parts.join('');
-      run.masked ||= pagePrivacy.clean(raw, secrets, 8192) !== pagePrivacy.plain(raw);
-      if (!run.masked) return;
-      for (const node of run.nodes) {
+    const mask = (entry) => {
+      if (entry.marked) return;
+      entry.masked = true;
+      entry.marked = true;
+      for (const node of entry.nodes) {
         for (let parent = parentOf(node); parent; parent = parentOf(parent)) {
           maskedElements.add(parent);
-          if (parent === run.flow) break;
+          if (parent === entry.flow) break;
         }
       }
+    };
+    const finish = () => {
+      if (run && (run.masked || redacts(run.parts.join(''), secrets))) mask(run);
     };
 
     for (const item of nodes) {
@@ -285,6 +341,7 @@ const lemmaPageMap = (() => {
       }
       run.nodes.push(node);
       byNode.set(node, run);
+      if (box && pagePrivacy.plain(node.data)) positioned.push({ node, rect: box, run });
       if (!run.masked) {
         run.length += node.data.length;
         if (run.length > 8192) run.masked = true;
@@ -293,6 +350,7 @@ const lemmaPageMap = (() => {
     }
     if (partial && run) run.masked = true;
     finish();
+    paintedLineMasks(positioned, secrets, mask);
     return { byNode, maskedElements };
   }
 
@@ -519,7 +577,7 @@ const lemmaPageMap = (() => {
 
   function labelRedacts(element, secrets) {
     const label = visibleLabel(element, true);
-    return pagePrivacy.plain(label) !== pagePrivacy.clean(label, secrets, 8192);
+    return redacts(label, secrets);
   }
 
   function screenshotMask() {

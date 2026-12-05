@@ -147,6 +147,10 @@ test('map labels and ordinary inline text share the correct privacy boundaries',
       <label for="query">Search query</label><label for="query" style="visibility:hidden">Private query</label>
       <input id="query" type="search">
       <input type="password" value="FixtureRunPass">
+      <input autocomplete="one-time-code" value="629471">
+      <div style="display:flex;width:max-content;font-family:monospace">
+        <span id="flex-prefix">629</span><span id="flex-suffix">471</span>
+      </div>
       <p>Before <span role="region" id="fragment">FixtureRun</span><strong id="suffix">Pass</strong> after</p>
       <p>Browse <span>this</span> <strong>catalogue</strong></p>`,
   }, [mockPort, ...scripts]);
@@ -157,13 +161,13 @@ test('map labels and ordinary inline text share the correct privacy boundaries',
   const text = page.elements.filter(entry => entry.role === 'text').map(entry => entry.name);
   assert.ok(text.includes('Browse this catalogue'));
   assert.ok(text.includes('••••'));
-  assert.doesNotMatch(JSON.stringify(page.elements), /FixtureRun|\bPass\b|Private label|Private query/);
+  assert.doesNotMatch(JSON.stringify(page.elements), /FixtureRun|\bPass\b|\b629\b|\b471\b|Private label|Private query/);
   const fragment = page.elements.find(entry => entry.role === 'region');
   const scoped = await browser.evaluate(`call('read', {scope:'element', element:${JSON.stringify(fragment.ref)},
     snapshot:${JSON.stringify(page.id)}}).data`, true);
   assert.ok(scoped.elements.some(entry => entry.role === 'text' && entry.name === '••••'));
   const mask = await browser.evaluate("call('screenshot-mask', {}).data", true);
-  const points = await browser.evaluate(`['fragment', 'suffix'].map(id => {
+  const points = await browser.evaluate(`['fragment', 'suffix', 'flex-prefix', 'flex-suffix'].map(id => {
     const rect = document.getElementById(id).getBoundingClientRect();
     return [(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2];
   })`);
