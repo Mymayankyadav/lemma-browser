@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: MPL-2.0
+def sourceFiles = { File directory ->
+    fileTree(directory) {
+        include '**/src/*/**/*.kt', '**/src/*/**/*.java'
+        exclude '**/build/**', '**/.gradle/**', '**/.git/**'
+    }
+}
+
+def lookupHost = 'browser-core/src/main/java/org/lemma/browser/core/LookupPrototypeLease.kt'
+def lookupService = 'browser-core/src/debug/java/org/lemma/browser/core/LookupPrototypeService.kt'
+def lookupLifecycleFixture = 'browser-core/src/debug/java/org/lemma/browser/core/LookupPrototypeLifecycleFixture.kt'
+def lookupAdapters = [lookupHost, lookupService, lookupLifecycleFixture]
+def foregroundReference = /\b(?:ProfileManager|BrowserPage|StrictPrivateEntry|PersonalRuntimeFixture|(?:open|get)?(?:Personal|Private)|PERSONAL|PRIVATE|PRIVATE_PROCESS|isPrivateProcess|confirmPrivateFixtureBlock)\b|"(?:personal|private)"|`(?:personal|private)`/
+def engineReference = /\b(?:BrowserRuntime|GeckoRuntime(?:Settings)?|GeckoSession(?:Settings)?|GeckoView)\b|org\.mozilla\.geckoview\b/
+
+def classify = { String path, String source ->
+    def directories = path.tokenize('/')
+    def sourceSet = directories[directories.indexOf('src') + 1]
+    // Android's test source sets include derived names such as androidTestDemoRelease.
+    if (sourceSet ==~ /(?:androidTest|testFixtures|test)(?:[A-Z].*)?/) {
+        return 'exclude test'
+    }
+
+    // Java translates Unicode escapes before tokenizing identifiers and strings.
+    source = source.replaceAll(/\\u+([0-9a-fA-F]{4})/) { escape, digits ->
+        Character.toString(Integer.parseInt(digits, 16))
+    }
+
+    if (path in lookupAdapters) {
+        def forbidden = source =~ foregroundReference
+        if (forbidden.find()) {
+            return "deny ${forbidden.group()}"
+        }
+        // The host may check its thread and process. The debug adapters can use Gecko.
+        def engineUse = path == lookupHost
+            ? source.replaceAll(/\bBrowserRuntime\s*\.\s*(?:requireUiThread|isPersonalProcess)\s*(?=\()/, '') =~ engineReference
+            : source =~ /\bBrowserRuntime\b/
+        return engineUse.find() ? "deny ${engineUse.group()}" : 'allow adapter'
+    }
+
+    def packageLine = source =~ /(?m)^[ \t]*package[ \t]+([`\w]+(?:[ \t]*\.[ \t]*[`\w]+)*)/
+    def packageParts = packageLine.find() ? packageLine.group(1).tokenize('.').collect {
+        it.trim().replace('`', '')
+    } : []
+    def lookupFile = directories.last().toLowerCase(Locale.ROOT).contains('lookup')
+    if (lookupFile || (directories + packageParts).any { it == 'lookup' || it == 'lookups' }) {
+        def forbidden = source =~ /${foregroundReference}|${engineReference}|\bBrowserProfile\b/
+        if (forbidden.find()) {
+            return "deny ${forbidden.group()}"
+        }
+    }
+    return 'allow'
+}
+
+def scan = { File directory ->
+    sourceFiles(directory).files.collectEntries { file ->
+        def path = directory.toPath().relativize(file.toPath()).toString().replace('\\', '/')
+        [(path): classify(path, file.getText('UTF-8'))]
+    }.sort()
+}
+
+def fixtures = file('src/test/lookup-lint')
+def expectations = new File(fixtures, 'expected.txt')
+def testLookupProfileLint = tasks.register('testLookupProfileLint') {
+    group = 'verification'
+    description = 'Check lookup lint against synthetic source-set fixtures.'
+    inputs.files(sourceFiles(fixtures), expectations)
+    doLast {
+        def expected = expectations.readLines('UTF-8').findAll { it }.sort()
+        def actual = scan(fixtures).collect { path, result -> "${path} ${result}".toString() }
+        if (actual != expected) {
+            throw new GradleException("Unexpected lookup lint fixture results.\nExpected: ${expected}\nActual: ${actual}")
+        }
+
+        def adapterFixtures = [
+            [lookupHost, 'BrowserRuntime.requireUiThread(); BrowserRuntime.isPersonalProcess(context); BrowserProfile.lookup("ai:fixture")', 'allow adapter'],
+            [lookupService, 'val session: GeckoSession; val runtime: GeckoRuntime; BrowserProfile.lookup("ai:fixture")', 'allow adapter'],
+            [lookupLifecycleFixture, 'val session: GeckoSession', 'allow adapter'],
+            [lookupHost, 'BrowserProfile.Personal', 'deny Personal'],
+            [lookupHost, 'BrowserProfile.Companion.getPersonal()', 'deny getPersonal'],
+            [lookupService, 'import example.BrowserProfile.Private as Chosen', 'deny Private'],
+            [lookupService, 'BrowserProfile.Companion.getPrivate()', 'deny getPrivate'],
+            [lookupLifecycleFixture, 'val id = "personal"', 'deny "personal"'],
+            [lookupService, 'val id = `personal`', 'deny `personal`'],
+            [lookupHost, 'ProfileManager(context)', 'deny ProfileManager'],
+            [lookupService, 'openPrivate(context)', 'deny openPrivate'],
+            [lookupHost, 'import example.StrictPrivateEntry as HostEntry', 'deny StrictPrivateEntry'],
+            [lookupHost, 'import example.PersonalRuntimeFixture as Foreground', 'deny PersonalRuntimeFixture'],
+            [lookupService, 'PersonalRuntimeFixture.openPrivateProbeSession(context)', 'deny PersonalRuntimeFixture'],
+            [lookupHost, 'BrowserRuntime.open(context, profile)', 'deny BrowserRuntime'],
+            [lookupService, 'import example.BrowserRuntime as Foreground', 'deny BrowserRuntime'],
+            [lookupHost, 'val engine: GeckoRuntime', 'deny GeckoRuntime'],
+            [lookupService, 'val id = "personal"', 'deny "personal"'],
+            [lookupHost, 'val id = "private"', 'deny "private"'],
+            [lookupService, 'BrowserProfile.lookup("ai:personal")', 'allow adapter'],
+            ['browser-core/src/demoRelease/kotlin/lookup/LookupPrototypeService.kt', 'val session: GeckoSession', 'deny GeckoSession'],
+        ]
+        adapterFixtures.each { path, source, result ->
+            def observed = classify(path, source)
+            if (observed != result) {
+                throw new GradleException("Lookup lint fixture ${path} expected ${result}, got ${observed} for ${source}")
+            }
+        }
+    }
+}
+
+def lintLookupProfiles = tasks.register('lintLookupProfiles') {
+    group = 'verification'
+    description = 'Enforce the lookup-only browser profile boundary in production sources.'
+    dependsOn testLookupProfileLint
+    inputs.files(sourceFiles(rootProject.projectDir))
+    doLast {
+        def results = scan(rootProject.projectDir)
+        def missingAdapters = lookupAdapters - results.keySet()
+        if (missingAdapters) {
+            throw new GradleException("Lookup adapters missing from production scan: ${missingAdapters.join(', ')}")
+        }
+        def failures = results.findAll { path, result ->
+            result.startsWith('deny ')
+        }.collect { path, result ->
+            "${path} references ${result.substring(5)}"
+        }
+        if (failures) {
+            throw new GradleException("Lookup sources must keep to AI profiles and permitted engine access:\n" + failures.join('\n'))
+        }
+        if (lookupAdapters.any { results[it] != 'allow adapter' }) {
+            throw new GradleException('Lookup adapters must be classified by the production scan')
+        }
+        logger.lifecycle("Lookup profile lint checked production adapters: ${lookupAdapters.join(', ')}")
+    }
+}
+
+tasks.matching { it.name in ['check', 'lint', 'lintDebug', 'lintRelease'] }.configureEach {
+    dependsOn lintLookupProfiles
+}

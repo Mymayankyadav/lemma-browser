@@ -23,8 +23,8 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONObject
+import org.lemma.browser.core.PersonalRuntimeFixture
 import org.mozilla.geckoview.GeckoResult
-import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.ChoicePrompt
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse
@@ -153,8 +153,7 @@ internal class B3OwnerProbe private constructor(
     private var fixtureReport: JSONObject? = null
 
     private fun useProbe(exercise: B3OwnerProbe.() -> Unit) {
-        val runtime = instrumentation.onUi { GeckoRuntime.getDefault(activity.applicationContext) }
-        val controller = runtime.webExtensionController
+        val controller = instrumentation.onUi { PersonalRuntimeFixture.webExtensionController(activity) }
         val extension = awaitExtension(STARTUP_MS) {
             controller.ensureBuiltIn("resource://android/assets/b3-probe/", EXTENSION_ID)
         }
@@ -171,22 +170,40 @@ internal class B3OwnerProbe private constructor(
             exercise()
         } finally {
             try {
-                instrumentation.onUi {
-                    if (::session.isInitialized) {
-                        closePort()
-                        session.webExtensionController.setMessageDelegate(extension, null, NATIVE_APP)
-                        activity.finish()
-                    }
-                }
+                instrumentation.onUi { closeProbe(extension) }
             } finally {
                 awaitExtension { controller.uninstall(extension) }
             }
         }
     }
 
+    private fun closeProbe(extension: WebExtension) {
+        if (!::session.isInitialized) return
+        try {
+            closePort()
+            session.webExtensionController.setMessageDelegate(extension, null, NATIVE_APP)
+        } finally {
+            try {
+                if (view.session === session) view.releaseSession()
+            } finally {
+                try {
+                    session.close()
+                } finally {
+                    activity.finish()
+                }
+            }
+        }
+    }
+
     private fun attachToView() {
         view = checkNotNull(findGeckoView(activity.window.decorView))
-        session = checkNotNull(view.session)
+        session = PersonalRuntimeFixture.openPrivateProbeSession(activity)
+        // MainActivity owns the detached catalogue session and closes it on destruction.
+        view.releaseSession()
+        view.setSession(session)
+        check(view.session === session && session.settings.usePrivateMode) {
+            "B3 must measure an attached private session"
+        }
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 closePort()
