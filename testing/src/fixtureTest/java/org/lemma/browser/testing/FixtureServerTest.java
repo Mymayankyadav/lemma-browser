@@ -45,6 +45,9 @@ public final class FixtureServerTest {
             require(book.body().contains("href=\"index.html\""), "relative catalogue link");
             requirePackagedFixture(client, port, "/b3-input.html");
             requirePackagedFixture(client, port, "/b3-probe-regressions.html");
+            requirePackagedFixture(client, port, "/bf2-input.html");
+            requirePackagedFixture(client, port, "/bf2-input-frame.html");
+            requirePackagedFixture(client, port, "/bf2-approval.html");
             require(get(client, port, "/missing.html").statusCode() == 404, "missing route status");
             require(get(client, port, "/ready/more").statusCode() == 404, "readiness route matches exactly");
 
