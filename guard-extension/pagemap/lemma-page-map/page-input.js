@@ -20,9 +20,10 @@ const lemmaPageInput = (() => {
     for (const frame of active.item.frames) docs.push(frame.contentDocument);
     if (docs.some(doc => !doc?.lemmaInputBoundary)) return false;
     const reject = () => { active.gestureRevoked = true; };
-    const checks = docs.map(doc => doc.lemmaInputBoundary.arm(event => {
+    active.disarm = document.lemmaInputBoundary.arm((event, doc) => {
+      if (active.gestureRevoked || doc !== owner) return false;
       const item = map.currentTarget(active.options.ref, active.options.snapshot);
-      if (active.gestureRevoked || doc !== owner || item?.node !== active.item.node) return false;
+      if (item?.node !== active.item.node) return false;
       const view = map.viewport();
       const rect = map.viewportRect(item.node, item.frames, view);
       if (!rect || rect.some((value, index) => value !== proof.rect[index]) || !validHit(item, rect, view)) return false;
@@ -33,8 +34,7 @@ const lemmaPageInput = (() => {
           '[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"]')) return false;
       }
       return false;
-    }, reject));
-    active.disarm = () => checks.forEach(disarm => disarm());
+    }, reject);
     return true;
   }
 

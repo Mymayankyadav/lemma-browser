@@ -150,6 +150,48 @@ test('a live input fence stops a replaced hit before page capture listeners or c
   assert.deepEqual(await call('input-effect', ticket), { effective: false });
 });
 
+test('the input fence covers a sibling frame loaded after validation and permits a verified frame target', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><button style="position:fixed;left:40px;top:40px;width:160px;height:42px">Verified control</button>`,
+    '/frame': `<!doctype html><button style="width:100%;height:80px">Frame control</button>
+      <script>
+        window.trustedEvents = [];
+        for (const type of ['pointerdown','mousedown','click']) {
+          window.addEventListener(type, e => { if (e.isTrusted) trustedEvents.push(type); }, true);
+        }
+      </script>`,
+  }, scripts);
+  await browser.load('/');
+  const call = (name, args) => browser.evaluate(`lemmaPageInput.handle(${JSON.stringify(name)}, ${JSON.stringify(args)})`, true);
+  async function validate(name) {
+    const map = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+    const target = map.elements.find(entry => entry.name === name);
+    const { ticket } = await call('input-prepare', { action: 'click', ref: target.ref, snapshot: map.id });
+    return { ticket, proof: await call('input-validate', { ticket }) };
+  }
+  async function tap({ rect: [left, top, right, bottom] }) {
+    const point = { button: 'left', x: (left + right) / 2, y: (top + bottom) / 2, clickCount: 1 };
+    await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+    await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+  }
+  const top = await validate('Verified control');
+  await browser.evaluate(`new Promise(resolve => {
+    const frame = document.createElement('iframe');
+    frame.src = '/frame';
+    frame.style.cssText = 'position:fixed;left:36px;top:30px;width:175px;height:110px;z-index:1;border:0';
+    frame.onload = resolve;
+    document.body.append(frame);
+  })`);
+  await tap(top.proof);
+  const frameEvents = () => browser.evaluate("document.querySelector('iframe').contentWindow.trustedEvents");
+  assert.deepEqual(await frameEvents(), []);
+  assert.equal(await call('input-hit', { ticket: top.ticket }), null);
+  const framed = await validate('Frame control');
+  await tap(framed.proof);
+  assert.deepEqual(await frameEvents(), ['pointerdown', 'mousedown', 'click']);
+  assert.deepEqual(await call('input-effect', { ticket: framed.ticket }), { effective: true });
+});
+
 test('approval proofs show actual hidden payload controls and revoke on a hidden nonce change', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><form action="/submit" method="post">
