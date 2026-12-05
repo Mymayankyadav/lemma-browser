@@ -20,7 +20,7 @@ pluginManagement {
         }
         maven {
             name = 'KotlinPluginCentral'
-            url = uri('https://repo1.maven.org/maven2')
+            url = uri('https://repo.maven.apache.org/maven2')
             content {
                 includeModule 'org.jetbrains.kotlin', 'kotlin-gradle-plugin'
             }

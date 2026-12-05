@@ -1,2 +1,16 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application>
+        <activity
+            android:name="org.lemma.browser.core.StrictPrivateHostActivity"
+            android:enabled="@bool/lemma_strict_private_entry_enabled"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:process=":lemma_private" />
+        <service
+            android:name="org.lemma.browser.guard.GuardedDocumentService"
+            android:exported="false"
+            android:process=":lemma_recipe" />
+    </application>
+</manifest>
