@@ -4,7 +4,21 @@
     <string name="ask_claude">Ask Claude</string>
     <string name="ask_chatgpt">Ask ChatGPT</string>
     <string name="ask_open_failed">Could not open the chat app.</string>
+    <string name="ask_attached_chat">Ask attached chat</string>
+    <string name="ask_answer_title">Chat answer</string>
+    <string name="ask_waiting">Waiting for the attached chat…</string>
+    <string name="ask_chat_unavailable">The attached chat is unavailable.</string>
+    <string name="ask_send_failed">Could not send your question.</string>
+    <string name="ask_pin">Pin</string>
+    <string name="ask_unpin">Unpin</string>
+    <string name="ask_copy">Copy</string>
+    <string name="ask_dismiss">Dismiss</string>
+    <string name="ask_pinned_answers">Pinned answers</string>
+    <string name="ask_no_pinned_answers">No pinned answers yet.</string>
+    <string name="ask_pin_failed">Could not update pinned answers.</string>
     <item name="ask_actions" type="id" />
     <item name="ask_claude" type="id" />
     <item name="ask_chatgpt" type="id" />
+    <item name="ask_attached" type="id" />
+    <item name="ask_answer" type="id" />
 </resources>

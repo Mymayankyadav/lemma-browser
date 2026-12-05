@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.ask
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.util.AtomicFile
+import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONObject
+import org.lemma.browser.shell.R
+import org.lemma.browser.shell.webAddress
+import java.io.File
+import java.io.FileNotFoundException
+import java.util.concurrent.Executors
+
+internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit) {
+    private val activity = activity
+    private val ui = Handler(Looper.getMainLooper())
+    private val pins = PinnedAnswers(activity.applicationContext)
+    private var attachment: Attachment? = null
+    private var version = 0L
+    private var busy = false
+    private var closed = false
+    private var pinList: AlertDialog? = null
+
+    val view = AskAnswerPanel(activity, openSource)
+
+    private class Attachment(val chat: AskChatTransport) {
+        var answers: AutoCloseable? = null
+    }
+
+    fun attach(chat: AskChatTransport?) {
+        if (closed || chat === attachment?.chat) return
+        val previous = attachment
+        val current = chat?.let(::Attachment)
+        attachment = current
+        busy = false
+        version++
+        view.hide()
+        runCatching { previous?.answers?.close() }
+        if (current != null) {
+            current.answers = try {
+                current.chat.observeSay { answer ->
+                    ui.post {
+                        if (attachment === current) cleanAnswer(answer)?.let(::show)
+                    }
+                }
+            } catch (_: RuntimeException) {
+                view.showStatus(R.string.ask_chat_unavailable)
+                null
+            }
+        }
+    }
+
+    fun send(question: String): Boolean {
+        val current = attachment ?: return false
+        if (busy || current.answers == null) return false
+        val event = ownerMessage(current.chat.sessionId, AddressBarInput.Ask(question)) ?: return false
+        busy = true
+        val request = ++version
+        view.showStatus(R.string.ask_waiting)
+        val complete = { ok: Boolean ->
+            ui.post {
+                if (attachment === current) {
+                    busy = false
+                    if (!ok && version == request) view.showStatus(R.string.ask_send_failed)
+                }
+            }
+            Unit
+        }
+        try {
+            current.chat.sendOwnerMessage(event, complete)
+        } catch (_: RuntimeException) {
+            complete(false)
+        }
+        return true
+    }
+
+    fun showPins() {
+        pins.run(PinnedAnswers::list) { result ->
+            if (closed || activity.isFinishing) return@run
+            val answers = result.getOrElse { pinError(); return@run }
+            pinList?.dismiss()
+            pinList = AlertDialog.Builder(activity)
+                .setTitle(R.string.ask_pinned_answers)
+                .apply {
+                    if (answers.isEmpty()) setMessage(R.string.ask_no_pinned_answers)
+                    else setItems(answers.map { it.title?.takeIf(String::isNotBlank) ?: it.say.take(90) }.toTypedArray()) { _, which ->
+                        show(answers[which])
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+    }
+
+    private fun show(answer: AskSayAnswer) {
+        val shown = ++version
+        view.show(answer, false) { togglePin(answer, shown) }
+        pins.run({ answer in list() }) { result ->
+            if (!closed && version == shown && view.isShown && result.getOrDefault(false)) {
+                view.show(answer, true) { togglePin(answer, shown) }
+            }
+        }
+    }
+
+    private fun togglePin(answer: AskSayAnswer, shown: Long) {
+        pins.run({ toggle(answer) }) { result ->
+            if (closed) return@run
+            val pinned = result.getOrElse { pinError(); return@run }
+            if (version == shown && view.isShown) view.show(answer, pinned) { togglePin(answer, shown) }
+        }
+    }
+
+    private fun pinError() = Toast.makeText(activity, R.string.ask_pin_failed, Toast.LENGTH_SHORT).show()
+
+    fun close() {
+        attach(null)
+        closed = true
+        pinList?.dismiss()
+        pinList = null
+        view.hide()
+    }
+}
+
+internal fun cleanAnswer(answer: AskSayAnswer): AskSayAnswer? {
+    val body = answer.say.trim().takeIf { it.isNotEmpty() && it.codePointCount(0, it.length) <= 2000 } ?: return null
+    val sources = answer.sources.asSequence().mapNotNull { source ->
+        val label = source.label.trim().take(160).takeIf(String::isNotBlank) ?: return@mapNotNull null
+        val address = source.address?.takeIf { it.length <= 8192 }?.let(::webAddress)?.toASCIIString()
+        AskSource(label, address)
+    }.distinct().take(8).toList()
+    return AskSayAnswer(body, sources, answer.title?.trim()?.take(120)?.takeIf(String::isNotBlank))
+}
+
+private class PinnedAnswers(context: Context) {
+    private val file = AtomicFile(File(context.noBackupFilesDir, "lemma-pinned-answers.v1.json"))
+
+    fun list(): List<AskSayAnswer> {
+        val data = try { JSONArray(String(file.readFully(), Charsets.UTF_8)) }
+        catch (_: FileNotFoundException) { return emptyList() }
+        return (0 until data.length()).map { index ->
+            val answer = data.getJSONObject(index)
+            val sourceArray = answer.getJSONArray("sources")
+            val sources = (0 until sourceArray.length()).map {
+                val source = sourceArray.getJSONObject(it)
+                AskSource(source.getString("label"), source.optString("address").takeIf(String::isNotEmpty))
+            }
+            AskSayAnswer(answer.getString("say"), sources, answer.optString("title").takeIf(String::isNotEmpty))
+        }
+    }
+
+    fun toggle(answer: AskSayAnswer): Boolean {
+        val before = list()
+        val added = answer !in before
+        val after = if (added) listOf(answer) + before else before - answer
+        val json = JSONArray(after.map { entry ->
+            JSONObject().put("say", entry.say).put("title", entry.title.orEmpty()).put("sources", JSONArray(
+                entry.sources.map { JSONObject().put("label", it.label).put("address", it.address.orEmpty()) },
+            ))
+        })
+        val output = file.startWrite()
+        try {
+            output.write(json.toString().toByteArray(Charsets.UTF_8))
+            file.finishWrite(output)
+        } catch (error: Exception) {
+            file.failWrite(output)
+            throw error
+        }
+        return added
+    }
+
+    fun <T> run(operation: PinnedAnswers.() -> T, result: (Result<T>) -> Unit) {
+        disk.execute {
+            val outcome = runCatching { operation() }
+            ui.post { result(outcome) }
+        }
+    }
+
+    companion object {
+        private val disk = Executors.newSingleThreadExecutor()
+        private val ui = Handler(Looper.getMainLooper())
+    }
+}

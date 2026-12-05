@@ -197,6 +197,57 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         });
     }
 
+    public void testB18AskProvidersScreenshot() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.edit(activity, "Which orchid is blue?"));
+            assertTrue(tabControl("Ask Claude", false, 5_000));
+            assertTrue(tabControl("Ask ChatGPT", false, 5_000));
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.snapshot(activity, false));
+        });
+    }
+
+    public void testB18AttachedAnswerScreenshotPinCopyAndDetach() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            var chat = new Bf1AskFixtures.FakeChat();
+            getInstrumentation().runOnMainSync(() -> {
+                Bf1AskFixtures.attach(activity, chat);
+                Bf1AskFixtures.edit(activity, "Which orchid is blue?");
+            });
+            assertFalse(tabControl("Ask Claude", false, 500));
+            clickTabControl("Ask attached chat");
+            var event = chat.takeMessage();
+            assertEquals("synthetic-watch-session", event.getSessionId());
+            assertEquals("owner_message", event.getKind());
+            assertEquals("Which orchid is blue?", event.getPayload().getText());
+
+            String title = "Fixture orchid answer " + Long.toString(SystemClock.elapsedRealtime());
+            String answer = "Compare the nursery's blue cultivars with your saved notes.";
+            chat.answer(new org.lemma.browser.shell.ask.AskSayAnswer(answer, List.of(
+                    new org.lemma.browser.shell.ask.AskSource("Fixture nursery", CATALOGUE + "book.html"),
+                    new org.lemma.browser.shell.ask.AskSource("Orchid memory", null)), title));
+            assertTrue(tabControl(title, false, 10_000));
+            assertTrue(tabControl("Fixture nursery", false, 5_000));
+            assertTrue(tabControl("Orchid memory", false, 5_000));
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.snapshot(activity, true));
+            clickTabControl("Copy");
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.assertClipboard(activity, answer));
+            clickTabControl("Pin");
+            assertTrue(tabControl("Unpin", false, 5_000));
+            clickTabControl("Dismiss");
+            clickPageMenu("Pinned answers");
+            clickTabControl(title);
+            assertTrue(tabControl("Unpin", false, 5_000));
+            clickTabControl("Unpin");
+            assertTrue(tabControl("Pin", false, 5_000));
+
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.attach(activity, null));
+            assertEquals(1, chat.getClosed().get());
+            chat.answer(new org.lemma.browser.shell.ask.AskSayAnswer("Late fixture answer", List.of(), null));
+            getInstrumentation().waitForIdleSync();
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.assertPanelHidden(activity));
+        });
+    }
+
     public void testB7SignInPopupReturnsToRetainedOpener() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             enterAddress(activity, CATALOGUE + "b7-opener.html");

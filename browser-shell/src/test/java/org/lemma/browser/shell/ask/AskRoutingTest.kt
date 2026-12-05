@@ -2,6 +2,7 @@
 package org.lemma.browser.shell.ask
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class AskRoutingTest {
@@ -30,5 +31,25 @@ class AskRoutingTest {
         val encoded = "Mars%20%26%20Venus%3F%20%2B%20caf%C3%A9%20%23%F0%9F%8C%BF"
         assertEquals("https://claude.ai/new?q=$encoded", AskProvider.CLAUDE.draft(prompt))
         assertEquals("https://chatgpt.com/?hints=search&q=$encoded", AskProvider.CHATGPT.draft(prompt))
+    }
+
+    @Test fun attachedQuestionsBecomeOwnerMessageRows() {
+        val event = ownerMessage("fixture-chat", addressBarInput("Which orchid is blue?"))!!
+        assertEquals("fixture-chat", event.sessionId)
+        assertEquals("owner_message", event.kind)
+        assertEquals(OwnerMessagePayload("Which orchid is blue?"), event.payload)
+        assertNull(ownerMessage("fixture-chat", addressBarInput("https://example.invalid")))
+    }
+
+    @Test fun sayAnswersCarryDisplayableSourcesWithoutLaunchingUntrustedUris() {
+        val answer = cleanAnswer(AskSayAnswer(" Compare the blue cultivars. ", listOf(
+            AskSource("Nursery", "https://example.invalid/"),
+            AskSource("Favourite flowers"),
+            AskSource("Fixture note", "javascript:alert(1)"),
+        )))!!
+        assertEquals("Compare the blue cultivars.", answer.say)
+        assertEquals(listOf(AskSource("Nursery", "https://example.invalid/"), AskSource("Favourite flowers"),
+            AskSource("Fixture note")), answer.sources)
+        assertNull(cleanAnswer(AskSayAnswer(" ")))
     }
 }
