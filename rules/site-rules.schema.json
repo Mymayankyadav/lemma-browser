@@ -1,10 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Lemma Browser B11 site rules defaults",
+  "title": "Lemma Browser site rules defaults",
   "type": "object",
   "properties": {
     "version": {
-      "const": 1
+      "enum": [
+        1,
+        2
+      ]
     },
     "classDefaults": {
       "$ref": "#/$defs/decisionTable"
@@ -77,6 +80,7 @@
     "decision": {
       "enum": [
         "blocked",
+        "passkey",
         "ask-every-time",
         "session-only",
         "allow"
@@ -110,16 +114,28 @@
           "const": "blocked"
         },
         "send": {
-          "const": "blocked"
+          "$ref": "#/$defs/passkeyDecision"
         },
         "account.create": {
-          "const": "blocked"
+          "$ref": "#/$defs/passkeyDecision"
         },
         "order": {
-          "const": "blocked"
+          "$ref": "#/$defs/passkeyDecision"
         },
         "payment": {
           "const": "blocked"
+        },
+        "delete": {
+          "$ref": "#/$defs/passkeyDecision"
+        },
+        "account.change": {
+          "$ref": "#/$defs/passkeyDecision"
+        },
+        "secret.fill.code": {
+          "$ref": "#/$defs/passkeyDecision"
+        },
+        "secret.fill.password": {
+          "$ref": "#/$defs/passkeyDecision"
         }
       },
       "required": [
@@ -137,6 +153,109 @@
         "payment"
       ],
       "additionalProperties": false
+    },
+    "passkeyDecision": {
+      "enum": [
+        "blocked",
+        "passkey"
+      ]
+    },
+    "version1Table": {
+      "propertyNames": {
+        "not": {
+          "enum": [
+            "delete",
+            "account.change",
+            "secret.fill.code",
+            "secret.fill.password"
+          ]
+        }
+      },
+      "additionalProperties": {
+        "not": {
+          "const": "passkey"
+        }
+      }
+    },
+    "version2Table": {
+      "required": [
+        "delete",
+        "account.change",
+        "secret.fill.code",
+        "secret.fill.password"
+      ]
+    }
+  },
+  "if": {
+    "properties": {
+      "version": {
+        "const": 1
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "classDefaults": {
+        "$ref": "#/$defs/version1Table"
+      },
+      "groups": {
+        "additionalProperties": {
+          "$ref": "#/$defs/version1Table"
+        }
+      },
+      "presets": {
+        "patternProperties": {
+          "^": {
+            "$ref": "#/$defs/version1Table"
+          }
+        }
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "classDefaults": {
+        "$ref": "#/$defs/version2Table"
+      },
+      "groups": {
+        "additionalProperties": {
+          "$ref": "#/$defs/version2Table"
+        }
+      },
+      "presets": {
+        "patternProperties": {
+          "^": {
+            "$ref": "#/$defs/version2Table"
+          }
+        },
+        "properties": {
+          "read-only": {
+            "properties": {
+              "send": {
+                "const": "blocked"
+              },
+              "account.create": {
+                "const": "blocked"
+              },
+              "order": {
+                "const": "blocked"
+              },
+              "delete": {
+                "const": "blocked"
+              },
+              "account.change": {
+                "const": "blocked"
+              },
+              "secret.fill.code": {
+                "const": "blocked"
+              },
+              "secret.fill.password": {
+                "const": "blocked"
+              }
+            }
+          }
+        }
+      }
     }
   }
 }
