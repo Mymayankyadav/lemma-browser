@@ -80,6 +80,7 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
   assert.equal(await browser.evaluate("document.querySelector('#check').checked"), true);
 
   const { node, snapshot } = await awaitRef('Section');
+  assert.deepEqual(node.options.map(option => option.name), ['Red', 'Green']);
   const green = node.options.find(option => option.name === 'Green');
   const select = await call('input-prepare', { action: 'select', snapshot, ref: node.ref, option: green.ref });
   assert.equal(select.choice, 'Green');
@@ -90,4 +91,37 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
   const download = await prepare('Download fixture', 'download');
   assert.equal(download.eligible, true);
   assert.match(download.destination, /\/bf2-download\.txt$/);
+});
+
+test('approval proofs show actual hidden payload controls and revoke on a hidden nonce change', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><form action="/submit" method="post">
+      <input type="hidden" name="quantity" value="2">
+      <input type="hidden" name="nonce" value="FixtureNonce">
+      <button name="intent" value="add">Review item</button>
+    </form><a href="/submit">Ordinary link</a>`,
+  }, scripts);
+  await browser.load('/');
+  const page = await browser.evaluate("lemmaPageMap.read({scope: 'viewport'})", true);
+  const button = page.elements.find(entry => entry.name === 'Review item');
+  const link = page.elements.find(entry => entry.name === 'Ordinary link');
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)},${JSON.stringify(options)})`, true,
+  );
+  const options = { snapshot: page.id, ref: button.ref, action: 'click' };
+  const prepared = await call('input-prepare', options);
+  assert.equal(prepared.eligible, true);
+  assert.deepEqual(prepared.form.fields, [
+    { name: 'quantity', value: '2', masked: false },
+    { name: 'nonce', value: '••••', masked: true },
+    { name: 'intent', value: 'add', masked: false },
+  ]);
+  assert.equal(JSON.stringify(prepared).includes('FixtureNonce'), false);
+  await browser.evaluate("document.querySelector('[name=nonce]').value = 'DifferentNonce'");
+  assert.equal(await call('input-validate', { ticket: prepared.ticket }), null);
+  const current = await call('input-prepare', options);
+  await browser.evaluate("document.querySelector('[name=quantity]').value = '5'");
+  assert.equal(await call('input-validate', { ticket: current.ticket }), null);
+  const arbitrary = await call('input-prepare', { snapshot: page.id, ref: link.ref, action: 'download' });
+  assert.equal(arbitrary.eligible, false);
 });

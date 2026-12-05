@@ -23,19 +23,21 @@ data class DriveRuleInputs(
 class DriveRulePolicy(
     private val engine: RuleEngine,
     private val inputs: (Origin, ActionClass) -> DriveRuleInputs?,
-    private val classifyClick: (StepTarget) -> ActionClass?,
+    private val classifyTarget: (StepTarget) -> ActionClass?,
 ) : DrivePolicy {
     override fun evaluate(context: StepContext): StepPermission {
         val target = context.target
-        val action = when (context.step.kind) {
+        val classified = target?.let(classifyTarget)
+        val veto = classified?.takeIf { it.permanentlyBlocked || it == ActionClass.SIGN_IN || it == ActionClass.UPLOAD }
+        val action = veto ?: when (context.step.kind) {
             StepKind.TYPE, StepKind.SELECT, StepKind.CHECK -> ActionClass.FIELD_EDIT
-            StepKind.DOWNLOAD -> ActionClass.DOWNLOAD
+            StepKind.DOWNLOAD -> if (target?.downloadTarget == true && classified == ActionClass.DOWNLOAD) {
+                ActionClass.DOWNLOAD
+            } else return StepPermission.Block
             StepKind.SCROLL, StepKind.READ_MAP -> ActionClass.READ
             StepKind.CLICK -> {
-                if (target == null) return StepPermission.Block
-                val classified = classifyClick(target) ?: return StepPermission.Block
+                if (target == null || classified == null) return StepPermission.Block
                 when {
-                    classified.permanentlyBlocked || classified == ActionClass.SIGN_IN || classified == ActionClass.UPLOAD -> classified
                     !target.previewComplete -> return StepPermission.Block
                     target.formMethod != null -> ActionClass.FORM_SUBMIT
                     target.destination != null && classified == ActionClass.READ -> ActionClass.NAVIGATE

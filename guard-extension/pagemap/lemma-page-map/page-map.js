@@ -73,7 +73,7 @@ const lemmaPageMap = (() => {
     return (element.shadowRoot ?? element).childNodes;
   }
 
-  function scan(root, frames, limit = MAX_INSPECTED) {
+  function scan(root, frames, limit = MAX_INSPECTED, includeNamedText = false) {
     const nodes = [];
     const secrets = new Set();
     const stack = [{ children: [root][Symbol.iterator](), frames, textOwner: false }];
@@ -90,12 +90,12 @@ const lemmaPageMap = (() => {
       inspected++;
       const node = next.value;
       if (node.nodeType === Node.TEXT_NODE) {
-        if (!branch.textOwner) nodes.push({ node, frames: branch.frames });
+        if (includeNamedText || !branch.textOwner) nodes.push({ node, frames: branch.frames });
         continue;
       }
       if (node.nodeType !== Node.ELEMENT_NODE) continue;
       const sensitive = pagePrivacy.sensitive(node);
-      if (sensitive || node.type === 'hidden' && node.localName === 'input') {
+      if (sensitive || node.type === 'hidden' && node.localName === 'input' && pagePrivacy.sensitiveMarker(node)) {
         const secret = pagePrivacy.secretValue(node);
         if (secret && !secrets.has(secret)) {
           if (secrets.size < MAX_SECRET_VALUES) secrets.add(secret);
@@ -199,7 +199,10 @@ const lemmaPageMap = (() => {
     const parts = [];
     for (let index = 0, text = walker.nextNode(); text && index < 48; index++, text = walker.nextNode()) {
       const parent = parentOf(text);
-      if (parent && !hiddenAncestry(parent) && !pagePrivacy.editable(parent) && boundsFor(text)?.width > 0) {
+      const visible = parent && !hiddenAncestry(parent) && !pagePrivacy.editable(parent)
+        ? clippedBounds(text, [], false) : null;
+      const window = text.ownerDocument.defaultView;
+      if (visible && visible[2] + window.scrollX > 0 && visible[3] + window.scrollY > 0) {
         parts.push(pagePrivacy.plain(text.data).slice(0, 160));
       }
     }
@@ -221,6 +224,15 @@ const lemmaPageMap = (() => {
   function refFor(node) {
     if (!nodeRefs.has(node)) nodeRefs.set(node, 'e' + (++refSequence));
     return nodeRefs.get(node);
+  }
+
+  function visibleOptions(select) {
+    const options = [];
+    for (let index = 0; index < Math.min(select.options.length, 256) && options.length < 24; index++) {
+      const option = select.options[index];
+      if (!hiddenAncestry(option)) options.push(option);
+    }
+    return options;
   }
 
   function describe(item, secrets) {
@@ -247,7 +259,7 @@ const lemmaPageMap = (() => {
     if (node.localName === 'input' || node.localName === 'button') entry.type = node.type;
     if (sensitive) entry.value = pagePrivacy.MASK;
     if (node.localName === 'select') {
-      entry.options = Array.from(node.options).slice(0, 24).map(option => ({
+      entry.options = visibleOptions(node).map(option => ({
         ref: refFor(option), name: pagePrivacy.clean(option.label, secrets, 80),
         selected: option.selected, disabled: option.matches(':disabled'),
       }));
@@ -317,8 +329,8 @@ const lemmaPageMap = (() => {
       map.elements.push(entry);
       targets.set(entry.ref, item);
       if (entry.options) {
-        for (const [index, option] of entry.options.entries()) {
-          targets.set(option.ref, { node: item.node.options[index], frames: item.frames });
+        for (const option of visibleOptions(item.node)) {
+          targets.set(refFor(option), { node: option, frames: item.frames });
         }
       }
     }
@@ -338,7 +350,7 @@ const lemmaPageMap = (() => {
   }
 
   function screenshotMask() {
-    const { nodes, secrets, limited, redactionOverflow } = scan(document.documentElement, []);
+    const { nodes, secrets, limited, redactionOverflow } = scan(document.documentElement, [], MAX_INSPECTED, true);
     if (limited || redactionOverflow) return null;
     const view = viewport();
     const rectangles = [];
@@ -354,5 +366,9 @@ const lemmaPageMap = (() => {
     return { view, rectangles };
   }
 
-  return { read, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, nameOf, scan, parentOf };
+  function retire() {
+    snapshots.clear();
+  }
+
+  return { read, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, nameOf, scan, parentOf, retire };
 })();

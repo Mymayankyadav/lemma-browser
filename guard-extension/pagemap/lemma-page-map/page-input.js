@@ -59,6 +59,7 @@ const lemmaPageInput = (() => {
     const uri = endpoint(node.hasAttribute('formaction') ? node.formAction : form.action, node.baseURI);
     const method = node.hasAttribute('formmethod') ? node.formMethod : form.method;
     const fields = [];
+    const exact = [];
     let complete = Boolean(uri) && ['get', 'post'].includes(method) && node.type !== 'image';
     let sensitive = false;
     for (const field of form.elements) {
@@ -74,21 +75,25 @@ const lemmaPageInput = (() => {
       if (!name) complete = false;
       const isSensitive = pagePrivacy.sensitive(field);
       sensitive ||= isSensitive;
-      const masked = isSensitive || field.type === 'hidden';
+      const masked = isSensitive || field.type === 'hidden' && pagePrivacy.sensitiveMarker(field);
       const values = field.localName === 'select'
         ? Array.from(field.selectedOptions).filter(option => !option.matches(':disabled')).map(option => option.value)
         : [field.value];
       for (const value of values) {
-        if (fields.length >= 40) {
+        if (fields.length >= 40 || field.name.length > 160 || value.length > 4096) {
           complete = false;
           break;
         }
         const clean = masked ? pagePrivacy.MASK : pagePrivacy.clean(value, secrets, 512);
         if (!masked && (clean !== value || name !== field.name)) complete = false;
         fields.push({ name, value: clean, masked });
+        exact.push([field.name, value]);
       }
     }
-    return { uri, method, fields, complete, sensitive };
+    return {
+      preview: { uri, method, fields, complete, sensitive },
+      proof: [exact, node.getAttribute('formenctype') ?? form.enctype],
+    };
   }
 
   function inspect(item, options) {
@@ -103,10 +108,12 @@ const lemmaPageInput = (() => {
     const role = map.roleOf(node);
     const { secrets, redactionOverflow } = map.scan(document.documentElement, []);
     if (redactionOverflow) return null;
-    const form = submission(node, secrets);
+    const submit = submission(node, secrets);
+    const form = submit?.preview ?? null;
     let eligible = false;
     let choice = null;
     let already = false;
+    const downloadTarget = node.matches('a[href][download]');
     switch (options.action) {
       case 'click':
         eligible = ['button', 'link', 'checkbox', 'radio', 'summary', 'switch', 'tab', 'menuitem'].includes(role) ||
@@ -133,7 +140,7 @@ const lemmaPageInput = (() => {
         already = eligible && node.checked === options.checked;
         break;
       case 'download':
-        eligible = node.matches('a[href]') && Boolean(endpoint(node.href, node.baseURI));
+        eligible = downloadTarget && Boolean(endpoint(node.href, node.baseURI));
         break;
       default:
         return null;
@@ -144,11 +151,11 @@ const lemmaPageInput = (() => {
       options.action === 'type' && Array.from(node.form?.elements ?? []).some(pagePrivacy.sensitive);
     const description = {
       role, name: map.nameOf(node, role, initial, secrets), type, sensitive, eligible: eligible && !sensitive,
-      destination, form, rect, view, choice, already,
+      destination, form, rect, view, choice, already, downloadTarget,
     };
     // These values are compared in the isolated world. The text typed by the owner is never sent.
     const proof = JSON.stringify([
-      description, node.getAttribute('target'), node.getAttribute('formtarget'),
+      description, submit?.proof, node.getAttribute('target'), node.getAttribute('formtarget'),
       node.getAttribute('autocomplete'), node.getAttribute('inputmode'), node.getAttribute('readonly'),
       type === 'checkbox' || type === 'radio' ? node.checked : null,
     ]);
@@ -237,5 +244,5 @@ const lemmaPageInput = (() => {
     }
     return null;
   }
-  return { handle };
+  return { handle, retire: clear };
 })();

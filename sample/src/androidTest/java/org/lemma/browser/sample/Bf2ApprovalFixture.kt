@@ -32,7 +32,8 @@ internal object Bf2ApprovalFixture {
                     eraseColor(palette.statusSuccess.toInt())
                 })
             }, { CompletableFuture.completedFuture(RectF(70f, 95f, 260f, 150f)) })
-            chrome.setBrowserView(View(activity).apply { setBackgroundColor(palette.surfacePage.toInt()) })
+            val page = View(activity).apply { setBackgroundColor(palette.surfacePage.toInt()) }
+            chrome.setBrowserView(page)
             activity.setContentView(chrome)
             val sessionEnd = 1_800_000L
             val task = "Compare fixture catalogue entries"
@@ -46,6 +47,7 @@ internal object Bf2ApprovalFixture {
 
             chrome.update(DriveState(DriveMode.DRIVING), "Claude", task, sessionEnd)
             screenshotHas(chrome, palette.trustAiSubtle, palette.trustAi)
+            val drivingPageHeight = page.height
             check(chrome.text("Claude is driving") != null)
             check(chrome.control("Take over browsing").createAccessibilityNodeInfo().isClickable)
             check(chrome.control("Stop Claude's drive session").createAccessibilityNodeInfo().isClickable)
@@ -56,6 +58,7 @@ internal object Bf2ApprovalFixture {
 
             chrome.update(DriveState(DriveMode.WAITING_FOR_YOU, approval = approval), "Claude", task, sessionEnd)
             screenshotHas(chrome, palette.surfaceOverlay, palette.statusSuccess, palette.actionBg)
+            check(page.height == drivingPageHeight) { "The approval moved the Gecko viewport" }
             check(chrome.text("Waiting for you") != null)
             val block = chrome.control("Block this step")
             val allow = chrome.control("Allow this step once")

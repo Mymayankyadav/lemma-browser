@@ -19,7 +19,6 @@ import org.lemma.browser.agent.GuardLease
 import org.lemma.browser.agent.MappedPage
 import org.lemma.browser.agent.PageRead
 import org.lemma.browser.agent.PauseReason
-import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepRunner
@@ -58,7 +57,7 @@ class GeckoDriveSeat(
     private var expiry: AutoCloseable? = null
     private var client = ""
     private var task = ""
-    private class Read(val context: StepContext, val state: DriveState) {
+    private class Read(val binding: GeckoDriveBrowser.ReadBinding, val state: DriveState) {
         val reply = CompletableFuture<MappedPage>()
         var lease: GuardLease? = null
         var deadline: AutoCloseable? = null
@@ -97,19 +96,21 @@ class GeckoDriveSeat(
         if (reading == null) runner.run(steps) else failed("A page map is in progress")
 
     fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> {
-        val context = browser.readContext()
-        if (context == null || reading != null || !runner.canRead(context)) return failed("Drive cannot read this page")
-        val job = Read(context, runner.state)
+        val binding = browser.readBinding()
+        if (binding == null || reading != null || !runner.canRead(binding.context)) return failed("Drive cannot read this page")
+        val job = Read(binding, runner.state)
         reading = job
         job.deadline = scheduler.after(15_000) { completeRead(job, null) }
         try {
-            guard.arm(context).deliver { lease, error ->
-                if (reading !== job || error != null || lease == null) {
+            guard.arm(binding.context).deliver { lease, error ->
+                if (reading !== job || error != null || lease == null ||
+                    browser.readBinding() != binding || !runner.canRead(binding.context)
+                ) {
                     runCatching { lease?.cancel() }
                     completeRead(job, null)
                 } else {
                     job.lease = lease
-                    browser.read(request).deliver { page, failure ->
+                    browser.read(binding, request).deliver { page, failure ->
                         if (reading !== job || failure != null || page == null) {
                             page?.screenshot?.recycle()
                             completeRead(job, null)
@@ -147,9 +148,9 @@ class GeckoDriveSeat(
         }
         reading = null
         job.deadline?.close()
-        val context = job.context
-        val current = browser.readContext()
-        val allowed = page != null && job.state === runner.state && current == context && runner.canRead(context)
+        val context = job.binding.context
+        val allowed = page != null && job.state === runner.state &&
+            browser.readBinding() == job.binding && runner.canRead(context)
         if (!allowed) {
             page?.screenshot?.recycle()
             runCatching { job.lease?.cancel() }

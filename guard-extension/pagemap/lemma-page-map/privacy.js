@@ -4,7 +4,7 @@ const pagePrivacy = (() => {
   const MASK = '••••';
   const sensitiveAutocomplete = /^(?:username|email|current-password|new-password|one-time-code|cc-[a-z-]+|transaction-amount)$/;
   const autocompleteFields = /^(?:on|off|name|honorific-(?:prefix|suffix)|(?:given|additional|family)-name|nickname|organization(?:-title)?|street-address|address-line[1-3]|address-level[1-4]|country(?:-name)?|postal-code|language|bday(?:-day|-month|-year)?|sex|url|photo|tel(?:-[a-z-]+)?|email|impp|webauthn|shipping|billing|home|work|mobile|fax|pager)$/;
-  const credentialMarker = /(?:^|[^a-z0-9])(?:pass(?:word|phrase|code|key)|passwd|otp|pin|cv[cvn]|cvc|cid|pan|(?:one.?time|verification|2fa|mfa|security|access|auth(?:entication)?|confirmation)\s*(?:code|number|token|pin)|(?:cc|credit|debit|payment|card)\s*(?:num(?:ber)?|no|expiry|expiration|code|holder|cvc|cvv|month|year)|(?:credit\s*card|debit\s*card|user\s*name|login|secret|api\s*key|private\s*key|token|upi\s*(?:id|pin)))(?:$|[^a-z0-9])/i;
+  const credentialMarker = /(?:^|[^a-z0-9])(?:pass(?:word|phrase|code|key)|passwd|otp|pin|cv[cvn]|cvc|cid|pan|(?:one.?time|verification|2fa|mfa|security|access|auth(?:entication)?|confirmation)\s*(?:code|number|token|pin)|(?:cc|credit|debit|payment|card)\s*(?:num(?:ber)?|no|expiry|expiration|code|holder|cvc|cvv|month|year)|(?:credit\s*card|debit\s*card|user\s*name|login|secret|csrf|xsrf|nonce|authenticity|api\s*key|private\s*key|token|upi\s*(?:id|pin)))(?:$|[^a-z0-9])/i;
   const cardNumber = /(?:^|(?<=[^\d]))(?:\d[ -]?){12,18}\d(?![ -]?\d)/g;
   const invisible = /[\p{Cf}\p{Cc}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u2800\u3164\ufe00-\ufe0f\uffa0]/gu;
 
@@ -31,8 +31,7 @@ const pagePrivacy = (() => {
       .map(id => root.getElementById?.(id)).filter(Boolean);
   }
 
-  function sensitive(element) {
-    if (!editable(element)) return false;
+  function sensitiveMarker(element) {
     if (['password', 'file'].includes(element.type) || declaredAutocomplete(element).some(token => sensitiveAutocomplete.test(token))) {
       return true;
     }
@@ -40,6 +39,10 @@ const pagePrivacy = (() => {
     for (const label of [...(element.labels ?? []), ...referencedLabels(element)]) labels.push(label.textContent);
     return labels.some(label => credentialMarker.test(plain(label?.replace(/([a-z\d])([A-Z])/g, '$1 $2')
       .replace(/[_-]/g, ' '))));
+  }
+
+  function sensitive(element) {
+    return editable(element) && sensitiveMarker(element);
   }
 
   function secretValue(element) {
@@ -63,5 +66,5 @@ const pagePrivacy = (() => {
     }
   }
 
-  return { MASK, clean, plain, declaredAutocomplete, editable, referencedLabels, sensitive, safeUrl, secretValue };
+  return { MASK, clean, plain, declaredAutocomplete, editable, referencedLabels, sensitive, sensitiveMarker, safeUrl, secretValue };
 })();

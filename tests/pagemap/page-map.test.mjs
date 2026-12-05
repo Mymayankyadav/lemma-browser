@@ -5,14 +5,15 @@ import test from 'node:test';
 import { fixtureBrowser } from '../browser-fixture.mjs';
 
 const assetRoot = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
-const scripts = await Promise.all(['privacy.js', 'page-map.js', 'bridge.js'].map(
+const scripts = await Promise.all(['privacy.js', 'page-map.js', 'page-input.js', 'bridge.js'].map(
   file => readFile(new URL(file, assetRoot), 'utf8'),
 ));
 const mockPort = `
   let listener, response;
   const browser = { runtime: { connectNative(app) {
     if (app !== 'lemma.page_map') throw new Error('Bad channel');
-    return { onMessage: { addListener(callback) { listener = callback; } }, postMessage(value) { response = value; } };
+    return { onMessage: { addListener(callback) { listener = callback; } },
+      onDisconnect: { addListener() {} }, postMessage(value) { response = value; }, disconnect() {} };
   } } };
   function call(operation, options) {
     response = undefined;
@@ -53,7 +54,7 @@ test('page maps redact fields and hidden text, traverse frames and shadows, and 
   const sensitive = map.elements.filter(entry => entry.value === '••••');
   assert.equal(sensitive.length, 6);
   assert.ok(sensitive.every(entry => entry.name === 'Sensitive field' && entry.states.filled));
-  for (const name of ['Fallback title', 'Shadow result', 'Inside frame', 'Below the viewport']) {
+  for (const name of ['Fallback title', 'Clipped label fallback', 'Shadow result', 'Inside frame', 'Below the viewport']) {
     assert.ok(map.elements.some(entry => entry.name === name), name);
   }
   assert.ok(map.elements.some(entry => entry.role === 'frame' && entry.opaque));
@@ -74,6 +75,12 @@ test('page maps redact fields and hidden text, traverse frames and shadows, and 
   const mask = await browser.evaluate("call('screenshot-mask', {}).data", true);
   assert.ok(mask.rectangles.length >= 8);
   assert.ok(mask.rectangles.every(rect => rect.length === 4 && rect.every(Number.isFinite)));
+  const echo = await browser.evaluate(`(() => {
+    const rect = document.querySelector('#echo-button').getBoundingClientRect();
+    return [(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2];
+  })()`);
+  assert.ok(mask.rectangles.some(([left, top, right, bottom]) =>
+    left <= echo[0] && top <= echo[1] && right >= echo[0] && bottom >= echo[1]), 'masked button label');
 });
 
 test('large pages and large deltas stay within the serialized map budget', { timeout: 30_000 }, async t => {

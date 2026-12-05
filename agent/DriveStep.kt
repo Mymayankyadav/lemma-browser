@@ -50,6 +50,7 @@ data class StepTarget(
     val previewComplete: Boolean,
     val rect: TargetRect,
     val choiceLabel: String? = null,
+    val downloadTarget: Boolean = false,
 )
 
 data class StepContext(

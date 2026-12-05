@@ -11,7 +11,8 @@
 <p style="opacity:0">TransparentSecret</p>
 <span class="sr-only" id="hidden-label">ClippedSecret</span>
 <span aria-hidden="true">AriaSecret</span>
-<div class="clip"><span>OverflowSecret</span></div>
+<div class="clip"><span id="overflow-label">OverflowSecret</span></div>
+<button aria-labelledby="overflow-label">Clipped label fallback</button>
 <div aria-live="polite" id="delta">Initial state</div>
 <form action="/submit?token=opaque-query" method="post">
   <button id="pay" formaction="/review">Go&#8203; to review</button>
@@ -23,6 +24,7 @@
   <input type="hidden" name="token" value="FixtureToken">
   <input type="checkbox" checked aria-label="Remember list">
 </form>
+<button id="echo-button">FixturePass</button>
 <p>Duplicate FixturePass and 675431 and 4111 1111 1111 1111.</p>
 <button aria-labelledby="hidden-label">Fallback title</button>
 <div id="host"></div>

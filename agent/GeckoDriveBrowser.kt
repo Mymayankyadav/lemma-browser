@@ -44,6 +44,7 @@ class GeckoDriveBrowser(
         var uri: URI? = null
         var title = ""
         var navigation = 0L
+        var location = 0L
         var loading = false
         var loaded = false
         var history: GeckoSession.HistoryDelegate.HistoryList? = null
@@ -74,11 +75,13 @@ class GeckoDriveBrowser(
     private val profile = "lemma-drive-${UUID.randomUUID()}"
     private var tabSequence = 0
     private var activeId: String? = null
+    private var seatEpoch = 0L
     private var editor: GeckoSession? = null
     private var textCommit: AtomicBoolean? = null
     private var touch: Touch? = null
     private var choiceCleanup: (() -> Unit)? = null
     private var download: Download? = null
+    private var elementOperation: Any? = null
     private var closed = false
 
     /** Open the owner's initial page before Drive starts. Subsequent command loads use StepRunner. */
@@ -88,21 +91,32 @@ class GeckoDriveBrowser(
         tab.session.loadUri(uri.toASCIIString())
     }
 
-    internal fun readContext(): StepContext? = tabs[activeId]?.let { tab ->
-        tab.uri?.takeIf { isAvailable() && !tab.loading && allowsUri(it) }?.let {
-            StepContext(DriveStep.ReadMap, tab.id, it)
+    internal data class ReadBinding(val context: StepContext, val seatEpoch: Long, val documentEpoch: Long)
+
+    internal fun readBinding(): ReadBinding? = tabs[activeId]?.let { tab ->
+        tab.uri?.takeIf { isAvailable() && !tab.loading && tab.mapper.isReady && allowsUri(it) }?.let {
+            ReadBinding(StepContext(DriveStep.ReadMap, tab.id, it), seatEpoch, tab.mapper.documentEpoch)
         }
     }
 
-    fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> {
+    fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> =
+        readBinding()?.let { read(it, request) } ?: unavailablePage()
+
+    internal fun read(binding: ReadBinding, request: PageRead): CompletableFuture<MappedPage> {
         val tab = tabs[activeId]
-        if (isAvailable() && tab != null) return tab.mapper.read(request, view).thenApply {
+        if (tab == null || readBinding() != binding) return unavailablePage()
+        return tab.mapper.read(request, view).thenApply {
+            if (readBinding() != binding) {
+                it.screenshot?.recycle()
+                throw IllegalStateException("The page changed while reading")
+            }
             tab.title = it.data.optString("title")
             it
         }
-        return CompletableFuture<MappedPage>().apply {
-            completeExceptionally(IllegalStateException("The owned Gecko view is unavailable"))
-        }
+    }
+
+    private fun unavailablePage() = CompletableFuture<MappedPage>().apply {
+        completeExceptionally(IllegalStateException("The owned Gecko page is unavailable"))
     }
 
     /** Redacted crop for the native approval overlay. It is scoped to the current target. */
@@ -184,10 +198,10 @@ class GeckoDriveBrowser(
         if (!beforeDispatch()) return done(false)
         val destination = context.destination
         return when (val action = context.step) {
-            is DriveStep.Navigate -> load(tab, stillAuthorized) { tab.session.loadUri(action.uri.toASCIIString()) }
-            DriveStep.Back -> if (tab.historyTarget(-1) == destination) load(tab, stillAuthorized) { tab.session.goBack() } else done(false)
-            DriveStep.Forward -> if (tab.historyTarget(1) == destination) load(tab, stillAuthorized) { tab.session.goForward() } else done(false)
-            DriveStep.Reload -> load(tab, stillAuthorized, tab.session::reload)
+            is DriveStep.Navigate -> load(tab, stillAuthorized, target = action.uri) { tab.session.loadUri(action.uri.toASCIIString()) }
+            DriveStep.Back -> if (tab.historyTarget(-1) == destination) load(tab, stillAuthorized, target = destination) { tab.session.goBack() } else done(false)
+            DriveStep.Forward -> if (tab.historyTarget(1) == destination) load(tab, stillAuthorized, target = destination) { tab.session.goForward() } else done(false)
+            DriveStep.Reload -> load(tab, stillAuthorized, start = tab.session::reload)
             is DriveStep.OpenTab -> {
                 if (tabs.size >= StepRunner.MAX_TABS || context.tabId != "t${tabSequence + 1}") return done(false)
                 val newTab = createTab(context.tabId, true)
@@ -228,24 +242,30 @@ class GeckoDriveBrowser(
         val tab = prepared.source
         val args = JSONObject().put("ticket", data.getInt("ticket"))
         val step = prepared.context.step
+        if (elementOperation != null) return done(false)
+        val operation = Any()
+        elementOperation = operation
+        val documentEpoch = tab.mapper.documentEpoch
+        fun current() = elementOperation === operation && before() && tab.mapper.documentEpoch == documentEpoch
+        fun running() = elementOperation === operation && authorized()
         return tab.mapper.input("validate", args).thenCompose { response ->
             val proof = response.optJSONObject("data") ?: return@thenCompose done(false)
             val point = toSurface(tab, proof)?.let { PointF(it.centerX(), it.centerY()) }
-            if (!before() || point == null) return@thenCompose done(false)
+            if (!current() || point == null) return@thenCompose done(false)
             if (proof.optBoolean("already")) return@thenCompose done(true)
-            if (step is DriveStep.Select) installChoice(tab, proof.getString("choice"), before)
+            if (step is DriveStep.Select) installChoice(tab, proof.getString("choice"), ::current)
             val downloads = if (step is DriveStep.Download) {
                 val uri = prepared.context.destination ?: return@thenCompose done(false)
-                Download(tab.id, uri, before).also { download = it }
+                Download(tab.id, uri, ::running).also { download = it }
             } else null
             if (step is DriveStep.Type) editor = tab.session
-            tap(point, before) { toSurface(tab, proof)?.contains(point.x, point.y) == true }.thenCompose { tapped ->
+            tap(point, ::current) { toSurface(tab, proof)?.contains(point.x, point.y) == true }.thenCompose { tapped ->
                 if (!tapped) return@thenCompose done(false)
-                if (downloads != null) return@thenCompose poll(authorized, 8_000L) { done(downloads.received) }
-                val committed = if (step is DriveStep.Type) type(tab, args, step.text, before) else done(true)
+                if (downloads != null) return@thenCompose poll(::running, 8_000L) { done(downloads.received) }
+                val committed = if (step is DriveStep.Type) type(tab, args, step.text, ::current) else done(true)
                 committed.thenCompose { typed ->
                     if (!typed) done(false)
-                    else poll(authorized) {
+                    else poll(::running) {
                         if (tab.navigation != prepared.revision) return@poll done(step is DriveStep.Click && tab.loaded)
                         val effectArgs = if (step is DriveStep.Type) JSONObject()
                             .put("ticket", args.getInt("ticket")).put("text", step.text) else args
@@ -256,11 +276,8 @@ class GeckoDriveBrowser(
                 }
             }
         }.whenComplete { _, _ ->
-            editor = null
-            download = null
-            choiceCleanup?.invoke()
-            choiceCleanup = null
-            if (tab.mapper.isReady) tab.mapper.input("clear", args)
+            if (elementOperation === operation) cancelInput()
+            if (tab.mapper.isReady && tab.mapper.documentEpoch == documentEpoch) tab.mapper.input("clear", args)
         }
     }
 
@@ -352,10 +369,22 @@ class GeckoDriveBrowser(
             choice.items?.let(::flattenChoices) ?: listOf(choice)
         }
 
-    private fun load(tab: Tab, authorized: () -> Boolean, start: () -> Unit): CompletableFuture<Boolean> {
+    private fun load(
+        tab: Tab,
+        authorized: () -> Boolean,
+        target: URI? = null,
+        start: () -> Unit,
+    ): CompletableFuture<Boolean> {
         val revision = tab.navigation
+        val location = tab.location
+        val historyIndex = tab.history?.currentIndex
         start()
-        return poll(authorized, 10_000L) { done(tab.navigation != revision && !tab.loading && tab.loaded) }
+        return poll(authorized, 10_000L) {
+            val movedInDocument = target != null && tab.uri == target &&
+                (tab.location != location || tab.history?.currentIndex != historyIndex)
+            done(!tab.loading && tab.loaded && (tab.navigation != revision ||
+                movedInDocument && tab.historyTarget(0) == target))
+        }
     }
 
     private fun poll(
@@ -383,7 +412,9 @@ class GeckoDriveBrowser(
         check(Looper.myLooper() == Looper.getMainLooper() && !closed && tabs.size < StepRunner.MAX_TABS)
         check(id == "t${++tabSequence}")
         val session = GeckoSession(GeckoSessionSettings.Builder().usePrivateMode(true).contextId(profile).build())
-        val tab = Tab(id, chat, session, PageMapper(session, extension, allowsUri))
+        lateinit var tab: Tab
+        val mapper = PageMapper(session, extension, allowsUri) { tab.uri }
+        tab = Tab(id, chat, session, mapper)
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(
                 session: GeckoSession,
@@ -391,6 +422,8 @@ class GeckoDriveBrowser(
                 perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
                 hasUserGesture: Boolean,
             ) {
+                if (tab.id == activeId) seatEpoch++
+                tab.location++
                 tab.uri = parseUri(url)
             }
 
@@ -402,6 +435,7 @@ class GeckoDriveBrowser(
         }
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
+                if (tab.id == activeId) seatEpoch++
                 tab.navigation++
                 tab.title = ""
                 tab.loading = true
@@ -451,10 +485,12 @@ class GeckoDriveBrowser(
             view.releaseSession()
             view.setSession(tab.session)
         }
+        if (activeId != tab.id) seatEpoch++
         activeId = tab.id
     }
 
     override fun cancelInput() {
+        elementOperation = null
         textCommit?.set(false)
         textCommit = null
         touch?.let { view.touch(it.downAt, MotionEvent.ACTION_CANCEL, it.point) }
@@ -522,6 +558,7 @@ class GeckoDriveBrowser(
             form?.optBoolean("complete") ?: true,
             readRect(data) ?: return null,
             data.opt("choice") as? String,
+            data.optBoolean("downloadTarget"),
         )
     }
 

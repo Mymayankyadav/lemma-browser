@@ -1,18 +1,52 @@
 // SPDX-License-Identifier: MPL-2.0
 
-const lemmaNativePort = browser.runtime.connectNative('lemma.page_map');
+let lemmaNativePort = null;
+let shown = true;
+let canRetry = true;
 
-lemmaNativePort.onMessage.addListener(message => {
-  if (!Number.isSafeInteger(message?.request) || message.request < 1) return;
-  const { request, operation, options } = message;
-  try {
-    let data;
-    if (operation === 'read') data = lemmaPageMap.read(options);
-    else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
-    else if (operation.startsWith('input-')) data = lemmaPageInput.handle(operation, options);
-    else return;
-    lemmaNativePort.postMessage({ request, ok: true, data });
-  } catch {
-    lemmaNativePort.postMessage({ request, ok: false });
-  }
+function connectLemmaPage() {
+  if (!shown || lemmaNativePort) return;
+  const port = browser.runtime.connectNative('lemma.page_map');
+  lemmaNativePort = port;
+  port.onMessage.addListener(message => {
+    if (!shown || lemmaNativePort !== port || !Number.isSafeInteger(message?.request) || message.request < 1) return;
+    const { request, operation, options } = message;
+    try {
+      let data;
+      if (operation === 'read') data = lemmaPageMap.read(options);
+      else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
+      else if (operation.startsWith('input-')) data = lemmaPageInput.handle(operation, options);
+      else return;
+      port.postMessage({ request, ok: true, data, document: location.href });
+    } catch {
+      port.postMessage({ request, ok: false, document: location.href });
+    }
+  });
+  port.onDisconnect.addListener(() => {
+    if (lemmaNativePort !== port) return;
+    lemmaNativePort = null;
+    if (shown && canRetry) {
+      canRetry = false;
+      setTimeout(connectLemmaPage, 75);
+    }
+  });
+}
+
+window.addEventListener('pagehide', event => {
+  if (!event.isTrusted) return;
+  shown = false;
+  lemmaPageMap.retire();
+  lemmaPageInput.retire();
+  const port = lemmaNativePort;
+  lemmaNativePort = null;
+  port?.disconnect();
 });
+
+window.addEventListener('pageshow', event => {
+  if (!event.isTrusted || !event.persisted) return;
+  shown = true;
+  canRetry = true;
+  connectLemmaPage();
+});
+
+connectLemmaPage();

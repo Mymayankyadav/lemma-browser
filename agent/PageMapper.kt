@@ -31,6 +31,7 @@ class PageMapper(
     private val session: GeckoSession,
     private val extension: WebExtension,
     private val allowsDocument: (URI) -> Boolean,
+    private val currentDocument: (() -> URI?)? = null,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
     companion object {
         private const val EXTENSION_ID = "page-map@lemma.invalid"
@@ -53,6 +54,8 @@ class PageMapper(
     private var closed = false
 
     val isReady: Boolean get() = port != null
+    internal var documentEpoch = 0L
+        private set
 
     init {
         require(extension.id == EXTENSION_ID)
@@ -123,7 +126,9 @@ class PageMapper(
         if (port !== this.port || message !is JSONObject) return
         val request = pending.remove(message.optInt("request", -1)) ?: return
         handler.removeCallbacks(request.timeout)
-        if (message.optBoolean("ok")) request.result.complete(message)
+        val reported = runCatching { URI(message.getString("document")) }.getOrNull()
+        val matchesDocument = currentDocument == null || reported != null && reported == currentDocument.invoke()
+        if (matchesDocument && message.optBoolean("ok")) request.result.complete(message)
         else request.result.completeExceptionally(IllegalStateException("Page map request refused"))
     }
 
@@ -146,6 +151,7 @@ class PageMapper(
     }
 
     private fun detach() {
+        documentEpoch++
         port = null
         val outstanding = pending.values.toList()
         pending.clear()

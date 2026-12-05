@@ -223,10 +223,12 @@ class DriveChrome(
         row.addView(indicator, LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(8) })
         val copy = stack()
         copy.addView(label(title, LemmaTokens.Type.supporting, palette.textPrimary, bold = true).apply {
+            setLines(1)
+            ellipsize = TextUtils.TruncateAt.END
             if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
         })
         bandDetail = label("", LemmaTokens.Type.caption, palette.textSecondary).apply {
-            maxLines = 2
+            setLines(2)
             ellipsize = TextUtils.TruncateAt.END
         }.also(copy::addView)
         row.addView(copy, LinearLayout.LayoutParams(0, WRAP, 1f))

@@ -69,9 +69,15 @@ internal object Bf2DriveFixture {
                 check(result.single() == StepOutcome.APPLIED) { "${step.kind}: $result" }
             }
 
-            fun snapshot() = instrumentation.onUi {
-                browser.read(PageRead(PageScope.PAGE))
-            }.get(8, TimeUnit.SECONDS).data
+            fun snapshot(): JSONObject {
+                var map: JSONObject? = null
+                await("an active mapped document") {
+                    map = runCatching { instrumentation.onUi { browser.read(PageRead(PageScope.PAGE)) }
+                        .get(4, TimeUnit.SECONDS).data }.getOrNull()
+                    map != null
+                }
+                return checkNotNull(map)
+            }
 
             fun target(page: JSONObject, name: String, text: Boolean = false): JSONObject {
                 val elements = page.getJSONArray("elements")
@@ -105,9 +111,17 @@ internal object Bf2DriveFixture {
             check(instrumentation.onUi { runner.state.mode } == DriveMode.YOUR_TURN)
             check(instrumentation.onUi(runner::giveBack))
 
-            applied(DriveStep.Navigate(nextPage))
+            applied(DriveStep.Navigate(URI("$inputPage#details")))
             applied(DriveStep.Back)
             applied(DriveStep.Forward)
+            val beforeLeaving = ref(snapshot(), "Activate result")
+            applied(DriveStep.Navigate(nextPage))
+            val nextTitle = snapshot().getString("title")
+            applied(DriveStep.Back)
+            check(snapshot().getString("title") == "Drive input fixture")
+            check(perform(DriveStep.Click(beforeLeaving)) == listOf(StepOutcome.BLOCKED))
+            applied(DriveStep.Forward)
+            check(snapshot().getString("title") == nextTitle)
             applied(DriveStep.Reload)
             applied(DriveStep.OpenTab(inputPage))
             val tabs = instrumentation.onUi(runner::tabs)
