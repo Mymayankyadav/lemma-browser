@@ -49,4 +49,20 @@ class DriveRulePolicyTest {
         assertEquals(StepPermission.Block, policy.evaluate(context))
         assertEquals(listOf(ActionClass.DOWNLOAD), evaluated)
     }
+
+    @Test fun passkeyActionKeepsItsClassificationOnAFormSubmit() {
+        val page = URI("https://general.fixture.invalid")
+        val ref = ElementRef("123-456-789:1", "e1")
+        val defaults = RuleDefaults.bundled()
+        val evaluated = mutableListOf<ActionClass>()
+        val policy = DriveRulePolicy(RuleEngine(defaults, passkeyEnabled = true), { origin, action ->
+            evaluated.add(action)
+            DriveRuleInputs(RuleRequest("owner", "phone", "session", defaults.revision, origin, action, Preset.STANDARD))
+        }) { ActionClass.SEND }
+        val destination = page.resolve("/fixture")
+        val target = StepTarget(ref, "button", "Send fixture", "submit", false, destination, "post", emptyList(),
+            true, TargetRect(0f, 0f, 20f, 20f))
+        assertEquals(StepPermission.Block, policy.evaluate(StepContext(DriveStep.Click(ref), "t1", page, destination, target)))
+        assertEquals(listOf(ActionClass.SEND), evaluated)
+    }
 }

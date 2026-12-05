@@ -11,6 +11,8 @@ The merge of `43d3133` retains B6's profile and tracking fixture routes beside
 the BF2 drive and approval routes. The Drive and held-request device fixtures
 reuse B6's running Gecko runtime through a debug-only test adapter and open
 their own private sessions with the existing per-seat context ID.
+The merge of `a735ffc` brings in B22. The BF2 policy adapter preserves the
+passkey action class and blocks execution when it requires a passkey.
 
 | Member | Done-line evidence |
 | --- | --- |
@@ -21,7 +23,7 @@ their own private sessions with the existing per-seat context ID.
 ## Verification
 
 - All 53 local tests passed across the Chromium page-map and input fixtures, the frame registration and owned request listeners, the B4 guard spike and the gate and merge scripts.
-- Strict `./gradlew test lint`, 24 sample JVM tests in each of debug and release, the fixture server check, the browser AAR, sample APK and instrumentation APK builds passed.
+- Strict `./gradlew test lint`, 25 sample JVM tests in each of debug and release, the merged rule-engine and fixture server checks, the browser AAR, sample APK and instrumentation APK builds passed.
 - The loopback fixture server confirmed that the original 200 and 201 statuses arrive before the body completes or is interrupted. The B6 profile and tracking routes and the BF2 drive, download and approval request routes were checked in the merge continuation.
 - The strict arm64 release train and APK size budget passed.
 

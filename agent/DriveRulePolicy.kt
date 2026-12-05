@@ -19,7 +19,7 @@ data class DriveRuleInputs(
     val approvedInSetup: Boolean = false,
 )
 
-/** B11 supplies the policy. The host supplies its authenticated phone/session context and classifier. */
+/** The rule engine supplies policy. The host supplies its authenticated phone/session context and classifier. */
 class DriveRulePolicy(
     private val engine: RuleEngine,
     private val inputs: (Origin, ActionClass) -> DriveRuleInputs?,
@@ -29,7 +29,9 @@ class DriveRulePolicy(
     override fun evaluate(context: StepContext): StepPermission {
         val target = context.target
         val classified = target?.let(classifyTarget)
-        val veto = classified?.takeIf { it.permanentlyBlocked || it == ActionClass.SIGN_IN || it == ActionClass.UPLOAD }
+        val veto = classified?.takeIf {
+            it.permanentlyBlocked || it.requiresPasskey || it == ActionClass.SIGN_IN || it == ActionClass.UPLOAD
+        }
         val action = veto ?: when (context.step.kind) {
             StepKind.TYPE, StepKind.SELECT, StepKind.CHECK -> ActionClass.FIELD_EDIT
             StepKind.DOWNLOAD -> if (target?.downloadTarget == true && classified == ActionClass.DOWNLOAD) {
@@ -78,7 +80,7 @@ class DriveRulePolicy(
         val rules = inputs(origin, action) ?: return StepPermission.Block
         if (rules.request.origin != origin || rules.request.action != action) return StepPermission.Block
         return when (engine.evaluate(rules.request, rules.site, rules.session, rules.relaxation)) {
-            Decision.BLOCKED -> StepPermission.Block
+            Decision.BLOCKED, Decision.PASSKEY -> StepPermission.Block
             Decision.ASK_EVERY_TIME -> StepPermission.Ask()
             Decision.SESSION_ONLY -> if (rules.approvedInSetup) StepPermission.Allow
                 else StepPermission.Ask("${rules.request.sessionId}|${rules.request.policyRevision}|${origin.value}|${action.wireName}")
