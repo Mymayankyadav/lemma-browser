@@ -42,7 +42,7 @@ test('page maps redact fields and hidden text, traverse frames and shadows, and 
   const text = JSON.stringify(map);
   for (const secret of ['HiddenSecret', 'DisplaySecret', 'InvisibleSecret', 'TransparentSecret', 'AriaSecret',
     'ClippedSecret', 'OverflowSecret', 'FixturePass', 'Fix ture Pass', 'FixtureRevealed', 'FixtureToken', 'FrameSecret',
-    '675431', '832', '4111', 'OpaqueSecret', 'opaque-query', '\u200b']) {
+    '675431', '832', '803639', '4111', 'OpaqueSecret', 'opaque-query', '\u200b']) {
     assert.equal(text.includes(secret), false, secret);
   }
   const reviewed = map.elements.find(entry => entry.name === 'Go to review');
@@ -75,12 +75,12 @@ test('page maps redact fields and hidden text, traverse frames and shadows, and 
   const mask = await browser.evaluate("call('screenshot-mask', {}).data", true);
   assert.ok(mask.rectangles.length >= 8);
   assert.ok(mask.rectangles.every(rect => rect.length === 4 && rect.every(Number.isFinite)));
-  const echoes = await browser.evaluate(`['echo-button', 'split-secret'].map(id => {
+  const echoes = await browser.evaluate(`['echo-button', 'split-secret', 'visual-only', 'inert-echo'].map(id => {
     const rect = document.getElementById(id).getBoundingClientRect();
     return [(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2];
   })`);
   for (const [x, y] of echoes) assert.ok(mask.rectangles.some(([left, top, right, bottom]) =>
-    left <= x && top <= y && right >= x && bottom >= y), 'masked button label');
+    left <= x && top <= y && right >= x && bottom >= y), 'masked painted control or label');
 });
 
 test('large pages and large deltas stay within the serialized map budget', { timeout: 30_000 }, async t => {

@@ -39,13 +39,17 @@ const lemmaPageMap = (() => {
     return count;
   }
 
-  function isHidden(element) {
-    if (element.hidden || element.localName === 'input' && element.type === 'hidden' ||
-        element.getAttribute('aria-hidden')?.toLowerCase() === 'true' ||
-        element.matches('script, style, template, noscript, head, [inert]')) return true;
+  function isHidden(element, pixels = false) {
+    if (element.localName === 'input' && element.type === 'hidden' ||
+        element.matches('script, style, template, noscript, head')) return true;
+    if (!pixels && (element.hidden || element.getAttribute('aria-hidden')?.toLowerCase() === 'true' ||
+        element.hasAttribute('inert'))) return true;
     const style = element.ownerDocument.defaultView.getComputedStyle(element);
-    return style.display === 'none' || ['hidden', 'collapse'].includes(style.visibility) ||
-      style.opacity === '0' || style.contentVisibility === 'hidden' ||
+    const noPaint = style.display === 'none' || style.opacity === '0' || style.contentVisibility === 'hidden';
+    // A clipped element, ARIA-hidden element, or visible override under visibility:hidden
+    // can still paint pixels. Screenshot masking errs on the side of covering its bounds.
+    if (pixels) return noPaint;
+    return noPaint || ['hidden', 'collapse'].includes(style.visibility) ||
       style.clip !== 'auto' || style.clipPath !== 'none' ||
       style.overflow === 'hidden' && style.width === '1px' && style.height === '1px';
   }
@@ -54,9 +58,9 @@ const lemmaPageMap = (() => {
     return node.assignedSlot || node.parentElement || node.parentNode?.host || null;
   }
 
-  function hiddenAncestry(node) {
+  function hiddenAncestry(node, pixels = false) {
     for (let element = node; element; element = parentOf(element)) {
-      if (isHidden(element)) return true;
+      if (isHidden(element, pixels)) return true;
     }
     return false;
   }
@@ -74,7 +78,7 @@ const lemmaPageMap = (() => {
     return (element.shadowRoot ?? element).childNodes;
   }
 
-  function scan(root, frames, limit = MAX_INSPECTED, includeNamedText = false) {
+  function scan(root, frames, limit = MAX_INSPECTED, pixels = false) {
     const nodes = [];
     const stack = [{ children: [root][Symbol.iterator](), frames, textOwner: false }];
     let hiddenTextRemoved = 0;
@@ -89,12 +93,12 @@ const lemmaPageMap = (() => {
       inspected++;
       const node = next.value;
       if (node.nodeType === Node.TEXT_NODE) {
-        if (includeNamedText || !branch.textOwner) nodes.push({ node, frames: branch.frames });
+        if (pixels || !branch.textOwner) nodes.push({ node, frames: branch.frames });
         continue;
       }
       if (node.nodeType !== Node.ELEMENT_NODE) continue;
       const sensitive = pagePrivacy.sensitive(node);
-      if (isHidden(node)) {
+      if (isHidden(node, pixels)) {
         if (!node.matches('script, style, template, noscript, head') && node.firstChild) hiddenTextRemoved++;
         continue;
       }
@@ -150,12 +154,12 @@ const lemmaPageMap = (() => {
     return nativeRoles[element.localName] ?? (element.isContentEditable ? 'textbox' : null);
   }
 
-  function boundsFor(node) {
+  function boundsFor(node, pixels) {
     if (node.nodeType === Node.ELEMENT_NODE) return node.getBoundingClientRect();
     const parent = parentOf(node);
     if (!parent) return null;
     const style = parent.ownerDocument.defaultView.getComputedStyle(parent);
-    if (style.fontSize === '0px' || /^(transparent|rgba\([^)]*,\s*0\))$/.test(style.color)) return null;
+    if (!pixels && (style.fontSize === '0px' || /^(transparent|rgba\([^)]*,\s*0\))$/.test(style.color))) return null;
     const range = node.ownerDocument.createRange();
     range.selectNodeContents(node);
     return range.getBoundingClientRect();
@@ -166,8 +170,8 @@ const lemmaPageMap = (() => {
     return result[0] < result[2] && result[1] < result[3] ? result : null;
   }
 
-  function clippedBounds(node, frames, viewOnly) {
-    const box = boundsFor(node);
+  function clippedBounds(node, frames, viewOnly, pixels = false) {
+    const box = boundsFor(node, pixels);
     if (!box || box.width <= 0 || box.height <= 0) return null;
     let rect = [box.left, box.top, box.right, box.bottom];
     let current = node;
@@ -208,14 +212,14 @@ const lemmaPageMap = (() => {
     return { left: offsetLeft, top: offsetTop, width, height, pageLeft, pageTop };
   }
 
-  function viewportRect(node, frames, view = viewport()) {
-    const rect = clippedBounds(node, frames, true);
+  function viewportRect(node, frames, view = viewport(), pixels = false) {
+    const rect = clippedBounds(node, frames, true, pixels);
     const visible = rect && intersect(rect, [view.left, view.top, view.left + view.width, view.top + view.height]);
     return visible?.map((position, index) => position - (index % 2 === 0 ? view.left : view.top)) ?? null;
   }
 
-  function visibleLabel(element) {
-    if (hiddenAncestry(element)) return '';
+  function visibleLabel(element, pixels = false) {
+    if (hiddenAncestry(element, pixels)) return '';
     const stack = [{ siblings: children(element)[Symbol.iterator](), space: false }];
     const parts = [];
     let inspected = 0;
@@ -231,7 +235,7 @@ const lemmaPageMap = (() => {
       const node = next.value;
       inspected++;
       if (node.nodeType === Node.TEXT_NODE) {
-        const rect = clippedBounds(node, [], false);
+        const rect = clippedBounds(node, [], false, pixels);
         const owner = node.ownerDocument.defaultView;
         if (rect && rect[2] + owner.scrollX > 0 && rect[3] + owner.scrollY > 0) {
           const text = node.data.slice(0, remaining);
@@ -240,7 +244,7 @@ const lemmaPageMap = (() => {
         }
         continue;
       }
-      if (node.nodeType !== Node.ELEMENT_NODE || isHidden(node) ||
+      if (node.nodeType !== Node.ELEMENT_NODE || isHidden(node, pixels) ||
           pagePrivacy.editable(node) || node.localName === 'iframe') continue;
       if (node.localName === 'br') {
         parts.push(' ');
@@ -395,7 +399,7 @@ const lemmaPageMap = (() => {
   }
 
   function labelRedacts(element, secrets) {
-    const label = visibleLabel(element);
+    const label = visibleLabel(element, true);
     return pagePrivacy.plain(label) !== pagePrivacy.clean(label, secrets, 8192);
   }
 
@@ -413,7 +417,7 @@ const lemmaPageMap = (() => {
           node.matches('iframe, img, svg, canvas, video, object, embed') || node.localName.includes('-') ||
           titleAttrRoles.has(role) && labelRedacts(node, secrets);
       if (!needsMask) continue;
-      const rect = viewportRect(node, frames, view);
+      const rect = viewportRect(node, frames, view, true);
       if (rect) rectangles.push(rect);
     }
     return { view, rectangles };
