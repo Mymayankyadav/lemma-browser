@@ -76,7 +76,9 @@ class DriveClassifier(
         if (accountRoute.containsMatchIn(destinationPath) || control && accountChange.containsMatchIn(name)) {
             return ClassifiedAction.ACCOUNT_CHANGE
         }
-        if (deleteRoute.containsMatchIn(destinationPath) || control && delete.containsMatchIn(name)) return ClassifiedAction.DELETE
+        if (target?.requestMethod == "DELETE" || deleteRoute.containsMatchIn(destinationPath) ||
+            control && delete.containsMatchIn(name) && !cart.matches(name)
+        ) return ClassifiedAction.DELETE
         if (cartRoute.containsMatchIn(destinationPath) || control && cart.containsMatchIn(name)) return ClassifiedAction.CART
         if (control && destination == null && cartPage.containsMatchIn(pagePath)) return ClassifiedAction.CART
         return when {

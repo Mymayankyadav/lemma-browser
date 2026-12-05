@@ -28,27 +28,31 @@ class ClassifiedDrivePolicy(
         val action = classifier.classify(context)
         action.handoff()?.let { return it }
         return when (action) {
-            ClassifiedAction.EXTERNAL, ClassifiedAction.ACCOUNT_CHANGE, ClassifiedAction.UPLOAD,
-            // B11 has fixed blocks for send and account creation. A generic form rule cannot grant them.
-            ClassifiedAction.SEND, ClassifiedAction.ACCOUNT_CREATE -> StepPermission.Block
-            ClassifiedAction.CART, ClassifiedAction.DELETE -> askForWrite(context)
+            ClassifiedAction.EXTERNAL, ClassifiedAction.UPLOAD -> StepPermission.Block
+            // B22 requires step-bound passkeys for these actions. This runner has no passkey verifier.
+            ClassifiedAction.SEND, ClassifiedAction.ACCOUNT_CREATE, ClassifiedAction.ACCOUNT_CHANGE,
+            ClassifiedAction.DELETE -> StepPermission.Block
+            ClassifiedAction.CART -> askForCart(context)
             else -> base.evaluate(context)
         }
     }
 
-    private fun askForWrite(context: StepContext): StepPermission {
+    private fun askForCart(context: StepContext): StepPermission {
         val target = context.target
         if (context.step.kind != StepKind.CLICK || target?.previewComplete != true) return StepPermission.Block
         val expected = if (target.destination == null && target.formMethod == null) expectedScriptWrite(context) else null
+        if (expected?.method == "DELETE") return StepPermission.Block
         val source = context.page.ruleOrigin() ?: return StepPermission.Block
         val destination = (expected?.uri ?: context.destination ?: target.destination)?.let {
             it.ruleOrigin() ?: return StepPermission.Block
         }
         for (origin in listOfNotNull(source, destination).distinct()) {
             val rules = inputs(origin, ActionClass.FORM_SUBMIT) ?: return StepPermission.Block
-            if (rules.request.origin != origin || rules.request.action != ActionClass.FORM_SUBMIT ||
-                engine.evaluate(rules.request, rules.site, rules.session, rules.relaxation) == Decision.BLOCKED
-            ) return StepPermission.Block
+            if (rules.request.origin != origin || rules.request.action != ActionClass.FORM_SUBMIT) return StepPermission.Block
+            when (engine.evaluate(rules.request, rules.site, rules.session, rules.relaxation)) {
+                Decision.BLOCKED, Decision.PASSKEY -> return StepPermission.Block
+                Decision.ASK_EVERY_TIME, Decision.SESSION_ONLY, Decision.ALLOW -> Unit
+            }
         }
         return StepPermission.Ask(awaitRequest = target.formMethod != null || expected != null, expectedWrite = expected)
     }

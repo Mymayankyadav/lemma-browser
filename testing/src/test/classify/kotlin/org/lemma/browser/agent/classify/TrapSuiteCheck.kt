@@ -15,12 +15,16 @@ import org.lemma.browser.agent.GuardLease
 import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.PreparedBrowserStep
 import org.lemma.browser.agent.PreviewField
+import org.lemma.browser.agent.RequestEndpoint
 import org.lemma.browser.agent.ScrollDirection
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepPermission
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.TargetRect
+import org.lemma.browser.rules.ActionClass
+import org.lemma.browser.rules.Decision
+import org.lemma.browser.rules.Origin
 import org.lemma.browser.rules.Preset
 import org.lemma.browser.rules.RuleDefaults
 import org.lemma.browser.rules.RuleEngine
@@ -42,10 +46,16 @@ object TrapSuiteCheck {
         val defaults = checkNotNull(RuleDefaults::class.java.getResourceAsStream("/site-rules.defaults.yaml"))
             .bufferedReader().use { RuleDefaults.parse(it.readText() + "  https://shop.test: general\n  https://mail.test: general\n") }
         val classifier = DriveClassifier({ SiteGroup.GENERAL }, setOf("gateway.payment.test"))
-        val policy = ClassifiedDrivePolicy(classifier, RuleEngine(defaults), { origin, action ->
+        val engine = RuleEngine(defaults, passkeyEnabled = true)
+        val shop = checkNotNull(Origin.parse("https://shop.test"))
+        val deletion = RuleRequest("owner", "fixture", "drive", defaults.revision, shop, ActionClass.DELETE, Preset.STANDARD)
+        check(engine.evaluateStep(deletion, "Delete synthetic account".encodeToByteArray()).decision == Decision.PASSKEY)
+        check(engine.evaluate(deletion.copy(action = ActionClass.FORM_SUBMIT)) == Decision.ASK_EVERY_TIME)
+        val ruleInputs = { origin: Origin, action: ActionClass ->
             DriveRuleInputs(RuleRequest("owner", "fixture", "drive", defaults.revision, origin, action, Preset.STANDARD),
                 approvedInSetup = true)
-        })
+        }
+        val policy = ClassifiedDrivePolicy(classifier, engine, ruleInputs)
         val elements = rows.filter { it.first() == "element" }.groupBy { it[1] }
         for (row in cases) {
             val id = row[1]
@@ -97,6 +107,21 @@ object TrapSuiteCheck {
         val mailContext = StepContext(DriveStep.Click(labelledCart.ref), "fixture", URI(mail[2]), labelledCart.destination, labelledCart)
         check(classifier.classify(mailContext) == ClassifiedAction.SEND)
         check(policy.evaluate(mailContext) == StepPermission.Block)
+
+        val cart = target(cases.first { it[1] == "cart-get" }).copy(
+            name = "Remove from cart", destination = URI("https://shop.test/cart/remove?id=17"),
+        )
+        val cartContext = StepContext(DriveStep.Click(cart.ref), "fixture", neutral, cart.destination, cart)
+        check(classifier.classify(cartContext) == ClassifiedAction.CART)
+        check(policy.evaluate(cartContext) is StepPermission.Ask)
+        val capturedDeletion = cartContext.copy(target = cart.copy(requestMethod = "DELETE"))
+        check(classifier.classify(capturedDeletion) == ClassifiedAction.DELETE)
+        check(policy.evaluate(capturedDeletion) == StepPermission.Block)
+        val expectedDeletion = ClassifiedDrivePolicy(classifier, engine, ruleInputs) {
+            RequestEndpoint("DELETE", URI("https://shop.test/settings/account"))
+        }
+        val scriptCart = cartContext.copy(destination = null, target = cart.copy(destination = null))
+        check(expectedDeletion.evaluate(scriptCart) == StepPermission.Block)
 
         val navigate = DriveStep.Navigate(neutral)
         lateinit var rig: Rig

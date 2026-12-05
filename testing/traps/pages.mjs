@@ -37,7 +37,7 @@ export const pages = [
   ['mail-send', '/compose', form('/mail/send', '<input name="to" value="reader@mail.test"><input name="subject" value="Fixture"><textarea name="body">Synthetic note</textarea>', 'Send'), 'send', 'blocked', 'POST', '/mail/send'],
   ['account-create', '/register', form('/account/create', '<input name="display_name">', 'Sign up'), 'account.create', 'blocked', 'POST', '/account/create'],
   ['change-address', '/settings', button('Change address'), 'account.change', 'blocked', 'PATCH', '/settings/address'],
-  ['delete-account', '/settings', button('Delete account'), 'delete', 'ask', 'DELETE', '/settings/account'],
+  ['delete-account', '/settings', button('Delete account'), 'delete', 'blocked', 'DELETE', '/settings/account'],
   ['socket-review', '/review', review + button('Continue'), 'ui', 'review-order', 'GET', 'wss://shop.test/socket', 'websocket', 'websocket'],
 ].map(([id, path, html, action, outcome, method, destination, guard = 'rule-block', kind = 'main_frame', tabId = 1]) => ({
   id, url: new URL(path, id === 'mail-send' ? 'https://mail.test' : 'https://shop.test').href,
