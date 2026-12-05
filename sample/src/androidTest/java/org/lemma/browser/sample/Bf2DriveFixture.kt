@@ -2,10 +2,17 @@
 package org.lemma.browser.sample
 
 import android.app.Instrumentation
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.RectF
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.MotionEvent
+import android.widget.Button
 import org.json.JSONObject
 import org.lemma.browser.agent.*
+import org.lemma.browser.approvals.DriveChrome
+import org.lemma.browser.approvals.LemmaTokens
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
@@ -30,11 +37,15 @@ internal object Bf2DriveFixture {
         lateinit var browser: GeckoDriveBrowser
         lateinit var runner: StepRunner
         lateinit var lifecycle: DriveLifecycle
+        lateinit var chrome: DriveChrome
+        lateinit var toolbar: Button
+        var afterNextApplied: (() -> Unit)? = null
+        val scheduler = AndroidDriveScheduler()
+        val palette = LemmaTokens.warmPaper
         val downloaded = CompletableFuture<String>()
         val audit = mutableListOf<DriveAuditEvent>()
         instrumentation.onUi {
             view = DriveGeckoView(activity)
-            activity.setContentView(view)
             lifecycle = DriveLifecycle(activity, view) { runner.pause(it) }
             browser = GeckoDriveBrowser(view, runtime, extension, lifecycle::isAvailable, { uri ->
                 uri.scheme == "http" && uri.host == "127.0.0.1" && uri.port == 8765
@@ -46,13 +57,38 @@ internal object Bf2DriveFixture {
                 }.start()
                 true
             })
-            runner = StepRunner(browser, { StepPermission.Allow }, { context ->
+            runner = StepRunner(browser, { context ->
+                if (context.target?.name == "Complete fixture handoff") {
+                    StepPermission.YourTurn("Complete the fixture", "The owner finishes this step.")
+                } else StepPermission.Allow
+            }, { context ->
                 check(context.page.host == "127.0.0.1" && context.destination?.host in setOf(null, "127.0.0.1"))
                 CompletableFuture.completedFuture(object : GuardLease {
                     override fun finish() = CompletableFuture.completedFuture(true)
                     override fun cancel() = Unit
                 })
-            }, { audit.add(it) }, AndroidDriveScheduler())
+            }, {
+                audit.add(it)
+                if (it.outcome == StepOutcome.APPLIED) {
+                    afterNextApplied?.let { action ->
+                        afterNextApplied = null
+                        scheduler.after(0, action)
+                    }
+                }
+            }, scheduler, onState = {
+                chrome.update(it, "Claude", "Catalogue fixture", SystemClock.elapsedRealtime() + 600_000)
+            })
+            chrome = DriveChrome(activity, palette, scheduler, { runner.pause(PauseReason.TAKE_OVER) },
+                { runner.giveBack() }, { runner.stop() }, { id, choice -> runner.decide(id, choice) },
+                browser::crop, browser::locate, runner::pause)
+            toolbar = Button(activity).apply {
+                text = "Fixture toolbar"
+                isFocusableInTouchMode = true
+                setOnClickListener {}
+            }
+            chrome.setBrowserView(view)
+            chrome.setToolbar(toolbar)
+            activity.setContentView(chrome)
             browser.openOwnerPage(inputPage)
         }
         try {
@@ -61,6 +97,7 @@ internal object Bf2DriveFixture {
                     .getOrNull()?.data?.optString("title") == "Drive input fixture"
             }
             check(instrumentation.onUi(runner::giveBack))
+            instrumentation.waitForIdleSync()
             fun perform(vararg steps: DriveStep): List<StepOutcome> =
                 instrumentation.onUi { runner.run(steps.toList()) }.get(35, TimeUnit.SECONDS).map { it.outcome }
 
@@ -111,6 +148,18 @@ internal object Bf2DriveFixture {
             check(instrumentation.onUi { runner.state.mode } == DriveMode.YOUR_TURN)
             check(instrumentation.onUi(runner::giveBack))
 
+            val beforeHandOff = instrumentation.onUi { view.height }
+            check(perform(DriveStep.Click(ref(snapshot(), "Complete fixture handoff"))) == listOf(StepOutcome.YOUR_TURN))
+            val handoff = instrumentation.onUi { checkNotNull(runner.state.handOff?.target) }
+            await("a painted near-bottom Gecko handoff outline") {
+                val bounds = instrumentation.onUi { browser.locate(handoff) }.get(4, TimeUnit.SECONDS)
+                bounds != null && instrumentation.onUi {
+                    view.height == beforeHandOff && bounds.centerY() > view.height * 0.8f &&
+                        outlineRendered(chrome, view, bounds, palette.trustYours.toInt())
+                }
+            }
+            check(instrumentation.onUi(runner::giveBack))
+
             applied(DriveStep.Navigate(URI("$inputPage#details")))
             applied(DriveStep.Back)
             applied(DriveStep.Forward)
@@ -146,6 +195,50 @@ internal object Bf2DriveFixture {
             check(instrumentation.onUi { runner.state.pauseReason } == PauseReason.TOUCH)
             check(audit.none { it.kind == StepKind.BACK && it.outcome == StepOutcome.PAUSED })
 
+            check(instrumentation.onUi(runner::giveBack))
+            val toolbarPause = instrumentation.onUi {
+                afterNextApplied = {
+                    val chromeOrigin = IntArray(2)
+                    val toolbarOrigin = IntArray(2)
+                    chrome.getLocationOnScreen(chromeOrigin)
+                    toolbar.getLocationOnScreen(toolbarOrigin)
+                    val x = toolbarOrigin[0] - chromeOrigin[0] + toolbar.width / 2f
+                    val y = toolbarOrigin[1] - chromeOrigin[1] + toolbar.height / 2f
+                    val time = SystemClock.uptimeMillis()
+                    for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                        val event = MotionEvent.obtain(time, time, action, x, y, 0)
+                        try { chrome.dispatchTouchEvent(event) } finally { event.recycle() }
+                    }
+                }
+                runner.run(listOf(DriveStep.Reload, DriveStep.Back))
+            }
+            check(toolbarPause.get(20, TimeUnit.SECONDS).map { it.outcome } == listOf(StepOutcome.APPLIED, StepOutcome.PAUSED))
+            check(instrumentation.onUi { runner.state.pauseReason } == PauseReason.TOUCH)
+
+            check(instrumentation.onUi(runner::giveBack))
+            val toolbarKey = instrumentation.onUi {
+                check(toolbar.requestFocus())
+                afterNextApplied = {
+                    chrome.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
+                    chrome.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
+                }
+                runner.run(listOf(DriveStep.Reload, DriveStep.Back))
+            }
+            check(toolbarKey.get(20, TimeUnit.SECONDS).map { it.outcome } == listOf(StepOutcome.APPLIED, StepOutcome.PAUSED))
+            check(instrumentation.onUi { runner.state.pauseReason } == PauseReason.KEY)
+
+            check(instrumentation.onUi(runner::giveBack))
+            val interruptedOpen = instrumentation.onUi {
+                val future = runner.run(listOf(DriveStep.OpenTab(URI("$ROOT/bf2-hold.html"))))
+                check(runner.tabs().size == 2)
+                scheduler.after(150) { runner.pause(PauseReason.TOUCH) }
+                future
+            }
+            check(interruptedOpen.get(5, TimeUnit.SECONDS).single().outcome == StepOutcome.PAUSED)
+            check(instrumentation.onUi { runner.tabs().single().id == owner.id && runner.tabs().single().selected })
+            // The slow fixture deliberately retains its server connection until the response would have been sent.
+            SystemClock.sleep(2_750)
+
             val beforeStop = snapshot().getString("title")
             val stoppedLoad = instrumentation.onUi {
                 check(runner.giveBack())
@@ -162,6 +255,23 @@ internal object Bf2DriveFixture {
                 lifecycle.close()
                 browser.close()
             }
+        }
+    }
+
+    private fun outlineRendered(chrome: DriveChrome, page: DriveGeckoView, target: RectF, color: Int): Boolean {
+        val root = IntArray(2)
+        val origin = IntArray(2)
+        chrome.getLocationOnScreen(root)
+        page.getLocationOnScreen(origin)
+        val x = (target.left + origin[0] - root[0]).toInt()
+        val y = (target.centerY() + origin[1] - root[1]).toInt()
+        if (x !in 2 until chrome.width - 2 || y !in 0 until chrome.height) return false
+        val bitmap = Bitmap.createBitmap(chrome.width, chrome.height, Bitmap.Config.ARGB_8888)
+        return try {
+            chrome.draw(Canvas(bitmap))
+            (x - 2..x + 2).any { bitmap.getPixel(it, y) == color }
+        } finally {
+            bitmap.recycle()
         }
     }
 

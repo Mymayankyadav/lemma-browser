@@ -74,7 +74,7 @@ interface DriveBrowser {
     fun cancelInput()
 }
 
-/** arm completes once the guard is active for the tab and the destinations of this step. */
+/** A form arm supplies a FormRequestLease whose hold is wired to the original network request. */
 fun interface DriveGuard {
     fun arm(context: StepContext): CompletionStage<GuardLease?>
 }
@@ -132,4 +132,5 @@ data class DriveState(
     val pauseReason: PauseReason? = null,
     val approval: DriveApproval? = null,
     val handOff: DriveHandOff? = null,
+    val activeTarget: StepTarget? = null,
 )

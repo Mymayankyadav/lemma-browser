@@ -5,14 +5,16 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 
 export async function fixtureBrowser(t, fixtures, scripts) {
   const candidates = ['/usr/bin/chromium', '/usr/bin/google-chrome', '/usr/bin/chromium-browser'];
   const executable = process.env.CHROME_BIN || candidates.find(existsSync);
   if (!executable) throw new Error('Set CHROME_BIN to a local Chromium or Chrome binary');
   const profile = await mkdtemp(join(tmpdir(), 'lemma-fixture-'));
+  const requests = [];
   const server = createServer((request, response) => {
+    requests.push(request.url);
     const path = new URL(request.url, 'http://127.0.0.1').pathname;
     const body = fixtures[path];
     response.writeHead(body ? 200 : 404, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -26,6 +28,7 @@ export async function fixtureBrowser(t, fixtures, scripts) {
     '--user-data-dir=' + profile, 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   const pending = new Map();
+  const events = new EventEmitter();
   let serial = 0;
   let buffer = '';
   let contextId;
@@ -64,6 +67,8 @@ export async function fixtureBrowser(t, fixtures, scripts) {
       } else if (message.method === 'Runtime.executionContextCreated') {
         const context = message.params.context;
         if (context.name === 'lemma-fixture' && context.auxData.frameId === mainFrame) contextId = context.id;
+      } else if (message.sessionId === sessionId && message.method) {
+        events.emit(message.method, message.params);
       }
     }
   });
@@ -100,5 +105,5 @@ export async function fixtureBrowser(t, fixtures, scripts) {
     throw new Error('Fixture navigation timed out');
   }
 
-  return { command, evaluate, load };
+  return { command, evaluate, load, requests, event: method => once(events, method).then(([params]) => params) };
 }

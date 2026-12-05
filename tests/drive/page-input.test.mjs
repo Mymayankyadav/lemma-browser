@@ -148,3 +148,34 @@ test('approval proofs show actual hidden payload controls and revoke on a hidden
   const arbitrary = await call('input-prepare', { snapshot: page.id, ref: link.ref, action: 'download' });
   assert.equal(arbitrary.eligible, false);
 });
+
+test('the held request sees fields added by the browser formdata event', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html>
+      <form action="/submitted"><input name="query" value="fiction"><button>Search catalogue</button></form>
+      <script>document.querySelector('form').addEventListener('formdata', event =>
+        event.formData.append('sort', 'price'));</script>`,
+    '/submitted': '<!doctype html><title>Received</title>',
+  }, scripts);
+  await browser.load('/');
+  const page = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  const button = page.elements.find(entry => entry.name === 'Search catalogue');
+  const action = { snapshot: page.id, ref: button.ref, action: 'click' };
+  const prepared = await browser.evaluate(`lemmaPageInput.handle('input-prepare', ${JSON.stringify(action)})`, true);
+  assert.deepEqual(prepared.form.fields.map(({ name, value }) => [name, value]), [['query', 'fiction']]);
+  const proof = await browser.evaluate(`lemmaPageInput.handle('input-validate', {ticket:${prepared.ticket}})`, true);
+  const [left, top, right, bottom] = proof.rect;
+  const point = { button: 'left', clickCount: 1, x: (left + right) / 2, y: (top + bottom) / 2 };
+  await browser.command('Fetch.enable', { patterns: [{ urlPattern: '*/submitted*' }] });
+  const intercepted = browser.event('Fetch.requestPaused');
+  await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+  const released = browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+  const { requestId, request } = await intercepted;
+  assert.equal(request.method, 'GET');
+  assert.deepEqual([...new URL(request.url).searchParams], [['query', 'fiction'], ['sort', 'price']]);
+  assert.ok(!browser.requests.some(path => path.startsWith('/submitted')));
+  const didLoad = browser.event('Page.loadEventFired');
+  await browser.command('Fetch.continueRequest', { requestId });
+  await Promise.all([didLoad, released]);
+  assert.deepEqual(browser.requests.filter(path => path.startsWith('/submitted')), ['/submitted?query=fiction&sort=price']);
+});

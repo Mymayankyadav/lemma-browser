@@ -2,8 +2,10 @@
 package org.lemma.browser.approvals
 
 import android.content.res.ColorStateList
+import android.text.InputType
 import android.view.Gravity
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Switch
 import org.lemma.browser.core.R
@@ -29,7 +31,7 @@ data class DriveSetupRequest(
     }
 }
 
-data class DriveSetupSelection(val preset: String, val minutes: Int, val historySearch: Boolean)
+data class DriveSetupSelection(val preset: String, val minutes: Int, val historySearch: Boolean, val task: String)
 
 internal fun DriveChrome.createDriveSetup(
     request: DriveSetupRequest,
@@ -45,10 +47,19 @@ internal fun DriveChrome.createDriveSetup(
     layout.addView(label("Task · in your words", LemmaTokens.Type.supporting, palette.textSecondary).apply {
         setPadding(0, dp(12), 0, dp(6))
     })
-    layout.addView(label(request.task, LemmaTokens.Type.body, palette.textPrimary).apply {
+    val task = EditText(context).apply {
+        hint = "Your task"
+        contentDescription = "Task · in your words"
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        setText(request.task)
+        textSize = LemmaTokens.Type.body
+        setTextColor(palette.textPrimary.toInt())
+        setHintTextColor(palette.textSecondary.toInt())
+        typeface = context.resources.getFont(R.font.lemma_drive_body_regular)
         background = round(palette.surfaceRaised, LemmaTokens.Shape.radius3, palette.borderDefault)
         setPadding(dp(12), dp(9), dp(12), dp(9))
-    })
+    }
+    layout.addView(task, LinearLayout.LayoutParams(DriveChrome.MATCH, DriveChrome.WRAP))
     layout.addView(label("From ${request.client} · ${request.host}", LemmaTokens.Type.caption, palette.textSecondary).apply {
         setPadding(0, dp(8), 0, dp(8))
     })
@@ -135,7 +146,8 @@ internal fun DriveChrome.createDriveSetup(
     }
     layout.addView(history)
     layout.addView(button("Start", "Start ${request.client}'s drive session", primary = true) {
-        start(DriveSetupSelection(preset.id, duration, history.isChecked))
+        val selection = DriveSetupSelection(preset.id, duration, history.isChecked, task.text.toString())
+        startAfterEditing(task) { start(selection) }
     }, LinearLayout.LayoutParams(DriveChrome.MATCH, DriveChrome.WRAP))
     layout.addView(label("Touch the page at any time to take over.", LemmaTokens.Type.caption, palette.textSecondary).apply {
         setPadding(0, dp(8), 0, 0)

@@ -64,6 +64,8 @@ class GeckoDriveBrowser(
 
     private inner class Opening(val tab: Tab, val previous: Tab)
 
+    private data class FormCrop(val tabId: String, val target: ElementRef, val bitmap: Bitmap)
+
     private data class Touch(val point: PointF, val downAt: Long)
     private data class Download(
         val tabId: String,
@@ -86,6 +88,7 @@ class GeckoDriveBrowser(
     private var elementOperation: Any? = null
     private var agentLoad: GeckoSession? = null
     private var opening: Opening? = null
+    private var formCrop: FormCrop? = null
     private var closed = false
 
     /** Open the owner's initial page before Drive starts. Subsequent command loads use StepRunner. */
@@ -127,6 +130,9 @@ class GeckoDriveBrowser(
     fun crop(target: StepTarget): CompletableFuture<Bitmap?> {
         val tab = tabs[activeId] ?: return done(null)
         if (!isAvailable()) return done(null)
+        formCrop?.takeIf { it.tabId == tab.id && it.target == target.ref }?.let {
+            return done(it.bitmap.copy(Bitmap.Config.ARGB_8888, false))
+        }
         return findTarget(tab, target.ref).thenCompose { geometry ->
             val rect = geometry?.let(::readRect)
             if (rect != target.rect || view.session !== tab.session) done(null)
@@ -152,6 +158,7 @@ class GeckoDriveBrowser(
             view.isShown && view.hasWindowFocus() && !view.keyboardVisible()
 
     override fun prepare(step: DriveStep): CompletableFuture<PreparedBrowserStep?> {
+        clearFormCrop()
         val initial = tabs[activeId] ?: return done(null)
         val source = when (step) {
             is DriveStep.CloseTab -> tabs[step.tabId]
@@ -238,7 +245,20 @@ class GeckoDriveBrowser(
                 )
                 poll(stillAuthorized) { done(tab.scrollY != initialY) }
             }
-            else -> elementInput(prepared, ::beforeDispatch, stillAuthorized)
+            else -> {
+                val target = prepared.context.target
+                if (target?.formMethod == null) elementInput(prepared, ::beforeDispatch, stillAuthorized)
+                else crop(target).thenCompose { bitmap ->
+                    if (bitmap == null || !beforeDispatch()) {
+                        bitmap?.recycle()
+                        done(false)
+                    } else {
+                        // The old document can become unavailable as soon as Gecko stages the request.
+                        formCrop = FormCrop(tab.id, target.ref, bitmap)
+                        elementInput(prepared, ::beforeDispatch, stillAuthorized)
+                    }
+                }
+            }
         }
     }
 
@@ -272,6 +292,7 @@ class GeckoDriveBrowser(
             agentLoad = tab.session
             tap(point, ::current) { toSurface(tab, proof)?.contains(point.x, point.y) == true }.thenCompose { tapped ->
                 if (!tapped) return@thenCompose done(false)
+                if (prepared.context.target?.formMethod != null) return@thenCompose done(true)
                 if (downloads != null) return@thenCompose poll(::running, 8_000L) { done(downloads.received) }
                 val committed = if (step is DriveStep.Type) type(tab, args, step.text, ::current) else done(true)
                 committed.thenCompose { typed ->
@@ -518,7 +539,13 @@ class GeckoDriveBrowser(
         closeTab(pending.tab)
     }
 
+    private fun clearFormCrop() {
+        formCrop?.bitmap?.recycle()
+        formCrop = null
+    }
+
     override fun cancelInput() {
+        clearFormCrop()
         val load = agentLoad
         agentLoad = null
         val pending = opening

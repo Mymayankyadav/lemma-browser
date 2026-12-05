@@ -8,6 +8,7 @@ import android.graphics.RectF
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.TextView
 import org.lemma.browser.agent.*
 import org.lemma.browser.approvals.*
@@ -45,8 +46,9 @@ internal object Bf2ApprovalFixture {
             val approval = DriveApproval(17, StepContext(DriveStep.Click(ref), "t1", origin, origin, target),
                 allowForSession = true, shownAt = 0, expiresAt = 120_000)
 
-            chrome.update(DriveState(DriveMode.DRIVING), "Claude", task, sessionEnd)
+            chrome.update(DriveState(DriveMode.DRIVING, activeTarget = target), "Claude", task, sessionEnd)
             screenshotHas(chrome, palette.trustAiSubtle, palette.trustAi)
+            check(chrome.accessible("Active drive target, Add to cart") != null)
             val drivingPageHeight = page.height
             check(chrome.text("Claude is driving") != null)
             check(chrome.control("Take over browsing").createAccessibilityNodeInfo().isClickable)
@@ -55,6 +57,10 @@ internal object Bf2ApprovalFixture {
             check((badge as TextView).text.toString() == "C")
             check(badge.createAccessibilityNodeInfo().contentDescription.toString() == "Claude’s tab")
             check(chrome.tabBadge(DriveTab("t1", "Owner tab", false, false)).visibility == View.GONE)
+            chrome.setTabTray(View(activity))
+            screenshotHas(chrome, palette.trustAiSubtle, palette.trustAi)
+            check(chrome.accessible("Drive session, Claude is driving") != null)
+            chrome.setTabTray(null)
 
             chrome.update(DriveState(DriveMode.WAITING_FOR_YOU, approval = approval), "Claude", task, sessionEnd)
             screenshotHas(chrome, palette.surfaceOverlay, palette.statusSuccess, palette.actionBg)
@@ -106,8 +112,11 @@ internal object Bf2ApprovalFixture {
             chrome.control("Shopping preset").performClick()
             chrome.control("60 minutes").performClick()
             check(chrome.text("Submit forms") != null)
+            val editor = chrome.descendants().filterIsInstance<EditText>().single()
+            check(editor.text.toString() == task && editor.isEnabled)
+            editor.setText("Only compare prices")
             chrome.control("Start Claude's drive session").performClick()
-            check(selected == DriveSetupSelection("shopping", 60, false))
+            check(selected == DriveSetupSelection("shopping", 60, false, "Only compare prices"))
             activity.setContentView(View(activity))
         }
     }

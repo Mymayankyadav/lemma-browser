@@ -12,9 +12,11 @@ import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.inputmethod.InputMethodManager
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -23,11 +25,14 @@ import android.widget.TextView
 import org.lemma.browser.agent.ApprovalChoice
 import org.lemma.browser.agent.DriveApproval
 import org.lemma.browser.agent.DriveHandOff
+import org.lemma.browser.agent.DriveGeckoView
+import org.lemma.browser.agent.DriveInputFrame
 import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.DriveTab
+import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
@@ -46,12 +51,22 @@ class DriveChrome(
     private val decide: (Long, ApprovalChoice) -> Boolean,
     private val crop: (StepTarget) -> CompletableFuture<Bitmap?>,
     private val locate: (StepTarget) -> CompletableFuture<RectF?>,
+    private val ownerInput: (PauseReason) -> Unit = {},
 ) : FrameLayout(context) {
     private val column = stack()
     private val page = FrameLayout(context)
     private val band = stack()
     private val handOff = stack()
-    private val toolbar = FrameLayout(context)
+    private val handOffOverlay = ScrollView(context).apply {
+        visibility = GONE
+        addView(handOff, LayoutParams(MATCH, WRAP))
+    }
+    private val toolbar = DriveInputFrame(context, ownerInput)
+    private val tabTray = DriveInputFrame(context, ownerInput).apply { visibility = GONE }
+    private val trayColumn = stack()
+    private val trayStatus = horizontal().apply { gravity = Gravity.CENTER_VERTICAL }
+    private val trayContent = FrameLayout(context)
+    private var browserView: View? = null
     private val toastLayer = FrameLayout(context).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
     private val highlight = Highlight(context)
     private var sheet: FrameLayout? = null
@@ -74,23 +89,62 @@ class DriveChrome(
     init {
         setBackgroundColor(colors.surfacePage.toInt())
         page.addView(highlight, LayoutParams(MATCH, MATCH))
+        page.addView(handOffOverlay, LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
         column.addView(page, LinearLayout.LayoutParams(MATCH, 0, 1f))
-        column.addView(handOff, LinearLayout.LayoutParams(MATCH, WRAP))
         column.addView(band, LinearLayout.LayoutParams(MATCH, WRAP))
         column.addView(toolbar, LinearLayout.LayoutParams(MATCH, WRAP))
         addView(column, LayoutParams(MATCH, MATCH))
+        trayColumn.addView(trayStatus, LinearLayout.LayoutParams(MATCH, WRAP))
+        trayColumn.addView(trayContent, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        tabTray.addView(trayColumn, LayoutParams(MATCH, MATCH))
+        addView(tabTray, LayoutParams(MATCH, MATCH))
         addView(toastLayer, LayoutParams(MATCH, MATCH))
         render()
     }
 
     fun setBrowserView(view: View) {
-        while (page.childCount > 1) page.removeViewAt(0)
+        browserView?.let(page::removeView)
+        browserView = view
         page.addView(view, 0, LayoutParams(MATCH, MATCH))
     }
 
     fun setToolbar(view: View?) {
         toolbar.removeAllViews()
         if (view != null) toolbar.addView(view, LayoutParams(MATCH, WRAP))
+    }
+
+    /** Mount the host's tab tray below its native session indicator. */
+    fun setTabTray(view: View?) {
+        if (view != null && tabTray.visibility != VISIBLE) ownerInput(PauseReason.TOUCH)
+        trayContent.removeAllViews()
+        if (view != null) trayContent.addView(view, LayoutParams(MATCH, MATCH))
+        tabTray.visibility = if (view == null) GONE else VISIBLE
+        column.importantForAccessibility = if (view == null && sheet == null) IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            else IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        renderTrayStatus()
+    }
+
+    private fun renderTrayStatus() {
+        tabTray.setBackgroundColor(palette.surfacePage.toInt())
+        trayStatus.removeAllViews()
+        trayStatus.visibility = if (sessionEnd > 0 && state.mode != DriveMode.STOPPED) VISIBLE else GONE
+        if (trayStatus.visibility != VISIBLE) return
+        val driving = state.mode == DriveMode.DRIVING || state.mode == DriveMode.WAITING_FOR_YOU
+        val status = when (state.mode) {
+            DriveMode.DRIVING -> "$client is driving"
+            DriveMode.WAITING_FOR_YOU -> "$client is waiting for you"
+            DriveMode.YOUR_TURN -> "Your turn"
+            else -> "$client is paused"
+        }
+        trayStatus.setPadding(dp(16), dp(12), dp(16), dp(12))
+        trayStatus.setBackgroundColor((if (driving) palette.trustAiSubtle else palette.trustYoursSubtle).toInt())
+        trayStatus.addView(View(context).apply {
+            background = round(palette.trustAi, LemmaTokens.Shape.round)
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(8) })
+        trayStatus.addView(label(status, LemmaTokens.Type.supporting, palette.textPrimary, bold = true).apply {
+            contentDescription = "Drive session, $status"
+        })
     }
 
     fun setPalette(colors: LemmaColors) {
@@ -172,7 +226,8 @@ class DriveChrome(
         highlight.set(null, null, palette.trustYours)
         val visible = sessionEnd > 0 && state.mode != DriveMode.STOPPED
         band.visibility = if (visible) VISIBLE else GONE
-        handOff.visibility = GONE
+        handOffOverlay.visibility = GONE
+        renderTrayStatus()
         if (visible) {
             when (state.mode) {
                 DriveMode.DRIVING -> highlight.set(palette.trustAi, null, palette.trustYours)
@@ -242,7 +297,7 @@ class DriveChrome(
     }
 
     private fun showHandOff(info: DriveHandOff) {
-        handOff.visibility = VISIBLE
+        handOffOverlay.visibility = if (info.target == null) VISIBLE else INVISIBLE
         handOff.background = round(palette.surfaceRaised, 0f, palette.borderSubtle)
         handOff.setPadding(dp(16), dp(10), dp(16), dp(12))
         handOff.addView(heading("Your turn: ${info.prompt.replaceFirstChar { it.lowercase() }}"))
@@ -251,17 +306,48 @@ class DriveChrome(
             addView(button("Give back to $client", "Give back to $client", press = giveBack))
             addView(button("Stop", "Stop $client's drive session", danger = true, press = stop))
         })
+        placeHandOff(null)
+    }
+
+    private fun placeHandOff(bounds: RectF?) {
+        val params = handOffOverlay.layoutParams as LayoutParams
+        val top = bounds != null && bounds.centerY() >= page.height / 2f
+        val space = if (bounds == null) page.height
+            else if (top) bounds.top.toInt() else page.height - bounds.bottom.toInt()
+        val available = (space - dp(8)).coerceAtLeast(0)
+        val width = page.width
+        val height = if (width <= 0 || page.height <= 0) WRAP else {
+            handOff.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+            minOf(available, handOff.measuredHeight)
+        }
+        val gravity = if (top) Gravity.TOP else Gravity.BOTTOM
+        if (params.gravity != gravity || params.height != height) {
+            params.gravity = gravity
+            params.height = height
+            handOffOverlay.layoutParams = params
+        }
     }
 
     private fun refreshHighlight(version: Long) {
-        val target = state.handOff?.target ?: return
-        if (locating) return
+        val driving = state.mode == DriveMode.DRIVING
+        val target = if (driving) state.activeTarget else state.handOff?.target
+        if (target == null || locating) return
         locating = true
         locate(target).whenComplete { bounds, _ ->
             scheduler.dispatch {
                 if (rev == version) {
                     locating = false
-                    if (isAttachedToWindow) highlight.set(null, bounds, palette.trustYours)
+                    if (isAttachedToWindow) {
+                        if (driving) {
+                            highlight.set(palette.trustAi, bounds, palette.trustAi,
+                                target.name.ifBlank { target.role.ifBlank { "Selected element" } }, palette.textOnAction)
+                        } else {
+                            placeHandOff(bounds)
+                            handOffOverlay.visibility = VISIBLE
+                            highlight.set(null, bounds, palette.trustYours)
+                        }
+                    }
                 }
             }
         }
@@ -350,8 +436,9 @@ class DriveChrome(
             val enable = now >= approval.shownAt + StepRunner.APPROVAL_TAP_GUARD_MS && now < approval.expiresAt && cropReady
             approvalButtons.forEach { it.isEnabled = enable }
         }
-        if (state.mode == DriveMode.YOUR_TURN && isAttachedToWindow) refreshHighlight(version)
-        if (isAttachedToWindow) ticker = scheduler.after(if (approval != null || state.mode == DriveMode.YOUR_TURN) 100 else 1_000) {
+        val tracking = state.mode == DriveMode.YOUR_TURN || state.mode == DriveMode.DRIVING && state.activeTarget != null
+        if (tracking && isAttachedToWindow) refreshHighlight(version)
+        if (isAttachedToWindow) ticker = scheduler.after(if (approval != null || tracking) 100 else 1_000) {
             tick(version)
         }
     }
@@ -376,6 +463,7 @@ class DriveChrome(
         }
         overlay.addView(scroll, LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
         column.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        tabTray.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         addView(overlay, LayoutParams(MATCH, MATCH))
         sheet = overlay
         overlay.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
@@ -387,7 +475,22 @@ class DriveChrome(
         approvalClock = null
         approvalButtons = emptyList()
         cropReady = false
-        column.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        tabTray.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        column.importantForAccessibility = if (tabTray.visibility == VISIBLE) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            else IMPORTANT_FOR_ACCESSIBILITY_AUTO
+    }
+
+    internal fun startAfterEditing(editor: EditText, start: () -> Unit) {
+        editor.clearFocus()
+        context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(editor.windowToken, 0)
+        val version = rev
+        val deadline = scheduler.nowMillis() + 2_000L
+        fun tryStart() {
+            if (rev != version || !editor.isAttachedToWindow || scheduler.nowMillis() >= deadline) return
+            val imeVisible = (browserView as? DriveGeckoView)?.keyboardVisible() == true
+            if (imeVisible) scheduler.after(40, ::tryStart) else start()
+        }
+        tryStart()
     }
 
     internal fun panel() = stack().apply {
@@ -494,16 +597,26 @@ class DriveChrome(
 
     private class Highlight(context: Context) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val labelPaint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = resources.getFont(R.font.lemma_drive_body_semibold)
+        }
         private var edge: Long? = null
         private var box: RectF? = null
         private var outline = 0L
+        private var description: String? = null
+        private var labelColor = 0L
 
         init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
 
-        fun set(edge: Long?, bounds: RectF?, outline: Long) {
+        fun set(edge: Long?, bounds: RectF?, outline: Long, description: String? = null, labelColor: Long = 0L) {
             this.edge = edge
             box = bounds
             this.outline = outline
+            this.description = description
+            this.labelColor = labelColor
+            val text = description?.takeIf { bounds != null }
+            contentDescription = text?.let { "Active drive target, $it" }
+            importantForAccessibility = if (text == null) IMPORTANT_FOR_ACCESSIBILITY_NO else IMPORTANT_FOR_ACCESSIBILITY_YES
             invalidate()
         }
 
@@ -518,8 +631,25 @@ class DriveChrome(
                 paint.strokeWidth = 3f * density
                 paint.color = outline.toInt()
                 canvas.drawRoundRect(it, 6f * density, 6f * density, paint)
+                val label = description ?: return@let
+                labelPaint.textSize = android.util.TypedValue.applyDimension(
+                    android.util.TypedValue.COMPLEX_UNIT_SP, LemmaTokens.Type.caption, resources.displayMetrics,
+                )
+                labelPaint.color = labelColor.toInt()
+                val pad = 6f * density
+                val available = (width - 2f * pad).coerceAtLeast(0f)
+                val shown = TextUtils.ellipsize(label, labelPaint, available, TextUtils.TruncateAt.END).toString()
+                val badgeWidth = minOf(width.toFloat(), labelPaint.measureText(shown) + 2 * pad)
+                val badgeHeight = labelPaint.textSize + 2 * pad
+                val left = it.left.coerceIn(0f, (width - badgeWidth).coerceAtLeast(0f))
+                val top = if (it.top >= badgeHeight) it.top - badgeHeight else it.top
+                paint.style = Paint.Style.FILL
+                canvas.drawRoundRect(left, top, left + badgeWidth, top + badgeHeight, pad, pad, paint)
+                canvas.drawText(shown, left + pad, top + pad - labelPaint.ascent(), labelPaint)
+                paint.style = Paint.Style.STROKE
             }
         }
+
     }
 
     internal companion object {

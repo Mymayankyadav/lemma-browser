@@ -69,7 +69,7 @@ class GeckoDriveSeat(
 
     val view = DriveChrome(activity, theme, scheduler, { runner.pause(PauseReason.TAKE_OVER) }, {
         runner.giveBack()
-    }, { runner.stop() }, { id, choice -> runner.decide(id, choice) }, browser::crop, browser::locate)
+    }, { runner.stop() }, { id, choice -> runner.decide(id, choice) }, browser::crop, browser::locate, { runner.pause(it) })
 
     init {
         runner = StepRunner(browser, policy, guard, audit, scheduler, ::display, { view.showBlocked() })
@@ -82,7 +82,7 @@ class GeckoDriveSeat(
         view.showSetup(request) start@{ selection ->
             if (!lifecycle.isAvailable() || !configure(selection)) return@start false
             client = request.client
-            task = request.task
+            task = selection.task
             val duration = selection.minutes * 60_000L
             endAt = scheduler.nowMillis() + duration
             if (!runner.giveBack()) return@start false
@@ -178,6 +178,8 @@ class GeckoDriveSeat(
 
     fun tabBadges(): List<Pair<String, View>> = runner.tabs().map { it.id to view.tabBadge(it) }
 
+    fun setTabTray(tray: View?) = view.setTabTray(tray)
+
     fun onPictureInPictureModeChanged(active: Boolean) = lifecycle.onPictureInPictureModeChanged(active)
 
     private fun display(state: DriveState) {
@@ -196,8 +198,14 @@ class GeckoDriveSeat(
     override fun close() {
         if (closed) return
         closed = true
-        runner.stop()
-        lifecycle.close()
-        browser.close()
+        try {
+            runner.stop()
+        } finally {
+            try {
+                lifecycle.close()
+            } finally {
+                browser.close()
+            }
+        }
     }
 }

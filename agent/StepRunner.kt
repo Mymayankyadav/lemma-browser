@@ -31,6 +31,8 @@ class StepRunner(
         var guard: GuardLease? = null
         var deadline: AutoCloseable? = null
         var offered: StepPermission.Ask? = null
+        var heldForm: HeldForm? = null
+        var reviewedForm: StepContext? = null
     }
 
     private val sessionApprovals = mutableSetOf<String>()
@@ -77,7 +79,7 @@ class StepRunner(
         state = next
         if (next.mode == DriveMode.STOPPED) sessionApprovals.clear()
         active?.let { finish(it, outcome) } ?: runCatching { browser.cancelInput() }
-        onState(next)
+        if (state === next) onState(next)
     }
 
     fun decide(id: Long, choice: ApprovalChoice): Boolean {
@@ -92,15 +94,23 @@ class StepRunner(
         if (choice != ApprovalChoice.BLOCK && now - approval.shownAt < APPROVAL_TAP_GUARD_MS) return false
         if (choice == ApprovalChoice.ALLOW_FOR_SESSION && !approval.allowForSession) return false
         batch.deadline?.close()
-        publish(DriveState(DriveMode.DRIVING))
+        publish(DriveState(DriveMode.DRIVING, activeTarget = batch.prepared?.context?.target))
         if (choice == ApprovalChoice.BLOCK) {
             finish(batch, StepOutcome.BLOCKED)
             return true
         }
         val prepared = batch.prepared ?: return false
         val current = permission(prepared.context)
-        if (current !is StepPermission.Ask || current != batch.offered) {
+        val reviewed = batch.reviewedForm
+        val held = batch.heldForm
+        if (current !is StepPermission.Ask || current != batch.offered ||
+            reviewed != null && permission(reviewed) != current
+        ) {
             finish(batch, StepOutcome.BLOCKED)
+        } else if (held != null) {
+            val lease = batch.guard as? FormRequestLease
+            if (lease == null) finish(batch, StepOutcome.BLOCKED)
+            else releaseForm(batch, prepared, lease, held, current, remember = choice == ApprovalChoice.ALLOW_FOR_SESSION)
         } else {
             execute(batch, current, remember = choice == ApprovalChoice.ALLOW_FOR_SESSION)
         }
@@ -142,17 +152,16 @@ class StepRunner(
                         StepPermission.Allow -> execute(batch, permission)
                         StepPermission.Block -> finish(batch, StepOutcome.BLOCKED)
                         is StepPermission.Ask -> {
-                            if (permission.sessionKey != null && sessionApprovals.contains(permission.sessionKey)) {
+                            if (prepared.context.target?.formMethod != null ||
+                                permission.sessionKey in sessionApprovals
+                            ) {
                                 execute(batch, permission)
                             } else {
                                 ask(batch, prepared.context, permission)
                             }
                         }
                         is StepPermission.YourTurn -> {
-                            publish(DriveState(DriveMode.YOUR_TURN, handOff = DriveHandOff(
-                                permission.prompt, permission.explanation, prepared.context.target,
-                            )))
-                            finish(batch, StepOutcome.YOUR_TURN)
+                            handOff(prepared.context, permission)
                         }
                     }
                 }
@@ -160,6 +169,12 @@ class StepRunner(
         } catch (_: RuntimeException) {
             if (active === batch) finish(batch, StepOutcome.FAILED)
         }
+    }
+
+    private fun handOff(context: StepContext, permission: StepPermission.YourTurn) {
+        interrupt(DriveState(DriveMode.YOUR_TURN, handOff = DriveHandOff(
+            permission.prompt, permission.explanation, context.target,
+        )), StepOutcome.YOUR_TURN)
     }
 
     private fun valid(step: DriveStep): Boolean = when (step) {
@@ -215,6 +230,7 @@ class StepRunner(
             finish(batch, StepOutcome.BLOCKED)
             return
         }
+        if (state.activeTarget != prepared.context.target) publish(state.copy(activeTarget = prepared.context.target))
         timeout(batch)
         try {
             guard.arm(prepared.context).deliver arm@{ lease, error ->
@@ -229,10 +245,19 @@ class StepRunner(
                     return@arm
                 }
                 batch.guard = lease
+                val form = prepared.context.target?.formMethod != null
+                if (form && (lease !is FormRequestLease || !lease.begin(prepared.context))) {
+                    finish(batch, StepOutcome.BLOCKED)
+                    return@arm
+                }
                 try {
                     browser.perform(prepared, ::authorized).deliver effect@{ applied, failure ->
                         if (active !== batch || batch.prepared !== prepared) return@effect
-                        completeGuarded(batch, prepared, lease, applied == true && failure == null, approved, remember)
+                        val succeeded = applied == true && failure == null
+                        if (form) {
+                            if (succeeded) awaitForm(batch, prepared, lease as FormRequestLease, approved)
+                            else finish(batch, StepOutcome.FAILED)
+                        } else completeGuarded(batch, prepared, lease, succeeded, approved, remember)
                     }
                 } catch (_: RuntimeException) {
                     finish(batch, StepOutcome.FAILED)
@@ -241,6 +266,51 @@ class StepRunner(
         } catch (_: RuntimeException) {
             finish(batch, StepOutcome.FAILED)
         }
+    }
+
+    private fun awaitForm(
+        batch: Batch,
+        prepared: PreparedBrowserStep,
+        lease: FormRequestLease,
+        approved: StepPermission,
+    ) {
+        lease.submission.deliver { held, error ->
+            if (active !== batch || batch.prepared !== prepared) return@deliver
+            if (error != null || held == null || !canRun(batch)) {
+                finish(batch, StepOutcome.BLOCKED)
+                return@deliver
+            }
+            val captured = prepared.context.copy(destination = held.destination, target = prepared.context.target?.copy(
+                destination = held.destination, fields = held.fields, sensitive = held.containsCredentials,
+            ))
+            val current = permission(captured)
+            when {
+                current is StepPermission.YourTurn -> handOff(captured, current)
+                current != approved || permission(prepared.context) != approved -> finish(batch, StepOutcome.BLOCKED)
+                current is StepPermission.Ask && current.sessionKey !in sessionApprovals -> {
+                    batch.heldForm = held
+                    batch.reviewedForm = captured
+                    ask(batch, captured, current)
+                }
+                else -> releaseForm(batch, prepared, lease, held, approved)
+            }
+        }
+    }
+
+    private fun releaseForm(
+        batch: Batch,
+        prepared: PreparedBrowserStep,
+        lease: FormRequestLease,
+        held: HeldForm,
+        approved: StepPermission,
+        remember: Boolean = false,
+    ) {
+        timeout(batch)
+        if (!canRun(batch) || !lease.release(held)) {
+            finish(batch, StepOutcome.BLOCKED)
+            return
+        }
+        completeGuarded(batch, prepared, lease, applied = true, approved, remember)
     }
 
     private fun completeGuarded(
@@ -275,6 +345,8 @@ class StepRunner(
         val lease = batch.guard
         batch.prepared = null
         batch.offered = null
+        batch.heldForm = null
+        batch.reviewedForm = null
         batch.guard = null
         val deadline = batch.deadline
         batch.deadline = null
@@ -293,6 +365,7 @@ class StepRunner(
             batch.result.completeExceptionally(failure)
             return
         }
+        if (state.mode == DriveMode.DRIVING && state.activeTarget != null) publish(state.copy(activeTarget = null))
         batch.outcomes.add(StepResult(step.kind, outcome))
         if (outcome == StepOutcome.APPLIED && batch.outcomes.size < batch.steps.size) {
             active = batch

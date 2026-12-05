@@ -5,6 +5,7 @@
 body { margin: 12px; font: 16px system-ui; }
 button, input, select, a { min-height: 32px; }
 main { display: grid; gap: 8px; justify-items: start; }
+#handoff { position: fixed; bottom: 8px; left: 24px; }
 </style>
 <main>
 <button id="click">Activate result</button>
@@ -17,6 +18,7 @@ main { display: grid; gap: 8px; justify-items: start; }
 </main>
 <div style="height:2200px"></div>
 <p>Bottom of fixture</p>
+<button id="handoff">Complete fixture handoff</button>
 <script>
 const state = { click: 0, input: 0, change: 0, check: 0, scroll: 0 };
 const show = () => document.querySelector('#result').textContent = 'Observed ' +

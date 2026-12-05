@@ -46,7 +46,7 @@ class StepRunnerTest {
         override fun tabs() = List(tabCount) { DriveTab("t$it", "", it > 0, it == 0) }
         override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> =
             CompletableFuture.completedFuture(object : PreparedBrowserStep {
-                override val context = StepContext(step, "t1", uri, target = target)
+                override val context = StepContext(step, "t1", uri, target?.destination, target)
             })
         override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> =
             CompletableFuture.completedFuture(stillAuthorized().also { if (it) applied.add(step.context.step.kind) })
@@ -216,5 +216,98 @@ class StepRunnerTest {
         assertEquals(listOf(StepOutcome.PAUSED), result.get(1, TimeUnit.SECONDS).map { it.outcome })
         assertEquals(listOf(StepKind.RELOAD), browser.applied)
         assertEquals(1, revoked)
+    }
+    private fun Browser.form(method: String = "get"): DriveStep.Click {
+        val ref = ElementRef("123-456-789:1", "e1")
+        target = StepTarget(ref, "button", "Search catalogue", "submit", false, uri.resolve("/catalogue"),
+            method, listOf(PreviewField("query", "fiction", false)), true, TargetRect(0f, 0f, 40f, 40f))
+        return DriveStep.Click(ref)
+    }
+
+    @Test fun formApprovalShowsTheHeldRequestAndReleasesOnlyThatRequest() {
+        val browser = Browser()
+        val click = browser.form()
+        val clock = Clock()
+        lateinit var lease: FormRequestLease
+        val runner = StepRunner(browser, { StepPermission.Ask() }, { context ->
+            FormRequestLease(context, allowNetwork()).also { lease = it }.let { CompletableFuture.completedFuture(it) }
+        }, {}, clock)
+        assertTrue(runner.giveBack())
+        val result = runner.run(listOf(click))
+        assertEquals(listOf(StepKind.CLICK), browser.applied)
+        assertNull(runner.state.approval)
+
+        val uri = browser.uri.resolve("/catalogue?query=fiction&sort=price&sort=rating")
+        assertFalse(lease.hold("foreign-tab", "GET", uri).toCompletableFuture().get())
+        assertFalse(lease.hold("t1", "GET", browser.uri.resolve("/other?query=fiction")).toCompletableFuture().get())
+        val held = lease.hold("t1", "GET", uri).toCompletableFuture()
+        assertFalse(held.isDone)
+        val approval = checkNotNull(runner.state.approval)
+        val fields = checkNotNull(approval.context.target).fields
+        assertEquals(listOf(PreviewField("query", "fiction", false), PreviewField("sort", "price", false),
+            PreviewField("sort", "rating", false)), fields)
+        assertFalse(lease.hold("t1", "GET", uri).toCompletableFuture().get())
+        clock.advance(399)
+        assertFalse(runner.decide(approval.id, ApprovalChoice.ALLOW_ONCE))
+        assertFalse(held.isDone)
+        clock.advance(1)
+        assertTrue(runner.decide(approval.id, ApprovalChoice.ALLOW_ONCE))
+        assertTrue(held.get(1, TimeUnit.SECONDS))
+        assertEquals(StepOutcome.APPLIED, result.get(1, TimeUnit.SECONDS).single().outcome)
+        assertFalse(lease.hold("t1", "GET", uri).toCompletableFuture().get())
+    }
+
+    @Test fun heldPostMasksPrivateFieldsAndTimeoutDeniesTheActualRequest() {
+        val browser = Browser()
+        val click = browser.form("post")
+        val clock = Clock()
+        lateinit var lease: FormRequestLease
+        var canceled = 0
+        val audit = mutableListOf<DriveAuditEvent>()
+        val runner = StepRunner(browser, { StepPermission.Ask() }, { context ->
+            FormRequestLease(context, allowNetwork { canceled++ }).also { lease = it }.let { CompletableFuture.completedFuture(it) }
+        }, { audit.add(it) }, clock)
+        assertTrue(runner.giveBack())
+        val result = runner.run(listOf(click))
+        val url = browser.uri.resolve("/catalogue")
+        assertFalse(lease.hold("t1", "POST", url).toCompletableFuture().get())
+        val held = lease.hold("t1", "POST", url, listOf(
+            FormRequestField("query", "fiction"), FormRequestField("sort", "price"), FormRequestField("nonce", "fixture-nonce"),
+        )).toCompletableFuture()
+        assertEquals(listOf("fiction", "price", "••••"), runner.state.approval?.context?.target?.fields?.map { it.value })
+        clock.advance(119_999)
+        assertFalse(held.isDone)
+        clock.advance(1)
+        assertFalse(held.get(1, TimeUnit.SECONDS))
+        assertEquals(StepOutcome.BLOCKED, result.get(1, TimeUnit.SECONDS).single().outcome)
+        assertEquals(StepOutcome.BLOCKED, audit.single().outcome)
+        assertEquals(1, canceled)
+    }
+
+    @Test fun aPlainGuardCannotDispatchAFormAndDynamicCredentialsHandOff() {
+        val browser = Browser()
+        val click = browser.form()
+        val plain = StepRunner(browser, { StepPermission.Ask() }, {
+            CompletableFuture.completedFuture(allowNetwork())
+        }, {}, Clock())
+        assertTrue(plain.giveBack())
+        assertEquals(StepOutcome.BLOCKED, plain.run(listOf(click)).get(1, TimeUnit.SECONDS).single().outcome)
+        assertTrue(browser.applied.isEmpty())
+
+        lateinit var lease: FormRequestLease
+        val owner = StepRunner(browser, { StepPermission.Ask() }, { context ->
+            FormRequestLease(context, allowNetwork()).also { lease = it }.let { CompletableFuture.completedFuture(it) }
+        }, {}, Clock())
+        assertTrue(owner.giveBack())
+        val result = owner.run(listOf(click))
+        val request = lease.hold("t1", "GET", browser.uri.resolve("/catalogue?otp=165479")).toCompletableFuture()
+        assertFalse(request.get(1, TimeUnit.SECONDS))
+        assertEquals(StepOutcome.YOUR_TURN, result.get(1, TimeUnit.SECONDS).single().outcome)
+        assertNull(owner.state.approval)
+    }
+
+    private fun allowNetwork(cancel: () -> Unit = {}) = object : GuardLease {
+        override fun finish(): CompletionStage<Boolean> = CompletableFuture.completedFuture(true)
+        override fun cancel() = cancel.invoke()
     }
 }
