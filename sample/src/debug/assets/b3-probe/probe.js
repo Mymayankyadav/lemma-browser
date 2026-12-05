@@ -9,7 +9,9 @@ const credentialLabel = /\b(user[\s_-]*name|password|passwd|passphrase|passcode|
 let measurement = null;
 
 function identifiesCredential(input) {
-  if (input.type === 'password' || input.autocomplete.toLowerCase().split(/\s+/)
+  // Gecko can omit declared tokens from the autocomplete property when form autofill is disabled.
+  const autocomplete = input.getAttribute('autocomplete') ?? '';
+  if (input.type === 'password' || autocomplete.toLowerCase().split(/\s+/)
     .some(token => credentialAutocomplete.has(token) || token.startsWith('cc-'))) return true;
   const labels = ['id', 'name', 'aria-label', 'placeholder'].map(attribute => input.getAttribute(attribute) ?? '');
   for (const label of input.labels ?? []) labels.push(label.textContent);
