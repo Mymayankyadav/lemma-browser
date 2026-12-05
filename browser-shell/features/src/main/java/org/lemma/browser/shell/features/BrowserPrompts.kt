@@ -239,8 +239,9 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
             .setNegativeButton(android.R.string.cancel, null).setPositiveButton(android.R.string.ok, null).create()
         request.show(dialog)
         dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
-            picker.clearFocus()
             rangeError.visibility = View.GONE
+            if (!picker.validateInput()) return@setOnClickListener
+            picker.clearFocus()
             val second = if (seconds == null) 0 else seconds.text.toString().toIntOrNull()?.takeIf { it in 0..59 }
             val subSecond = if (millis == null) 0 else millis.text.toString().toIntOrNull()?.takeIf { it in 0..999 }
             when {
