@@ -94,7 +94,7 @@ interface DriveBrowser {
         step: PreparedBrowserStep,
         network: GuardLease,
         expected: RequestEndpoint?,
-        canFollowRedirect: (URI, URI) -> Boolean,
+        armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
     ): CompletionStage<RequestApprovalLease?> = CompletableFuture.completedFuture(network as? RequestApprovalLease)
     fun cancelInput()
 }

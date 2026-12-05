@@ -15,7 +15,7 @@ import org.json.JSONObject
 import org.lemma.browser.agent.*
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.LemmaTokens
-import org.mozilla.geckoview.GeckoRuntime
+import org.lemma.browser.core.DriveRuntimeFixture
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
 import java.util.concurrent.CompletableFuture
@@ -29,7 +29,7 @@ internal object Bf2DriveFixture {
     @JvmStatic
     fun run(activity: MainActivity, instrumentation: Instrumentation) {
         val installed = CompletableFuture<WebExtension>()
-        val runtime = instrumentation.onUi { GeckoRuntime.getDefault(activity.applicationContext) }
+        val runtime = instrumentation.onUi { DriveRuntimeFixture.runtime(activity) }
         instrumentation.onUi {
             PageMapper.install(runtime).accept({ extension -> installed.complete(checkNotNull(extension)) },
                 { error -> installed.completeExceptionally(checkNotNull(error)) })

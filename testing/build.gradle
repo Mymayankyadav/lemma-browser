@@ -183,6 +183,9 @@ project(':browser-core').plugins.withId('com.android.library') {
         assets.srcDir(watchAssetsDirectory)
     }
     project(':browser-core').tasks.named('preBuild') { dependsOn(watchAssets) }
+    project(':browser-core').android.sourceSets.debug {
+        java.srcDir(rootProject.file('testing/src/debug/kotlin'))
+    }
 }
 
 project(':browser-core').dependencies {

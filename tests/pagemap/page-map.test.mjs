@@ -251,13 +251,29 @@ test('a screenshot proof retires when the painted document changes', { timeout: 
   await browser.evaluate(`{
     const decoration = document.querySelector('#generated').appendChild(document.createElement('span'));
     decoration.textContent = 'Category';
-    decoration.animate([{opacity: 1}, {opacity: .5}], {duration: 30_000});
+    decoration.style.display = 'inline-block';
+    decoration.animate([{opacity: 1, transform: 'rotate(0deg)'},
+      {opacity: .5, transform: 'rotate(360deg)'}], {duration: 30_000});
   }`);
   assert.equal(await start(), null);
   const animated = await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true);
   assert.deepEqual(animated.clip, crop.rect);
   assert.equal(await painted(animated), true);
   assert.equal(await end(animated.id), true);
+  await browser.evaluate(`{
+    const popover = document.querySelector('#generated').appendChild(document.createElement('div'));
+    popover.id = 'top-decoration';
+    popover.popover = 'manual';
+    popover.textContent = 'Popup decoration';
+    popover.showPopover();
+    popover.animate([{transform: 'none'}, {transform: 'rotate(90deg)'}], {duration: 30_000});
+  }`);
+  assert.equal(await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true), null);
+  await browser.evaluate("document.querySelector('#top-decoration').remove()");
+  await browser.evaluate(`document.querySelector('#generated').animate(
+    [{transform: 'none'}, {transform: 'translateX(-420px)'}], {duration: 30_000})`);
+  assert.equal(await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true), null);
+  await browser.evaluate("document.querySelector('#generated').getAnimations().forEach(animation => animation.cancel())");
   await browser.evaluate(`Object.assign(document.querySelector('#generated').style, {
     left: '${crop.rect[0]}px', top: '${crop.rect[1]}px',
   })`);
@@ -281,7 +297,24 @@ test('same-color text stays out of viewport and page entries and referenced labe
       <h2 id="same-paint" style="color:color(srgb 1 1 1)">Hidden sRGB heading</h2>
       <button aria-labelledby="same-paint">Visible sRGB fallback</button>
       <h2 class="concealed" style="background:#172839">Visible dark-background heading</h2>
-      <h2 class="concealed" style="text-shadow:0 0 1px #000">Visible shadowed heading</h2>`,
+      <h2 class="concealed" style="text-shadow:0 0 1px #000">Visible shadowed heading</h2>
+      <div style="background:#172839"><iframe src="/transparent" style="width:450px;height:185px;border:0"></iframe></div>`,
+    '/transparent': `<!doctype html><style>body { color:white;color-scheme:light;margin:8px }</style>
+      <h2 id="on-parent">Visible framed heading</h2>
+      <button aria-labelledby="on-parent">Framed button</button>
+      <h2 style="background:white">Hidden framed heading</h2>`,
+    '/default-canvas': `<!doctype html><h1 id="on-canvas" style="color:white">Hidden on default canvas</h1>
+      <button aria-labelledby="on-canvas">Visible canvas fallback</button>`,
+    '/layered-canvas': `<!doctype html><style>
+      #backdrop { position:absolute;inset:0;background:#172839;pointer-events:none }
+      #layered { position:relative;color:white }
+      </style><div id="backdrop"></div><h1 id="layered">Visible layered heading</h1>
+      <button aria-labelledby="layered">Layered button</button>`,
+    '/generated-canvas': `<!doctype html><style>
+      body::before { content:'';position:absolute;inset:0;background:#172839;pointer-events:none }
+      #layered { position:relative;color:white }
+      </style><h1 id="layered">Visible layered heading</h1>
+      <button aria-labelledby="layered">Layered button</button>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
   for (const scope of ['viewport', 'page']) {
@@ -293,7 +326,30 @@ test('same-color text stays out of viewport and page entries and referenced labe
     assert.ok(names.includes('Visible sRGB fallback'));
     assert.ok(names.includes('Visible dark-background heading'));
     assert.ok(names.includes('Visible shadowed heading'));
-    assert.ok(map.hiddenTextRemoved >= 2);
+    for (const role of ['heading', 'button']) {
+      assert.ok(map.elements.some(entry => entry.role === role && entry.name === 'Visible framed heading'));
+    }
+    assert.ok(!names.includes('Hidden framed heading'));
+    assert.ok(map.hiddenTextRemoved >= 3);
+  }
+  await browser.load('/default-canvas');
+  for (const scope of ['viewport', 'page']) {
+    const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+    const names = data.elements.map(entry => entry.name);
+    assert.ok(!names.includes('Hidden on default canvas'));
+    assert.ok(names.includes('Visible canvas fallback'));
+  }
+  for (const path of ['/layered-canvas', '/generated-canvas']) {
+    await browser.load(path);
+    for (const background of ['transparent', 'white']) {
+      await browser.evaluate(`document.body.style.background = ${JSON.stringify(background)}`);
+      for (const scope of ['viewport', 'page']) {
+        const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+        for (const role of ['heading', 'button']) {
+          assert.ok(data.elements.some(entry => entry.role === role && entry.name === 'Visible layered heading'));
+        }
+      }
+    }
   }
 });
 

@@ -33,6 +33,7 @@ class RequestApprovalLease(
     private var retired = false
     private var request: HeldRequest? = null
     internal val submission = CompletableFuture<HeldRequest?>()
+    internal val transportClosed = CompletableFuture<Unit>()
 
     internal fun openDispatch(): CompletionStage<Boolean> = dispatch?.invoke() ?: CompletableFuture.completedFuture(true)
 
