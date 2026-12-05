@@ -281,7 +281,12 @@ test('same-color text stays out of viewport and page entries and referenced labe
       <h2 id="same-paint" style="color:color(srgb 1 1 1)">Hidden sRGB heading</h2>
       <button aria-labelledby="same-paint">Visible sRGB fallback</button>
       <h2 class="concealed" style="background:#172839">Visible dark-background heading</h2>
-      <h2 class="concealed" style="text-shadow:0 0 1px #000">Visible shadowed heading</h2>`,
+      <h2 class="concealed" style="text-shadow:0 0 1px #000">Visible shadowed heading</h2>
+      <div style="background:#172839"><iframe src="/transparent" style="width:450px;height:185px;border:0"></iframe></div>`,
+    '/transparent': `<!doctype html><style>body { color:white;color-scheme:light;margin:8px }</style>
+      <h2 id="on-parent">Visible framed heading</h2>
+      <button aria-labelledby="on-parent">Framed button</button>
+      <h2 style="background:white">Hidden framed heading</h2>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
   for (const scope of ['viewport', 'page']) {
@@ -293,7 +298,11 @@ test('same-color text stays out of viewport and page entries and referenced labe
     assert.ok(names.includes('Visible sRGB fallback'));
     assert.ok(names.includes('Visible dark-background heading'));
     assert.ok(names.includes('Visible shadowed heading'));
-    assert.ok(map.hiddenTextRemoved >= 2);
+    for (const role of ['heading', 'button']) {
+      assert.ok(map.elements.some(entry => entry.role === role && entry.name === 'Visible framed heading'));
+    }
+    assert.ok(!names.includes('Hidden framed heading'));
+    assert.ok(map.hiddenTextRemoved >= 3);
   }
 });
 

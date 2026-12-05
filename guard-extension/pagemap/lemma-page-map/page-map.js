@@ -208,8 +208,8 @@ const lemmaPageMap = (() => {
       return bounds.left >= background.left && bounds.right <= background.right &&
         bounds.top >= background.top && bounds.bottom <= background.bottom;
     }
-    const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
-    return color.rgba === '255,255,255,255' && (scheme === 'normal' || scheme === 'light' || scheme === 'only light');
+    // A transparent document can composite over a backdrop outside its own tree.
+    return false;
   }
 
   function paintColor(value) {
