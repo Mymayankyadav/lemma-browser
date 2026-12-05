@@ -165,6 +165,29 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         });
     }
 
+    public void testB9AppLinkAndDownloadWaitForTheOwner() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9-links.html");
+            awaitManualTitle(activity, "Fixture downloads and app links");
+
+            Instrumentation.ActivityMonitor mail = getInstrumentation().addMonitor(
+                    new IntentFilter(Intent.ACTION_VIEW), new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null), true);
+            try {
+                clickTabControl("Open fixture mail app link");
+                assertTrue(tabControl("Open another app?", false, 10_000));
+                assertEquals(0, mail.getHits());
+                clickTabControl("Cancel");
+                assertEquals(0, mail.getHits());
+            } finally {
+                getInstrumentation().removeMonitor(mail);
+            }
+            clickTabControl("Download fixture text");
+            assertTrue(tabControl("Download file?", false, 10_000));
+            clickTabControl("Cancel");
+            assertTrue(tabControl("Download fixture text", false, 10_000));
+        });
+    }
+
     public void testB7SignInPopupReturnsToRetainedOpener() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             enterAddress(activity, CATALOGUE + "b7-opener.html");

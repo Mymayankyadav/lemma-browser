@@ -1,0 +1,40 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="browser_auth">Sign in to this site</string>
+    <string name="browser_username">Username</string>
+    <string name="browser_password">Password</string>
+    <string name="browser_sign_in">Sign in</string>
+    <string name="browser_color">Choose a colour</string>
+    <string name="browser_color_hex">Colour in hex</string>
+    <string name="browser_color_invalid">Enter a colour like #1e88e5</string>
+    <string name="browser_date">Choose a date</string>
+    <string name="browser_time">Choose a time</string>
+    <string name="browser_choose_image">Choose an image</string>
+    <string name="browser_choose_files">Choose files</string>
+    <string name="browser_take_photo">Take a photo</string>
+    <string name="browser_site_permission">Site permission</string>
+    <string name="browser_location">your location</string>
+    <string name="browser_local_device">services on this device</string>
+    <string name="browser_local_network">your local network</string>
+    <string name="browser_camera">your camera</string>
+    <string name="browser_microphone">your microphone</string>
+    <string name="browser_camera_mic">your camera and microphone</string>
+    <string name="browser_permission_description">%1$s wants to access %2$s.</string>
+    <string name="browser_deny">Deny</string>
+    <string name="browser_allow">Allow</string>
+    <string name="browser_open_app">Open another app?</string>
+    <string name="browser_open_app_description">Continue outside Lemma to open %1$s.</string>
+    <string name="browser_open_app_failed">No app could open this link.</string>
+    <string name="browser_open">Open</string>
+    <string name="browser_download">Download file?</string>
+    <string name="browser_download_description">Save %1$s in Downloads.</string>
+    <string name="browser_save">Save</string>
+    <string name="browser_download_saved">Saved in Downloads.</string>
+    <string name="browser_download_failed">Could not save the download.</string>
+    <string name="browser_media">Browser playback</string>
+    <string name="browser_play">Play</string>
+    <string name="browser_pause">Pause</string>
+    <string name="browser_stop">Stop</string>
+    <string name="browser_picture_in_picture">Picture-in-picture</string>
+    <string name="browser_pip_unavailable">Picture-in-picture is unavailable.</string>
+</resources>

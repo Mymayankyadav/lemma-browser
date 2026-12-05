@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fixture date picker</title>
+<h1>Fixture date picker</h1>
+<label>Choose fixture date <input type="date" value="2026-12-05" min="2026-12-01" max="2026-12-31"></label>
+<label>Choose fixture time <input type="time" value="09:30"></label>
+<label>Choose fixture month <input type="month" value="2026-12"></label>
+<label>Choose fixture week <input type="week" value="2026-W49"></label>
+<label>Choose fixture date and time <input type="datetime-local" value="2026-12-05T09:30"></label>
+<script>
+  for (const input of document.querySelectorAll('input')) {
+    input.addEventListener('change', () => { document.title = input.value; });
+  }
+</script>

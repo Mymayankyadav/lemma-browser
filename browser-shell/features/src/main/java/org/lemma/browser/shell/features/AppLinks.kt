@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.features
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.widget.Toast
+import org.lemma.browser.shell.R
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoSession.NavigationDelegate.LoadRequest
+
+internal class AppLinks(private val activity: Activity, private val owner: OwnerInteraction) {
+    fun decide(load: LoadRequest): GeckoResult<AllowOrDeny>? {
+        val uri = Uri.parse(load.uri)
+        val web = browserOrigin(load.uri) != null
+        val fallback = if (web) AllowOrDeny.ALLOW else AllowOrDeny.DENY
+        if (uri.scheme == "about" && load.uri == "about:blank") return null
+        if (uri.scheme in setOf("blob", "data") && !load.isDirectNavigation) return null
+        if (!load.hasUserGesture || load.isRedirect || load.isDirectNavigation) {
+            return if (web) null else GeckoResult.fromValue(fallback)
+        }
+
+        val target = if (web) uri else externalTarget(uri) ?: return GeckoResult.fromValue(fallback)
+        val intent = Intent(Intent.ACTION_VIEW, target).addCategory(Intent.CATEGORY_BROWSABLE)
+        if (target.scheme == "https" || target.scheme == "http") {
+            val app = activity.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            if (app == null || app.handleAllWebDataURI || app.activityInfo.packageName == "android") {
+                return GeckoResult.fromValue(fallback)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) intent.addFlags(Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER)
+            // A change in the default handler after confirmation must not redirect the hand-off.
+            intent.setPackage(app.activityInfo.packageName)
+        }
+        val result = GeckoResult<AllowOrDeny>()
+        val request = owner.begin { result.complete(fallback) } ?: return result
+        val destination = browserOrigin(target.toString()) ?: target.scheme.orEmpty()
+        request.show(AlertDialog.Builder(activity)
+            .setTitle(R.string.browser_open_app)
+            .setMessage(activity.getString(R.string.browser_open_app_description, destination))
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.browser_open) { _, _ ->
+                request.finish {
+                    val opened = try {
+                        activity.startActivity(intent)
+                        true
+                    } catch (_: ActivityNotFoundException) {
+                        false
+                    } catch (_: SecurityException) {
+                        false
+                    }
+                    if (!opened) Toast.makeText(activity, R.string.browser_open_app_failed, Toast.LENGTH_SHORT).show()
+                    result.complete(if (opened) AllowOrDeny.DENY else fallback)
+                }
+            }.create())
+        return result
+    }
+}
+
+/** Rebuild a browsable hand-off without page-supplied extras, flags, package or component. */
+private fun externalTarget(uri: Uri): Uri? {
+    val target = if (uri.scheme == "intent") {
+        try { Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME).data } catch (_: java.net.URISyntaxException) { null }
+    } else uri
+    return target?.takeIf {
+        it.scheme in setOf("mailto", "tel", "sms", "geo", "market") || browserOrigin(it.toString()) != null
+    }
+}
