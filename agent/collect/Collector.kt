@@ -28,7 +28,7 @@ class Collector internal constructor(
     private val busy = AtomicBoolean(false)
 
     fun collect(command: CollectCommand): CompletableFuture<CollectionReceipt> {
-        val reply = CompletableFuture<CollectionReceipt>()
+        val reply = PendingReceipt()
         if (!busy.compareAndSet(false, true)) {
             reply.completeExceptionally(IllegalStateException("Another collection is in progress"))
             return reply
@@ -60,6 +60,7 @@ class Collector internal constructor(
             val draft = DraftCollection(command.name, command.columns, rows)
             audit.record(draft.rows.size)
             requireAvailable()
+            check(reply.beginHandoff()) { "The collection was cancelled" }
             sink.accept(draft)
         }.whenComplete { _, error ->
             busy.set(false)
@@ -67,6 +68,23 @@ class Collector internal constructor(
             else reply.completeExceptionally(error)
         }
         return reply
+    }
+
+    private class PendingReceipt : CompletableFuture<CollectionReceipt>() {
+        private var handingOff = false
+
+        @Synchronized
+        fun beginHandoff(): Boolean {
+            if (isDone) return false
+            handingOff = true
+            return true
+        }
+
+        @Synchronized
+        override fun cancel(mayInterruptIfRunning: Boolean): Boolean {
+            // The app may have accepted the draft while its acknowledgement is still pending.
+            return !handingOff && super.cancel(mayInterruptIfRunning)
+        }
     }
 
     private fun extract(page: ItemSnapshot, columns: List<CollectionColumn>, row: Int): List<CollectionCell?> {

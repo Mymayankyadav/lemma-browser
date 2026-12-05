@@ -101,6 +101,20 @@ object CollectorCheck {
         delayed.complete(firstItem)
         check(pending.isCancelled)
 
+        val accepted = CompletableFuture<Unit>()
+        var handoffs = 0
+        val finishing = Collector({ ref -> CompletableFuture.completedFuture(items.single { it.element == ref.ref }) },
+            { true }, { check(it == 2) }, { delivered ->
+                check(delivered.rows.size == 2 && delivered.untrusted)
+                handoffs++
+                accepted
+            })
+        val receipt = finishing.collect(command)
+        check(handoffs == 1 && !receipt.isDone && !receipt.cancel(false))
+        check(finishing.collect(command).isCompletedExceptionally)
+        accepted.complete(Unit)
+        check(receipt.join() == CollectionReceipt(2) && handoffs == 1)
+
         var unauditedDrafts = 0
         val deniedAudit = collector(items, { error("Audit unavailable") }) { unauditedDrafts++ }
         check(runCatching { deniedAudit.collect(command).join() }.isFailure && unauditedDrafts == 0)
