@@ -31,6 +31,11 @@ async function readFixtures() {
   const csp = responseHeaders.find(header => header.name === 'Content-Security-Policy').value;
   const head = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
     csp.replaceAll('"', '&quot;') + '">';
+  const longLink = '/catalogue/' + 'a'.repeat(2048 - site.length - '/catalogue/'.length);
+  const linkFields = Array.from({ length: 8 }, (_, index) =>
+    ({ name: 'link_' + index, selector: '.link-' + index, kind: 'link' }));
+  const fullRow = '<article>' + linkFields.map(({ selector }) =>
+    '<a class="' + selector.slice(1) + '" href="' + longLink + '">Read</a>').join('') + '</article>';
   const cases = [
     {
       first: head + '<script>document.documentElement.dataset.scriptRan = "yes"</script>',
@@ -46,6 +51,8 @@ async function readFixtures() {
     },
     { first: article, config: { publicReadability: true, timeoutMs: 1000 } },
     { first: article, config: { publicReadability: true, readySelector: '#never-present', timeoutMs: 50 } },
+    { first: '<main>' + fullRow.repeat(20) + '</main>',
+      config: { rowSelector: 'article', fields: linkFields, maxRows: 20, timeoutMs: 1000 } },
   ];
   // Feed HTML to the same parser in two chunks. Only the fixture harness can deliver
   // the second chunk; the page's inline script remains subject to the guard's CSP.
@@ -105,4 +112,19 @@ test('a missing readiness indicator ends with a timeout and releases no document
   { skip: !browserAvailable && 'Chromium is unavailable' }, async () => {
     const [, , result] = await fixtures();
     assert.deepEqual(result, { type: 'failed' });
+  });
+
+test('the reader returns eight full-length links per row at the 20-row recipe limit',
+  { skip: !browserAvailable && 'Chromium is unavailable' }, async () => {
+    const [, , , result] = await fixtures();
+    assert.equal(result.type, 'result');
+    assert.equal(result.rows.length, 20);
+    for (const row of result.rows) {
+      assert.equal(Object.keys(row).length, 8);
+      for (const link of Object.values(row)) {
+        assert.ok(link.startsWith(site + '/catalogue/'));
+        assert.equal(link.length, 2048);
+      }
+    }
+    assert.ok(JSON.stringify(result).length > 65_536);
   });

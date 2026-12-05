@@ -83,7 +83,7 @@ private class DriveLease(
     val authority = GuardChannel { code, data ->
         when (code) {
             GuardChannel.CLAIM -> claim(data)
-            GuardChannel.CONFIGURATION -> configurationPage(data)
+            GuardChannel.TEXT_PAGE -> configurationPage(data)
             GuardChannel.EVALUATE -> Bundle().apply {
                 val result = if (active()) evaluate(
                     data.getString("initiator"), data.getString("destination"), data.getString("action"),
@@ -111,10 +111,8 @@ private class DriveLease(
 
     @Synchronized
     private fun configurationPage(data: Bundle): Bundle? {
-        val offset = data.getInt("offset", -1)
-        if (stopped || host == null || offset !in configuration.indices) return null
-        val end = minOf(offset + DriveLaunch.CHUNK_CHARS, configuration.length)
-        return Bundle().apply { putString("chunk", configuration.substring(offset, end)) }
+        if (stopped || host == null) return null
+        return configuration.textPage(data)
     }
 
     @Synchronized
@@ -160,7 +158,6 @@ internal object DriveLaunch {
     const val EXTRA = "org.lemma.browser.guard.DRIVE"
     const val STOP = 1
     const val EXIT = 2
-    const val CHUNK_CHARS = 32_768
 }
 
 internal val Context.debuggable get() = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0

@@ -18,7 +18,7 @@ import org.mozilla.geckoview.GeckoResult
 /** Same-app callbacks. The guarded process never makes a blocking IPC call on its UI thread. */
 internal class GuardChannel(private val receive: (Int, Bundle) -> Bundle?) : Binder() {
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-        if (code !in RECORD..CONFIGURATION) return super.onTransact(code, data, reply, flags)
+        if (code !in RECORD..TEXT_PAGE) return super.onTransact(code, data, reply, flags)
         if (reply == null || getCallingUid() != Process.myUid()) return false
         data.enforceInterface(DESCRIPTOR)
         val payload = data.readBundle(javaClass.classLoader) ?: return false
@@ -33,7 +33,8 @@ internal class GuardChannel(private val receive: (Int, Bundle) -> Bundle?) : Bin
         const val RECORD = IBinder.FIRST_CALL_TRANSACTION
         const val CLAIM = RECORD + 1
         const val EVALUATE = CLAIM + 1
-        const val CONFIGURATION = EVALUATE + 1
+        const val TEXT_PAGE = EVALUATE + 1
+        const val TEXT_PAGE_CHARS = 32_768
         private const val DESCRIPTOR = "org.lemma.browser.guard.callback"
         private val workers = ThreadPoolExecutor(
             4, 4, 15, TimeUnit.SECONDS, ArrayBlockingQueue(128),
@@ -46,19 +47,26 @@ internal class GuardChannel(private val receive: (Int, Bundle) -> Bundle?) : Bin
         // Valid route sets can be larger than a single Android Binder transaction.
         fun claimDrive(endpoint: IBinder, stop: IBinder): GeckoResult<JSONObject> = defer {
             val claim = exchange(endpoint, CLAIM, Bundle().apply { putBinder("stop", stop) })
-            val length = claim.getInt("length")
-            check(length > 0) { "Empty Drive configuration" }
-            val configuration = StringBuilder()
-            while (configuration.length < length) {
-                val offset = configuration.length
-                val page = exchange(endpoint, CONFIGURATION, Bundle().apply { putInt("offset", offset) })
+            JSONObject(readPages(endpoint, claim.getInt("length")))
+        }
+
+        fun readDocumentResult(endpoint: IBinder, length: Int): GeckoResult<JSONObject> = defer {
+            JSONObject(readPages(endpoint, length))
+        }
+
+        private fun readPages(endpoint: IBinder, length: Int): String {
+            check(length > 0) { "Empty guard payload" }
+            val text = StringBuilder()
+            while (text.length < length) {
+                val offset = text.length
+                val page = exchange(endpoint, TEXT_PAGE, Bundle().apply { putInt("offset", offset) })
                 val chunk = page.getString("chunk").orEmpty()
-                check(chunk.length in 1..minOf(DriveLaunch.CHUNK_CHARS, length - offset)) {
-                    "Incomplete Drive configuration"
+                check(chunk.length in 1..minOf(TEXT_PAGE_CHARS, length - offset)) {
+                    "Incomplete guard payload"
                 }
-                configuration.append(chunk)
+                text.append(chunk)
             }
-            JSONObject(configuration.toString())
+            return text.toString()
         }
 
         private fun <T> defer(request: () -> T): GeckoResult<T> {
@@ -92,6 +100,13 @@ internal class GuardChannel(private val receive: (Int, Bundle) -> Bundle?) : Bin
             }
         }
     }
+}
+
+internal fun String.textPage(data: Bundle): Bundle? {
+    val offset = data.getInt("offset", -1)
+    if (offset !in indices) return null
+    val end = minOf(offset + GuardChannel.TEXT_PAGE_CHARS, length)
+    return Bundle().apply { putString("chunk", substring(offset, end)) }
 }
 
 /** Retained by the remote guard while it has decisions to report, independent of page delivery. */

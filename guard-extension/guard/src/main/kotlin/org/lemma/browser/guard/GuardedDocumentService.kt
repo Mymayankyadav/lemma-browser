@@ -19,6 +19,7 @@ import org.json.JSONObject
 import org.lemma.browser.core.BrowserProfile
 import org.lemma.browser.core.strictTrackingSettings
 import org.lemma.browser.lookups.isDedicatedRecipeProcess
+import org.lemma.browser.lookups.MAX_RECIPE_RESULT_CHARS
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -227,7 +228,7 @@ private class DocumentLoad(
             "failed" -> failed()
             "result" -> if (ready && output == null) {
                 val data = raw.toString()
-                if (data.length > 65_536) failed() else {
+                if (data.length > MAX_RECIPE_RESULT_CHARS) failed() else {
                     output = data
                     deliver()
                 }
@@ -240,7 +241,7 @@ private class DocumentLoad(
         val data = output ?: return
         if (!active || !audited) return
         cancel()
-        client.reply(DocumentProtocol.RESULT, Bundle().apply { putString("result", data) })
+        client.reply(DocumentProtocol.RESULT, documentResult(data))
     }
 
     private fun failed() {

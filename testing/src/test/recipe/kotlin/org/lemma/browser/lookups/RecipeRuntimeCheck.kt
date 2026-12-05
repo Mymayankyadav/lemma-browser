@@ -11,6 +11,7 @@ object RecipeRuntimeCheck {
     @JvmStatic
     fun main(args: Array<String>) {
         followOnlyReturnedReads()
+        maximumExtractionKeepsFollowTokens()
         argumentsAndProfiles()
         dedicatedProcessBoundary()
         sessionAndSiteRates()
@@ -85,6 +86,33 @@ object RecipeRuntimeCheck {
             "catalogue.static", "ai:catalogue", SITE, "$SITE/catalogue?q=reader's", extraction = definition.extraction,
         )
         check(staticQuery.resolve(emptyMap()) == "$SITE/catalogue?q=reader%27s")
+    }
+
+    private fun maximumExtractionKeepsFollowTokens() {
+        val fields = List(8) { ExtractField("link_$it", "a", FieldKind.LINK) }
+        val paths = List(20) { index ->
+            val prefix = "/catalogue/$index/"
+            prefix + "r".repeat(2048 - SITE.length - prefix.length)
+        }
+        val recipe = SiteRecipe(
+            "catalogue.full", "ai:catalogue", SITE, "$SITE/catalogue",
+            extraction = RecipeExtraction(rowSelector = ".book", fields = fields, maxRows = 20),
+            followPaths = paths.toSet(),
+        )
+        val requests = mutableListOf<String>()
+        val rows = paths.map { path -> fields.associate { it.name to (SITE + path) } }
+        val reader = RecipeReader { _, uri, _ ->
+            requests += uri
+            CompletableFuture.completedFuture(PageExtraction(rows, null))
+        }
+        val clock = TestClock()
+        val session = RecipeSession(recipe, reader, RateBudget(MemoryStore(), clock))
+        val page = session.open(emptyMap()).join()
+        check(page.rows.size == 20 && page.links.size == 20)
+        check(page.rows.all { row -> row.size == 8 && row.values.all { it in page.links } })
+        clock.advance(recipe.rate.minIntervalMs)
+        session.follow(page.rows.last().getValue("link_7")).join()
+        check(requests == listOf("$SITE/catalogue", SITE + paths.last()))
     }
 
     private fun dedicatedProcessBoundary() {

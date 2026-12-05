@@ -15,6 +15,8 @@ import android.os.Process
 import android.os.RemoteException
 import java.util.concurrent.CompletableFuture
 import org.json.JSONObject
+import org.lemma.browser.lookups.MAX_RECIPE_RESULT_CHARS
+import org.mozilla.geckoview.GeckoResult
 
 /** One-shot client for the host package's non-exported, isolated reader service. */
 internal class GuardedDocuments(context: Context, audit: AuditDestination) {
@@ -37,6 +39,7 @@ internal class GuardedDocuments(context: Context, audit: AuditDestination) {
         private val timeout = Runnable { fail() }
         private var registered = false
         private var service: Messenger? = null
+        private var receiving = false
 
         fun start(): CompletableFuture<JSONObject> {
             result.whenComplete { _, _ -> handler.post(::release) }
@@ -83,7 +86,12 @@ internal class GuardedDocuments(context: Context, audit: AuditDestination) {
             if (result.isDone || message.sendingUid != Process.myUid()) return true
             try {
                 when (message.what) {
-                    DocumentProtocol.RESULT -> result.complete(JSONObject(message.data.getString("result").orEmpty()))
+                    DocumentProtocol.RESULT -> if (!receiving) {
+                        receiving = true
+                        readDocumentResult(message.data).accept({
+                            result.complete(checkNotNull(it))
+                        }, { fail() })
+                    }
                     DocumentProtocol.FAILED -> fail()
                 }
             } catch (_: Exception) {
@@ -123,4 +131,21 @@ internal object DocumentProtocol {
     const val CANCEL = 2
     const val RESULT = 3
     const val FAILED = 4
+}
+
+/** Transfer only a handle in the initial Messenger reply. The caller pulls bounded Binder pages. */
+internal fun documentResult(text: String): Bundle {
+    require(text.length in 1..MAX_RECIPE_RESULT_CHARS)
+    return Bundle().apply {
+        putInt("length", text.length)
+        putBinder("result", GuardChannel { code, data ->
+            if (code == GuardChannel.TEXT_PAGE) text.textPage(data) else null
+        })
+    }
+}
+
+internal fun readDocumentResult(result: Bundle): GeckoResult<JSONObject> {
+    val length = result.getInt("length")
+    require(length in 1..MAX_RECIPE_RESULT_CHARS)
+    return GuardChannel.readDocumentResult(checkNotNull(result.getBinder("result")), length)
 }

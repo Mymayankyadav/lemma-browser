@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.UUID
 import kotlin.concurrent.thread
+import org.json.JSONArray
+import org.json.JSONObject
 import org.lemma.browser.core.BrowserPage
 import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.rules.ActionClass
@@ -129,6 +131,25 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
         AuditDestination(originalKey, NetworkAudit { delivered.add(it) }).resume(context)
         assertEquals(navigation, delivered.poll(10, TimeUnit.SECONDS))
         assertNull(other.poll())
+    }
+
+    fun testPagedLookupResultCarriesEveryRowAndLink() {
+        val uri = "https://catalogue.test/" + "a".repeat(2048 - "https://catalogue.test/".length)
+        val row = JSONObject().apply { for (field in 0 until 8) put("link_$field", uri) }
+        val payload = JSONObject().put("type", "result").put("rows", JSONArray(List(20) { row })).toString()
+        assertTrue(payload.length > 65_536)
+        val read = CompletableFuture<JSONObject>()
+        instrumentation.runOnMainSync {
+            readDocumentResult(documentResult(payload)).accept({ read.complete(checkNotNull(it)) },
+                { read.completeExceptionally(checkNotNull(it)) })
+        }
+        val rows = read.get(10, TimeUnit.SECONDS).getJSONArray("rows")
+        assertEquals(20, rows.length())
+        for (index in 0 until rows.length()) {
+            val result = rows.getJSONObject(index)
+            assertEquals(8, result.length())
+            for (field in 0 until 8) assertEquals(uri, result.getString("link_$field"))
+        }
     }
 
     fun testGuardOnlyTrapPagesAndNativeLatency() {
