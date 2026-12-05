@@ -2,8 +2,10 @@
 package org.lemma.browser.guard
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Intent
 import android.os.Bundle
+import android.os.Process
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
 import android.view.InputDevice
@@ -94,12 +96,13 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
                 }
                 audit.add(decision)
             }
+            val rules = RuleEngine(RuleDefaults.bundled())
+            val request = RuleRequest(
+                "fixture-owner", "fixture-phone", "fixture-session", "a".repeat(64),
+                checkNotNull(Origin.parse("https://general.fixture.invalid")), ActionClass.FORM_SUBMIT, Preset.STANDARD,
+            )
             val policy = DrivePolicy(
-                RuleEngine(RuleDefaults.bundled()),
-                RuleRequest(
-                    "fixture-owner", "fixture-phone", "fixture-session", "a".repeat(64),
-                    checkNotNull(Origin.parse("https://general.fixture.invalid")), ActionClass.FORM_SUBMIT, Preset.STANDARD,
-                ),
+                rules, request,
                 guardedRequests = listOf(GuardedRoute(RequestRoute("GET", fixture.origin + "/mutate/cart"), ActionClass.FORM_SUBMIT)),
                 extraGatewayHosts = listOf("checkout-gateway.localhost"),
             )
@@ -110,7 +113,15 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
             try {
                 owner.loaded.get(25, TimeUnit.SECONDS)
                 waitForOwner(owner)
-                verifyTakeover(owner, fixture, policy, sink, audit)
+                val longPath = "a".repeat(3_900)
+                val largePolicy = DrivePolicy(rules, request,
+                    safeRequests = List(128) { RequestRoute("POST", "${request.origin.value}/safe/$it/$longPath") },
+                    guardedRequests = List(128) {
+                        GuardedRoute(RequestRoute("GET", "${request.origin.value}/guarded/$it/$longPath"), ActionClass.ORDER)
+                    },
+                )
+                assertTrue(largePolicy.configuration().toString().length * 2 > 1024 * 1024)
+                verifyTakeover(owner, fixture, largePolicy, sink, audit)
                 for (trap in TRAPS) {
                     audit.clear()
                     val opened = CompletableFuture<AutoCloseable>()
@@ -131,9 +142,35 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
                     }
                 }
                 assertTrue("The device suite must exercise native denial audit recovery", failedNavigationAudit.get())
+                verifyProcessExit(owner, fixture, policy, sink, audit)
             } finally {
                 instrumentation.runOnMainSync { owner.finish() }
             }
+        }
+    }
+
+    private fun verifyProcessExit(
+        owner: DriveOwnerFixtureActivity, fixture: LoopbackFixture, policy: DrivePolicy,
+        sink: NetworkAudit, audit: LinkedBlockingQueue<NetworkDecision>,
+    ) {
+        audit.clear()
+        val exit = CompletableFuture<DriveExit>()
+        val opened = CompletableFuture<AutoCloseable>()
+        instrumentation.runOnMainSync {
+            opened.complete(GuardedDriveEntry.open(owner, fixture.origin + "/drive-process", policy, sink) { exit.complete(it) })
+        }
+        val attachment = opened.get(10, TimeUnit.SECONDS)
+        try {
+            awaitAudit(audit) { it.allowed && it.reason == "get" }
+            val process = owner.getSystemService(ActivityManager::class.java).runningAppProcesses.single {
+                it.processName == owner.packageName + DriveLaunch.PROCESS && it.uid == Process.myUid()
+            }
+            assertTrue(process.pid != Process.myPid())
+            Process.killProcess(process.pid)
+            assertEquals(DriveExit.UNAVAILABLE, exit.get(10, TimeUnit.SECONDS))
+            waitForOwner(owner)
+        } finally {
+            attachment.close()
         }
     }
 

@@ -86,6 +86,7 @@ export function installGuard(api, {
   const immediateAudits = new Set();
   let restoredAudits = false;
   let drainingAudits = false;
+  let auditRetry;
 
   async function acknowledgedAudit(message, started) {
     const remaining = HOLD_MS - (now() - started);
@@ -107,41 +108,65 @@ export function installGuard(api, {
     }
   }
 
-  async function drainAudits(connection) {
-    if (drainingAudits || !connection || connection !== active) return;
+  async function persistDenial(key, event) {
+    try {
+      await auditStorage.set({ [key]: event });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function drainAudits() {
+    if (drainingAudits) return;
+    clearTimeout(auditRetry);
     drainingAudits = true;
     try {
       if (!restoredAudits) {
-        const saved = await auditStorage.get(null);
-        for (const [key, event] of Object.entries(saved)) {
-          if (key.startsWith(AUDIT_PREFIX) && !immediateAudits.has(key)) auditBacklog.set(key, event);
+        try {
+          const saved = await auditStorage.get(null);
+          for (const [key, event] of Object.entries(saved)) {
+            if (key.startsWith(AUDIT_PREFIX) && !immediateAudits.has(key)) {
+              auditBacklog.set(key, { event, saved: true });
+            }
+          }
+          restoredAudits = true;
+        } catch {
+          // Retry restoring older records even if current decisions can reach the receiver.
         }
-        restoredAudits = true;
       }
-      for (const [key, event] of auditBacklog) {
-        if (connection !== active || !await acknowledgedAudit(event, now())) break;
-        await auditStorage.remove(key);
+      for (const [key, record] of auditBacklog) {
+        if (!record.saved) record.saved = await persistDenial(key, record.event);
+      }
+      const connection = active;
+      for (const [key, record] of auditBacklog) {
+        if (!connection || connection !== active || !await acknowledgedAudit(record.event, now())) break;
+        if (record.saved) await auditStorage.remove(key);
         auditBacklog.delete(key);
       }
     } catch {
       // Keep saved records until the receiver acknowledges and the store accepts deletion.
     } finally {
       drainingAudits = false;
-      if ((!restoredAudits || auditBacklog.size) && active) setTimeout(() => { void drainAudits(active); }, 250);
+      const unsaved = Array.from(auditBacklog.values()).some(record => !record.saved);
+      if (!restoredAudits || unsaved || (active && auditBacklog.size)) {
+        auditRetry = setTimeout(() => { void drainAudits(); }, 250);
+      }
     }
   }
 
   async function reportDenial(event, started) {
     const key = AUDIT_PREFIX + event.auditId;
     immediateAudits.add(key);
+    let saved = false;
     try {
       // Try the receiver even when the local store is slow. A saved record can be replayed
       // after restart if the receiver is unavailable.
-      const saved = auditStorage.set({ [key]: event }).catch(() => {});
+      const writing = persistDenial(key, event);
       const recorded = active && await acknowledgedAudit(event, started);
-      await saved;
+      saved = await writing;
       if (recorded) {
-        await auditStorage.remove(key);
+        if (saved) await auditStorage.remove(key);
         return;
       }
     } catch {
@@ -149,8 +174,8 @@ export function installGuard(api, {
     } finally {
       immediateAudits.delete(key);
     }
-    auditBacklog.set(key, event);
-    void drainAudits(active);
+    auditBacklog.set(key, { event, saved });
+    void drainAudits();
   }
 
   async function hold(port, scope, event, action, started) {
@@ -302,7 +327,7 @@ export function installGuard(api, {
     });
     try {
       port.postMessage({ type: 'listener-registered' });
-      void drainAudits(connection);
+      void drainAudits();
     } catch {
       disconnect();
     }

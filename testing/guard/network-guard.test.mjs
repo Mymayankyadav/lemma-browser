@@ -223,6 +223,28 @@ test('a new guard instance replays every persisted offline denial', async () => 
   assert.deepEqual(await storage.get(), {});
 });
 
+test('an offline denial survives restart after a transient storage write failure', async () => {
+  const durable = auditStorage();
+  let writes = 0;
+  const guard = bridge(() => assert.fail('An offline request must never reach the rule engine'), {
+    storage: { ...durable, async set(entries) {
+      if (++writes === 1) throw new Error('Synthetic local storage failure');
+      await durable.set(entries);
+    } },
+  });
+  guard.disconnect();
+  assert.deepEqual(await guard.request(request('POST', '/write')), { cancel: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes, 2);
+  assert.equal(Object.keys(await durable.get()).length, 1);
+
+  const restarted = bridge(() => assert.fail('Audit replay must not reach the rule engine'), { storage: durable });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(restarted.audits().length, 1);
+  assert.equal(restarted.audits()[0].reason, 'guard-offline');
+  assert.deepEqual(await durable.get(), {});
+});
+
 test('browser URL canonicalization preserves a configured state-changing GET rule', async () => {
   const guard = bridge(event => Promise.resolve(answer(event, 'ask-every-time')));
   drive(guard, shop, {

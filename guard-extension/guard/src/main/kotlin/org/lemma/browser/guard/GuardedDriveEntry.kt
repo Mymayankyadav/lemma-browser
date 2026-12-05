@@ -46,11 +46,10 @@ object GuardedDriveEntry {
         check(activity.applicationInfo.processName != host.processName)
         val origin = networkOrigin(uri, setOf("https", "http"))
         require(origin == policy.site || (activity.debuggable && origin?.startsWith("http://127.0.0.1:") == true))
-        return DriveLease(activity, evaluate, onExit).also { lease ->
+        return DriveLease(activity, policy.configuration().toString(), evaluate, onExit).also { lease ->
             try {
                 activity.startActivity(Intent().setComponent(component).putExtra(DriveLaunch.EXTRA, Bundle().apply {
                     putString("uri", uri)
-                    putString("scope", policy.configuration().toString())
                     putBinder("owner", lease.authority)
                     putBinder("exit", lease.exit.binder)
                     putBinder("audit", audit.endpoint())
@@ -65,11 +64,13 @@ object GuardedDriveEntry {
 
 private class DriveLease(
     private val activity: Activity,
+    private val configuration: String,
     private val evaluate: (String?, String?, String?) -> Decision,
     private val onExit: (DriveExit) -> Unit,
 ) : AutoCloseable, Application.ActivityLifecycleCallbacks {
     private val main = Handler(Looper.getMainLooper())
     private val timeout = Runnable { finish(DriveExit.UNAVAILABLE) }
+    private val hostDied = IBinder.DeathRecipient { main.post { finish(DriveExit.UNAVAILABLE) } }
     private var stopped = false
     private var host: Messenger? = null
     val exit = Messenger(Handler(main.looper) { message ->
@@ -81,6 +82,7 @@ private class DriveLease(
     val authority = GuardChannel { code, data ->
         when (code) {
             GuardChannel.CLAIM -> claim(data)
+            GuardChannel.CONFIGURATION -> configurationPage(data)
             GuardChannel.EVALUATE -> Bundle().apply {
                 val result = if (active()) evaluate(
                     data.getString("initiator"), data.getString("destination"), data.getString("action"),
@@ -100,9 +102,18 @@ private class DriveLease(
     private fun claim(data: Bundle): Bundle? {
         val receiver = data.getBinder("stop") ?: return null
         if (stopped || host != null) return null
+        receiver.linkToDeath(hostDied, 0)
         host = Messenger(receiver)
         main.removeCallbacks(timeout)
-        return Bundle.EMPTY
+        return Bundle().apply { putInt("length", configuration.length) }
+    }
+
+    @Synchronized
+    private fun configurationPage(data: Bundle): Bundle? {
+        val offset = data.getInt("offset", -1)
+        if (stopped || host == null || offset !in configuration.indices) return null
+        val end = minOf(offset + DriveLaunch.CHUNK_CHARS, configuration.length)
+        return Bundle().apply { putString("chunk", configuration.substring(offset, end)) }
     }
 
     @Synchronized
@@ -116,7 +127,14 @@ private class DriveLease(
         }
         main.removeCallbacks(timeout)
         activity.application.unregisterActivityLifecycleCallbacks(this)
-        remote?.sendDriveMessage(DriveLaunch.STOP)
+        if (remote != null) {
+            try {
+                remote.binder.unlinkToDeath(hostDied, 0)
+            } catch (_: NoSuchElementException) {
+                // Android can retire the death recipient before the UI callback runs.
+            }
+            remote.sendDriveMessage(DriveLaunch.STOP)
+        }
         onExit(reason)
     }
 
@@ -134,7 +152,6 @@ private class DriveLease(
     override fun onActivityPaused(owner: Activity) = Unit
     override fun onActivityStopped(owner: Activity) = Unit
     override fun onActivitySaveInstanceState(owner: Activity, state: Bundle) = Unit
-
 }
 
 internal object DriveLaunch {
@@ -142,6 +159,7 @@ internal object DriveLaunch {
     const val EXTRA = "org.lemma.browser.guard.DRIVE"
     const val STOP = 1
     const val EXIT = 2
+    const val CHUNK_CHARS = 32_768
 }
 
 internal val Context.debuggable get() = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0

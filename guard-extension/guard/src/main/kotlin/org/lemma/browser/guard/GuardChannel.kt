@@ -12,6 +12,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.FutureTask
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
 
 internal fun interface GuardAudit {
@@ -21,7 +22,7 @@ internal fun interface GuardAudit {
 /** Same-app callbacks. The guarded process never makes a blocking IPC call on its UI thread. */
 internal class GuardChannel(private val receive: (Int, Bundle) -> Bundle?) : Binder() {
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-        if (code !in RECORD..EVALUATE) return super.onTransact(code, data, reply, flags)
+        if (code !in RECORD..CONFIGURATION) return super.onTransact(code, data, reply, flags)
         if (reply == null || getCallingUid() != Process.myUid()) return false
         data.enforceInterface(DESCRIPTOR)
         val payload = data.readBundle(javaClass.classLoader) ?: return false
@@ -36,18 +37,40 @@ internal class GuardChannel(private val receive: (Int, Bundle) -> Bundle?) : Bin
         const val RECORD = IBinder.FIRST_CALL_TRANSACTION
         const val CLAIM = RECORD + 1
         const val EVALUATE = CLAIM + 1
+        const val CONFIGURATION = EVALUATE + 1
         private const val DESCRIPTOR = "org.lemma.browser.guard.callback"
         private val workers = ThreadPoolExecutor(
             4, 4, 15, TimeUnit.SECONDS, ArrayBlockingQueue(128),
             { work -> Thread(work, "Lemma guard callback").apply { isDaemon = true } },
         ).apply { allowCoreThreadTimeOut(true) }
 
-        fun call(endpoint: IBinder, code: Int, payload: Bundle): GeckoResult<Bundle> {
-            val result = GeckoResult<Bundle>()
+        fun call(endpoint: IBinder, code: Int, payload: Bundle): GeckoResult<Bundle> =
+            defer { exchange(endpoint, code, payload) }
+
+        // Valid route sets can be larger than a single Android Binder transaction.
+        fun claimDrive(endpoint: IBinder, stop: IBinder): GeckoResult<JSONObject> = defer {
+            val claim = exchange(endpoint, CLAIM, Bundle().apply { putBinder("stop", stop) })
+            val length = claim.getInt("length")
+            check(length > 0) { "Empty Drive configuration" }
+            val configuration = StringBuilder()
+            while (configuration.length < length) {
+                val offset = configuration.length
+                val page = exchange(endpoint, CONFIGURATION, Bundle().apply { putInt("offset", offset) })
+                val chunk = page.getString("chunk").orEmpty()
+                check(chunk.length in 1..minOf(DriveLaunch.CHUNK_CHARS, length - offset)) {
+                    "Incomplete Drive configuration"
+                }
+                configuration.append(chunk)
+            }
+            JSONObject(configuration.toString())
+        }
+
+        private fun <T> defer(request: () -> T): GeckoResult<T> {
+            val result = GeckoResult<T>()
             try {
                 workers.execute {
                     try {
-                        result.complete(exchange(endpoint, code, payload))
+                        result.complete(request())
                     } catch (error: Exception) {
                         result.completeExceptionally(error)
                     }

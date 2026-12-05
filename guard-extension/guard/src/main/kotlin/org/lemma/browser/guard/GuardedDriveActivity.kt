@@ -12,7 +12,6 @@ import android.os.Process
 import android.view.MotionEvent
 import android.view.WindowManager
 import java.io.File
-import org.json.JSONObject
 import org.lemma.browser.core.strictTrackingSettings
 import org.lemma.browser.rules.Decision
 import org.mozilla.geckoview.GeckoResult
@@ -68,20 +67,21 @@ class GuardedDriveActivity : Activity() {
         val endpoint = checkNotNull(data.getBinder("owner"))
         val audit = checkNotNull(data.getBinder("audit")).remoteAudit()
         val uri = checkNotNull(data.getString("uri"))
-        val scope = DriveScope(JSONObject(checkNotNull(data.getString("scope")))) { initiator, destination, action ->
-            val event = Bundle().apply {
-                putString("initiator", initiator)
-                putString("destination", destination)
-                putString("action", action)
-            }
-            GuardChannel.call(endpoint, GuardChannel.EVALUATE, event).map { answer ->
-                Decision.entries.firstOrNull { it.wireName == answer?.getString("decision") } ?: Decision.BLOCKED
-            }
-        }
         endpoint.linkToDeath(ownerDied, 0)
         owner = endpoint
-        GuardChannel.call(endpoint, GuardChannel.CLAIM, Bundle().apply { putBinder("stop", stop.binder) }).accept({
-            if (!ended) open(uri, scope, audit)
+        GuardChannel.claimDrive(endpoint, stop.binder).accept({ config ->
+            if (!ended && config != null) {
+                open(uri, DriveScope(config) { initiator, destination, action ->
+                    val event = Bundle().apply {
+                        putString("initiator", initiator)
+                        putString("destination", destination)
+                        putString("action", action)
+                    }
+                    GuardChannel.call(endpoint, GuardChannel.EVALUATE, event).map { answer ->
+                        Decision.entries.firstOrNull { it.wireName == answer?.getString("decision") } ?: Decision.BLOCKED
+                    }
+                }, audit)
+            }
         }, { finishDrive(DriveExit.UNAVAILABLE) })
     }
 
