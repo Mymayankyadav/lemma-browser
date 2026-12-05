@@ -1,0 +1,27 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+:root:not([data-lemma-watch-ready]) :is(
+  ytd-search ytd-video-renderer,
+  ytd-search ytd-reel-shelf-renderer,
+  ytd-search yt-lockup-view-model,
+  ytm-search ytm-video-with-context-renderer,
+  ytm-search ytm-shorts-lockup-view-model,
+  .s-main-slot [data-component-type="s-search-result"],
+  #search .g,
+  #rso > .MjjYud
+) {
+  visibility: hidden !important;
+}
+
+[data-lemma-watch-effect="hide"] {
+  display: none !important;
+}
+
+[data-lemma-watch-effect="dim"],
+[data-lemma-watch-effect="shown"] {
+  opacity: .4 !important;
+}
+
+[data-lemma-watch-effect="highlight"] {
+  outline: 2px solid #2d77d4 !important;
+  outline-offset: -2px !important;
+}

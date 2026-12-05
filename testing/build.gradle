@@ -124,8 +124,26 @@ def classifierTrapsTest = tasks.register('classifierTrapsTest', JavaExec) {
     timeout.set(Duration.ofSeconds(20))
 }
 
+def watchViewTest = tasks.register('watchViewTest', Exec) {
+    group = 'verification'
+    description = 'Checks Watch command validation and first-paint filtering in Chromium.'
+    commandLine 'node', '--test', 'watch/view.test.mjs'
+    timeout.set(Duration.ofSeconds(45))
+}
+
 tasks.named('check') {
     dependsOn(fixtureServerTest, networkGuardTest, guardRuleTest, lookupGuardTest, recipeRuntimeTest, classifierTrapsTest)
+    dependsOn(watchViewTest)
+}
+
+def watchAssets = tasks.register('watchAssets', Sync) {
+    into(layout.buildDirectory.dir('watch-assets'))
+    into('lemma-view') {
+        from(rootProject.file('guard-extension/view/lemma-view'))
+        from(rootProject.file('guard-extension/pagemap/lemma-page-map')) {
+            include 'privacy.js', 'page-map.js'
+        }
+    }
 }
 
 // Exercise the browser kit on its normal AAR and sample instrumentation entry points.
@@ -136,7 +154,11 @@ project(':browser-core').plugins.withId('com.android.library') {
         res.srcDir(rootProject.file('approvals-ui/res'))
         assets.srcDir(rootProject.file('approvals-ui/assets'))
         assets.srcDir(rootProject.file('guard-extension/pagemap'))
+        assets.srcDir(watchAssets)
     }
+    project(':browser-core').tasks.matching { task ->
+        task.name.endsWith('Assets') && (task.name.startsWith('merge') || task.name.startsWith('package'))
+    }.configureEach { dependsOn(watchAssets) }
 }
 
 project(':browser-core').dependencies {

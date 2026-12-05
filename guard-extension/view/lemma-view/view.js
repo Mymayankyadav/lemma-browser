@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: MPL-2.0
+
+const lemmaWatchView = (() => {
+  const effectAttribute = 'data-lemma-watch-effect';
+  const supported = [
+    {
+      site: 'youtube', hosts: ['www.youtube.com', 'm.youtube.com'], path: /^\/results\/?$/,
+      cards: 'ytd-search ytd-video-renderer,ytd-search ytd-reel-shelf-renderer,ytd-search yt-lockup-view-model,' +
+        'ytm-search ytm-video-with-context-renderer,ytm-search ytm-shorts-lockup-view-model',
+      title: '#video-title,h3', source: '#channel-name,ytm-channel-name',
+      kind: node => node.matches('ytd-reel-shelf-renderer,ytm-shorts-lockup-view-model') ||
+        node.querySelector('a[href^="/shorts/"]') ? 'short' : 'video',
+    },
+    {
+      site: 'amazon', hosts: ['www.amazon.com', 'www.amazon.in', 'www.amazon.co.uk'], path: /^\/s\/?$/,
+      cards: '.s-main-slot [data-component-type="s-search-result"]',
+      title: 'h2', source: '[data-cy="brand-recipe"]',
+      kind: node => node.querySelector('.puis-sponsored-label-text,[aria-label="Sponsored" i]') ? 'sponsored' : 'product',
+    },
+    {
+      site: 'google', hosts: ['www.google.com', 'www.google.co.in', 'www.google.co.uk'], path: /^\/search\/?$/,
+      cards: '#search .g,#rso > .MjjYud', title: 'h3', source: 'cite',
+      kind: node => node.closest('#tads,#bottomads') ? 'sponsored' : 'result',
+    },
+  ];
+  const viewActions = new Set(['hide', 'dim', 'highlight', 'reorder']);
+  const filterFields = new Set(['kind', 'title', 'source']);
+  const filterEffects = ['hide', 'highlight', 'dim'];
+  const maxItems = 500;
+
+  function validCommand(command) {
+    return command && Object.keys(command).length === 3 && viewActions.has(command.op) &&
+      typeof command.snapshot === 'string' && /^[0-9-]{5,40}:[1-9][0-9]{0,10}$/.test(command.snapshot) &&
+      Array.isArray(command.items) && command.items.length > 0 && command.items.length <= 100 &&
+      new Set(command.items).size === command.items.length &&
+      command.items.every(ref => typeof ref === 'string' && /^e[1-9][0-9]{0,10}$/.test(ref));
+  }
+
+  function validFilter(filter) {
+    return filter && supported.some(adapter => adapter.site === filter.site) && filterFields.has(filter.field) &&
+      filterEffects.includes(filter.effect) && typeof filter.contains === 'string' &&
+      filter.contains.trim().length > 0 && filter.contains.length <= 80;
+  }
+
+  function start(getUrl, connect) {
+    let port = null;
+    let timer;
+    let ready = false;
+    let watching = false;
+    let showHidden = false;
+    let filters = [];
+    let revision = '';
+    let snapshot;
+    let order = [];
+    let chipHost;
+    let chip;
+    const chatEffects = new Map();
+    const decorated = new Set();
+
+    function adapter() {
+      const url = getUrl();
+      if (url.protocol !== 'https:') return null;
+      return supported.find(site => site.hosts.includes(url.hostname) && site.path.test(url.pathname));
+    }
+
+    function results(site) {
+      if (!site) return [];
+      const nodes = document.querySelectorAll(site.cards);
+      const cards = [];
+      for (let i = 0; i < nodes.length && cards.length < maxItems; i++) {
+        if (!nodes[i].parentElement?.closest(site.cards)) cards.push(nodes[i]);
+      }
+      return cards;
+    }
+
+    function refresh() {
+      if (!ready || !document.documentElement) return;
+      const url = getUrl().href;
+      if (url !== revision) {
+        revision = url;
+        resetView();
+        showHidden = false;
+      }
+      const site = adapter();
+      const current = new Set(results(site));
+      for (const item of decorated) {
+        if (!current.has(item)) {
+          item.removeAttribute(effectAttribute);
+          decorated.delete(item);
+          chatEffects.delete(item);
+        }
+      }
+      const siteFilters = site ? filters.filter(filter => filter.site === site.site) : [];
+      let hidden = 0;
+      for (const item of current) {
+        const device = savedEffect(site, siteFilters, item);
+        const chat = chatEffects.get(item);
+        const effect = filterEffects.find(candidate => device === candidate || chat === candidate);
+        if (effect === 'hide') hidden++;
+        if (effect) {
+          const paint = effect === 'hide' && showHidden ? 'shown' : effect;
+          if (item.getAttribute(effectAttribute) !== paint) item.setAttribute(effectAttribute, paint);
+          decorated.add(item);
+        } else if (decorated.delete(item)) item.removeAttribute(effectAttribute);
+      }
+      updateChip(hidden);
+      if (!document.documentElement.hasAttribute('data-lemma-watch-ready')) {
+        document.documentElement.setAttribute('data-lemma-watch-ready', '');
+      }
+    }
+
+    function savedEffect(site, siteFilters, item) {
+      const values = new Map();
+      return filterEffects.find(effect => siteFilters.some(filter => {
+        if (filter.effect !== effect) return false;
+        if (!values.has(filter.field)) {
+          const content = filter.field === 'kind' ? site.kind(item)
+            : item.querySelector(site[filter.field])?.textContent ?? '';
+          values.set(filter.field, content.slice(0, 400).toLowerCase());
+        }
+        return values.get(filter.field).includes(filter.contains.trim().toLowerCase());
+      }));
+    }
+
+    function updateChip(hidden) {
+      if (!hidden || !document.body) {
+        chipHost?.remove();
+        return;
+      }
+      if (!chipHost) {
+        chipHost = document.createElement('div');
+        const shadow = chipHost.attachShadow({ mode: 'closed' });
+        const style = new CSSStyleSheet();
+        style.replaceSync(
+          ':host{position:fixed!important;z-index:2147483647!important;inset:auto 12px 12px auto!important;}' +
+          'button{font:14px system-ui;color:#fff;background:#272c36;border:1px solid #9aa7bf;' +
+          'padding:8px 12px;border-radius:24px;min-height:36px;cursor:pointer;}',
+        );
+        shadow.adoptedStyleSheets = [style];
+        chip = document.createElement('button');
+        chip.type = 'button';
+        chip.addEventListener('click', event => {
+          if (!event.isTrusted) return;
+          showHidden = !showHidden;
+          refresh();
+        });
+        shadow.append(chip);
+      }
+      const label = hidden + ' hidden · ' + (showHidden ? 'Hide' : 'Show');
+      if (chip.textContent !== label) chip.textContent = label;
+      chip.setAttribute('aria-pressed', String(showHidden));
+      if (!chipHost.isConnected) document.body.append(chipHost);
+    }
+
+    function read() {
+      const site = adapter();
+      const cards = new Set(results(site));
+      const map = lemmaPageMap.read({ scope: 'page' });
+      const refs = new Map();
+      const seen = new Set();
+      const items = [];
+      for (const entry of map.elements) {
+        if (!entry.name || !['link', 'heading', 'listitem', 'article'].includes(entry.role)) continue;
+        const target = lemmaPageMap.currentTarget(entry.ref, map.id);
+        const card = target?.node.closest(site?.cards ?? ':not(*)');
+        if (!cards.has(card) || seen.has(card)) continue;
+        seen.add(card);
+        refs.set(entry.ref, card);
+        items.push({ ref: entry.ref, name: entry.name, href: entry.href ?? null });
+      }
+      snapshot = { id: map.id, url: revision, refs };
+      return { snapshot: map.id, items, untrusted: true };
+    }
+
+    function apply(command) {
+      if (!validCommand(command) || snapshot?.id !== command.snapshot || snapshot.url !== revision) return false;
+      const cards = new Set(results(adapter()));
+      const items = command.items.map(ref => snapshot.refs.get(ref));
+      if (!items.every(item => cards.has(item))) return false;
+      if (command.op === 'reorder') {
+        const parent = items[0].parentElement;
+        if (!items.every(item => item.parentElement === parent)) return false;
+        restoreOrder();
+        const selected = new Set(items);
+        for (const item of Array.from(parent.children).filter(child => selected.has(child))) {
+          const anchor = document.createComment('');
+          item.before(anchor);
+          order.push({ anchor, item });
+        }
+        order.forEach(({ anchor }, index) => anchor.after(items[index]));
+      } else {
+        for (const item of items) chatEffects.set(item, command.op);
+      }
+      refresh();
+      return true;
+    }
+
+    function restoreOrder() {
+      for (const { anchor, item } of order) {
+        if (anchor.isConnected && item.parentNode === anchor.parentNode) anchor.after(item);
+        anchor.remove();
+      }
+      order = [];
+    }
+
+    function resetView() {
+      snapshot = null;
+      chatEffects.clear();
+      restoreOrder();
+    }
+
+    function pause(report = false) {
+      watching = false;
+      resetView();
+      refresh();
+      if (report) port?.postMessage({ type: 'paused' });
+    }
+
+    function configure(next) {
+      if (ready) return;
+      clearTimeout(timer);
+      filters = Array.isArray(next) && next.length <= 64 && next.every(validFilter) ? next : [];
+      ready = true;
+      refresh();
+    }
+
+    function open() {
+      ready = false;
+      document.documentElement?.removeAttribute('data-lemma-watch-ready');
+      timer = setTimeout(() => configure(filters), 400);
+      try {
+        const current = connect();
+        port = current;
+        current.onMessage.addListener(message => {
+          if (port !== current) return;
+          if (message?.type === 'configure') configure(message.filters);
+          else if (message?.type === 'start') watching = !document.hidden;
+          else if (message?.type === 'pause') pause();
+          else if (watching && ready && !document.hidden && Number.isSafeInteger(message?.request)) {
+            refresh();
+            try {
+              const data = message.type === 'read' ? read() : message.type === 'apply' && apply(message.command);
+              current.postMessage({ request: message.request, data });
+            } catch {
+              current.postMessage({ request: message.request, data: false });
+            }
+          }
+        });
+        current.onDisconnect.addListener(() => {
+          if (port !== current) return;
+          port = null;
+          pause();
+          configure(filters);
+        });
+      } catch {
+        configure(filters);
+      }
+    }
+
+    const observer = new MutationObserver(refresh);
+    observer.observe(document, { subtree: true, childList: true, characterData: true,
+      attributes: true, attributeFilter: ['href', 'class', 'data-component-type', 'aria-label'] });
+    for (const event of ['pointerdown', 'keydown']) {
+      document.addEventListener(event, input => {
+        if (watching && input.isTrusted && !input.composedPath().includes(chipHost)) pause(true);
+      }, true);
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (watching && document.hidden) pause(true);
+    });
+    window.addEventListener('pagehide', event => {
+      if (!event.isTrusted) return;
+      pause();
+      const previous = port;
+      port = null;
+      previous?.disconnect();
+    });
+    window.addEventListener('pageshow', event => {
+      if (event.isTrusted && event.persisted) open();
+    });
+    open();
+  }
+
+  return { start, validCommand };
+})();

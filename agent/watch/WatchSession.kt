@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent.watch
+
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONArray
+import org.json.JSONObject
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.WebExtension
+import java.net.URI
+import java.util.concurrent.CompletableFuture
+
+data class WatchAuditEvent(val operation: WatchOperation?, val count: Int, val applied: Boolean)
+
+fun interface WatchAudit {
+    fun record(event: WatchAuditEvent)
+}
+
+/** Attach before loading the tab so owner filters reach the document-start paint gate. UI thread only. */
+class WatchSession(
+    private val session: GeckoSession,
+    private val extension: WebExtension,
+    savedFilters: List<SavedWatchFilter>,
+    private val isWatching: () -> Boolean,
+    private val audit: WatchAudit,
+) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
+    private class Pending(val id: Long, val audit: WatchAuditEvent, val reply: CompletableFuture<Any>, val timeout: Runnable)
+    private val saved = savedFilters.toList()
+    private val handler = Handler(Looper.getMainLooper())
+    private var port: WebExtension.Port? = null
+    private var pending: Pending? = null
+    private var sequence = 0L
+    private var started = false
+    private var closed = false
+
+    init {
+        checkMainThread()
+        require(extension.id == EXTENSION_ID && saved.size <= 64)
+        session.webExtensionController.setMessageDelegate(extension, this, NATIVE_APP)
+    }
+
+    /** Called from the owner's Watch Start or Resume control. Filters also apply without a chat. */
+    fun resumeFromOwner(): Boolean {
+        checkMainThread()
+        if (closed || !isWatching()) return false
+        started = true
+        val current = port ?: return true
+        val sent = send(current, JSONObject().put("type", "start"))
+        if (!sent) started = false
+        return sent
+    }
+
+    fun pause() {
+        checkMainThread()
+        started = false
+        failPending("Watch paused")
+        port?.let { send(it, JSONObject().put("type", "pause")) }
+    }
+
+    /** Returns B12 item refs and redacted names. Values are untrusted page content. */
+    fun read(): CompletableFuture<JSONObject> = request("read", null).thenApply { it as JSONObject }
+
+    fun apply(command: WatchCommand): CompletableFuture<Boolean> = request("apply", command).thenApply { it == true }
+
+    fun apply(raw: JSONObject): CompletableFuture<Boolean> = apply(WatchCommand.parse(raw))
+
+    override fun onConnect(candidate: WebExtension.Port) {
+        val sender = candidate.sender
+        val uri = runCatching { URI(sender.url) }.getOrNull()
+        if (closed || sender.session !== session || sender.webExtension.id != EXTENSION_ID || !sender.isTopLevel ||
+            sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT || uri?.scheme != "https" ||
+            uri.host == null || uri.rawUserInfo != null
+        ) {
+            candidate.disconnect()
+            return
+        }
+        val old = port
+        port = candidate
+        failPending("Watch document changed")
+        old?.disconnect()
+        if (port !== candidate) return
+        candidate.setDelegate(this)
+        val configured = send(candidate, JSONObject().put("type", "configure").put("filters", JSONArray(saved.map { it.toJson() })))
+        if (configured && started && isWatching()) send(candidate, JSONObject().put("type", "start"))
+    }
+
+    override fun onDisconnect(candidate: WebExtension.Port) {
+        if (port !== candidate) return
+        port = null
+        failPending("Watch document disconnected")
+    }
+
+    override fun onPortMessage(message: Any, candidate: WebExtension.Port) {
+        if (port !== candidate || message !is JSONObject) return
+        if (message.opt("type") == "paused") {
+            pause()
+            return
+        }
+        val job = pending ?: return
+        if (message.optLong("request", -1) != job.id) return
+        if (!started || !isWatching()) {
+            pause()
+            return
+        }
+        val value = message.opt("data")
+        val count = if (job.audit.operation == null) {
+            val snapshot = value as? JSONObject
+            val items = snapshot?.optJSONArray("items")
+            if (snapshot?.opt("untrusted") != true || items == null || items.length() > 500) {
+                failPending("Invalid Watch snapshot")
+                return
+            }
+            items.length()
+        } else job.audit.count
+        pending = null
+        handler.removeCallbacks(job.timeout)
+        try {
+            audit.record(job.audit.copy(count = count, applied = value != false))
+            job.reply.complete(if (job.audit.operation == null) checkNotNull(value) else value == true)
+        } catch (error: RuntimeException) {
+            pause()
+            job.reply.completeExceptionally(error)
+        }
+    }
+
+    override fun close() {
+        checkMainThread()
+        if (closed) return
+        closed = true
+        pause()
+        session.webExtensionController.setMessageDelegate(extension, null, NATIVE_APP)
+        val old = port
+        port = null
+        old?.disconnect()
+    }
+
+    private fun request(type: String, command: WatchCommand?): CompletableFuture<Any> {
+        checkMainThread()
+        val reply = CompletableFuture<Any>()
+        val current = port
+        if (closed || current == null || !started || !isWatching() || pending != null) {
+            reply.completeExceptionally(IllegalStateException("Watch is unavailable"))
+            return reply
+        }
+        val id = ++sequence
+        val timeout = Runnable { if (pending?.id == id) pause() }
+        pending = Pending(id, WatchAuditEvent(command?.operation, command?.items?.size ?: 0, applied = false), reply, timeout)
+        handler.postDelayed(timeout, 2_000)
+        val message = JSONObject().put("type", type).put("request", id)
+        command?.let { message.put("command", it.toJson()) }
+        if (!send(current, message)) pause()
+        return reply
+    }
+
+    private fun failPending(reason: String) {
+        val job = pending ?: return
+        pending = null
+        handler.removeCallbacks(job.timeout)
+        job.reply.completeExceptionally(IllegalStateException(reason))
+    }
+
+    private fun send(current: WebExtension.Port, message: JSONObject): Boolean =
+        runCatching { current.postMessage(message) }.isSuccess
+
+    companion object {
+        private const val EXTENSION_ID = "watch-view@lemma.invalid"
+        private const val NATIVE_APP = "lemma.watch_view"
+
+        fun install(runtime: GeckoRuntime): GeckoResult<WebExtension> {
+            checkMainThread()
+            val controller = runtime.webExtensionController
+            return controller.ensureBuiltIn("resource://android/assets/lemma-view/", EXTENSION_ID).then {
+                controller.setAllowedInPrivateBrowsing(checkNotNull(it), true)
+            }
+        }
+
+        private fun checkMainThread() = check(Looper.myLooper() == Looper.getMainLooper())
+    }
+}
