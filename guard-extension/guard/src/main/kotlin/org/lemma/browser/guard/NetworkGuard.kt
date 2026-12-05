@@ -152,9 +152,19 @@ class NetworkGuard private constructor(
         if (nativeApp != NATIVE_APP || !trusted(sender) || raw !is JSONObject) return null
         val id = raw.string("id") ?: return null
         val revision = raw.string("epoch") ?: return null
-        if (mode != "drive" || acknowledged != epoch || revision != epoch.toString() ||
-            raw.opt("type") != "hold" || !REQUEST_ID.matches(id)
-        ) return null
+        if (acknowledged != epoch || revision != epoch.toString() || !REQUEST_ID.matches(id)) return null
+        if (raw.opt("type") == "audit-before-release" && raw.opt("allow") == true &&
+            (mode == "drive" || mode == "read-document")
+        ) {
+            val recorded = try {
+                record(raw)
+            } catch (_: RuntimeException) {
+                stop().accept({}, {})
+                false
+            }
+            return GeckoResult.fromValue(JSONObject().put("id", id).put("epoch", revision).put("audited", recorded))
+        }
+        if (mode != "drive" || raw.opt("type") != "hold") return null
         val decision = try {
             drivePolicy?.evaluate(raw.string("initiator"), raw.string("destination"), raw.string("action"))
         } catch (_: RuntimeException) {
@@ -181,13 +191,13 @@ class NetworkGuard private constructor(
         result?.completeExceptionally(IllegalStateException(message))
     }
 
-    private fun record(raw: JSONObject) {
-        val revision = raw.string("epoch")?.takeIf(REQUEST_ID::matches) ?: return
-        val id = raw.string("id")?.takeIf(REQUEST_ID::matches) ?: return
-        val source = raw.string("source")?.takeIf { it == "tab" || it == "no-tab" } ?: return
-        val allowed = raw.opt("allow") as? Boolean ?: return
-        val elapsed = (raw.opt("elapsedMs") as? Number)?.toLong()?.takeIf { it >= 0L } ?: return
-        val reason = raw.string("reason")?.takeIf { REASON.matches(it) } ?: return
+    private fun record(raw: JSONObject): Boolean {
+        val revision = raw.string("epoch")?.takeIf(REQUEST_ID::matches) ?: return false
+        val id = raw.string("id")?.takeIf(REQUEST_ID::matches) ?: return false
+        val source = raw.string("source")?.takeIf { it == "tab" || it == "no-tab" } ?: return false
+        val allowed = raw.opt("allow") as? Boolean ?: return false
+        val elapsed = (raw.opt("elapsedMs") as? Number)?.toLong()?.takeIf { it >= 0L } ?: return false
+        val reason = raw.string("reason")?.takeIf { REASON.matches(it) } ?: return false
         val sink = documentSinks[revision] ?: audit
         sink.record(NetworkDecision(
             revision, id, raw.string("method")?.takeIf(METHOD::matches), source,
@@ -200,6 +210,7 @@ class NetworkGuard private constructor(
             documentAudit = null
             reading?.complete(Unit)
         }
+        return true
     }
 
     private fun auditOrStop(report: () -> Unit) {
@@ -230,7 +241,10 @@ class NetworkGuard private constructor(
             val result = GeckoResult<NetworkGuard>()
             val main = Handler(Looper.getMainLooper())
             val fail = GeckoResult.Consumer<Throwable> { error ->
-                result.completeExceptionally(error ?: IllegalStateException("Guard installation failed"))
+                main.post {
+                    owners.remove(runtime)
+                    result.completeExceptionally(error ?: IllegalStateException("Guard installation failed"))
+                }
             }
             controller.ensureBuiltIn(ASSET_ROOT, EXTENSION_ID).then { initial ->
                 controller.setAllowedInPrivateBrowsing(checkNotNull(initial), true)
@@ -241,9 +255,15 @@ class NetworkGuard private constructor(
                         val guard = NetworkGuard(extension, audit)
                         val stopped = guard.stop()
                         extension.setMessageDelegate(guard, NATIVE_APP)
-                        stopped.accept({ result.complete(guard) }, fail)
+                        stopped.accept({ result.complete(guard) }, { error ->
+                            main.post {
+                                extension.setMessageDelegate(null, NATIVE_APP)
+                                guard.port?.disconnect()
+                                fail.accept(error)
+                            }
+                        })
                     } catch (error: RuntimeException) {
-                        result.completeExceptionally(error)
+                        fail.accept(error)
                     }
                 }
             }, fail)

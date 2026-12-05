@@ -14,8 +14,15 @@ gradle.beforeProject { host ->
             host.android.sourceSets.main.java.srcDir(host.rootProject.file('lookups/src/main/kotlin'))
             host.android.sourceSets.main.java.srcDir(host.rootProject.file('lookups/src/recipes/kotlin'))
             host.android.sourceSets.main.assets.srcDir(host.rootProject.file('lookups/src/document-reader/assets'))
+            host.android.sourceSets.androidTest.java.srcDir(host.rootProject.file('guard-extension/guard/src/androidTest/kotlin'))
+            host.android.sourceSets.androidTest.manifest.srcFile(host.rootProject.file('guard-extension/guard/src/androidTest/AndroidManifest.xml'))
+            host.android.defaultConfig.testInstrumentationRunner = 'android.test.InstrumentationTestRunner'
+            host.android.defaultConfig.testInstrumentationRunnerArguments class: 'org.lemma.browser.guard.NetworkGuardDeviceTest'
             host.dependencies {
-                implementation(project(path: ':rules'))
+                api(project(path: ':rules'))
+                androidTestCompileOnly files(host.androidComponents.sdkComponents.sdkDirectory.map { sdk ->
+                    host.fileTree(sdk.dir('platforms/android-36/optional')) { include 'android.test.*.jar' }
+                })
             }
         }
     }

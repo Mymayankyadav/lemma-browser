@@ -234,7 +234,7 @@ private class DocumentLoad(
     }
 
     fun report(decision: NetworkDecision) {
-        if (!client.reply(DocumentProtocol.AUDIT, decision.bundle())) cancel()
+        check(client.reply(DocumentProtocol.AUDIT, decision.bundle()) || !active) { "Lookup audit client disconnected" }
     }
 
     private fun deliver() {

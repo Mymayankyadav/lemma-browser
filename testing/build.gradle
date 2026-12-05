@@ -71,7 +71,8 @@ def networkGuardTest = tasks.register('networkGuardTest', Exec) {
 def lookupGuardTest = tasks.register('lookupGuardTest', Exec) {
     group = 'verification'
     description = 'Checks the GET-only listener and closed lookup schema.'
-    commandLine 'node', '--test', 'lookup/lookup-guard.test.mjs', 'lookup/document-reader.test.mjs'
+    commandLine 'node', '--test', 'lookup/lookup-guard.test.mjs', 'lookup/document-reader.test.mjs',
+        'lookup/profile-boundary.test.mjs'
     timeout.set(Duration.ofSeconds(20))
 }
 

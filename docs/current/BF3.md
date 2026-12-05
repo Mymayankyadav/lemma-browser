@@ -12,4 +12,8 @@ The production Kotlin and WebExtension assets use the scoped Gradle include
 documented in the member notes. The rule, request and recipe fixture checks
 also run under the repository's ordinary `:testing:check` task.
 
-Device tests not runnable here (no KVM).
+Default Android build registration awaits scope confirmation for the Kotlin
+host's `browser-core/build.gradle` and `browser-core/src/main/AndroidManifest.xml`.
+
+Device tests not runnable here (no KVM). The scoped build assembles the B13
+instrumentation APK for a device with the existing GeckoView pin.

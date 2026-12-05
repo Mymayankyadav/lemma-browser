@@ -55,8 +55,8 @@ test('the safe list is exact, per initiating site and subordinate to gateway and
     guarded: [{ method: 'POST', url: shop + '/checkout', action: 'order' }],
     gatewayHosts: ['fixture.test'],
   });
-  assert.deepEqual(guard.request(request('GET', '/catalogue')), { cancel: false });
-  assert.deepEqual(guard.request(request('POST', '/search')), { cancel: false });
+  assert.deepEqual(await guard.request(request('GET', '/catalogue')), { cancel: false });
+  assert.deepEqual(await guard.request(request('POST', '/search')), { cancel: false });
   assert.deepEqual(await guard.request(request('POST', '/search?action=update')), { cancel: true });
   assert.deepEqual(await guard.request(request('DELETE', '/search')), { cancel: true });
   assert.deepEqual(await guard.request(request('POST', '/checkout')), { cancel: true });
@@ -66,7 +66,9 @@ test('the safe list is exact, per initiating site and subordinate to gateway and
   assert.deepEqual(await guard.request(request('POST', 'https://outside.test/search')), { cancel: true });
   assert.deepEqual(await guard.request(request('POST', shop + '/search', mail)), { cancel: true });
   assert.deepEqual(await guard.request({ ...request('POST', '/search'), documentUrl: mail }), { cancel: true });
-  assert.deepEqual(guard.holds.map(hold => hold.action), ['form.submit', 'form.submit', 'order', 'form.submit']);
+  assert.deepEqual(guard.holds.map(hold => hold.action), [
+    'form.submit', 'form.submit', 'order', 'form.submit', 'form.submit', 'form.submit',
+  ]);
   assert.deepEqual(guard.audits().map(event => event.reason), [
     'get', 'safe-list', 'rule-block', 'rule-block', 'rule-block', 'payment-gateway', 'get',
     'payment-gateway', 'rule-block', 'unattributed', 'unattributed',
@@ -110,6 +112,13 @@ test('expired, mismatched and rejected native responses fail closed', async () =
   assert.equal(timeout.audits()[0].reason, 'hold-timeout');
 });
 
+test('an audit failure cancels an otherwise permitted request', async () => {
+  const guard = bridge(() => assert.fail('GET has no held rule phase'), { audit: () => ({ audited: false }) });
+  drive(guard);
+  assert.deepEqual(await guard.request(request('GET', '/catalogue')), { cancel: true });
+  assert.equal(guard.audits()[0].reason, 'audit-unavailable');
+});
+
 test('takeover retires the AI scope and leaves delayed writes fenced', async () => {
   let resolve;
   const guard = bridge(() => new Promise(done => { resolve = done; }));
@@ -137,6 +146,23 @@ test('browser URL canonicalization preserves a configured state-changing GET rul
   });
   assert.deepEqual(await guard.request(request('GET', '/cart/add?id=17')), { cancel: true });
   assert.equal(guard.audits().at(-1).reason, 'rule-ask');
+});
+
+test('overlapping protected routes refuse the request regardless of route order', async () => {
+  const guard = bridge(() => assert.fail('ambiguous guarded route must fail closed'));
+  const guarded = [
+    { method: 'GET', url: shop + '/cart/add', action: 'form.submit' },
+    { method: 'GET', url: shop + '/cart/add?id=17', action: 'order' },
+  ];
+  for (const routes of [guarded, [...guarded].reverse()]) {
+    drive(guard, shop, { guarded: routes });
+    assert.deepEqual(await guard.request(request('GET', '/cart/add?id=17')), { cancel: true });
+    assert.equal(guard.audits().at(-1).reason, 'guarded-overlap');
+  }
+  drive(guard, shop, { guarded: [guarded[0], { ...guarded[0], url: 'https://SHOP.test:443/cart/add' }] });
+  assert.notEqual(guard.eventsToHost.at(-1).epoch, '3');
+  assert.deepEqual(guard.request(request('GET', '/cart/add?id=17')), { cancel: true });
+  assert.equal(guard.audits().at(-1).reason, 'stopped');
 });
 
 test('manifest grants blocking requests and native messages without cookie or body permissions', async () => {

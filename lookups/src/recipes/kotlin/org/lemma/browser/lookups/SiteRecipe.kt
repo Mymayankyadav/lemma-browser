@@ -93,8 +93,10 @@ class SiteRecipe(
 
     private fun checked(raw: String): URI? {
         if (raw.length !in 1..2048 || raw.any { it !in '!'..'~' || it == '\\' }) return null
+        val query = raw.indexOf('?')
+        val canonical = if (query == -1) raw else raw.take(query + 1) + raw.substring(query + 1).replace("'", "%27")
         val uri = try {
-            URI.create(raw)
+            URI.create(canonical)
         } catch (_: IllegalArgumentException) {
             return null
         }

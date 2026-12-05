@@ -49,7 +49,11 @@ function fromSite(details, site) {
 function normalizePolicy(message) {
   if (message.mode !== 'drive') return message;
   const normalizeRoutes = routes => routes.map(route => ({ ...route, url: new URL(route.url).href }));
-  return { ...message, safe: normalizeRoutes(message.safe), guarded: normalizeRoutes(message.guarded) };
+  const guarded = normalizeRoutes(message.guarded);
+  if (new Set(guarded.map(route => route.method + ' ' + route.url)).size !== guarded.length) {
+    throw new Error('Duplicate guarded route');
+  }
+  return { ...message, safe: normalizeRoutes(message.safe), guarded };
 }
 
 function decideDrive(details, url, policy) {
@@ -58,12 +62,13 @@ function decideDrive(details, url, policy) {
     return ['block', 'websocket'];
   }
   const attributed = fromSite(details, policy.site);
-  const guarded = policy.guarded.find(route => matchesGuardedRoute(route, url, details.method));
-  if (guarded) return attributed ? ['hold', guarded.action] : ['block', 'unattributed'];
+  const matches = policy.guarded.filter(route => matchesGuardedRoute(route, url, details.method));
+  if (matches.length > 1) return ['block', 'guarded-overlap'];
+  const [guarded] = matches;
+  if (guarded) return [attributed ? 'hold' : 'hold-unattributed', guarded.action];
   if (details.method === 'GET') return ['allow', 'get'];
-  if (!attributed) return ['block', 'unattributed'];
-  if (policy.safe.some(route => matchesRoute(route, url, details.method))) return ['allow', 'safe-list'];
-  return ['hold', 'form.submit'];
+  if (attributed && policy.safe.some(route => matchesRoute(route, url, details.method))) return ['allow', 'safe-list'];
+  return [attributed ? 'hold' : 'hold-unattributed', 'form.submit'];
 }
 
 export function installGuard(api, {
@@ -80,6 +85,24 @@ export function installGuard(api, {
   function enqueueAudit(event) {
     if (auditBacklog.length < MAX_AUDIT_BACKLOG) auditBacklog.push(event);
     else auditOverflow += 1;
+  }
+
+  async function acknowledgedAudit(message, scope, started) {
+    const remaining = HOLD_MS - (now() - started);
+    if (remaining <= 0) return false;
+    let timer;
+    try {
+      const reply = await Promise.race([
+        new Promise(resolve => { timer = setTimeout(() => resolve(null), remaining); }),
+        api.runtime.sendNativeMessage(NATIVE_APP, { ...message, type: 'audit-before-release' }),
+      ]);
+      return active?.scope === scope && !scope.abort.signal.aborted && now() - started < HOLD_MS &&
+        reply?.id === message.id && reply.epoch === message.epoch && reply.audited === true;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async function hold(port, scope, event, action, started) {
@@ -130,17 +153,15 @@ export function installGuard(api, {
 
     function finish(allow, reason) {
       const message = { ...event, type: 'audit', allow, reason, elapsedMs: Math.floor(now() - started) };
+      if (allow) return acknowledgedAudit(message, scope, started).then(acknowledged =>
+        acknowledged ? ALLOW : finish(false, 'audit-unavailable'));
       try {
         if (!connection || connection !== active) throw new Error('Guard port is offline');
         connection.port.postMessage(message);
       } catch {
-        if (allow) {
-          message.allow = false;
-          message.reason = 'audit-unavailable';
-        }
         enqueueAudit(message);
       }
-      return message.allow ? ALLOW : CANCEL;
+      return CANCEL;
     }
 
     if (!connection) return finish(false, 'guard-offline');
@@ -158,8 +179,11 @@ export function installGuard(api, {
     }
     if (scope.mode !== 'drive') return finish(false, 'stopped');
     const [decision, value] = decideDrive(details, url, scope);
-    if (decision !== 'hold') return finish(decision === 'allow', value);
-    return hold(connection.port, scope, event, value, started).then(([allow, reason]) => finish(allow, reason));
+    if (decision === 'allow' || decision === 'block') return finish(decision === 'allow', value);
+    const ruleEvent = decision === 'hold' ? event : { ...event, initiator: null };
+    return hold(connection.port, scope, ruleEvent, value, started).then(([allow, reason]) =>
+      decision === 'hold-unattributed' && reason.startsWith('rule-') && reason !== 'rule-unavailable'
+        ? finish(false, 'unattributed') : finish(allow, reason));
   }
 
   api.webRequest.onBeforeRequest.addListener(beforeRequest, { urls: ['<all_urls>'] }, ['blocking']);
@@ -206,6 +230,11 @@ export function installGuard(api, {
       connection.scope.abort.abort();
       try {
         connection.scope = { ...normalizePolicy(message), abort: new AbortController() };
+      } catch {
+        connection.scope = { ...OFFLINE, epoch: message.epoch, abort: new AbortController() };
+        return;
+      }
+      try {
         port.postMessage({ type: 'configured', epoch: message.epoch });
       } catch {
         disconnect();

@@ -10,7 +10,7 @@ const events = () => {
   };
 };
 
-export function bridge(decide, options) {
+export function bridge(decide, { audit = message => ({ id: message.id, epoch: message.epoch, audited: true }), ...options } = {}) {
   const eventsToHost = [];
   const holds = [];
   const requests = events();
@@ -41,6 +41,11 @@ export function bridge(decide, options) {
       },
       sendNativeMessage: (name, message) => {
         assert.equal(name, NATIVE_APP);
+        if (message.type === 'audit-before-release') {
+          const result = audit(message);
+          if (result?.audited) eventsToHost.push({ ...message, type: 'audit' });
+          return result;
+        }
         holds.push(message);
         return decide(message);
       },

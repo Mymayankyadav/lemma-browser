@@ -80,6 +80,10 @@ object RecipeRuntimeCheck {
         rejects<IllegalArgumentException> { pathRecipe.resolve(mapOf("id" to "../cart")) }
         rejects<IllegalArgumentException> { pathRecipe.resolve(mapOf("id" to "%2f")) }
         rejects<IllegalArgumentException> { pathRecipe.resolve(mapOf("id" to "..")) }
+        val staticQuery = SiteRecipe(
+            "catalogue.static", "ai:catalogue", SITE, "$SITE/catalogue?q=reader's", extraction = definition.extraction,
+        )
+        check(staticQuery.resolve(emptyMap()) == "$SITE/catalogue?q=reader%27s")
     }
 
     private fun sessionAndSiteRates() {
