@@ -88,6 +88,12 @@ internal object BrowserRuntime {
         checkNotNull(runtime).confirmSocialBlock(session, origin, onResult)
     }
 
+    internal fun personalFixtureRuntime(context: Context): GeckoRuntime {
+        requireProfileHost(context, BrowserProfile.Personal)
+        check(isDebuggable(context)) { "The browser fixture requires a debug host" }
+        return checkNotNull(runtime) { "The personal browser runtime has not started" }
+    }
+
     fun requireUiThread() {
         check(Looper.myLooper() == Looper.getMainLooper()) { "Browser sessions require the UI thread" }
     }
