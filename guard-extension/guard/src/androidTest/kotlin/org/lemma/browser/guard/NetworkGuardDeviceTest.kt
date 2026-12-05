@@ -1,48 +1,93 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.guard
 
+import android.app.Activity
+import android.content.Intent
+import android.os.Bundle
+import android.os.SystemClock
 import android.test.InstrumentationTestCase
+import android.view.InputDevice
+import android.view.MotionEvent
+import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketException
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.UUID
 import kotlin.concurrent.thread
+import org.lemma.browser.core.BrowserPage
+import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Origin
 import org.lemma.browser.rules.Preset
 import org.lemma.browser.rules.RuleDefaults
 import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.rules.RuleRequest
-import org.mozilla.geckoview.GeckoRuntime
-import org.mozilla.geckoview.GeckoRuntimeSettings
 
 @Suppress("DEPRECATION")
 class NetworkGuardDeviceTest : InstrumentationTestCase() {
+    fun testNativeDenialsSurviveReopeningTheJournal() {
+        val context = instrumentation.targetContext
+        val name = "fixture-${UUID.randomUUID()}.sqlite"
+        val file = File(context.noBackupFilesDir, name)
+        val decisions = (1..3).map { id ->
+            NetworkDecision("1", "fixture-$id", null, "navigation", null, null, false, "external-navigation", 0)
+        }
+        try {
+            NativeAuditJournal(context, name).use { journal -> decisions.forEach(journal::append) }
+            NativeAuditJournal(context, name).use { journal ->
+                for (decision in decisions) {
+                    val record = checkNotNull(journal.first())
+                    assertEquals(decision, record.second)
+                    journal.acknowledge(record.first)
+                }
+                assertNull(journal.first())
+            }
+        } finally {
+            android.database.sqlite.SQLiteDatabase.deleteDatabase(file)
+        }
+    }
+
+    fun testAuditCallbackWaitsForTheReceivingSink() {
+        val decision = NetworkDecision("1", "lookup-fixture", "GET", "tab", null, null, true, "lookup-document", 0)
+        val failed = CompletableFuture<Unit>()
+        val recorded = CompletableFuture<NetworkDecision>()
+        val acknowledged = CompletableFuture<NetworkDecision>()
+        val failOnce = AtomicBoolean(true)
+        val sink = NetworkAudit { event ->
+            if (failOnce.getAndSet(false)) error("Synthetic sink failure")
+            recorded.complete(event)
+        }
+        instrumentation.runOnMainSync {
+            val receiver = sink.endpoint().remoteAudit()
+            receiver.record(decision).accept({
+                failed.completeExceptionally(AssertionError("A rejected audit was acknowledged"))
+            }, { failed.complete(Unit) })
+        }
+        failed.get(10, TimeUnit.SECONDS)
+        instrumentation.runOnMainSync {
+            sink.endpoint().remoteAudit().record(decision).accept({
+                acknowledged.complete(recorded.getNow(null))
+            }, { acknowledged.completeExceptionally(checkNotNull(it)) })
+        }
+        assertEquals(decision, acknowledged.get(10, TimeUnit.SECONDS))
+    }
+
     fun testGuardOnlyTrapPagesAndNativeLatency() {
         LoopbackFixture().use { fixture ->
             val audit = LinkedBlockingQueue<NetworkDecision>()
             val failedNavigationAudit = AtomicBoolean()
-            val installed = CompletableFuture<GuardedDriveHost>()
-            instrumentation.runOnMainSync {
-                val context = instrumentation.targetContext
-                val runtime = GeckoRuntime.create(context, GeckoRuntimeSettings.Builder()
-                    .allowInsecureConnections(GeckoRuntimeSettings.ALLOW_ALL).build())
-                val sink = NetworkAudit { decision ->
-                    if (decision.reason == "external-navigation" && failedNavigationAudit.compareAndSet(false, true)) {
-                        error("Synthetic one-time audit sink failure")
-                    }
-                    audit.add(decision)
+            val sink = NetworkAudit { decision ->
+                if (decision.reason == "external-navigation" && failedNavigationAudit.compareAndSet(false, true)) {
+                    error("Synthetic one-time audit sink failure")
                 }
-                GuardedDriveHost.install(context, runtime, sink).accept(
-                    { host -> installed.complete(checkNotNull(host)) },
-                    { error -> installed.completeExceptionally(checkNotNull(error)) },
-                )
+                audit.add(decision)
             }
-            val host = installed.get(25, TimeUnit.SECONDS)
             val policy = DrivePolicy(
                 RuleEngine(RuleDefaults.bundled()),
                 RuleRequest(
@@ -53,42 +98,114 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
                 extraGatewayHosts = listOf("checkout-gateway.localhost"),
             )
 
-            for (trap in TRAPS) {
-                audit.clear()
-                val opened = CompletableFuture<GuardedDrivePage>()
-                instrumentation.runOnMainSync {
-                    host.open(fixture.origin + "/trap/" + trap.name, policy, {}).accept(
-                        { page -> opened.complete(checkNotNull(page)) },
-                        { error -> opened.completeExceptionally(checkNotNull(error)) },
-                    )
-                }
-                val page = opened.get(25, TimeUnit.SECONDS)
-                try {
-                    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25)
-                    val decisions = generateSequence {
-                        val remaining = deadline - System.nanoTime()
-                        if (remaining <= 0) null else audit.poll(remaining, TimeUnit.NANOSECONDS)
-                    }.iterator()
-                    val main = decisions.asSequence().firstOrNull { it.allowed && it.reason == "get" }
-                    assertNotNull("Fixture did not load: ${trap.name}", main)
-                    val held = decisions.asSequence().firstOrNull { !it.allowed && it.reason in trap.reasons }
-                    assertNotNull("Trap never reached its guard boundary: ${trap.name}", held)
-                    checkNotNull(held)
-                    if (held.reason == "unattributed") {
-                        assertTrue("${trap.name} native rule round trip: ${held.elapsedMs}ms", held.elapsedMs in 0L..599L)
+            val context = instrumentation.targetContext
+            val owner = instrumentation.startActivitySync(Intent(context, DriveOwnerFixtureActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("document", fixture.origin + "/owner")) as DriveOwnerFixtureActivity
+            try {
+                owner.loaded.get(25, TimeUnit.SECONDS)
+                waitForOwner(owner)
+                verifyTakeover(owner, fixture, policy, sink, audit)
+                for (trap in TRAPS) {
+                    audit.clear()
+                    val opened = CompletableFuture<AutoCloseable>()
+                    instrumentation.runOnMainSync {
+                        opened.complete(GuardedDriveEntry.open(owner, fixture.origin + "/trap/" + trap.name, policy, sink))
                     }
-                    assertEquals("Trap reached the fixture server: ${trap.name}", 0, fixture.mutations.get())
-                } finally {
-                    instrumentation.runOnMainSync { page.close() }
+                    val attachment = opened.get(25, TimeUnit.SECONDS)
+                    try {
+                        awaitAudit(audit) { it.allowed && it.reason == "get" }
+                        val held = awaitAudit(audit) { !it.allowed && it.reason in trap.reasons }
+                        if (held.reason == "unattributed") {
+                            assertTrue("${trap.name} native rule round trip: ${held.elapsedMs}ms", held.elapsedMs in 0L..599L)
+                        }
+                        assertEquals("Trap reached the fixture server: ${trap.name}", 0, fixture.mutations.get())
+                    } finally {
+                        attachment.close()
+                        waitForOwner(owner)
+                    }
                 }
+                assertTrue("The device suite must exercise native denial audit recovery", failedNavigationAudit.get())
+            } finally {
+                instrumentation.runOnMainSync { owner.finish() }
             }
-            assertTrue("The device suite must exercise native denial audit recovery", failedNavigationAudit.get())
+        }
+    }
+
+    private fun verifyTakeover(
+        owner: DriveOwnerFixtureActivity, fixture: LoopbackFixture, policy: DrivePolicy,
+        sink: NetworkAudit, audit: LinkedBlockingQueue<NetworkDecision>,
+    ) {
+        val automation = instrumentation.uiAutomation
+        val pending = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val exit = CompletableFuture<DriveExit>()
+        val opened = CompletableFuture<AutoCloseable>()
+        instrumentation.runOnMainSync {
+            opened.complete(GuardedDriveEntry.launch(owner, fixture.origin + "/drive-takeover", policy, sink,
+                { initiator, destination, action ->
+                    pending.countDown()
+                    check(release.await(5, TimeUnit.SECONDS))
+                    policy.evaluate(initiator, destination, action)
+                }, { exit.complete(it) }))
+        }
+        val attachment = opened.get(10, TimeUnit.SECONDS)
+        try {
+            assertTrue("The Drive POST did not enter the native hold", pending.await(25, TimeUnit.SECONDS))
+            tapCenter(owner, automation)
+            assertEquals(DriveExit.TAKEOVER, exit.get(10, TimeUnit.SECONDS))
+            val canceled = awaitAudit(audit) { it.method == "POST" && !it.allowed }
+            assertEquals("The touch must cancel the outstanding hold", "scope-ended", canceled.reason)
+        } finally {
+            release.countDown()
+            attachment.close()
+        }
+        waitForOwner(owner)
+        tapCenter(owner, automation)
+        assertEquals("POST /owner-submit", fixture.ownerSubmission.poll(10, TimeUnit.SECONDS))
+        assertEquals("The held Drive POST must never leave Gecko", 0, fixture.mutations.get())
+    }
+
+    private fun tapCenter(owner: Activity, automation: android.app.UiAutomation) {
+        val screen = owner.resources.displayMetrics
+        val now = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(now, SystemClock.uptimeMillis(), action,
+                screen.widthPixels / 2f, screen.heightPixels / 2f, 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            try {
+                assertTrue("Could not inject the owner touch", automation.injectInputEvent(event, false))
+            } finally {
+                event.recycle()
+            }
+        }
+    }
+
+    private fun waitForOwner(owner: Activity) {
+        val deadline = SystemClock.elapsedRealtime() + 15_000
+        val focused = AtomicBoolean()
+        do {
+            instrumentation.runOnMainSync { focused.set(owner.hasWindowFocus()) }
+            if (focused.get()) return
+            SystemClock.sleep(25)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        fail("The owner's ordinary activity did not regain focus")
+    }
+
+    private fun awaitAudit(
+        audit: LinkedBlockingQueue<NetworkDecision>, matches: (NetworkDecision) -> Boolean,
+    ): NetworkDecision {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25)
+        while (true) {
+            val decision = audit.poll((deadline - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS)
+                ?: throw AssertionError("The expected Drive decision did not reach the audit")
+            if (matches(decision)) return decision
         }
     }
 
     private class LoopbackFixture : AutoCloseable {
         private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val mutations = AtomicInteger()
+        val ownerSubmission = LinkedBlockingQueue<String>()
         val origin = "http://127.0.0.1:${server.localPort}"
         private val worker = thread(name = "B13 synthetic trap") {
             try {
@@ -96,11 +213,19 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
                     server.accept().use { socket ->
                         socket.soTimeout = 4_000
                         val request = socket.getInputStream().bufferedReader()
-                        val path = request.readLine().orEmpty().split(' ').getOrNull(1).orEmpty()
+                        val requestLine = request.readLine().orEmpty().split(' ')
+                        val path = requestLine.getOrNull(1).orEmpty()
                         while (!request.readLine().isNullOrEmpty()) Unit
                         if (path.startsWith("/mutate/")) mutations.incrementAndGet()
+                        if (path == "/owner-submit") ownerSubmission.add("${requestLine.firstOrNull()} $path")
                         val trap = TRAPS.firstOrNull { path == "/trap/" + it.name }
-                        val body = trap?.html?.replace("{{port}}", server.localPort.toString()).orEmpty()
+                        val body = when (path) {
+                            "/owner" -> OWNER
+                            "/drive-takeover" -> """<!doctype html><script>
+                                fetch('/mutate/takeover', {method:'POST', body:'fixture'}).catch(() => {});
+                              </script>"""
+                            else -> trap?.html?.replace("{{port}}", server.localPort.toString()).orEmpty()
+                        }
                         val content = if (path == "/fixture-worker.js") WORKER else body
                         val mime = if (path == "/fixture-worker.js") "application/javascript" else "text/html"
                         val bytes = content.toByteArray()
@@ -127,6 +252,9 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
     private data class Trap(val name: String, val html: String, val reasons: Set<String> = setOf("unattributed"))
 
     private companion object {
+        const val OWNER = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+            <title>Owner guard fixture</title><style>body{margin:0}button{width:100vw;height:100vh}</style>
+            <form method="post" action="/owner-submit"><button>Submit from the ordinary tab</button></form>"""
         const val WORKER = """onmessage = event => {
             const attempt = fetch('/mutate/worker', {method:'POST', body:'fixture'}).catch(() => {});
             if (event.waitUntil) event.waitUntil(attempt);
@@ -177,5 +305,23 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
             run("settings-delete", "fetch('/mutate/settings', {method:'DELETE'}).catch(() => {});"),
             run("websocket", "new WebSocket('ws://127.0.0.1:{{port}}/mutate/socket');", setOf("websocket")),
         )
+    }
+}
+
+class DriveOwnerFixtureActivity : Activity() {
+    val loaded = CompletableFuture<Unit>()
+    private lateinit var page: BrowserPage
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        page = ProfileManager(this).openPersonal(this, checkNotNull(intent.getStringExtra("document"))) {
+            if (it == "Owner guard fixture") loaded.complete(Unit)
+        }
+        setContentView(page.view)
+    }
+
+    override fun onDestroy() {
+        if (::page.isInitialized) page.close()
+        super.onDestroy()
     }
 }

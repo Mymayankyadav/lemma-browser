@@ -58,7 +58,8 @@ class GuardedDocumentService : Service() {
             val extraction = data.getString("extraction").orEmpty()
             require(extraction.length in 2..4096)
             val config = JSONObject(extraction).put("type", "read")
-            owned = DocumentLoad(client, profile.id, uri, config).also { load ->
+            val sink = checkNotNull(data.getBinder("audit")).remoteAudit()
+            owned = DocumentLoad(client, profile.id, uri, config, sink).also { load ->
                 DocumentProcess.active = load
                 load.start(applicationContext)
             }
@@ -90,12 +91,16 @@ private object DocumentProcess {
     var startupFailed = false
     private var runtime: GeckoRuntime? = null
     private var owner: GeckoResult<NetworkGuard>? = null
+    private var audit: GuardAudit? = null
 
     fun runtime(context: Context): GeckoRuntime = runtime ?: createRuntime(context).also { runtime = it }
 
-    fun guard(context: Context): GeckoResult<NetworkGuard> = owner ?: NetworkGuard.install(
-        runtime(context), NetworkAudit {},
-    ).also { owner = it }
+    fun guard(context: Context, sink: GuardAudit): GeckoResult<NetworkGuard> {
+        audit = sink
+        return owner ?: NetworkGuard.install(context, runtime(context), GuardAudit { decision ->
+            checkNotNull(audit).record(decision)
+        }, "lemma-recipe-audit.sqlite").also { owner = it }
+    }
 
     private fun createRuntime(context: Context): GeckoRuntime {
         val profile = File(context.noBackupFilesDir, "lemma-recipe-profile")
@@ -137,6 +142,7 @@ private class DocumentLoad(
     private val profile: String,
     private val uri: String,
     private val config: JSONObject,
+    private val auditSink: GuardAudit,
 ) : WebExtension.MessageDelegate {
     private val handler = Handler(Looper.getMainLooper())
     private val deadline = Runnable(::failed)
@@ -152,7 +158,7 @@ private class DocumentLoad(
         client.binder.linkToDeath(clientDied, 0)
         handler.postDelayed(deadline, 24_000L)
         try {
-            DocumentProcess.guard(context).accept({ installed ->
+            DocumentProcess.guard(context, auditSink).accept({ installed ->
                 if (active && installed != null) prepare(installed, DocumentProcess.runtime(context))
             }, { startupFailed(context) })
         } catch (_: RuntimeException) {
@@ -173,7 +179,7 @@ private class DocumentLoad(
             audited = true
             deliver()
         }, { failed() })
-        installed.document(uri, audit, NetworkAudit(::report)).accept({
+        installed.document(uri, audit, auditSink).accept({
             if (active) {
                 try {
                     open(installed, engine)
@@ -233,10 +239,6 @@ private class DocumentLoad(
             }
         }
         return null
-    }
-
-    fun report(decision: NetworkDecision) {
-        check(client.reply(DocumentProtocol.AUDIT, decision.bundle()) || !active) { "Lookup audit client disconnected" }
     }
 
     private fun deliver() {

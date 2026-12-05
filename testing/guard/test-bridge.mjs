@@ -10,7 +10,20 @@ const events = () => {
   };
 };
 
-export function bridge(decide, { audit = message => ({ id: message.id, epoch: message.epoch, audited: true }), ...options } = {}) {
+export function auditStorage() {
+  const records = new Map();
+  return {
+    get: async () => Object.fromEntries(records),
+    set: async changes => { for (const [key, value] of Object.entries(changes)) records.set(key, structuredClone(value)); },
+    remove: async key => { records.delete(key); },
+  };
+}
+
+export function bridge(decide, {
+  audit = message => ({ id: message.id, epoch: message.epoch, audited: true }),
+  storage = auditStorage(),
+  ...options
+} = {}) {
   const eventsToHost = [];
   const holds = [];
   const requests = events();
@@ -22,6 +35,7 @@ export function bridge(decide, { audit = message => ({ id: message.id, epoch: me
     postMessage: message => eventsToHost.push(message),
   };
   const api = {
+    storage: { local: storage },
     webRequest: {
       onHeadersReceived: headers,
       onCompleted: events(),

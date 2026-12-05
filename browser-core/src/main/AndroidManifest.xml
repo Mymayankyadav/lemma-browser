@@ -8,6 +8,11 @@
             android:excludeFromRecents="true"
             android:exported="false"
             android:process=":lemma_private" />
+        <activity
+            android:name="org.lemma.browser.guard.GuardedDriveActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:process=":lemma_drive" />
         <service
             android:name="org.lemma.browser.guard.GuardedDocumentService"
             android:exported="false"

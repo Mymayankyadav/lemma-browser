@@ -12,6 +12,8 @@
   "permissions": [
     "webRequest",
     "webRequestBlocking",
+    "storage",
+    "unlimitedStorage",
     "nativeMessaging",
     "nativeMessagingFromContent",
     "geckoViewAddons",

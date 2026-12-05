@@ -6,7 +6,7 @@ import test from 'node:test';
 import { HOLD_MS } from '../../guard-extension/guard/src/main/assets/lemma-guard/guard.mjs';
 import { mail, shop, traps } from './traps.mjs';
 
-import { bridge } from './test-bridge.mjs';
+import { auditStorage, bridge } from './test-bridge.mjs';
 
 function drive(guard, site = shop, settings = {}) {
   guard.configure('drive', {
@@ -170,23 +170,28 @@ test('takeover retires the AI scope and leaves delayed writes fenced', async () 
   guard.disconnect();
   assert.deepEqual(await guard.request(request('GET', '/read')), { cancel: true });
   guard.reconnect();
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(guard.audits().at(-1).reason, 'guard-offline');
 });
 
-test('reconnect reports each denial after more than 256 offline decisions', async () => {
-  const guard = bridge(() => assert.fail('An offline request must never reach the rule engine'));
+test('a new guard instance replays every persisted offline denial', async () => {
+  const storage = auditStorage();
+  const guard = bridge(() => assert.fail('An offline request must never reach the rule engine'), { storage });
   guard.disconnect();
   const requests = Array.from({ length: 257 }, () => guard.request(request('GET', '/read')));
   for (const decision of await Promise.all(requests)) assert.deepEqual(decision, { cancel: true });
+  assert.equal(Object.keys(await storage.get()).length, requests.length);
 
-  guard.reconnect();
+  const restarted = bridge(() => assert.fail('Audit replay must not reach the rule engine'), { storage });
   await new Promise(resolve => setImmediate(resolve));
-  const audits = guard.audits();
+  const audits = restarted.audits();
   assert.equal(audits.length, requests.length);
+  assert.equal(new Set(audits.map(audit => audit.auditId)).size, requests.length);
   for (const [index, audit] of audits.entries()) {
     assert.equal(audit.id, String(index + 1));
     assert.equal(audit.reason, 'guard-offline');
   }
+  assert.deepEqual(await storage.get(), {});
 });
 
 test('browser URL canonicalization preserves a configured state-changing GET rule', async () => {

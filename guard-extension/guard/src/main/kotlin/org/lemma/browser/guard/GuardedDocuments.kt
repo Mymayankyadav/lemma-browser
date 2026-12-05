@@ -17,15 +17,16 @@ import java.util.concurrent.CompletableFuture
 import org.json.JSONObject
 
 /** One-shot client for the host package's non-exported, isolated reader service. */
-internal class GuardedDocuments(context: Context, private val audit: NetworkAudit) {
+internal class GuardedDocuments(context: Context, audit: NetworkAudit) {
     private val app = context.applicationContext
+    private val auditEndpoint = audit.endpoint()
 
     fun read(profileId: String, document: String, extraction: JSONObject): CompletableFuture<JSONObject> =
-        Request(app, audit, profileId, document, extraction.toString()).start()
+        Request(app, auditEndpoint, profileId, document, extraction.toString()).start()
 
     private class Request(
         private val app: Context,
-        private val audit: NetworkAudit,
+        private val auditEndpoint: IBinder,
         private val profile: String,
         private val document: String,
         private val extraction: String,
@@ -66,6 +67,7 @@ internal class GuardedDocuments(context: Context, private val audit: NetworkAudi
                         putString("profile", profile)
                         putString("document", document)
                         putString("extraction", extraction)
+                        putBinder("audit", auditEndpoint)
                     }
                 })
             } catch (_: RemoteException) {
@@ -81,7 +83,6 @@ internal class GuardedDocuments(context: Context, private val audit: NetworkAudi
             if (result.isDone || message.sendingUid != Process.myUid()) return true
             try {
                 when (message.what) {
-                    DocumentProtocol.AUDIT -> audit.record(message.data.decision())
                     DocumentProtocol.RESULT -> result.complete(JSONObject(message.data.getString("result").orEmpty()))
                     DocumentProtocol.FAILED -> fail()
                 }
@@ -120,25 +121,6 @@ internal object DocumentProtocol {
     const val ACTION = "org.lemma.browser.guard.READ_DOCUMENT"
     const val READ = 1
     const val CANCEL = 2
-    const val AUDIT = 3
-    const val RESULT = 4
-    const val FAILED = 5
+    const val RESULT = 3
+    const val FAILED = 4
 }
-
-internal fun NetworkDecision.bundle() = Bundle().apply {
-    putString("epoch", epoch)
-    putString("requestId", requestId)
-    putString("method", method)
-    putString("source", source)
-    putString("initiator", initiator)
-    putString("destination", destination)
-    putBoolean("allowed", allowed)
-    putString("reason", reason)
-    putLong("elapsedMs", elapsedMs)
-}
-
-private fun Bundle.decision() = NetworkDecision(
-    getString("epoch").orEmpty(), getString("requestId").orEmpty(), getString("method"),
-    getString("source").orEmpty(), getString("initiator"), getString("destination"),
-    getBoolean("allowed"), getString("reason").orEmpty(), getLong("elapsedMs"),
-)

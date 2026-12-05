@@ -5,6 +5,7 @@ export const HOLD_MS = 600;
 const CANCEL = Object.freeze({ cancel: true });
 const ALLOW = Object.freeze({ cancel: false });
 const OFFLINE = Object.freeze({ mode: 'stopped', epoch: '0' });
+const AUDIT_PREFIX = 'pending-audit:';
 const GATEWAYS = [
   'razorpay.com', 'payu.in', 'payu.com', 'cashfree.com', 'juspay.in', 'juspay.com',
   'billdesk.com', 'ccavenue.com', 'paytm.com', 'phonepe.com', 'stripe.com', 'paypal.com',
@@ -78,7 +79,12 @@ export function installGuard(api, {
   let sequence = 0;
   let pending = 0;
   const documents = new Map();
-  const auditBacklog = new Set();
+  const auditStorage = api.storage.local;
+  const auditGeneration = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2, '0')).join('');
+  const auditBacklog = new Map();
+  const immediateAudits = new Set();
+  let restoredAudits = false;
   let drainingAudits = false;
 
   async function acknowledgedAudit(message, started) {
@@ -105,14 +111,46 @@ export function installGuard(api, {
     if (drainingAudits || !connection || connection !== active) return;
     drainingAudits = true;
     try {
-      for (const event of auditBacklog) {
-        if (connection !== active || !await acknowledgedAudit(event, now())) break;
-        auditBacklog.delete(event);
+      if (!restoredAudits) {
+        const saved = await auditStorage.get(null);
+        for (const [key, event] of Object.entries(saved)) {
+          if (key.startsWith(AUDIT_PREFIX) && !immediateAudits.has(key)) auditBacklog.set(key, event);
+        }
+        restoredAudits = true;
       }
+      for (const [key, event] of auditBacklog) {
+        if (connection !== active || !await acknowledgedAudit(event, now())) break;
+        await auditStorage.remove(key);
+        auditBacklog.delete(key);
+      }
+    } catch {
+      // Keep saved records until the receiver acknowledges and the store accepts deletion.
     } finally {
       drainingAudits = false;
-      if (auditBacklog.size && active) setTimeout(() => { void drainAudits(active); }, 250);
+      if ((!restoredAudits || auditBacklog.size) && active) setTimeout(() => { void drainAudits(active); }, 250);
     }
+  }
+
+  async function reportDenial(event, started) {
+    const key = AUDIT_PREFIX + event.auditId;
+    immediateAudits.add(key);
+    try {
+      try {
+        await auditStorage.set({ [key]: event });
+      } catch {
+        // The native sink can still receive the denial if local storage is temporarily unavailable.
+      }
+      if (active && await acknowledgedAudit(event, started)) {
+        await auditStorage.remove(key);
+        return;
+      }
+    } catch {
+      // Retry deletion along with delivery if the store was unavailable.
+    } finally {
+      immediateAudits.delete(key);
+    }
+    auditBacklog.set(key, event);
+    void drainAudits(active);
   }
 
   async function hold(port, scope, event, action, started) {
@@ -164,16 +202,16 @@ export function installGuard(api, {
     };
 
     async function finish(allow, reason) {
-      const message = { ...event, type: 'audit', allow, reason, elapsedMs: Math.floor(now() - started) };
+      const message = {
+        ...event, auditId: `${auditGeneration}-${event.id}-${allow ? 'a' : 'd'}`,
+        type: 'audit', allow, reason, elapsedMs: Math.floor(now() - started),
+      };
       if (allow) {
         const acknowledged = await acknowledgedAudit(message, started);
         return acknowledged && scope === active?.scope && !scope.abort.signal.aborted
           ? ALLOW : finish(false, 'audit-unavailable');
       }
-      if (!active || !await acknowledgedAudit(message, started)) {
-        auditBacklog.add(message);
-        void drainAudits(active);
-      }
+      await reportDenial(message, started);
       return CANCEL;
     }
 
