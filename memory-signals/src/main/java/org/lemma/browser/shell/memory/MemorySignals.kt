@@ -39,7 +39,7 @@ internal object MemorySignals {
             if (uri.scheme !in setOf("http", "https") || uri.rawUserInfo != null) continue
             val host = uri.host?.lowercase(Locale.ROOT)?.removePrefix("www.") ?: continue
             sites[host]?.let { (site, category) -> observe(category, "Often visit $site") }
-            if (host in searchHosts && uri.path == "/search") {
+            if ((host in searchHosts && uri.path == "/search") || (host == "duckduckgo.com" && uri.path in setOf("", "/"))) {
                 val query = uri.rawQuery.orEmpty().split('&').firstOrNull { it.startsWith("q=") }?.substringAfter('=')
                 query?.let(::decodeQuery)?.let(::signalText)?.lowercase(Locale.ROOT)?.let {
                     observe(MemoryCategory.LEARNING, "Repeatedly search for $it")
@@ -96,7 +96,7 @@ internal object MemorySignals {
     private val spaces = Regex("\\s+")
     private val musicTitle = Regex("official (music )?(video|audio)|lyrics video", RegexOption.IGNORE_CASE)
     private val videoHosts = setOf("youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be")
-    private val searchHosts = setOf("google.com", "google.co.in", "google.co.uk", "bing.com", "duckduckgo.com")
+    private val searchHosts = setOf("google.com", "google.co.in", "google.co.uk", "bing.com")
     private val sites = mapOf(
         "allrecipes.com" to ("Allrecipes" to MemoryCategory.FOOD),
         "seriouseats.com" to ("Serious Eats" to MemoryCategory.FOOD),

@@ -17,7 +17,7 @@ class MemorySignalsTest {
             visit("https://www.youtube.com/@fixture", "Fixture Studio - YouTube"),
             visit("https://www.youtube.com/@fixture/videos", "Fixture Studio - YouTube"),
             visit("https://www.google.com/search?q=Grow+orchids&secret=raw-query-marker", "Fixture search"),
-            visit("https://www.google.com/search?q=grow%20orchids", "Fixture search"),
+            visit("https://duckduckgo.com/?q=grow%20orchids", "Fixture search"),
             visit("https://www.allrecipes.com/a", "First recipe"),
             visit("https://www.allrecipes.com/b", "Second recipe"),
             visit("https://www.bbc.com/a", "First news story"),
