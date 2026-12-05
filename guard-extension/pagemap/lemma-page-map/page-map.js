@@ -232,31 +232,63 @@ const lemmaPageMap = (() => {
     for (let element = parent; element; element = parentOf(element)) ancestors.add(element);
     const area = [bounds.left, bounds.top, bounds.right, bounds.bottom];
     // An intersecting box can paint between text and its background, even with pointer events disabled.
-    return boxes.every(([element, rect]) => ancestors.has(element) || !intersect(area, rect));
+    return boxes.every(([element, rect]) => ancestors.has(element) || rect && !intersect(area, rect));
   }
 
   function backdropBoxes(doc) {
-    const stack = [[doc.documentElement][Symbol.iterator]()];
+    const stack = [{ nodes: [doc.documentElement][Symbol.iterator](), clip: null, filter: 0, scaled: false }];
     const boxes = [];
+    const win = doc.defaultView;
     let inspected = 0;
     while (stack.length) {
-      const next = stack.at(-1).next();
+      const branch = stack.at(-1);
+      const next = branch.nodes.next();
       if (next.done) {
         stack.pop();
         continue;
       }
-      if (++inspected > MAX_INSPECTED) return null;
       const element = next.value;
+      if (element.nodeType !== Node.ELEMENT_NODE) continue;
+      if (++inspected > MAX_INSPECTED) return null;
       if (isHidden(element, true)) continue;
-      const style = doc.defaultView.getComputedStyle(element);
-      if (style.filter !== 'none' || style.boxShadow !== 'none' || hasGeneratedInk(element, true)) return null;
-      const box = element.getBoundingClientRect();
-      if (box.width && box.height) boxes.push([element, [box.left, box.top, box.right, box.bottom]]);
-      if (element.childElementCount) stack.push(element.children[Symbol.iterator]());
-      const shadow = pagePrivacy.shadowTree(element);
-      if (shadow?.childElementCount) stack.push(shadow.children[Symbol.iterator]());
+      const style = win.getComputedStyle(element);
+      const { left, top, right, bottom, width, height } = element.getBoundingClientRect();
+      const box = [left, top, right, bottom];
+      if (width && height) boxes.push([element, box]);
+
+      const topLayer = element.matches(':modal, :popover-open, :fullscreen') || style.overlay === 'auto';
+      const clip = topLayer ? null : branch.clip;
+      const scaled = branch.scaled || style.transform !== 'none' || style.perspective !== 'none' ||
+        [style.rotate, style.scale].some(value => value && value !== 'none') ||
+        Boolean(style.zoom && !['normal', '1'].includes(style.zoom));
+      const filter = (topLayer ? 0 : branch.filter) + effectOutset(style.filter, scaled);
+      const shadow = effectOutset(style.boxShadow, scaled);
+      if (filter || shadow) {
+        // A filter also applies to overflowing descendants. Carry its extent down the tree.
+        if (width && height || shadow) boxes.push([null, limitPaint(box, filter + shadow, clip)]);
+      }
+      const childClip = width && height && clipsDescendantPaint(style) ? limitPaint(box, filter, clip) : clip;
+      // Pseudo-elements can paint beyond their originating element's border box.
+      if (hasGeneratedInk(element, true)) boxes.push([null, childClip]);
+      if (element.localName !== 'iframe') {
+        stack.push({ nodes: children(element, true)[Symbol.iterator](), clip: childClip, filter, scaled });
+      }
     }
     return boxes;
+  }
+
+  function effectOutset(effect, scaled) {
+    if (effect === 'none') return 0;
+    if (scaled || effect.includes('url(')) return Infinity;
+    // Offset, spread, and the support of the browser's blur kernel all fit inside this margin.
+    return 2 + [...effect.matchAll(/(-?(?:\d*\.)?\d+)px\b/g)]
+      .reduce((outset, match) => outset + 4 * Math.abs(Number(match[1])), 0);
+  }
+
+  function limitPaint(box, outset, clip) {
+    if (!Number.isFinite(outset)) return clip;
+    const rect = [box[0] - outset, box[1] - outset, box[2] + outset, box[3] + outset];
+    return clip ? intersect(rect, clip) ?? [0, 0, 0, 0] : rect;
   }
 
   function paintColor(value) {
@@ -729,16 +761,19 @@ const lemmaPageMap = (() => {
     if (!clip || frames.length || node.getRootNode() !== document) return false;
     // A paint-contained box clips its generated descendants. Include a margin
     // for the compositor's conversion of the crop to bitmap pixels.
-    const style = window.getComputedStyle(node);
-    if (!['block', 'inline-block', 'flow-root', 'flex', 'grid', 'inline-flex', 'inline-grid'].includes(style.display) ||
-        !/\b(?:paint|strict|content)\b/.test(style.contain) || style.overflowX !== 'clip' || style.overflowY !== 'clip' ||
-        (style.overflowClipMargin || '0px') !== '0px') return false;
+    if (!clipsDescendantPaint(window.getComputedStyle(node))) return false;
     const box = node.getBoundingClientRect();
     const padding = Math.max(2, Math.ceil(2 / view.scale));
     const [left, top, right, bottom] = clip;
     return box.width > 0 && box.height > 0 &&
       !intersect([left - padding, top - padding, right + padding, bottom + padding],
         [box.left - view.left, box.top - view.top, box.right - view.left, box.bottom - view.top]);
+  }
+
+  function clipsDescendantPaint(style) {
+    return ['block', 'inline-block', 'flow-root', 'flex', 'grid', 'inline-flex', 'inline-grid'].includes(style.display) &&
+      /\b(?:paint|strict|content)\b/.test(style.contain) && style.overflowX === 'clip' && style.overflowY === 'clip' &&
+      (style.overflowClipMargin || '0px') === '0px';
   }
 
   function screenshotMask(crop) {

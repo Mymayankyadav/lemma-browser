@@ -315,6 +315,17 @@ test('same-color text stays out of viewport and page entries and referenced labe
       #layered { position:relative;color:white }
       </style><h1 id="layered">Visible layered heading</h1>
       <button aria-labelledby="layered">Layered button</button>`,
+    '/disjoint-decoration': `<!doctype html><style>
+      body { background:white }
+      h1 { position:relative;color:white }
+      .card { position:absolute;top:200px;left:20px;width:100px;height:60px;background:#172839;
+        box-shadow:0 6px 14px #172839 }
+      .filtered { position:absolute;top:320px;filter:blur(4px) }
+      .generated { position:absolute;top:420px;width:100px;height:30px;contain:paint;overflow:clip }
+      .generated::before { content:'';position:fixed;inset:0;background:#172839 }
+      </style><div class="card"></div><div class="filtered">Filtered decoration</div><div class="generated"></div>
+      <h1 id="concealed">White heading beside decorations</h1>
+      <button aria-labelledby="concealed">Decoration fallback</button>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
   for (const scope of ['viewport', 'page']) {
@@ -332,12 +343,24 @@ test('same-color text stays out of viewport and page entries and referenced labe
     assert.ok(!names.includes('Hidden framed heading'));
     assert.ok(map.hiddenTextRemoved >= 3);
   }
-  await browser.load('/default-canvas');
+  for (const [path, hidden, fallback] of [
+    ['/default-canvas', 'Hidden on default canvas', 'Visible canvas fallback'],
+    ['/disjoint-decoration', 'White heading beside decorations', 'Decoration fallback'],
+  ]) {
+    await browser.load(path);
+    for (const scope of ['viewport', 'page']) {
+      const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+      const names = data.elements.map(entry => entry.name);
+      assert.ok(!names.includes(hidden));
+      assert.ok(names.includes(fallback));
+    }
+  }
+  await browser.evaluate("document.querySelector('.card').style.boxShadow = '0 -190px #172839'");
   for (const scope of ['viewport', 'page']) {
     const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
-    const names = data.elements.map(entry => entry.name);
-    assert.ok(!names.includes('Hidden on default canvas'));
-    assert.ok(names.includes('Visible canvas fallback'));
+    for (const role of ['heading', 'button']) {
+      assert.ok(data.elements.some(entry => entry.role === role && entry.name === 'White heading beside decorations'));
+    }
   }
   for (const path of ['/layered-canvas', '/generated-canvas']) {
     await browser.load(path);
