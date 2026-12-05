@@ -3,6 +3,7 @@
 // This isolated script inspects and observes. GeckoView delivers the actual input.
 const lemmaPageInput = (() => {
   const map = lemmaPageMap;
+  const EDITOR_SETTLE_MS = 400;
   let preparation;
   let serial = 0;
 
@@ -157,16 +158,29 @@ const lemmaPageInput = (() => {
   function observe(active, node) {
     const signals = new AbortController();
     active.events = signals;
-    active.pointer = false;
+    active.pointer = null;
+    active.releasedAt = null;
+    active.initialEditor = null;
     active.effect = false;
     const root = node.ownerDocument;
     const listen = { capture: true, signal: signals.signal };
     root.addEventListener('pointerdown', event => {
-      if (event.isTrusted && event.composedPath().includes(node)) active.pointer = true;
+      if (event.isTrusted && event.composedPath().includes(node)) active.pointer = event.pointerId;
+    }, listen);
+    root.addEventListener('pointerup', event => {
+      if (event.isTrusted && active.pointer === event.pointerId && event.composedPath().includes(node)) {
+        active.releasedAt = performance.now();
+      }
+    }, listen);
+    root.addEventListener('pointercancel', event => {
+      if (event.isTrusted && active.pointer === event.pointerId) {
+        active.pointer = null;
+        active.releasedAt = null;
+      }
     }, listen);
     const eventType = { click: 'click', download: 'click', type: 'input', select: 'change', check: 'change' }[active.options.action];
     root.addEventListener(eventType, event => {
-      if (active.pointer && event.isTrusted && event.composedPath().includes(node)) active.effect = true;
+      if (active.pointer !== null && event.isTrusted && event.composedPath().includes(node)) active.effect = true;
     }, listen);
   }
 
@@ -202,13 +216,21 @@ const lemmaPageInput = (() => {
       return fresh.description;
     }
     if (operation === 'input-editor') {
-      if (!active.pointer || !plainEditor(node) || node.getRootNode().activeElement !== node ||
-          frames.some(frame => frame.ownerDocument.activeElement !== frame)) return null;
+      if (active.releasedAt === null || performance.now() - active.releasedAt < EDITOR_SETTLE_MS ||
+          !plainEditor(node) || node.getRootNode().activeElement !== node ||
+          frames.some(frame => frame.ownerDocument.activeElement !== frame) ||
+          node.selectionStart === null || node.selectionEnd === null) return null;
+      active.initialEditor = { value: node.value, start: node.selectionStart, end: node.selectionEnd };
       return { focused: true };
     }
     if (operation === 'input-effect') {
       const { action, checked, option, snapshot } = active.options;
       let effective = Boolean(active.effect);
+      if (action === 'type') {
+        const initial = active.initialEditor;
+        effective &&= Boolean(initial && typeof options.text === 'string' && plainEditor(node) &&
+          node.value === initial.value.slice(0, initial.start) + options.text + initial.value.slice(initial.end));
+      }
       if (action === 'check') effective &&= node.checked === checked;
       if (action === 'select') effective &&= map.currentTarget(option, snapshot)?.node.selected === true;
       return { effective };

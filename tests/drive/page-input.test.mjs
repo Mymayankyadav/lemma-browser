@@ -60,6 +60,8 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
   const typeProof = await call('input-validate', typeTicket);
   assert.equal(await call('input-editor', typeTicket), null);
   await tap(typeProof);
+  assert.equal(await call('input-editor', typeTicket), null);
+  await new Promise(resolve => setTimeout(resolve, 425));
   assert.deepEqual(await call('input-editor', typeTicket), { focused: true });
   await browser.evaluate("document.querySelector('#plain').setAttribute('autocomplete','current-password')");
   assert.equal(await call('input-editor', typeTicket), null);
@@ -67,7 +69,8 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
   assert.equal(await call('input-editor', typeTicket), null);
   await browser.evaluate("document.querySelector('#plain').removeAttribute('autocomplete')");
   await browser.command('Input.insertText', { text: 'Gecko fixture text' });
-  assert.deepEqual(await call('input-effect', typeTicket), { effective: true });
+  assert.deepEqual(await call('input-effect', { ...typeTicket, text: 'Gecko fixture text' }), { effective: true });
+  assert.deepEqual(await call('input-effect', { ...typeTicket, text: 'Different text' }), { effective: false });
   assert.equal(await browser.evaluate("document.querySelector('#plain').value"), 'Gecko fixture text');
 
   const check = await prepare('Mark fixture', 'check', { checked: true });

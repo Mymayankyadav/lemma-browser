@@ -241,13 +241,15 @@ class GeckoDriveBrowser(
             if (step is DriveStep.Type) editor = tab.session
             tap(point, before) { toSurface(tab, proof)?.contains(point.x, point.y) == true }.thenCompose { tapped ->
                 if (!tapped) return@thenCompose done(false)
-                if (downloads != null) return@thenCompose poll(authorized) { done(downloads.received) }
+                if (downloads != null) return@thenCompose poll(authorized, 8_000L) { done(downloads.received) }
                 val committed = if (step is DriveStep.Type) type(tab, args, step.text, before) else done(true)
                 committed.thenCompose { typed ->
                     if (!typed) done(false)
                     else poll(authorized) {
                         if (tab.navigation != prepared.revision) return@poll done(step is DriveStep.Click && tab.loaded)
-                        tab.mapper.input("effect", args).handle { observed, _ ->
+                        val effectArgs = if (step is DriveStep.Type) JSONObject()
+                            .put("ticket", args.getInt("ticket")).put("text", step.text) else args
+                        tab.mapper.input("effect", effectArgs).handle { observed, _ ->
                             observed?.optJSONObject("data")?.optBoolean("effective") == true
                         }
                     }
@@ -267,7 +269,7 @@ class GeckoDriveBrowser(
         args: JSONObject,
         text: String,
         authorized: () -> Boolean,
-    ): CompletableFuture<Boolean> = poll(authorized) {
+    ): CompletableFuture<Boolean> = poll(authorized, 4_000L) {
         tab.mapper.input("editor", args).thenApply {
             it.optJSONObject("data")?.optBoolean("focused") == true && plainConnection() != null
         }
