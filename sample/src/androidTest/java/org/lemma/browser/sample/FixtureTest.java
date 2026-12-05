@@ -188,6 +188,15 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         });
     }
 
+    public void testB10PersonalGeckoViewUsesAndroidAutofill() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b10-login.html");
+            awaitManualTitle(activity, "Fixture autofill sign-in");
+            assertTrue(tabControl("Fixture password", false, 10_000));
+            getInstrumentation().runOnMainSync(() -> Bf1AutofillFixtures.verifyPolicy(activity));
+        });
+    }
+
     public void testB7SignInPopupReturnsToRetainedOpener() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             enterAddress(activity, CATALOGUE + "b7-opener.html");
