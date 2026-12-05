@@ -6,7 +6,7 @@ import test from 'node:test';
 import { HOLD_MS } from '../../guard-extension/guard/src/main/assets/lemma-guard/guard.mjs';
 import { mail, shop, traps } from './traps.mjs';
 
-import { auditStorage, bridge } from './test-bridge.mjs';
+import { auditCheckpoint, auditStorage, bridge } from './test-bridge.mjs';
 
 function drive(guard, site = shop, settings = {}) {
   return guard.configure('drive', {
@@ -256,7 +256,8 @@ test('an offline denial survives restart after a transient storage write failure
 
 test('profile replay keeps a denial with its registered route over a restart', async () => {
   const durable = auditStorage();
-  const first = bridge(() => assert.fail('Offline requests cannot be released'), { storage: durable });
+  const checkpoint = auditCheckpoint();
+  const first = bridge(() => assert.fail('Offline requests cannot be released'), { storage: durable, checkpoint });
   await first.configure('stopped', { auditRoute: 'owner-a' });
   first.disconnect();
   assert.deepEqual(await first.request(request('GET', '/first')), { cancel: true });
@@ -267,7 +268,7 @@ test('profile replay keeps a denial with its registered route over a restart', a
   const receivedB = [];
   let registeredA = false;
   const second = bridge(() => assert.fail('Stopped requests cannot be released'), {
-    storage: durable,
+    storage: durable, checkpoint,
     audit(event) {
       if (event.auditRoute === 'owner-a' && !registeredA) return answer(event, null);
       (event.auditRoute === 'owner-a' ? receivedA : receivedB).push(event.auditId);
@@ -288,95 +289,82 @@ test('profile replay keeps a denial with its registered route over a restart', a
   assert.deepEqual(await savedDenials(durable), []);
 });
 
-test('a startup denial retains the profile route while the next owner configures', async () => {
-  const storage = auditStorage();
-  const original = bridge(() => assert.fail('Stopped requests cannot be released'), { storage });
-  await original.configure('stopped', { auditRoute: 'owner-a' });
-  const snapshot = await storage.get();
-  let readSnapshot;
-  const reading = new Promise(resolve => { readSnapshot = resolve; });
+test('a startup denial retains the last accepted route while the next owner configures', async () => {
+  const checkpoint = auditCheckpoint('owner-a');
+  let announceSnapshot;
   const restarted = bridge(() => assert.fail('Startup requests cannot be released'), {
-    storage: { ...storage, get: () => reading },
+    checkpoint, announce: send => { announceSnapshot = send; },
   });
   const first = restarted.request(request('GET', '/startup'));
   const configured = restarted.configure('stopped', { auditRoute: 'owner-b' });
-  readSnapshot(snapshot);
+  announceSnapshot();
   await configured;
   assert.deepEqual(await first, { cancel: true });
   assert.deepEqual(await restarted.request(request('GET', '/new-owner')), { cancel: true });
   assert.deepEqual(restarted.audits().map(event => event.auditRoute), ['owner-a', 'owner-b']);
-  assert.deepEqual(await savedDenials(storage), []);
-  assert.equal((await storage.get())['last-audit-route'], 'owner-b');
+  assert.equal(checkpoint.read(), 'owner-b');
 });
 
 test('the next owner must be durable before the guard acknowledges it', { timeout: 2000 }, async () => {
-  const durable = auditStorage();
+  const durable = auditCheckpoint();
   let attempts = 0;
-  let startedRetry;
-  let releaseWrite;
-  const retryStarted = new Promise(resolve => { startedRetry = resolve; });
-  const writing = new Promise(resolve => { releaseWrite = resolve; });
-  const guard = bridge(() => assert.fail('Requests cannot be held during configuration'), {
-    storage: { ...durable, async set(entries) {
-      if (entries['last-audit-route'] === 'owner-b') {
-        if (++attempts === 1) throw new Error('Synthetic route write failure');
-        startedRetry();
-        await writing;
-      }
-      await durable.set(entries);
-    } },
-  });
+  let available = false;
+  const checkpoint = { ...durable, write(route) {
+    if (route === 'owner-b') {
+      attempts += 1;
+      if (!available) throw new Error('Synthetic journal failure');
+    }
+    durable.write(route);
+  } };
+  const guard = bridge(() => assert.fail('Requests cannot be held during configuration'), { checkpoint });
   await drive(guard, shop, { auditRoute: 'owner-a' });
   const configured = drive(guard, shop, { auditRoute: 'owner-b' });
   try {
-    await retryStarted;
-    assert.equal((await durable.get())['last-audit-route'], 'owner-a');
+    assert.equal(attempts, 1);
+    assert.equal(checkpoint.read(), 'owner-a');
     assert.deepEqual(guard.eventsToHost.filter(event => event.type === 'configured').map(event => event.epoch), ['1']);
     assert.deepEqual(await guard.request(request('GET', '/during-retry')), { cancel: true });
     assert.deepEqual(guard.audits().map(event => [event.epoch, event.auditRoute, event.reason]),
       [['1', 'owner-a', 'stopped']]);
   } finally {
-    releaseWrite();
+    available = true;
   }
   await configured;
-  assert.equal((await durable.get())['last-audit-route'], 'owner-b');
+  assert.ok(attempts >= 2);
+  assert.equal(checkpoint.read(), 'owner-b');
   assert.deepEqual(await guard.request(request('GET', '/after-retry')), { cancel: false });
 
   guard.disconnect();
-  const restarted = bridge(() => assert.fail('Startup requests cannot be released'), { storage: durable });
+  const restarted = bridge(() => assert.fail('Startup requests cannot be released'), { checkpoint });
   assert.deepEqual(await restarted.request(request('GET', '/startup')), { cancel: true });
   assert.deepEqual(restarted.audits().map(event => event.auditRoute), ['owner-b']);
 });
 
-test('a superseded route write cannot acknowledge an obsolete scope', { timeout: 2000 }, async () => {
-  const durable = auditStorage();
-  let startedWrite;
-  let releaseWrite;
-  const writeStarted = new Promise(resolve => { startedWrite = resolve; });
-  const writing = new Promise(resolve => { releaseWrite = resolve; });
+test('a superseded prepare cannot become the startup route after a guard restart', async () => {
+  const checkpoint = auditCheckpoint();
+  let acceptObsolete;
   const guard = bridge(() => assert.fail('Stopped requests cannot be held'), {
-    storage: { ...durable, async set(entries) {
-      if (entries['last-audit-route'] === 'owner-b') {
-        startedWrite();
-        await writing;
-      }
-      await durable.set(entries);
-    } },
+    checkpoint,
+    prepare(configuration, accept) {
+      if (configuration.epoch === '1') accept();
+      if (configuration.epoch === '2') acceptObsolete = accept;
+    },
   });
   await guard.configure('stopped', { auditRoute: 'owner-a' });
   void drive(guard, shop, { auditRoute: 'owner-b' });
-  await writeStarted;
-  const configured = guard.configure('stopped', { auditRoute: 'owner-a' });
-  releaseWrite();
-  await configured;
-  assert.deepEqual(guard.eventsToHost.filter(event => event.type === 'configured').map(event => event.epoch), ['1', '3']);
-  assert.equal((await durable.get())['last-audit-route'], 'owner-a');
-  assert.deepEqual(await guard.request(request('GET', '/after-replacement')), { cancel: true });
-  assert.deepEqual(guard.audits().map(event => event.auditRoute), ['owner-a']);
+  void guard.configure('stopped', { auditRoute: 'owner-a' });
+  acceptObsolete();
+  assert.deepEqual(guard.eventsToHost.filter(event => event.type === 'configured').map(event => event.epoch), ['1']);
+  guard.disconnect();
+
+  const restarted = bridge(() => assert.fail('Startup requests cannot be released'), { checkpoint });
+  assert.deepEqual(await restarted.request(request('GET', '/startup')), { cancel: true });
+  assert.deepEqual(restarted.audits().map(event => event.auditRoute), ['owner-a']);
 });
 
 test('the owner writer keeps a deadline denial when the guard restarts mid-write', async () => {
   const durable = auditStorage();
+  const checkpoint = auditCheckpoint();
   let finishOwnerWrite;
   const writing = new Promise(resolve => { finishOwnerWrite = resolve; });
   const ownerA = [];
@@ -384,6 +372,7 @@ test('the owner writer keeps a deadline denial when the guard restarts mid-write
   const copied = [];
   const old = bridge(() => assert.fail('Offline requests cannot be released'), {
     stageWhileDisconnected: true,
+    checkpoint,
     storage: { ...durable, set: entries => Object.values(entries).some(value => value?.auditId)
       ? new Promise(() => {}) : durable.set(entries) },
     audit(event) {
@@ -403,7 +392,7 @@ test('the owner writer keeps a deadline denial when the guard restarts mid-write
   assert.deepEqual(await savedDenials(durable), []);
   assert.deepEqual(ownerA, []);
 
-  const restarted = bridge(() => assert.fail('Stopped requests cannot be released'), { storage: durable });
+  const restarted = bridge(() => assert.fail('Stopped requests cannot be released'), { storage: durable, checkpoint });
   await restarted.configure('stopped', { auditRoute: 'owner-b' });
   finishOwnerWrite();
   await writing;

@@ -43,7 +43,11 @@ test('activate every synthetic trap page with the network guard as the only deci
           connectNative: () => ({
             onDisconnect: signal(() => {}),
             onMessage: signal(callback => { configure = callback; }),
-            postMessage: event => { if (event.type === 'configured') configured(); },
+            postMessage: event => {
+              if (event.type === 'listener-registered') configure({ type: 'audit-startup' });
+              if (event.type === 'prepared') configure({ type: 'activate', epoch: event.epoch });
+              if (event.type === 'configured') configured();
+            },
           }),
           sendNativeMessage: async (_, event) => {
             if (event.type === 'audit-denial') {

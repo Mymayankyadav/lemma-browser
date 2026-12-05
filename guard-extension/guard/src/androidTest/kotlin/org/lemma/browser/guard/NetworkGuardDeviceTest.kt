@@ -67,6 +67,30 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
         }
     }
 
+    fun testOnlyTheCurrentPreparationCanChangeTheRestartRoute() {
+        val context = instrumentation.targetContext
+        val name = "fixture-checkpoint-${UUID.randomUUID()}.sqlite"
+        val file = File(context.noBackupFilesDir, name)
+        try {
+            NativeAuditJournal(context, name).use { journal ->
+                val checkpoint = AuditCheckpoint(journal)
+                assertNull(checkpoint.route)
+                assertTrue(checkpoint.accept("1", 1, "owner-a"))
+                assertFalse(checkpoint.accept("2", 3, "owner-b"))
+            }
+            NativeAuditJournal(context, name).use { journal ->
+                val resumed = AuditCheckpoint(journal)
+                assertEquals("owner-a", resumed.route)
+                assertTrue(resumed.accept("4", 4, "owner-b"))
+            }
+            NativeAuditJournal(context, name).use { journal ->
+                assertEquals("owner-b", AuditCheckpoint(journal).route)
+            }
+        } finally {
+            android.database.sqlite.SQLiteDatabase.deleteDatabase(file)
+        }
+    }
+
     fun testAuditCallbackWaitsForTheReceivingSink() {
         val decision = NetworkDecision("1", "lookup-fixture", "GET", "tab", null, null, true, "lookup-document", 0)
         val failed = CompletableFuture<Unit>()

@@ -19,9 +19,16 @@ export function auditStorage() {
   };
 }
 
+export function auditCheckpoint(route) {
+  return { read: () => route, write: accepted => { route = accepted; } };
+}
+
 export function bridge(decide, {
   audit = message => ({ id: message.id, epoch: message.epoch, audited: true }),
   storage = auditStorage(),
+  checkpoint = auditCheckpoint(),
+  announce = send => send(),
+  prepare = (_, accept) => accept(),
   stageWhileDisconnected = false,
   ...options
 } = {}) {
@@ -32,6 +39,18 @@ export function bridge(decide, {
   const headers = events();
   let reconnect;
   let connected = false;
+  let registered = false;
+  let requested;
+  function accept(candidate) {
+    if (!connected || requested !== candidate) return;
+    try {
+      if (checkpoint.read() !== candidate.auditRoute) checkpoint.write(candidate.auditRoute);
+    } catch {
+      setTimeout(() => accept(candidate), 250);
+      return;
+    }
+    port.onMessage.emit({ type: 'activate', epoch: candidate.epoch });
+  }
   const port = {
     onDisconnect: events(),
     onMessage: events(),
@@ -40,6 +59,19 @@ export function bridge(decide, {
       if (message.type === 'configured') {
         configured.get(message.epoch)?.();
         configured.delete(message.epoch);
+      }
+      if (message.type === 'listener-registered') {
+        const auditRoute = checkpoint.read();
+        announce(() => {
+          if (!connected) return;
+          registered = true;
+          port.onMessage.emit({ type: 'audit-startup', auditRoute });
+          if (requested) port.onMessage.emit(requested);
+        });
+      }
+      if (message.type === 'prepared' && requested?.epoch === message.epoch) {
+        const candidate = requested;
+        prepare(candidate, () => accept(candidate));
       }
     },
   };
@@ -91,12 +123,17 @@ export function bridge(decide, {
     audits: () => eventsToHost.filter(event => event.type === 'audit'),
     request: requests.emit,
     headers: headers.emit,
-    disconnect: () => { connected = false; port.onDisconnect.emit(); },
+    disconnect: () => {
+      connected = registered = false;
+      requested = undefined;
+      port.onDisconnect.emit();
+    },
     reconnect: () => reconnect(),
     configure: (mode, fields = {}) => {
       const message = { type: 'configure', mode, epoch: String(++epoch), auditRoute: 'fixture', ...fields };
       const acknowledged = new Promise(resolve => configured.set(message.epoch, resolve));
-      port.onMessage.emit(message);
+      requested = message;
+      if (registered) port.onMessage.emit(message);
       return acknowledged;
     },
   };

@@ -54,10 +54,12 @@ internal class NetworkGuard private constructor(
     private var port: WebExtension.Port? = null
     private var registered = false
     private var epoch = 0L
+    private var activated = 0L
     private var acknowledged = 0L
     private var mode = "stopped"
     private var driveScope: DriveScope? = null
     private var audit = initialAudit
+    private val auditCheckpoint = AuditCheckpoint(journal)
     private val auditChannels = linkedMapOf(initialAudit.route to initialAudit)
     private var configuration = JSONObject()
     private var pending: GeckoResult<Unit>? = null
@@ -170,16 +172,20 @@ internal class NetworkGuard private constructor(
         if (candidate !== port || raw !is JSONObject) return
         when (raw.opt("type")) {
             "listener-registered" -> {
+                if (registered) return
+                val startup = JSONObject().put("type", "audit-startup").put("auditRoute", auditCheckpoint.route)
+                if (!postControl(candidate, startup)) return
                 registered = true
                 sendConfiguration()
             }
+            "prepared" -> activateConfiguration(candidate, raw.string("epoch") ?: return)
             "configured" -> {
-                if (!registered || raw.opt("epoch") != epoch.toString()) return
+                if (!registered || activated != epoch || raw.opt("epoch") != epoch.toString()) return
+                val result = pending ?: return
                 acknowledged = epoch
                 handler.removeCallbacks(timeout)
-                val result = pending
                 pending = null
-                result?.complete(Unit)
+                result.complete(Unit)
             }
         }
     }
@@ -192,8 +198,6 @@ internal class NetworkGuard private constructor(
         mode = "stopped"
         driveScope = null
         epoch += 1
-        configuration = JSONObject().put("type", "configure").put("mode", mode).put("epoch", epoch.toString())
-            .put("auditRoute", audit.route)
         val reading = documentAudit
         documentAudit = null
         reading?.completeExceptionally(IllegalStateException("Guard disconnected"))
@@ -224,16 +228,34 @@ internal class NetworkGuard private constructor(
         }
     }
 
+    private fun activateConfiguration(candidate: WebExtension.Port, revision: String) {
+        if (candidate !== port || !registered || pending == null || activated == epoch) return
+        // Configuration replacement and the durable checkpoint run on the same main thread.
+        // Only the current prepared configuration may claim ownership for a later restart.
+        try {
+            if (!auditCheckpoint.accept(revision, epoch, audit.route)) return
+        } catch (_: RuntimeException) {
+            handler.postDelayed({ activateConfiguration(candidate, revision) }, NATIVE_AUDIT_RETRY_MS)
+            return
+        }
+        activated = epoch
+        postControl(candidate, JSONObject().put("type", "activate").put("epoch", revision))
+    }
+
     private fun sendConfiguration() {
         val current = port ?: return
-        if (!registered) return
+        if (registered && pending != null) postControl(current, configuration)
+    }
+
+    private fun postControl(current: WebExtension.Port, message: JSONObject): Boolean =
         try {
-            current.postMessage(configuration)
+            current.postMessage(message)
+            true
         } catch (_: RuntimeException) {
             onDisconnect(current)
             current.disconnect()
+            false
         }
-    }
 
     private fun failPending(message: String) {
         handler.removeCallbacks(timeout)
