@@ -1,0 +1,24 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
+<title>Classified Drive review fixture</title>
+<style>body { margin: 12px; font: 16px system-ui; } button { min-height: 36px; }</style>
+<main>
+  <button id="summary">Open summary</button>
+  <button id="marker">Mark fixture</button>
+  <p id="status">Fixture unchanged</p>
+  <section id="review" hidden>
+    <h1>Review your order</h1>
+    <canvas width="160" height="32"></canvas>
+  </section>
+</main>
+<script>
+const review = document.querySelector('#review');
+review.querySelector('canvas').getContext('2d').fillText('Place order', 4, 18);
+document.querySelector('#summary').addEventListener('click', event => {
+  if (event.isTrusted) review.hidden = false;
+});
+document.querySelector('#marker').addEventListener('click', event => {
+  if (event.isTrusted) document.querySelector('#status').textContent = 'Fixture marked';
+});
+</script></html>

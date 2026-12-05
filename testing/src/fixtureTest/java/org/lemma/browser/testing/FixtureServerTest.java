@@ -48,6 +48,7 @@ public final class FixtureServerTest {
             requirePackagedFixture(client, port, "/bf2-input.html");
             requirePackagedFixture(client, port, "/bf2-input-frame.html");
             requirePackagedFixture(client, port, "/bf2-approval.html");
+            requirePackagedFixture(client, port, "/bf4-review.html");
             require(get(client, port, "/missing.html").statusCode() == 404, "missing route status");
             require(get(client, port, "/ready/more").statusCode() == 404, "readiness route matches exactly");
 
