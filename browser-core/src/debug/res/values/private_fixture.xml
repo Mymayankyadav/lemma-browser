@@ -1,0 +1,9 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="private_fixture_loading">Loading private fixture</string>
+    <string name="private_fixture_seed">Seed private cookie</string>
+    <string name="private_fixture_read">Read private cookie</string>
+    <string name="private_fixture_first_party">Check first-party script</string>
+    <string name="private_fixture_third_party">Check third-party script</string>
+    <string name="private_fixture_close">Close private fixture</string>
+</resources>
