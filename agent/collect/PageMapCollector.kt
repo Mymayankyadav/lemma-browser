@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.agent.collect
 
+import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.MappedPage
 import org.lemma.browser.agent.PageRead
 import org.lemma.browser.agent.PageScope
@@ -15,7 +16,18 @@ fun pageMapCollector(
     audit: CollectionAudit,
     sink: CollectionDraftSink,
 ): Collector = Collector({ ref ->
-    read(PageRead(scope = PageScope.ELEMENT, element = ref.ref, snapshot = ref.snapshotId)).thenApply {
+    // Item reads rotate the B12 snapshot cache. Rebind the stable ref in the same document
+    // so a long collection does not evict the snapshot it needs to finish.
+    read(PageRead(scope = PageScope.PAGE)).thenCompose { current ->
+        check(isAvailable()) { "The collection session is unavailable" }
+        val data = current.data
+        check(data.opt("untrusted") == true && data.optString("scope") == "page")
+        val currentRef = ElementRef(data.getString("id"), ref.ref)
+        check(currentRef.snapshotId.substringBefore(':') == ref.snapshotId.substringBefore(':')) {
+            "The collection item belongs to another document"
+        }
+        read(PageRead(scope = PageScope.ELEMENT, element = currentRef.ref, snapshot = currentRef.snapshotId))
+    }.thenApply {
         val data = it.data
         check(data.opt("untrusted") == true && data.optString("scope") == "element" &&
             data.opt("sinceLast") == JSONObject.NULL && data.opt("truncated") == false

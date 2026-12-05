@@ -48,3 +48,22 @@ test('collection fixture exposes redacted item subtrees through the B12 page map
     await writeFile(process.env.LEMMA_COLLECTION_SIGNALS, encoded + '\n');
   }
 });
+
+test('stable item refs survive a collection longer than the B12 snapshot cache', { timeout: 15_000 }, async t => {
+  const items = Array.from({ length: 12 }, (_, index) => '<div role="listitem"><h2>Item ' + index + '</h2></div>');
+  const browser = await fixtureBrowser(t, { '/': '<!doctype html><main role="list">' + items.join('') + '</main>' },
+    ['const browser = { dom: { openOrClosedShadowRoot() { return null; } } };', ...scripts]);
+  await browser.load('/');
+  const names = await browser.evaluate(`(() => {
+    const oldest = lemmaPageMap.read({ scope: 'page' });
+    const refs = oldest.elements.filter(entry => entry.role === 'listitem');
+    const names = refs.map(ref => {
+      const current = lemmaPageMap.read({ scope: 'page' });
+      const item = lemmaPageMap.read({ scope: 'element', element: ref.ref, snapshot: current.id });
+      return item.elements.find(entry => entry.role === 'heading').name;
+    });
+    return { names, expired: lemmaPageMap.currentTarget(refs[0].ref, oldest.id) === null };
+  })()`, true);
+  assert.equal(names.expired, true);
+  assert.deepEqual(names.names, items.map((_, index) => 'Item ' + index));
+});
