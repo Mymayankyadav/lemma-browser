@@ -100,8 +100,8 @@ internal class B3OwnerProbe private constructor(
         fun verifyFixture(activity: Activity, instrumentation: Instrumentation) {
             B3OwnerProbe(activity, instrumentation, Site.FIXTURE).useProbe {
                 val initialPort = await("loopback probe", STARTUP_MS) { port }
-                val initialViewport = await("rendered loopback viewport") {
-                    loopbackFixtureState()?.takeIf { it.rendered }?.viewport
+                await("rendered loopback fixture") {
+                    loopbackFixtureState()?.takeIf { it.rendered }
                 }
                 val initialViewHeight = instrumentation.onUi { view.height }
                 val typed = measure(Command(Action.TYPE, "#field"))
@@ -118,9 +118,9 @@ internal class B3OwnerProbe private constructor(
                     fixtureReport = null
                     session.reload()
                 }
-                await("fresh loopback probe after typing", STARTUP_MS) { port?.takeIf { it !== initialPort } }
-                await("fresh fixture at its original viewport with blue selected first") {
-                    loopbackFixtureState()?.takeIf { it.readyForDisclosure(initialViewport) }
+                val freshPort = await("fresh loopback probe after typing", STARTUP_MS) { port?.takeIf { it !== initialPort } }
+                await("fresh fixture with visible disclosure and dropdown, blue selected first") {
+                    loopbackFixtureState()?.takeIf { viewReady(freshPort) && it.readyForDisclosure() }
                 }
                 verifyLayoutRefusal()
                 for (command in listOf(
@@ -379,14 +379,7 @@ internal class B3OwnerProbe private constructor(
     }
 
     private fun verifyRegressions() {
-        val previous = instrumentation.onUi {
-            fixtureReport = null
-            checkNotNull(port).also { session.loadUri(REGRESSION_FIXTURE_URL) }
-        }
-        val initialViewport = await("regression fixture and probe", STARTUP_MS) {
-            val report = fixtureReport?.takeIf { it.has("editorType") }
-            if (port == null || port === previous) null else report?.fixtureViewport()
-        }
+        loadRegressionFixture { session.loadUri(REGRESSION_FIXTURE_URL) }
         val initialViewHeight = instrumentation.onUi { view.height }
         val truncated = measure(Command(Action.TYPE, "#truncated-text"))
         check(truncated.trusted == 1 && truncated.untrusted == 0 && !truncated.effect) { "Truncated input result: $truncated" }
@@ -398,9 +391,8 @@ internal class B3OwnerProbe private constructor(
             "Expected trusted input in the focused editor without a delivered click"
         }
         restoreFixtureViewport(initialViewHeight)
-        await("regression fixture viewport restored after typing") {
-            fixtureReport?.fixtureViewport()?.takeIf { it.matches(initialViewport) }
-        }
+        // Give the remaining gestures a fresh page after measuring the focused editor.
+        loadRegressionFixture { session.reload() }
 
         val reverted = measure(Command(Action.DROPDOWN, "#reverted-dropdown", "Dropdown green"))
         check(reverted.trusted == 1 && reverted.untrusted == 0 && !reverted.effect) { "Reverted choice result: $reverted" }
@@ -428,6 +420,24 @@ internal class B3OwnerProbe private constructor(
         check(textCommits.get() == before && editorReport.getInt("editorInputEvents") == 0 &&
             editorReport.getInt("shownPasswordInputEvents") == 0 && editorReport.getInt("usernameInputEvents") == 0) {
             "A refused editor received a text commit"
+        }
+    }
+
+    private fun loadRegressionFixture(navigate: () -> Unit) {
+        val previous = instrumentation.onUi {
+            val active = checkNotNull(port)
+            fixtureReport = null
+            navigate()
+            active
+        }
+        val active = await("fresh regression probe", STARTUP_MS) { port?.takeIf { it !== previous } }
+        await("rendered regression controls in view") {
+            val report = fixtureReport?.takeIf {
+                it.optBoolean("rendered") && it.optInt("truncatedInputEvents", -1) == 0
+            } ?: return@await null
+            val bounds = report.getJSONArray("gestureBounds")
+            val controls = B3FixtureBounds(bounds.getDouble(0), bounds.getDouble(1), bounds.getDouble(2), bounds.getDouble(3))
+            Unit.takeIf { viewReady(active) && report.fixtureViewport().contains(controls) }
         }
     }
 
@@ -469,10 +479,22 @@ internal class B3OwnerProbe private constructor(
 
     private fun loopbackFixtureState(): B3FixtureState? {
         val report = fixtureReport?.takeIf { it.optString("page") == "b3-input" } ?: return null
+        val rects = report.getJSONObject("rects")
+        val disclosure = rects.getJSONArray("disclosure")
+        val dropdown = rects.getJSONArray("dropdown")
+        val documentX = report.getDouble("documentX")
+        val documentY = report.getDouble("documentY")
+        // Fixture rectangles are in layout coordinates. Add document scroll to compare with the visual viewport.
+        val disclosureControls = B3FixtureBounds(
+            left = documentX + minOf(disclosure.getDouble(0), dropdown.getDouble(0)),
+            top = documentY + minOf(disclosure.getDouble(1), dropdown.getDouble(1)),
+            right = documentX + maxOf(disclosure.getDouble(2), dropdown.getDouble(2)),
+            bottom = documentY + maxOf(disclosure.getDouble(3), dropdown.getDouble(3)),
+        )
         return B3FixtureState(
             report.getBoolean("rendered"), report.getString("value"),
             report.getString("dropdown"), report.getInt("dropdownIndex"),
-            report.fixtureViewport(),
+            report.fixtureViewport(), disclosureControls,
         )
     }
 

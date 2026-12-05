@@ -31,6 +31,8 @@
   const truncated = document.getElementById('truncated-text');
   const dropdown = document.getElementById('reverted-dropdown');
   const mixedTarget = document.getElementById('mixed-target');
+  const gestureTargets = [editor, truncated, dropdown, mixedTarget];
+  let rendered = false;
   let shownPasswordInputEvents = 0;
   let usernameInputEvents = 0;
   let editorInputEvents = 0;
@@ -44,7 +46,15 @@
 
   function report() {
     const viewport = window.visualViewport;
+    const rects = gestureTargets.map(target => target.getBoundingClientRect());
+    const gestureBounds = [
+      window.scrollX + Math.min(...rects.map(rect => rect.left)),
+      window.scrollY + Math.min(...rects.map(rect => rect.top)),
+      window.scrollX + Math.max(...rects.map(rect => rect.right)),
+      window.scrollY + Math.max(...rects.map(rect => rect.bottom))
+    ];
     document.title = 'B3:' + JSON.stringify({
+      rendered, gestureBounds,
       width: viewport.width, height: viewport.height,
       offsetX: viewport.offsetLeft, offsetY: viewport.offsetTop,
       documentX: window.scrollX, documentY: window.scrollY,
@@ -100,5 +110,9 @@
   visualViewport.addEventListener('resize', report);
   visualViewport.addEventListener('scroll', report);
   window.addEventListener('scroll', report);
+  window.addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => {
+    rendered = true;
+    report();
+  })), {once: true});
   report();
 </script>

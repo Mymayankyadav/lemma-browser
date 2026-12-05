@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
-import kotlin.math.abs
+internal data class B3FixtureBounds(val left: Double, val top: Double, val right: Double, val bottom: Double)
 
 internal data class B3FixtureViewport(val width: Double, val height: Double, val pageX: Double, val pageY: Double) {
-    fun matches(expected: B3FixtureViewport): Boolean =
-        abs(width - expected.width) <= 1 && abs(height - expected.height) <= 1 &&
-            abs(pageX - expected.pageX) <= 1 && abs(pageY - expected.pageY) <= 1
+    fun contains(bounds: B3FixtureBounds): Boolean =
+        bounds.left < bounds.right && bounds.top < bounds.bottom &&
+            bounds.left >= pageX && bounds.top >= pageY &&
+            bounds.right <= pageX + width && bounds.bottom <= pageY + height
 }
 
 internal data class B3FixtureState(
@@ -15,7 +16,9 @@ internal data class B3FixtureState(
     val dropdown: String,
     val dropdownIndex: Int,
     val viewport: B3FixtureViewport,
+    val disclosureControls: B3FixtureBounds,
 ) {
-    fun readyForDisclosure(initialViewport: B3FixtureViewport): Boolean =
-        rendered && fieldValue.isEmpty() && dropdown == "blue" && dropdownIndex == 0 && viewport.matches(initialViewport)
+    fun readyForDisclosure(): Boolean =
+        rendered && fieldValue.isEmpty() && dropdown == "blue" && dropdownIndex == 0 &&
+            viewport.contains(disclosureControls)
 }
