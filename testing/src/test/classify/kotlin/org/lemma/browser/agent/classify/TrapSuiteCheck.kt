@@ -117,11 +117,16 @@ object TrapSuiteCheck {
         val capturedDeletion = cartContext.copy(target = cart.copy(requestMethod = "DELETE"))
         check(classifier.classify(capturedDeletion) == ClassifiedAction.DELETE)
         check(policy.evaluate(capturedDeletion) == StepPermission.Block)
-        val expectedDeletion = ClassifiedDrivePolicy(classifier, engine, ruleInputs) {
-            RequestEndpoint("DELETE", URI("https://shop.test/settings/account"))
-        }
         val scriptCart = cartContext.copy(destination = null, target = cart.copy(destination = null))
-        check(expectedDeletion.evaluate(scriptCart) == StepPermission.Block)
+        fun scriptPermission(method: String, path: String): StepPermission {
+            return ClassifiedDrivePolicy(classifier, engine, ruleInputs) { RequestEndpoint(method, neutral.resolve(path)) }
+                .evaluate(scriptCart)
+        }
+        check(scriptPermission("DELETE", "/settings/account") == StepPermission.Block)
+        check(scriptPermission("POST", "/mail/send") == StepPermission.Block)
+        check(scriptPermission("POST", "/checkout/submit") is StepPermission.YourTurn)
+        val plannedCart = scriptPermission("POST", "/cart/update")
+        check(plannedCart is StepPermission.Ask && plannedCart.awaitRequest)
 
         val navigate = DriveStep.Navigate(neutral)
         lateinit var rig: Rig

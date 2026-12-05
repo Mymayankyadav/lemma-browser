@@ -26,22 +26,27 @@ class ClassifiedDrivePolicy(
 
     override fun evaluate(context: StepContext): StepPermission {
         val action = classifier.classify(context)
-        action.handoff()?.let { return it }
-        return when (action) {
-            ClassifiedAction.EXTERNAL, ClassifiedAction.UPLOAD -> StepPermission.Block
-            // B22 requires step-bound passkeys for these actions. This runner has no passkey verifier.
-            ClassifiedAction.SEND, ClassifiedAction.ACCOUNT_CREATE, ClassifiedAction.ACCOUNT_CHANGE,
-            ClassifiedAction.DELETE -> StepPermission.Block
-            ClassifiedAction.CART -> askForCart(context)
-            else -> base.evaluate(context)
-        }
+        action.restriction()?.let { return it }
+        return if (action == ClassifiedAction.CART) askForCart(context) else base.evaluate(context)
+    }
+
+    private fun ClassifiedAction.restriction(): StepPermission? = handoff() ?: when (this) {
+        ClassifiedAction.EXTERNAL, ClassifiedAction.UPLOAD -> StepPermission.Block
+        // B22 requires step-bound passkeys for these actions. This runner has no passkey verifier.
+        ClassifiedAction.SEND, ClassifiedAction.ACCOUNT_CREATE, ClassifiedAction.ACCOUNT_CHANGE,
+        ClassifiedAction.DELETE -> StepPermission.Block
+        else -> null
     }
 
     private fun askForCart(context: StepContext): StepPermission {
         val target = context.target
         if (context.step.kind != StepKind.CLICK || target?.previewComplete != true) return StepPermission.Block
         val expected = if (target.destination == null && target.formMethod == null) expectedScriptWrite(context) else null
-        if (expected?.method == "DELETE") return StepPermission.Block
+        if (expected != null) {
+            val planned = context.copy(destination = expected.uri,
+                target = target.copy(destination = expected.uri, requestMethod = expected.method))
+            classifier.classify(planned).restriction()?.let { return it }
+        }
         val source = context.page.ruleOrigin() ?: return StepPermission.Block
         val destination = (expected?.uri ?: context.destination ?: target.destination)?.let {
             it.ruleOrigin() ?: return StepPermission.Block
