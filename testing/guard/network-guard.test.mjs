@@ -119,6 +119,29 @@ test('an audit failure cancels an otherwise permitted request', async () => {
   assert.equal(guard.audits()[0].reason, 'audit-unavailable');
 });
 
+test('a slow denial audit shares the rule hold deadline', async () => {
+  let releaseAudit;
+  let attempts = 0;
+  const guard = bridge(event => new Promise(resolve => {
+    setTimeout(() => resolve(answer(event, 'blocked')), HOLD_MS - 250);
+  }), {
+    audit(event) {
+      const reply = { id: event.id, epoch: event.epoch, audited: true };
+      if (++attempts !== 1) return reply;
+      return new Promise(resolve => { releaseAudit = () => resolve(reply); });
+    },
+  });
+  drive(guard);
+  const start = performance.now();
+  try {
+    assert.deepEqual(await guard.request(request('POST', '/write')), { cancel: true });
+    assert.ok(performance.now() - start < HOLD_MS + 200, 'audit extended the request hold');
+    assert.equal(guard.audits()[0].reason, 'rule-block');
+  } finally {
+    releaseAudit?.();
+  }
+});
+
 test('the listener replays a denied decision after a transient audit failure', async () => {
   let attempts = 0;
   const guard = bridge(event => Promise.resolve(answer(event, 'blocked')), {

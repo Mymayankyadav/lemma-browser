@@ -130,6 +130,8 @@ export function installGuard(api, {
 
   async function hold(port, scope, event, action, started) {
     if (pending >= 16) return [false, 'hold-capacity'];
+    const remaining = HOLD_MS - (now() - started);
+    if (remaining <= 0) return [false, 'hold-timeout'];
     pending += 1;
     const signal = scope.abort.signal;
     let timer;
@@ -137,7 +139,7 @@ export function installGuard(api, {
     try {
       const deadline = new Promise(resolve => {
         cancel = () => resolve(null);
-        timer = setTimeout(cancel, HOLD_MS);
+        timer = setTimeout(cancel, remaining);
         signal.addEventListener('abort', cancel, { once: true });
       });
       const reply = await Promise.race([
@@ -161,10 +163,10 @@ export function installGuard(api, {
   }
 
   function beforeRequest(details) {
+    const started = now();
     const connection = active;
     const scope = connection?.scope ?? OFFLINE;
     const url = networkUrl(details.url);
-    const started = now();
     const event = {
       epoch: scope.epoch,
       id: String(++sequence),
@@ -181,7 +183,7 @@ export function installGuard(api, {
         return acknowledged && scope === active?.scope && !scope.abort.signal.aborted
           ? ALLOW : finish(false, 'audit-unavailable');
       }
-      if (!active || !await acknowledgedAudit(message, now())) {
+      if (!active || !await acknowledgedAudit(message, started)) {
         enqueueAudit(message);
         void drainAudits(active);
       }

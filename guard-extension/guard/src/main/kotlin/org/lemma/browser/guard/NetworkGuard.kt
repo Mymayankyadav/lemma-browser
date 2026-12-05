@@ -47,6 +47,11 @@ class NetworkGuard private constructor(
     private var pending: GeckoResult<Unit>? = null
     private var documentAudit: GeckoResult<Unit>? = null
     private val documentSinks = linkedMapOf<String, NetworkAudit>()
+    private val nativeAudits = ArrayDeque<NetworkDecision>()
+    private var nativeAuditSequence = 0L
+    private var missedNativeAudits = 0L
+    private var nativeAuditScheduled = false
+    private val nativeAuditRetry = Runnable { drainNativeAudits() }
     private val timeout = Runnable { failPending("Guard configuration timed out") }
 
     /** Wait for acknowledgment before granting AI control or issuing a step. */
@@ -71,12 +76,11 @@ class NetworkGuard private constructor(
     }
 
     internal fun reportNavigationDenial(reason: String) {
-        auditOrStop {
-            audit.record(NetworkDecision(
-                epoch.toString(), "navigation", null, "navigation", null, null,
-                false, reason, 0,
-            ))
-        }
+        uiThread()
+        enqueueNativeAudit(NetworkDecision(
+            epoch.toString(), "navigation-${++nativeAuditSequence}", null, "navigation", null, null,
+            false, reason, 0,
+        ))
     }
 
     private fun configure(
@@ -127,10 +131,9 @@ class NetworkGuard private constructor(
                 pending = null
                 result?.complete(Unit)
             }
-            "audit" -> auditOrStop { record(raw) }
-            "audit-overflow" -> auditOrStop {
-                val count = (raw.opt("count") as? Number)?.toLong()?.takeIf { it > 0L } ?: return@auditOrStop
-                audit.record(NetworkDecision(
+            "audit-overflow" -> {
+                val count = (raw.opt("count") as? Number)?.toLong()?.takeIf { it > 0L } ?: return
+                enqueueNativeAudit(NetworkDecision(
                     epoch.toString(), "overflow-$count", null, "extension", null, null, false, "audit-overflow", 0,
                 ))
             }
@@ -219,11 +222,32 @@ class NetworkGuard private constructor(
         return true
     }
 
-    private fun auditOrStop(report: () -> Unit) {
+    private fun enqueueNativeAudit(decision: NetworkDecision) {
+        if (nativeAudits.size < NATIVE_AUDIT_CAPACITY) nativeAudits.addLast(decision)
+        else missedNativeAudits += 1
+        if (!nativeAuditScheduled) {
+            nativeAuditScheduled = true
+            handler.post(nativeAuditRetry)
+        }
+    }
+
+    private fun drainNativeAudits() {
         try {
-            report()
+            while (nativeAudits.isNotEmpty()) {
+                audit.record(nativeAudits.first())
+                nativeAudits.removeFirst()
+            }
+            if (missedNativeAudits > 0L) {
+                audit.record(NetworkDecision(
+                    epoch.toString(), "native-overflow-$missedNativeAudits", null, "navigation", null, null,
+                    false, "audit-overflow", 0,
+                ))
+                missedNativeAudits = 0
+            }
+            nativeAuditScheduled = false
         } catch (_: RuntimeException) {
-            stop().accept({}, {})
+            if (mode != "stopped") stop().accept({}, {})
+            handler.postDelayed(nativeAuditRetry, NATIVE_AUDIT_RETRY_MS)
         }
     }
 
@@ -232,6 +256,8 @@ class NetworkGuard private constructor(
         private const val EXTENSION_ID = "network-guard@lemma.invalid"
         private const val ASSET_ROOT = "resource://android/assets/lemma-guard/"
         private const val CONFIGURATION_MS = 5_000L
+        private const val NATIVE_AUDIT_CAPACITY = 256
+        private const val NATIVE_AUDIT_RETRY_MS = 250L
         private val REQUEST_ID = Regex("[0-9]{1,15}")
         private val METHOD = Regex("[A-Z]{1,16}")
         private val REASON = Regex("[a-z-]{1,32}")

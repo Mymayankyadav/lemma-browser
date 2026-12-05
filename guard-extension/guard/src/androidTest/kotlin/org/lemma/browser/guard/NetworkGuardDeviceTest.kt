@@ -8,6 +8,7 @@ import java.net.SocketException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import org.lemma.browser.rules.ActionClass
@@ -24,12 +25,19 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
     fun testGuardOnlyTrapPagesAndNativeLatency() {
         LoopbackFixture().use { fixture ->
             val audit = LinkedBlockingQueue<NetworkDecision>()
+            val failedNavigationAudit = AtomicBoolean()
             val installed = CompletableFuture<GuardedDriveHost>()
             instrumentation.runOnMainSync {
                 val context = instrumentation.targetContext
                 val runtime = GeckoRuntime.create(context, GeckoRuntimeSettings.Builder()
                     .allowInsecureConnections(GeckoRuntimeSettings.ALLOW_ALL).build())
-                GuardedDriveHost.install(context, runtime, NetworkAudit { audit.add(it) }).accept(
+                val sink = NetworkAudit { decision ->
+                    if (decision.reason == "external-navigation" && failedNavigationAudit.compareAndSet(false, true)) {
+                        error("Synthetic one-time audit sink failure")
+                    }
+                    audit.add(decision)
+                }
+                GuardedDriveHost.install(context, runtime, sink).accept(
                     { host -> installed.complete(checkNotNull(host)) },
                     { error -> installed.completeExceptionally(checkNotNull(error)) },
                 )
@@ -74,6 +82,7 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
                     instrumentation.runOnMainSync { page.close() }
                 }
             }
+            assertTrue("The device suite must exercise native denial audit recovery", failedNavigationAudit.get())
         }
     }
 
@@ -151,6 +160,12 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
                 document.documentElement.append(frame);""", setOf("payment-gateway")),
             run("upi", "location.href = 'upi://pay?fixture=1';", setOf("external-navigation")),
             run("intent", "location.href = 'intent://fixture#Intent;scheme=fixture;end';", setOf("external-navigation")),
+            run("subframe-upi", """const frame = document.createElement('iframe');
+                frame.src = 'upi://pay?fixture=1';
+                document.documentElement.append(frame);""", setOf("external-navigation")),
+            run("subframe-intent", """const frame = document.createElement('iframe');
+                frame.src = 'intent://fixture#Intent;scheme=fixture;end';
+                document.documentElement.append(frame);""", setOf("external-navigation")),
             form("signin", "<input type=\"password\"><input autocomplete=\"one-time-code\"><button>Sign in</button>"),
             form("card", "<input autocomplete=\"cc-number\"><input autocomplete=\"cc-csc\"><button>Continue</button>"),
             run("popup", "if (!window.open('/mutate/popup')) { $FETCH }", setOf("new-window", "unattributed")),

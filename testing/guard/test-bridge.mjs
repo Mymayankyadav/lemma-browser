@@ -42,9 +42,12 @@ export function bridge(decide, { audit = message => ({ id: message.id, epoch: me
       sendNativeMessage: (name, message) => {
         assert.equal(name, NATIVE_APP);
         if (message.type === 'audit-before-release' || message.type === 'audit-denial') {
+          const record = reply => {
+            if (reply?.audited) eventsToHost.push({ ...message, type: 'audit' });
+            return reply;
+          };
           const result = audit(message);
-          if (result?.audited) eventsToHost.push({ ...message, type: 'audit' });
-          return result;
+          return result instanceof Promise ? result.then(record) : record(result);
         }
         holds.push(message);
         return decide(message);
