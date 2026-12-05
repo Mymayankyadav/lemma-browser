@@ -147,7 +147,6 @@ internal class B3OwnerProbe private constructor(
     private var preparation: JSONObject? = null
     private var onProbeReply: ((JSONObject) -> Unit)? = null
     private var eventSeen = false
-    private var editorTapped = false
     private var editorAuthorized = false
     private val textCommits = AtomicInteger()
     private var awaitingOwner = false
@@ -260,7 +259,6 @@ internal class B3OwnerProbe private constructor(
             "ready", "refused" -> preparation = data
             "validated", "invalidated", "editor-checked", "result" -> onProbeReply?.invoke(data)
             "observed" -> eventSeen = true
-            "editor-tapped" -> editorTapped = true
             "editor-invalidated" -> editorAuthorized = false
         }
     }
@@ -304,7 +302,6 @@ internal class B3OwnerProbe private constructor(
         val active = instrumentation.onUi {
             eventSeen = false
             preparation = null
-            editorTapped = false
             editorAuthorized = false
             val active = checkNotNull(port) { "The measurement page is not open" }
             active.postMessage(JSONObject().put("request", ++sequence)
@@ -373,7 +370,10 @@ internal class B3OwnerProbe private constructor(
         val truncatedReport = await("fixture reports its input handler ran") {
             fixtureReport?.takeIf { it.getInt("truncatedInputEvents") > 0 }
         }
-        check(truncatedReport.getString("truncatedValue") == "sample" && truncatedReport.getInt("truncatedTrusted") == 1)
+        check(truncatedReport.getString("truncatedValue") == "sample" && truncatedReport.getInt("truncatedTrusted") == 1 &&
+            truncatedReport.getBoolean("truncatedFocused") && truncatedReport.getInt("truncatedClicks") == 0) {
+            "Expected trusted input in the focused editor without a delivered click"
+        }
 
         val reverted = measure(Command(Action.DROPDOWN, "#reverted-dropdown", "Dropdown green"))
         check(reverted.trusted == 1 && reverted.untrusted == 0 && !reverted.effect) { "Reverted choice result: $reverted" }
@@ -523,15 +523,17 @@ internal class B3OwnerProbe private constructor(
     private fun commitEditor(prepared: Prepared, touches: B3TouchFixture, downTime: Long) {
         val active = prepared.port
         val keyboard = checkNotNull(activity.getSystemService(InputMethodManager::class.java))
-        await("selected editor's click") { Unit.takeIf { editorTapped } }
         val deadline = SystemClock.elapsedRealtime() + WAIT_MS
         while (SystemClock.elapsedRealtime() < deadline) {
             val commit = requestProbe(active, "authorize-editor", maxOf(1L, deadline - SystemClock.elapsedRealtime())) { answer ->
-                editorAuthorized = answer.getString("kind") == "editor-checked" && answer.getBoolean("allowed")
-                if (!editorAuthorized) throw MeasurementRefused(EDITOR_CHANGED)
                 if (!touches.observedSingleGesture(true, prepared.local, downTime)) {
                     throw MeasurementRefused(SINGLE_GESTURE_REQUIRED)
                 }
+                check(answer.getString("kind") == "editor-checked")
+                val state = answer.getString("state")
+                editorAuthorized = state == "allowed"
+                if (state == "pending") return@requestProbe null
+                if (!editorAuthorized) throw MeasurementRefused(EDITOR_CHANGED)
                 view.queueText(instrumentation, SAMPLE_TEXT, editorFocused = {
                     editorAuthorized && viewReady(active) && view.isFocused && keyboard.isActive(view) &&
                         keyboard.isAcceptingText && touches.observedSingleGesture(true, prepared.local, downTime)
@@ -547,7 +549,7 @@ internal class B3OwnerProbe private constructor(
             }
             SystemClock.sleep(80)
         }
-        throw MeasurementRefused("Android did not provide a plain editor for the selected field")
+        throw MeasurementRefused("The selected plain editor did not become ready after touch")
     }
 
     private fun sendFixtureWindowTap(downTime: Long, point: PointF) {

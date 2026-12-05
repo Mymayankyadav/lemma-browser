@@ -3,6 +3,7 @@
 const port = browser.runtime.connectNative('lemma.b3_probe');
 const eventTypes = { tap: 'click', physical: 'click', type: 'input', scroll: 'scroll', dropdown: 'change' };
 const sampleText = 'sample green';
+const editorSettleMs = 400;
 const credentialAutocomplete = new Set(['username', 'email', 'current-password', 'new-password', 'one-time-code', 'webauthn']);
 const credentialLabel = /\b(user[\s_-]*name|password|passwd|passphrase|passcode|otp|pin|cvv|cvc|one[\s_-]+time[\s_-]+code|verification[\s_-]+code|security[\s_-]+code|credit[\s_-]+card|card[\s_-]+number)\b/i;
 let measurement = null;
@@ -64,7 +65,7 @@ port.onMessage.addListener(({request, action, selector, option}) => {
     switch (action) {
       case 'stop': stopMeasurement(); break;
       case 'validate': measurement.validate(); break;
-      case 'authorize-editor': send('editor-checked', {allowed: measurement.observer?.authorizeEditor() === true}); break;
+      case 'authorize-editor': send('editor-checked', {state: measurement.observer?.authorizeEditor() ?? 'refused'}); break;
       case 'finalize': {
         if (measurement.observer) send('result', measurement.observer.result());
         else send('invalidated');
@@ -122,25 +123,22 @@ function observeAction(send, action, type, target, scroller, option, isSelected)
   let pointerStarted = false;
   let trusted = 0;
   let untrusted = 0;
-  let editorTapped = false;
   let editorAllowed = false;
-  let editorTapTimer;
-  const editorIsEligible = () => editorTapped && isSelected() && document.activeElement === target && supports(target, 'type');
+  let editorCheckAfter;
+  const isFocusedEditor = () => pointerStarted && document.activeElement === target;
+  const isEligibleEditor = () => isSelected() && supports(target, 'type');
   const revokeEditor = () => {
     if (!editorAllowed) return;
     editorAllowed = false;
     send('editor-invalidated');
   };
   const editorChanges = new MutationObserver(() => {
-    if (editorAllowed && !editorIsEligible()) revokeEditor();
+    if (editorAllowed && (!isFocusedEditor() || !isEligibleEditor())) revokeEditor();
   });
-  const editorClick = event => {
-    if (!pointerStarted || !event.isTrusted || editorTapped || editorTapTimer !== undefined) return;
-    // Wait until the owner page has finished handling the tap.
-    editorTapTimer = setTimeout(() => {
-      editorTapped = true;
-      send('editor-tapped');
-    }, 0);
+  const editorActivity = event => {
+    if (!event.isTrusted || editorCheckAfter === undefined) return;
+    revokeEditor();
+    editorCheckAfter = performance.now() + editorSettleMs;
   };
   const pointerDown = event => {
     if (pointerStarted || !event.isTrusted || !event.composedPath().includes(target)) return;
@@ -161,14 +159,20 @@ function observeAction(send, action, type, target, scroller, option, isSelected)
   document.addEventListener('pointerdown', pointerDown, true);
   eventTarget.addEventListener(type, observe, true);
   if (action === 'type') {
-    target.addEventListener('click', editorClick, true);
+    target.addEventListener('focus', editorActivity, true);
+    target.addEventListener('click', editorActivity, true);
     target.addEventListener('blur', revokeEditor);
   }
   return {
     authorizeEditor() {
-      editorAllowed = action === 'type' && editorIsEligible();
-      if (editorAllowed) editorChanges.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
-      return editorAllowed;
+      if (action !== 'type' || !isEligibleEditor()) return 'refused';
+      if (!isFocusedEditor()) return 'pending';
+      // Kotlin requests authorization after native touch-up. A focused editor can receive that gesture without a click.
+      editorCheckAfter ??= performance.now() + editorSettleMs;
+      if (performance.now() < editorCheckAfter) return 'pending';
+      editorAllowed = true;
+      editorChanges.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+      return 'allowed';
     },
     result() {
       let effect = false;
@@ -186,10 +190,10 @@ function observeAction(send, action, type, target, scroller, option, isSelected)
       document.removeEventListener('pointerdown', pointerDown, true);
       eventTarget.removeEventListener(type, observe, true);
       if (action === 'type') {
-        target.removeEventListener('click', editorClick, true);
+        target.removeEventListener('focus', editorActivity, true);
+        target.removeEventListener('click', editorActivity, true);
         target.removeEventListener('blur', revokeEditor);
       }
-      clearTimeout(editorTapTimer);
       editorChanges.disconnect();
     }
   };

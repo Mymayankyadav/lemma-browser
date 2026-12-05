@@ -36,6 +36,7 @@
   let editorInputEvents = 0;
   let truncatedInputEvents = 0;
   let truncatedTrusted = 0;
+  let truncatedClicks = 0;
   let dropdownChanges = 0;
   let dropdownTrusted = 0;
   let mixedClicks = 0;
@@ -46,7 +47,8 @@
       editorType: editor.type,
       editorFocused: document.activeElement === editor,
       editorInputEvents, shownPasswordInputEvents, usernameInputEvents,
-      truncatedValue: truncated.value, truncatedInputEvents, truncatedTrusted,
+      truncatedValue: truncated.value, truncatedInputEvents, truncatedTrusted, truncatedClicks,
+      truncatedFocused: document.activeElement === truncated,
       dropdown: dropdown.value, dropdownChanges, dropdownTrusted, mixedClicks, mixedTrusted
     });
   }
@@ -59,14 +61,21 @@
     usernameInputEvents++;
     report();
   });
-  editor.addEventListener('click', () => {
+  function changeEditorToUrl() {
     editor.type = 'url';
     report();
-  });
+  }
+  editor.addEventListener('click', changeEditorToUrl);
+  editor.addEventListener('focus', () => setTimeout(changeEditorToUrl, 100), {once: true});
   editor.addEventListener('input', () => {
     editorInputEvents++;
     report();
   });
+  // A tap can focus the field without delivering a click to the editor's listener.
+  document.addEventListener('click', event => {
+    if (event.target === truncated) event.stopPropagation();
+  }, true);
+  truncated.addEventListener('click', () => truncatedClicks++);
   truncated.addEventListener('input', event => {
     truncated.value = truncated.value.slice(0, 'sample'.length);
     truncatedInputEvents++;
