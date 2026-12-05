@@ -7,7 +7,7 @@ const source = await readFile(new URL('../../guard-extension/pagemap/lemma-page-
 const page = 'http://127.0.0.1:8765/bf2-approval.html';
 const token = '11111111-1111-4111-8111-111111111111';
 
-function fixture(t) {
+function fixture(t, maskFields = fields => fields.map(() => [false, false])) {
   let now = 10_000;
   const events = {};
   const event = name => ({ addListener(callback) { events[name] = callback; } });
@@ -19,8 +19,15 @@ function fixture(t) {
   };
   const browser = {
     runtime: { onMessage: event('arm'), connectNative: () => port },
+    tabs: { sendMessage(tabId, message, options) {
+      assert.equal(tabId, 17);
+      assert.deepEqual(options, { frameId: 0 });
+      assert.equal(message.type, 'lemma-mask-held');
+      assert.equal(message.token, token);
+      return Promise.resolve(maskFields(message.fields));
+    } },
     webRequest: { onBeforeRequest: event('before'), onBeforeSendHeaders: event('headers'), onBeforeRedirect: event('redirect'),
-      onCompleted: event('completed'), onErrorOccurred: event('error') },
+      onHeadersReceived: event('response'), onCompleted: event('completed'), onErrorOccurred: event('error') },
   };
   new Function('browser', 'Date', source)(browser, { now: () => now });
   t.after(() => port.disconnect());
@@ -43,11 +50,15 @@ function fixture(t) {
   function click(time = now) {
     events.arm({ type: 'lemma-request-click', page, token, time }, { url: page, frameId: 0, tab: { id: 17 } });
   }
-  return { request, arm, dispatch, click, advance: () => { now += 5; return now; }, events, sent, port };
+  async function preview() {
+    await Promise.resolve();
+    return sent.shift();
+  }
+  return { request, arm, dispatch, click, preview, advance: () => { now += 5; return now; }, events, sent, port };
 }
 
 test('the owned listener passes assembled write fields to one approval and settles the same request', async t => {
-  const { request, arm, dispatch, click, advance, events, sent } = fixture(t);
+  const { request, arm, dispatch, click, preview, advance, events, sent } = fixture(t);
   await arm();
   assert.deepEqual(events.before(request({ requestId: 'background-write' })), { cancel: true });
   assert.deepEqual(sent, []);
@@ -71,7 +82,7 @@ test('the owned listener passes assembled write fields to one approval and settl
   assert.deepEqual(sent, []);
   click(clickedAt + 0.5);
   assert.deepEqual(await pending, { cancel: true });
-  assert.deepEqual(sent.shift(), { type: 'held', requestId: details.requestId, url: details.url, method: 'POST',
+  assert.deepEqual(await preview(), { type: 'held', requestId: details.requestId, url: details.url, method: 'POST',
     fields: [['item', '"lab=book"', 'string'], ['quantity', '2', 'number']] });
   events.reply({ type: 'decision', requestId: 'another-request', allow: true });
   await Promise.resolve();
@@ -79,13 +90,41 @@ test('the owned listener passes assembled write fields to one approval and settl
   assert.deepEqual(events.before(request({ requestId: 'another-request' })), { cancel: true });
   events.reply({ type: 'decision', requestId: details.requestId, allow: true });
   assert.deepEqual(await held, { cancel: false });
-  events.completed(details);
+  events.completed({ ...details, statusCode: 200 });
   assert.deepEqual(sent.shift(), { type: 'settled', requestId: details.requestId, sent: true });
+});
+
+test('a write receipt is posted for the actual final status before a delayed or interrupted body', async t => {
+  for (const [statusCode, terminal] of [[200, 'completed'], [201, 'error']]) {
+    const { request, arm, dispatch, click, preview, events, sent } = fixture(t);
+    await arm();
+    dispatch();
+    click();
+    const details = request();
+    assert.equal(events.before(details), undefined);
+    const held = events.headers(details);
+    assert.equal((await preview()).type, 'held');
+    events.response({ ...details, statusCode });
+    assert.deepEqual(sent, []);
+    events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+    assert.deepEqual(await held, { cancel: false });
+    events.response({ ...details, statusCode: 100 });
+    events.response({ ...details, statusCode, fromCache: true });
+    events.response({ ...details, statusCode, method: 'GET' });
+    assert.deepEqual(sent, []);
+
+    events.response({ ...details, statusCode });
+    assert.deepEqual(sent.shift(), { type: 'delivered', requestId: details.requestId });
+    events.response({ ...details, statusCode });
+    assert.deepEqual(sent, []);
+    events[terminal]({ ...details, statusCode });
+    assert.deepEqual(sent.shift(), { type: 'settled', requestId: details.requestId });
+  }
 });
 
 test('a JSON string value is distinct from its number in the exact fields', async t => {
   for (const [value, kind] of [['2', 'number'], ['"2"', 'string']]) {
-    const { request, arm, dispatch, click, events, sent, port } = fixture(t);
+    const { request, arm, dispatch, click, preview, events, port } = fixture(t);
     await arm();
     dispatch();
     click();
@@ -93,7 +132,7 @@ test('a JSON string value is distinct from its number in the exact fields', asyn
     const details = request({ requestBody: { raw: [{ bytes: body }] } });
     assert.equal(events.before(details), undefined);
     const held = events.headers(details);
-    assert.deepEqual(sent.shift().fields, [['quantity', value, kind], ['active', 'true', 'boolean'], ['note', 'null', 'null']]);
+    assert.deepEqual((await preview()).fields, [['quantity', value, kind], ['active', 'true', 'boolean'], ['note', 'null', 'null']]);
     port.disconnect();
     assert.deepEqual(await held, { cancel: true });
   }
@@ -101,20 +140,22 @@ test('a JSON string value is distinct from its number in the exact fields', asyn
 
 test('the 303 delivers the write before the separately governed confirmation completes', async t => {
   for (const allowRead of [true, false]) {
-    const { request, arm, dispatch, click, events, sent } = fixture(t);
+    const { request, arm, dispatch, click, preview, events, sent } = fixture(t);
     await arm();
     dispatch();
     click();
     const details = request();
     assert.equal(events.before(details), undefined);
     const held = events.headers(details);
-    assert.equal(sent.shift().type, 'held');
+    assert.equal((await preview()).type, 'held');
     events.reply({ type: 'decision', requestId: details.requestId, allow: true });
     assert.deepEqual(await held, { cancel: false });
 
     const destination = 'http://127.0.0.1:8765/bf2-approval/confirmation';
-    events.redirect({ ...details, statusCode: 303, redirectUrl: destination });
+    events.response({ ...details, statusCode: 303 });
     assert.deepEqual(sent.shift(), { type: 'delivered', requestId: details.requestId });
+    events.redirect({ ...details, statusCode: 303, redirectUrl: destination });
+    assert.deepEqual(sent, []);
     assert.deepEqual(events.before(request({ url: destination, method: 'POST' })), { cancel: true });
     const followed = request({ url: destination, method: 'GET' });
     const pending = events.before(followed);
@@ -137,14 +178,14 @@ test('the 303 delivers the write before the separately governed confirmation com
 });
 
 test('each followed hop posts its own receipt before the next read is gated', async t => {
-  const { request, arm, dispatch, click, events, sent } = fixture(t);
+  const { request, arm, dispatch, click, preview, events, sent } = fixture(t);
   await arm();
   dispatch();
   click();
   let details = request();
   assert.equal(events.before(details), undefined);
   const held = events.headers(details);
-  assert.equal(sent.shift().type, 'held');
+  assert.equal((await preview()).type, 'held');
   events.reply({ type: 'decision', requestId: details.requestId, allow: true });
   assert.deepEqual(await held, { cancel: false });
   for (const [hop, statusCode] of [[1, 303], [2, 302]]) {
@@ -166,7 +207,7 @@ test('each followed hop posts its own receipt before the next read is gated', as
 });
 
 test('a request in the trusted click millisecond needs observable event ordering', async t => {
-  const { request, arm, dispatch, click, advance, events, sent, port } = fixture(t);
+  const { request, arm, dispatch, click, preview, advance, events, port } = fixture(t);
   await arm();
   dispatch();
   const sameMillisecond = advance();
@@ -178,14 +219,14 @@ test('a request in the trusted click millisecond needs observable event ordering
   const details = request({ requestId: 'after-signal' });
   assert.equal(events.before(details), undefined);
   const decision = events.headers(details);
-  assert.equal(sent.shift().requestId, details.requestId);
+  assert.equal((await preview()).requestId, details.requestId);
   port.disconnect();
   assert.deepEqual(await decision, { cancel: true });
 });
 
 test('the original form navigation is denied when the owner blocks or the host disconnects', async t => {
   for (const decision of ['block', 'expire']) {
-    const { request, arm, dispatch, click, events, sent, port } = fixture(t);
+    const { request, arm, dispatch, click, preview, events, port } = fixture(t);
     const endpoint = 'http://127.0.0.1:8765/bf2-approval/form';
     await arm('GET', endpoint, true);
     dispatch();
@@ -194,7 +235,7 @@ test('the original form navigation is denied when the owner blocks or the host d
     assert.deepEqual(events.before({ ...details, url: page }), { cancel: true });
     assert.equal(events.before(details), undefined);
     const held = events.headers(details);
-    assert.equal(sent.shift().url, details.url);
+    assert.equal((await preview()).url, details.url);
     if (decision === 'block') events.reply({ type: 'decision', requestId: details.requestId, allow: false });
     else port.disconnect();
     assert.deepEqual(await held, { cancel: true });
@@ -220,7 +261,7 @@ test('multipart uploads and requests canceled between browser callbacks never re
 });
 
 test('browser-serialized forms keep repeated names and complete decoded values', async t => {
-  const { request, arm, dispatch, click, events, sent, port } = fixture(t);
+  const { request, arm, dispatch, click, preview, events, port } = fixture(t);
   const endpoint = 'http://127.0.0.1:8765/bf2-approval/form';
   await arm('POST', endpoint, true);
   dispatch();
@@ -230,7 +271,38 @@ test('browser-serialized forms keep repeated names and complete decoded values',
     requestBody: { formData: { item: ['lab', 'a=b'] } } });
   assert.equal(events.before(details), undefined);
   const held = events.headers(details);
-  assert.deepEqual(sent.shift().fields, [['item', 'lab', 'form'], ['item', 'a=b', 'form']]);
+  assert.deepEqual((await preview()).fields, [['item', 'lab', 'form'], ['item', 'a=b', 'form']]);
   port.disconnect();
   assert.deepEqual(await held, { cancel: true });
+});
+
+test('known credentials in an assembled body and query are masked and cannot be released', async t => {
+  const secret = 'Fixture "secret"';
+  const { request, arm, dispatch, click, preview, events } = fixture(t, fields => {
+    assert.deepEqual(fields, [['item', secret, 'form'], ['note', JSON.stringify(secret), 'string']]);
+    return [[false, true], [false, true]];
+  });
+  const endpoint = 'http://127.0.0.1:8765/bf2-approval/allow';
+  const url = `${endpoint}?item=${encodeURIComponent(secret)}`;
+  await arm('POST', url);
+  dispatch();
+  click();
+  const details = request({ url, requestBody: { raw: [{ bytes: new TextEncoder().encode(JSON.stringify({ note: secret })).buffer }] } });
+  assert.equal(events.before(details), undefined);
+  const held = events.headers(details);
+  assert.deepEqual(await preview(), { type: 'held', requestId: details.requestId, url: endpoint, method: 'POST',
+    queryFields: [['item', '••••', 'form', true]], fields: [['note', '••••', 'string', true]] });
+  events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+  assert.deepEqual(await held, { cancel: true });
+});
+
+test('a missing mask proof cancels the request before the native preview', async t => {
+  const { request, arm, dispatch, click, events, sent } = fixture(t, () => undefined);
+  await arm();
+  dispatch();
+  click();
+  const details = request();
+  assert.equal(events.before(details), undefined);
+  assert.deepEqual(await events.headers(details), { cancel: true });
+  assert.deepEqual(sent, []);
 });

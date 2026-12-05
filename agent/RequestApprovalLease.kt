@@ -6,8 +6,13 @@ import java.net.URLDecoder
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 
-/** Submitted names and values from the guard's fully decoded HTTP request body. */
-data class RequestField(val name: String, val value: String, val type: PreviewValueType = PreviewValueType.FORM)
+/** Submitted field from the guard. The content script marks matches to discovered credentials. */
+data class RequestField(
+    val name: String,
+    val value: String,
+    val type: PreviewValueType = PreviewValueType.FORM,
+    val knownCredential: Boolean = false,
+)
 
 internal class HeldRequest(
     val destination: URI,
@@ -46,6 +51,7 @@ class RequestApprovalLease(
     /**
      * Call at the blocking network boundary, using the owned session and request destination.
      * GET fields come from the actual query. Writes require all body fields, including repeats.
+     * For a credential-bearing query, pass only its masked fields and omit the query from the URI.
      * Incomplete or unsupported bodies must be passed as null. Await the result before sending.
      */
     fun hold(
@@ -53,6 +59,7 @@ class RequestApprovalLease(
         method: String,
         destination: URI,
         body: List<RequestField>? = null,
+        maskedQuery: List<RequestField>? = null,
     ): CompletionStage<Boolean> {
         val target = context.target ?: return blocked()
         val planned = endpoint?.uri ?: context.destination ?: return blocked()
@@ -62,12 +69,16 @@ class RequestApprovalLease(
             port(destination) != port(planned)
         ) return blocked()
         if (!method.equals(expected, ignoreCase = true) || path(destination) != path(planned) ||
-            method != "GET" && destination.rawQuery != planned.rawQuery
+            maskedQuery == null && method != "GET" && destination.rawQuery != planned.rawQuery
+        ) return blocked()
+        if (maskedQuery != null && (destination.rawQuery != null || maskedQuery.none(RequestField::knownCredential) ||
+                maskedQuery.any { it.type != PreviewValueType.FORM })
         ) return blocked()
 
+        val query = maskedQuery ?: queryFields(destination.rawQuery) ?: return blocked()
         val fields = when (method) {
-            "GET" -> queryFields(destination.rawQuery)
-            "POST", "PUT", "PATCH", "DELETE" -> body?.let { data -> queryFields(destination.rawQuery)?.plus(data) }
+            "GET" -> query
+            "POST", "PUT", "PATCH", "DELETE" -> body?.let { query + it }
             else -> null
         } ?: return blocked()
         if (fields.size > 40 || fields.any { !displayable(it.name, 160) || !displayable(it.value, 512) }) return blocked()
@@ -77,7 +88,7 @@ class RequestApprovalLease(
         val preview = fields.map { field ->
             val words = field.name.replace(acronymBoundary, "$1 $2")
                 .replace(camelBoundary, "$1 $2").replace(fieldSeparator, " ")
-            val credential = credentialField.containsMatchIn(words) || cardNumber.containsMatchIn(field.value)
+            val credential = field.knownCredential || credentialField.containsMatchIn(words) || cardNumber.containsMatchIn(field.value)
             containsCredentials = containsCredentials || credential
             val masked = credential || field.name in alreadyMasked || privateField.containsMatchIn(words)
             PreviewField(field.name, if (masked) "••••" else field.value, masked, field.type)
