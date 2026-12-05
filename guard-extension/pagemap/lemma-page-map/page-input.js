@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: MPL-2.0
+
+// This isolated script inspects and observes. GeckoView delivers the actual input.
+const lemmaPageInput = (() => {
+  const map = lemmaPageMap;
+  let preparation;
+  let serial = 0;
+
+  function clear() {
+    preparation?.events?.abort();
+    preparation = null;
+  }
+
+  function plainEditor(node) {
+    return (node.localName === 'textarea' || node.localName === 'input' && ['text', 'search'].includes(node.type)) &&
+      ['', 'text', 'search'].includes(node.inputMode) && !node.matches('[readonly],:disabled') &&
+      !pagePrivacy.sensitive(node) && !Array.from(node.form?.elements ?? []).some(pagePrivacy.sensitive);
+  }
+
+  function endpoint(value, base) {
+    try {
+      const url = new URL(value, base);
+      return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password &&
+        url.href.length <= 4096 ? url.href : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function validHit(item, rect, view) {
+    let x = (rect[0] + rect[2]) / 2 + view.left;
+    let y = (rect[1] + rect[3]) / 2 + view.top;
+    let root = document;
+    for (const frame of item.frames) {
+      let hit = root.elementFromPoint(x, y);
+      while (hit?.shadowRoot?.elementFromPoint(x, y) && hit.shadowRoot.elementFromPoint(x, y) !== hit) {
+        hit = hit.shadowRoot.elementFromPoint(x, y);
+      }
+      if (hit !== frame || !frame.contentDocument) return false;
+      const bounds = frame.getBoundingClientRect();
+      x = (x - bounds.left) * frame.offsetWidth / bounds.width - frame.clientLeft;
+      y = (y - bounds.top) * frame.offsetHeight / bounds.height - frame.clientTop;
+      root = frame.contentDocument;
+    }
+    let hit = root.elementFromPoint(x, y);
+    while (hit?.shadowRoot?.elementFromPoint(x, y) && hit.shadowRoot.elementFromPoint(x, y) !== hit) {
+      hit = hit.shadowRoot.elementFromPoint(x, y);
+    }
+    for (let node = hit; node; node = map.parentOf(node)) {
+      if (node === item.node) return true;
+    }
+    return false;
+  }
+
+  function submission(node, secrets) {
+    const form = node.form;
+    if (!form || !['submit', 'image'].includes(node.type) || !node.matches('button,input')) return null;
+    const uri = endpoint(node.hasAttribute('formaction') ? node.formAction : form.action, node.baseURI);
+    const method = node.hasAttribute('formmethod') ? node.formMethod : form.method;
+    const fields = [];
+    let complete = Boolean(uri) && ['get', 'post'].includes(method) && node.type !== 'image';
+    let sensitive = false;
+    for (const field of form.elements) {
+      if (!field.name || field.matches(':disabled')) continue;
+      if (['button', 'reset', 'submit'].includes(field.type) && field !== node) continue;
+      if (['checkbox', 'radio'].includes(field.type) && !field.checked) continue;
+      if (!field.matches('input, button, textarea, select') || field.type === 'file' ||
+          field.hasAttribute('dirname') || field.name === '_charset_') {
+        complete = false;
+        continue;
+      }
+      const name = pagePrivacy.clean(field.name, secrets, 160);
+      if (!name) complete = false;
+      const isSensitive = pagePrivacy.sensitive(field);
+      sensitive ||= isSensitive;
+      const masked = isSensitive || field.type === 'hidden';
+      const values = field.localName === 'select'
+        ? Array.from(field.selectedOptions).filter(option => !option.matches(':disabled')).map(option => option.value)
+        : [field.value];
+      for (const value of values) {
+        if (fields.length >= 40) {
+          complete = false;
+          break;
+        }
+        const clean = masked ? pagePrivacy.MASK : pagePrivacy.clean(value, secrets, 512);
+        if (!masked && (clean !== value || name !== field.name)) complete = false;
+        fields.push({ name, value: clean, masked });
+      }
+    }
+    return { uri, method, fields, complete, sensitive };
+  }
+
+  function inspect(item, options) {
+    if (!item) return null;
+    const { node, frames } = item;
+    if (node.matches(':disabled,[aria-disabled="true"]')) return null;
+    const view = map.viewport();
+    const rect = map.viewportRect(node, frames, view);
+    if (!rect || rect[2] - rect[0] < 2 || rect[3] - rect[1] < 2 || !validHit(item, rect, view)) return null;
+    const initial = pagePrivacy.sensitive(node);
+    const type = node.matches('input,button') ? node.type : node.localName;
+    const role = map.roleOf(node);
+    const { secrets } = map.scan(document.documentElement, []);
+    const form = submission(node, secrets);
+    let eligible = false;
+    let choice = null;
+    let already = false;
+    switch (options.action) {
+      case 'click':
+        eligible = ['button', 'link', 'checkbox', 'radio', 'summary', 'switch', 'tab', 'menuitem'].includes(role) ||
+          pagePrivacy.editable(node);
+        break;
+      case 'type':
+        eligible = plainEditor(node);
+        break;
+      case 'select': {
+        const option = map.currentTarget(options.option, options.snapshot)?.node;
+        if (node.localName !== 'select' || option?.closest('select') !== node ||
+            option.matches(':disabled')) break;
+        const label = option.label;
+        if (!label || label.length > 160 || pagePrivacy.clean(label, secrets) !== label ||
+            Array.from(node.options).filter(value => value.label === label && !value.matches(':disabled')).length !== 1) break;
+        choice = label;
+        eligible = true;
+        already = option.selected;
+        break;
+      }
+      case 'check':
+        eligible = typeof options.checked === 'boolean' && node.localName === 'input' &&
+          (type === 'checkbox' || type === 'radio' && options.checked);
+        already = eligible && node.checked === options.checked;
+        break;
+      case 'download':
+        eligible = node.matches('a[href]') && Boolean(endpoint(node.href, node.baseURI));
+        break;
+      default:
+        return null;
+    }
+    const destination = node.matches('a[href]') ? endpoint(node.href, node.baseURI) : null;
+    if (node.matches('a[href]') && !destination || form && (!form.complete || !form.uri)) eligible = false;
+    const sensitive = initial || Boolean(form?.sensitive) ||
+      options.action === 'type' && Array.from(node.form?.elements ?? []).some(pagePrivacy.sensitive);
+    const description = {
+      role, name: map.nameOf(node, role, initial, secrets), type, sensitive, eligible: eligible && !sensitive,
+      destination, form, rect, view, choice, already,
+    };
+    // These values are compared in the isolated world. The text typed by the owner is never sent.
+    const proof = JSON.stringify([
+      description, node.getAttribute('target'), node.getAttribute('formtarget'),
+      node.getAttribute('autocomplete'), node.getAttribute('inputmode'), node.getAttribute('readonly'),
+      type === 'checkbox' || type === 'radio' ? node.checked : null,
+    ]);
+    return { description, proof };
+  }
+
+  function observe(active, node) {
+    const signals = new AbortController();
+    active.events = signals;
+    active.pointer = false;
+    active.effect = false;
+    const root = node.ownerDocument;
+    const listen = { capture: true, signal: signals.signal };
+    root.addEventListener('pointerdown', event => {
+      if (event.isTrusted && event.composedPath().includes(node)) active.pointer = true;
+    }, listen);
+    const eventType = { click: 'click', download: 'click', type: 'input', select: 'change', check: 'change' }[active.options.action];
+    root.addEventListener(eventType, event => {
+      if (active.pointer && event.isTrusted && event.composedPath().includes(node)) active.effect = true;
+    }, listen);
+  }
+
+  function handle(operation, options) {
+    if (operation === 'input-prepare') {
+      clear();
+      const item = map.currentTarget(options.ref, options.snapshot);
+      const result = inspect(item, options);
+      if (!result) return null;
+      preparation = { ticket: ++serial, item, options, proof: result.proof };
+      return { ticket: preparation.ticket, ...result.description };
+    }
+    const active = preparation;
+    if (!active || active.ticket !== options.ticket) return null;
+    const { node, frames } = active.item;
+    const current = map.currentTarget(active.options.ref, active.options.snapshot);
+    if (operation === 'input-clear') {
+      clear();
+      return null;
+    }
+    if (current?.node !== node) return null;
+    if (operation === 'input-validate') {
+      const fresh = inspect(current, active.options);
+      if (!fresh?.description.eligible || fresh.proof !== active.proof) return null;
+      observe(active, node);
+      return fresh.description;
+    }
+    if (operation === 'input-editor') {
+      if (!active.pointer || !plainEditor(node) || node.getRootNode().activeElement !== node ||
+          frames.some(frame => frame.ownerDocument.activeElement !== frame)) return null;
+      return { focused: true };
+    }
+    if (operation === 'input-effect') {
+      const { action, checked, option, snapshot } = active.options;
+      let effective = Boolean(active.effect);
+      if (action === 'check') effective &&= node.checked === checked;
+      if (action === 'select') effective &&= map.currentTarget(option, snapshot)?.node.selected === true;
+      return { effective };
+    }
+    return null;
+  }
+  return { handle };
+})();

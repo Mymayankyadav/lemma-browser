@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.sample
+
+import org.junit.Assert.*
+import org.junit.Test
+import org.lemma.browser.agent.*
+import java.net.URI
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.TimeUnit
+
+class StepRunnerTest {
+    private class Clock : DriveScheduler {
+        private class Task(val at: Long, val action: () -> Unit) {
+            var cancelled = false
+        }
+        private var now = 0L
+        private val tasks = mutableListOf<Task>()
+        override fun nowMillis() = now
+        override fun dispatch(action: () -> Unit) = action()
+        override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
+            val task = Task(now + delayMillis, action)
+            tasks.add(task)
+            return AutoCloseable { task.cancelled = true }
+        }
+        fun advance(ms: Long) {
+            val until = now + ms
+            while (true) {
+                val next = tasks.filter { !it.cancelled && it.at <= until }.minByOrNull { it.at } ?: break
+                tasks.remove(next)
+                now = next.at
+                next.action()
+            }
+            now = until
+        }
+    }
+
+    private class Browser : DriveBrowser {
+        val uri = URI("https://example.test")
+        val applied = mutableListOf<StepKind>()
+        var available = true
+        var target: StepTarget? = null
+        var tabCount = 1
+        var canceled = 0
+        override fun isAvailable() = available
+        override fun tabs() = List(tabCount) { DriveTab("t$it", "", it > 0, it == 0) }
+        override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> =
+            CompletableFuture.completedFuture(object : PreparedBrowserStep {
+                override val context = StepContext(step, "t1", uri, target = target)
+            })
+        override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> =
+            CompletableFuture.completedFuture(stillAuthorized().also { if (it) applied.add(step.context.step.kind) })
+        override fun cancelInput() { canceled++ }
+    }
+
+    private class Fixture {
+        val browser = Browser()
+        val time = Clock()
+        var permission: StepPermission = StepPermission.Allow
+        var allowedByGuard = true
+        var passesNetwork = true
+        var guardCalls = 0
+        var revoked = 0
+        val audit = mutableListOf<DriveAuditEvent>()
+        val blocks = mutableListOf<StepKind>()
+        val runner = StepRunner(browser, { permission }, {
+            guardCalls++
+            CompletableFuture.completedFuture(if (!allowedByGuard) null else object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(passesNetwork)
+                override fun cancel() { revoked++ }
+            })
+        }, { audit.add(it) }, time, onBlocked = { blocks.add(it) })
+        init { assertTrue(runner.giveBack()) }
+    }
+
+    @Test fun ownerTouchPausesBeforeTheNextStepAndIsAudited() {
+        val fixture = Fixture()
+        val result = fixture.runner.run(listOf(DriveStep.Reload, DriveStep.Back))
+        assertEquals(listOf(StepKind.RELOAD), fixture.browser.applied)
+        assertFalse(result.isDone)
+        fixture.runner.pause(PauseReason.TOUCH)
+        fixture.time.advance(0)
+        assertEquals(listOf(StepOutcome.APPLIED, StepOutcome.PAUSED), result.get(1, TimeUnit.SECONDS).map { it.outcome })
+        assertEquals(listOf(StepKind.RELOAD), fixture.browser.applied)
+        assertEquals(2, fixture.audit.size)
+        assertEquals(PauseReason.TOUCH, fixture.runner.state.pauseReason)
+        assertEquals(DriveMode.YOU_ARE_DRIVING, fixture.runner.state.mode)
+    }
+
+    @Test fun keyboardKeyLeavingLockAndPipAllCancelTheBatch() {
+        for (reason in listOf(PauseReason.KEYBOARD, PauseReason.KEY, PauseReason.LEFT, PauseReason.LOCKED, PauseReason.PICTURE_IN_PICTURE)) {
+            val fixture = Fixture()
+            val result = fixture.runner.run(listOf(DriveStep.Reload, DriveStep.Back))
+            fixture.runner.pause(reason)
+            fixture.time.advance(0)
+            assertEquals(StepOutcome.PAUSED, result.get(1, TimeUnit.SECONDS).last().outcome)
+            assertEquals(reason, fixture.runner.state.pauseReason)
+            assertEquals(1, fixture.browser.applied.size)
+        }
+    }
+
+    @Test fun sensitiveTypingHandsOffBeforeGuardOrNativeInput() {
+        val fixture = Fixture()
+        val ref = ElementRef("123-456-789:1", "e1")
+        fixture.browser.target = StepTarget(ref, "textbox", "Password", "password", true, null, null,
+            emptyList(), true, TargetRect(0f, 0f, 20f, 20f))
+        val result = fixture.runner.run(listOf(DriveStep.Type(ref, "synthetic")))
+        assertEquals(StepOutcome.YOUR_TURN, result.get(1, TimeUnit.SECONDS).single().outcome)
+        assertEquals(DriveMode.YOUR_TURN, fixture.runner.state.mode)
+        assertEquals(0, fixture.guardCalls)
+        assertTrue(fixture.browser.applied.isEmpty())
+        fixture.runner.pause(PauseReason.TOUCH)
+        assertEquals(DriveMode.YOUR_TURN, fixture.runner.state.mode)
+        fixture.browser.available = false
+        assertFalse(fixture.runner.giveBack())
+    }
+
+    @Test fun guardDenialAndPostcheckBothStopTheBatch() {
+        val denial = Fixture()
+        denial.allowedByGuard = false
+        val blocked = denial.runner.run(listOf(DriveStep.Reload)).get(1, TimeUnit.SECONDS)
+        assertEquals(StepOutcome.BLOCKED, blocked.single().outcome)
+        assertTrue(denial.browser.applied.isEmpty())
+        val postcheck = Fixture()
+        postcheck.passesNetwork = false
+        val result = postcheck.runner.run(listOf(DriveStep.Reload, DriveStep.Back)).get(1, TimeUnit.SECONDS)
+        assertEquals(StepOutcome.BLOCKED, result.single().outcome)
+        assertEquals(listOf(StepKind.RELOAD), postcheck.browser.applied)
+        assertEquals(1, postcheck.revoked)
+        assertEquals(1, postcheck.audit.size)
+    }
+
+    @Test fun rejectsNinthTabAndRequiresNativeOwnerResumeAfterStop() {
+        val fixture = Fixture()
+        fixture.browser.tabCount = 8
+        assertEquals(StepOutcome.BLOCKED, fixture.runner.run(listOf(DriveStep.OpenTab(fixture.browser.uri)))
+            .get(1, TimeUnit.SECONDS).single().outcome)
+        assertEquals(0, fixture.guardCalls)
+        fixture.runner.stop()
+        assertFalse(fixture.runner.giveBack())
+        assertEquals(DriveMode.STOPPED, fixture.runner.state.mode)
+    }
+}

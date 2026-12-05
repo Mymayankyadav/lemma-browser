@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent
+
+import org.lemma.browser.rules.ActionClass
+import org.lemma.browser.rules.Decision
+import org.lemma.browser.rules.Origin
+import org.lemma.browser.rules.RuleEngine
+import org.lemma.browser.rules.RuleRequest
+import org.lemma.browser.rules.ScopedRule
+import org.lemma.browser.rules.SignedRelaxation
+import java.net.URI
+import java.util.Locale
+
+data class DriveRuleInputs(
+    val request: RuleRequest,
+    val site: ScopedRule? = null,
+    val session: ScopedRule? = null,
+    val relaxation: SignedRelaxation? = null,
+    val approvedInSetup: Boolean = false,
+)
+
+/** B11 supplies the policy. The host supplies its authenticated phone/session context and classifier. */
+class DriveRulePolicy(
+    private val engine: RuleEngine,
+    private val inputs: (Origin, ActionClass) -> DriveRuleInputs?,
+    private val classifyClick: (StepTarget) -> ActionClass?,
+) : DrivePolicy {
+    override fun evaluate(context: StepContext): StepPermission {
+        val target = context.target
+        val action = when (context.step.kind) {
+            StepKind.TYPE, StepKind.SELECT, StepKind.CHECK -> ActionClass.FIELD_EDIT
+            StepKind.DOWNLOAD -> ActionClass.DOWNLOAD
+            StepKind.SCROLL -> ActionClass.READ
+            StepKind.CLICK -> {
+                if (target == null) return StepPermission.Block
+                val classified = classifyClick(target) ?: return StepPermission.Block
+                when {
+                    classified.permanentlyBlocked || classified == ActionClass.SIGN_IN || classified == ActionClass.UPLOAD -> classified
+                    !target.previewComplete -> return StepPermission.Block
+                    target.formMethod != null -> ActionClass.FORM_SUBMIT
+                    target.destination != null && classified == ActionClass.READ -> ActionClass.NAVIGATE
+                    else -> classified
+                }
+            }
+            else -> ActionClass.NAVIGATE
+        }
+        if (action in setOf(ActionClass.ORDER, ActionClass.PAYMENT, ActionClass.SENSITIVE_INPUT, ActionClass.SIGN_IN)) {
+            return StepPermission.YourTurn(
+                when (action) {
+                    ActionClass.ORDER -> "Place the order yourself"
+                    ActionClass.PAYMENT -> "Complete the payment yourself"
+                    ActionClass.SIGN_IN -> "Sign in yourself"
+                    else -> "Enter sensitive information yourself"
+                },
+                "Claude is paused while you finish this step.",
+            )
+        }
+        val source = canonicalOrigin(context.page) ?: return StepPermission.Block
+        val destination = context.destination?.let { canonicalOrigin(it) ?: return StepPermission.Block }
+        val permissions = listOfNotNull(source, destination).distinct().map { evaluateOrigin(it, action) }
+        if (permissions.any { it == StepPermission.Block }) return StepPermission.Block
+        val asks = permissions.filterIsInstance<StepPermission.Ask>()
+        if (asks.isEmpty()) return StepPermission.Allow
+        if (asks.any { it.sessionKey == null }) return StepPermission.Ask()
+        return StepPermission.Ask(asks.mapNotNull { it.sessionKey }.joinToString("->"))
+    }
+
+    private fun evaluateOrigin(origin: Origin, action: ActionClass): StepPermission {
+        val rules = inputs(origin, action) ?: return StepPermission.Block
+        if (rules.request.origin != origin || rules.request.action != action) return StepPermission.Block
+        return when (engine.evaluate(rules.request, rules.site, rules.session, rules.relaxation)) {
+            Decision.BLOCKED -> StepPermission.Block
+            Decision.ASK_EVERY_TIME -> StepPermission.Ask()
+            Decision.SESSION_ONLY -> if (rules.approvedInSetup) StepPermission.Allow
+                else StepPermission.Ask("${rules.request.sessionId}|${rules.request.policyRevision}|${origin.value}|${action.wireName}")
+            Decision.ALLOW -> StepPermission.Allow
+        }
+    }
+
+    private fun canonicalOrigin(uri: URI): Origin? {
+        if (!uri.isWebUri() || uri.scheme != "https") return null
+        val port = if (uri.port == -1 || uri.port == 443) "" else ":${uri.port}"
+        return Origin.parse("https://${uri.host.lowercase(Locale.ROOT)}$port")
+    }
+}

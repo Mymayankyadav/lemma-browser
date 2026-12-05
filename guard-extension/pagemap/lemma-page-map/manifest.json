@@ -8,6 +8,6 @@
     "matches": ["http://*/*", "https://*/*"],
     "all_frames": false,
     "run_at": "document_idle",
-    "js": ["privacy.js", "page-map.js", "bridge.js"]
+    "js": ["privacy.js", "page-map.js", "page-input.js", "bridge.js"]
   }]
 }

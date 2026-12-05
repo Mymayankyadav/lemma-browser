@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent
+
+import java.net.URI
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+
+/** Serial UI-thread coordinator. Only native owner controls call the decision and lifecycle methods. */
+class StepRunner(
+    private val browser: DriveBrowser,
+    private val policy: DrivePolicy,
+    private val guard: DriveGuard,
+    private val audit: DriveAudit,
+    private val scheduler: DriveScheduler,
+    private val onState: (DriveState) -> Unit = {},
+    private val onBlocked: (StepKind) -> Unit = {},
+) {
+    companion object {
+        const val MAX_TABS = 8
+        const val MAX_BATCH = 5
+        const val APPROVAL_TAP_GUARD_MS = 400L
+        const val APPROVAL_TIMEOUT_MS = 120_000L
+        private const val STEP_TIMEOUT_MS = 15_000L
+    }
+
+    private class Batch(val steps: List<DriveStep>) {
+        val result = CompletableFuture<List<StepResult>>()
+        val outcomes = mutableListOf<StepResult>()
+        val step get() = steps[outcomes.size]
+        var prepared: PreparedBrowserStep? = null
+        var guard: GuardLease? = null
+        var deadline: AutoCloseable? = null
+    }
+
+    private val sessionApprovals = mutableSetOf<String>()
+    private var active: Batch? = null
+    private var approvalSequence = 0L
+    var state = DriveState(DriveMode.YOU_ARE_DRIVING)
+        private set
+
+    fun tabs(): List<DriveTab> = browser.tabs()
+
+    /** Begin or resume only from the owner's native Give back / Start control. */
+    fun giveBack(): Boolean {
+        if (!browser.isAvailable() || active != null ||
+            state.mode !in setOf(DriveMode.YOU_ARE_DRIVING, DriveMode.YOUR_TURN)
+        ) return false
+        publish(DriveState(DriveMode.DRIVING))
+        return true
+    }
+
+    fun pause(reason: PauseReason) {
+        if (state.mode == DriveMode.STOPPED || state.mode == DriveMode.YOU_ARE_DRIVING) return
+        if (state.mode == DriveMode.YOUR_TURN && reason in setOf(PauseReason.TOUCH, PauseReason.KEY, PauseReason.KEYBOARD)) return
+        val outcome = if (state.mode == DriveMode.WAITING_FOR_YOU) StepOutcome.BLOCKED else StepOutcome.PAUSED
+        publish(DriveState(DriveMode.YOU_ARE_DRIVING, pauseReason = reason))
+        active?.let { finish(it, outcome) }
+    }
+
+    fun stop() {
+        if (state.mode == DriveMode.STOPPED) return
+        val outcome = if (state.mode == DriveMode.WAITING_FOR_YOU) StepOutcome.BLOCKED else StepOutcome.PAUSED
+        publish(DriveState(DriveMode.STOPPED))
+        sessionApprovals.clear()
+        active?.let { finish(it, outcome) }
+    }
+
+    fun decide(id: Long, choice: ApprovalChoice): Boolean {
+        val approval = state.approval ?: return false
+        val batch = active ?: return false
+        if (id != approval.id) return false
+        val now = scheduler.nowMillis()
+        if (now >= approval.expiresAt || !browser.isAvailable()) {
+            expire(batch, approval)
+            return false
+        }
+        if (choice != ApprovalChoice.BLOCK && now - approval.shownAt < APPROVAL_TAP_GUARD_MS) return false
+        if (choice == ApprovalChoice.ALLOW_FOR_SESSION && !approval.allowForSession) return false
+        batch.deadline?.close()
+        publish(DriveState(DriveMode.DRIVING))
+        if (choice == ApprovalChoice.BLOCK) {
+            finish(batch, StepOutcome.BLOCKED)
+            return true
+        }
+        val prepared = batch.prepared ?: return false
+        val current = permission(prepared.context)
+        if (current !is StepPermission.Ask || (current.sessionKey != null) != approval.allowForSession) {
+            finish(batch, StepOutcome.BLOCKED)
+        } else {
+            execute(batch, current, remember = choice == ApprovalChoice.ALLOW_FOR_SESSION)
+        }
+        return true
+    }
+
+    fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> {
+        require(steps.size in 1..MAX_BATCH)
+        if (active != null) return CompletableFuture<List<StepResult>>().apply {
+            completeExceptionally(IllegalStateException("A drive batch is already active"))
+        }
+        val batch = Batch(steps.toList())
+        active = batch
+        next(batch)
+        return batch.result
+    }
+
+    private fun next(batch: Batch) {
+        if (!canRun(batch)) {
+            finish(batch, StepOutcome.PAUSED)
+            return
+        }
+        if (!valid(batch.step) || batch.step is DriveStep.OpenTab && browser.tabs().size >= MAX_TABS) {
+            finish(batch, StepOutcome.BLOCKED)
+            return
+        }
+        val step = batch.step
+        timeout(batch)
+        try {
+            browser.prepare(step).deliver { prepared, error ->
+                if (active !== batch || batch.step !== step) return@deliver
+                if (!canRun(batch)) {
+                    finish(batch, StepOutcome.PAUSED)
+                } else if (error != null || prepared == null || prepared.context.step !== step) {
+                    finish(batch, StepOutcome.BLOCKED)
+                } else {
+                    batch.prepared = prepared
+                    when (val permission = permission(prepared.context)) {
+                        StepPermission.Allow -> execute(batch, permission)
+                        StepPermission.Block -> finish(batch, StepOutcome.BLOCKED)
+                        is StepPermission.Ask -> {
+                            if (permission.sessionKey != null && sessionApprovals.contains(permission.sessionKey)) {
+                                execute(batch, permission)
+                            } else {
+                                ask(batch, prepared.context, permission)
+                            }
+                        }
+                        is StepPermission.YourTurn -> {
+                            publish(DriveState(DriveMode.YOUR_TURN, handOff = DriveHandOff(
+                                permission.prompt, permission.explanation, prepared.context.target,
+                            )))
+                            finish(batch, StepOutcome.YOUR_TURN)
+                        }
+                    }
+                }
+            }
+        } catch (_: RuntimeException) {
+            if (active === batch) finish(batch, StepOutcome.FAILED)
+        }
+    }
+
+    private fun valid(step: DriveStep): Boolean = when (step) {
+        is DriveStep.Type -> step.text.isNotEmpty() && step.text.length <= 300 &&
+            step.text.none { it.isISOControl() }
+        is DriveStep.Select -> step.target.snapshotId == step.option.snapshotId
+        is DriveStep.Scroll -> step.viewports in 1..3
+        is DriveStep.Navigate -> step.uri.isWebUri()
+        is DriveStep.OpenTab -> step.uri.isWebUri()
+        else -> true
+    }
+
+    private fun permission(context: StepContext): StepPermission {
+        if (context.target?.sensitive == true) return StepPermission.YourTurn(
+            "Enter sensitive information yourself", "Sensitive information stays in the browser.",
+        )
+        return try {
+            policy.evaluate(context)
+        } catch (_: RuntimeException) {
+            StepPermission.Block
+        }
+    }
+
+    private fun ask(batch: Batch, context: StepContext, permission: StepPermission.Ask) {
+        batch.deadline?.close()
+        val now = scheduler.nowMillis()
+        val approval = DriveApproval(++approvalSequence, context, permission.sessionKey != null, now, now + APPROVAL_TIMEOUT_MS)
+        batch.deadline = scheduler.after(APPROVAL_TIMEOUT_MS) { expire(batch, approval) }
+        publish(DriveState(DriveMode.WAITING_FOR_YOU, approval = approval))
+    }
+
+    private fun expire(batch: Batch, approval: DriveApproval) {
+        if (active !== batch || state.approval?.id != approval.id) return
+        publish(DriveState(if (browser.isAvailable()) DriveMode.DRIVING else DriveMode.YOU_ARE_DRIVING))
+        finish(batch, StepOutcome.BLOCKED)
+    }
+
+    private fun timeout(batch: Batch) {
+        batch.deadline?.close()
+        batch.deadline = scheduler.after(STEP_TIMEOUT_MS) {
+            if (active === batch) finish(batch, StepOutcome.FAILED)
+        }
+    }
+
+    private fun canRun(batch: Batch): Boolean =
+        active === batch && state.mode == DriveMode.DRIVING && browser.isAvailable()
+
+    private fun execute(batch: Batch, approved: StepPermission, remember: Boolean = false) {
+        val prepared = batch.prepared ?: return
+        fun authorized() = canRun(batch) && batch.prepared === prepared && permission(prepared.context) == approved
+        if (!authorized()) {
+            finish(batch, StepOutcome.BLOCKED)
+            return
+        }
+        timeout(batch)
+        try {
+            guard.arm(prepared.context).deliver arm@{ lease, error ->
+                if (!authorized()) {
+                    lease?.cancel()
+                    if (active === batch && batch.prepared === prepared) finish(batch, StepOutcome.PAUSED)
+                    return@arm
+                }
+                if (error != null || lease == null) {
+                    lease?.cancel()
+                    finish(batch, StepOutcome.BLOCKED)
+                    return@arm
+                }
+                batch.guard = lease
+                try {
+                    browser.perform(prepared, ::authorized).deliver effect@{ applied, failure ->
+                        if (active !== batch || batch.prepared !== prepared) return@effect
+                        completeGuarded(batch, prepared, lease, applied == true && failure == null, approved, remember)
+                    }
+                } catch (_: RuntimeException) {
+                    finish(batch, StepOutcome.FAILED)
+                }
+            }
+        } catch (_: RuntimeException) {
+            finish(batch, StepOutcome.FAILED)
+        }
+    }
+
+    private fun completeGuarded(
+        batch: Batch,
+        prepared: PreparedBrowserStep,
+        lease: GuardLease,
+        applied: Boolean,
+        approved: StepPermission,
+        remember: Boolean,
+    ) {
+        try {
+            lease.finish().deliver { safe, error ->
+                if (active !== batch || batch.prepared !== prepared) return@deliver
+                if (error != null || safe != true) {
+                    finish(batch, StepOutcome.BLOCKED)
+                } else if (applied) {
+                    if (remember && approved is StepPermission.Ask) approved.sessionKey?.let(sessionApprovals::add)
+                    finish(batch, StepOutcome.APPLIED)
+                } else {
+                    finish(batch, StepOutcome.FAILED)
+                }
+            }
+        } catch (_: RuntimeException) {
+            finish(batch, StepOutcome.FAILED)
+        }
+    }
+
+    private fun finish(batch: Batch, outcome: StepOutcome) {
+        if (active !== batch) return
+        val step = batch.step
+        val context = batch.prepared?.context
+        val lease = batch.guard
+        batch.prepared = null
+        batch.guard = null
+        batch.deadline?.close()
+        batch.deadline = null
+        active = null
+        if (outcome != StepOutcome.APPLIED) {
+            runCatching { lease?.cancel() }
+            runCatching { browser.cancelInput() }
+        }
+        try {
+            val uri = context?.page
+            val origin = uri?.let { URI(it.scheme, null, it.host, it.port, null, null, null).toString() }
+            audit.record(DriveAuditEvent(step.kind, context?.tabId, origin, outcome))
+        } catch (failure: RuntimeException) {
+            stop()
+            batch.result.completeExceptionally(failure)
+            return
+        }
+        batch.outcomes.add(StepResult(step.kind, outcome))
+        if (outcome == StepOutcome.APPLIED && batch.outcomes.size < batch.steps.size) {
+            active = batch
+            // Let queued Android input reach the state machine before the next action.
+            scheduler.after(0) { if (active === batch) next(batch) }
+        } else {
+            if (outcome == StepOutcome.BLOCKED) onBlocked(step.kind)
+            batch.result.complete(batch.outcomes.toList())
+        }
+    }
+
+    private fun <T> CompletionStage<T>.deliver(receive: (T?, Throwable?) -> Unit) {
+        whenComplete { value, failure -> scheduler.dispatch { receive(value, failure) } }
+    }
+
+    private fun publish(next: DriveState) {
+        state = next
+        onState(next)
+    }
+}
+
+internal fun URI.isWebUri(): Boolean =
+    (scheme == "https" || scheme == "http") && host != null && rawUserInfo == null && port <= 65535 &&
+        toASCIIString().length <= 4096

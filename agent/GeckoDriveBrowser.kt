@@ -1,0 +1,529 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent
+
+import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.graphics.PointF
+import android.graphics.Rect
+import android.graphics.RectF
+import android.os.Looper
+import android.os.SystemClock
+import android.text.InputType
+import android.view.MotionEvent
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import org.json.JSONObject
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.ChoicePrompt
+import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.PanZoomController
+import org.mozilla.geckoview.ScreenLength
+import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebResponse
+import java.net.URI
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+
+/** The activity owns a private Gecko seat and supplies its foreground and origin checks. */
+class GeckoDriveBrowser(
+    val view: DriveGeckoView,
+    private val runtime: GeckoRuntime,
+    private val extension: WebExtension,
+    private val foreground: () -> Boolean,
+    private val allowsUri: (URI) -> Boolean,
+    private val receiveDownload: (WebResponse) -> Boolean,
+    private val onTabSession: (String, GeckoSession) -> Unit = { _, _ -> },
+) : DriveBrowser, AutoCloseable {
+    private inner class Tab(val id: String, val chat: Boolean, val session: GeckoSession, val mapper: PageMapper) {
+        var uri: URI? = null
+        var title = ""
+        var navigation = 0L
+        var loading = false
+        var loaded = false
+        var history: GeckoSession.HistoryDelegate.HistoryList? = null
+        var scrollY = 0
+
+        fun historyTarget(offset: Int): URI? =
+            history?.let { parseUri(it.getOrNull(it.currentIndex + offset)?.uri) }
+    }
+
+    private inner class Prepared(
+        override val context: StepContext,
+        val source: Tab,
+        val originalActive: String,
+        val revision: Long,
+        val input: JSONObject? = null,
+    ) : PreparedBrowserStep
+
+    private data class Touch(val point: PointF, val downAt: Long)
+    private data class Download(
+        val tabId: String,
+        val uri: URI,
+        val authorized: () -> Boolean,
+        var received: Boolean = false,
+    )
+
+    private val scheduler = AndroidDriveScheduler()
+    private val tabs = linkedMapOf<String, Tab>()
+    private val profile = "lemma-drive-${UUID.randomUUID()}"
+    private var tabSequence = 0
+    private var activeId: String? = null
+    private var editor: GeckoSession? = null
+    private var textCommit: AtomicBoolean? = null
+    private var touch: Touch? = null
+    private var choiceCleanup: (() -> Unit)? = null
+    private var download: Download? = null
+    private var closed = false
+
+    /** Open the owner's initial page before Drive starts. Subsequent command loads use StepRunner. */
+    fun openOwnerPage(uri: URI) {
+        check(tabs.isEmpty() && !closed && uri.isWebUri() && allowsUri(uri))
+        val tab = createTab("t1", false)
+        tab.session.loadUri(uri.toASCIIString())
+    }
+
+    fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> {
+        val tab = tabs[activeId]
+        if (isAvailable() && tab != null) return tab.mapper.read(request, view).thenApply {
+            tab.title = it.data.optString("title")
+            it
+        }
+        return CompletableFuture<MappedPage>().apply {
+            completeExceptionally(IllegalStateException("The owned Gecko view is unavailable"))
+        }
+    }
+
+    /** Redacted crop for the native approval overlay, in Gecko client coordinates. */
+    fun crop(target: StepTarget): CompletableFuture<Bitmap?> {
+        val tab = tabs[activeId] ?: return done(null)
+        val bounds = RectF()
+        tab.session.getClientBounds(bounds)
+        if (!isAvailable() || bounds.width() <= 0 || bounds.height() <= 0) return done(null)
+        return tab.mapper.thumbnail(view).thenApply { bitmap ->
+            if (bitmap == null) return@thenApply null
+            val x = bitmap.width / bounds.width()
+            val y = bitmap.height / bounds.height()
+            val rect = target.rect
+            val left = (rect.left * x).toInt().coerceIn(0, bitmap.width - 1)
+            val top = (rect.top * y).toInt().coerceIn(0, bitmap.height - 1)
+            val right = (rect.right * x).toInt().coerceIn(left + 1, bitmap.width)
+            val bottom = (rect.bottom * y).toInt().coerceIn(top + 1, bitmap.height)
+            Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top).also {
+                if (it !== bitmap) bitmap.recycle()
+            }
+        }
+    }
+
+    fun surfaceRect(rect: TargetRect): RectF? {
+        val tab = tabs[activeId] ?: return null
+        val transform = Matrix()
+        tab.session.getClientToSurfaceMatrix(transform)
+        return RectF(rect.left, rect.top, rect.right, rect.bottom).also(transform::mapRect)
+    }
+
+    override fun tabs(): List<DriveTab> = tabs.values.map { DriveTab(it.id, it.title.ifEmpty { it.uri?.host.orEmpty() }, it.chat, it.id == activeId) }
+
+    override fun isAvailable(): Boolean =
+        !closed && foreground() && tabs[activeId]?.session === view.session && view.isAttachedToWindow &&
+            view.isShown && view.hasWindowFocus() && !view.keyboardVisible()
+
+    override fun prepare(step: DriveStep): CompletableFuture<PreparedBrowserStep?> {
+        val initial = tabs[activeId] ?: return done(null)
+        val source = when (step) {
+            is DriveStep.CloseTab -> tabs[step.tabId]
+            is DriveStep.SwitchTab -> tabs[step.tabId]
+            else -> initial
+        } ?: return done(null)
+        val page = source.uri ?: return done(null)
+        if (!isAvailable() || !allowsUri(page) || source.loading) return done(null)
+        val destination = when (step) {
+            is DriveStep.Navigate -> step.uri
+            is DriveStep.OpenTab -> step.uri
+            DriveStep.Back -> source.historyTarget(-1) ?: return done(null)
+            DriveStep.Forward -> source.historyTarget(1) ?: return done(null)
+            else -> null
+        }
+        if (destination != null && (!destination.isWebUri() || !allowsUri(destination))) return done(null)
+        val target = when (step) {
+            is DriveStep.Click -> step.target
+            is DriveStep.Type -> step.target
+            is DriveStep.Select -> step.target
+            is DriveStep.Check -> step.target
+            is DriveStep.Download -> step.target
+            else -> null
+        }
+        val tabId = if (step is DriveStep.OpenTab) "t${tabSequence + 1}" else source.id
+        val revision = source.navigation
+        if (target == null) return done(Prepared(StepContext(step, tabId, page, destination), source, initial.id, revision))
+        val action = step.kind.name.lowercase(java.util.Locale.ROOT)
+        val options = JSONObject().put("action", action).put("snapshot", target.snapshotId).put("ref", target.ref)
+        if (step is DriveStep.Select) options.put("option", step.option.ref)
+        if (step is DriveStep.Check) options.put("checked", step.checked)
+        return source.mapper.input("prepare", options).thenApply { answer ->
+            val data = answer.optJSONObject("data") ?: return@thenApply null
+            val metadata = parseTarget(target, data) ?: return@thenApply null
+            if (source.navigation != revision || initial.id != activeId ||
+                metadata.destination?.let { !allowsUri(it) } == true
+            ) return@thenApply null
+            Prepared(StepContext(step, tabId, page, metadata.destination, metadata), source, initial.id, revision, data)
+        }
+    }
+
+    override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
+        val prepared = step as? Prepared ?: return done(false)
+        val context = prepared.context
+        val tab = prepared.source
+        fun beforeDispatch() = stillAuthorized() && isAvailable() && activeId == prepared.originalActive &&
+            tabs[tab.id] === tab && tab.navigation == prepared.revision && tab.uri == context.page
+        if (!beforeDispatch()) return done(false)
+        val destination = context.destination
+        return when (val action = context.step) {
+            is DriveStep.Navigate -> load(tab, stillAuthorized) { tab.session.loadUri(action.uri.toASCIIString()) }
+            DriveStep.Back -> if (tab.historyTarget(-1) == destination) load(tab, stillAuthorized) { tab.session.goBack() } else done(false)
+            DriveStep.Forward -> if (tab.historyTarget(1) == destination) load(tab, stillAuthorized) { tab.session.goForward() } else done(false)
+            DriveStep.Reload -> load(tab, stillAuthorized, tab.session::reload)
+            is DriveStep.OpenTab -> {
+                if (tabs.size >= StepRunner.MAX_TABS || context.tabId != "t${tabSequence + 1}") return done(false)
+                val newTab = createTab(context.tabId, true)
+                load(newTab, stillAuthorized) { newTab.session.loadUri(action.uri.toASCIIString()) }
+            }
+            is DriveStep.SwitchTab -> {
+                select(tab)
+                done(true)
+            }
+            is DriveStep.CloseTab -> {
+                if (tabs.size == 1) return done(false)
+                if (tab.id == activeId) select(tabs.values.first { it !== tab })
+                tabs.remove(tab.id)
+                tab.mapper.close()
+                tab.session.close()
+                done(true)
+            }
+            is DriveStep.Scroll -> {
+                val initialY = tab.scrollY
+                val direction = if (action.direction == ScrollDirection.DOWN) 1.0 else -1.0
+                tab.session.panZoomController.scrollBy(
+                    ScreenLength.zero(), ScreenLength.fromVisualViewportHeight(direction * action.viewports),
+                    PanZoomController.SCROLL_BEHAVIOR_AUTO,
+                )
+                poll(stillAuthorized) { done(tab.scrollY != initialY) }
+            }
+            else -> elementInput(prepared, ::beforeDispatch, stillAuthorized)
+        }
+    }
+
+    private fun elementInput(
+        prepared: Prepared,
+        before: () -> Boolean,
+        authorized: () -> Boolean,
+    ): CompletableFuture<Boolean> {
+        val data = prepared.input ?: return done(false)
+        if (!data.optBoolean("eligible")) return done(false)
+        val tab = prepared.source
+        val args = JSONObject().put("ticket", data.getInt("ticket"))
+        val step = prepared.context.step
+        return tab.mapper.input("validate", args).thenCompose { response ->
+            val proof = response.optJSONObject("data") ?: return@thenCompose done(false)
+            val point = toSurface(tab, proof)?.let { PointF(it.centerX(), it.centerY()) }
+            if (!before() || point == null) return@thenCompose done(false)
+            if (proof.optBoolean("already")) return@thenCompose done(true)
+            if (step is DriveStep.Select) installChoice(tab, proof.getString("choice"), before)
+            val downloads = if (step is DriveStep.Download) {
+                val uri = prepared.context.destination ?: return@thenCompose done(false)
+                Download(tab.id, uri, before).also { download = it }
+            } else null
+            if (step is DriveStep.Type) editor = tab.session
+            tap(point, before) { toSurface(tab, proof)?.contains(point.x, point.y) == true }.thenCompose { tapped ->
+                if (!tapped) return@thenCompose done(false)
+                if (downloads != null) return@thenCompose poll(authorized) { done(downloads.received) }
+                val committed = if (step is DriveStep.Type) type(tab, args, step.text, before) else done(true)
+                committed.thenCompose { typed ->
+                    if (!typed) done(false)
+                    else poll(authorized) {
+                        if (tab.navigation != prepared.revision) return@poll done(step is DriveStep.Click && tab.loaded)
+                        tab.mapper.input("effect", args).handle { observed, _ ->
+                            observed?.optJSONObject("data")?.optBoolean("effective") == true
+                        }
+                    }
+                }
+            }
+        }.whenComplete { _, _ ->
+            editor = null
+            download = null
+            choiceCleanup?.invoke()
+            choiceCleanup = null
+            if (tab.mapper.isReady) tab.mapper.input("clear", args)
+        }
+    }
+
+    private fun type(
+        tab: Tab,
+        args: JSONObject,
+        text: String,
+        authorized: () -> Boolean,
+    ): CompletableFuture<Boolean> = poll(authorized) {
+        tab.mapper.input("editor", args).thenApply {
+            it.optJSONObject("data")?.optBoolean("focused") == true && plainConnection() != null
+        }
+    }.thenCompose { ready ->
+        if (!ready || !authorized()) return@thenCompose done(false)
+        val connection = plainConnection() ?: return@thenCompose done(false)
+        val handler = connection.handler ?: view.handler ?: return@thenCompose done(false)
+        val result = CompletableFuture<Boolean>()
+        val token = AtomicBoolean(true)
+        textCommit = token
+        val posted = handler.post {
+            val focused = CompletableFuture<Boolean>()
+            scheduler.dispatch {
+                focused.complete(token.get() && authorized() && plainConnection() === connection)
+            }
+            val allowed = runCatching { focused.get(1, TimeUnit.SECONDS) }.getOrDefault(false)
+            val committed = allowed && token.compareAndSet(true, false) &&
+                runCatching { connection.commitText(text, 1) }.getOrDefault(false)
+            scheduler.dispatch { result.complete(committed) }
+        }
+        if (!posted) result.complete(false)
+        result
+    }
+
+    private fun plainConnection(): InputConnection? {
+        if (!view.isFocused) return null
+        val info = EditorInfo()
+        val connection = view.onCreateInputConnection(info) ?: return null
+        val type = info.inputType and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)
+        return connection.takeIf {
+            type == InputType.TYPE_CLASS_TEXT && info.initialSelStart >= 0 && info.initialSelEnd >= 0
+        }
+    }
+
+    private fun tap(point: PointF, authorized: () -> Boolean, positionValid: () -> Boolean): CompletableFuture<Boolean> {
+        val result = CompletableFuture<Boolean>()
+        val gesture = Touch(point, SystemClock.uptimeMillis())
+        touch = gesture
+        if (!view.touch(gesture.downAt, MotionEvent.ACTION_DOWN, point)) {
+            touch = null
+            return done(false)
+        }
+        scheduler.after(24) {
+            if (touch !== gesture) {
+                result.complete(false)
+            } else {
+                touch = null
+                val allowed = authorized() && positionValid()
+                val delivered = view.touch(gesture.downAt, if (allowed) MotionEvent.ACTION_UP else MotionEvent.ACTION_CANCEL, point)
+                result.complete(allowed && delivered)
+            }
+        }
+        return result
+    }
+
+    private fun installChoice(tab: Tab, label: String, authorized: () -> Boolean) {
+        val previous = tab.session.promptDelegate
+        val delegate = object : GeckoSession.PromptDelegate {
+            override fun onChoicePrompt(session: GeckoSession, prompt: ChoicePrompt): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                choiceCleanup?.invoke()
+                choiceCleanup = null
+                if (session !== tab.session || !authorized()) return GeckoResult.fromValue(prompt.dismiss())
+                val choices = flattenChoices(prompt.choices)
+                val choice = choices.singleOrNull { !it.disabled && it.label == label }
+                    ?: return GeckoResult.fromValue(prompt.dismiss())
+                val response = when (prompt.type) {
+                    ChoicePrompt.Type.MULTIPLE -> prompt.confirm(choices.filter { it.selected || it === choice }.toTypedArray())
+                    ChoicePrompt.Type.SINGLE, ChoicePrompt.Type.MENU -> prompt.confirm(choice)
+                    else -> prompt.dismiss()
+                }
+                return GeckoResult.fromValue(response)
+            }
+        }
+        choiceCleanup = { if (tab.session.promptDelegate === delegate) tab.session.promptDelegate = previous }
+        tab.session.promptDelegate = delegate
+    }
+
+    private fun flattenChoices(choices: Array<ChoicePrompt.Choice>): List<ChoicePrompt.Choice> =
+        choices.filterNot { it.separator }.flatMap { choice ->
+            choice.items?.let(::flattenChoices) ?: listOf(choice)
+        }
+
+    private fun load(tab: Tab, authorized: () -> Boolean, start: () -> Unit): CompletableFuture<Boolean> {
+        val revision = tab.navigation
+        start()
+        return poll(authorized, 10_000L) { done(tab.navigation != revision && !tab.loading && tab.loaded) }
+    }
+
+    private fun poll(
+        authorized: () -> Boolean,
+        timeout: Long = 1_800L,
+        check: () -> CompletableFuture<Boolean>,
+    ): CompletableFuture<Boolean> {
+        val result = CompletableFuture<Boolean>()
+        val expiresAt = scheduler.nowMillis() + timeout
+        fun next() {
+            if (!authorized() || scheduler.nowMillis() >= expiresAt) {
+                result.complete(false)
+                return
+            }
+            check().whenComplete { value, error ->
+                if (error == null && value == true) result.complete(authorized())
+                else scheduler.after(35, ::next)
+            }
+        }
+        next()
+        return result
+    }
+
+    private fun createTab(id: String, chat: Boolean): Tab {
+        check(Looper.myLooper() == Looper.getMainLooper() && !closed && tabs.size < StepRunner.MAX_TABS)
+        check(id == "t${++tabSequence}")
+        val session = GeckoSession(GeckoSessionSettings.Builder().usePrivateMode(true).contextId(profile).build())
+        val tab = Tab(id, chat, session, PageMapper(session, extension, allowsUri))
+        session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean,
+            ) {
+                tab.uri = parseUri(url)
+            }
+
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest,
+            ): GeckoResult<AllowOrDeny> =
+                GeckoResult.fromValue(if (parseUri(request.uri)?.let(allowsUri) == true) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
+        }
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                tab.navigation++
+                tab.title = ""
+                tab.loading = true
+                tab.loaded = false
+                tab.mapper.invalidateDocument()
+            }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                tab.loading = false
+                tab.loaded = success
+            }
+        }
+        session.scrollDelegate = object : GeckoSession.ScrollDelegate {
+            override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
+                tab.scrollY = scrollY
+            }
+        }
+        session.historyDelegate = object : GeckoSession.HistoryDelegate {
+            override fun onHistoryStateChange(session: GeckoSession, historyList: GeckoSession.HistoryDelegate.HistoryList) {
+                tab.history = historyList
+            }
+        }
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                val pending = download
+                if (pending?.tabId == id && !pending.received && parseUri(response.uri) == pending.uri &&
+                    pending.authorized() && runCatching { receiveDownload(response) }.getOrDefault(false)
+                ) pending.received = true
+                else runCatching { response.body?.close() }
+            }
+        }
+        val defaultInput = session.textInput.delegate
+        session.textInput.setDelegate(object : GeckoSession.TextInputDelegate by defaultInput {
+            override fun showSoftInput(session: GeckoSession) {
+                if (editor !== session) defaultInput.showSoftInput(session)
+            }
+        })
+        onTabSession(id, session)
+        session.open(runtime)
+        tabs[id] = tab
+        select(tab)
+        return tab
+    }
+
+    private fun select(tab: Tab) {
+        if (view.session !== tab.session) {
+            view.releaseSession()
+            view.setSession(tab.session)
+        }
+        activeId = tab.id
+    }
+
+    override fun cancelInput() {
+        textCommit?.set(false)
+        textCommit = null
+        touch?.let { view.touch(it.downAt, MotionEvent.ACTION_CANCEL, it.point) }
+        touch = null
+        choiceCleanup?.invoke()
+        choiceCleanup = null
+        editor = null
+        download = null
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        cancelInput()
+        view.releaseSession()
+        for (tab in tabs.values) {
+            tab.mapper.close()
+            tab.session.close()
+        }
+        tabs.clear()
+        activeId = null
+    }
+
+    private fun toSurface(tab: Tab, proof: JSONObject): RectF? {
+        val expected = proof.optJSONObject("view") ?: return null
+        val rect = readRect(proof) ?: return null
+        val client = RectF()
+        tab.session.getClientBounds(client)
+        if (abs(client.width() - expected.getDouble("width")) > 1 ||
+            abs(client.height() - expected.getDouble("height")) > 1
+        ) return null
+        val transform = Matrix()
+        val clientOrigin = floatArrayOf(0f, 0f)
+        val pageOrigin = floatArrayOf(expected.getDouble("pageLeft").toFloat(), expected.getDouble("pageTop").toFloat())
+        tab.session.getPageToSurfaceMatrix(transform)
+        transform.mapPoints(pageOrigin)
+        tab.session.getClientToSurfaceMatrix(transform)
+        transform.mapPoints(clientOrigin)
+        if (abs(pageOrigin[0] - clientOrigin[0]) > 1 || abs(pageOrigin[1] - clientOrigin[1]) > 1) return null
+        val local = RectF(rect.left, rect.top, rect.right, rect.bottom)
+        transform.mapRect(local)
+        val visible = Rect()
+        return local.takeIf { view.getLocalVisibleRect(visible) && RectF(visible).contains(it) }
+    }
+
+    private fun readRect(data: JSONObject): TargetRect? {
+        val array = data.optJSONArray("rect") ?: return null
+        val points = FloatArray(4) { array.optDouble(it).toFloat() }
+        if (points.any { !it.isFinite() } || points[0] >= points[2] || points[1] >= points[3]) return null
+        return TargetRect(points[0], points[1], points[2], points[3])
+    }
+
+    private fun parseTarget(ref: ElementRef, data: JSONObject): StepTarget? {
+        val form = data.optJSONObject("form")
+        val fields = form?.optJSONArray("fields")
+        return StepTarget(
+            ref, data.optString("role"), data.optString("name"), data.optString("type"), data.optBoolean("sensitive"),
+            parseUri(form?.opt("uri") as? String ?: data.opt("destination") as? String),
+            form?.optString("method"),
+            List(fields?.length() ?: 0) { index ->
+                val field = checkNotNull(fields).getJSONObject(index)
+                val masked = field.getBoolean("masked")
+                PreviewField(field.getString("name"), if (masked) "••••" else field.getString("value"), masked)
+            },
+            form?.optBoolean("complete") ?: true,
+            readRect(data) ?: return null,
+        )
+    }
+
+    private fun parseUri(value: String?): URI? =
+        value?.let { runCatching { URI(it) }.getOrNull() }?.takeIf(URI::isWebUri)
+
+    private fun <T> done(value: T): CompletableFuture<T> = CompletableFuture.completedFuture(value)
+}

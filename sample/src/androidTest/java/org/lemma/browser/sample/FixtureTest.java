@@ -50,6 +50,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B3OwnerProbe.verifyFixture(getActivity(), getInstrumentation());
     }
 
+    public void testBf2TrustedStepsAndOwnerPause() {
+        Bf2DriveFixture.run(getActivity(), getInstrumentation());
+    }
+
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
         URL ready = new URL("http://127.0.0.1:8765/ready");
         HttpURLConnection connection = (HttpURLConnection) ready.openConnection();

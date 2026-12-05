@@ -64,3 +64,5 @@ project(':browser-core').plugins.withId('com.android.library') {
         assets.srcDir(rootProject.file('guard-extension/pagemap'))
     }
 }
+
+project(':browser-core').dependencies.add('api', project(':rules'))

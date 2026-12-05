@@ -9,6 +9,7 @@ lemmaNativePort.onMessage.addListener(message => {
     let data;
     if (operation === 'read') data = lemmaPageMap.read(options);
     else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
+    else if (operation.startsWith('input-')) data = lemmaPageInput.handle(operation, options);
     else return;
     lemmaNativePort.postMessage({ request, ok: true, data });
   } catch {

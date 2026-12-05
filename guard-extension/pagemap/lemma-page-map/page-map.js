@@ -241,6 +241,12 @@ const lemmaPageMap = (() => {
     if (autocomplete) entry.autocomplete = autocomplete;
     if (node.localName === 'input' || node.localName === 'button') entry.type = node.type;
     if (sensitive) entry.value = pagePrivacy.MASK;
+    if (node.localName === 'select') {
+      entry.options = Array.from(node.options).slice(0, 24).map(option => ({
+        ref: refFor(option), name: pagePrivacy.clean(option.label, secrets, 80),
+        selected: option.selected, disabled: option.matches(':disabled'),
+      }));
+    }
     if (role === 'link') entry.href = pagePrivacy.safeUrl(node.href, node.baseURI, secrets);
     if (node.localName === 'iframe') entry.opaque = !node.contentDocument;
     const form = node.form || (node.localName === 'form' ? node : null);
@@ -304,6 +310,11 @@ const lemmaPageMap = (() => {
       used += cost;
       map.elements.push(entry);
       targets.set(entry.ref, item);
+      if (entry.options) {
+        for (const [index, option] of entry.options.entries()) {
+          targets.set(option.ref, { node: item.node.options[index], frames: item.frames });
+        }
+      }
     }
     const serialized = new Map(map.elements.map(entry => [entry.ref, JSON.stringify(entry)]));
     const baseline = snapshots.get(sinceLast);
@@ -334,5 +345,5 @@ const lemmaPageMap = (() => {
     return { view, rectangles };
   }
 
-  return { read, screenshotMask };
+  return { read, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, nameOf, scan, parentOf };
 })();

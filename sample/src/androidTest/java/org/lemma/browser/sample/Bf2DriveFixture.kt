@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.sample
+
+import android.app.Instrumentation
+import android.os.SystemClock
+import android.view.MotionEvent
+import org.json.JSONObject
+import org.lemma.browser.agent.*
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.WebExtension
+import java.net.URI
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+
+internal object Bf2DriveFixture {
+    private const val ROOT = "http://127.0.0.1:8765"
+    private val inputPage = URI("$ROOT/bf2-input.html")
+    private val nextPage = URI("$ROOT/book.html")
+
+    @JvmStatic
+    fun run(activity: MainActivity, instrumentation: Instrumentation) {
+        val installed = CompletableFuture<WebExtension>()
+        val runtime = instrumentation.onUi { GeckoRuntime.getDefault(activity.applicationContext) }
+        instrumentation.onUi {
+            PageMapper.install(runtime).accept({ extension -> installed.complete(checkNotNull(extension)) },
+                { error -> installed.completeExceptionally(checkNotNull(error)) })
+        }
+        val extension = installed.get(90, TimeUnit.SECONDS)
+        lateinit var view: DriveGeckoView
+        lateinit var browser: GeckoDriveBrowser
+        lateinit var runner: StepRunner
+        lateinit var lifecycle: DriveLifecycle
+        val downloaded = CompletableFuture<String>()
+        val audit = mutableListOf<DriveAuditEvent>()
+        instrumentation.onUi {
+            view = DriveGeckoView(activity)
+            activity.setContentView(view)
+            lifecycle = DriveLifecycle(activity, view) { runner.pause(it) }
+            browser = GeckoDriveBrowser(view, runtime, extension, lifecycle::isAvailable, { uri ->
+                uri.scheme == "http" && uri.host == "127.0.0.1" && uri.port == 8765
+            }, { response ->
+                val body = response.body ?: return@GeckoDriveBrowser false
+                Thread {
+                    runCatching { body.bufferedReader().use { it.readText() } }
+                        .onSuccess(downloaded::complete).onFailure(downloaded::completeExceptionally)
+                }.start()
+                true
+            })
+            runner = StepRunner(browser, { StepPermission.Allow }, { context ->
+                check(context.page.host == "127.0.0.1" && context.destination?.host in setOf(null, "127.0.0.1"))
+                CompletableFuture.completedFuture(object : GuardLease {
+                    override fun finish() = CompletableFuture.completedFuture(true)
+                    override fun cancel() = Unit
+                })
+            }, { audit.add(it) }, AndroidDriveScheduler())
+            browser.openOwnerPage(inputPage)
+        }
+        try {
+            await("drive fixture page") {
+                runCatching { instrumentation.onUi { browser.read() }.get(4, TimeUnit.SECONDS) }
+                    .getOrNull()?.data?.optString("title") == "Drive input fixture"
+            }
+            check(instrumentation.onUi(runner::giveBack))
+            fun perform(vararg steps: DriveStep): List<StepOutcome> =
+                instrumentation.onUi { runner.run(steps.toList()) }.get(35, TimeUnit.SECONDS).map { it.outcome }
+
+            fun applied(step: DriveStep) {
+                val result = perform(step)
+                check(result.single() == StepOutcome.APPLIED) { "${step.kind}: $result" }
+            }
+
+            fun snapshot() = instrumentation.onUi {
+                browser.read(PageRead(PageScope.PAGE))
+            }.get(8, TimeUnit.SECONDS).data
+
+            fun target(page: JSONObject, name: String, text: Boolean = false): JSONObject {
+                val elements = page.getJSONArray("elements")
+                return (0 until elements.length()).map(elements::getJSONObject).first { it.optString("name") == name && (it.optString("role") == "text") == text }
+            }
+
+            fun ref(page: JSONObject, name: String) = ElementRef(page.getString("id"), target(page, name).getString("ref"))
+
+            val first = snapshot()
+            val redacted = instrumentation.onUi {
+                browser.read(PageRead(PageScope.VIEWPORT, screenshot = true))
+            }.get(10, TimeUnit.SECONDS)
+            checkNotNull(redacted.screenshot).let {
+                check(it.width <= 256 && it.height <= 256)
+                it.recycle()
+            }
+            check(!first.toString().contains("OnlyFixtureKnows"))
+            applied(DriveStep.Click(ref(first, "Activate result")))
+            applied(DriveStep.Type(ref(snapshot(), "Shelf"), "Science"))
+
+            val choiceMap = snapshot()
+            val choice = target(choiceMap, "Section").getJSONArray("options").getJSONObject(1)
+            applied(DriveStep.Select(ref(choiceMap, "Section"), ElementRef(choiceMap.getString("id"), choice.getString("ref"))))
+            applied(DriveStep.Check(ref(snapshot(), "Mark fixture")))
+            applied(DriveStep.Download(ref(snapshot(), "Download fixture")))
+            check(downloaded.get(10, TimeUnit.SECONDS) == "lemma-drive-fixture\n")
+            applied(DriveStep.Scroll(ScrollDirection.DOWN))
+            check(target(snapshot(), "Observed 1/1/1/1/1 · Science", text = true).getString("role") == "text")
+            applied(DriveStep.Scroll(ScrollDirection.UP))
+            check(perform(DriveStep.Type(ref(snapshot(), "Sensitive field"), "Refused")) == listOf(StepOutcome.YOUR_TURN))
+            check(instrumentation.onUi { runner.state.mode } == DriveMode.YOUR_TURN)
+            check(instrumentation.onUi(runner::giveBack))
+
+            applied(DriveStep.Navigate(nextPage))
+            applied(DriveStep.Back)
+            applied(DriveStep.Forward)
+            applied(DriveStep.Reload)
+            applied(DriveStep.OpenTab(inputPage))
+            val tabs = instrumentation.onUi(runner::tabs)
+            val owner = tabs.single { !it.openedByChat }
+            val chat = tabs.single { it.openedByChat }
+            check(chat.selected)
+            applied(DriveStep.SwitchTab(owner.id))
+            applied(DriveStep.CloseTab(chat.id))
+            check(instrumentation.onUi(runner::tabs).single().id == owner.id)
+
+            // The same View.dispatch path used by a real pointer pauses an unfinished batch.
+            val pending = instrumentation.onUi {
+                val future = runner.run(listOf(DriveStep.Reload, DriveStep.Back))
+                val time = SystemClock.uptimeMillis()
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL)) {
+                    val event = MotionEvent.obtain(time, time, action, 2f, 2f, 0)
+                    try { view.dispatchTouchEvent(event) } finally { event.recycle() }
+                }
+                future
+            }
+            check(pending.get(5, TimeUnit.SECONDS).map { it.outcome } == listOf(StepOutcome.PAUSED))
+            check(instrumentation.onUi { runner.state.pauseReason } == PauseReason.TOUCH)
+            check(audit.none { it.kind == StepKind.BACK && it.outcome == StepOutcome.PAUSED })
+        } finally {
+            instrumentation.onUi {
+                runner.stop()
+                lifecycle.close()
+                browser.close()
+            }
+        }
+    }
+
+    private fun await(description: String, condition: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 90_000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (condition()) return
+            SystemClock.sleep(100)
+        }
+        error("Timed out waiting for $description")
+    }
+}

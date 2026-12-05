@@ -70,6 +70,14 @@ class PageMapper(
         }
     }
 
+    internal fun input(operation: String, options: JSONObject): CompletableFuture<JSONObject> {
+        val active = port ?: return failed("No active page map")
+        return send(active, "input-$operation", options)
+    }
+
+    internal fun thumbnail(view: GeckoView): CompletableFuture<Bitmap?> =
+        port?.let { capture(it, view) } ?: CompletableFuture.completedFuture(null)
+
     private fun capture(active: WebExtension.Port, view: GeckoView): CompletableFuture<Bitmap?> =
         send(active, "screenshot-mask").thenCompose { before ->
             val plan = before.optJSONObject("data")

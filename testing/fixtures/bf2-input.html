@@ -1,0 +1,32 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drive input fixture</title>
+<style>
+body { margin: 12px; font: 16px system-ui; }
+button, input, select, a { min-height: 32px; }
+main { display: grid; gap: 8px; justify-items: start; }
+</style>
+<main>
+<button id="click">Activate result</button>
+<label>Shelf <input id="plain" name="shelf" type="text"></label>
+<label>Password <input id="secret" name="pass" type="text" autocomplete="current-password" value="OnlyFixtureKnows"></label>
+<label>Section <select id="choice"><option>Red</option><option>Green</option></select></label>
+<label><input id="check" type="checkbox"> Mark fixture</label>
+<a id="file" download href="/bf2-download.txt">Download fixture</a>
+<p id="result">Fixture ready</p>
+</main>
+<div style="height:2200px"></div>
+<p>Bottom of fixture</p>
+<script>
+const state = { click: 0, input: 0, change: 0, check: 0, scroll: 0 };
+const show = () => document.querySelector('#result').textContent = 'Observed ' +
+  [state.click, state.input, state.change, state.check, state.scroll > 0 ? 1 : 0].join('/') +
+  ' · ' + document.querySelector('#plain').value;
+for (const [id, event, key] of [['click','click','click'], ['plain','input','input'], ['choice','change','change'], ['check','change','check']]) {
+  document.querySelector('#' + id).addEventListener(event, event => {
+    if (event.isTrusted) state[key]++;
+    show();
+  });
+}
+window.addEventListener('scroll', event => { if (event.isTrusted) state.scroll++; show(); });
+</script></html>
