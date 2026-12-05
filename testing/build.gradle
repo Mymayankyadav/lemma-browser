@@ -65,6 +65,9 @@ project(':browser-core').plugins.withId('com.android.library') {
         assets.srcDir(rootProject.file('approvals-ui/assets'))
         assets.srcDir(rootProject.file('guard-extension/pagemap'))
     }
+    project(':browser-core').android.sourceSets.debug {
+        java.srcDir(rootProject.file('testing/src/debug/kotlin'))
+    }
 }
 
 project(':browser-core').dependencies {

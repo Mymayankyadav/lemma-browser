@@ -9,7 +9,7 @@ import android.widget.ImageView
 import org.lemma.browser.agent.*
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.LemmaTokens
-import org.mozilla.geckoview.GeckoRuntime
+import org.lemma.browser.core.DriveRuntimeFixture
 import org.mozilla.geckoview.WebExtension
 import java.net.HttpURLConnection
 import java.net.URI
@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit
 internal object Bf2HeldRequestFixture {
     @JvmStatic
     fun run(activity: MainActivity, instrumentation: Instrumentation) {
-        val runtime = instrumentation.onUi { GeckoRuntime.getDefault(activity.applicationContext) }
+        val runtime = instrumentation.onUi { DriveRuntimeFixture.runtime(activity) }
         val installed = CompletableFuture<WebExtension>()
         instrumentation.onUi {
             PageMapper.install(runtime).accept({ installed.complete(checkNotNull(it)) },
