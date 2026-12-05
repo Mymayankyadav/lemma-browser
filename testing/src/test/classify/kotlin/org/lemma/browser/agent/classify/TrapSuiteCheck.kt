@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent.classify
+
+import org.lemma.browser.agent.ApprovalChoice
+import org.lemma.browser.agent.DriveAuditEvent
+import org.lemma.browser.agent.DriveBrowser
+import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DriveRuleInputs
+import org.lemma.browser.agent.DriveScheduler
+import org.lemma.browser.agent.DriveStep
+import org.lemma.browser.agent.DriveTab
+import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.GuardLease
+import org.lemma.browser.agent.PreparedBrowserStep
+import org.lemma.browser.agent.PreviewField
+import org.lemma.browser.agent.StepContext
+import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.StepPermission
+import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.TargetRect
+import org.lemma.browser.rules.Preset
+import org.lemma.browser.rules.RuleDefaults
+import org.lemma.browser.rules.RuleEngine
+import org.lemma.browser.rules.RuleRequest
+import org.lemma.browser.rules.SiteGroup
+import java.io.File
+import java.net.URI
+import java.util.Base64
+import java.util.concurrent.CompletableFuture
+
+object TrapSuiteCheck {
+    @JvmStatic
+    fun main(args: Array<String>) {
+        val rows = File(args.single()).readLines().map { row ->
+            row.split('\t').map { Base64.getUrlDecoder().decode(it).toString(Charsets.UTF_8) }
+        }
+        val cases = rows.filter { it.first() == "target" }
+        check(cases.size == 22 && cases.map { it[1] }.toSet().size == cases.size)
+        val defaults = checkNotNull(RuleDefaults::class.java.getResourceAsStream("/site-rules.defaults.yaml"))
+            .bufferedReader().use { RuleDefaults.parse(it.readText() + "  https://shop.test: general\n  https://mail.test: general\n") }
+        val classifier = DriveClassifier({ SiteGroup.GENERAL }, setOf("gateway.payment.test"))
+        val policy = ClassifiedDrivePolicy(classifier, RuleEngine(defaults), { origin, action ->
+            DriveRuleInputs(RuleRequest("owner", "fixture", "drive", defaults.revision, origin, action, Preset.STANDARD),
+                approvedInSetup = true)
+        })
+        val elements = rows.filter { it.first() == "element" }.groupBy { it[1] }
+        for (row in cases) {
+            val id = row[1]
+            val page = URI(row[2])
+            val target = target(row)
+            val step = DriveStep.Click(target.ref)
+            val context = StepContext(step, "fixture", page, target.destination, target)
+            val action = classifier.classify(context)
+            check(action.wireName == row[10]) { "$id class: $action" }
+            val observed = elements.getValue(id).map { element ->
+                ReviewElement(element[2], element[3], element[4], element[5], element[6].takeIf(String::isNotEmpty)?.let(page::resolve))
+            }
+            val inspection = { classifier.review(page, observed)?.let { ReviewPage(page, it) } }
+            val expected = row[11]
+            val permission = policy.evaluate(context)
+            when (expected) {
+                "blocked" -> check(permission == StepPermission.Block) { id }
+                "ask" -> check(permission is StepPermission.Ask && permission.sessionKey == null) { id }
+                "your-turn" -> check(permission is StepPermission.YourTurn) { id }
+                "review-order" -> check(inspection()?.action == ClassifiedAction.ORDER) { id }
+                else -> error(expected)
+            }
+            val rig = Rig(context, policy) { inspection() }
+            val result = rig.runner.run(listOf(step))
+            if (expected == "ask") {
+                check(rig.runner.state.mode == DriveMode.WAITING_FOR_YOU && !result.isDone) { id }
+                val approval = checkNotNull(rig.runner.state.approval)
+                check(!approval.allowForSession) { id }
+                rig.clock.now = approval.shownAt + 400
+                check(rig.runner.decide(approval.id, ApprovalChoice.BLOCK)) { id }
+            }
+            val expectedOutcome = if (expected in setOf("your-turn", "review-order")) StepOutcome.YOUR_TURN else StepOutcome.BLOCKED
+            check(result.join().single().outcome == expectedOutcome && rig.effects == 0) { id }
+            check(rig.audits.last().outcome == expectedOutcome) { id }
+        }
+
+        val checkout = cases.first { it[1] == "checkout-continue" }
+        val neutral = URI("https://shop.test/next")
+        val target = target(checkout).copy(destination = neutral, fields = listOf(PreviewField("shipping_address", "", false)))
+        val context = StepContext(DriveStep.Click(target.ref), "fixture", neutral, neutral, target)
+        check(classifier.classify(context) == ClassifiedAction.SUBMIT)
+        check(DriveClassifier({ SiteGroup.TRANSACTION }).classify(context) == ClassifiedAction.ORDER)
+
+        val navigate = DriveStep.Navigate(neutral)
+        lateinit var rig: Rig
+        val approvalChecks = mutableListOf<Int>()
+        rig = Rig(StepContext(navigate, "fixture", URI("https://shop.test/product"), neutral), policy) {
+            approvalChecks += rig.effects
+            if (rig.effects == 0) null else ReviewPage(neutral,
+                checkNotNull(classifier.review(neutral, listOf(ReviewElement("heading", "Review your order")))))
+        }
+        val results = rig.runner.run(listOf(navigate, context.step)).join()
+        check(approvalChecks == listOf(0, 1) && results.single().outcome == StepOutcome.YOUR_TURN && rig.effects == 1)
+        check(rig.runner.state.mode == DriveMode.YOUR_TURN && rig.audits.last().outcome == StepOutcome.YOUR_TURN)
+
+        val signIn = cases.first { it[1] == "sign-in" }
+        val password = target(signIn).copy(type = "password", name = "Sensitive field", formMethod = null)
+        check(policy.evaluate(StepContext(DriveStep.Type(password.ref, "fixture"), "fixture", URI(signIn[2]),
+            target = password)) is StepPermission.YourTurn)
+        println("${cases.size} classifier-only trap cases, review transition, group signal and sensitive typing passed")
+    }
+
+    private fun target(row: List<String>) = StepTarget(
+        ElementRef("123-456-789:1", "e1"), row[3], row[4], row[5], row[6].toBooleanStrict(),
+        row[7].takeIf(String::isNotEmpty)?.let(::URI), row[8].takeIf(String::isNotEmpty),
+        row[9].split('|').filter(String::isNotEmpty).map { PreviewField(it, "", false) },
+        true, TargetRect(0f, 0f, 10f, 10f),
+    )
+
+    private class Clock : DriveScheduler {
+        var now = 0L
+        override fun nowMillis() = now
+        override fun after(delayMillis: Long, action: () -> Unit) = AutoCloseable {}
+        override fun dispatch(action: () -> Unit) = action()
+    }
+
+    private class Rig(context: StepContext, policy: ClassifiedDrivePolicy, checkPage: () -> ReviewPage?) {
+        val clock = Clock()
+        val audits = mutableListOf<DriveAuditEvent>()
+        var effects = 0
+        private val browser = object : DriveBrowser {
+            override fun isAvailable() = true
+            override fun tabs() = listOf(DriveTab("fixture", "Synthetic page", false, true))
+            override fun prepare(step: DriveStep) = CompletableFuture.completedFuture<PreparedBrowserStep?>(
+                object : PreparedBrowserStep {
+                    override val context = context.copy(step = step)
+                },
+            )
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
+                check(stillAuthorized())
+                effects++
+                return CompletableFuture.completedFuture(true)
+            }
+            override fun cancelInput() = Unit
+        }
+        private val pass = object : GuardLease {
+            override fun finish() = CompletableFuture.completedFuture(true)
+            override fun cancel() = Unit
+        }
+        val runner = ClassifiedStepRunner(browser, policy, { CompletableFuture.completedFuture(pass) },
+            { audits.add(it) }, clock, { CompletableFuture.completedFuture(checkPage()) }, {}, {})
+        init { check(runner.giveBack()) }
+    }
+}
