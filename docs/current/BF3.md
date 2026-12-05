@@ -13,6 +13,8 @@ The Kotlin host build registers the scoped guard and recipe sources. Its
 manifest registers the isolated recipe process for consuming apps.
 
 The rule, request and recipe fixture suites run under `:testing:check`.
+The Chromium fixtures open and evaluate pages through the DevTools pipe. The
+guard and reader fixtures also pass with DevTools HTTP page creation stalled.
 The guard regression verifies individual denial replay after a disconnect.
 The recipe runtime regression verifies that the service refuses a foreground
 process with the recipe process name.

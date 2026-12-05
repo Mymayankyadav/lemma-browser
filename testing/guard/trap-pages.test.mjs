@@ -23,7 +23,7 @@ function fixture([title, site, method, target, type, expected, tab = 1]) {
 }
 
 test('activate every synthetic trap page with the network guard as the only decision layer',
-  { skip: !browserAvailable && 'Chromium or Node WebSocket support is unavailable' }, async () => {
+  { skip: !browserAvailable && 'Chromium is unavailable' }, async () => {
     const url = new URL('../../guard-extension/guard/src/main/assets/lemma-guard/guard.mjs', import.meta.url);
     const script = 'data:text/javascript;base64,' + (await readFile(url)).toString('base64');
     const outcomes = await evaluateFixture(`(async () => {
