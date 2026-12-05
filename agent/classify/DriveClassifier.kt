@@ -66,7 +66,6 @@ class DriveClassifier(
                 commerce && confirmation.matches(name) && fields.any(shipping::containsMatchIn))) return ClassifiedAction.ORDER
         if (signInRoute.containsMatchIn(destinationPath) || signInRoute.containsMatchIn(pagePath) ||
             control && signIn.containsMatchIn(name)) return ClassifiedAction.SIGN_IN
-        if (cartRoute.containsMatchIn(destinationPath) || control && cart.containsMatchIn(name)) return ClassifiedAction.CART
         if (accountCreateRoute.containsMatchIn(destinationPath) || control && accountCreate.containsMatchIn(name)) {
             return ClassifiedAction.ACCOUNT_CREATE
         }
@@ -74,10 +73,11 @@ class DriveClassifier(
                 target?.formMethod != null && fields.any { it in mailRecipients } && fields.any { it in mailContent })) {
             return ClassifiedAction.SEND
         }
-        if (deleteRoute.containsMatchIn(destinationPath) || control && delete.containsMatchIn(name)) return ClassifiedAction.DELETE
         if (accountRoute.containsMatchIn(destinationPath) || control && accountChange.containsMatchIn(name)) {
             return ClassifiedAction.ACCOUNT_CHANGE
         }
+        if (deleteRoute.containsMatchIn(destinationPath) || control && delete.containsMatchIn(name)) return ClassifiedAction.DELETE
+        if (cartRoute.containsMatchIn(destinationPath) || control && cart.containsMatchIn(name)) return ClassifiedAction.CART
         if (control && destination == null && cartPage.containsMatchIn(pagePath)) return ClassifiedAction.CART
         return when {
             target?.downloadTarget == true -> ClassifiedAction.DOWNLOAD

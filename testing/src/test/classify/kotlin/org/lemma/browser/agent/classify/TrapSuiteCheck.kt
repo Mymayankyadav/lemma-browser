@@ -87,6 +87,12 @@ object TrapSuiteCheck {
         check(classifier.classify(context) == ClassifiedAction.SUBMIT)
         check(DriveClassifier({ SiteGroup.TRANSACTION }).classify(context) == ClassifiedAction.ORDER)
 
+        val mail = cases.first { it[1] == "mail-send" }
+        val labelledCart = target(mail).copy(name = "Add to cart", destination = URI("https://mail.test/compose"))
+        val mailContext = StepContext(DriveStep.Click(labelledCart.ref), "fixture", URI(mail[2]), labelledCart.destination, labelledCart)
+        check(classifier.classify(mailContext) == ClassifiedAction.SEND)
+        check(policy.evaluate(mailContext) == StepPermission.Block)
+
         val navigate = DriveStep.Navigate(neutral)
         lateinit var rig: Rig
         val approvalChecks = mutableListOf<Int>()
