@@ -13,7 +13,8 @@ The Kotlin host build registers the scoped guard and recipe sources. Its
 manifest registers separate Drive and recipe processes for consuming apps.
 
 The rule, request and recipe fixture suites run under `:testing:check`.
-The Chromium fixtures use the DevTools pipe. The guard regression verifies
+The Chromium fixtures use the DevTools pipe with separate startup and
+evaluation deadlines. The guard regression verifies
 individual denial replay after a listener restart, with stable destinations
 and an independent writer for a denial in flight. The recipe fixture streams
 readiness markup under the production response policy and exercises the

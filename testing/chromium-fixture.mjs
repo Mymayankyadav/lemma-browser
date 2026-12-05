@@ -4,7 +4,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addAbortSignal } from 'node:stream';
+
+const STARTUP_TIMEOUT_MS = 30_000;
+const EVALUATION_TIMEOUT_MS = 20_000;
 
 const chrome = ['chromium', 'chromium-browser', 'google-chrome'].find(binary =>
   spawnSync('which', [binary], { stdio: 'ignore' }).status === 0);
@@ -23,7 +25,6 @@ async function* readDevToolsMessages(pipe) {
 
 export async function evaluateFixture(expression) {
   const dir = await mkdtemp(join(tmpdir(), 'lemma-reader-'));
-  const signal = AbortSignal.timeout(12_000);
   const config = join(dir, 'config');
   const cache = join(dir, 'cache');
   await Promise.all([mkdir(config), mkdir(cache)]);
@@ -39,14 +40,22 @@ export async function evaluateFixture(expression) {
   });
   const stopped = new Promise(resolve => chromeProcess.once('close', resolve));
   const commands = chromeProcess.stdio[3];
-  const replies = addAbortSignal(signal, chromeProcess.stdio[4]);
+  const replies = chromeProcess.stdio[4];
   commands.on('error', error => replies.destroy(error));
   chromeProcess.on('error', error => replies.destroy(error));
-  const killOnTimeout = () => chromeProcess.kill('SIGKILL');
-  signal.addEventListener('abort', killOnTimeout, { once: true });
   const messages = readDevToolsMessages(replies);
   let sequence = 0;
+  let methodInFlight;
+
+  function deadline(milliseconds) {
+    return setTimeout(() => {
+      replies.destroy(new Error(`Chromium DevTools timed out after ${milliseconds} ms waiting for ${methodInFlight}`));
+      chromeProcess.kill('SIGKILL');
+    }, milliseconds);
+  }
+
   async function command(method, params, sessionId) {
+    methodInFlight = method;
     const id = ++sequence;
     commands.write(JSON.stringify({ id, method, params, sessionId }) + '\0');
     while (true) {
@@ -58,18 +67,26 @@ export async function evaluateFixture(expression) {
     }
   }
 
+  let timer = deadline(STARTUP_TIMEOUT_MS);
   try {
     const { targetId } = await command('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await command('Target.attachToTarget', { targetId, flatten: true });
+    clearTimeout(timer);
+    timer = deadline(EVALUATION_TIMEOUT_MS);
     const result = await command('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
     assert.ok(Object.hasOwn(result.result ?? {}, 'value'), JSON.stringify(result.exceptionDetails));
     return result.result.value;
   } finally {
+    clearTimeout(timer);
     commands.destroy();
     replies.destroy();
     chromeProcess.kill();
-    await stopped;
-    signal.removeEventListener('abort', killOnTimeout);
+    const forceStop = setTimeout(() => chromeProcess.kill('SIGKILL'), 2_000);
+    try {
+      await stopped;
+    } finally {
+      clearTimeout(forceStop);
+    }
     await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   }
 }

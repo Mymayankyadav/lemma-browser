@@ -70,11 +70,14 @@ def fixtureServerTest = tasks.register('fixtureServerTest', JavaExec) {
     timeout.set(Duration.ofSeconds(20))
 }
 
+// Allow both DevTools deadlines and Chromium cleanup to run before Gradle stops Node.
+def browserFixtureTimeout = Duration.ofSeconds(60)
+
 def networkGuardTest = tasks.register('networkGuardTest', Exec) {
     group = 'verification'
     description = 'Checks the blocking WebExtension listener against synthetic network traps.'
     commandLine 'node', '--test', 'guard/network-guard.test.mjs', 'guard/trap-pages.test.mjs'
-    timeout.set(Duration.ofSeconds(20))
+    timeout.set(browserFixtureTimeout)
 }
 
 def lookupGuardTest = tasks.register('lookupGuardTest', Exec) {
@@ -82,7 +85,7 @@ def lookupGuardTest = tasks.register('lookupGuardTest', Exec) {
     description = 'Checks the GET-only listener and closed lookup schema.'
     commandLine 'node', '--test', 'lookup/lookup-guard.test.mjs', 'lookup/document-reader.test.mjs',
         'lookup/profile-boundary.test.mjs'
-    timeout.set(Duration.ofSeconds(20))
+    timeout.set(browserFixtureTimeout)
 }
 
 def recipeRuntimeTest = tasks.register('recipeRuntimeTest', JavaExec) {
