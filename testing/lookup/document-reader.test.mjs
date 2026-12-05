@@ -51,7 +51,7 @@ async function readFixtures() {
     },
     { first: article, config: { publicReadability: true, timeoutMs: 1000 } },
     { first: article, config: { publicReadability: true, readySelector: '#never-present', timeoutMs: 50 } },
-    { first: '<main>' + fullRow.repeat(20) + '</main>',
+    { repeatedRow: fullRow,
       config: { rowSelector: 'article', fields: linkFields, maxRows: 20, timeoutMs: 1000 } },
   ];
   // Feed HTML to the same parser in two chunks. Only the fixture harness can deliver
@@ -59,7 +59,10 @@ async function readFixtures() {
   return evaluateFixture(`(async () => {
     const read = fixture => new Promise(resolve => {
       document.open();
-      document.write(fixture.first);
+      const html = fixture.repeatedRow
+        ? '<main>' + fixture.repeatedRow.repeat(fixture.config.maxRows) + '</main>'
+        : fixture.first;
+      document.write(html);
       if (!fixture.rest) document.close();
       const location = new URL(${JSON.stringify(documentUrl)});
       const browser = { runtime: { async sendNativeMessage(app, message) {
@@ -82,7 +85,19 @@ async function readFixtures() {
       ${production}
     });
     const outcomes = [];
-    for (const fixture of ${JSON.stringify(cases)}) outcomes.push(await read(fixture));
+    for (const fixture of ${JSON.stringify(cases)}) {
+      const result = await read(fixture);
+      if (fixture.repeatedRow && result.type === 'result') {
+        // Check every full link in Chromium and send the per-field matches over DevTools.
+        const expectedLink = ${JSON.stringify(site + longLink)};
+        const rows = result.rows.map(row => Object.fromEntries(
+          Object.entries(row).map(([name, link]) => [name, link === expectedLink]),
+        ));
+        outcomes.push({ type: result.type, rows, serializedLength: JSON.stringify(result).length });
+      } else {
+        outcomes.push(result);
+      }
+    }
     return outcomes;
   })()`);
 }
@@ -119,12 +134,7 @@ test('the reader returns eight full-length links per row at the 20-row recipe li
     const [, , , result] = await fixtures();
     assert.equal(result.type, 'result');
     assert.equal(result.rows.length, 20);
-    for (const row of result.rows) {
-      assert.equal(Object.keys(row).length, 8);
-      for (const link of Object.values(row)) {
-        assert.ok(link.startsWith(site + '/catalogue/'));
-        assert.equal(link.length, 2048);
-      }
-    }
-    assert.ok(JSON.stringify(result).length > 65_536);
+    const expectedFields = Object.fromEntries(Array.from({ length: 8 }, (_, index) => ['link_' + index, true]));
+    for (const row of result.rows) assert.deepEqual(row, expectedFields);
+    assert.ok(result.serializedLength > 65_536);
   });
