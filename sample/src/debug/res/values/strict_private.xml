@@ -1,0 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <bool name="lemma_strict_private_entry_enabled">true</bool>
+</resources>
