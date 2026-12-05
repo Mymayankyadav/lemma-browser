@@ -13,6 +13,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketException
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -56,12 +57,11 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
     fun testAuditCallbackWaitsForTheReceivingSink() {
         val decision = NetworkDecision("1", "lookup-fixture", "GET", "tab", null, null, true, "lookup-document", 0)
         val failed = CompletableFuture<Unit>()
-        val recorded = CompletableFuture<NetworkDecision>()
-        val acknowledged = CompletableFuture<NetworkDecision>()
+        val recorded = ConcurrentLinkedQueue<NetworkDecision>()
         val failOnce = AtomicBoolean(true)
         val sink = NetworkAudit { event ->
             if (failOnce.getAndSet(false)) error("Synthetic sink failure")
-            recorded.complete(event)
+            recorded.add(event)
         }
         instrumentation.runOnMainSync {
             val receiver = sink.endpoint().remoteAudit()
@@ -70,12 +70,18 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
             }, { failed.complete(Unit) })
         }
         failed.get(10, TimeUnit.SECONDS)
+        val decisions = (1..12).map { decision.copy(requestId = "fixture-get-$it") }
+        val acknowledgements = decisions.map { CompletableFuture<Boolean>() }
         instrumentation.runOnMainSync {
-            sink.endpoint().remoteAudit().record(decision).accept({
-                acknowledged.complete(recorded.getNow(null))
-            }, { acknowledged.completeExceptionally(checkNotNull(it)) })
+            val receiver = sink.endpoint().remoteAudit()
+            for ((index, event) in decisions.withIndex()) {
+                receiver.record(event).accept({
+                    acknowledgements[index].complete(event in recorded)
+                }, { acknowledgements[index].completeExceptionally(checkNotNull(it)) })
+            }
         }
-        assertEquals(decision, acknowledged.get(10, TimeUnit.SECONDS))
+        for (acknowledgement in acknowledgements) assertTrue(acknowledgement.get(10, TimeUnit.SECONDS))
+        assertEquals(decisions.toSet(), recorded.toSet())
     }
 
     fun testGuardOnlyTrapPagesAndNativeLatency() {

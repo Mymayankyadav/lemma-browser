@@ -135,12 +135,12 @@ export function installGuard(api, {
     const key = AUDIT_PREFIX + event.auditId;
     immediateAudits.add(key);
     try {
-      try {
-        await auditStorage.set({ [key]: event });
-      } catch {
-        // The native sink can still receive the denial if local storage is temporarily unavailable.
-      }
-      if (active && await acknowledgedAudit(event, started)) {
+      // Try the receiver even when the local store is slow. A saved record can be replayed
+      // after restart if the receiver is unavailable.
+      const saved = auditStorage.set({ [key]: event }).catch(() => {});
+      const recorded = active && await acknowledgedAudit(event, started);
+      await saved;
+      if (recorded) {
         await auditStorage.remove(key);
         return;
       }
@@ -211,7 +211,16 @@ export function installGuard(api, {
         return acknowledged && scope === active?.scope && !scope.abort.signal.aborted
           ? ALLOW : finish(false, 'audit-unavailable');
       }
-      await reportDenial(message, started);
+      const reporting = reportDenial(message, started);
+      const remaining = HOLD_MS - (now() - started);
+      if (remaining > 0) {
+        let timer;
+        try {
+          await Promise.race([reporting, new Promise(resolve => { timer = setTimeout(resolve, remaining); })]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
       return CANCEL;
     }
 

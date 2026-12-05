@@ -8,8 +8,8 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Parcel
 import android.os.Process
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.FutureTask
-import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import org.mozilla.geckoview.GeckoResult
@@ -38,9 +38,9 @@ internal class GuardChannel(private val receive: (Int, Bundle) -> Bundle?) : Bin
         const val EVALUATE = CLAIM + 1
         private const val DESCRIPTOR = "org.lemma.browser.guard.callback"
         private val workers = ThreadPoolExecutor(
-            0, 4, 15, TimeUnit.SECONDS, SynchronousQueue(),
+            4, 4, 15, TimeUnit.SECONDS, ArrayBlockingQueue(128),
             { work -> Thread(work, "Lemma guard callback").apply { isDaemon = true } },
-        )
+        ).apply { allowCoreThreadTimeOut(true) }
 
         fun call(endpoint: IBinder, code: Int, payload: Bundle): GeckoResult<Bundle> {
             val result = GeckoResult<Bundle>()

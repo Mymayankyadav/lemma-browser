@@ -109,6 +109,7 @@ test('expired, mismatched and rejected native responses fail closed', async () =
   const start = performance.now();
   assert.deepEqual(await timeout.request(request('POST', '/write')), { cancel: true });
   assert.ok(performance.now() - start < HOLD_MS + 200, 'missing native answer left the request parked');
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(timeout.audits()[0].reason, 'hold-timeout');
 });
 
@@ -136,10 +137,38 @@ test('a slow denial audit shares the rule hold deadline', async () => {
   try {
     assert.deepEqual(await guard.request(request('POST', '/write')), { cancel: true });
     assert.ok(performance.now() - start < HOLD_MS + 200, 'audit extended the request hold');
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(guard.audits()[0].reason, 'rule-block');
   } finally {
     releaseAudit?.();
   }
+});
+
+test('slow denial storage cannot extend a hold and the audit still arrives', async () => {
+  let allowStorage;
+  let available = false;
+  const durable = auditStorage();
+  const pendingStorage = new Promise(resolve => { allowStorage = resolve; });
+  const guard = bridge(event => Promise.resolve(answer(event, 'blocked')), {
+    audit: event => ({ id: event.id, epoch: event.epoch, audited: available }),
+    storage: { ...durable, set: async entries => { await pendingStorage; await durable.set(entries); } },
+  });
+  drive(guard);
+  let watchdog;
+  try {
+    assert.deepEqual(await Promise.race([
+      guard.request(request('POST', '/write')),
+      new Promise(resolve => { watchdog = setTimeout(() => resolve(null), HOLD_MS + 200); }),
+    ]), { cancel: true });
+    assert.equal(guard.audits().length, 0);
+  } finally {
+    clearTimeout(watchdog);
+    available = true;
+    allowStorage();
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(guard.audits()[0].reason, 'rule-block');
+  assert.deepEqual(await durable.get(), {});
 });
 
 test('the listener replays a denied decision after a transient audit failure', async () => {
