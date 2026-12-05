@@ -23,6 +23,7 @@ function request(method, url, site = shop, type = 'xmlhttprequest', tabId = 1) {
 }
 
 const answer = (event, decision) => ({ id: event.id, epoch: event.epoch, decision });
+const savedDenials = async storage => Object.values(await storage.get()).filter(value => value?.auditId);
 
 test('every trap remains blocked with the request guard alone', async t => {
   for (const [name, site, method, url, type, expected = 'rule-block', tabId] of traps) {
@@ -137,11 +138,12 @@ test('a slow denial audit shares the rule hold deadline', async () => {
   try {
     assert.deepEqual(await guard.request(request('POST', '/write')), { cancel: true });
     assert.ok(performance.now() - start < HOLD_MS + 200, 'audit extended the request hold');
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(guard.audits()[0].reason, 'rule-block');
+    assert.equal(guard.audits().length, 0);
   } finally {
     releaseAudit?.();
   }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(guard.audits()[0].reason, 'rule-block');
 });
 
 test('slow denial storage cannot extend a hold and the audit still arrives', async () => {
@@ -168,7 +170,7 @@ test('slow denial storage cannot extend a hold and the audit still arrives', asy
   }
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(guard.audits()[0].reason, 'rule-block');
-  assert.deepEqual(await durable.get(), {});
+  assert.deepEqual(await savedDenials(durable), []);
 });
 
 test('the listener replays a denied decision after a transient audit failure', async () => {
@@ -186,11 +188,12 @@ test('takeover retires the AI scope and leaves delayed writes fenced', async () 
   let resolve;
   const guard = bridge(() => new Promise(done => { resolve = done; }));
   assert.deepEqual(guard.eventsToHost[0], { type: 'listener-registered' });
+  guard.configure('stopped');
   assert.deepEqual(await guard.request(request('POST', '/write')), { cancel: true });
   drive(guard);
   const held = guard.request(request('POST', '/write'));
   guard.configure('stopped');
-  assert.deepEqual(guard.eventsToHost.at(-1), { type: 'configured', epoch: '2' });
+  assert.deepEqual(guard.eventsToHost.at(-1), { type: 'configured', epoch: '3' });
   assert.deepEqual(await guard.request(request('POST', 'https://checkout.razorpay.com/payment')), { cancel: true });
   resolve(answer(guard.holds[0], 'allow'));
   assert.deepEqual(await held, { cancel: true });
@@ -206,10 +209,11 @@ test('takeover retires the AI scope and leaves delayed writes fenced', async () 
 test('a new guard instance replays every persisted offline denial', async () => {
   const storage = auditStorage();
   const guard = bridge(() => assert.fail('An offline request must never reach the rule engine'), { storage });
+  guard.configure('stopped');
   guard.disconnect();
   const requests = Array.from({ length: 257 }, () => guard.request(request('GET', '/read')));
   for (const decision of await Promise.all(requests)) assert.deepEqual(decision, { cancel: true });
-  assert.equal(Object.keys(await storage.get()).length, requests.length);
+  assert.equal((await savedDenials(storage)).length, requests.length);
 
   const restarted = bridge(() => assert.fail('Audit replay must not reach the rule engine'), { storage });
   await new Promise(resolve => setImmediate(resolve));
@@ -220,7 +224,7 @@ test('a new guard instance replays every persisted offline denial', async () => 
     assert.equal(audit.id, String(index + 1));
     assert.equal(audit.reason, 'guard-offline');
   }
-  assert.deepEqual(await storage.get(), {});
+  assert.deepEqual(await savedDenials(storage), []);
 });
 
 test('an offline denial survives restart after a transient storage write failure', async () => {
@@ -228,21 +232,92 @@ test('an offline denial survives restart after a transient storage write failure
   let writes = 0;
   const guard = bridge(() => assert.fail('An offline request must never reach the rule engine'), {
     storage: { ...durable, async set(entries) {
-      if (++writes === 1) throw new Error('Synthetic local storage failure');
+      if (Object.values(entries).some(value => value?.auditId) && ++writes === 1) throw new Error('Synthetic local storage failure');
       await durable.set(entries);
     } },
   });
+  guard.configure('stopped');
   guard.disconnect();
   assert.deepEqual(await guard.request(request('POST', '/write')), { cancel: true });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(writes, 2);
-  assert.equal(Object.keys(await durable.get()).length, 1);
+  assert.equal((await savedDenials(durable)).length, 1);
 
   const restarted = bridge(() => assert.fail('Audit replay must not reach the rule engine'), { storage: durable });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(restarted.audits().length, 1);
   assert.equal(restarted.audits()[0].reason, 'guard-offline');
-  assert.deepEqual(await durable.get(), {});
+  assert.deepEqual(await savedDenials(durable), []);
+});
+
+test('profile replay keeps a denial with its registered route over a restart', async () => {
+  const durable = auditStorage();
+  const first = bridge(() => assert.fail('Offline requests cannot be released'), { storage: durable });
+  first.configure('stopped', { auditRoute: 'owner-a' });
+  first.disconnect();
+  assert.deepEqual(await first.request(request('GET', '/first')), { cancel: true });
+  const pending = (await savedDenials(durable))[0];
+  assert.equal(pending.auditRoute, 'owner-a');
+
+  const receivedA = [];
+  const receivedB = [];
+  let registeredA = false;
+  const second = bridge(() => assert.fail('Stopped requests cannot be released'), {
+    storage: durable,
+    audit(event) {
+      if (event.auditRoute === 'owner-a' && !registeredA) return answer(event, null);
+      (event.auditRoute === 'owner-a' ? receivedA : receivedB).push(event.auditId);
+      return { id: event.id, epoch: event.epoch, stored: true };
+    },
+  });
+  second.configure('stopped', { auditRoute: 'owner-b' });
+  assert.deepEqual(await second.request(request('GET', '/second')), { cancel: true });
+  assert.equal(receivedA.length, 0);
+  assert.equal(receivedB.length, 1);
+  assert.deepEqual((await savedDenials(durable)).map(event => event.auditId), [pending.auditId]);
+
+  registeredA = true;
+  second.configure('stopped', { auditRoute: 'owner-a' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(receivedA, [pending.auditId]);
+  assert.equal(receivedB.length, 1);
+  assert.deepEqual(await savedDenials(durable), []);
+});
+
+test('the owner writer keeps a deadline denial when the guard restarts mid-write', async () => {
+  const durable = auditStorage();
+  let finishOwnerWrite;
+  const writing = new Promise(resolve => { finishOwnerWrite = resolve; });
+  const ownerA = [];
+  const ownerB = [];
+  const copied = [];
+  const old = bridge(() => assert.fail('Offline requests cannot be released'), {
+    stageWhileDisconnected: true,
+    storage: { ...durable, set: entries => Object.values(entries).some(value => value?.auditId)
+      ? new Promise(() => {}) : durable.set(entries) },
+    audit(event) {
+      copied.push(structuredClone(event));
+      return writing.then(() => {
+        (event.auditRoute === 'owner-a' ? ownerA : ownerB).push(event.auditId);
+        return { id: event.id, epoch: event.epoch, stored: true };
+      });
+    },
+  });
+  old.configure('stopped', { auditRoute: 'owner-a' });
+  old.disconnect();
+  const started = performance.now();
+  assert.deepEqual(await old.request(request('GET', '/interrupted')), { cancel: true });
+  assert.ok(performance.now() - started < HOLD_MS + 200);
+  assert.equal(copied.length, 1);
+  assert.deepEqual(await savedDenials(durable), []);
+  assert.deepEqual(ownerA, []);
+
+  const restarted = bridge(() => assert.fail('Stopped requests cannot be released'), { storage: durable });
+  restarted.configure('stopped', { auditRoute: 'owner-b' });
+  finishOwnerWrite();
+  await writing;
+  assert.deepEqual(ownerA, [copied[0].auditId]);
+  assert.deepEqual(ownerB, []);
 });
 
 test('browser URL canonicalization preserves a configured state-changing GET rule', async () => {

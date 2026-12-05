@@ -29,12 +29,12 @@ object GuardedDriveEntry {
      */
     @JvmStatic
     fun open(
-        activity: Activity, uri: String, policy: DrivePolicy, audit: NetworkAudit,
+        activity: Activity, uri: String, policy: DrivePolicy, audit: AuditDestination,
         onExit: (DriveExit) -> Unit = {},
     ): AutoCloseable = launch(activity, uri, policy, audit, policy::evaluate, onExit)
 
     internal fun launch(
-        activity: Activity, uri: String, policy: DrivePolicy, audit: NetworkAudit,
+        activity: Activity, uri: String, policy: DrivePolicy, audit: AuditDestination,
         evaluate: (String?, String?, String?) -> Decision, onExit: (DriveExit) -> Unit,
     ): AutoCloseable {
         mainThread()
@@ -53,7 +53,7 @@ object GuardedDriveEntry {
                     putString("uri", uri)
                     putBinder("owner", lease.authority)
                     putBinder("exit", lease.exit.binder)
-                    putBinder("audit", audit.endpoint())
+                    putBundle("audit", audit.endpoint(activity))
                 }))
             } catch (error: RuntimeException) {
                 lease.finish(DriveExit.UNAVAILABLE)

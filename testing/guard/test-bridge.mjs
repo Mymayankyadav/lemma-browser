@@ -22,6 +22,7 @@ export function auditStorage() {
 export function bridge(decide, {
   audit = message => ({ id: message.id, epoch: message.epoch, audited: true }),
   storage = auditStorage(),
+  stageWhileDisconnected = false,
   ...options
 } = {}) {
   const eventsToHost = [];
@@ -29,6 +30,7 @@ export function bridge(decide, {
   const requests = events();
   const headers = events();
   let reconnect;
+  let connected = false;
   const port = {
     onDisconnect: events(),
     onMessage: events(),
@@ -51,14 +53,21 @@ export function bridge(decide, {
     runtime: {
       connectNative: name => {
         assert.equal(name, NATIVE_APP);
+        connected = true;
         return port;
       },
       sendNativeMessage: (name, message) => {
         assert.equal(name, NATIVE_APP);
         if (message.type === 'audit-before-release' || message.type === 'audit-denial') {
+          if (!connected && !stageWhileDisconnected) return Promise.reject(new Error('Native delegate unavailable'));
           const record = reply => {
-            if (reply?.audited) eventsToHost.push({ ...message, type: 'audit' });
-            return reply;
+            if (!reply) return reply;
+            const wire = {
+              ...reply, auditRoute: reply.auditRoute ?? message.auditRoute,
+              stored: reply.stored ?? (!message.allow && reply.audited === true),
+            };
+            if (wire.audited || wire.stored) eventsToHost.push({ ...message, type: 'audit' });
+            return wire;
           };
           const result = audit(message);
           return result instanceof Promise ? result.then(record) : record(result);
@@ -75,10 +84,10 @@ export function bridge(decide, {
     audits: () => eventsToHost.filter(event => event.type === 'audit'),
     request: requests.emit,
     headers: headers.emit,
-    disconnect: () => port.onDisconnect.emit(),
+    disconnect: () => { connected = false; port.onDisconnect.emit(); },
     reconnect: () => reconnect(),
     configure: (mode, fields = {}) => port.onMessage.emit({
-      type: 'configure', mode, epoch: String(++epoch), ...fields,
+      type: 'configure', mode, epoch: String(++epoch), auditRoute: 'fixture', ...fields,
     }),
   };
 }

@@ -15,10 +15,6 @@ import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
 
-internal fun interface GuardAudit {
-    fun record(decision: NetworkDecision): GeckoResult<Unit>
-}
-
 /** Same-app callbacks. The guarded process never makes a blocking IPC call on its UI thread. */
 internal class GuardChannel(private val receive: (Int, Bundle) -> Bundle?) : Binder() {
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
@@ -116,10 +112,6 @@ internal fun NetworkAudit.endpoint(): IBinder {
     }
 }
 
-internal fun IBinder.remoteAudit() = GuardAudit { decision ->
-    GuardChannel.call(this, GuardChannel.RECORD, decision.bundle()).map { Unit }
-}
-
 internal fun NetworkDecision.bundle() = Bundle().apply {
     putString("epoch", epoch)
     putString("requestId", requestId)
@@ -132,7 +124,7 @@ internal fun NetworkDecision.bundle() = Bundle().apply {
     putLong("elapsedMs", elapsedMs)
 }
 
-private fun Bundle.decision() = NetworkDecision(
+internal fun Bundle.decision() = NetworkDecision(
     getString("epoch").orEmpty(), getString("requestId").orEmpty(), getString("method"),
     getString("source").orEmpty(), getString("initiator"), getString("destination"),
     getBoolean("allowed"), getString("reason").orEmpty(), getLong("elapsedMs"),

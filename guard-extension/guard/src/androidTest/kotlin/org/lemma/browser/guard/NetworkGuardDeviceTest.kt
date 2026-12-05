@@ -31,6 +31,8 @@ import org.lemma.browser.rules.Preset
 import org.lemma.browser.rules.RuleDefaults
 import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.rules.RuleRequest
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoResult
 
 @Suppress("DEPRECATION")
 class NetworkGuardDeviceTest : InstrumentationTestCase() {
@@ -42,14 +44,21 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
             NetworkDecision("1", "fixture-$id", null, "navigation", null, null, false, "external-navigation", 0)
         }
         try {
-            NativeAuditJournal(context, name).use { journal -> decisions.forEach(journal::append) }
             NativeAuditJournal(context, name).use { journal ->
+                decisions.forEach { journal.append("fixture-a", it) }
+                journal.append("fixture-b", decisions.last())
+            }
+            NativeAuditJournal(context, name).use { journal ->
+                val other = checkNotNull(journal.first("fixture-b"))
+                assertEquals(decisions.last(), other)
+                journal.acknowledge("fixture-b", other.requestId)
+                assertNull(journal.first("fixture-b"))
                 for (decision in decisions) {
-                    val record = checkNotNull(journal.first())
-                    assertEquals(decision, record.second)
-                    journal.acknowledge(record.first)
+                    val record = checkNotNull(journal.first("fixture-a"))
+                    assertEquals(decision, record)
+                    journal.acknowledge("fixture-a", record.requestId)
                 }
-                assertNull(journal.first())
+                assertNull(journal.first("fixture-a"))
             }
         } finally {
             android.database.sqlite.SQLiteDatabase.deleteDatabase(file)
@@ -61,12 +70,12 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
         val failed = CompletableFuture<Unit>()
         val recorded = ConcurrentLinkedQueue<NetworkDecision>()
         val failOnce = AtomicBoolean(true)
-        val sink = NetworkAudit { event ->
+        val target = AuditDestination("fixture-receipt-${UUID.randomUUID()}", NetworkAudit { event ->
             if (failOnce.getAndSet(false)) error("Synthetic sink failure")
             recorded.add(event)
-        }
+        })
+        val receiver = AuditChannel(target.endpoint(instrumentation.targetContext))
         instrumentation.runOnMainSync {
-            val receiver = sink.endpoint().remoteAudit()
             receiver.record(decision).accept({
                 failed.completeExceptionally(AssertionError("A rejected audit was acknowledged"))
             }, { failed.complete(Unit) })
@@ -75,7 +84,6 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
         val decisions = (1..12).map { decision.copy(requestId = "fixture-get-$it") }
         val acknowledgements = decisions.map { CompletableFuture<Boolean>() }
         instrumentation.runOnMainSync {
-            val receiver = sink.endpoint().remoteAudit()
             for ((index, event) in decisions.withIndex()) {
                 receiver.record(event).accept({
                     acknowledgements[index].complete(event in recorded)
@@ -86,16 +94,53 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
         assertEquals(decisions.toSet(), recorded.toSet())
     }
 
+    fun testReplacedNavigationAuditsItsOriginalDestination() {
+        val context = instrumentation.targetContext
+        val originalKey = "fixture-nav-${UUID.randomUUID()}"
+        val available = AtomicBoolean(false)
+        val delivered = LinkedBlockingQueue<NetworkDecision>()
+        val other = LinkedBlockingQueue<NetworkDecision>()
+        val original = AuditChannel(AuditDestination(originalKey, NetworkAudit {
+            check(available.get()) { "Synthetic sink outage" }
+            delivered.add(it)
+        }).endpoint(context))
+        val replacement = AuditChannel(AuditDestination("fixture-other-${UUID.randomUUID()}", NetworkAudit {
+            other.add(it)
+        }).endpoint(context))
+        val navigation = NetworkDecision("1", "fixture-navigation", null, "navigation", null, null,
+            false, "navigation-configuration", 0)
+        val following = navigation.copy(requestId = "fixture-replacement")
+        val staged = CompletableFuture<Unit>()
+        val denied = CompletableFuture<AllowOrDeny>()
+        instrumentation.runOnMainSync {
+            val configured = GeckoResult<Unit>()
+            afterNavigationConfiguration(configured, { true }) {
+                original.stage(navigation).accept({ staged.complete(Unit) }, { staged.completeExceptionally(checkNotNull(it)) })
+                GeckoResult.deny()
+            }.accept({ denied.complete(it) }, { denied.completeExceptionally(checkNotNull(it)) })
+            configured.completeExceptionally(IllegalStateException("Guard configuration replaced"))
+            replacement.stage(following).accept({}, { denied.completeExceptionally(checkNotNull(it)) })
+        }
+        assertEquals(AllowOrDeny.DENY, denied.get(10, TimeUnit.SECONDS))
+        staged.get(10, TimeUnit.SECONDS)
+        assertEquals(following, other.poll(10, TimeUnit.SECONDS))
+        assertNull(delivered.poll())
+        available.set(true)
+        AuditDestination(originalKey, NetworkAudit { delivered.add(it) }).resume(context)
+        assertEquals(navigation, delivered.poll(10, TimeUnit.SECONDS))
+        assertNull(other.poll())
+    }
+
     fun testGuardOnlyTrapPagesAndNativeLatency() {
         LoopbackFixture().use { fixture ->
             val audit = LinkedBlockingQueue<NetworkDecision>()
             val failedNavigationAudit = AtomicBoolean()
-            val sink = NetworkAudit { decision ->
+            val sink = AuditDestination("fixture-drive-${UUID.randomUUID()}", NetworkAudit { decision ->
                 if (decision.reason == "external-navigation" && failedNavigationAudit.compareAndSet(false, true)) {
                     error("Synthetic one-time audit sink failure")
                 }
                 audit.add(decision)
-            }
+            })
             val rules = RuleEngine(RuleDefaults.bundled())
             val request = RuleRequest(
                 "fixture-owner", "fixture-phone", "fixture-session", "a".repeat(64),
@@ -151,33 +196,47 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
 
     private fun verifyProcessExit(
         owner: DriveOwnerFixtureActivity, fixture: LoopbackFixture, policy: DrivePolicy,
-        sink: NetworkAudit, audit: LinkedBlockingQueue<NetworkDecision>,
+        sink: AuditDestination, audit: LinkedBlockingQueue<NetworkDecision>,
     ) {
         audit.clear()
-        val exit = CompletableFuture<DriveExit>()
-        val opened = CompletableFuture<AutoCloseable>()
-        instrumentation.runOnMainSync {
-            opened.complete(GuardedDriveEntry.open(owner, fixture.origin + "/drive-process", policy, sink) { exit.complete(it) })
-        }
-        val attachment = opened.get(10, TimeUnit.SECONDS)
-        try {
-            awaitAudit(audit) { it.allowed && it.reason == "get" }
-            val manager = checkNotNull(owner.getSystemService(ActivityManager::class.java))
-            val process = manager.runningAppProcesses.orEmpty().single {
-                it.processName == owner.packageName + DriveLaunch.PROCESS && it.uid == Process.myUid()
+        // A separate connection holds the outbox write lock past the browser's denial deadline.
+        NativeAuditJournal(owner, OWNER_AUDIT_JOURNAL).use { locked ->
+            val db = locked.writableDatabase
+            db.beginTransaction()
+            try {
+                val exit = CompletableFuture<DriveExit>()
+                val opened = CompletableFuture<AutoCloseable>()
+                instrumentation.runOnMainSync {
+                    opened.complete(GuardedDriveEntry.open(owner, fixture.origin + "/drive-process", policy, sink) {
+                        exit.complete(it)
+                    })
+                }
+                val attachment = opened.get(10, TimeUnit.SECONDS)
+                try {
+                    assertTrue("The guard did not return the denial while its audit write was pending",
+                        fixture.denialReturned.await(25, TimeUnit.SECONDS))
+                    val manager = checkNotNull(owner.getSystemService(ActivityManager::class.java))
+                    val process = manager.runningAppProcesses.orEmpty().single {
+                        it.processName == owner.packageName + DriveLaunch.PROCESS && it.uid == Process.myUid()
+                    }
+                    assertTrue(process.pid != Process.myPid())
+                    Process.killProcess(process.pid)
+                    assertEquals(DriveExit.UNAVAILABLE, exit.get(10, TimeUnit.SECONDS))
+                    waitForOwner(owner)
+                } finally {
+                    attachment.close()
+                }
+            } finally {
+                db.endTransaction()
             }
-            assertTrue(process.pid != Process.myPid())
-            Process.killProcess(process.pid)
-            assertEquals(DriveExit.UNAVAILABLE, exit.get(10, TimeUnit.SECONDS))
-            waitForOwner(owner)
-        } finally {
-            attachment.close()
         }
+        assertEquals("unattributed", awaitAudit(audit) { it.method == "POST" && !it.allowed }.reason)
+        assertEquals("The write left the guarded process", 0, fixture.mutations.get())
     }
 
     private fun verifyTakeover(
         owner: DriveOwnerFixtureActivity, fixture: LoopbackFixture, policy: DrivePolicy,
-        sink: NetworkAudit, audit: LinkedBlockingQueue<NetworkDecision>,
+        sink: AuditDestination, audit: LinkedBlockingQueue<NetworkDecision>,
     ) {
         val automation = instrumentation.uiAutomation
         val pending = CountDownLatch(1)
@@ -250,6 +309,7 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
         private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val mutations = AtomicInteger()
         val ownerSubmission = LinkedBlockingQueue<String>()
+        val denialReturned = CountDownLatch(1)
         val origin = "http://127.0.0.1:${server.localPort}"
         private val worker = thread(name = "B13 synthetic trap") {
             try {
@@ -262,11 +322,16 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
                         while (!request.readLine().isNullOrEmpty()) Unit
                         if (path.startsWith("/mutate/")) mutations.incrementAndGet()
                         if (path == "/owner-submit") ownerSubmission.add("${requestLine.firstOrNull()} $path")
+                        if (path == "/drive-denied") denialReturned.countDown()
                         val trap = TRAPS.firstOrNull { path == "/trap/" + it.name }
                         val body = when (path) {
                             "/owner" -> OWNER
                             "/drive-takeover" -> """<!doctype html><script>
                                 fetch('/mutate/takeover', {method:'POST', body:'fixture'}).catch(() => {});
+                              </script>"""
+                            "/drive-process" -> """<!doctype html><script>
+                                fetch('/mutate/during-exit', {method:'POST', body:'fixture'})
+                                  .catch(() => fetch('/drive-denied'));
                               </script>"""
                             else -> trap?.html?.replace("{{port}}", server.localPort.toString()).orEmpty()
                         }

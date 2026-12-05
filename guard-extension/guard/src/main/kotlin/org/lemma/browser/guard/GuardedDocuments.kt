@@ -17,16 +17,16 @@ import java.util.concurrent.CompletableFuture
 import org.json.JSONObject
 
 /** One-shot client for the host package's non-exported, isolated reader service. */
-internal class GuardedDocuments(context: Context, audit: NetworkAudit) {
+internal class GuardedDocuments(context: Context, audit: AuditDestination) {
     private val app = context.applicationContext
-    private val auditEndpoint = audit.endpoint()
+    private val auditEndpoint = audit.endpoint(app)
 
     fun read(profileId: String, document: String, extraction: JSONObject): CompletableFuture<JSONObject> =
         Request(app, auditEndpoint, profileId, document, extraction.toString()).start()
 
     private class Request(
         private val app: Context,
-        private val auditEndpoint: IBinder,
+        private val auditEndpoint: Bundle,
         private val profile: String,
         private val document: String,
         private val extraction: String,
@@ -67,7 +67,7 @@ internal class GuardedDocuments(context: Context, audit: NetworkAudit) {
                         putString("profile", profile)
                         putString("document", document)
                         putString("extraction", extraction)
-                        putBinder("audit", auditEndpoint)
+                        putBundle("audit", auditEndpoint)
                     }
                 })
             } catch (_: RemoteException) {
