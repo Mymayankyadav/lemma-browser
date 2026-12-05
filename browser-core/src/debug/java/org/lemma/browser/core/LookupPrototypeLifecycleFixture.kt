@@ -13,16 +13,22 @@ internal class LookupPrototypeLifecycleFixture(context: Context) : ContextWrappe
 
     private val pages = mutableMapOf<String, Page>()
     private val connections = mutableSetOf<ServiceConnection>()
-    private val service = LookupPrototypeService { session, document ->
-        pages[checkNotNull(session.settings.contextId)] = Page(session, document)
-    }
+    private var exitRequests = 0
+    private val processOwner = LookupPrototypeService.ProcessOwner { exitRequests++ }
+    private val service = newService()
+
+    private fun newService(shutdown: (() -> Unit)? = null) =
+        LookupPrototypeService(processOwner, shutdown) { session, document ->
+            pages[checkNotNull(session.settings.contextId)] = Page(session, document)
+        }
 
     override fun getApplicationContext(): Context = this
 
     override fun bindService(intent: Intent, conn: ServiceConnection, flags: Int): Boolean {
         check(intent.action == LookupPrototypeProtocol.ACTION)
+        val binder = checkNotNull(service.onBind(intent))
         check(connections.add(conn))
-        conn.onServiceConnected(checkNotNull(intent.component), service.messageEndpoint)
+        conn.onServiceConnected(checkNotNull(intent.component), binder)
         return true
     }
 
@@ -31,6 +37,27 @@ internal class LookupPrototypeLifecycleFixture(context: Context) : ContextWrappe
     }
 
     fun bindingCount(): Int = connections.size
+
+    fun acceptsBindingAfterServiceRecreation(): Boolean = recreateAfterUnbind(service)
+
+    fun acceptsBindingAfterBootstrapShutdownFailure(): Boolean {
+        var shutdownCalls = 0
+        val bound = recreateAfterUnbind(newService {
+            shutdownCalls++
+            throw UnsatisfiedLinkError("Fixture native shutdown unavailable")
+        })
+        check(shutdownCalls == 1)
+        return bound
+    }
+
+    private fun recreateAfterUnbind(initialService: LookupPrototypeService): Boolean {
+        check(connections.isEmpty())
+        val intent = Intent(LookupPrototypeProtocol.ACTION)
+        checkNotNull(initialService.onBind(intent))
+        initialService.onUnbind(intent)
+        check(exitRequests == 1)
+        return newService().onBind(intent) != null
+    }
 
     fun reportPageStart(profile: String) {
         val page = pages.getValue(profile)

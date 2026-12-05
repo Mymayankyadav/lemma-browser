@@ -1,0 +1,60 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Starting B1 lifecycle fixture</title>
+<h1>B1 passive lifecycle fixture</h1>
+<p>The counters run for up to two minutes while the page is scheduled.</p>
+<output id="counts">Waiting for the first sample</output>
+<script>
+  const start = performance.now();
+  const durationMs = 120000;
+  let ticks = 0;
+  let lastTimerPageMs = -1;
+  let frames = 0;
+  let visibilityChanges = 0;
+  let frame;
+  let timer;
+  let stopped = false;
+  function publish() {
+    const elapsed = Math.floor(performance.now() - start);
+    document.documentElement.style.backgroundColor = ticks % 2 === 0 ? '#2080e0' : '#e08020';
+    document.getElementById('counts').textContent = `${ticks} timer ticks, ${frames} frame callbacks. ${document.visibilityState}.`;
+    document.title = `B1|${elapsed}|${ticks}|${frames}|${document.visibilityState}|${visibilityChanges}|${stopped}|${lastTimerPageMs}`;
+  }
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer);
+    cancelAnimationFrame(frame);
+    publish();
+  }
+  function animate(now) {
+    if (now - start >= durationMs) {
+      stop();
+      return;
+    }
+    frames++;
+    frame = requestAnimationFrame(animate);
+  }
+  timer = setInterval(() => {
+    const elapsed = performance.now() - start;
+    if (elapsed >= durationMs) {
+      stop();
+    } else {
+      ticks++;
+      lastTimerPageMs = Math.floor(elapsed);
+      publish();
+    }
+  }, 250);
+  frame = requestAnimationFrame(animate);
+  document.addEventListener('visibilitychange', () => {
+    if (stopped) return;
+    visibilityChanges++;
+    if (performance.now() - start >= durationMs) stop();
+    else publish();
+  });
+  window.addEventListener('pagehide', stop, {once: true});
+  publish();
+</script>

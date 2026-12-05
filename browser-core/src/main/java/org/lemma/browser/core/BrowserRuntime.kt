@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.core
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Looper
+import android.os.Process
 import java.io.File
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
@@ -15,18 +17,22 @@ import org.mozilla.geckoview.GeckoSessionSettings
 
 /** Sole process owner. Closing a page only closes its session. */
 internal object BrowserRuntime {
-    const val PRIVATE_PROCESS = ":lemma_private"
+    const val PRIVATE_PROCESS = ForegroundProcessRole.PRIVATE_SUFFIX
     private var runtime: GeckoRuntime? = null
 
     fun open(context: Context, profile: BrowserProfile, onTitle: (String) -> Unit): GeckoSession {
-        requireUiThread()
+        requireProfileHost(context, profile)
         val privatePage = profile === BrowserProfile.Private
-        when (profile) {
-            BrowserProfile.Private -> check(isPrivateProcess(context)) { "Strict private browsing requires its own process" }
-            BrowserProfile.Personal -> check(isPersonalProcess(context)) { "Personal browsing requires the foreground host" }
-            else -> error("Expected a foreground profile")
-        }
         val engine = runtime ?: create(context.applicationContext, privatePage).also { runtime = it }
+        if (privatePage) {
+            val settings = engine.settings
+            val policy = settings.contentBlocking
+            if (policy.enhancedTrackingProtectionCategory != ContentBlocking.EtpCategory.STRICT ||
+                !policy.strictSocialTrackingProtection ||
+                settings.allowInsecureConnections != GeckoRuntimeSettings.HTTPS_ONLY ||
+                settings.remoteDebuggingEnabled
+            ) throw StrictPrivatePolicyUnavailable()
+        }
         return GeckoSession(
             GeckoSessionSettings.Builder()
                 .contextId(profile.id)
@@ -47,12 +53,34 @@ internal object BrowserRuntime {
         }
     }
 
-    fun isPrivateProcess(context: Context): Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-            Application.getProcessName() == context.packageName + PRIVATE_PROCESS
+    fun requireProfileHost(context: Context, profile: BrowserProfile) {
+        requireUiThread()
+        when (profile) {
+            BrowserProfile.Private -> check(isPrivateProcess(context)) {
+                "Strict private browsing requires the dedicated host. Use StrictPrivateEntry.openPrivate to launch it."
+            }
+            BrowserProfile.Personal -> check(isPersonalProcess(context)) { "Personal browsing requires the foreground host" }
+            else -> error("Expected a foreground profile")
+        }
+    }
 
-    fun isPersonalProcess(context: Context): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.P || Application.getProcessName() == context.applicationInfo.processName
+    fun isPrivateProcess(context: Context): Boolean = processRole(context) == ForegroundProcessRole.STRICT_PRIVATE
+
+    fun isPersonalProcess(context: Context): Boolean = processRole(context) == ForegroundProcessRole.PERSONAL
+
+    private fun processRole(context: Context): ForegroundProcessRole {
+        val current = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Application.getProcessName()
+        } else {
+            context.getSystemService(ActivityManager::class.java)?.runningAppProcesses?.singleOrNull {
+                it.pid == Process.myPid() && it.uid == Process.myUid()
+            }?.processName
+        }
+        return ForegroundProcessRole.resolve(
+            context.packageName, context.applicationInfo.processName, current,
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
+        )
+    }
 
     fun confirmPrivateFixtureBlock(context: Context, session: GeckoSession, origin: String, onResult: (Boolean) -> Unit) {
         requireUiThread()
@@ -129,3 +157,5 @@ internal object BrowserRuntime {
           toolkit.telemetry.archive.enabled: false
     """.trimIndent()
 }
+
+internal class StrictPrivatePolicyUnavailable : IllegalStateException("Strict private policy is unavailable")

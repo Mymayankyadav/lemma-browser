@@ -21,6 +21,7 @@ class ProfileManager @JvmOverloads constructor(
         onLocation: (String) -> Unit,
     ): BrowserPage = BrowserPage(context, BrowserProfile.Personal, uri, onTitle, onLocation)
 
+    /** Open an embeddable page inside an existing Strict host. Other hosts must use [StrictPrivateEntry]. */
     fun openPrivate(context: Context, uri: String, onTitle: (String) -> Unit): BrowserPage =
         BrowserPage(context, BrowserProfile.Private, uri, onTitle)
 
@@ -28,47 +29,6 @@ class ProfileManager @JvmOverloads constructor(
 
     /** The host calls this on Stop, revocation or loss of foreground authorization. */
     fun stopLookupPrototype() = prototype.stop()
-}
-
-/** The debug fixture host supplies its current authorization and closes on Stop or revocation. */
-fun interface LookupPrototypeGate {
-    fun allows(): Boolean
-}
-
-/** Open a headless fixture in a named AI context. Call on the UI thread. */
-fun interface LookupSessions {
-    /** The returned lease can cancel a pending request. Control requires an OPENED result. */
-    fun open(
-        profileId: String,
-        uri: String,
-        onOpen: LookupPrototypeOpenCallback,
-        onTitle: (String) -> Unit,
-    ): LookupPrototypeSession
-}
-
-/** One terminal result on the UI thread for each request admitted by the host. */
-fun interface LookupPrototypeOpenCallback {
-    fun onResult(result: LookupPrototypeOpenResult)
-}
-
-enum class LookupPrototypeOpenResult {
-    OPENED,
-    AT_CAPACITY,
-    UNAVAILABLE,
-    TIMED_OUT,
-    CANCELLED,
-}
-
-/** Bounded control seam for the approved synthetic prototype. Call on the UI thread. */
-interface LookupPrototypeSession : AutoCloseable {
-    fun attachSyntheticControl(gate: LookupPrototypeGate): LookupPrototypeControl?
-    override fun close()
-}
-
-/** A scoped attachment to one AI page. Closing this handle takes back control. */
-interface LookupPrototypeControl : AutoCloseable {
-    fun followSyntheticTarget(): Boolean
-    override fun close()
 }
 
 internal class BrowserProfile private constructor(val id: String, val isPrivate: Boolean) {

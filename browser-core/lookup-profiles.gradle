@@ -8,8 +8,9 @@ def sourceFiles = { File directory ->
 
 def lookupHost = 'browser-core/src/main/java/org/lemma/browser/core/LookupPrototypeLease.kt'
 def lookupService = 'browser-core/src/debug/java/org/lemma/browser/core/LookupPrototypeService.kt'
-def lookupAdapters = [lookupHost, lookupService]
-def foregroundReference = /\b(?:ProfileManager|BrowserPage|openPersonal|openPrivate|Personal|Private|PERSONAL|PRIVATE|PRIVATE_PROCESS|isPrivateProcess|confirmPrivateFixtureBlock)\b|"(?:personal|private)"/
+def lookupLifecycleFixture = 'browser-core/src/debug/java/org/lemma/browser/core/LookupPrototypeLifecycleFixture.kt'
+def lookupAdapters = [lookupHost, lookupService, lookupLifecycleFixture]
+def foregroundReference = /\b(?:ProfileManager|BrowserPage|StrictPrivateEntry|(?:open|get)?(?:Personal|Private)|PERSONAL|PRIVATE|PRIVATE_PROCESS|isPrivateProcess|confirmPrivateFixtureBlock)\b|"(?:personal|private)"|`(?:personal|private)`/
 def engineReference = /\b(?:BrowserRuntime|GeckoRuntime(?:Settings)?|GeckoSession(?:Settings)?|GeckoView)\b|org\.mozilla\.geckoview\b/
 
 def classify = { String path, String source ->
@@ -20,12 +21,17 @@ def classify = { String path, String source ->
         return 'exclude test'
     }
 
+    // Java translates Unicode escapes before tokenizing identifiers and strings.
+    source = source.replaceAll(/\\u+([0-9a-fA-F]{4})/) { escape, digits ->
+        Character.toString(Integer.parseInt(digits, 16))
+    }
+
     if (path in lookupAdapters) {
         def forbidden = source =~ foregroundReference
         if (forbidden.find()) {
             return "deny ${forbidden.group()}"
         }
-        // Only the process endpoint owns Gecko. The host may check its thread and process.
+        // The host may check its thread and process. The debug adapters can use Gecko.
         def engineUse = path == lookupHost
             ? source.replaceAll(/\bBrowserRuntime\s*\.\s*(?:requireUiThread|isPersonalProcess)\s*(?=\()/, '') =~ engineReference
             : source =~ /\bBrowserRuntime\b/
@@ -36,7 +42,8 @@ def classify = { String path, String source ->
     def packageParts = packageLine.find() ? packageLine.group(1).tokenize('.').collect {
         it.trim().replace('`', '')
     } : []
-    if ((directories + packageParts).any { it == 'lookup' || it == 'lookups' }) {
+    def lookupFile = directories.last().toLowerCase(Locale.ROOT).contains('lookup')
+    if (lookupFile || (directories + packageParts).any { it == 'lookup' || it == 'lookups' }) {
         def forbidden = source =~ /${foregroundReference}|${engineReference}|\bBrowserProfile\b/
         if (forbidden.find()) {
             return "deny ${forbidden.group()}"
@@ -68,15 +75,22 @@ def testLookupProfileLint = tasks.register('testLookupProfileLint') {
         def adapterFixtures = [
             [lookupHost, 'BrowserRuntime.requireUiThread(); BrowserRuntime.isPersonalProcess(context); BrowserProfile.lookup("ai:fixture")', 'allow adapter'],
             [lookupService, 'val session: GeckoSession; val runtime: GeckoRuntime; BrowserProfile.lookup("ai:fixture")', 'allow adapter'],
+            [lookupLifecycleFixture, 'val session: GeckoSession', 'allow adapter'],
             [lookupHost, 'BrowserProfile.Personal', 'deny Personal'],
+            [lookupHost, 'BrowserProfile.Companion.getPersonal()', 'deny getPersonal'],
             [lookupService, 'import example.BrowserProfile.Private as Chosen', 'deny Private'],
+            [lookupService, 'BrowserProfile.Companion.getPrivate()', 'deny getPrivate'],
+            [lookupLifecycleFixture, 'val id = "personal"', 'deny "personal"'],
+            [lookupService, 'val id = `personal`', 'deny `personal`'],
             [lookupHost, 'ProfileManager(context)', 'deny ProfileManager'],
             [lookupService, 'openPrivate(context)', 'deny openPrivate'],
+            [lookupHost, 'import example.StrictPrivateEntry as HostEntry', 'deny StrictPrivateEntry'],
             [lookupHost, 'BrowserRuntime.open(context, profile)', 'deny BrowserRuntime'],
             [lookupService, 'import example.BrowserRuntime as Foreground', 'deny BrowserRuntime'],
             [lookupHost, 'val engine: GeckoRuntime', 'deny GeckoRuntime'],
             [lookupService, 'val id = "personal"', 'deny "personal"'],
             [lookupHost, 'val id = "private"', 'deny "private"'],
+            [lookupService, 'BrowserProfile.lookup("ai:personal")', 'allow adapter'],
             ['browser-core/src/demoRelease/kotlin/lookup/LookupPrototypeService.kt', 'val session: GeckoSession', 'deny GeckoSession'],
         ]
         adapterFixtures.each { path, source, result ->
