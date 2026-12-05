@@ -43,7 +43,11 @@
   let mixedTrusted = 0;
 
   function report() {
+    const viewport = window.visualViewport;
     document.title = 'B3:' + JSON.stringify({
+      width: viewport.width, height: viewport.height,
+      offsetX: viewport.offsetLeft, offsetY: viewport.offsetTop,
+      documentX: window.scrollX, documentY: window.scrollY,
       editorType: editor.type,
       editorFocused: document.activeElement === editor,
       editorInputEvents, shownPasswordInputEvents, usernameInputEvents,
@@ -93,5 +97,8 @@
     mixedTrusted += Number(event.isTrusted);
     report();
   });
+  visualViewport.addEventListener('resize', report);
+  visualViewport.addEventListener('scroll', report);
+  window.addEventListener('scroll', report);
   report();
 </script>

@@ -8,6 +8,7 @@ import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.test.InstrumentationTestRunner
 import android.util.Log
@@ -17,6 +18,7 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -98,7 +100,10 @@ internal class B3OwnerProbe private constructor(
         fun verifyFixture(activity: Activity, instrumentation: Instrumentation) {
             B3OwnerProbe(activity, instrumentation, Site.FIXTURE).useProbe {
                 val initialPort = await("loopback probe", STARTUP_MS) { port }
-                observeFixtureReports()
+                val initialViewport = await("rendered loopback viewport") {
+                    loopbackFixtureState()?.takeIf { it.rendered }?.viewport
+                }
+                val initialViewHeight = instrumentation.onUi { view.height }
                 val typed = measure(Command(Action.TYPE, "#field"))
                 check(typed.trusted > 0 && typed.untrusted == 0 && typed.effect) {
                     val field = instrumentation.onUi { fixtureReport?.optString("value") }
@@ -107,14 +112,15 @@ internal class B3OwnerProbe private constructor(
                 await("fixture independently reports the fixed text") {
                     Unit.takeIf { fixtureReport?.optString("value") == SAMPLE_TEXT }
                 }
+                restoreFixtureViewport(initialViewHeight)
                 // The owner runs each measurement against a fresh page. Reset the fixture after typing.
                 instrumentation.onUi {
                     fixtureReport = null
                     session.reload()
                 }
                 await("fresh loopback probe after typing", STARTUP_MS) { port?.takeIf { it !== initialPort } }
-                await("fixture starts with blue selected first") {
-                    fixtureReport?.takeIf { it.optString("dropdown") == "blue" && it.optInt("dropdownIndex") == 0 }
+                await("fresh fixture at its original viewport with blue selected first") {
+                    loopbackFixtureState()?.takeIf { it.readyForDisclosure(initialViewport) }
                 }
                 verifyLayoutRefusal()
                 for (command in listOf(
@@ -163,6 +169,7 @@ internal class B3OwnerProbe private constructor(
             }
             instrumentation.onUi {
                 attachToView()
+                if (site == Site.FIXTURE) observeFixtureReports()
                 session.webExtensionController.setMessageDelegate(enabled, this, NATIVE_APP)
                 session.loadUri(site.url)
             }
@@ -376,9 +383,11 @@ internal class B3OwnerProbe private constructor(
             fixtureReport = null
             checkNotNull(port).also { session.loadUri(REGRESSION_FIXTURE_URL) }
         }
-        await("regression fixture and probe", STARTUP_MS) {
-            port?.takeIf { it !== previous && fixtureReport?.has("editorType") == true }
+        val initialViewport = await("regression fixture and probe", STARTUP_MS) {
+            val report = fixtureReport?.takeIf { it.has("editorType") }
+            if (port == null || port === previous) null else report?.fixtureViewport()
         }
+        val initialViewHeight = instrumentation.onUi { view.height }
         val truncated = measure(Command(Action.TYPE, "#truncated-text"))
         check(truncated.trusted == 1 && truncated.untrusted == 0 && !truncated.effect) { "Truncated input result: $truncated" }
         val truncatedReport = await("fixture reports its input handler ran") {
@@ -387,6 +396,10 @@ internal class B3OwnerProbe private constructor(
         check(truncatedReport.getString("truncatedValue") == "sample" && truncatedReport.getInt("truncatedTrusted") == 1 &&
             truncatedReport.getBoolean("truncatedFocused") && truncatedReport.getInt("truncatedClicks") == 0) {
             "Expected trusted input in the focused editor without a delivered click"
+        }
+        restoreFixtureViewport(initialViewHeight)
+        await("regression fixture viewport restored after typing") {
+            fixtureReport?.fixtureViewport()?.takeIf { it.matches(initialViewport) }
         }
 
         val reverted = measure(Command(Action.DROPDOWN, "#reverted-dropdown", "Dropdown green"))
@@ -446,11 +459,38 @@ internal class B3OwnerProbe private constructor(
         await("disclosure closed after layout regression") { Unit.takeIf { fixtureReport?.optBoolean("menu") == false } }
     }
 
-    private fun observeFixtureReports() = instrumentation.onUi {
+    private fun observeFixtureReports() {
         session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 if (title?.startsWith("B3:") == true) fixtureReport = JSONObject(title.removePrefix("B3:"))
             }
+        }
+    }
+
+    private fun loopbackFixtureState(): B3FixtureState? {
+        val report = fixtureReport?.takeIf { it.optString("page") == "b3-input" } ?: return null
+        return B3FixtureState(
+            report.getBoolean("rendered"), report.getString("value"),
+            report.getString("dropdown"), report.getInt("dropdownIndex"),
+            report.fixtureViewport(),
+        )
+    }
+
+    private fun JSONObject.fixtureViewport() = B3FixtureViewport(
+        getDouble("width"), getDouble("height"),
+        getDouble("documentX") + getDouble("offsetX"), getDouble("documentY") + getDouble("offsetY"),
+    )
+
+    private fun restoreFixtureViewport(height: Int) {
+        instrumentation.onUi {
+            val keyboard = checkNotNull(activity.getSystemService(InputMethodManager::class.java))
+            keyboard.hideSoftInputFromWindow(view.windowToken, 0)
+        }
+        // A reload can connect the new document before the keyboard animation restores the viewport.
+        await("loopback viewport restored to $height px after dismissing the keyboard") {
+            val keyboardHidden = Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+                view.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == false
+            Unit.takeIf { keyboardHidden && view.height >= height }
         }
     }
 
