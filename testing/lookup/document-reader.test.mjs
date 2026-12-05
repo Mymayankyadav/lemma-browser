@@ -32,7 +32,7 @@ async function readFixture(filename, configuration, prepare = '') {
 }
 
 test('the shipped DOM reader waits for the catalogue and extracts link candidates without following them',
-  { skip: !browserAvailable && 'Chromium or Node WebSocket support is unavailable' }, async () => {
+  { skip: !browserAvailable && 'Chromium is unavailable' }, async () => {
     const result = await readFixture('catalogue.html', {
       readySelector: '#ready', timeoutMs: 1000, rowSelector: '.book', maxRows: 5,
       fields: [
@@ -50,7 +50,7 @@ test('the shipped DOM reader waits for the catalogue and extracts link candidate
   });
 
 test('public readability extracts article text and filters chrome, forms and hidden nodes',
-  { skip: !browserAvailable && 'Chromium or Node WebSocket support is unavailable' }, async () => {
+  { skip: !browserAvailable && 'Chromium is unavailable' }, async () => {
     const result = await readFixture('public-article.html', { publicReadability: true, timeoutMs: 1000 });
     assert.deepEqual(result, {
       type: 'result', rows: [], publicText: 'Reading room The catalogue is available on weekdays.',
@@ -58,7 +58,7 @@ test('public readability extracts article text and filters chrome, forms and hid
   });
 
 test('a missing readiness indicator ends with a timeout and releases no document data',
-  { skip: !browserAvailable && 'Chromium or Node WebSocket support is unavailable' }, async () => {
+  { skip: !browserAvailable && 'Chromium is unavailable' }, async () => {
     const result = await readFixture('public-article.html', {
       publicReadability: true, readySelector: '#never-present', timeoutMs: 50,
     });
