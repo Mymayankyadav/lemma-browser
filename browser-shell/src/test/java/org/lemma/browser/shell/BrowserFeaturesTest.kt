@@ -22,11 +22,11 @@ class BrowserFeaturesTest {
             .newDocumentBuilder().parse(File("src/main/AndroidManifest.xml"))
         val android = "http://schemas.android.com/apk/res/android"
         val services = manifest.getElementsByTagName("service")
-        val types = (0 until services.length).associate { i ->
+        val types = (0 until services.length).map { i ->
             val service = services.item(i) as Element
             assertEquals("false", service.getAttributeNS(android, "exported"))
             service.getAttributeNS(android, "name") to service.getAttributeNS(android, "foregroundServiceType")
-        }
+        }.filter { (_, type) -> type.isNotEmpty() }.toMap()
         assertEquals(mapOf("org.lemma.browser.shell.features.MediaPlaybackService" to "mediaPlayback"), types)
         val permissions = manifest.getElementsByTagName("uses-permission")
         val names = (0 until permissions.length).map { (permissions.item(it) as Element).getAttributeNS(android, "name") }

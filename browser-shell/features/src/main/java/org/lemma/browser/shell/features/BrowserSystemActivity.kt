@@ -19,6 +19,8 @@ import android.os.ResultReceiver
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.view.View
+import android.view.ViewTreeObserver
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -57,9 +59,7 @@ class BrowserSystemActivity : Activity() {
             deliver(resultCode == RESULT_OK)
         } else if (action == Intent.ACTION_OPEN_DOCUMENT_TREE) {
             val tree = selection.singleOrNull()?.takeIf(DocumentsContract::isTreeUri)
-            val granted = tree?.let {
-                runCatching { contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) }.isSuccess
-            } == true
+            val granted = tree != null && BrowserTreeGrants.acquire(this, tree)
             deliver(granted, if (granted) listOfNotNull(tree) else emptyList())
         } else {
             // Gecko's FilePrompt needs readable file paths. SAF providers can serve streams without a path.
@@ -96,11 +96,12 @@ class BrowserSystemActivity : Activity() {
     }
 
     private fun deliver(accepted: Boolean, files: List<Uri> = emptyList()) {
-        intent.getParcelableExtra<ResultReceiver>(RECEIVER)?.send(
+        val recipient = intent.getParcelableExtra<ResultReceiver>(RECEIVER)
+        finish()
+        recipient?.send(
             if (accepted) RESULT_OK else RESULT_CANCELED,
             Bundle().apply { putParcelableArrayList(FILES, ArrayList(files)) },
         )
-        finish()
     }
 
     companion object {
@@ -141,7 +142,8 @@ class BrowserSystemActivity : Activity() {
         private fun start(activity: Activity, request: Intent, result: (Boolean, List<Uri>) -> Unit) {
             val receiver = object : ResultReceiver(Handler(Looper.getMainLooper())) {
                 override fun onReceiveResult(resultCode: Int, data: Bundle?) {
-                    result(resultCode == RESULT_OK, data?.getParcelableArrayList<Uri>(FILES).orEmpty())
+                    val files = data?.getParcelableArrayList<Uri>(FILES).orEmpty()
+                    afterWindowFocus(activity) { ownerVisible -> result(ownerVisible && resultCode == RESULT_OK, files) }
                 }
             }
             try {
@@ -151,6 +153,34 @@ class BrowserSystemActivity : Activity() {
             } catch (_: SecurityException) {
                 result(false, emptyList())
             }
+        }
+
+        private fun afterWindowFocus(activity: Activity, ready: (Boolean) -> Unit) {
+            if (activity.isFinishing || activity.isDestroyed) {
+                ready(false)
+                return
+            }
+            if (activity.hasWindowFocus()) {
+                ready(true)
+                return
+            }
+            val view = activity.window.decorView
+            if (!view.isAttachedToWindow) {
+                ready(false)
+                return
+            }
+            val listener = object : ViewTreeObserver.OnWindowFocusChangeListener, View.OnAttachStateChangeListener {
+                override fun onWindowFocusChanged(focused: Boolean) { if (focused) finish(true) }
+                override fun onViewAttachedToWindow(view: View) = Unit
+                override fun onViewDetachedFromWindow(view: View) = finish(false)
+                private fun finish(visible: Boolean) {
+                    view.viewTreeObserver.removeOnWindowFocusChangeListener(this)
+                    view.removeOnAttachStateChangeListener(this)
+                    ready(visible)
+                }
+            }
+            view.viewTreeObserver.addOnWindowFocusChangeListener(listener)
+            view.addOnAttachStateChangeListener(listener)
         }
 
         private fun browserPermission(value: String): Boolean = when (value) {

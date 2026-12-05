@@ -28,8 +28,9 @@ internal class AppLinks(private val activity: Activity, private val owner: Owner
         val target = if (web) uri else externalTarget(uri) ?: return GeckoResult.fromValue(fallback)
         val intent = Intent(Intent.ACTION_VIEW, target).addCategory(Intent.CATEGORY_BROWSABLE)
         if (target.scheme == "https" || target.scheme == "http") {
-            val app = activity.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
-            if (app == null || app.handleAllWebDataURI || app.activityInfo.packageName == "android") {
+            val flags = PackageManager.MATCH_DEFAULT_ONLY or PackageManager.GET_RESOLVED_FILTER
+            val app = activity.packageManager.resolveActivity(intent, flags)
+            if (app == null || (app.filter?.countDataAuthorities() ?: 0) == 0 || app.activityInfo.packageName == "android") {
                 return GeckoResult.fromValue(fallback)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) intent.addFlags(Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER)

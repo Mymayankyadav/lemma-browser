@@ -18,6 +18,7 @@ import android.webkit.MimeTypeMap
 import android.widget.EditText
 import android.widget.LinearLayout
 import org.lemma.browser.shell.R
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.PromptDelegate
@@ -26,6 +27,7 @@ import org.mozilla.geckoview.GeckoSession.PromptDelegate.BasePrompt
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.ColorPrompt
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.DateTimePrompt
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.FilePrompt
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.FolderUploadPrompt
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse
 import java.io.File
 import java.io.IOException
@@ -165,10 +167,10 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
                     if (request.pending && accepted && selected.isNotEmpty()) {
                         request.finish {
                             try {
+                                val response = prompt.confirm(activity.applicationContext, selected.toTypedArray())
                                 selectedFiles.addAll(selected)
-                                result.complete(prompt.confirm(activity.applicationContext, selected.toTypedArray()))
+                                result.complete(response)
                             } catch (_: SecurityException) {
-                                selectedFiles.removeAll(selected.toSet())
                                 selected.forEach(::releaseSelection)
                                 result.complete(if (prompt.isComplete) null else prompt.dismiss())
                             }
@@ -188,6 +190,20 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
                     .setNegativeButton(android.R.string.cancel, null)
                     .create())
             } else documents()
+        }
+
+    override fun onFolderUploadPrompt(session: GeckoSession, prompt: FolderUploadPrompt): GeckoResult<PromptResponse> =
+        present(prompt) { request, result ->
+            val name = prompt.directoryName.orEmpty().take(160)
+            val message = if (name.isBlank()) activity.getString(R.string.browser_send_folder)
+                else activity.getString(R.string.browser_send_named_folder, name)
+            request.show(AlertDialog.Builder(activity)
+                .setTitle(R.string.browser_share_folder)
+                .setMessage(message)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.browser_share) { _, _ ->
+                    request.finish { result.complete(prompt.confirm(AllowOrDeny.ALLOW)) }
+                }.create())
         }
 
     private fun takePhoto(request: OwnerInteraction.Request, prompt: FilePrompt, result: GeckoResult<PromptResponse>) {
@@ -236,11 +252,11 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
 
     private fun field(hint: Int, variation: Int) = EditText(activity).apply {
         setHint(hint)
+        setSingleLine(true)
         inputType = InputType.TYPE_CLASS_TEXT or variation
         imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         isSaveEnabled = false
-        setSingleLine(true)
     }
 
     fun clearCaptures() {
@@ -254,7 +270,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
         if (uri.scheme == "file") {
             BrowserSystemActivity.removeUpload(uri)
         } else if (uri.scheme == "content") {
-            runCatching { activity.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            runCatching { CameraCaptureProvider.releaseTree(activity.applicationContext, uri) }
         }
     }
 

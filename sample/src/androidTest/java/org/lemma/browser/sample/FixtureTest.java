@@ -188,6 +188,31 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         });
     }
 
+    public void testB9HttpAuthUsesAPasswordField() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9/auth");
+            assertTrue(tabControl("Sign in to this site", false, 10_000));
+            AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
+            assertNotNull(root);
+            ArrayDeque<AccessibilityNodeInfo> nodes = new ArrayDeque<>();
+            nodes.add(root);
+            boolean masked = false;
+            while (!nodes.isEmpty()) {
+                AccessibilityNodeInfo node = nodes.removeFirst();
+                if (node.isPassword() && "android.widget.EditText".contentEquals(node.getClassName())) {
+                    masked = true;
+                    break;
+                }
+                for (int i = 0; i < node.getChildCount(); i++) {
+                    AccessibilityNodeInfo child = node.getChild(i);
+                    if (child != null) nodes.addLast(child);
+                }
+            }
+            assertTrue("The HTTP authentication dialog did not expose a masked field", masked);
+            clickTabControl("Cancel");
+        });
+    }
+
     public void testB10PersonalGeckoViewUsesAndroidAutofill() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             enterAddress(activity, CATALOGUE + "b10-login.html");
