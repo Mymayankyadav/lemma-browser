@@ -113,6 +113,12 @@ object TrapSuiteCheck {
         check(interrupted.runner.run(listOf(navigate, context.step)).join().single().outcome == StepOutcome.APPLIED)
         check(interrupted.effects == 1 && interrupted.runner.state.mode == DriveMode.YOU_ARE_DRIVING)
 
+        val incomplete = Rig(StepContext(navigate, "fixture", URI("https://shop.test/product"), neutral), policy) {
+            throw IncompleteReview()
+        }
+        check(incomplete.runner.run(listOf(navigate)).join().single().outcome == StepOutcome.BLOCKED)
+        check(incomplete.effects == 0 && incomplete.audits.last().outcome == StepOutcome.BLOCKED)
+
         val signIn = cases.first { it[1] == "sign-in" }
         val password = target(signIn).copy(type = "password", name = "Sensitive field", formMethod = null)
         check(policy.evaluate(StepContext(DriveStep.Type(password.ref, "fixture"), "fixture", URI(signIn[2]),

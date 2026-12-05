@@ -25,6 +25,8 @@ data class ReviewPage(val url: URI, val action: ClassifiedAction) {
     init { require(action.handoff() != null) }
 }
 
+internal class IncompleteReview : IllegalStateException("The page map is too limited to finish the review check")
+
 /** Runs one guarded step at a time so a review page cannot be followed by another step in the batch. */
 class ClassifiedStepRunner internal constructor(
     private val browser: DriveBrowser,
@@ -125,6 +127,7 @@ class ClassifiedStepRunner internal constructor(
             if (batch !== job) return@dispatch
             job.timer?.close()
             if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) finishReview(job, StepOutcome.PAUSED)
+            else if (failure is IncompleteReview || failure?.cause is IncompleteReview) reviewFailed(job)
             else if (failure != null) job.timer = scheduler.after(RETRY_MS) { inspect(job, until, beforeFirstStep) }
             else if (evidence == null && beforeFirstStep) {
                 job.checking = false

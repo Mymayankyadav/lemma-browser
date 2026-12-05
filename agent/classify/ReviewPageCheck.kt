@@ -11,6 +11,7 @@ import org.lemma.browser.agent.PageScope
 import org.lemma.browser.agent.StepKind
 import org.json.JSONObject
 import java.net.URI
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 
 /** The Drive host uses this runner with its existing foreground, approval and guard controls. */
@@ -29,9 +30,23 @@ fun ClassifiedDrivePolicy.runner(
 /** Runs on the trusted B12 page-map result for the currently selected Drive document. */
 class ReviewPageCheck(private val classifier: DriveClassifier) {
     fun examine(browser: GeckoDriveBrowser): CompletionStage<ReviewPage?> =
-        browser.read(PageRead(scope = PageScope.PAGE)).thenApply { examine(it.data) }
+        browser.read(PageRead(scope = PageScope.PAGE)).thenCompose { full ->
+            val observed = inspect(full.data)
+            if (observed != null || full.data.opt("truncated") == false) CompletableFuture.completedFuture(observed)
+            else browser.read(PageRead(scope = PageScope.VIEWPORT)).thenApply { visible ->
+                if (full.data.getString("id").substringBefore(':') != visible.data.getString("id").substringBefore(':') ||
+                    full.data.opt("url") != visible.data.opt("url")
+                ) throw IncompleteReview()
+                inspect(visible.data) ?: throw IncompleteReview()
+            }
+        }
 
-    fun examine(page: JSONObject): ReviewPage? {
+    fun examine(page: JSONObject): ReviewPage? = inspect(page) ?: when {
+        page.opt("truncated") == false && page.optString("scope") == "page" -> null
+        else -> throw IncompleteReview()
+    }
+
+    private fun inspect(page: JSONObject): ReviewPage? {
         require(page.opt("untrusted") == true && page.opt("sinceLast") == JSONObject.NULL)
         val url = URI(page.getString("url"))
         val list = page.getJSONArray("elements")
