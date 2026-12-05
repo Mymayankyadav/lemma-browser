@@ -67,4 +67,6 @@ project(':browser-core').plugins.withId('com.android.library') {
     }
 }
 
-project(':browser-core').dependencies.add('api', project(':rules'))
+project(':browser-core').dependencies {
+    api project(':rules')
+}
