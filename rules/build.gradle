@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import groovy.json.JsonSlurper
 import java.time.Duration
 
 apply plugin: 'org.jetbrains.kotlin.jvm'
@@ -23,8 +24,53 @@ def ruleEngineTest = tasks.register('ruleEngineTest', JavaExec) {
     timeout.set(Duration.ofSeconds(30))
 }
 
+def schemaFile = layout.projectDirectory.file('site-rules.schema.json')
+def siteRulesSchemaTest = tasks.register('siteRulesSchemaTest') {
+    group = 'verification'
+    description = 'Checks the site-rules schema policy constraints at every configuration scope.'
+    inputs.file(schemaFile)
+    doLast {
+        def schema = new JsonSlurper().parse(schemaFile.asFile)
+        def defs = schema['$defs']
+        def v2Actions = ['delete', 'account.change', 'secret.fill.code', 'secret.fill.password']
+        def passkeyActions = ['send', 'account.create', 'order'] + v2Actions
+        def ordinaryActions = ['navigate', 'read', 'download', 'field.edit', 'form.submit', 'upload', 'account.sign_in']
+        def fixedActions = ['payment', 'sensitive.input']
+        def table = defs.decisionTable
+
+        assert schema.properties.version.enum == [1, 2]
+        assert schema['if'].properties.version.const == 1
+        assert table.required.toSet() == (ordinaryActions + fixedActions + passkeyActions - v2Actions).toSet()
+        assert table.properties.keySet() == (ordinaryActions + fixedActions + passkeyActions).toSet()
+        assert table.additionalProperties == false
+        assert defs.decision.enum == ['blocked', 'passkey', 'ask-every-time', 'session-only', 'allow']
+        assert defs.passkeyDecision.enum == ['blocked', 'passkey']
+        assert ordinaryActions.every { table.properties[it] == ['$ref': '#/$defs/decision'] }
+        assert fixedActions.every { table.properties[it] == [const: 'blocked'] }
+        assert passkeyActions.every { table.properties[it] == ['$ref': '#/$defs/passkeyDecision'] }
+        assert defs.version1Table.propertyNames == [not: [enum: v2Actions]]
+        assert defs.version1Table.additionalProperties == [not: [const: 'passkey']]
+        assert defs.version2Table.required == v2Actions
+
+        def tableRef = ['$ref': '#/$defs/decisionTable']
+        assert schema.properties.classDefaults == tableRef
+        assert schema.properties.groups.properties == ['reference', 'general', 'transaction'].collectEntries { [(it): tableRef] }
+        assert schema.properties.presets.properties == ['standard', 'read-only'].collectEntries { [(it): tableRef] }
+        ['then': '#/$defs/version1Table', 'else': '#/$defs/version2Table'].each { branch, ref ->
+            def expected = ['$ref': ref]
+            def scopes = schema[branch].properties
+            assert scopes.classDefaults == expected
+            assert scopes.groups == [additionalProperties: expected]
+            assert scopes.presets.patternProperties == ['^': expected]
+        }
+        def readOnly = schema['else'].properties.presets.properties['read-only'].properties
+        assert readOnly == passkeyActions.collectEntries { [(it): [const: 'blocked']] }
+    }
+}
+
 tasks.named('check') {
     dependsOn ruleEngineTest
+    dependsOn siteRulesSchemaTest
 }
 
 // The existing repository verification entry point also checks the pure policy module.

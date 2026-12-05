@@ -112,15 +112,17 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                 "dispatch" -> dispatched.complete(true)
                 "held" -> {
                     val url = uri(message.optString("url"))
-                    val fields = fields(message)
+                    val fields = fields(message, "fields")
+                    val maskedQuery = fields(message, "queryFields")
                     if (id.length !in 1..128 || requestId != null || url == null || fields == null ||
+                        (message.has("queryFields") && maskedQuery == null) ||
                         !runCatching { allowsUri(url) }.getOrDefault(false)
                     ) {
                         lease.cancel()
                         return
                     }
                     requestId = id
-                    lease.hold(context.tabId, message.optString("method"), url, fields).whenComplete { allow, _ ->
+                    lease.hold(context.tabId, message.optString("method"), url, fields, maskedQuery).whenComplete { allow, _ ->
                         post(JSONObject().put("type", "decision").put("requestId", id).put("allow", allow == true))
                         if (allow != true) lease.cancel()
                     }
@@ -261,14 +263,15 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
             }
         }
 
-        private fun fields(message: JSONObject): List<RequestField>? {
-            val fields = message.optJSONArray("fields") ?: return null
+        private fun fields(message: JSONObject, key: String): List<RequestField>? {
+            val fields = message.optJSONArray(key) ?: return null
             if (fields.length() > 40) return null
             return (0 until fields.length()).map { index ->
                 val pair = fields.optJSONArray(index) ?: return null
-                if (pair.length() != 3) return null
+                if (pair.length() !in 3..4) return null
                 val type = PreviewValueType.entries.firstOrNull { it.wireName == pair.opt(2) } ?: return null
-                RequestField(pair.opt(0) as? String ?: return null, pair.opt(1) as? String ?: return null, type)
+                val credential = if (pair.length() == 4) pair.opt(3) as? Boolean ?: return null else false
+                RequestField(pair.opt(0) as? String ?: return null, pair.opt(1) as? String ?: return null, type, credential)
             }
         }
     }

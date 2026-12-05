@@ -3,7 +3,36 @@
 let lemmaNativePort = null;
 let shown = true;
 let canRetry = true;
-let requestToken = null;
+let requestHold = null;
+
+function forgetRequestHold() {
+  clearTimeout(requestHold?.timer);
+  requestHold = null;
+}
+
+function collectRequestSecrets(hold) {
+  const secrets = pagePrivacy.canInspectShadows() && lemmaPageMap.redactionSecrets();
+  if (!secrets) return false;
+  for (const value of secrets) hold.secrets.add(value);
+  return true;
+}
+
+browser.runtime.onMessage.addListener((message, sender) => {
+  if (message?.type !== 'lemma-mask-held' || sender.id !== browser.runtime.id || sender.tab) return undefined;
+  const hold = requestHold;
+  if (!shown || !hold?.clicked || hold.token !== message.token || hold.page !== location.href) return undefined;
+  forgetRequestHold();
+  // Compare here so discovered credential values never have to leave the content script.
+  if (!collectRequestSecrets(hold) || !pagePrivacy.safeUrl(message.url, null, hold.secrets)) return undefined;
+  const matchesSecret = value => {
+    const text = pagePrivacy.plain(value);
+    for (const secret of hold.secrets) if (text.includes(secret)) return true;
+    return false;
+  };
+  return Promise.resolve(message.fields.map(([name, value, type]) => [
+    matchesSecret(name), matchesSecret(value) || type === 'string' && matchesSecret(JSON.parse(value)),
+  ]));
+});
 
 function connectLemmaPage() {
   if (!shown || lemmaNativePort) return;
@@ -19,14 +48,20 @@ function connectLemmaPage() {
       else if (operation === 'capture-begin') data = await lemmaPageCapture.begin(options.crop);
       else if (operation === 'capture-end') data = lemmaPageCapture.end(options.id);
       else if (operation === 'hold-request') {
-        requestToken = options.token;
-        data = await browser.runtime.sendMessage({ type: 'lemma-hold-request', token: requestToken, page: location.href });
+        const hold = { token: options.token, page: location.href, secrets: new Set(), clicked: false };
+        forgetRequestHold();
+        requestHold = collectRequestSecrets(hold) ? hold : null;
+        if (requestHold) hold.timer = setTimeout(forgetRequestHold, 140_000);
+        data = requestHold !== null && await browser.runtime.sendMessage({ type: 'lemma-hold-request', token: hold.token, page: hold.page });
+        if (!data && requestHold === hold) forgetRequestHold();
       } else if (operation.startsWith('input-')) {
-        const token = requestToken;
+        const hold = requestHold;
         data = lemmaPageInput.handle(operation, options, event => {
           if (!shown || lemmaNativePort !== port) return;
-          if (event.event === 'request-click' && token) {
-            void browser.runtime.sendMessage({ type: 'lemma-request-click', token, page: location.href, time: event.time })
+          if (event.event === 'request-click') {
+            if (!hold || requestHold !== hold || hold.page !== location.href || hold.clicked || !collectRequestSecrets(hold)) return;
+            hold.clicked = true;
+            void browser.runtime.sendMessage({ type: 'lemma-request-click', token: hold.token, page: hold.page, time: event.time })
               .catch(() => {});
           } else port.postMessage({ ...event, document: location.href });
         });
@@ -46,6 +81,9 @@ function connectLemmaPage() {
     if (lemmaNativePort !== port) return;
     lemmaPageCapture.clear();
     lemmaPageInput.retire();
+    // Gecko detaches the mapper at navigation start. The verified document can
+    // still screen its assembled form request until it actually leaves.
+    if (!requestHold?.clicked) forgetRequestHold();
     lemmaNativePort = null;
     if (shown && canRetry) {
       canRetry = false;
@@ -60,7 +98,7 @@ window.addEventListener('pagehide', event => {
   lemmaPageMap.retire();
   lemmaPageCapture.clear();
   lemmaPageInput.retire();
-  requestToken = null;
+  forgetRequestHold();
   const port = lemmaNativePort;
   lemmaNativePort = null;
   port?.disconnect();
