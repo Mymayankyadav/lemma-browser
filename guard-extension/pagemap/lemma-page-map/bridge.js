@@ -5,6 +5,11 @@ let shown = true;
 let canRetry = true;
 let requestHold = null;
 
+function forgetRequestHold() {
+  clearTimeout(requestHold?.timer);
+  requestHold = null;
+}
+
 function collectRequestSecrets(hold) {
   const secrets = pagePrivacy.canInspectShadows() && lemmaPageMap.redactionSecrets();
   if (!secrets) return false;
@@ -16,7 +21,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
   if (message?.type !== 'lemma-mask-held' || sender.id !== browser.runtime.id || sender.tab) return undefined;
   const hold = requestHold;
   if (!shown || !hold?.clicked || hold.token !== message.token || hold.page !== location.href) return undefined;
-  requestHold = null;
+  forgetRequestHold();
   // Compare here so discovered credential values never have to leave the content script.
   if (!collectRequestSecrets(hold) || !pagePrivacy.safeUrl(message.url, null, hold.secrets)) return undefined;
   const matchesSecret = value => {
@@ -44,9 +49,11 @@ function connectLemmaPage() {
       else if (operation === 'capture-end') data = lemmaPageCapture.end(options.id);
       else if (operation === 'hold-request') {
         const hold = { token: options.token, page: location.href, secrets: new Set(), clicked: false };
+        forgetRequestHold();
         requestHold = collectRequestSecrets(hold) ? hold : null;
+        if (requestHold) hold.timer = setTimeout(forgetRequestHold, 140_000);
         data = requestHold !== null && await browser.runtime.sendMessage({ type: 'lemma-hold-request', token: hold.token, page: hold.page });
-        if (!data && requestHold === hold) requestHold = null;
+        if (!data && requestHold === hold) forgetRequestHold();
       } else if (operation.startsWith('input-')) {
         const hold = requestHold;
         data = lemmaPageInput.handle(operation, options, event => {
@@ -74,7 +81,9 @@ function connectLemmaPage() {
     if (lemmaNativePort !== port) return;
     lemmaPageCapture.clear();
     lemmaPageInput.retire();
-    requestHold = null;
+    // Gecko detaches the mapper at navigation start. The verified document can
+    // still screen its assembled form request until it actually leaves.
+    if (!requestHold?.clicked) forgetRequestHold();
     lemmaNativePort = null;
     if (shown && canRetry) {
       canRetry = false;
@@ -89,7 +98,7 @@ window.addEventListener('pagehide', event => {
   lemmaPageMap.retire();
   lemmaPageCapture.clear();
   lemmaPageInput.retire();
-  requestHold = null;
+  forgetRequestHold();
   const port = lemmaNativePort;
   lemmaNativePort = null;
   port?.disconnect();

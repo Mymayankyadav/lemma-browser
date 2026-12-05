@@ -9,7 +9,7 @@ const scripts = await Promise.all(['input-boundary.js', 'privacy.js', 'page-map.
   file => readFile(new URL(file, assetRoot), 'utf8'),
 ));
 const mockPort = `
-  let listener, response, inspectHeld, requestClick;
+  let listener, response, inspectHeld, requestClick, disconnectMapper;
   const closedRoots = new WeakMap();
   const browser = { dom: { openOrClosedShadowRoot: node => closedRoots.get(node) }, runtime: {
     id: 'fixture-extension', onMessage: { addListener(callback) { inspectHeld = callback; } },
@@ -20,7 +20,8 @@ const mockPort = `
     connectNative(app) {
       if (app !== 'lemma.page_map') throw new Error('Bad channel');
       return { onMessage: { addListener(callback) { listener = callback; } },
-        onDisconnect: { addListener() {} }, postMessage(value) { response = value; }, disconnect() {} };
+        onDisconnect: { addListener(callback) { disconnectMapper = callback; } },
+        postMessage(value) { response = value; }, disconnect() {} };
     },
   } };
   function call(operation, options) {
@@ -448,6 +449,7 @@ test('the trusted request bridge marks known credential values in the assembled 
   await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', x, y, clickCount: 1 });
   await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x, y, clickCount: 1 });
   assert.equal(await browser.evaluate('requestClick.token', true), token);
+  await browser.evaluate('disconnectMapper()', true);
   assert.equal(await inspect('stale-token'), undefined);
   assert.equal(await inspect(token, { id: 'fixture-extension', tab: { id: 17 } }), undefined);
   assert.deepEqual(await inspect(token), [[false, true], [false, true], [true, false], [false, false]]);
