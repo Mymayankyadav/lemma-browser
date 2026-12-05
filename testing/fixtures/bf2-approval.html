@@ -5,8 +5,10 @@
   button { display: block; min-height: 38px; margin-bottom: 8px; }
   #category { position: fixed; right: 12px; bottom: 12px; margin: 0; contain: paint; overflow: clip; }
   #category::before { content: '✦ '; visibility: visible !important; }
+  #category span { animation: category-fade 15s infinite alternate; }
+  @keyframes category-fade { from { opacity: 1; } to { opacity: .6; } }
 </style>
-<h1>Catalogue actions</h1><h2 id="category">Library</h2>
+<h1>Catalogue actions</h1><h2 id="category"><span>Library</span></h2>
 <button type="button" data-operation="allow">Send approved fixture</button>
 <button type="button" data-operation="allow-string">Send approved string fixture</button>
 <button type="button" data-operation="block">Send blocked fixture</button>

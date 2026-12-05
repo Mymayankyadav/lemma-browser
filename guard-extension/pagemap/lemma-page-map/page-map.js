@@ -724,6 +724,32 @@ const lemmaPageMap = (() => {
       }
       return false;
     };
+    const animations = document.getAnimations().filter(animation => animation.pending || animation.playState === 'running');
+    const moving = new Set(animations.map(animation => animation.effect?.target));
+    for (const animation of animations) {
+      const effect = animation.effect;
+      // An opacity change cannot move the paint container or affect its layout.
+      // Other motion needs a stable frame before a capture can be proved.
+      if (!clip || effect?.target?.nodeType !== Node.ELEMENT_NODE || effect.pseudoElement || !effect.getKeyframes ||
+          !effect.getKeyframes().every(frame => Object.keys(frame).every(key =>
+            ['opacity', 'offset', 'computedOffset', 'easing', 'composite'].includes(key)))) return null;
+      let contained = false;
+      for (let boundary = parentOf(effect.target); boundary; boundary = parentOf(boundary)) {
+        if (!paintContainedOutsideCrop(boundary, [], clip, view) || unboundedInk(boundary)) continue;
+        let staticBoundary = true;
+        for (let ancestor = boundary; ancestor; ancestor = parentOf(ancestor)) {
+          if (moving.has(ancestor)) {
+            staticBoundary = false;
+            break;
+          }
+        }
+        if (staticBoundary) {
+          contained = true;
+          break;
+        }
+      }
+      if (!contained) return null;
+    }
     for (const { node, frames, role, sensitive, privateInk } of nodes) {
       const text = node.nodeType === Node.TEXT_NODE;
       if (!text && hasGeneratedInk(node) &&

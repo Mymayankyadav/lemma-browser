@@ -16,7 +16,6 @@ const lemmaPageCapture = (() => {
 
   function stable(token) {
     return active === token && token.overlay.isConnected &&
-      !document.getAnimations().some(animation => animation.pending || animation.playState === 'running') &&
       JSON.stringify(lemmaPageMap.screenshotMask(token.crop)) === token.plan;
   }
 
@@ -49,8 +48,7 @@ const lemmaPageCapture = (() => {
     clear();
     const styles = crop ? prepareCropStyles() : [];
     const plan = lemmaPageMap.screenshotMask(crop);
-    if (!plan || plan.rectangles.length > 1023 ||
-        document.getAnimations().some(animation => animation.pending || animation.playState === 'running')) {
+    if (!plan || plan.rectangles.length > 1023) {
       styles.forEach(style => style.remove());
       return null;
     }
@@ -95,9 +93,12 @@ const lemmaPageCapture = (() => {
     };
     observe(document);
     const options = { capture: true, signal: listeners.signal };
-    for (const event of ['scroll', 'resize', 'input', 'change', 'pointerdown', 'keydown', 'animationstart', 'transitionrun']) {
+    for (const event of ['scroll', 'resize', 'input', 'change', 'pointerdown', 'keydown']) {
       window.addEventListener(event, clear, options);
     }
+    const checkMotion = () => { if (!stable(token)) clear(); };
+    window.addEventListener('animationstart', checkMotion, options);
+    window.addEventListener('transitionrun', checkMotion, options);
     window.visualViewport.addEventListener('resize', clear, options);
     window.visualViewport.addEventListener('scroll', clear, options);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
