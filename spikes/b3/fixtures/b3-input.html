@@ -57,7 +57,7 @@
       taps: Number(els.target.dataset.clicks), windowClicks: Number(els['window-control'].dataset.clicks),
       focus: document.activeElement.id, value: els.field.value,
       menu: els.menu.open, choice: els.choices.querySelector(':checked').value,
-      dropdown: els.dropdown.value, dropdownChanges, scroll: els.scroll.scrollTop
+      dropdown: els.dropdown.value, dropdownIndex: els.dropdown.selectedIndex, dropdownChanges, scroll: els.scroll.scrollTop
     };
   }
   function report() {
@@ -105,6 +105,11 @@
   els.disclosure.addEventListener('click', event => observe('menu', event));
   els.choices.addEventListener('change', event => observe('select', event));
   els.dropdown.addEventListener('change', event => {
+    if (event.isTrusted && els.dropdown.value === 'green') {
+      const choice = els.dropdown.selectedOptions[0];
+      els.dropdown.prepend(choice);
+      choice.selected = true;
+    }
     dropdownChanges++;
     observe('dropdown', event);
   });

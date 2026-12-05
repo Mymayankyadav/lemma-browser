@@ -14,6 +14,7 @@ import android.util.Log
 import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.inputmethod.InputMethodManager
@@ -30,8 +31,10 @@ import org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 /** One explicitly armed measurement in a private, instrumentation-owned Gecko session. */
@@ -48,7 +51,7 @@ internal class B3OwnerProbe private constructor(
         FIXTURE("http://127.0.0.1:8765/b3-input.html");
 
         fun includes(url: String): Boolean {
-            if (this == FIXTURE) return url == this.url
+            if (this == FIXTURE) return url == this.url || url == REGRESSION_FIXTURE_URL
             val uri = Uri.parse(url)
             return uri.scheme == "https" && uri.encodedAuthority in hosts
         }
@@ -58,11 +61,16 @@ internal class B3OwnerProbe private constructor(
 
     private data class Command(val action: Action, val selector: String, val option: String? = null)
 
+    private class MeasurementRefused(message: String) : IllegalStateException(message)
+
     companion object {
         private const val TAG = "LemmaB3"
         private const val NATIVE_APP = "lemma.b3_probe"
         private const val EXTENSION_ID = "b3-probe@lemma.invalid"
         private const val SAMPLE_TEXT = "sample green"
+        private const val REGRESSION_FIXTURE_URL = "http://127.0.0.1:8765/b3-probe-regressions.html"
+        private const val EDITOR_CHANGED = "The selected editor is no longer eligible for typing"
+        private const val SINGLE_GESTURE_REQUIRED = "Measurement requires exactly one matching native touch gesture"
         private const val WAIT_MS = 15_000L
         private const val STARTUP_MS = 180_000L
         private const val OWNER_WAIT_MS = 300_000L
@@ -106,6 +114,9 @@ internal class B3OwnerProbe private constructor(
                     session.reload()
                 }
                 await("fresh loopback probe after typing", STARTUP_MS) { port?.takeIf { it !== initialPort } }
+                await("fixture starts with blue selected first") {
+                    fixtureReport?.takeIf { it.optString("dropdown") == "blue" && it.optInt("dropdownIndex") == 0 }
+                }
                 verifyLayoutRefusal()
                 for (command in listOf(
                     Command(Action.TAP, "#target"),
@@ -118,6 +129,10 @@ internal class B3OwnerProbe private constructor(
                         "Unexpected loopback probe result for ${command.action}: $observed"
                     }
                 }
+                await("fixture reports green moved to the original index") {
+                    fixtureReport?.takeIf { it.optString("dropdown") == "green" && it.optInt("dropdownIndex") == 0 }
+                }
+                verifyRegressions()
             }
         }
     }
@@ -130,10 +145,11 @@ internal class B3OwnerProbe private constructor(
     private var pageUrl: String? = null
     private var sequence = 0
     private var preparation: JSONObject? = null
-    private var onValidation: ((JSONObject) -> Unit)? = null
-    private var observation: Observation? = null
-    private var pointerStarted = false
-    private var fieldFocused = false
+    private var onProbeReply: ((JSONObject) -> Unit)? = null
+    private var eventSeen = false
+    private var editorTapped = false
+    private var editorAuthorized = false
+    private val textCommits = AtomicInteger()
     private var awaitingOwner = false
     private var fixtureReport: JSONObject? = null
 
@@ -242,10 +258,10 @@ internal class B3OwnerProbe private constructor(
         if (port !== this.port || data.optInt("request") != sequence) return
         when (data.optString("kind")) {
             "ready", "refused" -> preparation = data
-            "validated", "invalidated" -> onValidation?.invoke(data)
-            "observed" -> observation = Observation(data.getInt("trusted"), data.getInt("untrusted"), data.getBoolean("effect"))
-            "pointer-started" -> pointerStarted = true
-            "focus" -> fieldFocused = data.getBoolean("focused")
+            "validated", "invalidated", "editor-checked", "result" -> onProbeReply?.invoke(data)
+            "observed" -> eventSeen = true
+            "editor-tapped" -> editorTapped = true
+            "editor-invalidated" -> editorAuthorized = false
         }
     }
 
@@ -286,21 +302,21 @@ internal class B3OwnerProbe private constructor(
 
     private fun prepare(command: Command): Prepared {
         val active = instrumentation.onUi {
-            observation = null
+            eventSeen = false
             preparation = null
-            pointerStarted = false
-            fieldFocused = false
+            editorTapped = false
+            editorAuthorized = false
             val active = checkNotNull(port) { "The measurement page is not open" }
             active.postMessage(JSONObject().put("request", ++sequence)
-                .put("action", command.action.name.lowercase()).put("selector", command.selector))
+                .put("action", command.action.name.lowercase()).put("selector", command.selector).put("option", command.option))
             active
         }
         val prepared = await("geometry from the measurement page") { preparation }
-        check(prepared.getString("kind") == "ready") { prepared.getString("reason") }
+        if (prepared.getString("kind") != "ready") throw MeasurementRefused(prepared.getString("reason"))
         return Prepared(active, await("current target in the owned view") { resolve(active, prepared) })
     }
 
-    private fun measure(command: Command): Observation {
+    private fun measure(command: Command, afterGesture: ((Gesture) -> Unit)? = null): Observation {
         val prepared = prepare(command)
         val active = prepared.port
         val touches = instrumentation.onUi { B3TouchFixture(view) }
@@ -312,24 +328,23 @@ internal class B3OwnerProbe private constructor(
             } else {
                 finishGesture(command, prepared, touches, gesture)
             }
+            afterGesture?.invoke(gesture)
             val timeout = if (command.action == Action.PHYSICAL && site != Site.FIXTURE) OWNER_WAIT_MS else WAIT_MS
             try {
-                await("${command.action.name.lowercase()} event", timeout) {
-                    observation?.takeIf { command.action != Action.TYPE || it.effect }
-                }
-                // Let the remaining events from the same gesture reach the probe.
+                await("${command.action.name.lowercase()} event", timeout) { Unit.takeIf { eventSeen } }
+                // Let the page finish processing input before requesting its final state.
                 SystemClock.sleep(400)
             } catch (_: TimeoutException) {
                 // An action without a matching DOM event is an observation too.
             }
-            return instrumentation.onUi {
-                val deliveries = touches.since(0)
+            return requestProbe(active, "finalize") { result ->
+                check(result.getString("kind") == "result")
                 val marked = command.action != Action.PHYSICAL
-                val down = deliveries.firstOrNull { it.action == MotionEvent.ACTION_DOWN && it.marked == marked &&
-                    it.touchscreen && prepared.local.contains(it.local.x, it.local.y) }
-                check(down != null && deliveries.any { it.action == MotionEvent.ACTION_UP && it.marked == marked &&
-                    it.touchscreen && it.downTime == down.downTime }) { "No matching native touch reached the owned view" }
-                (observation ?: Observation(0, 0, false)).also {
+                val expectedDownTime = gesture.downTime.takeIf { marked }
+                if (!touches.observedSingleGesture(marked, prepared.local, expectedDownTime)) {
+                    throw MeasurementRefused(SINGLE_GESTURE_REQUIRED)
+                }
+                Observation(result.getInt("trusted"), result.getInt("untrusted"), result.getBoolean("effect")).also {
                     Log.i(TAG, "site=${site.name} action=${command.action} trusted=${it.trusted} " +
                         "untrusted=${it.untrusted} effect=${it.effect} marked=$marked")
                 }
@@ -338,8 +353,62 @@ internal class B3OwnerProbe private constructor(
             instrumentation.onUi {
                 session.promptDelegate = null
                 touches.close()
-                if (port === active) active.postMessage(JSONObject().put("action", "stop").put("request", ++sequence))
+                editorAuthorized = false
+                if (port === active) active.postMessage(JSONObject().put("action", "stop").put("request", sequence))
+                sequence++
             }
+        }
+    }
+
+    private fun verifyRegressions() {
+        val previous = instrumentation.onUi {
+            fixtureReport = null
+            checkNotNull(port).also { session.loadUri(REGRESSION_FIXTURE_URL) }
+        }
+        await("regression fixture and probe", STARTUP_MS) {
+            port?.takeIf { it !== previous && fixtureReport?.has("editorType") == true }
+        }
+        val truncated = measure(Command(Action.TYPE, "#truncated-text"))
+        check(truncated.trusted == 1 && truncated.untrusted == 0 && !truncated.effect) { "Truncated input result: $truncated" }
+        val truncatedReport = await("fixture reports its input handler ran") {
+            fixtureReport?.takeIf { it.getInt("truncatedInputEvents") > 0 }
+        }
+        check(truncatedReport.getString("truncatedValue") == "sample" && truncatedReport.getInt("truncatedTrusted") == 1)
+
+        val reverted = measure(Command(Action.DROPDOWN, "#reverted-dropdown", "Dropdown green"))
+        check(reverted.trusted == 1 && reverted.untrusted == 0 && !reverted.effect) { "Reverted choice result: $reverted" }
+        val dropdownReport = await("fixture reports its choice handler ran") {
+            fixtureReport?.takeIf { it.getInt("dropdownChanges") > 0 }
+        }
+        check(dropdownReport.getString("dropdown") == "blue" && dropdownReport.getInt("dropdownTrusted") == 1)
+
+        verifyRefused(SINGLE_GESTURE_REQUIRED) {
+            measure(Command(Action.TAP, "#mixed-target")) { gesture ->
+                await("first fixture click") { Unit.takeIf { fixtureReport?.optInt("mixedTrusted") == 1 } }
+                SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout().toLong())
+                sendFixtureWindowTap(SystemClock.uptimeMillis(), gesture.start)
+                await("both fixture clicks") { Unit.takeIf { fixtureReport?.optInt("mixedTrusted") == 2 } }
+            }
+        }
+
+        val before = textCommits.get()
+        verifyRefused("the selector did not match a supported control") { measure(Command(Action.TYPE, "#revealed-editor")) }
+        verifyRefused("the selector did not match a supported control") { measure(Command(Action.TYPE, "#account-entry")) }
+        verifyRefused(EDITOR_CHANGED) { measure(Command(Action.TYPE, "#changing-editor")) }
+        val editorReport = await("fixture reports the focused field changed to URL") {
+            fixtureReport?.takeIf { it.getBoolean("editorFocused") && it.getString("editorType") == "url" }
+        }
+        check(textCommits.get() == before && editorReport.getInt("editorInputEvents") == 0 &&
+            editorReport.getInt("shownPasswordInputEvents") == 0 && editorReport.getInt("usernameInputEvents") == 0) {
+            "A refused editor received a text commit"
+        }
+    }
+
+    private fun verifyRefused(reason: String, measure: () -> Observation) {
+        try {
+            error("Expected a refused measurement, observed ${measure()}")
+        } catch (refused: MeasurementRefused) {
+            check(refused.message == reason) { "Expected '$reason', observed '${refused.message}'" }
         }
     }
 
@@ -399,36 +468,18 @@ internal class B3OwnerProbe private constructor(
 
     private fun beginGesture(command: Command, prepared: Prepared, touches: B3TouchFixture): Gesture? {
         val active = prepared.port
-        val reply = CompletableFuture<Gesture?>()
-        val deadline = SystemClock.elapsedRealtime() + WAIT_MS
         instrumentation.onUi {
             check(viewReady(active)) { "The measurement page changed before input" }
             view.requestFocus()
-            onValidation = validate@{ measurement ->
-                onValidation = null
-                if (reply.isDone || SystemClock.elapsedRealtime() >= deadline) return@validate
-                try {
-                    val local = if (measurement.getString("kind") == "validated") resolve(active, measurement) else null
-                    val gesture = if (local == null || local != prepared.local) null else {
-                        fieldFocused = measurement.getBoolean("focused")
-                        val y = if (command.action == Action.SCROLL) local.top + local.height() * 0.8f else local.centerY()
-                        val down = Gesture(SystemClock.uptimeMillis(), PointF(local.centerX(), y), measurement)
-                        if (command.action == Action.DROPDOWN) installChoiceDelegate(command, active)
-                        if (command.action != Action.PHYSICAL) touches.dispatch(down.downTime, MotionEvent.ACTION_DOWN, down.start)
-                        down
-                    }
-                    reply.complete(gesture)
-                } catch (failure: Exception) {
-                    reply.completeExceptionally(failure)
-                }
-            }
-            active.postMessage(JSONObject().put("request", sequence).put("action", "validate"))
         }
-        return try {
-            reply.get(WAIT_MS, TimeUnit.MILLISECONDS)
-        } finally {
-            reply.cancel(false)
-            instrumentation.onUi { onValidation = null }
+        return requestProbe(active, "validate") { measurement ->
+            val local = if (measurement.getString("kind") == "validated") resolve(active, measurement) else null
+            if (local == null || local != prepared.local) return@requestProbe null
+            val y = if (command.action == Action.SCROLL) local.top + local.height() * 0.8f else local.centerY()
+            val down = Gesture(SystemClock.uptimeMillis(), PointF(local.centerX(), y), measurement)
+            if (command.action == Action.DROPDOWN) installChoiceDelegate(command, active)
+            if (command.action != Action.PHYSICAL) touches.dispatch(down.downTime, MotionEvent.ACTION_DOWN, down.start)
+            down
         }
     }
 
@@ -465,19 +516,38 @@ internal class B3OwnerProbe private constructor(
             throw failure
         }
         if (command.action == Action.TYPE) {
-            val keyboard = checkNotNull(activity.getSystemService(InputMethodManager::class.java))
-            val commit = await("selected editor focus") {
-                view.queueText(instrumentation, SAMPLE_TEXT) {
-                    pointerStarted && fieldFocused && viewReady(active) && view.isFocused &&
-                        keyboard.isActive(view) && keyboard.isAcceptingText
+            commitEditor(prepared, touches, downTime)
+        }
+    }
+
+    private fun commitEditor(prepared: Prepared, touches: B3TouchFixture, downTime: Long) {
+        val active = prepared.port
+        val keyboard = checkNotNull(activity.getSystemService(InputMethodManager::class.java))
+        await("selected editor's click") { Unit.takeIf { editorTapped } }
+        val deadline = SystemClock.elapsedRealtime() + WAIT_MS
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val commit = requestProbe(active, "authorize-editor", maxOf(1L, deadline - SystemClock.elapsedRealtime())) { answer ->
+                editorAuthorized = answer.getString("kind") == "editor-checked" && answer.getBoolean("allowed")
+                if (!editorAuthorized) throw MeasurementRefused(EDITOR_CHANGED)
+                if (!touches.observedSingleGesture(true, prepared.local, downTime)) {
+                    throw MeasurementRefused(SINGLE_GESTURE_REQUIRED)
+                }
+                view.queueText(instrumentation, SAMPLE_TEXT, editorFocused = {
+                    editorAuthorized && viewReady(active) && view.isFocused && keyboard.isActive(view) &&
+                        keyboard.isAcceptingText && touches.observedSingleGesture(true, prepared.local, downTime)
+                }, beforeCommit = { textCommits.incrementAndGet() })
+            }
+            if (commit != null) {
+                try {
+                    if (!commit.get(5, TimeUnit.SECONDS)) throw MeasurementRefused(EDITOR_CHANGED)
+                    return
+                } finally {
+                    commit.cancel(false)
                 }
             }
-            try {
-                check(commit.get(5, TimeUnit.SECONDS)) { "Gecko did not accept the fixed text" }
-            } finally {
-                commit.cancel(false)
-            }
+            SystemClock.sleep(80)
         }
+        throw MeasurementRefused("Android did not provide a plain editor for the selected field")
     }
 
     private fun sendFixtureWindowTap(downTime: Long, point: PointF) {
@@ -507,6 +577,38 @@ internal class B3OwnerProbe private constructor(
         choices.filter { !it.disabled && !it.separator }.flatMap { choice ->
             choice.items?.let { findChoices(it, label) } ?: listOf(choice).filter { it.label == label && !it.selected }
         }
+
+    private fun <T> requestProbe(
+        active: WebExtension.Port,
+        action: String,
+        timeout: Long = WAIT_MS,
+        receive: (JSONObject) -> T,
+    ): T {
+        val reply = CompletableFuture<T>()
+        val deadline = SystemClock.elapsedRealtime() + timeout
+        try {
+            instrumentation.onUi {
+                check(viewReady(active)) { "The measurement page changed before $action" }
+                check(onProbeReply == null)
+                onProbeReply = respond@{ message ->
+                    onProbeReply = null
+                    if (reply.isDone || SystemClock.elapsedRealtime() >= deadline) return@respond
+                    try {
+                        reply.complete(receive(message))
+                    } catch (failure: Exception) {
+                        reply.completeExceptionally(failure)
+                    }
+                }
+                active.postMessage(JSONObject().put("request", sequence).put("action", action))
+            }
+            return reply.get(timeout, TimeUnit.MILLISECONDS)
+        } catch (failure: ExecutionException) {
+            throw failure.cause ?: failure
+        } finally {
+            reply.cancel(false)
+            instrumentation.onUi { onProbeReply = null }
+        }
+    }
 
     private fun <T : Any> await(description: String, timeout: Long = WAIT_MS, read: () -> T?): T {
         val deadline = SystemClock.elapsedRealtime() + timeout

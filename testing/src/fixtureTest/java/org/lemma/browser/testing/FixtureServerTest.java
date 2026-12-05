@@ -43,20 +43,12 @@ public final class FixtureServerTest {
             require(book.statusCode() == 200, "book status");
             require(book.body().contains("Catalogue ID L-0001"), "book marker");
             require(book.body().contains("href=\"index.html\""), "relative catalogue link");
-            var input = get(client, port, "/b3-input.html");
-            require(input.statusCode() == 200, "input fixture route");
-            require(input.headers().firstValue("Content-Type").orElse("").equals("text/html; charset=utf-8"), "input fixture content type");
-            require(input.headers().firstValue("Cache-Control").orElse("").equals("no-store"), "input fixture is not cached");
-            try (var fixture = FixtureServerTest.class.getResourceAsStream("/b3-input.html")) {
-                require(fixture != null && input.body().equals(new String(fixture.readAllBytes(), StandardCharsets.UTF_8)),
-                    "input route returns the packaged fixture");
-            }
+            requirePackagedFixture(client, port, "/b3-input.html");
+            requirePackagedFixture(client, port, "/b3-probe-regressions.html");
             require(get(client, port, "/missing.html").statusCode() == 404, "missing route status");
             require(get(client, port, "/ready/more").statusCode() == 404, "readiness route matches exactly");
-            require(get(client, port, "/b3-input.html/more").statusCode() == 404, "input fixture route matches exactly");
 
             requireRejectsPost(client, port, "/ready");
-            requireRejectsPost(client, port, "/b3-input.html");
             requirePortCollisionFails(port);
         } finally {
             server.stop(0);
@@ -73,6 +65,21 @@ public final class FixtureServerTest {
 
     private static HttpRequest.Builder request(int port, String path) {
         return HttpRequest.newBuilder(FixtureServer.uri(port, path)).timeout(REQUEST_TIMEOUT);
+    }
+
+    private static void requirePackagedFixture(HttpClient client, int port, String path)
+        throws IOException, InterruptedException {
+        var result = get(client, port, path);
+        require(result.statusCode() == 200, "fixture route for " + path);
+        require(result.headers().firstValue("Content-Type").orElse("").equals("text/html; charset=utf-8"),
+            "HTML content type for " + path);
+        require(result.headers().firstValue("Cache-Control").orElse("").equals("no-store"), "no-store policy for " + path);
+        try (var fixture = FixtureServerTest.class.getResourceAsStream(path)) {
+            require(fixture != null && result.body().equals(new String(fixture.readAllBytes(), StandardCharsets.UTF_8)),
+                "route returns the packaged fixture for " + path);
+        }
+        require(get(client, port, path + "/more").statusCode() == 404, "route matches exactly for " + path);
+        requireRejectsPost(client, port, path);
     }
 
     private static void requireRejectsPost(HttpClient client, int port, String path)

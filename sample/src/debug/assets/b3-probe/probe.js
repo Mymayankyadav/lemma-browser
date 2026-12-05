@@ -3,14 +3,31 @@
 const port = browser.runtime.connectNative('lemma.b3_probe');
 const eventTypes = { tap: 'click', physical: 'click', type: 'input', scroll: 'scroll', dropdown: 'change' };
 const sampleText = 'sample green';
-let removeListeners = () => {};
-let validateTarget = null;
+const credentialAutocomplete = new Set(['username', 'email', 'current-password', 'new-password', 'one-time-code', 'webauthn']);
+const credentialLabel = /\b(user[\s_-]*name|password|passwd|passphrase|passcode|otp|pin|cvv|cvc|one[\s_-]+time[\s_-]+code|verification[\s_-]+code|security[\s_-]+code|credit[\s_-]+card|card[\s_-]+number)\b/i;
+let measurement = null;
+
+function identifiesCredential(input) {
+  if (input.type === 'password' || input.autocomplete.toLowerCase().split(/\s+/)
+    .some(token => credentialAutocomplete.has(token) || token.startsWith('cc-'))) return true;
+  const labels = ['id', 'name', 'aria-label', 'placeholder'].map(attribute => input.getAttribute(attribute) ?? '');
+  for (const label of input.labels ?? []) labels.push(label.textContent);
+  for (const id of (input.getAttribute('aria-labelledby') ?? '').split(/\s+/)) {
+    labels.push(document.getElementById(id)?.textContent ?? '');
+  }
+  return labels.some(label => credentialLabel.test(label.replace(/([a-z\d])([A-Z])/g, '$1 $2').replaceAll('_', ' ')));
+}
+
+function plainEditor(target) {
+  return target instanceof HTMLInputElement && ['search', 'text'].includes(target.type) &&
+    ['', 'text', 'search'].includes(target.inputMode) && !target.matches(':disabled,[readonly]') &&
+    !identifiesCredential(target) && !Array.from(target.form?.elements ?? [])
+      .some(control => control instanceof HTMLInputElement && identifiesCredential(control));
+}
 
 function supports(target, action) {
   if (action === 'type') {
-    return target instanceof HTMLInputElement && ['search', 'text'].includes(target.type) &&
-      !target.matches(':disabled,[readonly]') && !target.form?.querySelector('input[type="password"]') &&
-      !/\b(username|email|webauthn|one-time-code|cc-[\w-]+)\b/i.test(target.autocomplete);
+    return plainEditor(target) && target.value === '';
   }
   if (action === 'dropdown') {
     return target instanceof HTMLSelectElement && !target.multiple && target.size <= 1 && !target.matches(':disabled');
@@ -35,18 +52,28 @@ function geometry(target, scroller) {
   return {rect, width, height, pageLeft, pageTop};
 }
 
-port.onMessage.addListener(({request, action, selector}) => {
+function stopMeasurement() {
+  measurement?.observer?.close();
+  measurement = null;
+}
+
+port.onMessage.addListener(({request, action, selector, option}) => {
   const send = (kind, data = {}) => port.postMessage({request, kind, ...data});
-  if (action === 'validate') {
-    const validate = validateTarget;
-    validateTarget = null;
-    if (validate) validate(send);
-    else send('invalidated');
+  if (action === 'stop' || action === 'validate' || action === 'authorize-editor' || action === 'finalize') {
+    if (measurement?.request !== request) return;
+    switch (action) {
+      case 'stop': stopMeasurement(); break;
+      case 'validate': measurement.validate(); break;
+      case 'authorize-editor': send('editor-checked', {allowed: measurement.observer?.authorizeEditor() === true}); break;
+      case 'finalize': {
+        if (measurement.observer) send('result', measurement.observer.result());
+        else send('invalidated');
+        break;
+      }
+    }
     return;
   }
-  removeListeners();
-  validateTarget = null;
-  if (action === 'stop') return;
+  stopMeasurement();
   const type = eventTypes[action];
   let target;
   try {
@@ -72,31 +99,54 @@ port.onMessage.addListener(({request, action, selector}) => {
     send('refused', {reason: 'the selected control is outside the viewport or covered'});
     return;
   }
-  validateTarget = reply => {
-    const fresh = target.isConnected && document.querySelector(selector) === target && supports(target, action)
-      ? geometry(target, scroller) : null;
-    if (!fresh || JSON.stringify(fresh) !== JSON.stringify(snapshot)) {
-      reply('invalidated');
-      return;
+  const isSelected = () => target.isConnected && document.querySelector(selector) === target;
+  measurement = {
+    request,
+    observer: null,
+    validate() {
+      const fresh = isSelected() && supports(target, action) ? geometry(target, scroller) : null;
+      if (this.observer || !fresh || JSON.stringify(fresh) !== JSON.stringify(snapshot)) {
+        send('invalidated');
+        return;
+      }
+      this.observer = observeAction(send, action, type, target, scroller, option, isSelected);
+      send('validated', fresh);
     }
-    observeAction(reply, action, type, target, scroller);
-    reply('validated', {...fresh, focused: document.activeElement === target});
   };
   send('ready', snapshot);
 });
 
-function observeAction(send, action, type, target, scroller) {
-  let originalIndex;
+function observeAction(send, action, type, target, scroller, option, isSelected) {
+  let originalOption;
   let originalScroll;
   let pointerStarted = false;
   let trusted = 0;
   let untrusted = 0;
+  let editorTapped = false;
+  let editorAllowed = false;
+  let editorTapTimer;
+  const editorIsEligible = () => editorTapped && isSelected() && document.activeElement === target && supports(target, 'type');
+  const revokeEditor = () => {
+    if (!editorAllowed) return;
+    editorAllowed = false;
+    send('editor-invalidated');
+  };
+  const editorChanges = new MutationObserver(() => {
+    if (editorAllowed && !editorIsEligible()) revokeEditor();
+  });
+  const editorClick = event => {
+    if (!pointerStarted || !event.isTrusted || editorTapped || editorTapTimer !== undefined) return;
+    // Wait until the owner page has finished handling the tap.
+    editorTapTimer = setTimeout(() => {
+      editorTapped = true;
+      send('editor-tapped');
+    }, 0);
+  };
   const pointerDown = event => {
     if (pointerStarted || !event.isTrusted || !event.composedPath().includes(target)) return;
     pointerStarted = true;
-    if (action === 'dropdown') originalIndex = target.selectedIndex;
+    if (action === 'dropdown') originalOption = target.selectedOptions[0];
     originalScroll = scroller?.scrollTop;
-    if (action === 'type') send('pointer-started');
   };
   const observe = event => {
     if (!pointerStarted) return;
@@ -105,27 +155,44 @@ function observeAction(send, action, type, target, scroller) {
     if (!matches) return;
     if (event.isTrusted) trusted++;
     else untrusted++;
-    let effect = true;
-    if (scroller) effect = scroller.scrollTop !== originalScroll;
-    if (action === 'dropdown') effect = target.selectedIndex !== originalIndex;
-    if (action === 'type') effect = target.value.includes(sampleText);
-    send('observed', {trusted, untrusted, effect});
+    send('observed');
   };
-  const focus = () => send('focus', {focused: document.activeElement === target && target.isConnected});
   const eventTarget = action === 'type' ? target : document;
   document.addEventListener('pointerdown', pointerDown, true);
   eventTarget.addEventListener(type, observe, true);
   if (action === 'type') {
-    document.addEventListener('focusin', focus, true);
-    document.addEventListener('focusout', focus, true);
+    target.addEventListener('click', editorClick, true);
+    target.addEventListener('blur', revokeEditor);
   }
-  removeListeners = () => {
-    document.removeEventListener('pointerdown', pointerDown, true);
-    eventTarget.removeEventListener(type, observe, true);
-    document.removeEventListener('focusin', focus, true);
-    document.removeEventListener('focusout', focus, true);
-    removeListeners = () => {};
+  return {
+    authorizeEditor() {
+      editorAllowed = action === 'type' && editorIsEligible();
+      if (editorAllowed) editorChanges.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+      return editorAllowed;
+    },
+    result() {
+      let effect = false;
+      if (trusted + untrusted > 0 && isSelected()) {
+        if (scroller) effect = scroller.scrollTop !== originalScroll;
+        else if (action === 'dropdown') {
+          const selected = target.selectedOptions[0];
+          effect = selected !== originalOption && selected?.label === option;
+        } else if (action === 'type') effect = plainEditor(target) && target.value === sampleText;
+        else effect = true;
+      }
+      return {trusted, untrusted, effect};
+    },
+    close() {
+      document.removeEventListener('pointerdown', pointerDown, true);
+      eventTarget.removeEventListener(type, observe, true);
+      if (action === 'type') {
+        target.removeEventListener('click', editorClick, true);
+        target.removeEventListener('blur', revokeEditor);
+      }
+      clearTimeout(editorTapTimer);
+      editorChanges.disconnect();
+    }
   };
 }
 
-port.onDisconnect.addListener(() => removeListeners());
+port.onDisconnect.addListener(stopMeasurement);

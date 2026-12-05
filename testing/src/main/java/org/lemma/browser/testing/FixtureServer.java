@@ -48,8 +48,9 @@ public final class FixtureServer {
         byte[] catalogue = readFixture("/index.html");
         byte[] book = readFixture("/book.html");
         byte[] input = readFixture("/b3-input.html");
+        byte[] probeRegressions = readFixture("/b3-probe-regressions.html");
         HttpServer server = HttpServer.create(new InetSocketAddress(HOST, port), 0);
-        server.createContext("/", exchange -> serve(exchange, catalogue, book, input));
+        server.createContext("/", exchange -> serve(exchange, catalogue, book, input, probeRegressions));
         server.start();
         return server;
     }
@@ -63,7 +64,8 @@ public final class FixtureServer {
         }
     }
 
-    private static void serve(HttpExchange exchange, byte[] catalogue, byte[] book, byte[] input) throws IOException {
+    private static void serve(HttpExchange exchange, byte[] catalogue, byte[] book, byte[] input,
+        byte[] probeRegressions) throws IOException {
         try (exchange) {
             if (!exchange.getRequestMethod().equals("GET")) {
                 exchange.getResponseHeaders().set("Allow", "GET");
@@ -76,6 +78,7 @@ public final class FixtureServer {
                 case "/", "/index.html" -> send(exchange, HTML, catalogue);
                 case "/book.html" -> send(exchange, HTML, book);
                 case "/b3-input.html" -> send(exchange, HTML, input);
+                case "/b3-probe-regressions.html" -> send(exchange, HTML, probeRegressions);
                 default -> exchange.sendResponseHeaders(404, -1);
             }
         }

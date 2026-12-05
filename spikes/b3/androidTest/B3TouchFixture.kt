@@ -4,6 +4,7 @@ package org.lemma.browser.sample
 import android.app.Instrumentation
 import android.graphics.Matrix
 import android.graphics.PointF
+import android.graphics.RectF
 import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
@@ -13,6 +14,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import java.util.concurrent.FutureTask
@@ -48,19 +50,29 @@ internal fun GeckoView.queueText(
     instrumentation: Instrumentation,
     text: String,
     editorFocused: () -> Boolean,
+    beforeCommit: () -> Unit = {},
 ): FutureTask<Boolean>? {
     if (!editorFocused()) return null
-    val editor = EditorInfo()
-    val connection = onCreateInputConnection(editor) ?: return null
-    // DOM focus can arrive before Gecko initializes the Android editor's selection.
-    if ((editor.inputType and InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT ||
-        editor.initialSelStart < 0 || editor.initialSelEnd < 0) return null
+    val connection = plainTextConnection() ?: return null
     val inputHandler = connection.handler ?: handler ?: return null
     return FutureTask {
         val focused = if (Looper.myLooper() == Looper.getMainLooper()) editorFocused()
         else instrumentation.onUi(editorFocused)
-        focused && connection.commitText(text, 1)
+        if (!focused || plainTextConnection() !== connection) false else {
+            beforeCommit()
+            connection.commitText(text, 1)
+        }
     }.also { check(inputHandler.post(it)) }
+}
+
+private fun GeckoView.plainTextConnection(): InputConnection? {
+    val editor = EditorInfo()
+    val connection = onCreateInputConnection(editor) ?: return null
+    val type = editor.inputType and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)
+    // Focus may arrive before Gecko initializes the selection. Plain text has no special variation.
+    return connection.takeIf {
+        type == InputType.TYPE_CLASS_TEXT && editor.initialSelStart >= 0 && editor.initialSelEnd >= 0
+    }
 }
 
 /** Observes input at the owned view without intercepting it. All observation state is UI-thread confined. */
@@ -70,6 +82,7 @@ internal class B3TouchFixture(private val view: GeckoView) {
         val action: Int,
         val downTime: Long,
         val touchscreen: Boolean,
+        val pointerCount: Int,
         val local: PointF,
         val screen: PointF,
     )
@@ -87,6 +100,7 @@ internal class B3TouchFixture(private val view: GeckoView) {
                 event.actionMasked,
                 event.downTime,
                 event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN),
+                event.pointerCount,
                 PointF(event.x, event.y),
                 PointF(event.rawX, event.rawY),
             )
@@ -100,6 +114,15 @@ internal class B3TouchFixture(private val view: GeckoView) {
     }
 
     fun since(index: Int): List<Delivery> = deliveries.subList(index, deliveries.size).toList()
+
+    fun observedSingleGesture(marked: Boolean, target: RectF, downTime: Long?): Boolean {
+        if (deliveries.size < 2) return false
+        val down = deliveries.first()
+        return down.action == MotionEvent.ACTION_DOWN && deliveries.last().action == MotionEvent.ACTION_UP &&
+            (downTime == null || down.downTime == downTime) && target.contains(down.local.x, down.local.y) &&
+            deliveries.subList(1, deliveries.lastIndex).all { it.action == MotionEvent.ACTION_MOVE } &&
+            deliveries.all { it.marked == marked && it.touchscreen && it.pointerCount == 1 && it.downTime == down.downTime }
+    }
 
     fun dispatch(downTime: Long, action: Int, local: PointF) {
         val origin = IntArray(2)

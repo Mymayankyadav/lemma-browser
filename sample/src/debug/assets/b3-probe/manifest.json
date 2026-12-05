@@ -7,6 +7,7 @@
   "content_scripts": [{
     "matches": [
       "http://127.0.0.1/b3-input.html",
+      "http://127.0.0.1/b3-probe-regressions.html",
       "https://www.amazon.in/*",
       "https://www.flipkart.com/*",
       "https://www.youtube.com/*",
