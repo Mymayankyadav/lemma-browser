@@ -124,15 +124,21 @@ public final class FixtureServer {
             }
             String operation = path.substring("/bf2-approval/".length());
             boolean form = operation.equals("form") && method.equals("GET");
-            boolean write = List.of("allow", "block", "expire").contains(operation) && method.equals("POST");
-            if (!form && !write) {
+            boolean write = List.of("allow", "allow-string", "block", "expire").contains(operation) && method.equals("POST");
+            boolean confirmation = List.of("confirmation", "blocked-confirmation").contains(operation) && method.equals("GET");
+            if (!form && !write && !confirmation) {
                 exchange.sendResponseHeaders(405, -1);
                 return;
             }
             String input = form ? query.substring(40) : new String(exchange.getRequestBody().readNBytes(1024), StandardCharsets.UTF_8);
-            submissions.computeIfAbsent(run, ignored -> new CopyOnWriteArrayList<>()).add(operation + " " + input);
+            submissions.computeIfAbsent(run, ignored -> new CopyOnWriteArrayList<>())
+                .add(confirmation ? operation : operation + " " + input);
             if (form) send(exchange, HTML, "<title>Approved fixture result</title>".getBytes(StandardCharsets.UTF_8));
-            else send(exchange, TEXT, "received".getBytes(StandardCharsets.UTF_8));
+            else if (operation.equals("allow") || operation.equals("allow-string")) {
+                String destination = operation.equals("allow") ? "confirmation" : "blocked-confirmation";
+                exchange.getResponseHeaders().set("Location", "/bf2-approval/" + destination + "?run=" + run);
+                exchange.sendResponseHeaders(303, -1);
+            } else send(exchange, TEXT, "received".getBytes(StandardCharsets.UTF_8));
         }
     }
 

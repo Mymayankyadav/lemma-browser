@@ -4,6 +4,7 @@ package org.lemma.browser.agent
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -84,16 +85,20 @@ class PageMapper(
         return send(active, "hold-request", JSONObject().put("token", token)).thenApply { it.optBoolean("data") }
     }
 
-    internal fun crop(view: GeckoView, rect: TargetRect): CompletableFuture<Bitmap?> =
-        port?.let { capture(it, view) { mask, bitmap -> mask.crop(bitmap, rect) } }
-            ?: CompletableFuture.completedFuture(null)
+    internal fun crop(view: GeckoView, target: ElementRef, rect: TargetRect): CompletableFuture<Bitmap?> {
+        val active = port ?: return CompletableFuture.completedFuture(null)
+        val coordinates = JSONArray(listOf(rect.left, rect.top, rect.right, rect.bottom))
+        val crop = JSONObject().put("ref", target.ref).put("snapshot", target.snapshotId).put("rect", coordinates)
+        return capture(active, view, JSONObject().put("crop", crop)) { mask, bitmap -> mask.crop(bitmap, rect) }
+    }
 
     private fun capture(
         active: WebExtension.Port,
         view: GeckoView,
+        options: JSONObject = JSONObject(),
         transform: (ScreenshotMask, Bitmap) -> Bitmap? = ScreenshotMask::blur,
     ): CompletableFuture<Bitmap?> =
-        send(active, "capture-begin").thenCompose { before ->
+        send(active, "capture-begin", options).thenCompose { before ->
             val plan = before.optJSONObject("data")
             val mask = plan?.let(ScreenshotMask::parse)
             val id = plan?.optString("id").orEmpty()

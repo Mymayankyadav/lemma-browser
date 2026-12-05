@@ -19,7 +19,7 @@ function fixture(t) {
   };
   const browser = {
     runtime: { onMessage: event('arm'), connectNative: () => port },
-    webRequest: { onBeforeRequest: event('before'), onBeforeSendHeaders: event('headers'),
+    webRequest: { onBeforeRequest: event('before'), onBeforeSendHeaders: event('headers'), onBeforeRedirect: event('redirect'),
       onCompleted: event('completed'), onErrorOccurred: event('error') },
   };
   new Function('browser', 'Date', source)(browser, { now: () => now });
@@ -72,7 +72,7 @@ test('the owned listener passes assembled write fields to one approval and settl
   click(clickedAt + 0.5);
   assert.deepEqual(await pending, { cancel: true });
   assert.deepEqual(sent.shift(), { type: 'held', requestId: details.requestId, url: details.url, method: 'POST',
-    fields: [['item', 'lab=book'], ['quantity', '2']] });
+    fields: [['item', '"lab=book"', 'string'], ['quantity', '2', 'number']] });
   events.reply({ type: 'decision', requestId: 'another-request', allow: true });
   await Promise.resolve();
   assert.equal(released, false);
@@ -81,6 +81,51 @@ test('the owned listener passes assembled write fields to one approval and settl
   assert.deepEqual(await held, { cancel: false });
   events.completed(details);
   assert.deepEqual(sent.shift(), { type: 'settled', requestId: details.requestId, sent: true });
+});
+
+test('a JSON string value is distinct from its number in the exact fields', async t => {
+  for (const [value, kind] of [['2', 'number'], ['"2"', 'string']]) {
+    const { request, arm, dispatch, click, events, sent, port } = fixture(t);
+    await arm();
+    dispatch();
+    click();
+    const body = new TextEncoder().encode(`{"quantity":${value},"active":true,"note":null}`).buffer;
+    const details = request({ requestBody: { raw: [{ bytes: body }] } });
+    assert.equal(events.before(details), undefined);
+    const held = events.headers(details);
+    assert.deepEqual(sent.shift().fields, [['quantity', value, kind], ['active', 'true', 'boolean'], ['note', 'null', 'null']]);
+    port.disconnect();
+    assert.deepEqual(await held, { cancel: true });
+  }
+});
+
+test('a delivered 303 write stays delivered when a separate redirect policy denies the read', async t => {
+  for (const allowRead of [true, false]) {
+    const { request, arm, dispatch, click, events, sent } = fixture(t);
+    await arm();
+    dispatch();
+    click();
+    const details = request();
+    assert.equal(events.before(details), undefined);
+    const held = events.headers(details);
+    assert.equal(sent.shift().type, 'held');
+    events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+    assert.deepEqual(await held, { cancel: false });
+
+    const destination = 'http://127.0.0.1:8765/bf2-approval/confirmation';
+    events.redirect({ ...details, statusCode: 303, redirectUrl: destination });
+    const followed = request({ url: destination, method: 'GET' });
+    const pending = events.before(followed);
+    assert.deepEqual(sent.shift(), { type: 'redirect', requestId: details.requestId, hop: 1,
+      from: details.url, url: destination, method: 'GET' });
+    events.reply({ type: 'redirect-decision', requestId: details.requestId, hop: 1, allow: allowRead });
+    assert.deepEqual(await pending, { cancel: !allowRead });
+    if (allowRead) {
+      assert.equal(events.headers(followed), undefined);
+      events.completed(followed);
+    } else events.error(followed);
+    assert.deepEqual(sent.shift(), { type: 'settled', requestId: details.requestId, sent: true });
+  }
 });
 
 test('a request in the trusted click millisecond needs observable event ordering', async t => {
@@ -148,7 +193,7 @@ test('browser-serialized forms keep repeated names and complete decoded values',
     requestBody: { formData: { item: ['lab', 'a=b'] } } });
   assert.equal(events.before(details), undefined);
   const held = events.headers(details);
-  assert.deepEqual(sent.shift().fields, [['item', 'lab'], ['item', 'a=b']]);
+  assert.deepEqual(sent.shift().fields, [['item', 'lab', 'form'], ['item', 'a=b', 'form']]);
   port.disconnect();
   assert.deepEqual(await held, { cancel: true });
 });

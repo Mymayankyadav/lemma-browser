@@ -22,9 +22,10 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         network: GuardLease,
         allowsUri: (URI) -> Boolean,
         expected: RequestEndpoint?,
+        canFollowRedirect: (URI, URI) -> Boolean,
     ): CompletionStage<RequestApprovalLease?> {
         extension.setMessageDelegate(this, APP)
-        val binding = Binding(UUID.randomUUID().toString(), context, network, allowsUri, expected)
+        val binding = Binding(UUID.randomUUID().toString(), context, network, allowsUri, expected, canFollowRedirect)
         waiting[binding.token] = binding
         return mapper.holdRequest(binding.token).handle { ready, _ ->
             if (ready == true && binding.port != null) binding.lease
@@ -75,6 +76,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         private val network: GuardLease,
         private val allowsUri: (URI) -> Boolean,
         private val expected: RequestEndpoint?,
+        private val canFollowRedirect: (URI, URI) -> Boolean,
     ) : GuardLease {
         val lease = RequestApprovalLease(context, this, expected, ::dispatch)
         private val settled = CompletableFuture<Boolean>()
@@ -82,6 +84,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         var port: WebExtension.Port? = null
             private set
         private var requestId: String? = null
+        private var lastHop = 0
         private var canceled = false
 
         fun bind(port: WebExtension.Port) {
@@ -116,6 +119,17 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                     if (id != requestId || requestId == null) return
                     closePort()
                     settled.complete(message.optBoolean("sent"))
+                }
+                "redirect" -> {
+                    val hop = message.optInt("hop")
+                    val from = uri(message.optString("from"))
+                    val to = uri(message.optString("url"))
+                    if (id != requestId || requestId == null || hop !in (lastHop + 1)..8) return
+                    lastHop = hop
+                    val allowed = from != null && to != null && message.optString("method") in setOf("GET", "HEAD") &&
+                        runCatching { allowsUri(to) && canFollowRedirect(from, to) }.getOrDefault(false)
+                    post(JSONObject().put("type", "redirect-decision").put("requestId", id).put("hop", hop)
+                        .put("allow", allowed))
                 }
             }
         }
@@ -168,8 +182,9 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
             if (fields.length() > 40) return null
             return (0 until fields.length()).map { index ->
                 val pair = fields.optJSONArray(index) ?: return null
-                if (pair.length() != 2) return null
-                RequestField(pair.opt(0) as? String ?: return null, pair.opt(1) as? String ?: return null)
+                if (pair.length() != 3) return null
+                val type = PreviewValueType.entries.firstOrNull { it.wireName == pair.opt(2) } ?: return null
+                RequestField(pair.opt(0) as? String ?: return null, pair.opt(1) as? String ?: return null, type)
             }
         }
     }

@@ -11,24 +11,57 @@ const lemmaPageCapture = (() => {
     previous.listeners.abort();
     clearTimeout(previous.deadline);
     previous.overlay.remove();
+    previous.styles.forEach(style => style.remove());
   }
 
   function stable(token) {
     return active === token && token.overlay.isConnected &&
       !document.getAnimations().some(animation => animation.pending || animation.playState === 'running') &&
-      JSON.stringify(lemmaPageMap.screenshotMask()) === token.plan;
+      JSON.stringify(lemmaPageMap.screenshotMask(token.crop)) === token.plan;
   }
 
-  async function begin() {
+  function prepareCropStyles() {
+    // Hide paint outside trustworthy layout boxes without changing generated
+    // content's layout. The frame check rejects any remaining uncontrolled ink.
+    const rules = `*::before, *::after, *::marker { visibility:hidden!important }
+      * {text-shadow:none!important;filter:none!important;box-shadow:none!important;
+         outline-style:none!important;-webkit-text-stroke-width:0!important;-webkit-box-reflect:none!important}`;
+    const styles = [];
+    const roots = [document];
+    while (roots.length) {
+      const root = roots.pop();
+      const owner = root.nodeType === Node.DOCUMENT_NODE ? root : pagePrivacy.ownerDocument(root);
+      const style = owner.createElement('style');
+      style.textContent = rules;
+      const target = root.nodeType === Node.DOCUMENT_NODE ? root.documentElement : root;
+      target.append(style);
+      styles.push(style);
+      for (const element of root.querySelectorAll('*')) {
+        const shadow = pagePrivacy.shadowTree(element);
+        if (shadow && !element.matches('input, textarea, select, video, audio, img, details')) roots.push(shadow);
+        if (element.localName === 'iframe' && element.contentDocument?.documentElement) roots.push(element.contentDocument);
+      }
+    }
+    return styles;
+  }
+
+  async function begin(crop) {
     clear();
-    const plan = lemmaPageMap.screenshotMask();
+    const styles = crop ? prepareCropStyles() : [];
+    const plan = lemmaPageMap.screenshotMask(crop);
     if (!plan || plan.rectangles.length > 1023 ||
-        document.getAnimations().some(animation => animation.pending || animation.playState === 'running')) return null;
+        document.getAnimations().some(animation => animation.pending || animation.playState === 'running')) {
+      styles.forEach(style => style.remove());
+      return null;
+    }
 
     // The opaque covers and the random witness must both appear in the captured pixels.
     // The witness moves with the page, so a compositor scroll also invalidates the frame.
     const { view } = plan;
-    if (view.width < 24 || view.height < 24 || !Number.isFinite(view.scale) || view.scale <= 0) return null;
+    if (view.width < 24 || view.height < 24 || !Number.isFinite(view.scale) || view.scale <= 0) {
+      styles.forEach(style => style.remove());
+      return null;
+    }
     const pad = Math.max(1, Math.ceil(2 / view.scale));
     const color = Array.from(crypto.getRandomValues(new Uint8Array(3)), byte => 32 + byte % 192);
     const id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
@@ -50,13 +83,14 @@ const lemmaPageCapture = (() => {
     document.documentElement.append(overlay);
     const observer = new MutationObserver(clear);
     const listeners = new AbortController();
-    const token = { id, overlay, observer, listeners, plan: JSON.stringify(plan), deadline: setTimeout(clear, 2_000) };
+    const token = { id, overlay, observer, listeners, crop, styles, plan: JSON.stringify(plan), deadline: setTimeout(clear, 2_000) };
     active = token;
     const observe = root => {
       observer.observe(root, { attributes: true, childList: true, characterData: true, subtree: true });
       for (const element of root.querySelectorAll('*')) {
         const shadow = pagePrivacy.shadowTree(element);
         if (shadow) observe(shadow);
+        if (element.localName === 'iframe' && element.contentDocument?.documentElement) observe(element.contentDocument);
       }
     };
     observe(document);
@@ -77,7 +111,7 @@ const lemmaPageCapture = (() => {
       else requestAnimationFrame(checkFrame);
     }
     requestAnimationFrame(checkFrame);
-    return { id, color, view, rectangles: [...plan.rectangles, witness] };
+    return { id, color, view, clip: plan.clip, rectangles: [...plan.rectangles, witness] };
   }
 
   function end(id) {

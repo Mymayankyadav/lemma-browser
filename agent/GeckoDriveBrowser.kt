@@ -152,7 +152,7 @@ class GeckoDriveBrowser(
         return findTarget(tab, target.ref).thenCompose { geometry ->
             val rect = geometry?.let(::readRect)
             if (rect != target.rect || view.session !== tab.session) done(null)
-            else tab.mapper.crop(view, rect)
+            else tab.mapper.crop(view, target.ref, rect)
         }
     }
 
@@ -217,13 +217,19 @@ class GeckoDriveBrowser(
         }
     }
 
-    override fun holdRequest(step: PreparedBrowserStep, network: GuardLease, expected: RequestEndpoint?): CompletionStage<RequestApprovalLease?> {
+    override fun holdRequest(
+        step: PreparedBrowserStep,
+        network: GuardLease,
+        expected: RequestEndpoint?,
+        canFollowRedirect: (URI, URI) -> Boolean,
+    ): CompletionStage<RequestApprovalLease?> {
         val prepared = step as? Prepared ?: return done(null)
         if (!isAvailable() || tabs[activeId] !== prepared.source || prepared.context.target == null) return done(null)
-        return GeckoRequestGate.arm(extension, prepared.source.mapper, prepared.context, network, allowsUri, expected).thenApply { lease ->
-            if (lease != null) stagedRequest = StagedRequest(prepared, lease)
-            lease
-        }
+        return GeckoRequestGate.arm(extension, prepared.source.mapper, prepared.context, network, allowsUri, expected,
+            canFollowRedirect).thenApply { lease ->
+                if (lease != null) stagedRequest = StagedRequest(prepared, lease)
+                lease
+            }
     }
 
     override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {

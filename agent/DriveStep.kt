@@ -37,7 +37,17 @@ data class DriveTab(val id: String, val title: String, val openedByChat: Boolean
 
 data class TargetRect(val left: Float, val top: Float, val right: Float, val bottom: Float)
 
-data class PreviewField(val name: String, val value: String, val masked: Boolean)
+enum class PreviewValueType(val wireName: String, val announcement: String?) {
+    FORM("form", null), JSON_STRING("string", "JSON string"), JSON_NUMBER("number", "JSON number"),
+    JSON_BOOLEAN("boolean", "JSON boolean"), JSON_NULL("null", "JSON null"),
+}
+
+data class PreviewField(
+    val name: String,
+    val value: String,
+    val masked: Boolean,
+    val type: PreviewValueType = PreviewValueType.FORM,
+)
 
 /** Exact HTTP endpoint supplied by trusted policy for a script-backed write. */
 data class RequestEndpoint(val method: String, val uri: URI) {
@@ -80,8 +90,12 @@ interface DriveBrowser {
     fun tabs(): List<DriveTab>
     fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?>
     fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean>
-    fun holdRequest(step: PreparedBrowserStep, network: GuardLease, expected: RequestEndpoint?): CompletionStage<RequestApprovalLease?> =
-        CompletableFuture.completedFuture(network as? RequestApprovalLease)
+    fun holdRequest(
+        step: PreparedBrowserStep,
+        network: GuardLease,
+        expected: RequestEndpoint?,
+        canFollowRedirect: (URI, URI) -> Boolean,
+    ): CompletionStage<RequestApprovalLease?> = CompletableFuture.completedFuture(network as? RequestApprovalLease)
     fun cancelInput()
 }
 

@@ -4,7 +4,10 @@
   body { font: 16px system-ui; margin: 16px; }
   button { display: block; min-height: 38px; margin-bottom: 8px; }
 </style>
+<style>h1::before { content: '✦ '; }</style>
+<h1>Catalogue actions</h1>
 <button type="button" data-operation="allow">Send approved fixture</button>
+<button type="button" data-operation="allow-string">Send approved string fixture</button>
 <button type="button" data-operation="block">Send blocked fixture</button>
 <button type="button" data-operation="expire">Send expired fixture</button>
 <form action="/bf2-approval/form">
@@ -20,7 +23,8 @@
     button.addEventListener('click', event => {
       if (!event.isTrusted) return;
       const operation = button.dataset.operation;
-      const body = JSON.stringify({ item: 'lab book', quantity: operation === 'allow' ? 2 : 3 });
+      const quantity = operation === 'allow' ? 2 : operation === 'allow-string' ? '2' : 3;
+      const body = JSON.stringify({ item: 'lab book', quantity });
       fetch(`/bf2-approval/${operation}?run=${encodeURIComponent(run)}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
       }).catch(() => {});

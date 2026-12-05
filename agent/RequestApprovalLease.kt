@@ -7,7 +7,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 
 /** Submitted names and values from the guard's fully decoded HTTP request body. */
-data class RequestField(val name: String, val value: String)
+data class RequestField(val name: String, val value: String, val type: PreviewValueType = PreviewValueType.FORM)
 
 internal class HeldRequest(
     val destination: URI,
@@ -79,7 +79,7 @@ class RequestApprovalLease(
             val credential = credentialField.containsMatchIn(words) || cardNumber.containsMatchIn(field.value)
             containsCredentials = containsCredentials || credential
             val masked = credential || field.name in alreadyMasked || privateField.containsMatchIn(words)
-            PreviewField(field.name, if (masked) "••••" else field.value, masked)
+            PreviewField(field.name, if (masked) "••••" else field.value, masked, field.type)
         }
         val candidate = HeldRequest(destination, method, preview, containsCredentials)
         synchronized(lock) {

@@ -166,7 +166,7 @@ test('credential discovery includes hidden subtrees and outlasts the visible tra
 test('a screenshot proof retires when the painted document changes', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><input id="private" type="password" value="FixtureOnly">
-      <div><p id="echo">FixtureOnly</p></div><p>Public fixture</p><div id="closed-host"></div>
+      <div><p id="echo">FixtureOnly</p></div><button id="crop-target">Crop target</button><div id="closed-host"></div>
       <p id="generated" data-value="FixtureOnly"></p>
       <div contenteditable style="width:40px;height:24px;position:relative;overflow:visible">
         <div id="editable-overflow" style="position:absolute;left:180px;top:12px;width:56px;height:30px;background:#ff00ff"></div>
@@ -227,6 +227,17 @@ test('a screenshot proof retires when the painted document changes', { timeout: 
     document.head.append(style);
   }`);
   assert.equal(await start(), null);
+  const map = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  const target = map.elements.find(entry => entry.name === 'Crop target');
+  const crop = { ref: target.ref, snapshot: map.id, rect: await browser.evaluate(`(() => {
+    const box = document.querySelector('#crop-target').getBoundingClientRect();
+    return [box.left, box.top, box.right, box.bottom];
+  })()`) };
+  const scoped = await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true);
+  assert.deepEqual(scoped.clip, crop.rect);
+  assert.equal(await painted(scoped), true);
+  assert.equal(await end(scoped.id), true);
+  assert.equal(await browser.evaluate("getComputedStyle(document.querySelector('#generated'), '::before').visibility"), 'visible');
   await browser.evaluate("document.querySelector('#generated-ink').remove()");
   await browser.command('Emulation.setPageScaleFactor', { pageScaleFactor: 1.5 });
   await browser.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');

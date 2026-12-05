@@ -27,6 +27,7 @@ function installOwnedRequestHold(api) {
     request.session.pending.delete(request);
     request.retired = true;
     request.decide?.(cancel);
+    request.followUp?.decide?.(cancel);
   }
 
   function matchClick(request) {
@@ -82,6 +83,11 @@ function installOwnedRequestHold(api) {
             session.request.released = true;
             session.request.decide({ cancel: false });
           } else close(session);
+        } else if (reply?.type === 'redirect-decision' && session.request && reply.requestId === session.request.id) {
+          const followUp = session.request.followUp;
+          if (!followUp || followUp.hop !== reply.hop) return;
+          followUp.allowed = reply.allow === true;
+          followUp.decide(followUp.allowed ? { cancel: false } : cancel);
         }
       });
       post(session, { type: 'bind', token: message.token, page: sender.url, tab });
@@ -97,7 +103,7 @@ function installOwnedRequestHold(api) {
       const fields = [];
       for (const [name, values] of Object.entries(body.formData)) {
         if (!Array.isArray(values) || values.some(value => typeof value !== 'string') || fields.length + values.length > 40) return null;
-        for (const value of values) fields.push([name, value]);
+        for (const value of values) fields.push([name, value, 'form']);
       }
       return fields;
     }
@@ -120,13 +126,15 @@ function installOwnedRequestHold(api) {
       if (!payload || Array.isArray(payload) || typeof payload !== 'object' || JSON.stringify(payload) !== text) return null;
       const fields = Object.entries(payload);
       if (fields.length > 40 || fields.some(([, value]) => value !== null && !['string', 'number', 'boolean'].includes(typeof value))) return null;
-      return fields.map(([name, value]) => [name, String(value)]);
+      return fields.map(([name, value]) => [name, JSON.stringify(value), value === null ? 'null' : typeof value]);
     } catch {
       return null;
     }
   }
 
   function before(details) {
+    const pending = candidates.get(details.requestId);
+    if (pending) return beforeFollowUp(pending, details);
     const session = sessions.get(details.tabId);
     if (!session) {
       if (details.tabId >= 0) return undefined;
@@ -156,9 +164,44 @@ function installOwnedRequestHold(api) {
     return undefined;
   }
 
+  function redirected(details) {
+    const request = candidates.get(details.requestId);
+    if (!request || request.retired || !request.released) return;
+    const previous = request.followUp;
+    const original = !previous && request.url === details.url;
+    if (!original && !(previous?.allowed && previous.headersSeen && previous.url === details.url)) return;
+    if (!Number.isInteger(details.statusCode) || details.statusCode < 300 || details.statusCode >= 400) return;
+    if (original) request.originalDelivered = true;
+    try {
+      const url = new URL(details.redirectUrl);
+      url.hash = '';
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return;
+      request.expectedHop = { from: details.url, url: url.href, hop: (previous?.hop ?? 0) + 1 };
+    } catch { /* The original HTTP response still confirms delivery. */ }
+  }
+
+  function beforeFollowUp(request, details) {
+    const hop = request.expectedHop;
+    if (!hop || request.retired || !request.originalDelivered || details.tabId !== request.session.tab || details.frameId !== 0 ||
+        details.url !== hop.url || !['GET', 'HEAD'].includes(details.method) || hop.hop > 8) return cancel;
+    request.expectedHop = null;
+    return new Promise(decide => {
+      request.followUp = { ...hop, method: details.method, decide };
+      post(request.session, { type: 'redirect', requestId: request.id, hop: hop.hop, from: hop.from,
+        url: hop.url, method: details.method });
+    });
+  }
+
   function beforeHeaders(details) {
     const request = candidates.get(details.requestId);
     if (!request) return sessions.has(details.tabId) ? cancel : undefined;
+    const followUp = request.followUp;
+    if (followUp) {
+      if (request.retired || !followUp.allowed || followUp.headersSeen || details.url !== followUp.url ||
+          details.method !== followUp.method) return cancel;
+      followUp.headersSeen = true;
+      return undefined;
+    }
     if (request.retired || request.decide || request.url !== details.url || request.method !== details.method) return cancel;
     if (request.encoding) {
       const values = details.requestHeaders?.filter(header => header.name.toLowerCase() === 'content-type') ?? [];
@@ -176,13 +219,15 @@ function installOwnedRequestHold(api) {
     candidates.delete(request.id);
     request.session.pending.delete(request);
     if (!request.retired && request.session.request === request) {
-      post(request.session, { type: 'settled', requestId: request.id, sent: completed && request.released });
+      const sent = Boolean(request.originalDelivered || completed && request.released && details.url === request.url);
+      post(request.session, { type: 'settled', requestId: request.id, sent });
     }
   }
 
   const filter = { urls: ['http://*/*', 'https://*/*'] };
   api.webRequest.onBeforeRequest.addListener(before, filter, ['blocking', 'requestBody']);
   api.webRequest.onBeforeSendHeaders.addListener(beforeHeaders, filter, ['blocking', 'requestHeaders']);
+  api.webRequest.onBeforeRedirect.addListener(redirected, filter);
   api.webRequest.onCompleted.addListener(details => settled(details, true), filter);
   api.webRequest.onErrorOccurred.addListener(details => settled(details, false), filter);
 }

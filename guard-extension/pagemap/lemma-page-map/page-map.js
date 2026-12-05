@@ -660,13 +660,20 @@ const lemmaPageMap = (() => {
     return false;
   }
 
-  function screenshotMask() {
+  function screenshotMask(crop) {
     if (!pagePrivacy.canInspectShadows()) return null;
     const secrets = redactionSecrets();
     if (!secrets) return null;
     const { nodes, limited } = scan(document.documentElement, [], MAX_INSPECTED, true);
     if (limited) return null;
     const view = viewport();
+    let clip;
+    if (crop) {
+      const item = currentTarget(crop.ref, crop.snapshot);
+      clip = item && viewportRect(item.node, item.frames, view);
+      if (!clip || !Array.isArray(crop.rect) || clip.some((coordinate, index) =>
+        Math.fround(coordinate) !== Math.fround(crop.rect[index]))) return null;
+    }
     const rectangles = [];
     const runs = renderedRuns(nodes, secrets, true);
     const inkEffects = new WeakMap();
@@ -697,9 +704,10 @@ const lemmaPageMap = (() => {
       // Layout bounds cannot prove coverage of CSS ink extending beyond the box.
       if (unboundedInk(text ? parentOf(node) : node) || frames.some(unboundedInk)) return null;
       const rect = viewportRect(node, frames, view, true);
-      if (rect) rectangles.push(rect);
+      const visible = rect && (clip ? intersect(rect, clip) : rect);
+      if (visible) rectangles.push(visible);
     }
-    return { view, rectangles };
+    return { view, rectangles, ...(clip && { clip }) };
   }
 
   function retire() {

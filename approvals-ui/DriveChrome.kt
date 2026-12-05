@@ -442,7 +442,8 @@ class DriveChrome(
         if (target != null && (target.formMethod != null || target.requestMethod != null)) {
             content.addView(heading("Fields to submit"))
             if (target.fields.isEmpty()) content.addView(label("No fields", LemmaTokens.Type.supporting, palette.textSecondary))
-            for (field in target.fields) fieldRow(content, field.name, if (field.masked) "••••" else field.value, field.masked)
+            for (field in target.fields) fieldRow(content, field.name, if (field.masked) "••••" else field.value,
+                field.masked, field.type.announcement)
         }
         when (val step = request.step) {
             is DriveStep.Type -> fieldRow(content, "Text to enter", step.text)
@@ -607,11 +608,12 @@ class DriveChrome(
         })
     }
 
-    internal fun fieldRow(parent: LinearLayout, name: String, value: String, masked: Boolean = false) {
+    internal fun fieldRow(parent: LinearLayout, name: String, value: String, masked: Boolean = false, type: String? = null) {
         val row = horizontal().apply {
             setPadding(0, dp(8), 0, dp(8))
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-            contentDescription = "$name, ${if (masked) "sensitive value masked" else value.ifEmpty { "empty" }}"
+            val spoken = if (masked) "sensitive value masked" else listOfNotNull(value.ifEmpty { "empty" }, type).joinToString(", ")
+            contentDescription = "$name, $spoken"
         }
         row.addView(label(name, LemmaTokens.Type.supporting, palette.textSecondary).apply {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO

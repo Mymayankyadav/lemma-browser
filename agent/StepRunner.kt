@@ -258,7 +258,14 @@ class StepRunner(
                 }
                 batch.guard = lease
                 if (requiresRequest) {
-                    browser.holdRequest(prepared, lease, expected).deliver binding@{ heldLease, bindingError ->
+                    browser.holdRequest(prepared, lease, expected) { from, to ->
+                        if (!canRun(batch) || batch.prepared !== prepared) false
+                        else when (val redirect = permission(StepContext(DriveStep.Navigate(to), prepared.context.tabId, from, to))) {
+                            StepPermission.Allow -> true
+                            is StepPermission.Ask -> redirect.sessionKey in sessionApprovals
+                            else -> false
+                        }
+                    }.deliver binding@{ heldLease, bindingError ->
                         if (!authorized() || bindingError != null || heldLease == null || !heldLease.begin(prepared.context)) {
                             if (heldLease !== lease) runCatching { heldLease?.cancel() }
                             if (active === batch && batch.prepared === prepared) finish(batch, StepOutcome.BLOCKED)

@@ -16,7 +16,7 @@ function connectLemmaPage() {
       let data;
       if (operation === 'read') data = lemmaPageMap.read(options);
       else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
-      else if (operation === 'capture-begin') data = await lemmaPageCapture.begin();
+      else if (operation === 'capture-begin') data = await lemmaPageCapture.begin(options.crop);
       else if (operation === 'capture-end') data = lemmaPageCapture.end(options.id);
       else if (operation === 'hold-request') {
         requestToken = options.token;

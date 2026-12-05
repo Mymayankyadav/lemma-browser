@@ -5,6 +5,7 @@ import android.app.Instrumentation
 import android.os.SystemClock
 import android.view.View
 import android.widget.Button
+import android.widget.ImageView
 import org.lemma.browser.agent.*
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.LemmaTokens
@@ -36,6 +37,7 @@ internal object Bf2HeldRequestFixture {
         lateinit var chrome: DriveChrome
         val clock = ApprovalClock()
         val audit = arrayListOf<DriveAuditEvent>()
+        val redirectChecks = arrayListOf<String>()
         instrumentation.onUi {
             val gecko = DriveGeckoView(activity)
             lifetime = DriveLifecycle(activity, gecko) { runner.pause(it) }
@@ -45,13 +47,20 @@ internal object Bf2HeldRequestFixture {
             runner = StepRunner(browser, { context ->
                 val operation = when (context.target?.name) {
                     "Send approved fixture" -> "allow"
+                    "Send approved string fixture" -> "allow-string"
                     "Send blocked fixture" -> "block"
                     "Send expired fixture" -> "expire"
                     else -> null
                 }
-                if (context.step is DriveStep.Click) StepPermission.Ask(awaitRequest = true,
-                    expectedWrite = operation?.let { RequestEndpoint("POST", root.resolve("/bf2-approval/$it?run=$run")) })
-                else StepPermission.Allow
+                when (val action = context.step) {
+                    is DriveStep.Click -> StepPermission.Ask(awaitRequest = true,
+                        expectedWrite = operation?.let { RequestEndpoint("POST", root.resolve("/bf2-approval/$it?run=$run")) })
+                    is DriveStep.Navigate -> {
+                        redirectChecks.add(action.uri.path)
+                        if (action.uri.path == "/bf2-approval/confirmation") StepPermission.Allow else StepPermission.Block
+                    }
+                    else -> StepPermission.Allow
+                }
             }, {
                 CompletableFuture.completedFuture(object : GuardLease {
                     override fun finish() = CompletableFuture.completedFuture(true)
@@ -102,20 +111,46 @@ internal object Bf2HeldRequestFixture {
                     }
                 }
             }
+            fun fieldDescription(value: String) = instrumentation.onUi {
+                val views = arrayListOf<View>()
+                chrome.findViewsWithText(views, value, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                views.any { it.contentDescription == value }
+            }
 
             val allowed = click("Send approved fixture")
             val allowedRequest = approval(allowed)
             check(allowedRequest.context.target?.fields == listOf(
-                PreviewField("run", run, false), PreviewField("item", "lab book", false), PreviewField("quantity", "2", false),
+                PreviewField("run", run, false), PreviewField("item", "\"lab book\"", false, PreviewValueType.JSON_STRING),
+                PreviewField("quantity", "2", false, PreviewValueType.JSON_NUMBER),
             ))
+            check(fieldDescription("quantity, 2, JSON number"))
+            await("the cropped preview on the real approval sheet") {
+                instrumentation.onUi {
+                    val views = arrayListOf<View>()
+                    chrome.findViewsWithText(views, "Preview of Send approved fixture", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                    views.filterIsInstance<ImageView>().singleOrNull()?.let { it.isShown && it.drawable != null } == true
+                }
+            }
             check(observe().isEmpty())
             press("Allow this step once")
             check(allowed.get(20, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
-            val sent = """allow {"item":"lab book","quantity":2}"""
+            val numberSent = """allow {"item":"lab book","quantity":2}""" + "\nconfirmation"
+            check(observe() == numberSent)
+
+            val stringWrite = click("Send approved string fixture")
+            check(approval(stringWrite).context.target?.fields?.contains(
+                PreviewField("quantity", "\"2\"", false, PreviewValueType.JSON_STRING)) == true)
+            check(fieldDescription("quantity, \"2\", JSON string"))
+            check(observe() == numberSent)
+            press("Allow this step once")
+            check(stringWrite.get(20, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
+            val sent = numberSent + "\n" + """allow-string {"item":"lab book","quantity":"2"}"""
             check(observe() == sent)
+            check(redirectChecks == listOf("/bf2-approval/confirmation", "/bf2-approval/blocked-confirmation"))
 
             val blocked = click("Send blocked fixture")
-            check(approval(blocked).context.target?.fields?.contains(PreviewField("quantity", "3", false)) == true)
+            check(approval(blocked).context.target?.fields?.contains(
+                PreviewField("quantity", "3", false, PreviewValueType.JSON_NUMBER)) == true)
             check(observe() == sent)
             press("Block this step")
             check(blocked.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.BLOCKED)
@@ -135,7 +170,7 @@ internal object Bf2HeldRequestFixture {
             check(search.get(20, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
             check(observe() == "$sent\nform &query=fiction&sort=price")
             check(audit.map(DriveAuditEvent::outcome) ==
-                listOf(StepOutcome.APPLIED, StepOutcome.BLOCKED, StepOutcome.BLOCKED, StepOutcome.APPLIED))
+                listOf(StepOutcome.APPLIED, StepOutcome.APPLIED, StepOutcome.BLOCKED, StepOutcome.BLOCKED, StepOutcome.APPLIED))
         } finally {
             instrumentation.onUi {
                 runner.stop()
