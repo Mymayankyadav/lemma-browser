@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.ask
+
+import org.lemma.browser.shell.addressFromInput
+import org.lemma.browser.shell.webAddress
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+
+internal sealed interface AddressBarInput {
+    data object Empty : AddressBarInput
+    data object Invalid : AddressBarInput
+    data class Web(val address: String) : AddressBarInput
+    data class Ask(val question: String) : AddressBarInput
+}
+
+internal fun addressBarInput(raw: String): AddressBarInput {
+    val text = raw.trim()
+    if (text.isEmpty()) return AddressBarInput.Empty
+    val explicit = text.startsWith("https://", ignoreCase = true) || text.startsWith("http://", ignoreCase = true)
+    val address = addressFromInput(text)?.let(::webAddress)
+    val host = address?.host?.trimEnd('.').orEmpty()
+    if (address != null && (explicit || '.' in host || ':' in host || host.equals("localhost", true) || address.port != -1)) {
+        return AddressBarInput.Web(address.toASCIIString())
+    }
+    if (explicit || forbiddenScheme.containsMatchIn(text) || "://" in text ||
+        text.any { it.isISOControl() && it !in "\r\n\t" } || text.length > 2000
+    ) {
+        return AddressBarInput.Invalid
+    }
+    return AddressBarInput.Ask(text)
+}
+
+internal enum class AskProvider(private val entryPoint: String) {
+    CLAUDE("https://claude.ai/new?q="),
+    CHATGPT("https://chatgpt.com/?hints=search&q=");
+
+    fun draft(question: String): String = entryPoint + URLEncoder
+        .encode(question, StandardCharsets.UTF_8.name()).replace("+", "%20")
+}
+
+private val forbiddenScheme = Regex("^(about|blob|content|data|file|intent|javascript|mailto|sms|tel):", RegexOption.IGNORE_CASE)

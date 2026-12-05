@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.ask
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class AskRoutingTest {
+    @Test fun webAddressesAndLocalDevHostsNavigate() {
+        assertEquals(AddressBarInput.Web("https://example.invalid/a"), addressBarInput(" example.invalid/a "))
+        assertEquals(AddressBarInput.Web("http://intranet"), addressBarInput("http://intranet"))
+        assertEquals(AddressBarInput.Web("https://localhost:8765"), addressBarInput("localhost:8765"))
+        assertEquals(AddressBarInput.Web("https://[::1]:8765"), addressBarInput("[::1]:8765"))
+    }
+
+    @Test fun questionsAreOfferedForWordsAndSentences() {
+        assertEquals(AddressBarInput.Ask("Orchids"), addressBarInput("Orchids"))
+        assertEquals(AddressBarInput.Ask("When do orchids bloom?"), addressBarInput("When do orchids bloom?"))
+        assertEquals(AddressBarInput.Empty, addressBarInput(" \t"))
+    }
+
+    @Test fun malformedAndUnsafeAddressesAreNotOfferedToAProvider() {
+        assertEquals(AddressBarInput.Invalid, addressBarInput("https://"))
+        assertEquals(AddressBarInput.Invalid, addressBarInput("https://me:sample@example.invalid/"))
+        assertEquals(AddressBarInput.Invalid, addressBarInput("javascript:alert(1)"))
+        assertEquals(AddressBarInput.Invalid, addressBarInput("intent://fixture"))
+    }
+
+    @Test fun providerDraftsPercentEncodeAQuestionAsAQueryValue() {
+        val prompt = "Mars & Venus? + café #🌿"
+        val encoded = "Mars%20%26%20Venus%3F%20%2B%20caf%C3%A9%20%23%F0%9F%8C%BF"
+        assertEquals("https://claude.ai/new?q=$encoded", AskProvider.CLAUDE.draft(prompt))
+        assertEquals("https://chatgpt.com/?hints=search&q=$encoded", AskProvider.CHATGPT.draft(prompt))
+    }
+}

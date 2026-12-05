@@ -1,0 +1,10 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="ask_address_hint">Enter address or ask</string>
+    <string name="ask_claude">Ask Claude</string>
+    <string name="ask_chatgpt">Ask ChatGPT</string>
+    <string name="ask_open_failed">Could not open the chat app.</string>
+    <item name="ask_actions" type="id" />
+    <item name="ask_claude" type="id" />
+    <item name="ask_chatgpt" type="id" />
+</resources>

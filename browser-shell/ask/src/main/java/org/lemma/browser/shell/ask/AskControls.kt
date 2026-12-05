@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.ask
+
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.view.View
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.Toast
+import org.lemma.browser.shell.R
+
+internal class AskControls(
+    private val activity: Activity,
+    private val beforeOpening: () -> Unit,
+    private val openDraft: (String) -> Unit = { address ->
+        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address)).addCategory(Intent.CATEGORY_BROWSABLE))
+    },
+) {
+    private var question: String? = null
+
+    val actions = LinearLayout(activity).apply {
+        id = R.id.ask_actions
+        visibility = View.GONE
+        addButton(R.string.ask_claude, R.id.ask_claude, AskProvider.CLAUDE)
+        addButton(R.string.ask_chatgpt, R.id.ask_chatgpt, AskProvider.CHATGPT)
+    }
+
+    fun update(input: AddressBarInput) {
+        question = (input as? AddressBarInput.Ask)?.question
+        actions.visibility = if (question == null) View.GONE else View.VISIBLE
+    }
+
+    fun hide() = update(AddressBarInput.Empty)
+
+    private fun LinearLayout.addButton(label: Int, viewId: Int, provider: AskProvider) {
+        addView(Button(activity).apply {
+            id = viewId
+            setText(label)
+            isAllCaps = false
+            setOnClickListener { launch(provider) }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    }
+
+    private fun launch(provider: AskProvider) {
+        val text = question ?: return
+        beforeOpening()
+        try {
+            openDraft(provider.draft(text))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(activity, R.string.ask_open_failed, Toast.LENGTH_SHORT).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(activity, R.string.ask_open_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+}
