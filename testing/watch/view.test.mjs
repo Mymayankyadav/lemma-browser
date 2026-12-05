@@ -80,6 +80,7 @@ const frames = `new Promise(resolve => requestAnimationFrame(() => requestAnimat
 
 test('saved results filters hide existing and newly inserted cards before paint on all three sites', { timeout: 25_000 }, async t => {
   assert.equal(manifest.content_scripts[0].run_at, 'document_start');
+  assert.equal(manifest.content_scripts[0].css_origin, 'user');
   assert.deepEqual(manifest.content_scripts[0].css, ['view.css']);
   const browser = await fixtureBrowser(t, fixtures, watchScripts);
   for (const site of Object.keys(structures)) {
