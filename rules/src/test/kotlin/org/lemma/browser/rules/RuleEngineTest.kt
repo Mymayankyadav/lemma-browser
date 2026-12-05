@@ -293,10 +293,17 @@ object RuleEngineTest {
         check(rulesAuthority.withPinnedPasskey("key-one", approvalKey.public.encoded) == null)
         check(rulesAuthority.withPinnedPasskey(APPROVAL_KEY_ID, phone.public.encoded) == null)
         check(rulesAuthority.withPinnedPasskey(APPROVAL_KEY_ID, byteArrayOf(1, 2)) == null)
+        val passkeyEngine = RuleEngine(defaults, authority, clock, passkeyEnabled = true)
+        val summary = "Synthetic approval".toByteArray()
         for (fixed in listOf(ActionClass.PAYMENT, ActionClass.SENSITIVE_INPUT)) {
             val fixedRequest = fixture.copy(action = fixed)
-            val attempted = sign(statement.copy(request = fixedRequest, from = Decision.BLOCKED, to = Decision.PASSKEY), phone)
-            check(signedEngine.evaluate(fixedRequest, relaxation = attempted) == Decision.BLOCKED)
+            for (target in Decision.entries.filter { it != Decision.BLOCKED }) {
+                val attempted = sign(statement.copy(request = fixedRequest, from = Decision.BLOCKED, to = target), phone)
+                val result = passkeyEngine.evaluateStep(fixedRequest, summary, relaxation = attempted)
+                check(result.decision == Decision.BLOCKED && result.passkey == null) {
+                    "$fixed must refuse a signed relaxation to $target"
+                }
+            }
         }
 
         val referenceRequest = fixture.copy(origin = reference)
