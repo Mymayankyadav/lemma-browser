@@ -336,6 +336,8 @@ test('same-color text stays out of viewport and page entries and referenced labe
         box-shadow:0 6px 14px #172839;transform:translateX(10px) }
       .rotated { position:absolute;top:200px;left:220px;width:100px;height:60px;background:#172839;
         box-shadow:0 6px 14px #172839;transform:rotateY(10deg) }
+      .offset { position:absolute;top:240px;left:20px;width:100px;height:60px;
+        box-shadow:0 125px 3px #172839,0 146px 6px rgba(0,0,0,.25) }
       .filtered { position:absolute;top:320px;filter:blur(4px) }
       .generated { position:absolute;top:420px;width:100px;height:30px;contain:paint }
       .generated::before { content:'';position:fixed;inset:0;background:#172839 }
@@ -345,10 +347,16 @@ test('same-color text stays out of viewport and page entries and referenced labe
       .positioned.overlap::before { top:-510px;bottom:510px }
       .badge { position:absolute;top:520px;right:20px;width:120px;height:45px;overflow:clip }
       .badge::after { content:'New';position:absolute;inset:0;color:white;background:#172839 }
-      </style><div class="card"></div><div class="rotated"></div><div class="filtered">Filtered decoration</div>
+      </style><div class="card"></div><div class="rotated"></div><div class="offset"></div><div class="filtered">Filtered decoration</div>
       <div class="generated"><span></span></div><div class="positioned"></div><aside class="badge"></aside>
       <h1 id="concealed">White heading beside decorations</h1>
       <button aria-labelledby="concealed">Decoration fallback</button>`,
+    '/outside-shadow': `<!doctype html><style>
+      body { background:white }
+      main { padding:40px;background:white;box-shadow:0 2px 3px #222 }
+      h1 { color:white }
+      </style><main><h1 id="concealed">Heading inside the outer shadow</h1>
+      <button aria-labelledby="concealed">Outer shadow fallback</button></main>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
   for (const scope of ['viewport', 'page']) {
@@ -389,6 +397,12 @@ test('same-color text stays out of viewport and page entries and referenced labe
         assert.ok(data.elements.some(entry => entry.role === role && entry.name === 'White heading beside decorations'));
       }
     }
+  }
+  await browser.load('/outside-shadow');
+  for (const scope of ['viewport', 'page']) {
+    const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+    assert.ok(!data.elements.some(entry => entry.name === 'Heading inside the outer shadow'));
+    assert.ok(data.elements.some(entry => entry.name === 'Outer shadow fallback'));
   }
   for (const path of ['/layered-canvas', '/generated-canvas']) {
     await browser.load(path);

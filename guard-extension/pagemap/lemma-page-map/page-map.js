@@ -232,7 +232,12 @@ const lemmaPageMap = (() => {
     for (let element = parent; element; element = parentOf(element)) ancestors.add(element);
     const area = [bounds.left, bounds.top, bounds.right, bounds.bottom];
     // An intersecting box can paint between text and its background, even with pointer events disabled.
-    return boxes.every(([element, rect]) => ancestors.has(element) || rect && !intersect(area, rect));
+    return boxes.every(([element, rect, shadowInterior]) => ancestors.has(element) || rect &&
+      (!intersect(area, rect) || shadowInterior && strictlyInside(area, shadowInterior)));
+  }
+
+  function strictlyInside(area, box) {
+    return area[0] > box[0] && area[1] > box[1] && area[2] < box[2] && area[3] < box[3];
   }
 
   function backdropBoxes(doc) {
@@ -260,11 +265,9 @@ const lemmaPageMap = (() => {
       if (width && height) boxes.push([element, limitPaint(box, 0, clip)]);
       const transform = paintTransform(style, branch);
       const filter = (topLayer ? 0 : branch.filter) + effectOutset(style.filter, transform.scale);
-      const shadow = effectOutset(style.boxShadow, transform.scale);
-      if (filter || shadow) {
-        // A filter also applies to overflowing descendants. Carry its extent down the tree.
-        if (width && height || shadow) boxes.push([null, limitPaint(box, filter + shadow, clip)]);
-      }
+      // A filter also applies to overflowing descendants. Carry its extent down the tree.
+      if (filter && width && height) boxes.push([null, limitPaint(box, filter, clip)]);
+      if (style.boxShadow !== 'none') addBackdropShadows(boxes, element, style, box, transform, filter, clip);
       const childClip = width && height && containsPaint(style) ? limitPaint(box, filter, clip) : clip;
       const overflowClip = width && height && element !== doc.body && element !== doc.documentElement && clipsOverflow(style)
         ? limitPaint(box, filter, clip) : childClip;
@@ -317,6 +320,28 @@ const lemmaPageMap = (() => {
     // Offset, spread, and the support of the browser's blur kernel all fit inside this margin.
     return 2 + scale * [...effect.matchAll(/(-?(?:\d*\.)?\d+)px\b/g)]
       .reduce((outset, match) => outset + 4 * Math.abs(Number(match[1])), 0);
+  }
+
+  function addBackdropShadows(boxes, element, style, box, transform, filter, clip) {
+    // Computed shadow layers contain a color and lengths. Strip color function
+    // arguments before splitting the layers, so commas in RGB stay local.
+    const geometry = style.boxShadow.replace(/\([^()]*\)/g, '');
+    const layers = geometry.split(',').map(layer => ({
+      inset: /\binset\b/.test(layer),
+      lengths: [...layer.matchAll(/(-?(?:\d*\.)?\d+)px\b/g)].map(match => Number(match[1])),
+    }));
+    if (!transform.translationOnly || /[()]/.test(geometry) || layers.some(({ lengths }) => lengths.length < 2 || lengths.length > 4)) {
+      boxes.push([null, limitPaint(box, filter + effectOutset(style.boxShadow, transform.scale), clip)]);
+      return;
+    }
+    // Outer shadows are clipped out of the border box. A filter can spread
+    // their paint back into it, and rounded corners cut into the interior.
+    const interior = filter === 0 && style.borderRadius === '0px' && element.getClientRects().length === 1 ? box : null;
+    for (const { inset, lengths: [x, y, blur = 0, spread = 0] } of layers) {
+      const extent = inset ? box : [box[0] + x, box[1] + y, box[2] + x, box[3] + y];
+      const outset = inset ? filter : filter + 2 + 4 * blur + Math.max(0, spread);
+      boxes.push([null, limitPaint(extent, outset, clip), inset ? null : interior]);
+    }
   }
 
   function paintsEmptyBox(style) {
