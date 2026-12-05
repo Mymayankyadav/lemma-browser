@@ -20,6 +20,7 @@ import org.lemma.browser.shell.ask.AskSayAnswer
 import java.io.File
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 object Bf1AskFixtures {
@@ -28,10 +29,11 @@ object Bf1AskFixtures {
         private val sent = LinkedBlockingQueue<AskOwnerMessage>()
         private var receive: ((AskSayAnswer) -> Unit)? = null
         val closed = AtomicInteger()
+        val acceptMessages = AtomicBoolean(true)
 
         override fun sendOwnerMessage(event: AskOwnerMessage, complete: (Boolean) -> Unit) {
             sent.add(event)
-            complete(true)
+            complete(acceptMessages.get())
         }
 
         override fun observeSay(receive: (AskSayAnswer) -> Unit): AutoCloseable {
@@ -61,7 +63,9 @@ object Bf1AskFixtures {
         assertTrue(view.isShown)
         assertTrue("Panel is not measured", view.width > 0 && view.height > 0)
         val screenshot = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        view.draw(Canvas(screenshot))
+        val canvas = Canvas(screenshot)
+        canvas.drawColor(0xfffafafa.toInt())
+        view.draw(canvas)
         val pixels = IntArray(screenshot.width * screenshot.height)
         screenshot.getPixels(pixels, 0, screenshot.width, 0, 0, screenshot.width, screenshot.height)
         assertTrue("Panel screenshot contains no rendered controls", pixels.toSet().size > 12)
@@ -79,10 +83,14 @@ object Bf1AskFixtures {
     @JvmStatic fun assertClipboard(activity: Activity, text: String) {
         val clipboard = activity.getSystemService(ClipboardManager::class.java)
         assertEquals(text, clipboard?.primaryClip?.getItemAt(0)?.text?.toString())
-        clipboard?.clearPrimaryClip()
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) clipboard?.clearPrimaryClip()
     }
 
     @JvmStatic fun assertPanelHidden(activity: Activity) {
         assertFalse(activity.findViewById<View>(R.id.ask_answer).isShown)
+    }
+
+    @JvmStatic fun assertDraft(activity: Activity, expected: String) {
+        assertEquals(expected, activity.findViewById<EditText>(R.id.browser_address).text.toString())
     }
 }

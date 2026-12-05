@@ -55,10 +55,10 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         }
     }
 
-    fun send(question: String): Boolean {
-        val current = attachment ?: return false
-        if (busy || current.answers == null) return false
-        val event = ownerMessage(current.chat.sessionId, AddressBarInput.Ask(question)) ?: return false
+    fun send(question: String, accepted: () -> Unit) {
+        val current = attachment ?: return
+        if (busy || current.answers == null) return
+        val event = ownerMessage(current.chat.sessionId, AddressBarInput.Ask(question)) ?: return
         busy = true
         val request = ++version
         view.showStatus(R.string.ask_waiting)
@@ -66,6 +66,7 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
             ui.post {
                 if (attachment === current) {
                     busy = false
+                    if (ok) accepted()
                     if (!ok && version == request) view.showStatus(R.string.ask_send_failed)
                 }
             }
@@ -76,7 +77,6 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         } catch (_: RuntimeException) {
             complete(false)
         }
-        return true
     }
 
     fun showPins() {

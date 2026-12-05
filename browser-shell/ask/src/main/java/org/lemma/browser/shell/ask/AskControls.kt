@@ -13,7 +13,7 @@ import org.lemma.browser.shell.R
 
 internal class AskControls(
     private val activity: Activity,
-    private val beforeOpening: () -> Unit,
+    private val draftOpened: (String) -> Unit,
     private val sendToChat: (String) -> Unit,
     private val openDraft: (String) -> Unit = { address ->
         activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address)).addCategory(Intent.CATEGORY_BROWSABLE))
@@ -64,9 +64,9 @@ internal class AskControls(
 
     private fun launch(provider: AskProvider) {
         val text = question ?: return
-        beforeOpening()
         try {
             openDraft(provider.draft(text))
+            draftOpened(text)
         } catch (_: ActivityNotFoundException) {
             Toast.makeText(activity, R.string.ask_open_failed, Toast.LENGTH_SHORT).show()
         } catch (_: SecurityException) {

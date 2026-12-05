@@ -16,6 +16,7 @@ class AskRoutingTest {
     @Test fun questionsAreOfferedForWordsAndSentences() {
         assertEquals(AddressBarInput.Ask("Orchids"), addressBarInput("Orchids"))
         assertEquals(AddressBarInput.Ask("When do orchids bloom?"), addressBarInput("When do orchids bloom?"))
+        assertEquals(AddressBarInput.Ask("What is on https://example.invalid?"), addressBarInput("What is on https://example.invalid?"))
         assertEquals(AddressBarInput.Empty, addressBarInput(" \t"))
     }
 

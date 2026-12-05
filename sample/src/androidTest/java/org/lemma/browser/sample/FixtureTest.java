@@ -273,6 +273,22 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         });
     }
 
+    public void testB18FailedAskKeepsTheOwnersDraft() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            var chat = new Bf1AskFixtures.FakeChat();
+            chat.getAcceptMessages().set(false);
+            String question = "Which orchid is blue?";
+            getInstrumentation().runOnMainSync(() -> {
+                Bf1AskFixtures.attach(activity, chat);
+                Bf1AskFixtures.edit(activity, question);
+            });
+            clickTabControl("Ask attached chat");
+            assertEquals(question, chat.takeMessage().getPayload().getText());
+            assertTrue(tabControl("Could not send your question.", false, 5_000));
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.assertDraft(activity, question));
+        });
+    }
+
     public void testB7SignInPopupReturnsToRetainedOpener() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             enterAddress(activity, CATALOGUE + "b7-opener.html");
