@@ -1,0 +1,649 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.sample
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.graphics.Matrix
+import android.graphics.PointF
+import android.graphics.Rect
+import android.graphics.RectF
+import android.net.Uri
+import android.os.SystemClock
+import android.test.InstrumentationTestRunner
+import android.util.Log
+import android.view.Display
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import org.json.JSONObject
+import org.lemma.browser.core.PersonalRuntimeFixture
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.ChoicePrompt
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebExtension
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
+
+/** One explicitly armed measurement in a private, instrumentation-owned Gecko session. */
+internal class B3OwnerProbe private constructor(
+    private val activity: Activity,
+    private val instrumentation: Instrumentation,
+    private val site: Site,
+) : WebExtension.MessageDelegate, WebExtension.PortDelegate {
+    private enum class Site(val url: String, vararg val hosts: String) {
+        AMAZON("https://www.amazon.in/", "www.amazon.in"),
+        FLIPKART("https://www.flipkart.com/", "www.flipkart.com"),
+        YOUTUBE("https://www.youtube.com/", "www.youtube.com", "m.youtube.com"),
+        GMAIL("https://mail.google.com/", "mail.google.com"),
+        FIXTURE("http://127.0.0.1:8765/b3-input.html");
+
+        fun includes(url: String): Boolean {
+            if (this == FIXTURE) return url == this.url || url == REGRESSION_FIXTURE_URL
+            val uri = Uri.parse(url)
+            return uri.scheme == "https" && uri.encodedAuthority in hosts
+        }
+    }
+
+    private enum class Action { TAP, PHYSICAL, TYPE, SCROLL, DROPDOWN }
+
+    private data class Command(val action: Action, val selector: String, val option: String? = null)
+
+    private class MeasurementRefused(message: String) : IllegalStateException(message)
+
+    companion object {
+        private const val TAG = "LemmaB3"
+        private const val NATIVE_APP = "lemma.b3_probe"
+        private const val EXTENSION_ID = "b3-probe@lemma.invalid"
+        private const val SAMPLE_TEXT = "sample green"
+        private const val REGRESSION_FIXTURE_URL = "http://127.0.0.1:8765/b3-probe-regressions.html"
+        private const val EDITOR_CHANGED = "The selected editor is no longer eligible for typing"
+        private const val SINGLE_GESTURE_REQUIRED = "Measurement requires exactly one matching native touch gesture"
+        private const val WAIT_MS = 15_000L
+        private const val STARTUP_MS = 180_000L
+        private const val OWNER_WAIT_MS = 300_000L
+
+        @JvmStatic
+        @Suppress("DEPRECATION")
+        fun run(activity: Activity, instrumentation: Instrumentation) {
+            val extras = (instrumentation as InstrumentationTestRunner).arguments
+            val site = Site.entries.firstOrNull { it != Site.FIXTURE && it.name.equals(extras.getString("b3Site"), true) }
+            requireNotNull(site) { "Set b3Site to amazon, flipkart, youtube or gmail" }
+            val action = Action.entries.firstOrNull { it.name.equals(extras.getString("b3Action"), true) }
+            requireNotNull(action) { "Set b3Action to tap, type, scroll, dropdown or physical" }
+            val selector = extras.getString("b3Selector")
+            require(!selector.isNullOrBlank() && selector.length <= 512) { "Supply a CSS selector in b3Selector" }
+            val option = extras.getString("b3Option")
+            require(action != Action.DROPDOWN || !option.isNullOrBlank()) { "Supply the visible option label in b3Option" }
+            B3OwnerProbe(activity, instrumentation, site).useProbe {
+                val command = Command(action, selector, option)
+                awaitOwner(command)
+                val observation = measure(command)
+                showResult(observation)
+            }
+        }
+
+        @JvmStatic
+        fun verifyFixture(activity: Activity, instrumentation: Instrumentation) {
+            B3OwnerProbe(activity, instrumentation, Site.FIXTURE).useProbe {
+                val initialPort = await("loopback probe", STARTUP_MS) { port }
+                observeFixtureReports()
+                val typed = measure(Command(Action.TYPE, "#field"))
+                check(typed.trusted > 0 && typed.untrusted == 0 && typed.effect) {
+                    val field = instrumentation.onUi { fixtureReport?.optString("value") }
+                    "Expected trusted owner typing, observed $typed with fixture value '$field'"
+                }
+                await("fixture independently reports the fixed text") {
+                    Unit.takeIf { fixtureReport?.optString("value") == SAMPLE_TEXT }
+                }
+                // The owner runs each measurement against a fresh page. Reset the fixture after typing.
+                instrumentation.onUi {
+                    fixtureReport = null
+                    session.reload()
+                }
+                await("fresh loopback probe after typing", STARTUP_MS) { port?.takeIf { it !== initialPort } }
+                await("fixture starts with blue selected first") {
+                    fixtureReport?.takeIf { it.optString("dropdown") == "blue" && it.optInt("dropdownIndex") == 0 }
+                }
+                verifyLayoutRefusal()
+                for (command in listOf(
+                    Command(Action.TAP, "#target"),
+                    Command(Action.PHYSICAL, "#window-control"),
+                    Command(Action.SCROLL, "#scroll"),
+                    Command(Action.DROPDOWN, "#dropdown", "Dropdown green"),
+                )) {
+                    val observed = measure(command)
+                    check(observed.trusted > 0 && observed.untrusted == 0 && observed.effect) {
+                        "Unexpected loopback probe result for ${command.action}: $observed"
+                    }
+                }
+                await("fixture reports green moved to the original index") {
+                    fixtureReport?.takeIf { it.optString("dropdown") == "green" && it.optInt("dropdownIndex") == 0 }
+                }
+                verifyRegressions()
+            }
+        }
+    }
+
+    private lateinit var view: GeckoView
+    private lateinit var session: GeckoSession
+    private lateinit var status: TextView
+    private lateinit var button: Button
+    private var port: WebExtension.Port? = null
+    private var pageUrl: String? = null
+    private var sequence = 0
+    private var preparation: JSONObject? = null
+    private var onProbeReply: ((JSONObject) -> Unit)? = null
+    private var eventSeen = false
+    private var editorAuthorized = false
+    private val textCommits = AtomicInteger()
+    private var awaitingOwner = false
+    private var fixtureReport: JSONObject? = null
+
+    private fun useProbe(exercise: B3OwnerProbe.() -> Unit) {
+        val controller = instrumentation.onUi { PersonalRuntimeFixture.webExtensionController(activity) }
+        val extension = awaitExtension(STARTUP_MS) {
+            controller.ensureBuiltIn("resource://android/assets/b3-probe/", EXTENSION_ID)
+        }
+        try {
+            val enabled = awaitExtension { controller.setAllowedInPrivateBrowsing(extension, true) }
+            await("owned sample view", STARTUP_MS) {
+                findGeckoView(activity.window.decorView)?.takeIf { it.session != null && it.hasWindowFocus() }
+            }
+            instrumentation.onUi {
+                attachToView()
+                session.webExtensionController.setMessageDelegate(enabled, this, NATIVE_APP)
+                session.loadUri(site.url)
+            }
+            exercise()
+        } finally {
+            try {
+                instrumentation.onUi { closeProbe(extension) }
+            } finally {
+                awaitExtension { controller.uninstall(extension) }
+            }
+        }
+    }
+
+    private fun closeProbe(extension: WebExtension) {
+        if (!::session.isInitialized) return
+        try {
+            closePort()
+            session.webExtensionController.setMessageDelegate(extension, null, NATIVE_APP)
+        } finally {
+            try {
+                if (view.session === session) view.releaseSession()
+            } finally {
+                try {
+                    session.close()
+                } finally {
+                    activity.finish()
+                }
+            }
+        }
+    }
+
+    private fun attachToView() {
+        view = checkNotNull(findGeckoView(activity.window.decorView))
+        session = PersonalRuntimeFixture.openPrivateProbeSession(activity)
+        // MainActivity owns the detached catalogue session and closes it on destruction.
+        view.releaseSession()
+        view.setSession(session)
+        check(view.session === session && session.settings.usePrivateMode) {
+            "B3 must measure an attached private session"
+        }
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                closePort()
+                pageUrl = url
+            }
+        }
+        session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean,
+            ) {
+                pageUrl = url
+            }
+        }
+        status = TextView(activity).apply {
+            setLines(2)
+            text = "B3 ${site.name} · Waiting for page"
+        }
+        button = Button(activity).apply { text = "Measure"; isEnabled = false }
+        val content = activity.findViewById<FrameLayout>(android.R.id.content)
+        val page = content.getChildAt(0)
+        val chrome = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            fitsSystemWindows = true
+            addView(status)
+            addView(button)
+        }
+        chrome.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+            val pageLayout = page.layoutParams as FrameLayout.LayoutParams
+            val height = bottom - top
+            if (pageLayout.bottomMargin != height) {
+                pageLayout.bottomMargin = height
+                page.layoutParams = pageLayout
+            }
+        }
+        content.addView(chrome, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
+    }
+
+    override fun onConnect(port: WebExtension.Port) {
+        val sender = port.sender
+        if (sender.session !== session || !sender.isTopLevel || !site.includes(sender.url)) {
+            port.disconnect()
+            return
+        }
+        closePort()
+        this.port = port
+        port.setDelegate(this)
+        if (awaitingOwner) button.isEnabled = true
+    }
+
+    override fun onDisconnect(port: WebExtension.Port) {
+        if (port === this.port) {
+            this.port = null
+            if (awaitingOwner) button.isEnabled = false
+        }
+    }
+
+    private fun closePort() {
+        port?.disconnect()
+        port = null
+        if (awaitingOwner) button.isEnabled = false
+    }
+
+    override fun onPortMessage(message: Any, port: WebExtension.Port) {
+        val data = message as? JSONObject ?: return
+        if (port !== this.port || data.optInt("request") != sequence) return
+        when (data.optString("kind")) {
+            "ready", "refused" -> preparation = data
+            "validated", "invalidated", "editor-checked", "result" -> onProbeReply?.invoke(data)
+            "observed" -> eventSeen = true
+            "editor-invalidated" -> editorAuthorized = false
+        }
+    }
+
+    private fun awaitOwner(command: Command) {
+        val pressed = CompletableFuture<Unit>()
+        instrumentation.onUi {
+            val target = command.option?.let { "${command.selector} → $it" } ?: command.selector
+            status.text = "B3 ${site.name} · ${command.action.name.lowercase()}\n$target"
+            awaitingOwner = true
+            button.isEnabled = port != null
+            button.setOnClickListener {
+                awaitingOwner = false
+                button.isEnabled = false
+                pressed.complete(Unit)
+            }
+        }
+        pressed.get(OWNER_WAIT_MS, TimeUnit.MILLISECONDS)
+    }
+
+    private fun showResult(observed: Observation) {
+        val done = CompletableFuture<Unit>()
+        instrumentation.onUi {
+            status.text = "Trusted: ${observed.trusted} · Untrusted: ${observed.untrusted} · Effect: ${observed.effect}"
+            button.text = "Done"
+            button.isEnabled = true
+            button.setOnClickListener { done.complete(Unit) }
+        }
+        try {
+            done.get(OWNER_WAIT_MS, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            // The measurement is already recorded if the owner leaves the result on screen.
+        }
+    }
+
+    private data class Observation(val trusted: Int, val untrusted: Int, val effect: Boolean)
+
+    private data class Prepared(val port: WebExtension.Port, val local: RectF)
+
+    private fun prepare(command: Command): Prepared {
+        val active = instrumentation.onUi {
+            eventSeen = false
+            preparation = null
+            editorAuthorized = false
+            val active = checkNotNull(port) { "The measurement page is not open" }
+            active.postMessage(JSONObject().put("request", ++sequence)
+                .put("action", command.action.name.lowercase()).put("selector", command.selector).put("option", command.option))
+            active
+        }
+        val prepared = await("geometry from the measurement page") { preparation }
+        if (prepared.getString("kind") != "ready") throw MeasurementRefused(prepared.getString("reason"))
+        return Prepared(active, await("current target in the owned view") { resolve(active, prepared) })
+    }
+
+    private fun measure(command: Command, afterGesture: ((Gesture) -> Unit)? = null): Observation {
+        val prepared = prepare(command)
+        val active = prepared.port
+        val touches = instrumentation.onUi { B3TouchFixture(view) }
+        try {
+            val gesture = checkNotNull(beginGesture(command, prepared, touches)) { "The target moved before input" }
+            if (command.action == Action.PHYSICAL) {
+                if (site == Site.FIXTURE) sendFixtureWindowTap(gesture.downTime, gesture.start)
+                else instrumentation.onUi { status.text = "Touch the selected control now" }
+            } else {
+                finishGesture(command, prepared, touches, gesture)
+            }
+            afterGesture?.invoke(gesture)
+            val timeout = if (command.action == Action.PHYSICAL && site != Site.FIXTURE) OWNER_WAIT_MS else WAIT_MS
+            try {
+                await("${command.action.name.lowercase()} event", timeout) { Unit.takeIf { eventSeen } }
+                // Let the page finish processing input before requesting its final state.
+                SystemClock.sleep(400)
+            } catch (_: TimeoutException) {
+                // An action without a matching DOM event is an observation too.
+            }
+            return requestProbe(active, "finalize") { result ->
+                check(result.getString("kind") == "result")
+                val marked = command.action != Action.PHYSICAL
+                val expectedDownTime = gesture.downTime.takeIf { marked }
+                if (!touches.observedSingleGesture(marked, prepared.local, expectedDownTime)) {
+                    throw MeasurementRefused(SINGLE_GESTURE_REQUIRED)
+                }
+                Observation(result.getInt("trusted"), result.getInt("untrusted"), result.getBoolean("effect")).also {
+                    Log.i(TAG, "site=${site.name} action=${command.action} trusted=${it.trusted} " +
+                        "untrusted=${it.untrusted} effect=${it.effect} marked=$marked")
+                }
+            }
+        } finally {
+            instrumentation.onUi {
+                session.promptDelegate = null
+                touches.close()
+                editorAuthorized = false
+                if (port === active) active.postMessage(JSONObject().put("action", "stop").put("request", sequence))
+                sequence++
+            }
+        }
+    }
+
+    private fun verifyRegressions() {
+        val previous = instrumentation.onUi {
+            fixtureReport = null
+            checkNotNull(port).also { session.loadUri(REGRESSION_FIXTURE_URL) }
+        }
+        await("regression fixture and probe", STARTUP_MS) {
+            port?.takeIf { it !== previous && fixtureReport?.has("editorType") == true }
+        }
+        val truncated = measure(Command(Action.TYPE, "#truncated-text"))
+        check(truncated.trusted == 1 && truncated.untrusted == 0 && !truncated.effect) { "Truncated input result: $truncated" }
+        val truncatedReport = await("fixture reports its input handler ran") {
+            fixtureReport?.takeIf { it.getInt("truncatedInputEvents") > 0 }
+        }
+        check(truncatedReport.getString("truncatedValue") == "sample" && truncatedReport.getInt("truncatedTrusted") == 1 &&
+            truncatedReport.getBoolean("truncatedFocused") && truncatedReport.getInt("truncatedClicks") == 0) {
+            "Expected trusted input in the focused editor without a delivered click"
+        }
+
+        val reverted = measure(Command(Action.DROPDOWN, "#reverted-dropdown", "Dropdown green"))
+        check(reverted.trusted == 1 && reverted.untrusted == 0 && !reverted.effect) { "Reverted choice result: $reverted" }
+        val dropdownReport = await("fixture reports its choice handler ran") {
+            fixtureReport?.takeIf { it.getInt("dropdownChanges") > 0 }
+        }
+        check(dropdownReport.getString("dropdown") == "blue" && dropdownReport.getInt("dropdownTrusted") == 1)
+
+        verifyRefused(SINGLE_GESTURE_REQUIRED) {
+            measure(Command(Action.TAP, "#mixed-target")) { gesture ->
+                await("first fixture click") { Unit.takeIf { fixtureReport?.optInt("mixedTrusted") == 1 } }
+                SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout().toLong())
+                sendFixtureWindowTap(SystemClock.uptimeMillis(), gesture.start)
+                await("both fixture clicks") { Unit.takeIf { fixtureReport?.optInt("mixedTrusted") == 2 } }
+            }
+        }
+
+        val before = textCommits.get()
+        verifyRefused("the selector did not match a supported control") { measure(Command(Action.TYPE, "#revealed-editor")) }
+        verifyRefused("the selector did not match a supported control") { measure(Command(Action.TYPE, "#account-entry")) }
+        verifyRefused(EDITOR_CHANGED) { measure(Command(Action.TYPE, "#changing-editor")) }
+        val editorReport = await("fixture reports the focused field changed to URL") {
+            fixtureReport?.takeIf { it.getBoolean("editorFocused") && it.getString("editorType") == "url" }
+        }
+        check(textCommits.get() == before && editorReport.getInt("editorInputEvents") == 0 &&
+            editorReport.getInt("shownPasswordInputEvents") == 0 && editorReport.getInt("usernameInputEvents") == 0) {
+            "A refused editor received a text commit"
+        }
+    }
+
+    private fun verifyRefused(reason: String, measure: () -> Observation) {
+        try {
+            error("Expected a refused measurement, observed ${measure()}")
+        } catch (refused: MeasurementRefused) {
+            check(refused.message == reason) { "Expected '$reason', observed '${refused.message}'" }
+        }
+    }
+
+    private fun verifyLayoutRefusal() {
+        val disclosure = prepare(Command(Action.TAP, "#disclosure")).local
+        val dropdown = Command(Action.TAP, "#dropdown")
+        val saved = prepare(dropdown)
+        val point = PointF(disclosure.centerX(), disclosure.centerY())
+        sendFixtureWindowTap(SystemClock.uptimeMillis(), point)
+        await("disclosure changed layout after the probe snapshot") { Unit.takeIf { fixtureReport?.optBoolean("menu") == true } }
+        val touches = instrumentation.onUi { B3TouchFixture(view) }
+        try {
+            check(beginGesture(dropdown, saved, touches) == null) { "The probe accepted stale layout" }
+            check(instrumentation.onUi { touches.count == 0 }) { "The stale probe rectangle received native input" }
+            Log.i(TAG, "refused=stale-probe-layout native_deliveries=0")
+        } finally {
+            instrumentation.onUi { touches.close() }
+        }
+        SystemClock.sleep(300)
+        sendFixtureWindowTap(SystemClock.uptimeMillis(), point)
+        await("disclosure closed after layout regression") { Unit.takeIf { fixtureReport?.optBoolean("menu") == false } }
+    }
+
+    private fun observeFixtureReports() = instrumentation.onUi {
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                if (title?.startsWith("B3:") == true) fixtureReport = JSONObject(title.removePrefix("B3:"))
+            }
+        }
+    }
+
+    private fun viewReady(active: WebExtension.Port): Boolean = port === active &&
+        pageUrl?.let(site::includes) == true && view.session === session && view.isAttachedToWindow &&
+        view.isShown && view.isEnabled && view.hasWindowFocus() && view.display?.displayId == Display.DEFAULT_DISPLAY
+
+    private fun resolve(active: WebExtension.Port, measurement: JSONObject): RectF? {
+        if (!viewReady(active)) return null
+        val scroll = PointF(measurement.getDouble("pageLeft").toFloat(), measurement.getDouble("pageTop").toFloat())
+        if (!session.matchesDocumentScroll(scroll)) return null
+        val bounds = RectF()
+        session.getClientBounds(bounds)
+        if (abs(bounds.width() - measurement.getDouble("width")) > 1 ||
+            abs(bounds.height() - measurement.getDouble("height")) > 1) return null
+        val values = measurement.getJSONArray("rect")
+        val rect = RectF(values.getDouble(0).toFloat(), values.getDouble(1).toFloat(),
+            values.getDouble(2).toFloat(), values.getDouble(3).toFloat())
+        if (rect.isEmpty || rect.left < -1 || rect.top < -1 ||
+            rect.right > bounds.right + 1 || rect.bottom > bounds.bottom + 1 || !rect.intersect(bounds)) return null
+        val transform = Matrix()
+        session.getClientToSurfaceMatrix(transform)
+        transform.mapRect(rect)
+        val visible = Rect()
+        return rect.takeIf { view.getLocalVisibleRect(visible) && RectF(visible).contains(it) }
+    }
+
+    private data class Gesture(val downTime: Long, val start: PointF, val measurement: JSONObject)
+
+    private fun beginGesture(command: Command, prepared: Prepared, touches: B3TouchFixture): Gesture? {
+        val active = prepared.port
+        instrumentation.onUi {
+            check(viewReady(active)) { "The measurement page changed before input" }
+            view.requestFocus()
+        }
+        return requestProbe(active, "validate") { measurement ->
+            val local = if (measurement.getString("kind") == "validated") resolve(active, measurement) else null
+            if (local == null || local != prepared.local) return@requestProbe null
+            val y = if (command.action == Action.SCROLL) local.top + local.height() * 0.8f else local.centerY()
+            val down = Gesture(SystemClock.uptimeMillis(), PointF(local.centerX(), y), measurement)
+            if (command.action == Action.DROPDOWN) installChoiceDelegate(command, active)
+            if (command.action != Action.PHYSICAL) touches.dispatch(down.downTime, MotionEvent.ACTION_DOWN, down.start)
+            down
+        }
+    }
+
+    private fun finishGesture(
+        command: Command,
+        prepared: Prepared,
+        touches: B3TouchFixture,
+        gesture: Gesture,
+    ) {
+        val active = prepared.port
+        val scrolling = command.action == Action.SCROLL
+        val (downTime, down, measurement) = gesture
+        val endY = prepared.local.top + prepared.local.height() * 0.2f
+        var last = down
+        try {
+            if (scrolling) {
+                for (step in 1..6) {
+                    SystemClock.sleep(16)
+                    last = PointF(down.x, down.y + (endY - down.y) * step / 6f)
+                    instrumentation.onUi {
+                        check(viewReady(active)) { "The measurement page changed during the swipe" }
+                        touches.dispatch(downTime, MotionEvent.ACTION_MOVE, last)
+                    }
+                }
+            }
+            SystemClock.sleep(20)
+            instrumentation.onUi {
+                check(viewReady(active) && (scrolling || resolve(active, measurement) == prepared.local))
+                touches.dispatch(downTime, MotionEvent.ACTION_UP, last)
+            }
+        } catch (failure: Exception) {
+            runCatching { instrumentation.onUi { touches.dispatch(downTime, MotionEvent.ACTION_CANCEL, last) } }
+                .onFailure(failure::addSuppressed)
+            throw failure
+        }
+        if (command.action == Action.TYPE) {
+            commitEditor(prepared, touches, downTime)
+        }
+    }
+
+    private fun commitEditor(prepared: Prepared, touches: B3TouchFixture, downTime: Long) {
+        val active = prepared.port
+        val keyboard = checkNotNull(activity.getSystemService(InputMethodManager::class.java))
+        val deadline = SystemClock.elapsedRealtime() + WAIT_MS
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val commit = requestProbe(active, "authorize-editor", maxOf(1L, deadline - SystemClock.elapsedRealtime())) { answer ->
+                if (!touches.observedSingleGesture(true, prepared.local, downTime)) {
+                    throw MeasurementRefused(SINGLE_GESTURE_REQUIRED)
+                }
+                check(answer.getString("kind") == "editor-checked")
+                val state = answer.getString("state")
+                editorAuthorized = state == "allowed"
+                if (state == "pending") return@requestProbe null
+                if (!editorAuthorized) throw MeasurementRefused(EDITOR_CHANGED)
+                view.queueText(instrumentation, SAMPLE_TEXT, editorFocused = {
+                    editorAuthorized && viewReady(active) && view.isFocused && keyboard.isActive(view) &&
+                        keyboard.isAcceptingText && touches.observedSingleGesture(true, prepared.local, downTime)
+                }, beforeCommit = { textCommits.incrementAndGet() })
+            }
+            if (commit != null) {
+                try {
+                    if (!commit.get(5, TimeUnit.SECONDS)) throw MeasurementRefused(EDITOR_CHANGED)
+                    return
+                } finally {
+                    commit.cancel(false)
+                }
+            }
+            SystemClock.sleep(80)
+        }
+        throw MeasurementRefused("The selected plain editor did not become ready after touch")
+    }
+
+    private fun sendFixtureWindowTap(downTime: Long, point: PointF) {
+        val screen = instrumentation.onUi {
+            val offset = IntArray(2)
+            view.getLocationOnScreen(offset)
+            PointF(point.x + offset[0], point.y + offset[1])
+        }
+        B3TouchFixture.sendPlatformPointer(instrumentation, downTime, MotionEvent.ACTION_DOWN, screen)
+        SystemClock.sleep(20)
+        B3TouchFixture.sendPlatformPointer(instrumentation, downTime, MotionEvent.ACTION_UP, screen)
+    }
+
+    private fun installChoiceDelegate(command: Command, active: WebExtension.Port) {
+        session.promptDelegate = object : GeckoSession.PromptDelegate {
+            override fun onChoicePrompt(session: GeckoSession, prompt: ChoicePrompt): GeckoResult<PromptResponse> {
+                this@B3OwnerProbe.session.promptDelegate = null
+                val choice = if (session === this@B3OwnerProbe.session && viewReady(active) &&
+                    (prompt.type == ChoicePrompt.Type.SINGLE || prompt.type == ChoicePrompt.Type.MENU)
+                ) findChoices(prompt.choices, checkNotNull(command.option)).singleOrNull() else null
+                return GeckoResult.fromValue(if (choice == null) prompt.dismiss() else prompt.confirm(choice))
+            }
+        }
+    }
+
+    private fun findChoices(choices: Array<ChoicePrompt.Choice>, label: String): List<ChoicePrompt.Choice> =
+        choices.filter { !it.disabled && !it.separator }.flatMap { choice ->
+            choice.items?.let { findChoices(it, label) } ?: listOf(choice).filter { it.label == label && !it.selected }
+        }
+
+    private fun <T> requestProbe(
+        active: WebExtension.Port,
+        action: String,
+        timeout: Long = WAIT_MS,
+        receive: (JSONObject) -> T,
+    ): T {
+        val reply = CompletableFuture<T>()
+        val deadline = SystemClock.elapsedRealtime() + timeout
+        try {
+            instrumentation.onUi {
+                check(viewReady(active)) { "The measurement page changed before $action" }
+                check(onProbeReply == null)
+                onProbeReply = respond@{ message ->
+                    onProbeReply = null
+                    if (reply.isDone || SystemClock.elapsedRealtime() >= deadline) return@respond
+                    try {
+                        reply.complete(receive(message))
+                    } catch (failure: Exception) {
+                        reply.completeExceptionally(failure)
+                    }
+                }
+                active.postMessage(JSONObject().put("request", sequence).put("action", action))
+            }
+            return reply.get(timeout, TimeUnit.MILLISECONDS)
+        } catch (failure: ExecutionException) {
+            throw failure.cause ?: failure
+        } finally {
+            reply.cancel(false)
+            instrumentation.onUi { onProbeReply = null }
+        }
+    }
+
+    private fun <T : Any> await(description: String, timeout: Long = WAIT_MS, read: () -> T?): T {
+        val deadline = SystemClock.elapsedRealtime() + timeout
+        do {
+            instrumentation.onUi(read)?.let { return it }
+            SystemClock.sleep(80)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        throw TimeoutException("Timed out waiting for $description")
+    }
+
+    private fun <T> awaitExtension(timeout: Long = WAIT_MS, begin: () -> GeckoResult<T>): T {
+        val future = CompletableFuture<T>()
+        instrumentation.onUi {
+            // Results use the looper where they were created. Keep that looper free to deliver callbacks.
+            begin().accept({ value -> future.complete(value) }, { failure -> future.completeExceptionally(failure) })
+        }
+        return future.get(timeout, TimeUnit.MILLISECONDS)
+    }
+}

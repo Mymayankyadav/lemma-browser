@@ -15,6 +15,7 @@ java {
 
 sourceSets {
     main.resources.srcDir('fixtures')
+    main.resources.srcDir(rootProject.file('spikes/b3/fixtures'))
     fixtureTest {
         compileClasspath += main.output
         runtimeClasspath += main.output

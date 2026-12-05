@@ -23,6 +23,7 @@ android {
     buildFeatures { compose true }
     sourceSets.androidTest.java.srcDir(rootProject.file('spikes/b1/androidTest'))
     sourceSets.androidTest.assets.srcDir(rootProject.file('spikes/b1/fixtures'))
+    sourceSets.androidTest.java.srcDir(rootProject.file('spikes/b3/androidTest'))
     sourceSets.test.resources.srcDir('src/main/res/xml')
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -37,6 +38,7 @@ dependencies {
     implementation project(':browser-core')
     implementation 'androidx.activity:activity-compose:1.10.1'
     implementation 'androidx.compose.ui:ui:1.8.3'
+    // Gecko is packaged by browser-core. The fixture needs the same public API at compile time only.
     androidTestCompileOnly 'org.mozilla.geckoview:geckoview:145.0.20251124145406'
     androidTestCompileOnly files(androidComponents.sdkComponents.sdkDirectory.map { sdk ->
         fileTree(sdk.dir("platforms/android-36/optional")) { include 'android.test.*.jar' }

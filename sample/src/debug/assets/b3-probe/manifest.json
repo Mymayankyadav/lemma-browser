@@ -1,0 +1,20 @@
+{
+  "manifest_version": 2,
+  "name": "Lemma B3 measurement probe",
+  "version": "1.0",
+  "browser_specific_settings": { "gecko": { "id": "b3-probe@lemma.invalid" } },
+  "permissions": ["geckoViewAddons", "nativeMessaging", "nativeMessagingFromContent"],
+  "content_scripts": [{
+    "matches": [
+      "http://127.0.0.1/b3-input.html",
+      "http://127.0.0.1/b3-probe-regressions.html",
+      "https://www.amazon.in/*",
+      "https://www.flipkart.com/*",
+      "https://www.youtube.com/*",
+      "https://m.youtube.com/*",
+      "https://mail.google.com/*"
+    ],
+    "all_frames": false,
+    "js": ["probe.js"]
+  }]
+}
