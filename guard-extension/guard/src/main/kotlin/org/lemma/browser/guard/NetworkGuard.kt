@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.guard
+
+import android.os.Handler
+import android.os.Looper
+import java.util.WeakHashMap
+import org.json.JSONObject
+import org.lemma.browser.rules.Decision
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.WebExtension
+
+data class NetworkDecision(
+    val epoch: String,
+    val requestId: String,
+    val method: String?,
+    val source: String,
+    val initiator: String?,
+    val destination: String?,
+    val allowed: Boolean,
+    val reason: String,
+    val elapsedMs: Long,
+)
+
+fun interface NetworkAudit {
+    fun record(decision: NetworkDecision)
+}
+
+/**
+ * Guard for a runtime owned by the AI/browser host. The runtime must have no unguarded
+ * sessions when guard installation begins. Use this API on the Android main thread.
+ */
+class NetworkGuard private constructor(
+    private val extension: WebExtension,
+    private val audit: NetworkAudit,
+) : WebExtension.MessageDelegate, WebExtension.PortDelegate {
+    private val handler = Handler(Looper.getMainLooper())
+    private var port: WebExtension.Port? = null
+    private var registered = false
+    private var epoch = 0L
+    private var acknowledged = 0L
+    private var mode = "stopped"
+    private var drivePolicy: DrivePolicy? = null
+    private var configuration = JSONObject()
+    private var pending: GeckoResult<Unit>? = null
+    private val timeout = Runnable { failPending("Guard configuration timed out") }
+
+    /** Wait for acknowledgment before granting AI control or issuing a step. */
+    fun drive(policy: DrivePolicy): GeckoResult<Unit> = configure("drive", policy.configuration(), policy)
+
+    /** Take back AI control, then forward the initiating physical touch after acknowledgment. */
+    fun takeBack(): GeckoResult<Unit> = configure("human")
+
+    /** Cancels outstanding holds and parks the network listener. */
+    fun stop(): GeckoResult<Unit> = configure("stopped")
+
+    /** Compose with the host navigation delegate before dispatching external URLs. */
+    fun navigationDecision(uri: String): GeckoResult<AllowOrDeny>? {
+        uiThread()
+        if (mode == "human" && acknowledged == epoch) return null
+        if (networkOrigin(uri.substringBefore('#'), WEB_SCHEMES) != null) return null
+        audit.record(NetworkDecision(
+            epoch.toString(), "navigation", null, "navigation", null, null,
+            false, "external-navigation", 0,
+        ))
+        return GeckoResult.deny()
+    }
+
+    private fun configure(
+        newMode: String,
+        data: JSONObject = JSONObject(),
+        policy: DrivePolicy? = null,
+    ): GeckoResult<Unit> {
+        uiThread()
+        val old = pending
+        val result = GeckoResult<Unit>()
+        pending = result
+        mode = newMode
+        drivePolicy = policy
+        epoch += 1
+        configuration = data.put("type", "configure").put("mode", mode).put("epoch", epoch.toString())
+        handler.removeCallbacks(timeout)
+        handler.postDelayed(timeout, CONFIGURATION_MS)
+        old?.completeExceptionally(IllegalStateException("Guard configuration replaced"))
+        sendConfiguration()
+        return result
+    }
+
+    override fun onConnect(candidate: WebExtension.Port) {
+        if (candidate.name != NATIVE_APP || !trusted(candidate.sender) || port != null) {
+            candidate.disconnect()
+            return
+        }
+        port = candidate
+        registered = false
+        candidate.setDelegate(this)
+    }
+
+    override fun onPortMessage(raw: Any, candidate: WebExtension.Port) {
+        if (candidate !== port || raw !is JSONObject) return
+        when (raw.opt("type")) {
+            "listener-registered" -> {
+                registered = true
+                sendConfiguration()
+            }
+            "configured" -> {
+                if (!registered || raw.opt("epoch") != epoch.toString()) return
+                acknowledged = epoch
+                handler.removeCallbacks(timeout)
+                val result = pending
+                pending = null
+                result?.complete(Unit)
+            }
+            "audit" -> record(raw)
+        }
+    }
+
+    override fun onDisconnect(candidate: WebExtension.Port) {
+        if (candidate !== port) return
+        port = null
+        registered = false
+        acknowledged = 0L
+        mode = "stopped"
+        drivePolicy = null
+        epoch += 1
+        configuration = JSONObject().put("type", "configure").put("mode", mode).put("epoch", epoch.toString())
+        failPending("Guard disconnected")
+    }
+
+    override fun onMessage(nativeApp: String, raw: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
+        if (nativeApp != NATIVE_APP || !trusted(sender) || raw !is JSONObject) return null
+        val id = raw.string("id") ?: return null
+        val revision = raw.string("epoch") ?: return null
+        if (mode != "drive" || acknowledged != epoch || revision != epoch.toString() ||
+            raw.opt("type") != "hold" || !REQUEST_ID.matches(id)
+        ) return null
+        val decision = try {
+            drivePolicy?.evaluate(raw.string("initiator"), raw.string("destination"), raw.string("action"))
+        } catch (_: RuntimeException) {
+            Decision.BLOCKED
+        } ?: Decision.BLOCKED
+        return GeckoResult.fromValue(JSONObject().put("id", id).put("epoch", revision).put("decision", decision.wireName))
+    }
+
+    private fun sendConfiguration() {
+        val current = port ?: return
+        if (!registered) return
+        try {
+            current.postMessage(configuration)
+        } catch (_: RuntimeException) {
+            onDisconnect(current)
+            current.disconnect()
+        }
+    }
+
+    private fun failPending(message: String) {
+        handler.removeCallbacks(timeout)
+        val result = pending
+        pending = null
+        result?.completeExceptionally(IllegalStateException(message))
+    }
+
+    private fun record(raw: JSONObject) {
+        val revision = raw.string("epoch")?.takeIf(REQUEST_ID::matches) ?: return
+        val id = raw.string("id")?.takeIf(REQUEST_ID::matches) ?: return
+        val source = raw.string("source")?.takeIf { it == "tab" || it == "no-tab" } ?: return
+        val allowed = raw.opt("allow") as? Boolean ?: return
+        val elapsed = (raw.opt("elapsedMs") as? Number)?.toLong()?.takeIf { it >= 0L } ?: return
+        val reason = raw.string("reason")?.takeIf { REASON.matches(it) } ?: return
+        audit.record(NetworkDecision(
+            revision, id, raw.string("method")?.takeIf(METHOD::matches), source,
+            raw.string("initiator")?.let { networkOrigin(it, AUDIT_SCHEMES) },
+            raw.string("destination")?.let { networkOrigin(it, AUDIT_SCHEMES) },
+            allowed, reason, elapsed,
+        ))
+    }
+
+    companion object {
+        private const val NATIVE_APP = "lemma_guard"
+        private const val EXTENSION_ID = "network-guard@lemma.invalid"
+        private const val ASSET_ROOT = "resource://android/assets/lemma-guard/"
+        private const val CONFIGURATION_MS = 5_000L
+        private val REQUEST_ID = Regex("[0-9]{1,15}")
+        private val METHOD = Regex("[A-Z]{1,16}")
+        private val REASON = Regex("[a-z-]{1,32}")
+        private val WEB_SCHEMES = setOf("http", "https")
+        private val AUDIT_SCHEMES = WEB_SCHEMES + setOf("ws", "wss")
+        private val owners = WeakHashMap<GeckoRuntime, GeckoResult<NetworkGuard>>()
+
+        /** Install the blocking listener before opening any guarded tab. One owner per runtime. */
+        fun install(runtime: GeckoRuntime, audit: NetworkAudit): GeckoResult<NetworkGuard> {
+            uiThread()
+            check(runtime !in owners) { "This Gecko runtime already has a guard owner" }
+            val installing = runtime.webExtensionController.ensureBuiltIn(ASSET_ROOT, EXTENSION_ID).then { extension ->
+                val guard = NetworkGuard(checkNotNull(extension), audit)
+                val stopped = guard.stop()
+                extension.setMessageDelegate(guard, NATIVE_APP)
+                stopped.map { guard }
+            }
+            owners[runtime] = installing
+            return installing
+        }
+
+        private fun trusted(sender: WebExtension.MessageSender): Boolean =
+            sender.webExtension.id == EXTENSION_ID &&
+                sender.environmentType == WebExtension.MessageSender.ENV_TYPE_EXTENSION && sender.session == null
+
+        private fun uiThread() {
+            check(Looper.myLooper() == Looper.getMainLooper()) { "Network guard requires the Android main thread" }
+        }
+    }
+}
+
+private fun JSONObject.string(key: String): String? = opt(key) as? String

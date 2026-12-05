@@ -51,6 +51,13 @@ def fixtureServerTest = tasks.register('fixtureServerTest', JavaExec) {
     timeout.set(Duration.ofSeconds(20))
 }
 
+def networkGuardTest = tasks.register('networkGuardTest', Exec) {
+    group = 'verification'
+    description = 'Checks the blocking WebExtension listener against synthetic network traps.'
+    commandLine 'node', '--test', 'guard/network-guard.test.mjs'
+    timeout.set(Duration.ofSeconds(20))
+}
+
 tasks.named('check') {
-    dependsOn(fixtureServerTest)
+    dependsOn(fixtureServerTest, networkGuardTest)
 }
