@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent
+
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONObject
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebExtension
+import java.net.URI
+import java.util.concurrent.CompletableFuture
+
+enum class PageScope(val wireName: String) { VIEWPORT("viewport"), PAGE("page"), ELEMENT("element") }
+
+data class PageRead(
+    val scope: PageScope = PageScope.VIEWPORT,
+    val element: String? = null,
+    val snapshot: String? = null,
+    val sinceLast: String? = null,
+    val screenshot: Boolean = false,
+)
+
+/** The JSON is untrusted page data. The optional bitmap contains only the redacted thumbnail. */
+data class MappedPage(val data: JSONObject, val screenshot: Bitmap? = null)
+
+/** One mapper per owned GeckoSession. Construct, use and close it on the UI thread. */
+class PageMapper(
+    private val session: GeckoSession,
+    private val extension: WebExtension,
+    private val allowsDocument: (URI) -> Boolean,
+) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
+    companion object {
+        private const val EXTENSION_ID = "page-map@lemma.invalid"
+        private const val NATIVE_APP = "lemma.page_map"
+        private const val TIMEOUT_MS = 3_000L
+
+        fun install(runtime: GeckoRuntime): GeckoResult<WebExtension> {
+            val controller = runtime.webExtensionController
+            return controller.ensureBuiltIn("resource://android/assets/lemma-page-map/", EXTENSION_ID).then { extension ->
+                controller.setAllowedInPrivateBrowsing(checkNotNull(extension), true)
+            }
+        }
+    }
+
+    private data class Pending(val result: CompletableFuture<JSONObject>, val timeout: Runnable)
+    private val handler = Handler(Looper.getMainLooper())
+    private val pending = mutableMapOf<Int, Pending>()
+    private var sequence = 0
+    private var port: WebExtension.Port? = null
+    private var closed = false
+
+    val isReady: Boolean get() = port != null
+
+    init {
+        require(extension.id == EXTENSION_ID)
+        session.webExtensionController.setMessageDelegate(extension, this, NATIVE_APP)
+    }
+
+    fun read(request: PageRead = PageRead(), view: GeckoView? = null): CompletableFuture<MappedPage> {
+        val active = port ?: return failed("No active page map")
+        val options = JSONObject().put("scope", request.scope.wireName)
+            .put("element", request.element).put("snapshot", request.snapshot).put("sinceLast", request.sinceLast)
+        return send(active, "read", options).thenCompose { reply ->
+            val data = reply.getJSONObject("data")
+            if (!request.screenshot || view == null) CompletableFuture.completedFuture(MappedPage(data))
+            else capture(active, view).thenApply { MappedPage(data, it) }
+        }
+    }
+
+    private fun capture(active: WebExtension.Port, view: GeckoView): CompletableFuture<Bitmap?> =
+        send(active, "screenshot-mask").thenCompose { before ->
+            val plan = before.optJSONObject("data")
+            val mask = plan?.let(ScreenshotMask::parse)
+            if (mask == null || port !== active || view.session !== session || !view.isShown) {
+                return@thenCompose CompletableFuture.completedFuture(null)
+            }
+            val raw = CompletableFuture<Bitmap>()
+            view.capturePixels().accept({ bitmap ->
+                if (bitmap == null) raw.completeExceptionally(IllegalStateException("Capture was empty"))
+                else raw.complete(bitmap)
+            }, { error -> raw.completeExceptionally(error ?: IllegalStateException("Capture failed")) })
+            raw.thenCompose { bitmap ->
+                send(active, "screenshot-mask").thenApply { after ->
+                    if (view.session === session && view.isShown &&
+                        after.optJSONObject("data")?.toString() == plan.toString()
+                    ) mask.blur(bitmap) else null
+                }.whenComplete { _, _ -> bitmap.recycle() }
+            }
+        }.exceptionally { null }
+
+    override fun onConnect(port: WebExtension.Port) {
+        val sender = port.sender
+        val uri = runCatching { URI(sender.url) }.getOrNull()
+        if (closed || sender.session !== session || sender.webExtension.id != EXTENSION_ID ||
+            sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT || !sender.isTopLevel ||
+            uri?.scheme !in setOf("https", "http") || uri?.host == null || uri.rawUserInfo != null || !allowsDocument(uri)
+        ) {
+            port.disconnect()
+            return
+        }
+        invalidateDocument()
+        this.port = port
+        port.setDelegate(this)
+    }
+
+    override fun onPortMessage(message: Any, port: WebExtension.Port) {
+        if (port !== this.port || message !is JSONObject) return
+        val request = pending.remove(message.optInt("request", -1)) ?: return
+        handler.removeCallbacks(request.timeout)
+        if (message.optBoolean("ok")) request.result.complete(message)
+        else request.result.completeExceptionally(IllegalStateException("Page map request refused"))
+    }
+
+    override fun onDisconnect(port: WebExtension.Port) {
+        if (port === this.port) detach()
+    }
+
+    /** Hosts call this as soon as a top-level load starts. All refs from that document expire. */
+    fun invalidateDocument() {
+        val previous = port
+        detach()
+        previous?.disconnect()
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        invalidateDocument()
+        session.webExtensionController.setMessageDelegate(extension, null, NATIVE_APP)
+    }
+
+    private fun detach() {
+        port = null
+        val outstanding = pending.values.toList()
+        pending.clear()
+        for (request in outstanding) {
+            handler.removeCallbacks(request.timeout)
+            request.result.completeExceptionally(IllegalStateException("Page map document changed"))
+        }
+    }
+
+    private fun send(
+        active: WebExtension.Port,
+        operation: String,
+        options: JSONObject = JSONObject(),
+    ): CompletableFuture<JSONObject> {
+        if (port !== active || pending.size >= 8) return failed("Page map unavailable")
+        val id = ++sequence
+        val future = CompletableFuture<JSONObject>()
+        val deadline = Runnable {
+            pending.remove(id)?.result?.completeExceptionally(IllegalStateException("Page map timed out"))
+        }
+        pending[id] = Pending(future, deadline)
+        handler.postDelayed(deadline, TIMEOUT_MS)
+        try {
+            active.postMessage(JSONObject().put("request", id).put("operation", operation).put("options", options))
+        } catch (error: RuntimeException) {
+            handler.removeCallbacks(deadline)
+            pending.remove(id)
+            future.completeExceptionally(error)
+        }
+        return future
+    }
+
+    private fun <T> failed(reason: String): CompletableFuture<T> =
+        CompletableFuture<T>().apply { completeExceptionally(IllegalStateException(reason)) }
+}

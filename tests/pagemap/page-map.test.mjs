@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { fixtureBrowser } from '../browser-fixture.mjs';
+
+const assetRoot = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
+const scripts = await Promise.all(['privacy.js', 'page-map.js', 'bridge.js'].map(
+  file => readFile(new URL(file, assetRoot), 'utf8'),
+));
+const mockPort = `
+  let listener, response;
+  const browser = { runtime: { connectNative(app) {
+    if (app !== 'lemma.page_map') throw new Error('Bad channel');
+    return { onMessage: { addListener(callback) { listener = callback; } }, postMessage(value) { response = value; } };
+  } } };
+  function call(operation, options) {
+    response = undefined;
+    listener({ request: 1, operation, options });
+    return response;
+  }
+`;
+const fixture = await readFile(new URL('./fixture.html', import.meta.url), 'utf8');
+
+test('page maps redact fields and hidden text, traverse frames and shadows, and preserve scoped deltas', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': fixture,
+    '/frame': '<!doctype html><button>Inside frame</button><input type=password value=FrameSecret>',
+    '/opaque': '<!doctype html><p>OpaqueSecret</p>',
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const read = async opts => {
+    const { ok, data } = await browser.evaluate(`call('read', ${JSON.stringify(opts)})`, true);
+    assert.equal(ok, true);
+    return data;
+  };
+  const map = await read({ scope: 'page' });
+  assert.equal(map.untrusted, true);
+  assert.equal(map.title, 'Catalogue map');
+  assert.match(map.url, /^http:\/\/127\.0\.0\.1:/);
+  const text = JSON.stringify(map);
+  for (const secret of ['HiddenSecret', 'DisplaySecret', 'InvisibleSecret', 'TransparentSecret', 'AriaSecret',
+    'ClippedSecret', 'OverflowSecret', 'FixturePass', 'FixtureRevealed', 'FixtureToken', 'FrameSecret',
+    '675431', '832', '4111', 'OpaqueSecret', 'opaque-query', '\u200b']) {
+    assert.equal(text.includes(secret), false, secret);
+  }
+  const reviewed = map.elements.find(entry => entry.name === 'Go to review');
+  assert.equal(reviewed.role, 'button');
+  assert.match(reviewed.form.action, /\/review$/);
+  assert.equal(reviewed.form.method, 'post');
+  assert.ok(map.elements.some(entry => entry.type === 'search' && entry.autocomplete === 'off'));
+  assert.ok(map.elements.some(entry => entry.type === 'checkbox' && entry.states.checked));
+  const sensitive = map.elements.filter(entry => entry.value === '••••');
+  assert.equal(sensitive.length, 6);
+  assert.ok(sensitive.every(entry => entry.name === 'Sensitive field' && entry.states.filled));
+  for (const name of ['Fallback title', 'Shadow result', 'Inside frame', 'Below the viewport']) {
+    assert.ok(map.elements.some(entry => entry.name === name), name);
+  }
+  assert.ok(map.elements.some(entry => entry.role === 'frame' && entry.opaque));
+
+  const viewport = await read({ scope: 'viewport' });
+  assert.ok(!viewport.elements.some(entry => entry.name === 'Below the viewport'));
+  assert.equal(viewport.elements.find(entry => entry.name === reviewed.name).ref, reviewed.ref);
+  const element = await read({ scope: 'element', element: reviewed.ref, snapshot: map.id });
+  assert.deepEqual(element.elements.map(entry => entry.ref), [reviewed.ref]);
+  await browser.evaluate("document.querySelector('#delta').firstChild.data = 'After mutation'; document.querySelector('#pay').remove()");
+  const delta = await read({ scope: 'page', sinceLast: map.id });
+  assert.equal(delta.sinceLast, map.id);
+  assert.deepEqual(delta.elements.map(entry => entry.name), ['After mutation']);
+  assert.deepEqual(delta.removed, [reviewed.ref]);
+  const lost = await browser.evaluate(`call('read',{scope:'element', element:${JSON.stringify(reviewed.ref)}})`, true);
+  assert.equal(lost.ok, false);
+  assert.equal((await read({ scope: 'viewport', sinceLast: map.id })).sinceLast, null);
+  const mask = await browser.evaluate("call('screenshot-mask', {}).data", true);
+  assert.ok(mask.rectangles.length >= 8);
+  assert.ok(mask.rectangles.every(rect => rect.length === 4 && rect.every(Number.isFinite)));
+});
+
+test('large pages and large deltas stay within the serialized map budget', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': '<!doctype html>' + '<button>Catalogue result with a deliberately long accessible title.</button>'.repeat(2000),
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const map = await browser.evaluate("call('read', {scope:'page'}).data", true);
+  const estimate = data => (JSON.stringify(data).match(/[A-Za-z0-9 ]+|[^A-Za-z0-9 ]/gu) ?? [])
+    .reduce((count, piece) => count + (/^[A-Za-z0-9 ]/.test(piece)
+      ? Math.ceil(piece.length / 3) : Buffer.byteLength(piece)), 0);
+  assert.equal(map.truncated, true);
+  assert.ok(estimate(map) <= 6000 && estimate(map) > 5800);
+  await browser.evaluate("for (const button of document.querySelectorAll('button')) button.textContent = 'Replaced title.'");
+  const delta = await browser.evaluate(`call('read',{scope:'page',sinceLast:${JSON.stringify(map.id)}}).data`, true);
+  assert.ok(estimate(delta) <= 6000);
+  assert.ok(delta.elements.every(entry => entry.name === 'Replaced title.'));
+});

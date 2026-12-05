@@ -1,0 +1,36 @@
+<!doctype html><meta charset="utf-8"><title>Catalogue map</title>
+<style>
+  .sr-only { position: absolute; width: 1px; height: 1px; clip: rect(0,0,0,0); overflow: hidden }
+  .clip { overflow: hidden; width: 100px; height: 20px; position: relative }
+  .clip span { position: absolute; left: 220px; white-space: nowrap }
+</style>
+<h1>Library catalogue</h1>
+<p hidden>HiddenSecret</p>
+<p style="display:none">DisplaySecret</p>
+<p style="visibility:hidden">InvisibleSecret</p>
+<p style="opacity:0">TransparentSecret</p>
+<span class="sr-only" id="hidden-label">ClippedSecret</span>
+<span aria-hidden="true">AriaSecret</span>
+<div class="clip"><span>OverflowSecret</span></div>
+<div aria-live="polite" id="delta">Initial state</div>
+<form action="/submit?token=opaque-query" method="post">
+  <button id="pay" formaction="/review">Go&#8203; to review</button>
+  <label>Search <input type="search" autocomplete="off" name="q"></label>
+  <label>Password <input type="password" value="FixturePass"></label>
+  <label>Card number <input name="cc_number" autocomplete="cc-number" value="4111 1111 1111 1111"></label>
+  <label>Code <input name="signInCode" autocomplete="one-time-code" value="675431"></label>
+  <label>Account <input type="text" name="passwordRevealed" value="FixtureRevealed"></label>
+  <input type="hidden" name="token" value="FixtureToken">
+  <input type="checkbox" checked aria-label="Remember list">
+</form>
+<p>Duplicate FixturePass and 675431 and 4111 1111 1111 1111.</p>
+<button aria-labelledby="hidden-label">Fallback title</button>
+<div id="host"></div>
+<iframe src="/frame"></iframe>
+<iframe src="/opaque" sandbox></iframe>
+<div style="height:1300px"></div>
+<button id="offscreen">Below the viewport</button>
+<script>
+  document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML =
+    '<button>Shadow result</button><input autocomplete="cc-csc" value="832" aria-label="832">';
+</script>

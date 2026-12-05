@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MPL-2.0
+
+const pagePrivacy = (() => {
+  const MASK = '••••';
+  const sensitiveAutocomplete = /^(?:username|current-password|new-password|one-time-code|cc-[a-z-]+|transaction-amount)$/;
+  const autocompleteFields = /^(?:on|off|name|honorific-(?:prefix|suffix)|(?:given|additional|family)-name|nickname|organization(?:-title)?|street-address|address-line[1-3]|address-level[1-4]|country(?:-name)?|postal-code|language|bday(?:-day|-month|-year)?|sex|url|photo|tel(?:-[a-z-]+)?|email|impp|webauthn|shipping|billing|home|work|mobile|fax|pager)$/;
+  const credentialMarker = /(?:^|[^a-z0-9])(?:pass(?:word|phrase|code|key)|passwd|otp|pin|cv[cvn]|cvc|cid|pan|(?:one.?time|verification|2fa|mfa|security|access|auth(?:entication)?|confirmation)\s*(?:code|number|token|pin)|(?:cc|credit|debit|payment|card)\s*(?:num(?:ber)?|no|expiry|expiration|code|holder|cvc|cvv|month|year)|(?:user\s*name|login|secret|api\s*key|private\s*key|token|upi\s*(?:id|pin)))(?:$|[^a-z0-9])/i;
+  const cardNumber = /(?:^|(?<=[^\d]))(?:\d[ -]?){12,18}\d(?![ -]?\d)/g;
+  const invisible = /[\p{Cf}\p{Cc}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u2800\u3164\ufe00-\ufe0f\uffa0]/gu;
+
+  function plain(value) {
+    // Keep whitespace that separates words. Strip formatting and bidi controls entirely.
+    return String(value ?? '').slice(0, 8192).replace(/[\t\r\n]/g, ' ')
+      .replace(invisible, '').replace(/\s+/gu, ' ').trim();
+  }
+
+  function declaredAutocomplete(element) {
+    return plain(element.getAttribute('autocomplete')).toLowerCase().split(' ')
+      .filter(token => autocompleteFields.test(token) || sensitiveAutocomplete.test(token));
+  }
+
+  function editable(element) {
+    return element.matches('textarea, select, [role="textbox"], [role="searchbox"]') ||
+      element.isContentEditable ||
+      (element.localName === 'input' && !['button', 'checkbox', 'hidden', 'image', 'radio', 'reset', 'submit'].includes(element.type));
+  }
+
+  function referencedLabels(element) {
+    const root = element.getRootNode();
+    return plain(element.getAttribute('aria-labelledby')).split(' ').slice(0, 16)
+      .map(id => root.getElementById?.(id)).filter(Boolean);
+  }
+
+  function sensitive(element) {
+    if (!editable(element)) return false;
+    if (['password', 'file'].includes(element.type) || declaredAutocomplete(element).some(token => sensitiveAutocomplete.test(token))) {
+      return true;
+    }
+    const labels = ['id', 'name', 'aria-label', 'placeholder', 'title'].map(key => element.getAttribute(key));
+    for (const label of [...(element.labels ?? []), ...referencedLabels(element)]) labels.push(label.textContent);
+    return labels.some(label => credentialMarker.test(plain(label?.replace(/([a-z\d])([A-Z])/g, '$1 $2')
+      .replace(/[_-]/g, ' '))));
+  }
+
+  function secretValue(element) {
+    if (element.type === 'file') return '';
+    return plain('value' in element ? element.value : element.textContent);
+  }
+
+  function clean(value, secrets = [], limit = 160) {
+    let text = plain(value);
+    for (const secret of secrets) text = text.replaceAll(secret, MASK);
+    return text.replace(cardNumber, MASK).slice(0, limit);
+  }
+
+  function safeUrl(value, base, secrets) {
+    try {
+      const url = base ? new URL(value, base) : new URL(value);
+      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return null;
+      return clean(url.origin + url.pathname, secrets, 240);
+    } catch {
+      return null;
+    }
+  }
+
+  return { MASK, clean, plain, declaredAutocomplete, editable, referencedLabels, sensitive, safeUrl, secretValue };
+})();

@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import org.json.JSONObject
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/** A screenshot leaves the browser only after pixel detail and private regions have been removed. */
+internal data class ScreenshotMask(
+    val viewportWidth: Float,
+    val viewportHeight: Float,
+    val rectangles: List<RectF>,
+) {
+    companion object {
+        fun parse(plan: JSONObject): ScreenshotMask? {
+            val viewport = plan.optJSONObject("view") ?: return null
+            val width = viewport.optDouble("width").toFloat()
+            val height = viewport.optDouble("height").toFloat()
+            if (!width.isFinite() || !height.isFinite() || width <= 0 || height <= 0) return null
+            val raw = plan.optJSONArray("rectangles") ?: return null
+            if (raw.length() > 1024) return null
+            val rectangles = ArrayList<RectF>(raw.length())
+            for (index in 0 until raw.length()) {
+                val box = raw.optJSONArray(index) ?: return null
+                if (box.length() != 4) return null
+                val points = FloatArray(4) { box.optDouble(it).toFloat() }
+                if (points.any { !it.isFinite() }) return null
+                val rect = RectF(points[0], points[1], points[2], points[3])
+                if (rect.isEmpty || rect.left < 0 || rect.top < 0 ||
+                    rect.right > width + 0.01f || rect.bottom > height + 0.01f
+                ) return null
+                rectangles.add(rect)
+            }
+            return ScreenshotMask(width, height, rectangles)
+        }
+    }
+
+    fun blur(source: Bitmap): Bitmap? {
+        if (source.width.toLong() * source.height > 16_000_000L) return null
+        // Downsampling to a fixed grid removes the fine detail even in page-drawn controls
+        // that the DOM cannot inspect, such as a closed shadow tree.
+        val scale = 32f / max(source.width, source.height)
+        val width = (source.width * scale).roundToInt().coerceAtLeast(1)
+        val height = (source.height * scale).roundToInt().coerceAtLeast(1)
+        val thumbnail = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(thumbnail)
+            canvas.drawBitmap(source, null, Rect(0, 0, width, height), Paint(Paint.FILTER_BITMAP_FLAG))
+            val cover = Paint().apply { color = Color.rgb(108, 108, 108) }
+            for (rect in rectangles) {
+                val x = width / viewportWidth
+                val y = height / viewportHeight
+                canvas.drawRect(
+                    floor(rect.left * x) - 1f, floor(rect.top * y) - 1f,
+                    ceil(rect.right * x) + 1f, ceil(rect.bottom * y) + 1f, cover,
+                )
+            }
+            return Bitmap.createScaledBitmap(thumbnail, width * 8, height * 8, true)
+        } finally {
+            thumbnail.recycle()
+        }
+    }
+}
