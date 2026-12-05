@@ -266,12 +266,20 @@ const lemmaPageMap = (() => {
         if (width && height || shadow) boxes.push([null, limitPaint(box, filter + shadow, clip)]);
       }
       const childClip = width && height && containsPaint(style) ? limitPaint(box, filter, clip) : clip;
-      for (const pseudo of generatedInkStyles(element, true)) {
+      const overflowClip = width && height && element !== doc.body && element !== doc.documentElement && clipsOverflow(style)
+        ? limitPaint(box, filter, clip) : childClip;
+      for (const { kind, style: pseudo } of generatedInkStyles(element, true)) {
         const empty = emptyGeneratedContent(pseudo);
         if (empty && !paintsEmptyBox(pseudo)) continue;
-        const positioned = empty && transform.translationOnly ? positionedDecoration(element, style, box, pseudo) : null;
+        // Overflow clips in-flow paint and absolute children whose containing
+        // block is this element. Fixed children and list markers need a paint clip.
+        const local = kind !== '::marker' && pseudo.position !== 'fixed' &&
+          (pseudo.position !== 'absolute' || style.position !== 'static');
+        const pseudoClip = local ? overflowClip : childClip;
+        const positioned = kind !== '::marker' && empty && transform.translationOnly
+          ? positionedDecoration(element, style, box, pseudo) : null;
         const outset = filter + effectOutset(pseudo.boxShadow, transform.scale) + effectOutset(pseudo.filter, transform.scale);
-        boxes.push([null, positioned ? limitPaint(positioned, outset + 2, childClip) : childClip]);
+        boxes.push([null, positioned ? limitPaint(positioned, outset + 2, pseudoClip) : pseudoClip]);
       }
       if (element.localName !== 'iframe') {
         stack.push({ nodes: children(element, true)[Symbol.iterator](), clip: childClip, filter, ...transform });
@@ -284,15 +292,22 @@ const lemmaPageMap = (() => {
     const matrix = style.transform === 'none' ? null : new DOMMatrixReadOnly(style.transform);
     const zoom = Number(style.zoom && style.zoom !== 'normal' ? style.zoom : 1);
     const separateScale = !style.scale || style.scale === 'none' ? [1] : style.scale.split(' ').map(Number);
-    if (matrix && !matrix.is2D || style.perspective !== 'none' || style.rotate && style.rotate !== 'none' ||
-        separateScale.length > 2 || !Number.isFinite(zoom) || separateScale.some(value => !Number.isFinite(value))) {
+    const perspective = matrix && (matrix.m14 !== 0 || matrix.m24 !== 0 || matrix.m34 !== 0 || matrix.m44 !== 1);
+    if (perspective || style.perspective !== 'none' || !Number.isFinite(zoom) || separateScale.some(value => !Number.isFinite(value))) {
       return { scale: Infinity, translationOnly: false };
     }
-    const affine = matrix ? Math.max(Math.abs(matrix.a) + Math.abs(matrix.c), Math.abs(matrix.b) + Math.abs(matrix.d)) : 1;
+    // The largest absolute row sum bounds paint outsets under an affine transform.
+    const affine = matrix ? Math.max(
+      Math.abs(matrix.m11) + Math.abs(matrix.m21) + Math.abs(matrix.m31),
+      Math.abs(matrix.m12) + Math.abs(matrix.m22) + Math.abs(matrix.m32),
+      Math.abs(matrix.m13) + Math.abs(matrix.m23) + Math.abs(matrix.m33),
+    ) : 1;
+    const rotates = style.rotate && style.rotate !== 'none';
     return {
-      scale: parent.scale * Math.max(1, zoom) * Math.max(1, affine) * Math.max(1, ...separateScale.map(Math.abs)),
-      translationOnly: parent.translationOnly && zoom === 1 && separateScale.every(value => value === 1) &&
-        (!matrix || matrix.a === 1 && matrix.d === 1 && matrix.b === 0 && matrix.c === 0),
+      scale: parent.scale * Math.max(1, zoom) * Math.max(1, affine) * Math.max(1, ...separateScale.map(Math.abs)) *
+        (rotates ? Math.sqrt(3) : 1),
+      translationOnly: parent.translationOnly && zoom === 1 && !rotates && separateScale.every(value => value === 1) &&
+        (!matrix || matrix.is2D && matrix.a === 1 && matrix.d === 1 && matrix.b === 0 && matrix.c === 0),
     };
   }
 
@@ -803,13 +818,13 @@ const lemmaPageMap = (() => {
 
   function* generatedInkStyles(node, includingEmptyBoxes = false) {
     const owner = pagePrivacy.ownerDocument(node).defaultView;
-    for (const pseudo of ['::before', '::after', '::marker']) {
-      const style = owner.getComputedStyle(node, pseudo);
+    for (const kind of ['::before', '::after', '::marker']) {
+      const style = owner.getComputedStyle(node, kind);
       if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
       if (style.content && !['none', 'normal'].includes(style.content) &&
           (includingEmptyBoxes || !emptyGeneratedContent(style) || style.backgroundImage !== 'none') ||
-          pseudo === '::marker' && (style.listStyleImage !== 'none' && style.listStyleImage ||
-          /^["']/.test(style.listStyleType))) yield style;
+          kind === '::marker' && (style.listStyleImage !== 'none' && style.listStyleImage ||
+          /^["']/.test(style.listStyleType))) yield { kind, style };
     }
   }
 
@@ -835,8 +850,16 @@ const lemmaPageMap = (() => {
   }
 
   function containsPaint(style) {
+    return /\b(?:paint|strict|content)\b/.test(style.contain) && hasClipBox(style);
+  }
+
+  function clipsOverflow(style) {
+    return [style.overflowX, style.overflowY].every(value => ['clip', 'hidden', 'scroll', 'auto'].includes(value)) && hasClipBox(style);
+  }
+
+  function hasClipBox(style) {
     return ['block', 'inline-block', 'flow-root', 'flex', 'grid', 'inline-flex', 'inline-grid'].includes(style.display) &&
-      /\b(?:paint|strict|content)\b/.test(style.contain) && (style.overflowClipMargin || '0px') === '0px';
+      (style.overflowClipMargin || '0px') === '0px';
   }
 
   function screenshotMask(crop) {

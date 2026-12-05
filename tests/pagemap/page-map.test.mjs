@@ -334,6 +334,8 @@ test('same-color text stays out of viewport and page entries and referenced labe
       h1 { position:relative;color:white }
       .card { position:absolute;top:200px;left:20px;width:100px;height:60px;background:#172839;
         box-shadow:0 6px 14px #172839;transform:translateX(10px) }
+      .rotated { position:absolute;top:200px;left:220px;width:100px;height:60px;background:#172839;
+        box-shadow:0 6px 14px #172839;transform:rotateY(10deg) }
       .filtered { position:absolute;top:320px;filter:blur(4px) }
       .generated { position:absolute;top:420px;width:100px;height:30px;contain:paint }
       .generated::before { content:'';position:fixed;inset:0;background:#172839 }
@@ -341,8 +343,10 @@ test('same-color text stays out of viewport and page entries and referenced labe
       .positioned { position:absolute;top:520px;left:20px;width:100px;height:60px }
       .positioned::before { content:'';position:absolute;inset:0;background:#172839 }
       .positioned.overlap::before { top:-510px;bottom:510px }
-      </style><div class="card"></div><div class="filtered">Filtered decoration</div>
-      <div class="generated"><span></span></div><div class="positioned"></div>
+      .badge { position:absolute;top:520px;right:20px;width:120px;height:45px;overflow:clip }
+      .badge::after { content:'New';position:absolute;inset:0;color:white;background:#172839 }
+      </style><div class="card"></div><div class="rotated"></div><div class="filtered">Filtered decoration</div>
+      <div class="generated"><span></span></div><div class="positioned"></div><aside class="badge"></aside>
       <h1 id="concealed">White heading beside decorations</h1>
       <button aria-labelledby="concealed">Decoration fallback</button>`,
   }, [mockPort, ...scripts]);
