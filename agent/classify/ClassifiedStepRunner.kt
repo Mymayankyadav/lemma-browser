@@ -140,10 +140,12 @@ class ClassifiedStepRunner internal constructor(
                 val handoff = checkNotNull(evidence.action.handoff())
                 val outcome = StepOutcome.YOUR_TURN
                 if (recordCheck(job, evidence.url, outcome)) {
-                    reviewState = DriveState(DriveMode.YOUR_TURN,
-                        handOff = DriveHandOff(handoff.prompt, handoff.explanation, null))
                     try {
-                        runner.pause(PauseReason.TAKE_OVER)
+                        if (state.mode == DriveMode.DRIVING) {
+                            reviewState = DriveState(DriveMode.YOUR_TURN,
+                                handOff = DriveHandOff(handoff.prompt, handoff.explanation, null))
+                            runner.pause(PauseReason.TAKE_OVER)
+                        }
                     } finally {
                         if (batch === job) finishReview(job, outcome)
                     }
@@ -162,23 +164,28 @@ class ClassifiedStepRunner internal constructor(
         }
     }
 
-    private fun recordCheck(job: Batch, page: URI?, outcome: StepOutcome): Boolean = try {
-        audit.record(DriveAuditEvent(StepKind.READ_MAP, browser.tabs().singleOrNull { it.selected }?.id,
-            page?.ruleOrigin()?.value, outcome))
-        true
-    } catch (failure: RuntimeException) {
-        try {
-            runner.stop()
-        } finally {
-            if (batch === job) {
-                if (job.alreadyApplied) finishReview(job, StepOutcome.BLOCKED)
-                else fail(job, failure)
+    private fun recordCheck(job: Batch, page: URI?, outcome: StepOutcome): Boolean {
+        job.checking = false
+        return try {
+            val kind = if (job.alreadyApplied) StepKind.READ_MAP else job.current.kind
+            audit.record(DriveAuditEvent(kind, browser.tabs().singleOrNull { it.selected }?.id,
+                page?.ruleOrigin()?.value, outcome))
+            true
+        } catch (failure: RuntimeException) {
+            try {
+                runner.stop()
+            } finally {
+                if (batch === job) {
+                    if (job.alreadyApplied) finishReview(job, StepOutcome.BLOCKED)
+                    else fail(job, failure)
+                }
             }
+            false
         }
-        false
     }
 
     private fun finishReview(job: Batch, outcome: StepOutcome) {
+        if (outcome == StepOutcome.PAUSED && !job.alreadyApplied && !recordCheck(job, null, outcome)) return
         // The effect has its own audit record. A later handover or failed check must never invite a retry.
         val stepOutcome = if (job.alreadyApplied) StepOutcome.APPLIED else outcome
         finishStep(job, stepOutcome, continueBatch = false)

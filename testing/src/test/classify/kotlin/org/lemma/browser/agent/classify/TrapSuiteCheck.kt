@@ -118,6 +118,15 @@ object TrapSuiteCheck {
         check(interrupted.runner.run(listOf(navigate, context.step)).join().single().outcome == StepOutcome.APPLIED)
         check(interrupted.effects == 1 && interrupted.runner.state.mode == DriveMode.YOU_ARE_DRIVING)
 
+        lateinit var pausedBeforeStep: Rig
+        pausedBeforeStep = Rig(StepContext(navigate, "fixture", URI("https://shop.test/product"), neutral), policy) {
+            pausedBeforeStep.runner.pause(PauseReason.TOUCH)
+            null
+        }
+        check(pausedBeforeStep.runner.run(listOf(navigate)).join().single().outcome == StepOutcome.PAUSED)
+        val pausedAudit = pausedBeforeStep.audits.single()
+        check(pausedAudit.kind == navigate.kind && pausedAudit.outcome == StepOutcome.PAUSED && pausedBeforeStep.effects == 0)
+
         val scroll = DriveStep.Scroll(ScrollDirection.DOWN)
         lateinit var scrolled: Rig
         scrolled = Rig(StepContext(scroll, "fixture", URI("https://shop.test/product")), policy) {
