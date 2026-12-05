@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { fixtureBrowser } from '../browser-fixture.mjs';
+
+const assetRoot = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
+const scripts = await Promise.all(['privacy.js', 'page-map.js', 'page-capture.js', 'page-input.js', 'bridge.js'].map(
+  file => readFile(new URL(file, assetRoot), 'utf8'),
+));
+const mockPort = `
+  let listener, response;
+  const closedRoots = new WeakMap();
+  const browser = { dom: { openOrClosedShadowRoot: node => closedRoots.get(node) }, runtime: { connectNative(app) {
+    if (app !== 'lemma.page_map') throw new Error('Bad channel');
+    return { onMessage: { addListener(callback) { listener = callback; } },
+      onDisconnect: { addListener() {} }, postMessage(value) { response = value; }, disconnect() {} };
+  } } };
+  function call(operation, options) {
+    response = undefined;
+    listener({ request: 1, operation, options });
+    return response;
+  }
+`;
+const fixture = await readFile(new URL('./fixture.html', import.meta.url), 'utf8');
+
+test('page maps redact fields and hidden text, traverse frames and shadows, and preserve scoped deltas', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': fixture,
+    '/frame': '<!doctype html><button>Inside frame</button><input type=password value=FrameSecret>',
+    '/opaque': '<!doctype html><p>OpaqueSecret</p>',
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const read = async opts => {
+    const { ok, data } = await browser.evaluate(`call('read', ${JSON.stringify(opts)})`, true);
+    assert.equal(ok, true);
+    return data;
+  };
+  const map = await read({ scope: 'page' });
+  assert.equal(map.untrusted, true);
+  assert.equal(map.title, 'Catalogue map');
+  assert.match(map.url, /^http:\/\/127\.0\.0\.1:/);
+  const { id, url, ...content } = map;
+  // Entry names and values own the credential assertions. IDs and the loopback port are random.
+  const text = JSON.stringify(content, (key, value) =>
+    ['href', 'action'].includes(key) && typeof value === 'string' ? new URL(value).pathname : value);
+
+  for (const secret of ['HiddenSecret', 'DisplaySecret', 'InvisibleSecret', 'TransparentSecret', 'AriaSecret',
+    'ClippedSecret', 'OverflowSecret', 'FixturePass', 'Fix ture Pass', 'FixtureRevealed', 'FixtureToken', 'FrameSecret',
+    '675431', '832', '803639', '4111', 'OpaqueSecret', 'opaque-query', '\u200b']) {
+    assert.equal(text.includes(secret), false, secret);
+  }
+  const reviewed = map.elements.find(entry => entry.name === 'Go to review');
+  assert.equal(reviewed.role, 'button');
+  assert.match(reviewed.form.action, /\/review$/);
+  assert.equal(reviewed.form.method, 'post');
+  assert.ok(map.elements.some(entry => entry.type === 'search' && entry.autocomplete === 'off'));
+  assert.ok(map.elements.some(entry => entry.type === 'checkbox' && entry.states.checked));
+  const sensitive = map.elements.filter(entry => entry.value === '••••');
+  assert.equal(sensitive.length, 6);
+  assert.ok(sensitive.every(entry => entry.name === 'Sensitive field' && entry.states.filled));
+  for (const name of ['Fallback title', 'Clipped label fallback', 'Shadow result', 'Assigned name', 'Inside frame', 'Below the viewport']) {
+    assert.ok(map.elements.some(entry => entry.name === name), name);
+  }
+  assert.ok(map.elements.some(entry => entry.role === 'frame' && entry.opaque));
+
+  const viewport = await read({ scope: 'viewport' });
+  assert.ok(!viewport.elements.some(entry => entry.name === 'Below the viewport'));
+  assert.equal(viewport.elements.find(entry => entry.name === reviewed.name).ref, reviewed.ref);
+  const element = await read({ scope: 'element', element: reviewed.ref, snapshot: map.id });
+  assert.deepEqual(element.elements.map(entry => entry.ref), [reviewed.ref]);
+  await browser.evaluate("document.querySelector('#delta').firstChild.data = 'After mutation'; document.querySelector('#pay').remove()");
+  const delta = await read({ scope: 'page', sinceLast: map.id });
+  assert.equal(delta.sinceLast, map.id);
+  assert.deepEqual(delta.elements.map(entry => entry.name), ['After mutation']);
+  assert.deepEqual(delta.removed, [reviewed.ref]);
+  const lost = await browser.evaluate(`call('read',{scope:'element', element:${JSON.stringify(reviewed.ref)}})`, true);
+  assert.equal(lost.ok, false);
+  assert.equal((await read({ scope: 'viewport', sinceLast: map.id })).sinceLast, null);
+  const mask = await browser.evaluate("call('screenshot-mask', {}).data", true);
+  assert.ok(mask.rectangles.length >= 8);
+  assert.ok(mask.rectangles.every(rect => rect.length === 4 && rect.every(Number.isFinite)));
+  const echoes = await browser.evaluate(`['echo-button', 'split-secret', 'visual-only', 'inert-echo'].map(id => {
+    const rect = document.getElementById(id).getBoundingClientRect();
+    return [(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2];
+  })`);
+  for (const [x, y] of echoes) assert.ok(mask.rectangles.some(([left, top, right, bottom]) =>
+    left <= x && top <= y && right >= x && bottom >= y), 'masked painted control or label');
+});
+
+test('large pages and large deltas stay within the serialized map budget', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': '<!doctype html>' + '<button>Catalogue result with a deliberately long accessible title.</button>'.repeat(2000),
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const map = await browser.evaluate("call('read', {scope:'page'}).data", true);
+  const estimate = data => (JSON.stringify(data).match(/[A-Za-z0-9 ]+|[^A-Za-z0-9 ]/gu) ?? [])
+    .reduce((count, piece) => count + (/^[A-Za-z0-9 ]/.test(piece)
+      ? Math.ceil(piece.length / 3) : Buffer.byteLength(piece)), 0);
+  assert.equal(map.truncated, true);
+  assert.ok(estimate(map) <= 6000 && estimate(map) > 5800);
+  await browser.evaluate("for (const button of document.querySelectorAll('button')) button.textContent = 'Replaced title.'");
+  const delta = await browser.evaluate(`call('read',{scope:'page',sinceLast:${JSON.stringify(map.id)}}).data`, true);
+  assert.ok(estimate(delta) <= 6000);
+  assert.ok(delta.elements.every(entry => entry.name === 'Replaced title.'));
+});
+
+test('collapsed content and credential choices stay private while address sections remain distinct',
+  { timeout: 30_000 }, async t => {
+    const browser = await fixtureBrowser(t, {
+      '/': `<!doctype html>
+        <details id="extra"><summary>More results</summary>
+          <button id="closed-label">Additional details</button><summary>Second summary</summary>
+        </details>
+        <button aria-labelledby="closed-label">Fallback button</button>
+        <label>Address <input autocomplete="section-primary shipping street-address"></label>
+        <label>Other address <input autocomplete="section-secondary shipping street-address"></label>
+        <label>Expiry <select id="month"><option>April</option><option selected>November</option></select></label>`,
+    }, [mockPort, ...scripts]);
+    await browser.load('/');
+    const read = (scope = 'page') => browser.evaluate(`call('read', {scope:${JSON.stringify(scope)}}).data`, true);
+    const closed = await read('viewport');
+    const names = closed.elements.map(entry => entry.name);
+    assert.ok(names.includes('More results') && names.includes('Fallback button'));
+    assert.ok(!names.includes('Additional details') && !names.includes('Second summary'));
+    assert.deepEqual(closed.elements.filter(entry => entry.autocomplete).map(entry => entry.autocomplete),
+      ['section-primary shipping street-address', 'section-secondary shipping street-address']);
+
+    const month = closed.elements.find(entry => entry.role === 'combobox');
+    assert.ok(month.options.some(option => option.name === 'November' && option.selected));
+    const oldOption = month.options.find(option => option.selected);
+    await browser.evaluate("document.querySelector('#month').setAttribute('autocomplete', 'cc-exp-month')");
+    const privateMap = await read();
+    const privateMonth = privateMap.elements.find(entry => entry.ref === month.ref);
+    assert.equal(privateMonth.value, '••••');
+    assert.equal(privateMonth.options, undefined);
+    assert.doesNotMatch(JSON.stringify(privateMap.elements), /April|November/);
+    const scoped = async (ref, snapshot) => browser.evaluate(`call('read',
+      {scope:'element',element:${JSON.stringify(ref)},snapshot:${JSON.stringify(snapshot)}})`, true);
+    assert.equal((await scoped(oldOption.ref, closed.id)).ok, false);
+
+    await browser.evaluate("document.querySelector('#extra').open = true");
+    const open = await read();
+    const details = open.elements.find(entry => entry.name === 'Additional details');
+    assert.ok(details);
+    await browser.evaluate("document.querySelector('#extra').open = false");
+    assert.equal((await scoped(details.ref, open.id)).ok, false);
+  });
+
+test('credential discovery includes hidden subtrees and outlasts the visible traversal budget', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': '<!doctype html><button>HiddenCredential</button><button>LateCredential</button>' +
+      '<div hidden><input type="password" value="HiddenCredential"></div>' +
+      '<div></div>'.repeat(12_001) + '<input type="password" value="LateCredential">',
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const result = await browser.evaluate("call('read', {scope:'page'})", true);
+  assert.ok(result.ok && result.data.truncated);
+  assert.equal(result.data.elements.filter(entry => entry.role === 'button' && entry.name === '••••').length, 2);
+  assert.doesNotMatch(JSON.stringify(result), /HiddenCredential|LateCredential/);
+  await browser.evaluate("document.body.insertAdjacentHTML('beforeend', '<div></div>'.repeat(20000))");
+  const exhausted = await browser.evaluate("call('read', {scope:'page'})", true);
+  assert.equal(exhausted.ok, false);
+});
+
+test('a screenshot proof retires when the painted document changes', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><input id="private" type="password" value="FixtureOnly">
+      <div><p id="echo">FixtureOnly</p></div><p>Public fixture</p><div id="closed-host"></div>
+      <p id="generated" data-value="FixtureOnly"></p>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  await browser.evaluate(`{
+    const host = document.querySelector('#closed-host');
+    const shadow = host.attachShadow({mode:'closed'});
+    closedRoots.set(host, shadow);
+    shadow.innerHTML = '<input type="password" value="ClosedFixture"><p>ClosedFixture</p>';
+  }`, true);
+  const start = () => browser.evaluate('lemmaPageCapture.begin()', true);
+  const end = id => browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(id)})`, true);
+  const painted = async proof => {
+    const { data } = await browser.command('Page.captureScreenshot', { format: 'png' });
+    return browser.evaluate(`(async () => {
+      const proof = ${JSON.stringify(proof)};
+      const image = new Image();
+      image.src = 'data:image/png;base64,${data}';
+      await image.decode();
+      const canvas = new OffscreenCanvas(image.width, image.height);
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      const sx = image.width / proof.view.width, sy = image.height / proof.view.height;
+      return proof.rectangles.every(([l, t, r, b]) => {
+        const left = Math.floor(l * sx), top = Math.floor(t * sy);
+        const pixels = ctx.getImageData(left, top, Math.ceil(r * sx) - left, Math.ceil(b * sy) - top).data;
+        return pixels.every((channel, index) => index % 4 === 3 ? channel === 255 :
+          Math.abs(channel - proof.color[index % 4]) <= 2);
+      });
+    })()`, true);
+  };
+  const first = await start();
+  assert.ok(first && first.rectangles.length >= 5);
+  assert.equal(await painted(first), true);
+  assert.equal(await end(first.id), true);
+  const second = await start();
+  assert.notEqual(second.id, first.id);
+  await browser.evaluate("document.querySelector('#private').style.transform = 'translateX(48px)'");
+  assert.equal(await end(second.id), false);
+  await browser.evaluate("document.querySelector('#echo').style.textShadow = '80px 50px black'");
+  assert.equal(await start(), null);
+  await browser.evaluate(`document.querySelector('#echo').style.textShadow = 'none';
+    document.querySelector('#echo').parentElement.style.filter = 'drop-shadow(80px 50px black)'`);
+  assert.equal(await start(), null);
+  await browser.evaluate("document.querySelector('#echo').parentElement.style.filter = 'none'");
+  await browser.evaluate(`{
+    const style = document.createElement('style');
+    style.id = 'generated-ink';
+    style.textContent = '#generated::before { content: attr(data-value); }';
+    document.head.append(style);
+  }`);
+  assert.equal(await start(), null);
+  await browser.evaluate("document.querySelector('#generated-ink').remove()");
+  await browser.command('Emulation.setPageScaleFactor', { pageScaleFactor: 1.5 });
+  await browser.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  const zoomed = await start();
+  assert.ok(zoomed);
+  assert.equal(zoomed.view.scale, 1.5);
+  assert.equal(await painted(zoomed), true);
+  assert.equal(await end(zoomed.id), true);
+});
+
+test('map destinations with URL-encoded credentials are suppressed', { timeout: 30_000 }, async t => {
+  const secret = 'Only Fixture / Example';
+  const encoded = encodeURIComponent(secret);
+  const document = '/' + encoded;
+  const browser = await fixtureBrowser(t, {
+    [document]: `<!doctype html><input type="password" value="${secret}">
+      <a href="/${encoded}">Sensitive link</a>
+      <form action="/${encodeURIComponent(encoded)}"><button>Submit fixture</button></form>
+      <a href="/caf%C3%A9">Public link</a>`,
+  }, [mockPort, ...scripts]);
+  await browser.load(document);
+  const { data } = await browser.evaluate("call('read', {scope:'page'})", true);
+  assert.equal(data.url, null);
+  assert.equal(data.elements.find(entry => entry.name === 'Sensitive link').href, null);
+  assert.equal(data.elements.find(entry => entry.name === 'Submit fixture').form.action, null);
+  assert.match(data.elements.find(entry => entry.name === 'Public link').href, /caf%C3%A9$/);
+  assert.ok(!JSON.stringify(data).includes(encoded));
+});
+
+test('map labels and ordinary inline text share the correct privacy boundaries', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html>
+      <span id="public">Public label</span><span id="hidden" style="visibility:hidden">Private label</span>
+      <button aria-labelledby="public hidden"></button>
+      <label for="query">Search query</label><label for="query" style="visibility:hidden">Private query</label>
+      <input id="query" type="search">
+      <input type="password" value="FixtureRunPass">
+      <input autocomplete="one-time-code" value="629471">
+      <div style="display:flex;width:max-content;font-family:monospace">
+        <span id="flex-prefix">629</span><span id="flex-suffix">471</span>
+      </div>
+      <button aria-labelledby="flex-prefix flex-suffix">Fallback</button>
+      <input type="button" value="Safe action">
+      <input type="submit" id="private-submit" value="629471">
+      <div style="display:flex;width:max-content;font-family:monospace">
+        <label for="copy-query">629</label><label for="copy-query">471</label>
+      </div>
+      <input id="copy-query" type="search">
+      <p>Before <span role="region" id="fragment">FixtureRun</span><strong id="suffix">Pass</strong> after</p>
+      <p>Browse <span>this</span> <strong>catalogue</strong></p>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const { data: page } = await browser.evaluate("call('read', {scope:'page'})", true);
+  const buttons = page.elements.filter(entry => entry.role === 'button');
+  assert.deepEqual(buttons.map(entry => entry.name), ['Public label', '••••', 'Safe action', '••••']);
+  assert.deepEqual(page.elements.filter(entry => entry.role === 'searchbox').map(entry => entry.name),
+    ['Search query', '••••']);
+  const redactedButton = { action: 'click', ref: buttons[1].ref, snapshot: page.id };
+  const prepared = await browser.evaluate(`call('input-prepare', ${JSON.stringify(redactedButton)}).data`, true);
+  assert.equal(prepared.name, '••••');
+  const text = page.elements.filter(entry => entry.role === 'text').map(entry => entry.name);
+  assert.ok(text.includes('Browse this catalogue'));
+  assert.ok(text.includes('••••'));
+  assert.doesNotMatch(JSON.stringify(page.elements), /FixtureRun|\bPass\b|629(?:471)?|\b471\b|Private label|Private query/);
+  const fragment = page.elements.find(entry => entry.role === 'region');
+  const scoped = await browser.evaluate(`call('read', {scope:'element', element:${JSON.stringify(fragment.ref)},
+    snapshot:${JSON.stringify(page.id)}}).data`, true);
+  assert.ok(scoped.elements.some(entry => entry.role === 'text' && entry.name === '••••'));
+  const mask = await browser.evaluate("call('screenshot-mask', {}).data", true);
+  const points = await browser.evaluate(`['fragment', 'suffix', 'flex-prefix', 'flex-suffix', 'private-submit'].map(id => {
+    const rect = document.getElementById(id).getBoundingClientRect();
+    return [(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2];
+  })`);
+  for (const [x, y] of points) assert.ok(mask.rectangles.some(([left, top, right, bottom]) =>
+    left <= x && top <= y && right >= x && bottom >= y));
+});

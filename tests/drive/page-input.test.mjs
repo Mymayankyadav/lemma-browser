@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { fixtureBrowser } from '../browser-fixture.mjs';
+
+const root = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
+const scripts = await Promise.all(['privacy.js', 'page-map.js', 'page-input.js'].map(
+  file => readFile(new URL(file, root), 'utf8'),
+));
+const html = await readFile(new URL('../../testing/fixtures/bf2-input.html', import.meta.url), 'utf8');
+
+test('input proofs reject stale and sensitive targets and distinguish actual browser input from script effects', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, { '/': html }, [...scripts, 'const editorEvents = [];']);
+  await browser.load('/');
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)},${JSON.stringify(options)}, e => editorEvents.push(e))`, true,
+  );
+  const page = async () => browser.evaluate("lemmaPageMap.read({scope: 'page'})", true);
+  const awaitRef = async name => {
+    const snapshot = await page();
+    const node = snapshot.elements.find(entry => entry.name === name && entry.role !== 'text');
+    assert.ok(node, name);
+    return { node, snapshot: snapshot.id };
+  };
+  async function prepare(name, action, options = {}) {
+    const { node, snapshot } = await awaitRef(name);
+    const result = await call('input-prepare', { action, snapshot, ref: node.ref, ...options });
+    assert.ok(result, name);
+    return result;
+  }
+  async function tap(proof) {
+    const [left, top, right, bottom] = proof.rect;
+    const x = (left + right) / 2;
+    const y = (top + bottom) / 2;
+    await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', x, y, clickCount: 1 });
+    await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x, y, clickCount: 1 });
+  }
+
+  const sensitive = await prepare('Sensitive field', 'type');
+  assert.equal(sensitive.sensitive, true);
+  assert.equal(sensitive.eligible, false);
+  assert.equal(await call('input-validate', { ticket: sensitive.ticket }), null);
+  assert.equal(JSON.stringify(sensitive).includes('OnlyFixtureKnows'), false);
+  const stale = await prepare('Activate result', 'click');
+  await browser.evaluate("document.querySelector('#click').style.marginLeft = '48px'");
+  assert.equal(await call('input-validate', { ticket: stale.ticket }), null);
+  await browser.evaluate("document.querySelector('#click').style.marginLeft = ''");
+
+  const click = await prepare('Activate result', 'click');
+  const clickTicket = { ticket: click.ticket };
+  const clickProof = await call('input-validate', { ...clickTicket, requestClick: true });
+  await browser.evaluate("document.querySelector('#click').click()");
+  assert.deepEqual(await browser.evaluate('editorEvents', true), []);
+  assert.deepEqual(await call('input-effect', clickTicket), { effective: false });
+  await tap(clickProof);
+  assert.deepEqual(await call('input-effect', clickTicket), { effective: true });
+  const [requestClick] = await browser.evaluate('editorEvents.splice(0)', true);
+  assert.equal(requestClick.event, 'request-click');
+  assert.ok(Math.abs(requestClick.time - Date.now()) < 5_000);
+
+  const type = await prepare('Shelf', 'type');
+  const typeTicket = { ticket: type.ticket };
+  const typeProof = await call('input-validate', typeTicket);
+  assert.equal(await call('input-editor', typeTicket), null);
+  await tap(typeProof);
+  assert.equal(await call('input-editor', typeTicket), null);
+  await new Promise(resolve => setTimeout(resolve, 425));
+  assert.deepEqual(await call('input-editor', typeTicket), { focused: true });
+  await browser.evaluate("document.querySelector('#plain').setAttribute('autocomplete','current-password')");
+  assert.equal(await call('input-editor', typeTicket), null);
+  assert.deepEqual(await browser.evaluate('editorEvents', true), [
+    { event: 'editor-invalidated', ticket: type.ticket },
+  ]);
+  await browser.evaluate("document.querySelector('#plain').removeAttribute('autocomplete')");
+  assert.equal(await call('input-editor', typeTicket), null);
+
+  const editable = await prepare('Shelf', 'type');
+  const editableTicket = { ticket: editable.ticket };
+  await tap(await call('input-validate', editableTicket));
+  await new Promise(resolve => setTimeout(resolve, 425));
+  assert.deepEqual(await call('input-editor', editableTicket), { focused: true });
+  await browser.command('Input.insertText', { text: 'Gecko fixture text' });
+  assert.deepEqual(await call('input-effect', { ...editableTicket, text: 'Gecko fixture text' }), { effective: true });
+  assert.deepEqual(await call('input-effect', { ...editableTicket, text: 'Different text' }), { effective: false });
+  assert.equal(await browser.evaluate("document.querySelector('#plain').value"), 'Gecko fixture text');
+
+  const check = await prepare('Mark fixture', 'check', { checked: true });
+  const checkTicket = { ticket: check.ticket };
+  await tap(await call('input-validate', checkTicket));
+  assert.deepEqual(await call('input-effect', checkTicket), { effective: true });
+  assert.equal(await browser.evaluate("document.querySelector('#check').checked"), true);
+
+  const { node, snapshot } = await awaitRef('Section');
+  assert.deepEqual(node.options.map(option => option.name), ['Red', 'Green']);
+  const green = node.options.find(option => option.name === 'Green');
+  const select = await call('input-prepare', { action: 'select', snapshot, ref: node.ref, option: green.ref });
+  assert.equal(select.choice, 'Green');
+  assert.equal(select.eligible, true);
+  await browser.evaluate("document.querySelector('#choice').options[2].value = 'replacement'");
+  assert.equal(await call('input-validate', { ticket: select.ticket }), null);
+  const replacement = await call('input-prepare', { action: 'select', snapshot, ref: node.ref, option: green.ref });
+  await browser.evaluate("document.querySelector('#choice').disabled = true");
+  assert.equal(await call('input-validate', { ticket: replacement.ticket }), null);
+
+  const edition = await awaitRef('Edition');
+  const [print, digital] = edition.node.options;
+  assert.equal(print.name, digital.name);
+  const duplicate = await call('input-prepare', {
+    action: 'select', snapshot: edition.snapshot, ref: edition.node.ref, option: digital.ref,
+  });
+  assert.equal(duplicate.eligible, true);
+  assert.equal(duplicate.choiceId, '2');
+  assert.equal(duplicate.already, false);
+
+  const download = await prepare('Download fixture', 'download');
+  assert.equal(download.eligible, true);
+  assert.match(download.destination, /\/bf2-download\.txt$/);
+  const element = await awaitRef('Activate result');
+  const readTarget = await call('input-locate', { ref: element.node.ref, describe: true });
+  assert.equal(readTarget.name, 'Activate result');
+  assert.equal(readTarget.snapshot, element.snapshot);
+});
+
+test('approval proofs show actual hidden payload controls and revoke on a hidden nonce change', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><form action="/submit" method="post">
+      <input type="hidden" name="quantity" value="2">
+      <input type="hidden" name="action" value="catalogue">
+      <input type="hidden" name="method" value="standard">
+      <input type="hidden" name="elements" value="selected">
+      <input type="hidden" name="ownerDocument" value="synthetic">
+      <input type="hidden" name="nonce" value="FixtureNonce">
+      <button name="intent" value="add">Review item</button>
+    </form><a href="/submit">Ordinary link</a>`,
+  }, scripts);
+  await browser.load('/');
+  const page = await browser.evaluate("lemmaPageMap.read({scope: 'viewport'})", true);
+  const button = page.elements.find(entry => entry.name === 'Review item');
+  const link = page.elements.find(entry => entry.name === 'Ordinary link');
+  assert.match(button.form.action, /\/submit$/);
+  assert.equal(button.form.method, 'post');
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)},${JSON.stringify(options)})`, true,
+  );
+  const options = { snapshot: page.id, ref: button.ref, action: 'click' };
+  const prepared = await call('input-prepare', options);
+  assert.equal(prepared.eligible, true);
+  assert.match(prepared.form.uri, /\/submit$/);
+  assert.equal(prepared.form.method, 'post');
+  assert.deepEqual(prepared.form.fields, [
+    { name: 'quantity', value: '2', masked: false },
+    { name: 'action', value: 'catalogue', masked: false },
+    { name: 'method', value: 'standard', masked: false },
+    { name: 'elements', value: 'selected', masked: false },
+    { name: 'ownerDocument', value: 'synthetic', masked: false },
+    { name: 'nonce', value: '••••', masked: true },
+    { name: 'intent', value: 'add', masked: false },
+  ]);
+  assert.equal(JSON.stringify(prepared).includes('FixtureNonce'), false);
+  await browser.evaluate("document.querySelector('[name=nonce]').value = 'DifferentNonce'");
+  assert.equal(await call('input-validate', { ticket: prepared.ticket }), null);
+  const current = await call('input-prepare', options);
+  await browser.evaluate("document.querySelector('[name=quantity]').value = '5'");
+  assert.equal(await call('input-validate', { ticket: current.ticket }), null);
+  const arbitrary = await call('input-prepare', { snapshot: page.id, ref: link.ref, action: 'download' });
+  assert.equal(arbitrary.eligible, false);
+});
+
+test('the held request sees fields added by the browser formdata event', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html>
+      <form action="/submitted"><input name="query" value="fiction"><button>Search catalogue</button></form>
+      <script>document.querySelector('form').addEventListener('formdata', event =>
+        event.formData.append('sort', 'price'));</script>`,
+    '/submitted': '<!doctype html><title>Received</title>',
+  }, scripts);
+  await browser.load('/');
+  const page = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  const button = page.elements.find(entry => entry.name === 'Search catalogue');
+  const action = { snapshot: page.id, ref: button.ref, action: 'click' };
+  const prepared = await browser.evaluate(`lemmaPageInput.handle('input-prepare', ${JSON.stringify(action)})`, true);
+  assert.deepEqual(prepared.form.fields.map(({ name, value }) => [name, value]), [['query', 'fiction']]);
+  const proof = await browser.evaluate(`lemmaPageInput.handle('input-validate', {ticket:${prepared.ticket}})`, true);
+  const [left, top, right, bottom] = proof.rect;
+  const point = { button: 'left', clickCount: 1, x: (left + right) / 2, y: (top + bottom) / 2 };
+  await browser.command('Fetch.enable', { patterns: [{ urlPattern: '*/submitted*' }] });
+  const intercepted = browser.event('Fetch.requestPaused');
+  await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+  const released = browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+  const { requestId, request } = await intercepted;
+  assert.equal(request.method, 'GET');
+  assert.deepEqual([...new URL(request.url).searchParams], [['query', 'fiction'], ['sort', 'price']]);
+  assert.ok(!browser.requests.some(path => path.startsWith('/submitted')));
+  const didLoad = browser.event('Page.loadEventFired');
+  await browser.command('Fetch.continueRequest', { requestId });
+  await Promise.all([didLoad, released]);
+  assert.deepEqual(browser.requests.filter(path => path.startsWith('/submitted')), ['/submitted?query=fiction&sort=price']);
+});

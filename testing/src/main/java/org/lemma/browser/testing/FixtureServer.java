@@ -10,6 +10,9 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 public final class FixtureServer {
     private static final String HOST = "127.0.0.1";
@@ -49,8 +52,12 @@ public final class FixtureServer {
         byte[] book = readFixture("/book.html");
         byte[] input = readFixture("/b3-input.html");
         byte[] probeRegressions = readFixture("/b3-probe-regressions.html");
+        byte[] drive = readFixture("/bf2-input.html");
+        byte[] approval = readFixture("/bf2-approval.html");
+        var submissions = new ConcurrentHashMap<String, List<String>>();
         HttpServer server = HttpServer.create(new InetSocketAddress(HOST, port), 0);
-        server.createContext("/", exchange -> serve(exchange, catalogue, book, input, probeRegressions));
+        server.createContext("/", exchange -> serve(exchange, catalogue, book, input, probeRegressions, drive, approval));
+        server.createContext("/bf2-approval/", exchange -> captureApproval(exchange, submissions));
         server.start();
         return server;
     }
@@ -65,7 +72,7 @@ public final class FixtureServer {
     }
 
     private static void serve(HttpExchange exchange, byte[] catalogue, byte[] book, byte[] input,
-        byte[] probeRegressions) throws IOException {
+        byte[] probeRegressions, byte[] drive, byte[] approval) throws IOException {
         try (exchange) {
             if (!exchange.getRequestMethod().equals("GET")) {
                 exchange.getResponseHeaders().set("Allow", "GET");
@@ -79,8 +86,53 @@ public final class FixtureServer {
                 case "/book.html" -> send(exchange, HTML, book);
                 case "/b3-input.html" -> send(exchange, HTML, input);
                 case "/b3-probe-regressions.html" -> send(exchange, HTML, probeRegressions);
+                case "/bf2-input.html" -> send(exchange, HTML, drive);
+                case "/bf2-approval.html" -> send(exchange, HTML, approval);
+                case "/bf2-hold.html" -> {
+                    try {
+                        Thread.sleep(2500);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        exchange.sendResponseHeaders(503, -1);
+                        return;
+                    }
+                    send(exchange, HTML, "<title>Late Drive navigation</title>".getBytes(StandardCharsets.UTF_8));
+                }
+                case "/bf2-download.txt" -> {
+                    exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=bf2-download.txt");
+                    send(exchange, TEXT, "lemma-drive-fixture\n".getBytes(StandardCharsets.UTF_8));
+                }
                 default -> exchange.sendResponseHeaders(404, -1);
             }
+        }
+    }
+
+    private static void captureApproval(HttpExchange exchange, ConcurrentHashMap<String, List<String>> submissions)
+        throws IOException {
+        try (exchange) {
+            String path = exchange.getRequestURI().getRawPath();
+            String query = exchange.getRequestURI().getRawQuery();
+            String method = exchange.getRequestMethod();
+            if (query == null || !query.matches("run=[a-f0-9-]{36}(&[a-z0-9=&]+)?")) {
+                exchange.sendResponseHeaders(400, -1);
+                return;
+            }
+            String run = query.substring(4, 40);
+            if (path.equals("/bf2-approval/observed") && method.equals("GET")) {
+                send(exchange, TEXT, String.join("\n", submissions.getOrDefault(run, List.of())).getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            String operation = path.substring("/bf2-approval/".length());
+            boolean form = operation.equals("form") && method.equals("GET");
+            boolean write = List.of("allow", "block", "expire").contains(operation) && method.equals("POST");
+            if (!form && !write) {
+                exchange.sendResponseHeaders(405, -1);
+                return;
+            }
+            String input = form ? query.substring(40) : new String(exchange.getRequestBody().readNBytes(1024), StandardCharsets.UTF_8);
+            submissions.computeIfAbsent(run, ignored -> new CopyOnWriteArrayList<>()).add(operation + " " + input);
+            if (form) send(exchange, HTML, "<title>Approved fixture result</title>".getBytes(StandardCharsets.UTF_8));
+            else send(exchange, TEXT, "received".getBytes(StandardCharsets.UTF_8));
         }
     }
 

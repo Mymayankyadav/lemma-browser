@@ -1,0 +1,678 @@
+// SPDX-License-Identifier: MPL-2.0
+
+const lemmaPageMap = (() => {
+  const MAX_TOKENS = 6000;
+  const MAX_INSPECTED = 12000;
+  const MAX_SNAPSHOTS = 8;
+  const MAX_SECRET_VALUES = 128;
+  const MAX_CREDENTIAL_NODES = 30000;
+  const titleAttrRoles = new Set(['button', 'link', 'heading', 'option', 'summary', 'tab', 'menuitem']);
+  const nativeRoles = {
+    a: 'link', button: 'button', textarea: 'textbox', select: 'combobox', option: 'option',
+    summary: 'summary', iframe: 'frame', form: 'form', img: 'img', table: 'table',
+    h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', h5: 'heading', h6: 'heading',
+  };
+  const inputRoles = {
+    button: 'button', checkbox: 'checkbox', image: 'button', radio: 'radio', range: 'slider',
+    reset: 'button', search: 'searchbox', submit: 'button', number: 'spinbutton',
+  };
+  const knownRoles = new Set([
+    ...Object.values(nativeRoles), ...Object.values(inputRoles),
+    'alert', 'article', 'dialog', 'grid', 'list', 'listbox', 'listitem', 'main',
+    'menu', 'menuitem', 'navigation', 'progressbar', 'region', 'status', 'switch',
+    'tab', 'tabpanel', 'textbox', 'tree', 'treeitem',
+  ]);
+  const encoder = new TextEncoder();
+  const nodeRefs = new WeakMap();
+  const snapshots = new Map();
+  const documentId = crypto.getRandomValues(new Uint32Array(3)).join('-');
+  let sequence = 0;
+  let refSequence = 0;
+
+  function tokens(serialized) {
+    // Charge punctuation and non-ASCII bytes separately. Text is charged in runs of at most three.
+    let count = 0;
+    for (const match of serialized.matchAll(/[A-Za-z0-9 ]+|[^A-Za-z0-9 ]/gu)) {
+      const value = match[0];
+      count += /^[A-Za-z0-9 ]/.test(value) ? Math.ceil(value.length / 3) : encoder.encode(value).length;
+    }
+    return count;
+  }
+
+  function isHidden(element, pixels = false) {
+    if (element.localName === 'input' && element.type === 'hidden' ||
+        element.matches('script, style, template, noscript, head')) return true;
+    if (!pixels && (element.hidden || element.getAttribute('aria-hidden')?.toLowerCase() === 'true' ||
+        element.hasAttribute('inert'))) return true;
+    const style = pagePrivacy.ownerDocument(element).defaultView.getComputedStyle(element);
+    const noPaint = style.display === 'none' || style.opacity === '0' || style.contentVisibility === 'hidden';
+    // A clipped element, ARIA-hidden element, or visible override under visibility:hidden
+    // can still paint pixels. Screenshot masking errs on the side of covering its bounds.
+    if (pixels) return noPaint;
+    return noPaint || ['hidden', 'collapse'].includes(style.visibility) ||
+      style.clip !== 'auto' || style.clipPath !== 'none' ||
+      style.overflow === 'hidden' && style.width === '1px' && style.height === '1px';
+  }
+
+  function parentOf(node) {
+    return node.assignedSlot || node.parentElement || node.parentNode?.host || null;
+  }
+
+  function collapsed(element) {
+    return element?.localName === 'details' && !element.open;
+  }
+
+  function disclosureSummary(element) {
+    return element.querySelector(':scope > summary');
+  }
+
+  function hiddenAncestry(node, pixels = false) {
+    for (let element = node, parent; element; element = parent) {
+      parent = parentOf(element);
+      if (isHidden(element, pixels) || collapsed(parent) && disclosureSummary(parent) !== element) return true;
+    }
+    return false;
+  }
+
+  function children(element, pixels = false) {
+    if (collapsed(element)) {
+      const summary = disclosureSummary(element);
+      return summary ? [summary] : [];
+    }
+    if (element.localName === 'iframe') {
+      // Firefox returns null for foreign origins and sandboxed opaque documents.
+      const document = element.contentDocument;
+      return document?.documentElement ? [document.documentElement] : [];
+    }
+    if (element.localName === 'slot') {
+      const assigned = element.assignedNodes({ flatten: true });
+      if (assigned.length) return assigned;
+    }
+    return ((pixels ? pagePrivacy.shadowTree(element) : element.shadowRoot) ?? element).childNodes;
+  }
+
+  function scan(root, frames, limit = MAX_INSPECTED, pixels = false) {
+    const nodes = [];
+    const stack = [{ children: [root][Symbol.iterator](), frames, textOwner: false }];
+    let hiddenTextRemoved = 0;
+    let inspected = 0;
+    while (stack.length && inspected < limit) {
+      const branch = stack.at(-1);
+      const next = branch.children.next();
+      if (next.done) {
+        stack.pop();
+        continue;
+      }
+      inspected++;
+      const node = next.value;
+      if (node.nodeType === Node.TEXT_NODE) {
+        nodes.push({ node, frames: branch.frames, named: branch.textOwner });
+        continue;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) continue;
+      const sensitive = pagePrivacy.sensitive(node);
+      if (isHidden(node, pixels)) {
+        if (!node.matches('script, style, template, noscript, head') && node.firstChild) hiddenTextRemoved++;
+        continue;
+      }
+      const role = roleOf(node);
+      nodes.push({ node, frames: branch.frames, role, sensitive });
+      if (sensitive || pagePrivacy.editable(node) && node.localName !== 'select') continue;
+      stack.push({
+        children: children(node, pixels)[Symbol.iterator](),
+        frames: node.localName === 'iframe' ? [...branch.frames, node] : branch.frames,
+        textOwner: branch.textOwner || titleAttrRoles.has(role),
+      });
+    }
+    return { nodes, hiddenTextRemoved, limited: stack.length > 0 };
+  }
+
+  function redactionSecrets() {
+    // A credential can be echoed in visible text even when its input lives in a hidden subtree.
+    const secrets = new Set();
+    const stack = [[document.documentElement][Symbol.iterator]()];
+    let inspected = 0;
+    while (stack.length && inspected < MAX_CREDENTIAL_NODES) {
+      const next = stack.at(-1).next();
+      if (next.done) {
+        stack.pop();
+        continue;
+      }
+      const node = next.value;
+      inspected++;
+      if (pagePrivacy.sensitive(node) ||
+          node.matches('input[type="hidden" i]') && pagePrivacy.sensitiveMarker(node)) {
+        const secret = pagePrivacy.secretValue(node);
+        if (secret) secrets.add(secret);
+        if (secrets.size > MAX_SECRET_VALUES) return null;
+      }
+      if (node.childElementCount) stack.push(node.children[Symbol.iterator]());
+      const root = pagePrivacy.shadowTree(node);
+      if (root?.childElementCount) stack.push(root.children[Symbol.iterator]());
+      if (node.localName === 'template' && node.content.childElementCount) {
+        stack.push(node.content.children[Symbol.iterator]());
+      }
+      if (node.localName === 'iframe' && node.contentDocument?.documentElement) {
+        stack.push([node.contentDocument.documentElement][Symbol.iterator]());
+      }
+    }
+    if (stack.length) return null;
+    return [...secrets].sort((a, b) => b.length - a.length);
+  }
+
+  function roleOf(element) {
+    const explicit = pagePrivacy.plain(element.getAttribute('role')).split(' ').find(role => knownRoles.has(role));
+    if (explicit) return explicit;
+    if (element.localName === 'input') return inputRoles[element.type] ?? 'textbox';
+    if (element.localName === 'a' && !element.hasAttribute('href')) return null;
+    return nativeRoles[element.localName] ?? (element.isContentEditable ? 'textbox' : null);
+  }
+
+  function boundsFor(node, pixels) {
+    if (node.nodeType === Node.ELEMENT_NODE) return node.getBoundingClientRect();
+    const parent = parentOf(node);
+    if (!parent) return null;
+    const style = pagePrivacy.ownerDocument(parent).defaultView.getComputedStyle(parent);
+    if (!pixels && (style.fontSize === '0px' || /^(transparent|rgba\([^)]*,\s*0\))$/.test(style.color))) return null;
+    const range = pagePrivacy.ownerDocument(node).createRange();
+    range.selectNodeContents(node);
+    return range.getBoundingClientRect();
+  }
+
+  function intersect(a, b) {
+    const result = [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])];
+    return result[0] < result[2] && result[1] < result[3] ? result : null;
+  }
+
+  function clippedBounds(node, frames, viewOnly, pixels = false) {
+    const box = boundsFor(node, pixels);
+    if (!box || box.width <= 0 || box.height <= 0) return null;
+    let rect = [box.left, box.top, box.right, box.bottom];
+    let current = node;
+    for (let depth = frames.length; depth >= 0; depth--) {
+      // Mask clipped overflow and off-canvas text. Scrollable content remains in page-scoped maps.
+      for (let ancestor = parentOf(current); ancestor; ancestor = parentOf(ancestor)) {
+        if (ancestor === pagePrivacy.ownerDocument(current).scrollingElement || ancestor.localName === 'body') continue;
+        const style = pagePrivacy.ownerDocument(ancestor).defaultView.getComputedStyle(ancestor);
+        const clips = axis => axis === 'hidden' || axis === 'clip' || viewOnly && axis !== 'visible';
+        if (!clips(style.overflowX) && !clips(style.overflowY)) continue;
+        const clip = ancestor.getBoundingClientRect();
+        rect = intersect(rect, [
+          clips(style.overflowX) ? clip.left : -Infinity, clips(style.overflowY) ? clip.top : -Infinity,
+          clips(style.overflowX) ? clip.right : Infinity, clips(style.overflowY) ? clip.bottom : Infinity,
+        ]);
+        if (!rect) return null;
+      }
+      if (!depth) break;
+      const frame = frames[depth - 1];
+      const frameBox = frame.getBoundingClientRect();
+      if (viewOnly) {
+        rect = intersect(rect, [0, 0, frame.clientWidth, frame.clientHeight]);
+        if (!rect) return null;
+      }
+      const xScale = frameBox.width / frame.offsetWidth;
+      const yScale = frameBox.height / frame.offsetHeight;
+      if (!Number.isFinite(xScale) || !Number.isFinite(yScale)) return null;
+      rect = rect.map((position, index) => index % 2 === 0
+        ? frameBox.left + xScale * (frame.clientLeft + position)
+        : frameBox.top + yScale * (frame.clientTop + position));
+      current = frame;
+    }
+    return rect;
+  }
+
+  function viewport() {
+    const { offsetLeft, offsetTop, width, height, pageLeft, pageTop, scale } = window.visualViewport;
+    return { left: offsetLeft, top: offsetTop, width, height, pageLeft, pageTop, scale };
+  }
+
+  function viewportRect(node, frames, view = viewport(), pixels = false) {
+    const rect = clippedBounds(node, frames, true, pixels);
+    const visible = rect && intersect(rect, [view.left, view.top, view.left + view.width, view.top + view.height]);
+    return visible?.map((position, index) => position - (index % 2 === 0 ? view.left : view.top)) ?? null;
+  }
+
+  function textFlow(node, cache) {
+    const parent = parentOf(node);
+    if (!parent) return null;
+    let owner = cache.get(parent);
+    if (owner) return owner;
+    const walked = [];
+    for (owner = parent; owner; owner = parentOf(owner)) {
+      const cached = cache.get(owner);
+      if (cached) {
+        owner = cached;
+        break;
+      }
+      const display = pagePrivacy.ownerDocument(owner).defaultView.getComputedStyle(owner).display;
+      if (display !== 'contents' && !display.startsWith('inline')) break;
+      walked.push(owner);
+    }
+    owner ??= parent;
+    cache.set(owner, owner);
+    for (const element of walked) cache.set(element, owner);
+    return owner;
+  }
+
+  function visiblePageRect(node, frames, pixels = false) {
+    const rect = clippedBounds(node, frames, false, pixels);
+    return rect && rect[2] + window.scrollX > 0 && rect[3] + window.scrollY > 0 ? rect : null;
+  }
+
+  function redacts(value, secrets) {
+    return pagePrivacy.clean(value, secrets, 8192) !== pagePrivacy.plain(value);
+  }
+
+  function paintedLineMasks(positioned, secrets, mask) {
+    // Flex and grid items can have block display while their glyphs form one
+    // reading line. Check actual neighbouring boxes across DOM flows as well.
+    positioned.sort((a, b) => a.rect[1] - b.rect[1] || a.rect[0] - b.rect[0]);
+    let row = [];
+    let anchor;
+    const finishRow = () => {
+      row.sort((a, b) => a.rect[0] - b.rect[0]);
+      let segment = [];
+      let previous;
+      const finishSegment = () => {
+        if (segment.length < 2) return;
+        const length = segment.reduce((sum, item) => sum + item.node.data.length, 0);
+        if (length > 8192) {
+          segment.forEach(item => mask(item.run));
+          return;
+        }
+        const fragments = segment.map(item => item.node.data);
+        if (redacts(fragments.join(''), secrets) || redacts(fragments.join(' '), secrets) ||
+            redacts(fragments.reverse().join(''), secrets)) {
+          segment.forEach(item => mask(item.run));
+        }
+      };
+      for (const item of row) {
+        const distance = previous && item.rect[0] - previous.rect[2];
+        const tolerance = Math.min(item.rect[3] - item.rect[1], previous ? previous.rect[3] - previous.rect[1] : 0) / 4;
+        if (previous && distance > Math.max(2, tolerance)) {
+          finishSegment();
+          segment = [];
+        }
+        segment.push(item);
+        previous = item;
+      }
+      finishSegment();
+    };
+    for (const item of positioned) {
+      const [ , top, , bottom] = item.rect;
+      const overlaps = anchor && Math.min(anchor[3], bottom) - Math.max(anchor[1], top) >=
+        Math.min(anchor[3] - anchor[1], bottom - top) / 2;
+      if (!overlaps) {
+        finishRow();
+        row = [];
+        anchor = item.rect;
+      }
+      row.push(item);
+    }
+    finishRow();
+  }
+
+  function renderedRuns(nodes, secrets, pixels = false, partial = false) {
+    const byNode = new WeakMap();
+    const maskedElements = new WeakSet();
+    const flows = new WeakMap();
+    const positioned = [];
+    let run;
+    const mask = (entry) => {
+      if (entry.marked) return;
+      entry.masked = true;
+      entry.marked = true;
+      for (const node of entry.nodes) {
+        for (let parent = parentOf(node); parent; parent = parentOf(parent)) {
+          maskedElements.add(parent);
+          if (parent === entry.flow) break;
+        }
+      }
+    };
+    const finish = () => {
+      if (run && (run.masked || redacts(run.parts.join(''), secrets))) mask(run);
+    };
+
+    for (const item of nodes) {
+      const { node, frames } = item;
+      if (node.nodeType !== Node.TEXT_NODE) {
+        // A block with no text still separates its adjacent inline runs.
+        const display = pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node).display;
+        if (run && display !== 'contents' && !display.startsWith('inline') && run.flow !== node) {
+          finish();
+          run = null;
+        } else if (run && node.localName === 'br') {
+          run.parts.push(' ');
+        }
+        continue;
+      }
+      const box = visiblePageRect(node, frames, pixels);
+      if (!box && pagePrivacy.plain(node.data)) continue;
+      const flow = textFlow(node, flows);
+      if (!run || flow !== run.flow) {
+        finish();
+        run = { flow, parts: [], nodes: [], length: 0, masked: false };
+      }
+      run.nodes.push(node);
+      byNode.set(node, run);
+      if (box && pagePrivacy.plain(node.data)) positioned.push({ node, rect: box, run });
+      if (!run.masked) {
+        run.length += node.data.length;
+        if (run.length > 8192) run.masked = true;
+        else run.parts.push(node.data);
+      }
+    }
+    if (partial && run) run.masked = true;
+    finish();
+    paintedLineMasks(positioned, secrets, mask);
+    return { byNode, maskedElements };
+  }
+
+  function* mappedItems(nodes, secrets, runs, scope, view) {
+    let run;
+    let first;
+    let parts = [];
+    const entry = () => ({
+      ...first, text: run.masked ? pagePrivacy.MASK : pagePrivacy.clean(parts.join(''), secrets),
+    });
+    for (const item of nodes) {
+      const { node, frames, named } = item;
+      if (node.nodeType === Node.TEXT_NODE) {
+        const next = runs.byNode.get(node);
+        if (next !== run && first) {
+          yield entry();
+          first = null;
+          parts = [];
+        }
+        run = next;
+        if (!run || named) continue;
+        if (!pagePrivacy.plain(node.data)) {
+          if (first && !run.masked) parts.push(node.data);
+          continue;
+        }
+        const visible = scope === 'viewport' ? viewportRect(node, frames, view) : visiblePageRect(node, frames);
+        if (!visible) continue;
+        first ??= item;
+        if (!run.masked) parts.push(node.data);
+      } else if (item.role) {
+        if (first) yield entry();
+        first = null;
+        parts = [];
+        yield item;
+      } else {
+        yield item;
+      }
+    }
+    if (first) yield entry();
+  }
+
+  function visibleLabel(element, runs, pixels = false) {
+    if (hiddenAncestry(element, pixels)) return '';
+    const stack = [{ siblings: children(element)[Symbol.iterator](), space: false }];
+    const parts = [];
+    let inspected = 0;
+    let remaining = 8192;
+    while (stack.length && inspected < 128 && remaining > 0) {
+      const branch = stack.at(-1);
+      const next = branch.siblings.next();
+      if (next.done) {
+        stack.pop();
+        if (branch.space) parts.push(' ');
+        continue;
+      }
+      const node = next.value;
+      inspected++;
+      if (node.nodeType === Node.TEXT_NODE) {
+        const rect = clippedBounds(node, [], false, pixels);
+        const owner = pagePrivacy.ownerDocument(node).defaultView;
+        if (rect && rect[2] + owner.scrollX > 0 && rect[3] + owner.scrollY > 0) {
+          if (runs.byNode.get(node)?.masked !== false) return pagePrivacy.MASK;
+          const text = node.data.slice(0, remaining);
+          parts.push(text);
+          remaining -= text.length;
+        }
+        continue;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE || isHidden(node, pixels) ||
+          pagePrivacy.editable(node) || node.localName === 'iframe') continue;
+      if (node.localName === 'br') {
+        parts.push(' ');
+        continue;
+      }
+      const display = pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node).display;
+      const space = display !== 'contents' && !display.startsWith('inline') && node.localName !== 'slot';
+      if (space) parts.push(' ');
+      stack.push({ siblings: children(node)[Symbol.iterator](), space });
+    }
+    return parts.join('');
+  }
+
+  function joinedLabels(labels, runs, secrets) {
+    const parts = Array.from(labels ?? [], label => pagePrivacy.plain(visibleLabel(label, runs))).filter(Boolean);
+    return parts.includes(pagePrivacy.MASK) || redacts(parts.join(''), secrets)
+      ? pagePrivacy.MASK : parts.join(' ');
+  }
+
+  function inputButtonLabel(node) {
+    return node.localName === 'input' && ['button', 'submit', 'reset'].includes(node.type) ? node.value : '';
+  }
+
+  function nameOf(node, role, sensitive, secrets, runs) {
+    if (sensitive) return 'Sensitive field';
+    const options = [
+      node.getAttribute('aria-label'),
+      joinedLabels(pagePrivacy.referencedLabels(node), runs, secrets),
+      joinedLabels(node.labels, runs, secrets),
+      node.getAttribute('alt'), node.getAttribute('placeholder'), inputButtonLabel(node), node.getAttribute('title'),
+      titleAttrRoles.has(role) ? visibleLabel(node, runs) : '',
+    ];
+    return options.map(label => pagePrivacy.clean(label, secrets)).find(Boolean) ?? '';
+  }
+
+  function refFor(node) {
+    if (!nodeRefs.has(node)) nodeRefs.set(node, 'e' + (++refSequence));
+    return nodeRefs.get(node);
+  }
+
+  function visibleOptions(select) {
+    const options = [];
+    for (let index = 0; index < Math.min(select.options.length, 256) && options.length < 24; index++) {
+      const option = select.options[index];
+      if (!hiddenAncestry(option)) options.push(option);
+    }
+    return options;
+  }
+
+  function describe(item, secrets, runs) {
+    const { node, role, sensitive } = item;
+    const ref = refFor(node);
+    if (!role) return { ref, role: 'text', name: item.text };
+    const entry = { ref, role, name: nameOf(node, role, sensitive, secrets, runs) };
+    const states = {};
+    if (node.matches(':disabled,[aria-disabled="true"]')) states.disabled = true;
+    if (node.matches('[readonly],[aria-readonly="true"]')) states.readonly = true;
+    if (node.getRootNode().activeElement === node) states.focused = true;
+    if ('checked' in node && ['checkbox', 'radio'].includes(node.type)) states.checked = node.checked;
+    if (node.localName === 'option') states.selected = node.selected;
+    for (const key of ['checked', 'expanded', 'pressed', 'selected', 'required']) {
+      const value = node.getAttribute('aria-' + key);
+      if (!(key in states) && ['true', 'false', 'mixed'].includes(value)) {
+        states[key] = value === 'mixed' ? value : value === 'true';
+      }
+    }
+    if (pagePrivacy.editable(node)) states.filled = Boolean(pagePrivacy.secretValue(node));
+    if (Object.keys(states).length) entry.states = states;
+    const autocomplete = pagePrivacy.declaredAutocomplete(node).filter(token => !token.startsWith('section-') ||
+      !secrets.some(secret => token.includes(secret.toLowerCase()))).join(' ');
+    if (autocomplete) entry.autocomplete = autocomplete;
+    if (node.localName === 'input' || node.localName === 'button') entry.type = node.type;
+    if (sensitive) entry.value = pagePrivacy.MASK;
+    if (node.localName === 'select' && !sensitive) {
+      entry.options = visibleOptions(node).map(option => ({
+        ref: refFor(option), name: pagePrivacy.clean(option.label, secrets, 80),
+        selected: option.selected, disabled: option.matches(':disabled'),
+      }));
+    }
+    if (role === 'link') entry.href = pagePrivacy.safeUrl(node.href, node.baseURI, secrets);
+    if (node.localName === 'iframe') entry.opaque = !node.contentDocument;
+    const form = node.form || (node.localName === 'form' ? node : null);
+    if (form) {
+      const { action, method } = pagePrivacy.formDetails(form, node);
+      entry.form = { action: pagePrivacy.safeUrl(action, node.baseURI, secrets), method };
+    }
+    return entry;
+  }
+
+  function currentTarget(ref, id) {
+    const versions = id ? [[id, snapshots.get(id)]] : [...snapshots.entries()].reverse();
+    for (const [snapshotId, version] of versions) {
+      const item = version?.targets.get(ref);
+      if (!item?.node.isConnected || item.node.nodeType !== Node.ELEMENT_NODE || hiddenAncestry(item.node)) continue;
+      const select = item.node.localName === 'option' ? item.node.closest('select') : null;
+      if (select && pagePrivacy.sensitive(select)) continue;
+      let parentDocument = document;
+      let valid = true;
+      for (const frame of item.frames) {
+        if (!frame.isConnected || pagePrivacy.ownerDocument(frame) !== parentDocument || hiddenAncestry(frame)) {
+          valid = false;
+          break;
+        }
+        parentDocument = frame.contentDocument;
+      }
+      if (valid && parentDocument === pagePrivacy.ownerDocument(item.node)) return { ...item, snapshotId };
+    }
+    return null;
+  }
+
+  function read({ scope = 'viewport', element, sinceLast, snapshot } = {}) {
+    if (!['viewport', 'page', 'element'].includes(scope)) throw new Error('invalid-scope');
+    const anchor = scope === 'element' ? currentTarget(element, snapshot) : null;
+    if (scope === 'element' && !anchor) throw new Error('missing-element');
+    const secrets = redactionSecrets();
+    if (!secrets) throw new Error('page-redaction-limit');
+    const { nodes, hiddenTextRemoved, limited } = scan(document.documentElement, []);
+    const subtree = anchor && scan(anchor.node, anchor.frames);
+    const runs = renderedRuns(nodes, secrets, false, limited);
+    const view = viewport();
+    const targets = new Map();
+    const map = {
+      id: documentId + ':' + (++sequence), scope, element: anchor ? element : null,
+      sinceLast: null, url: pagePrivacy.safeUrl(location.href, null, secrets),
+      title: pagePrivacy.clean(document.title, secrets), untrusted: true, hiddenTextRemoved,
+      truncated: limited || Boolean(subtree?.limited), elements: [], removed: [],
+    };
+    // Reserve space for the false/true truncation change and separators.
+    let used = tokens(JSON.stringify(map)) + 2;
+    for (const item of mappedItems(subtree?.nodes ?? nodes, secrets, runs, scope, view)) {
+      if (item.node.nodeType !== Node.TEXT_NODE && !item.role && item !== anchor && item.node !== anchor?.node) continue;
+      const pageRect = clippedBounds(item.node, item.frames, false);
+      if (!pageRect || pageRect[2] + window.scrollX <= 0 || pageRect[3] + window.scrollY <= 0 ||
+          scope === 'viewport' && !viewportRect(item.node, item.frames, view)) continue;
+      const entry = item.role || item.node.nodeType === Node.TEXT_NODE
+        ? describe(item, secrets, runs)
+        : { ref: refFor(item.node), role: 'region', name: nameOf(item.node, 'region', false, secrets, runs) };
+      if (entry.role === 'text' && !entry.name) continue;
+      const cost = tokens(JSON.stringify(entry)) + 1;
+      if (used + cost > MAX_TOKENS) {
+        map.truncated = true;
+        break;
+      }
+      used += cost;
+      map.elements.push(entry);
+      targets.set(entry.ref, item);
+      if (entry.options) {
+        for (const option of visibleOptions(item.node)) {
+          targets.set(refFor(option), { node: option, frames: item.frames });
+        }
+      }
+    }
+    const serialized = new Map(map.elements.map(entry => [entry.ref, JSON.stringify(entry)]));
+    const baseline = snapshots.get(sinceLast);
+    snapshots.set(map.id, { scope, element: map.element, serialized, targets });
+    if (snapshots.size > MAX_SNAPSHOTS) snapshots.delete(snapshots.keys().next().value);
+    if (baseline?.scope === scope && baseline.element === map.element) {
+      const delta = {
+        ...map, sinceLast,
+        elements: map.elements.filter(entry => baseline.serialized.get(entry.ref) !== serialized.get(entry.ref)),
+        removed: [...baseline.serialized.keys()].filter(ref => !serialized.has(ref)),
+      };
+      if (tokens(JSON.stringify(delta)) <= MAX_TOKENS) return delta;
+    }
+    return map;
+  }
+
+  function liveNames(secrets) {
+    const { nodes, limited } = scan(document.documentElement, []);
+    const runs = renderedRuns(nodes, secrets, false, limited);
+    return (node, role, sensitive) => nameOf(node, role, sensitive, secrets, runs);
+  }
+
+  function labelRedacts(node, role, secrets, runs) {
+    if (redacts(inputButtonLabel(node), secrets)) return true;
+    if (!titleAttrRoles.has(role)) return false;
+    if (runs.maskedElements.has(node)) return true;
+    const label = visibleLabel(node, runs, true);
+    return label === pagePrivacy.MASK || redacts(label, secrets);
+  }
+
+  function hasGeneratedInk(node) {
+    const owner = pagePrivacy.ownerDocument(node).defaultView;
+    for (const pseudo of ['::before', '::after', '::marker']) {
+      const style = owner.getComputedStyle(node, pseudo);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
+      // CSSOM does not provide a bounded rectangle for generated glyphs or images.
+      if (style.content && !['none', 'normal', '""', "''"].includes(style.content)) return true;
+      if (style.content && !['none', 'normal'].includes(style.content) && style.backgroundImage !== 'none') return true;
+      if (pseudo === '::marker' && (style.listStyleImage !== 'none' && style.listStyleImage ||
+          /^["']/.test(style.listStyleType))) return true;
+    }
+    return false;
+  }
+
+  function screenshotMask() {
+    if (!pagePrivacy.canInspectShadows()) return null;
+    const secrets = redactionSecrets();
+    if (!secrets) return null;
+    const { nodes, limited } = scan(document.documentElement, [], MAX_INSPECTED, true);
+    if (limited) return null;
+    const view = viewport();
+    const rectangles = [];
+    const runs = renderedRuns(nodes, secrets, true);
+    const inkEffects = new WeakMap();
+    const unboundedInk = start => {
+      for (let element = start; element; element = parentOf(element)) {
+        if (!inkEffects.has(element)) {
+          const style = pagePrivacy.ownerDocument(element).defaultView.getComputedStyle(element);
+          inkEffects.set(element, style.textShadow !== 'none' || style.filter !== 'none' ||
+            Number.parseFloat(style.webkitTextStrokeWidth) > 0 ||
+            Boolean(style.webkitBoxReflect && style.webkitBoxReflect !== 'none'));
+        }
+        if (inkEffects.get(element)) return true;
+      }
+      return false;
+    };
+    for (const { node, frames, role, sensitive } of nodes) {
+      const text = node.nodeType === Node.TEXT_NODE;
+      if (!text && hasGeneratedInk(node)) return null;
+      const background = !text && pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node).backgroundImage;
+      const needsMask = text
+        ? runs.byNode.get(node)?.masked
+        : sensitive || pagePrivacy.editable(node) ||
+          node.matches('iframe, img, svg, canvas, video, object, embed, input[type="image" i]') ||
+          node.localName.includes('-') || !node.shadowRoot && Boolean(pagePrivacy.shadowTree(node)) ||
+          /url\(|image-set\(/i.test(background) || labelRedacts(node, role, secrets, runs);
+      if (!needsMask) continue;
+      // Layout bounds cannot prove coverage of CSS ink extending beyond the box.
+      if (unboundedInk(text ? parentOf(node) : node) || frames.some(unboundedInk)) return null;
+      const rect = viewportRect(node, frames, view, true);
+      if (rect) rectangles.push(rect);
+    }
+    return { view, rectangles };
+  }
+
+  function retire() {
+    snapshots.clear();
+  }
+
+  return { read, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, liveNames, redactionSecrets, parentOf, retire };
+})();

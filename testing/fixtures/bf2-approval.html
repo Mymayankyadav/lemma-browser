@@ -1,0 +1,29 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Held request fixture</title>
+<style>
+  body { font: 16px system-ui; margin: 16px; }
+  button { display: block; min-height: 38px; margin-bottom: 8px; }
+</style>
+<button type="button" data-operation="allow">Send approved fixture</button>
+<button type="button" data-operation="block">Send blocked fixture</button>
+<button type="button" data-operation="expire">Send expired fixture</button>
+<form action="/bf2-approval/form">
+  <input type="hidden" name="run">
+  <input type="hidden" name="query" value="fiction">
+  <button>Search with computed fields</button>
+</form>
+<script>
+  const run = new URLSearchParams(location.search).get('run');
+  document.querySelector('[name=run]').value = run;
+  document.querySelector('form').addEventListener('formdata', event => event.formData.append('sort', 'price'));
+  for (const button of document.querySelectorAll('[data-operation]')) {
+    button.addEventListener('click', event => {
+      if (!event.isTrusted) return;
+      const operation = button.dataset.operation;
+      const body = JSON.stringify({ item: 'lab book', quantity: operation === 'allow' ? 2 : 3 });
+      fetch(`/bf2-approval/${operation}?run=${encodeURIComponent(run)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+      }).catch(() => {});
+    });
+  }
+</script>

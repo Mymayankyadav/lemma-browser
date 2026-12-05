@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.sample
+
+import android.app.Instrumentation
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.RectF
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.widget.Button
+import org.json.JSONObject
+import org.lemma.browser.agent.*
+import org.lemma.browser.approvals.DriveChrome
+import org.lemma.browser.approvals.LemmaTokens
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.WebExtension
+import java.net.URI
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+
+internal object Bf2DriveFixture {
+    private const val ROOT = "http://127.0.0.1:8765"
+    private val inputPage = URI("$ROOT/bf2-input.html")
+    private val nextPage = URI("$ROOT/book.html")
+
+    @JvmStatic
+    fun run(activity: MainActivity, instrumentation: Instrumentation) {
+        val installed = CompletableFuture<WebExtension>()
+        val runtime = instrumentation.onUi { GeckoRuntime.getDefault(activity.applicationContext) }
+        instrumentation.onUi {
+            PageMapper.install(runtime).accept({ extension -> installed.complete(checkNotNull(extension)) },
+                { error -> installed.completeExceptionally(checkNotNull(error)) })
+        }
+        val extension = installed.get(90, TimeUnit.SECONDS)
+        lateinit var view: DriveGeckoView
+        lateinit var browser: GeckoDriveBrowser
+        lateinit var runner: StepRunner
+        lateinit var lifecycle: DriveLifecycle
+        lateinit var chrome: DriveChrome
+        lateinit var toolbar: Button
+        var afterNextApplied: (() -> Unit)? = null
+        val scheduler = AndroidDriveScheduler()
+        val palette = LemmaTokens.warmPaper
+        val downloaded = CompletableFuture<String>()
+        val audit = mutableListOf<DriveAuditEvent>()
+        instrumentation.onUi {
+            view = DriveGeckoView(activity)
+            lifecycle = DriveLifecycle(activity, view) { runner.pause(it) }
+            browser = GeckoDriveBrowser(view, runtime, extension, lifecycle::isAvailable, { uri ->
+                uri.scheme == "http" && uri.host == "127.0.0.1" && uri.port == 8765
+            }, { response ->
+                val body = response.body ?: return@GeckoDriveBrowser false
+                Thread {
+                    runCatching { body.bufferedReader().use { it.readText() } }
+                        .onSuccess(downloaded::complete).onFailure(downloaded::completeExceptionally)
+                }.start()
+                true
+            })
+            runner = StepRunner(browser, { context ->
+                if (context.target?.name == "Complete fixture handoff") {
+                    StepPermission.YourTurn("Complete the fixture", "The owner finishes this step.")
+                } else StepPermission.Allow
+            }, { context ->
+                check(context.page.host == "127.0.0.1" && context.destination?.host in setOf(null, "127.0.0.1"))
+                CompletableFuture.completedFuture(object : GuardLease {
+                    override fun finish() = CompletableFuture.completedFuture(true)
+                    override fun cancel() = Unit
+                })
+            }, {
+                audit.add(it)
+                if (it.outcome == StepOutcome.APPLIED) {
+                    afterNextApplied?.let { action ->
+                        afterNextApplied = null
+                        scheduler.after(0, action)
+                    }
+                }
+            }, scheduler, onState = {
+                chrome.update(it, "Claude", "Catalogue fixture", SystemClock.elapsedRealtime() + 600_000)
+            })
+            chrome = DriveChrome(activity, palette, scheduler, { runner.pause(PauseReason.TAKE_OVER) },
+                { runner.giveBack() }, { runner.stop() }, { id, choice -> runner.decide(id, choice) },
+                browser::crop, browser::locate, runner::pause)
+            toolbar = Button(activity).apply {
+                text = "Fixture toolbar"
+                isFocusableInTouchMode = true
+                setOnClickListener {}
+            }
+            chrome.setBrowserView(view)
+            chrome.setToolbar(toolbar)
+            activity.setContentView(chrome)
+            browser.openOwnerPage(inputPage)
+        }
+        try {
+            await("drive fixture page") {
+                runCatching { instrumentation.onUi { browser.read() }.get(4, TimeUnit.SECONDS) }
+                    .getOrNull()?.data?.optString("title") == "Drive input fixture"
+            }
+            check(instrumentation.onUi(runner::giveBack))
+            instrumentation.waitForIdleSync()
+            fun perform(vararg steps: DriveStep): List<StepOutcome> =
+                instrumentation.onUi { runner.run(steps.toList()) }.get(35, TimeUnit.SECONDS).map { it.outcome }
+
+            fun applied(step: DriveStep) {
+                val result = perform(step)
+                check(result.single() == StepOutcome.APPLIED) { "${step.kind}: $result" }
+            }
+
+            fun snapshot(): JSONObject {
+                var map: JSONObject? = null
+                await("an active mapped document") {
+                    map = runCatching { instrumentation.onUi { browser.read(PageRead(PageScope.PAGE)) }
+                        .get(4, TimeUnit.SECONDS).data }.getOrNull()
+                    map != null
+                }
+                return checkNotNull(map)
+            }
+
+            fun target(page: JSONObject, name: String, text: Boolean = false): JSONObject {
+                val elements = page.getJSONArray("elements")
+                return (0 until elements.length()).map(elements::getJSONObject).first { it.optString("name") == name && (it.optString("role") == "text") == text }
+            }
+
+            fun ref(page: JSONObject, name: String) = ElementRef(page.getString("id"), target(page, name).getString("ref"))
+
+            val first = snapshot()
+            val redacted = instrumentation.onUi {
+                browser.read(PageRead(PageScope.VIEWPORT, screenshot = true))
+            }.get(10, TimeUnit.SECONDS)
+            checkNotNull(redacted.screenshot).let {
+                check(it.width <= 256 && it.height <= 256)
+                try {
+                    val pixels = IntArray(it.width * it.height)
+                    it.getPixels(pixels, 0, it.width, 0, 0, it.width, it.height)
+                    check(pixels.any { pixel -> Color.green(pixel) > 120 && Color.red(pixel) < 45 && Color.blue(pixel) < 75 })
+                    check(pixels.none { pixel -> Color.red(pixel) > 170 && Color.blue(pixel) > 170 && Color.green(pixel) < 60 })
+                    check(pixels.contains(Color.rgb(108, 108, 108)))
+                } finally {
+                    it.recycle()
+                }
+            }
+            check(!first.toString().contains("OnlyFixtureKnows"))
+            applied(DriveStep.Click(ref(first, "Activate result")))
+            applied(DriveStep.Type(ref(snapshot(), "Shelf"), "Science"))
+
+            val choiceMap = snapshot()
+            val choice = target(choiceMap, "Section").getJSONArray("options").getJSONObject(1)
+            applied(DriveStep.Select(ref(choiceMap, "Section"), ElementRef(choiceMap.getString("id"), choice.getString("ref"))))
+            val editionMap = snapshot()
+            val editions = target(editionMap, "Edition").getJSONArray("options")
+            check(editions.getJSONObject(0).getString("name") == editions.getJSONObject(1).getString("name"))
+            applied(DriveStep.Select(ref(editionMap, "Edition"), ElementRef(editionMap.getString("id"),
+                editions.getJSONObject(1).getString("ref"))))
+            check(target(snapshot(), "Edition digital", text = true).getString("role") == "text")
+            applied(DriveStep.Check(ref(snapshot(), "Mark fixture")))
+            applied(DriveStep.Download(ref(snapshot(), "Download fixture")))
+            check(downloaded.get(10, TimeUnit.SECONDS) == "lemma-drive-fixture\n")
+            applied(DriveStep.Scroll(ScrollDirection.DOWN))
+            check(target(snapshot(), "Observed 1/1/1/1/1 · Science", text = true).getString("role") == "text")
+            applied(DriveStep.Scroll(ScrollDirection.UP))
+            check(perform(DriveStep.Type(ref(snapshot(), "Sensitive field"), "Refused")) == listOf(StepOutcome.YOUR_TURN))
+            check(instrumentation.onUi { runner.state.mode } == DriveMode.YOUR_TURN)
+            check(instrumentation.onUi(runner::giveBack))
+
+            val beforeHandOff = instrumentation.onUi { view.height }
+            check(perform(DriveStep.Click(ref(snapshot(), "Complete fixture handoff"))) == listOf(StepOutcome.YOUR_TURN))
+            val handoff = instrumentation.onUi { checkNotNull(runner.state.handOff?.target) }
+            await("a painted near-bottom Gecko handoff outline") {
+                val bounds = instrumentation.onUi { browser.locate(handoff) }.get(4, TimeUnit.SECONDS)
+                bounds != null && instrumentation.onUi {
+                    view.height == beforeHandOff && bounds.centerY() > view.height * 0.8f &&
+                        outlineRendered(chrome, view, bounds, palette.trustYours.toInt())
+                }
+            }
+            check(instrumentation.onUi(runner::giveBack))
+
+            applied(DriveStep.Navigate(URI("$inputPage#details")))
+            applied(DriveStep.Back)
+            applied(DriveStep.Forward)
+            val beforeLeaving = ref(snapshot(), "Activate result")
+            applied(DriveStep.Navigate(nextPage))
+            val nextTitle = snapshot().getString("title")
+            applied(DriveStep.Back)
+            check(snapshot().getString("title") == "Drive input fixture")
+            check(perform(DriveStep.Click(beforeLeaving)) == listOf(StepOutcome.BLOCKED))
+            applied(DriveStep.Forward)
+            check(snapshot().getString("title") == nextTitle)
+            applied(DriveStep.Reload)
+            applied(DriveStep.OpenTab(inputPage))
+            val tabs = instrumentation.onUi(runner::tabs)
+            val owner = tabs.single { !it.openedByChat }
+            val chat = tabs.single { it.openedByChat }
+            check(chat.selected)
+            applied(DriveStep.SwitchTab(owner.id))
+            applied(DriveStep.CloseTab(chat.id))
+            check(instrumentation.onUi(runner::tabs).single().id == owner.id)
+
+            // The same View.dispatch path used by a real pointer pauses an unfinished batch.
+            val pending = instrumentation.onUi {
+                val future = runner.run(listOf(DriveStep.Reload, DriveStep.Back))
+                val time = SystemClock.uptimeMillis()
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL)) {
+                    val event = MotionEvent.obtain(time, time, action, 2f, 2f, 0)
+                    try { view.dispatchTouchEvent(event) } finally { event.recycle() }
+                }
+                future
+            }
+            check(pending.get(5, TimeUnit.SECONDS).map { it.outcome } == listOf(StepOutcome.PAUSED))
+            check(instrumentation.onUi { runner.state.pauseReason } == PauseReason.TOUCH)
+            check(audit.none { it.kind == StepKind.BACK && it.outcome == StepOutcome.PAUSED })
+
+            check(instrumentation.onUi(runner::giveBack))
+            val toolbarPause = instrumentation.onUi {
+                afterNextApplied = {
+                    val chromeOrigin = IntArray(2)
+                    val toolbarOrigin = IntArray(2)
+                    chrome.getLocationOnScreen(chromeOrigin)
+                    toolbar.getLocationOnScreen(toolbarOrigin)
+                    val x = toolbarOrigin[0] - chromeOrigin[0] + toolbar.width / 2f
+                    val y = toolbarOrigin[1] - chromeOrigin[1] + toolbar.height / 2f
+                    val time = SystemClock.uptimeMillis()
+                    for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                        val event = MotionEvent.obtain(time, time, action, x, y, 0)
+                        try { chrome.dispatchTouchEvent(event) } finally { event.recycle() }
+                    }
+                }
+                runner.run(listOf(DriveStep.Reload, DriveStep.Back))
+            }
+            check(toolbarPause.get(20, TimeUnit.SECONDS).map { it.outcome } == listOf(StepOutcome.APPLIED, StepOutcome.PAUSED))
+            check(instrumentation.onUi { runner.state.pauseReason } == PauseReason.TOUCH)
+
+            check(instrumentation.onUi(runner::giveBack))
+            val toolbarKey = instrumentation.onUi {
+                check(toolbar.requestFocus())
+                afterNextApplied = {
+                    chrome.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
+                    chrome.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
+                }
+                runner.run(listOf(DriveStep.Reload, DriveStep.Back))
+            }
+            check(toolbarKey.get(20, TimeUnit.SECONDS).map { it.outcome } == listOf(StepOutcome.APPLIED, StepOutcome.PAUSED))
+            check(instrumentation.onUi { runner.state.pauseReason } == PauseReason.KEY)
+
+            check(instrumentation.onUi(runner::giveBack))
+            val bandPause = instrumentation.onUi {
+                afterNextApplied = {
+                    val views = arrayListOf<View>()
+                    chrome.findViewsWithText(views, "Claude is driving", View.FIND_VIEWS_WITH_TEXT)
+                    dispatchBandTouch(chrome, views.single())
+                }
+                runner.run(listOf(DriveStep.Reload, DriveStep.Back))
+            }
+            check(bandPause.get(20, TimeUnit.SECONDS).map { it.outcome } == listOf(StepOutcome.APPLIED, StepOutcome.PAUSED))
+            check(instrumentation.onUi { runner.state.pauseReason } == PauseReason.TOUCH)
+
+            check(instrumentation.onUi(runner::giveBack))
+            val interruptedOpen = instrumentation.onUi {
+                val future = runner.run(listOf(DriveStep.OpenTab(URI("$ROOT/bf2-hold.html"))))
+                check(runner.tabs().size == 2)
+                scheduler.after(150) { runner.pause(PauseReason.TOUCH) }
+                future
+            }
+            check(interruptedOpen.get(5, TimeUnit.SECONDS).single().outcome == StepOutcome.PAUSED)
+            check(instrumentation.onUi { runner.tabs().single().id == owner.id && runner.tabs().single().selected })
+            // The slow fixture deliberately retains its server connection until the response would have been sent.
+            SystemClock.sleep(2_750)
+
+            val beforeStop = snapshot().getString("title")
+            val stoppedLoad = instrumentation.onUi {
+                check(runner.giveBack())
+                val future = runner.run(listOf(DriveStep.Navigate(URI("$ROOT/bf2-hold.html"))))
+                scheduler.after(250) {
+                    val views = arrayListOf<View>()
+                    chrome.findViewsWithText(views, "Stop Claude's drive session", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                    dispatchBandTouch(chrome, views.single())
+                }
+                future
+            }
+            check(stoppedLoad.get(5, TimeUnit.SECONDS).single().outcome == StepOutcome.PAUSED)
+            check(instrumentation.onUi { runner.state.mode } == DriveMode.STOPPED)
+            SystemClock.sleep(2_750)
+            check(snapshot().getString("title") == beforeStop)
+        } finally {
+            instrumentation.onUi {
+                runner.stop()
+                lifecycle.close()
+                browser.close()
+            }
+        }
+    }
+
+    private fun dispatchBandTouch(chrome: DriveChrome, target: View) {
+        val chromeOrigin = IntArray(2).also(chrome::getLocationOnScreen)
+        val targetOrigin = IntArray(2).also(target::getLocationOnScreen)
+        val x = targetOrigin[0] - chromeOrigin[0] + target.width / 2f
+        val y = targetOrigin[1] - chromeOrigin[1] + target.height / 2f
+        val time = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL)) {
+            val event = MotionEvent.obtain(time, time, action, x, y, 0)
+            try { chrome.dispatchTouchEvent(event) } finally { event.recycle() }
+        }
+    }
+
+    private fun outlineRendered(chrome: DriveChrome, page: DriveGeckoView, target: RectF, color: Int): Boolean {
+        val root = IntArray(2)
+        val origin = IntArray(2)
+        chrome.getLocationOnScreen(root)
+        page.getLocationOnScreen(origin)
+        val x = (target.left + origin[0] - root[0]).toInt()
+        val y = (target.centerY() + origin[1] - root[1]).toInt()
+        if (x !in 2 until chrome.width - 2 || y !in 0 until chrome.height) return false
+        val bitmap = Bitmap.createBitmap(chrome.width, chrome.height, Bitmap.Config.ARGB_8888)
+        return try {
+            chrome.draw(Canvas(bitmap))
+            (x - 2..x + 2).any { bitmap.getPixel(it, y) == color }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun await(description: String, condition: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 90_000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (condition()) return
+            SystemClock.sleep(100)
+        }
+        error("Timed out waiting for $description")
+    }
+}

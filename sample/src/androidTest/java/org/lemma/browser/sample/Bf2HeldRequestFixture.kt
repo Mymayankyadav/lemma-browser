@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.sample
+
+import android.app.Instrumentation
+import android.os.SystemClock
+import android.view.View
+import android.widget.Button
+import org.lemma.browser.agent.*
+import org.lemma.browser.approvals.DriveChrome
+import org.lemma.browser.approvals.LemmaTokens
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.WebExtension
+import java.net.HttpURLConnection
+import java.net.URI
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+
+/** Drives the native sheet and measures exactly what reached the owned Gecko request's server. */
+internal object Bf2HeldRequestFixture {
+    @JvmStatic
+    fun run(activity: MainActivity, instrumentation: Instrumentation) {
+        val runtime = instrumentation.onUi { GeckoRuntime.getDefault(activity.applicationContext) }
+        val installed = CompletableFuture<WebExtension>()
+        instrumentation.onUi {
+            PageMapper.install(runtime).accept({ installed.complete(checkNotNull(it)) },
+                { installed.completeExceptionally(checkNotNull(it)) })
+        }
+        val extension = installed.get(90, TimeUnit.SECONDS)
+        val run = UUID.randomUUID().toString()
+        val root = URI("http://127.0.0.1:8765")
+        val input = root.resolve("/bf2-approval.html?run=$run")
+        lateinit var browser: GeckoDriveBrowser
+        lateinit var lifetime: DriveLifecycle
+        lateinit var runner: StepRunner
+        lateinit var chrome: DriveChrome
+        val clock = ApprovalClock()
+        val audit = arrayListOf<DriveAuditEvent>()
+        instrumentation.onUi {
+            val gecko = DriveGeckoView(activity)
+            lifetime = DriveLifecycle(activity, gecko) { runner.pause(it) }
+            browser = GeckoDriveBrowser(gecko, runtime, extension, lifetime::isAvailable, { url ->
+                url.scheme == root.scheme && url.host == root.host && url.port == root.port
+            }, { false })
+            runner = StepRunner(browser, { context ->
+                val operation = when (context.target?.name) {
+                    "Send approved fixture" -> "allow"
+                    "Send blocked fixture" -> "block"
+                    "Send expired fixture" -> "expire"
+                    else -> null
+                }
+                if (context.step is DriveStep.Click) StepPermission.Ask(awaitRequest = true,
+                    expectedWrite = operation?.let { RequestEndpoint("POST", root.resolve("/bf2-approval/$it?run=$run")) })
+                else StepPermission.Allow
+            }, {
+                CompletableFuture.completedFuture(object : GuardLease {
+                    override fun finish() = CompletableFuture.completedFuture(true)
+                    override fun cancel() = Unit
+                })
+            }, { audit.add(it) }, clock, onState = { chrome.update(it, "Claude", "Verify held requests", clock.nowMillis() + 600_000) })
+            chrome = DriveChrome(activity, LemmaTokens.warmPaper, clock, { runner.pause(PauseReason.TAKE_OVER) },
+                { runner.giveBack() }, { runner.stop() }, { id, choice -> runner.decide(id, choice) },
+                browser::crop, browser::locate, runner::pause)
+            chrome.setBrowserView(gecko)
+            activity.setContentView(chrome)
+            browser.openOwnerPage(input)
+        }
+        try {
+            await("the Gecko submission fixture") {
+                runCatching { instrumentation.onUi { browser.read() }.get(4, TimeUnit.SECONDS).data.optString("title") }
+                    .getOrNull() == "Held request fixture"
+            }
+            check(instrumentation.onUi(runner::giveBack))
+            fun click(label: String): CompletableFuture<List<StepResult>> {
+                val data = instrumentation.onUi { browser.read(PageRead(PageScope.PAGE)) }.get(8, TimeUnit.SECONDS).data
+                val entries = data.getJSONArray("elements")
+                val ref = (0 until entries.length()).map(entries::getJSONObject)
+                    .first { it.optString("name") == label }.getString("ref")
+                return instrumentation.onUi { runner.run(listOf(DriveStep.Click(ElementRef(data.getString("id"), ref)))) }
+            }
+            fun approval(result: CompletableFuture<List<StepResult>>): DriveApproval {
+                await("a sheet for the assembled request") {
+                    check(!result.isDone) { "The request ended before approval: ${result.join()}" }
+                    instrumentation.onUi { runner.state.mode == DriveMode.WAITING_FOR_YOU }
+                }
+                return instrumentation.onUi { checkNotNull(runner.state.approval) }
+            }
+            fun observe(): String {
+                val connection = root.resolve("/bf2-approval/observed?run=$run").toURL().openConnection() as HttpURLConnection
+                connection.connectTimeout = 5_000
+                connection.readTimeout = 5_000
+                return try { connection.inputStream.bufferedReader().use { it.readText() } } finally { connection.disconnect() }
+            }
+            fun press(label: String) {
+                instrumentation.onUi { clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS) }
+                await("enabled $label button") {
+                    instrumentation.onUi {
+                        val views = arrayListOf<View>()
+                        chrome.findViewsWithText(views, label, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                        val button = views.filterIsInstance<Button>().singleOrNull()
+                        button?.isEnabled == true && button.performClick()
+                    }
+                }
+            }
+
+            val allowed = click("Send approved fixture")
+            val allowedRequest = approval(allowed)
+            check(allowedRequest.context.target?.fields == listOf(
+                PreviewField("run", run, false), PreviewField("item", "lab book", false), PreviewField("quantity", "2", false),
+            ))
+            check(observe().isEmpty())
+            press("Allow this step once")
+            check(allowed.get(20, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
+            val sent = """allow {"item":"lab book","quantity":2}"""
+            check(observe() == sent)
+
+            val blocked = click("Send blocked fixture")
+            check(approval(blocked).context.target?.fields?.contains(PreviewField("quantity", "3", false)) == true)
+            check(observe() == sent)
+            press("Block this step")
+            check(blocked.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.BLOCKED)
+            check(observe() == sent)
+
+            val expired = click("Send expired fixture")
+            val pending = approval(expired)
+            check(pending.context.destination?.path == "/bf2-approval/expire" && observe() == sent)
+            instrumentation.onUi { clock.advance(StepRunner.APPROVAL_TIMEOUT_MS) }
+            check(expired.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.BLOCKED)
+            check(observe() == sent)
+
+            val search = click("Search with computed fields")
+            check(approval(search).context.target?.fields?.contains(PreviewField("sort", "price", false)) == true)
+            check(observe() == sent)
+            press("Allow this step once")
+            check(search.get(20, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
+            check(observe() == "$sent\nform &query=fiction&sort=price")
+            check(audit.map(DriveAuditEvent::outcome) ==
+                listOf(StepOutcome.APPLIED, StepOutcome.BLOCKED, StepOutcome.BLOCKED, StepOutcome.APPLIED))
+        } finally {
+            instrumentation.onUi {
+                runner.stop()
+                lifetime.close()
+                browser.close()
+            }
+        }
+    }
+
+    private class ApprovalClock : DriveScheduler {
+        private val scheduler = AndroidDriveScheduler()
+        private var offset = 0L
+        private var expiry: (() -> Unit)? = null
+        override fun nowMillis() = scheduler.nowMillis() + offset
+        override fun dispatch(action: () -> Unit) = scheduler.dispatch(action)
+        override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
+            if (delayMillis != StepRunner.APPROVAL_TIMEOUT_MS) return scheduler.after(delayMillis, action)
+            expiry = action
+            return AutoCloseable { if (expiry === action) expiry = null }
+        }
+        fun advance(millis: Long) {
+            offset += millis
+            if (millis >= StepRunner.APPROVAL_TIMEOUT_MS) expiry?.invoke()
+        }
+    }
+
+    private fun await(description: String, ready: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 30_000L
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (ready()) return
+            SystemClock.sleep(50)
+        }
+        error("Timed out waiting for $description")
+    }
+}
