@@ -22,12 +22,18 @@ internal class HeldRequest(
  * Holds one assembled browser request while the host's ordinary request rules stay active.
  * A browser adapter must await [hold]'s decision before releasing the original request.
  */
-class RequestApprovalLease(private val context: StepContext, private val network: GuardLease) : GuardLease {
+class RequestApprovalLease(
+    private val context: StepContext,
+    private val network: GuardLease,
+    private val dispatch: (() -> CompletionStage<Boolean>)? = null,
+) : GuardLease {
     private val lock = Any()
     private var begun = false
     private var retired = false
     private var request: HeldRequest? = null
     internal val submission = CompletableFuture<HeldRequest?>()
+
+    internal fun openDispatch(): CompletionStage<Boolean> = dispatch?.invoke() ?: CompletableFuture.completedFuture(true)
 
     internal fun begin(step: StepContext): Boolean = synchronized(lock) {
         if (begun || retired || context != step || context.target == null) return@synchronized false
@@ -98,8 +104,11 @@ class RequestApprovalLease(private val context: StepContext, private val network
             request
         }
         pending?.decision?.complete(false)
-        submission.complete(null)
-        network.cancel()
+        try {
+            network.cancel()
+        } finally {
+            submission.complete(null)
+        }
     }
 
     private fun queryFields(raw: String?): List<RequestField>? {

@@ -74,8 +74,9 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         private val network: GuardLease,
         private val allowsUri: (URI) -> Boolean,
     ) : GuardLease {
-        val lease = RequestApprovalLease(context, this)
+        val lease = RequestApprovalLease(context, this, ::dispatch)
         private val settled = CompletableFuture<Boolean>()
+        private val dispatched = CompletableFuture<Boolean>()
         var port: WebExtension.Port? = null
             private set
         private var requestId: String? = null
@@ -92,6 +93,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
             if (canceled || port == null) return
             val id = message.optString("requestId")
             when (message.optString("type")) {
+                "dispatch" -> dispatched.complete(true)
                 "held" -> {
                     val url = uri(message.optString("url"))
                     val fields = fields(message)
@@ -129,8 +131,18 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
             if (canceled) return
             canceled = true
             closePort()
-            settled.complete(false)
-            network.cancel()
+            try {
+                network.cancel()
+            } finally {
+                dispatched.complete(false)
+                settled.complete(false)
+            }
+        }
+
+        private fun dispatch(): CompletionStage<Boolean> {
+            if (canceled || port == null) dispatched.complete(false)
+            else post(JSONObject().put("type", "dispatch"))
+            return dispatched
         }
 
         private fun closePort() {

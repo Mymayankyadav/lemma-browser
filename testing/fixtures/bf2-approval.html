@@ -20,8 +20,10 @@
     button.addEventListener('click', event => {
       if (!event.isTrusted) return;
       const operation = button.dataset.operation;
-      const body = new URLSearchParams([['item', 'lab book'], ['quantity', operation === 'allow' ? '2' : '3']]);
-      fetch(`/bf2-approval/${operation}?run=${encodeURIComponent(run)}`, { method: 'POST', body }).catch(() => {});
+      const body = JSON.stringify({ item: 'lab book', quantity: operation === 'allow' ? 2 : 3 });
+      fetch(`/bf2-approval/${operation}?run=${encodeURIComponent(run)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+      }).catch(() => {});
     });
   }
 </script>

@@ -25,30 +25,39 @@ function fixture(t) {
   t.after(() => port.disconnect());
   const request = (overrides = {}) => ({ tabId: 17, frameId: 0, type: 'xmlhttprequest', originUrl: page,
     requestId: 'request-1', method: 'POST', url: 'http://127.0.0.1:8765/bf2-approval/allow',
-    requestHeaders: [{ name: 'Content-Type', value: 'application/x-www-form-urlencoded; charset=UTF-8' }],
-    requestBody: { formData: { item: ['lab book'], quantity: ['2', '3'] } }, ...overrides });
+    requestHeaders: [{ name: 'Content-Type', value: 'application/json' }],
+    requestBody: { raw: [{ bytes: new TextEncoder().encode('{"item":"lab=book","quantity":2}').buffer }] },
+    ...overrides });
   async function arm(method, endpoint = page) {
     const active = events.arm({ type: 'lemma-hold-request', page, token }, { url: page, frameId: 0, tab: { id: 17 } });
     assert.deepEqual(sent.shift(), { type: 'bind', token, page, tab: 17 });
     events.reply({ type: 'bound', method, endpoint });
     assert.equal(await active, true);
   }
-  return { request, arm, events, sent, port };
+  function dispatch() {
+    events.reply({ type: 'dispatch' });
+    assert.deepEqual(sent.shift(), { type: 'dispatch' });
+  }
+  return { request, arm, dispatch, events, sent, port };
 }
 
 test('the owned listener passes assembled write fields to one approval and settles the same request', async t => {
-  const { request, arm, events, sent } = fixture(t);
+  const { request, arm, dispatch, events, sent } = fixture(t);
   await arm(null);
+  assert.deepEqual(events.before(request({ requestId: 'background-write' })), { cancel: true });
+  assert.deepEqual(sent, []);
+  dispatch();
   assert.equal(events.before(request({ tabId: 18 })), undefined);
   assert.deepEqual(events.before(request({ url: 'https://foreign.invalid/write' })), { cancel: true });
   assert.deepEqual(events.before(request({ frameId: 3 })), { cancel: true });
+  assert.deepEqual(events.before(request({ requestBody: { formData: { item: ['lab'] } } })), { cancel: true });
   const details = request();
   assert.equal(events.before(details), undefined);
   const held = events.headers(details);
   let released = false;
   held.then(() => { released = true; });
   assert.deepEqual(sent.shift(), { type: 'held', requestId: details.requestId, url: details.url, method: 'POST',
-    fields: [['item', 'lab book'], ['quantity', '2'], ['quantity', '3']] });
+    fields: [['item', 'lab=book'], ['quantity', '2']] });
   events.reply({ type: 'decision', requestId: 'another-request', allow: true });
   await Promise.resolve();
   assert.equal(released, false);
@@ -61,9 +70,10 @@ test('the owned listener passes assembled write fields to one approval and settl
 
 test('the original form navigation is denied when the owner blocks or the host disconnects', async t => {
   for (const decision of ['block', 'expire']) {
-    const { request, arm, events, sent, port } = fixture(t);
+    const { request, arm, dispatch, events, sent, port } = fixture(t);
     const endpoint = 'http://127.0.0.1:8765/bf2-approval/form';
     await arm('GET', endpoint);
+    dispatch();
     const details = request({ url: `${endpoint}?query=fiction&sort=price`, method: 'GET', type: 'main_frame' });
     assert.deepEqual(events.before({ ...details, url: page }), { cancel: true });
     assert.equal(events.before(details), undefined);
@@ -76,8 +86,9 @@ test('the original form navigation is denied when the owner blocks or the host d
 });
 
 test('multipart uploads and requests canceled between browser callbacks never reach the wire', async t => {
-  const { request, arm, events, sent, port } = fixture(t);
+  const { request, arm, dispatch, events, sent, port } = fixture(t);
   await arm(null);
+  dispatch();
   const details = request({ requestHeaders: [{ name: 'Content-Type', value: 'multipart/form-data; boundary=fixture' }] });
   assert.equal(events.before(details), undefined);
   assert.deepEqual(events.headers(details), { cancel: true });
@@ -85,8 +96,24 @@ test('multipart uploads and requests canceled between browser callbacks never re
   port.disconnect();
 
   await arm(null);
+  dispatch();
   const late = request({ requestId: 'late-request' });
   assert.equal(events.before(late), undefined);
   port.disconnect();
   assert.deepEqual(events.headers(late), { cancel: true });
+});
+
+test('browser-serialized forms keep repeated names and complete decoded values', async t => {
+  const { request, arm, dispatch, events, sent, port } = fixture(t);
+  const endpoint = 'http://127.0.0.1:8765/bf2-approval/form';
+  await arm('POST', endpoint);
+  dispatch();
+  const details = request({ url: endpoint, type: 'main_frame',
+    requestHeaders: [{ name: 'Content-Type', value: 'application/x-www-form-urlencoded' }],
+    requestBody: { formData: { item: ['lab', 'a=b'] } } });
+  assert.equal(events.before(details), undefined);
+  const held = events.headers(details);
+  assert.deepEqual(sent.shift().fields, [['item', 'lab'], ['item', 'a=b']]);
+  port.disconnect();
+  assert.deepEqual(await held, { cancel: true });
 });

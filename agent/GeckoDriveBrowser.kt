@@ -66,6 +66,7 @@ class GeckoDriveBrowser(
     private inner class Opening(val tab: Tab, val previous: Tab)
 
     private data class FormCrop(val tabId: String, val target: ElementRef, val bitmap: Bitmap)
+    private data class StagedRequest(val step: Prepared, val lease: RequestApprovalLease)
 
     private data class Touch(val point: PointF, val downAt: Long)
     private data class Download(
@@ -90,7 +91,7 @@ class GeckoDriveBrowser(
     private var agentLoad: GeckoSession? = null
     private var opening: Opening? = null
     private var formCrop: FormCrop? = null
-    private var requestStep: Prepared? = null
+    private var stagedRequest: StagedRequest? = null
     private var closed = false
 
     /** Open the owner's initial page before Drive starts. Subsequent command loads use StepRunner. */
@@ -174,7 +175,7 @@ class GeckoDriveBrowser(
 
     override fun prepare(step: DriveStep): CompletableFuture<PreparedBrowserStep?> {
         clearFormCrop()
-        requestStep = null
+        stagedRequest = null
         val initial = tabs[activeId] ?: return done(null)
         val source = when (step) {
             is DriveStep.CloseTab -> tabs[step.tabId]
@@ -220,7 +221,7 @@ class GeckoDriveBrowser(
         val prepared = step as? Prepared ?: return done(null)
         if (!isAvailable() || tabs[activeId] !== prepared.source || prepared.context.target == null) return done(null)
         return GeckoRequestGate.arm(extension, prepared.source.mapper, prepared.context, network, allowsUri).thenApply { lease ->
-            if (lease != null) requestStep = prepared
+            if (lease != null) stagedRequest = StagedRequest(prepared, lease)
             lease
         }
     }
@@ -272,7 +273,7 @@ class GeckoDriveBrowser(
             }
             else -> {
                 val target = prepared.context.target
-                if (requestStep !== prepared || target == null) elementInput(prepared, ::beforeDispatch, stillAuthorized)
+                if (stagedRequest?.step !== prepared || target == null) elementInput(prepared, ::beforeDispatch, stillAuthorized)
                 else crop(target).thenCompose { bitmap ->
                     if (bitmap == null || !beforeDispatch()) {
                         bitmap?.recycle()
@@ -315,9 +316,12 @@ class GeckoDriveBrowser(
             } else null
             if (step is DriveStep.Type) editor = tab.session
             agentLoad = tab.session
-            tap(point, ::current) { toSurface(tab, proof)?.contains(point.x, point.y) == true }.thenCompose { tapped ->
+            val request = stagedRequest?.takeIf { it.step === prepared }?.lease
+            tap(point, ::current, request?.let { it::openDispatch }) {
+                toSurface(tab, proof)?.contains(point.x, point.y) == true
+            }.thenCompose { tapped ->
                 if (!tapped) return@thenCompose done(false)
-                if (requestStep === prepared) return@thenCompose done(true)
+                if (request != null) return@thenCompose done(true)
                 if (downloads != null) return@thenCompose poll(::running, 8_000L) { done(downloads.received) }
                 val committed = if (step is DriveStep.Type) type(tab, args, step.text, ::current) else done(true)
                 committed.thenCompose { typed ->
@@ -382,7 +386,12 @@ class GeckoDriveBrowser(
         }
     }
 
-    private fun tap(point: PointF, authorized: () -> Boolean, positionValid: () -> Boolean): CompletableFuture<Boolean> {
+    private fun tap(
+        point: PointF,
+        authorized: () -> Boolean,
+        beforeRelease: (() -> CompletionStage<Boolean>)?,
+        positionValid: () -> Boolean,
+    ): CompletableFuture<Boolean> {
         val result = CompletableFuture<Boolean>()
         val gesture = Touch(point, SystemClock.uptimeMillis())
         touch = gesture
@@ -390,14 +399,23 @@ class GeckoDriveBrowser(
             touch = null
             return done(false)
         }
-        scheduler.after(24) {
+        fun release(ready: Boolean) {
             if (touch !== gesture) {
                 result.complete(false)
             } else {
                 touch = null
-                val allowed = authorized() && positionValid()
+                val allowed = ready && authorized() && positionValid()
                 val delivered = view.touch(gesture.downAt, if (allowed) MotionEvent.ACTION_UP else MotionEvent.ACTION_CANCEL, point)
                 result.complete(allowed && delivered)
+            }
+        }
+        scheduler.after(24) {
+            if (beforeRelease == null || touch !== gesture || !authorized() || !positionValid()) {
+                release(beforeRelease == null)
+            } else {
+                beforeRelease().whenComplete { ready, error ->
+                    scheduler.dispatch { release(ready == true && error == null) }
+                }
             }
         }
         return result
@@ -579,7 +597,7 @@ class GeckoDriveBrowser(
 
     override fun cancelInput() {
         clearFormCrop()
-        requestStep = null
+        stagedRequest = null
         val load = agentLoad
         agentLoad = null
         val pending = opening

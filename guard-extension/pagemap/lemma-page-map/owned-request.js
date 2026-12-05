@@ -43,6 +43,9 @@ function installOwnedRequestHold(api) {
           session.endpoint = new URL(reply.endpoint);
           session.method = reply.method;
           arm(true);
+        } else if (reply?.type === 'dispatch' && session.endpoint && !session.open) {
+          session.open = true;
+          post(session, { type: 'dispatch' });
         } else if (reply?.type === 'decision' && session.request?.decide && reply.requestId === session.request.id) {
           if (reply.allow === true) {
             session.request.released = true;
@@ -54,9 +57,12 @@ function installOwnedRequestHold(api) {
     });
   });
 
-  function bodyFields(body) {
+  function bodyFields(body, nativeForm) {
     if (!body || body.error) return null;
     if (body.formData) {
+      // Gecko decodes canonical HTML form serialization. Its parsed formData is
+      // lossy for a script-supplied raw field value containing a literal '='.
+      if (!nativeForm) return null;
       const fields = [];
       for (const [name, values] of Object.entries(body.formData)) {
         if (!Array.isArray(values) || values.some(value => typeof value !== 'string') || fields.length + values.length > 40) return null;
@@ -96,7 +102,7 @@ function installOwnedRequestHold(api) {
       const source = details.originUrl ?? details.documentUrl;
       return source && [...sessions.values()].some(active => new URL(source).origin === active.source) ? cancel : undefined;
     }
-    if (!session.endpoint || session.request || details.frameId !== 0 ||
+    if (!session.open || session.request || details.frameId !== 0 ||
         !['main_frame', 'xmlhttprequest'].includes(details.type)) return cancel;
     const url = new URL(details.url);
     const source = details.originUrl ?? details.documentUrl;
@@ -107,7 +113,7 @@ function installOwnedRequestHold(api) {
           method !== 'GET' && url.search !== session.endpoint.search || details.type !== 'main_frame') return cancel;
     } else if (!methods.has(method) || details.type !== 'xmlhttprequest') return cancel;
 
-    const fields = method === 'GET' ? [] : bodyFields(details.requestBody);
+    const fields = method === 'GET' ? [] : bodyFields(details.requestBody, Boolean(session.method));
     if (!fields || fields.some(([name, value]) => name.length > 160 || value.length > 512)) return cancel;
     const encoding = method === 'GET' ? null : details.requestBody.formData
       ? 'application/x-www-form-urlencoded' : 'application/json';

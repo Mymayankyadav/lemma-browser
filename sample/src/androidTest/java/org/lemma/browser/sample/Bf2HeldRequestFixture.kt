@@ -103,7 +103,7 @@ internal object Bf2HeldRequestFixture {
             check(observe().isEmpty())
             press("Allow this step once")
             check(allowed.get(20, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
-            val sent = "allow item=lab+book&quantity=2"
+            val sent = """allow {"item":"lab book","quantity":2}"""
             check(observe() == sent)
 
             val blocked = click("Send blocked fixture")

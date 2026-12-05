@@ -179,7 +179,10 @@ class DriveChrome(
     /** Call from the activity's Back handler while a native sheet is displayed. */
     fun dismissSheet(): Boolean {
         val approval = state.approval
-        if (approval != null) return decide(approval.id, ApprovalChoice.BLOCK)
+        if (approval != null) {
+            decide(approval.id, ApprovalChoice.BLOCK)
+            return true
+        }
         if (setup == null) return false
         setup = null
         render()
@@ -372,14 +375,31 @@ class DriveChrome(
                     locating = false
                     if (isAttachedToWindow) {
                         if (driving) {
-                            highlight.set(palette.trustAi, bounds, palette.trustAi,
-                                target.name.ifBlank { target.role.ifBlank { "Selected element" } }, palette.textOnAction)
+                            paintDrivingTarget(target, bounds)
                         } else {
                             placeHandOff(bounds)
                             handOffOverlay.visibility = VISIBLE
                             highlight.set(null, bounds, palette.trustYours)
                         }
                     }
+                }
+            }
+        }
+    }
+
+    private fun paintDrivingTarget(target: StepTarget, bounds: RectF?) {
+        highlight.set(palette.trustAi, bounds, palette.trustAi,
+            target.name.ifBlank { target.role.ifBlank { "Selected element" } }, palette.textOnAction)
+    }
+
+    internal fun afterReadOutline(target: StepTarget, read: () -> Unit) {
+        val version = rev
+        locate(target).whenComplete { bounds, _ ->
+            scheduler.dispatch {
+                if (version != rev || bounds == null || !isAttachedToWindow) read()
+                else {
+                    paintDrivingTarget(target, bounds)
+                    postOnAnimation { postOnAnimation(read) }
                 }
             }
         }

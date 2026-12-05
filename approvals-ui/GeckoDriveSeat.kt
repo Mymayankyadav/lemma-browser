@@ -120,7 +120,9 @@ class GeckoDriveSeat(
                                 job.target = target
                                 try {
                                     renderState(runner.state)
-                                    readPage(job, request, lease)
+                                    view.afterReadOutline(target) {
+                                        if (reading === job) readPage(job, request, lease)
+                                    }
                                 } catch (_: RuntimeException) {
                                     completeRead(job, null)
                                 }
