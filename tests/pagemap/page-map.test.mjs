@@ -9,16 +9,29 @@ const scripts = await Promise.all(['input-boundary.js', 'privacy.js', 'page-map.
   file => readFile(new URL(file, assetRoot), 'utf8'),
 ));
 const mockPort = `
-  let listener, response;
+  let listener, response, inspectHeld, requestClick, disconnectMapper;
   const closedRoots = new WeakMap();
-  const browser = { dom: { openOrClosedShadowRoot: node => closedRoots.get(node) }, runtime: { connectNative(app) {
-    if (app !== 'lemma.page_map') throw new Error('Bad channel');
-    return { onMessage: { addListener(callback) { listener = callback; } },
-      onDisconnect: { addListener() {} }, postMessage(value) { response = value; }, disconnect() {} };
-  } } };
+  const browser = { dom: { openOrClosedShadowRoot: node => closedRoots.get(node) }, runtime: {
+    id: 'fixture-extension', onMessage: { addListener(callback) { inspectHeld = callback; } },
+    sendMessage(message) {
+      if (message.type === 'lemma-request-click') requestClick = message;
+      return Promise.resolve(true);
+    },
+    connectNative(app) {
+      if (app !== 'lemma.page_map') throw new Error('Bad channel');
+      return { onMessage: { addListener(callback) { listener = callback; } },
+        onDisconnect: { addListener(callback) { disconnectMapper = callback; } },
+        postMessage(value) { response = value; }, disconnect() {} };
+    },
+  } };
   function call(operation, options) {
     response = undefined;
     listener({ request: 1, operation, options });
+    return response;
+  }
+  async function callAsync(operation, options) {
+    response = undefined;
+    await listener({ request: 1, operation, options });
     return response;
   }
 `;
@@ -315,6 +328,35 @@ test('same-color text stays out of viewport and page entries and referenced labe
       #layered { position:relative;color:white }
       </style><h1 id="layered">Visible layered heading</h1>
       <button aria-labelledby="layered">Layered button</button>`,
+    '/disjoint-decoration': `<!doctype html><style>
+      body { background:white }
+      body::after { content:'';display:table;clear:both }
+      h1 { position:relative;color:white }
+      .card { position:absolute;top:200px;left:20px;width:100px;height:60px;background:#172839;
+        box-shadow:0 6px 14px #172839;transform:translateX(10px) }
+      .rotated { position:absolute;top:200px;left:220px;width:100px;height:60px;background:#172839;
+        box-shadow:0 6px 14px #172839;transform:rotateY(10deg) }
+      .offset { position:absolute;top:240px;left:20px;width:100px;height:60px;
+        box-shadow:0 125px 3px #172839,0 146px 6px rgba(0,0,0,.25) }
+      .filtered { position:absolute;top:320px;filter:blur(4px) }
+      .generated { position:absolute;top:420px;width:100px;height:30px;contain:paint }
+      .generated::before { content:'';position:fixed;inset:0;background:#172839 }
+      .generated span { position:absolute;top:-405px;width:140px;height:40px;background:#172839;box-shadow:0 0 3px #172839 }
+      .positioned { position:absolute;top:520px;left:20px;width:100px;height:60px }
+      .positioned::before { content:'';position:absolute;inset:0;background:#172839 }
+      .positioned.overlap::before { top:-510px;bottom:510px }
+      .badge { position:absolute;top:520px;right:20px;width:120px;height:45px;overflow:clip }
+      .badge::after { content:'New';position:absolute;inset:0;color:white;background:#172839 }
+      </style><div class="card"></div><div class="rotated"></div><div class="offset"></div><div class="filtered">Filtered decoration</div>
+      <div class="generated"><span></span></div><div class="positioned"></div><aside class="badge"></aside>
+      <h1 id="concealed">White heading beside decorations</h1>
+      <button aria-labelledby="concealed">Decoration fallback</button>`,
+    '/outside-shadow': `<!doctype html><style>
+      body { background:white }
+      main { padding:40px;background:white;box-shadow:0 2px 3px #222 }
+      h1 { color:white }
+      </style><main><h1 id="concealed">Heading inside the outer shadow</h1>
+      <button aria-labelledby="concealed">Outer shadow fallback</button></main>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
   for (const scope of ['viewport', 'page']) {
@@ -332,12 +374,35 @@ test('same-color text stays out of viewport and page entries and referenced labe
     assert.ok(!names.includes('Hidden framed heading'));
     assert.ok(map.hiddenTextRemoved >= 3);
   }
-  await browser.load('/default-canvas');
+  for (const [path, hidden, fallback] of [
+    ['/default-canvas', 'Hidden on default canvas', 'Visible canvas fallback'],
+    ['/disjoint-decoration', 'White heading beside decorations', 'Decoration fallback'],
+  ]) {
+    await browser.load(path);
+    for (const scope of ['viewport', 'page']) {
+      const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+      const names = data.elements.map(entry => entry.name);
+      assert.ok(!names.includes(hidden));
+      assert.ok(names.includes(fallback));
+    }
+  }
+  for (const change of [
+    "document.querySelector('.card').style.boxShadow = '0 -190px #172839'",
+    "document.querySelector('.card').style.boxShadow = ''; document.querySelector('.positioned').classList.add('overlap')",
+  ]) {
+    await browser.evaluate(change);
+    for (const scope of ['viewport', 'page']) {
+      const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+      for (const role of ['heading', 'button']) {
+        assert.ok(data.elements.some(entry => entry.role === role && entry.name === 'White heading beside decorations'));
+      }
+    }
+  }
+  await browser.load('/outside-shadow');
   for (const scope of ['viewport', 'page']) {
     const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
-    const names = data.elements.map(entry => entry.name);
-    assert.ok(!names.includes('Hidden on default canvas'));
-    assert.ok(names.includes('Visible canvas fallback'));
+    assert.ok(!data.elements.some(entry => entry.name === 'Heading inside the outer shadow'));
+    assert.ok(data.elements.some(entry => entry.name === 'Outer shadow fallback'));
   }
   for (const path of ['/layered-canvas', '/generated-canvas']) {
     await browser.load(path);
@@ -370,6 +435,43 @@ test('map destinations with URL-encoded credentials are suppressed', { timeout: 
   assert.equal(data.elements.find(entry => entry.name === 'Submit fixture').form.action, null);
   assert.match(data.elements.find(entry => entry.name === 'Public link').href, /caf%C3%A9$/);
   assert.ok(!JSON.stringify(data).includes(encoded));
+});
+
+test('the trusted request bridge marks known credential values in the assembled fields', { timeout: 30_000 }, async t => {
+  const secret = 'Fixture "quoted" value';
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><input type="password" value='${secret}' hidden><button>Submit fixture</button>
+      <script>
+        document.querySelector('button').addEventListener('click', () => {
+          document.querySelector('input').value = 'Updated fixture value';
+        });
+      </script>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const { data: map } = await browser.evaluate("call('read', {scope:'page'})", true);
+  const { ref } = map.elements.find(entry => entry.name === 'Submit fixture');
+  const token = 'held-request-fixture';
+  const native = (operation, options) => browser.evaluate(`callAsync(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true);
+  assert.equal((await native('hold-request', { token })).data, true);
+  const { data: { ticket } } = await native('input-prepare', { action: 'click', snapshot: map.id, ref });
+  const { data: { rect: [left, top, right, bottom] } } = await native('input-validate', { ticket, requestClick: true });
+  const x = (left + right) / 2;
+  const y = (top + bottom) / 2;
+  const fields = [['note', JSON.stringify(secret), 'string'], ['topic', 'Updated fixture value', 'form'],
+    [secret, 'ordinary value', 'form'], ['quantity', '2', 'number']];
+  const inspect = (key, sender = { id: 'fixture-extension' }) => browser.evaluate(
+    `inspectHeld({type:'lemma-mask-held', token:${JSON.stringify(key)}, url:location.origin+'/submit',
+      fields:${JSON.stringify(fields)}}, ${JSON.stringify(sender)})`, true,
+  );
+  assert.equal(await inspect(token), undefined);
+  await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', x, y, clickCount: 1 });
+  await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x, y, clickCount: 1 });
+  assert.equal(await browser.evaluate('requestClick.token', true), token);
+  await browser.evaluate('disconnectMapper()', true);
+  assert.equal(await inspect('stale-token'), undefined);
+  assert.equal(await inspect(token, { id: 'fixture-extension', tab: { id: 17 } }), undefined);
+  assert.deepEqual(await inspect(token), [[false, true], [false, true], [true, false], [false, false]]);
+  assert.equal(await inspect(token), undefined);
 });
 
 test('map labels and ordinary inline text share the correct privacy boundaries', { timeout: 30_000 }, async t => {

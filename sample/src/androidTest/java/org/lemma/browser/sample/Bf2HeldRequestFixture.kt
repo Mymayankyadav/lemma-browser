@@ -40,6 +40,7 @@ internal object Bf2HeldRequestFixture {
         val redirectChecks = linkedSetOf<String>()
         val armedReads = arrayListOf<String>()
         val checkedReads = arrayListOf<String>()
+        val checkedWrites = arrayListOf<String>()
         instrumentation.onUi {
             val gecko = DriveGeckoView(activity)
             lifetime = DriveLifecycle(activity, gecko) { runner.pause(it) }
@@ -52,6 +53,9 @@ internal object Bf2HeldRequestFixture {
                     "Send approved string fixture" -> "allow-string"
                     "Send blocked fixture" -> "block"
                     "Send expired fixture" -> "expire"
+                    "Send delayed write" -> "delayed-write"
+                    "Send interrupted write" -> "interrupted-write"
+                    "Send private fixture" -> "known-credential"
                     else -> null
                 }
                 when (val action = context.step) {
@@ -65,10 +69,12 @@ internal object Bf2HeldRequestFixture {
                 }
             }, { context ->
                 val path = (context.step as? DriveStep.Navigate)?.uri?.path
+                val name = context.target?.name
                 if (path != null) armedReads.add(path)
                 CompletableFuture.completedFuture(object : GuardLease {
                     override fun finish(): CompletableFuture<Boolean> {
                         if (path != null) checkedReads.add(path)
+                        if (name != null) checkedWrites.add(name)
                         return CompletableFuture.completedFuture(true)
                     }
                     override fun cancel() = Unit
@@ -109,6 +115,9 @@ internal object Bf2HeldRequestFixture {
                 return try { connection.inputStream.bufferedReader().use { it.readText() } } finally { connection.disconnect() }
             }
             fun observe() = fixtureRequest("observed")
+            fun pageShows(text: String): Boolean = runCatching {
+                instrumentation.onUi { browser.read() }.get(4, TimeUnit.SECONDS).data.toString().contains(text)
+            }.getOrDefault(false)
             fun press(label: String) {
                 instrumentation.onUi { clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS) }
                 await("enabled $label button") {
@@ -154,10 +163,7 @@ internal object Bf2HeldRequestFixture {
             } finally {
                 check(fixtureRequest("release-confirmation", "POST") == "released")
             }
-            await("the confirmation response after release") {
-                runCatching { instrumentation.onUi { browser.read() }.get(4, TimeUnit.SECONDS).data }
-                    .getOrNull()?.toString()?.contains("Confirmation finished") == true
-            }
+            await("the confirmation response after release") { pageShows("Confirmation finished") }
             await("the confirmation's own guard post-check") {
                 instrumentation.onUi { checkedReads == listOf("/bf2-approval/confirmation") }
             }
@@ -191,14 +197,50 @@ internal object Bf2HeldRequestFixture {
             check(expired.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.BLOCKED)
             check(observe() == sent)
 
+            var writesObserved = sent
+            for ((label, operation, command, reply, marker) in listOf(
+                WriteResponse("Send delayed write", "delayed-write", "release-delayed-write", "released", "Delayed write response finished"),
+                WriteResponse("Send interrupted write", "interrupted-write", "interrupt-write", "interrupted", "Write response interrupted"),
+            )) {
+                val write = click(label)
+                check(approval(write).context.destination?.path == "/bf2-approval/$operation")
+                check(observe() == writesObserved)
+                check(instrumentation.onUi { label !in checkedWrites })
+                writesObserved += "\n$operation " + """{"item":"lab book","quantity":3}"""
+                try {
+                    press("Allow this step once")
+                    check(write.get(5, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
+                    check(observe() == writesObserved && !pageShows(marker))
+                    check(instrumentation.onUi {
+                        checkedWrites.count { it == label } == 1 && audit.last().outcome == StepOutcome.APPLIED
+                    })
+                } finally {
+                    check(fixtureRequest(command, "POST") == reply)
+                }
+                await(marker) { pageShows(marker) }
+            }
+
+            val privateWrite = click("Send private fixture")
+            check(privateWrite.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.YOUR_TURN)
+            check(instrumentation.onUi {
+                val state = runner.state
+                state.approval == null && state.handOff?.target?.fields?.contains(
+                    PreviewField("note", "••••", true, PreviewValueType.JSON_STRING),
+                ) == true && "Send private fixture" !in checkedWrites
+            })
+            check(observe() == writesObserved)
+            check(instrumentation.onUi(runner::giveBack))
+
             val search = click("Search with computed fields")
             check(approval(search).context.target?.fields?.contains(PreviewField("sort", "price", false)) == true)
-            check(observe() == sent)
+            check(observe() == writesObserved)
             press("Allow this step once")
             check(search.get(20, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
-            check(observe() == "$sent\nform &query=fiction&sort=price")
-            check(audit.map(DriveAuditEvent::outcome) ==
-                listOf(StepOutcome.APPLIED, StepOutcome.APPLIED, StepOutcome.BLOCKED, StepOutcome.BLOCKED, StepOutcome.APPLIED))
+            check(observe() == "$writesObserved\nform &query=fiction&sort=price")
+            check(audit.map(DriveAuditEvent::outcome) == listOf(
+                StepOutcome.APPLIED, StepOutcome.APPLIED, StepOutcome.BLOCKED, StepOutcome.BLOCKED,
+                StepOutcome.APPLIED, StepOutcome.APPLIED, StepOutcome.YOUR_TURN, StepOutcome.APPLIED,
+            ))
         } finally {
             instrumentation.onUi {
                 runner.stop()
@@ -207,6 +249,14 @@ internal object Bf2HeldRequestFixture {
             }
         }
     }
+
+    private data class WriteResponse(
+        val label: String,
+        val operation: String,
+        val command: String,
+        val reply: String,
+        val marker: String,
+    )
 
     private class ApprovalClock : DriveScheduler {
         private val scheduler = AndroidDriveScheduler()
