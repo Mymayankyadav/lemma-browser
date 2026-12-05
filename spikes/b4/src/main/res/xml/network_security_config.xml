@@ -1,0 +1,9 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false"/>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">checkout-gateway.localhost</domain>
+        <domain includeSubdomains="false">payments-gateway.localhost</domain>
+    </domain-config>
+</network-security-config>
