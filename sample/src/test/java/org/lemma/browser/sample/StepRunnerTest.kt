@@ -440,6 +440,31 @@ class StepRunnerTest {
         }
     }
 
+    @Test fun discoveredCredentialValuesInHeldFieldsMaskAndHandOff() {
+        val browser = Browser()
+        val click = browser.form("post")
+        val url = browser.uri.resolve("/catalogue")
+        val audit = mutableListOf<DriveAuditEvent>()
+        lateinit var lease: RequestApprovalLease
+        val runner = StepRunner(browser, { StepPermission.Ask() }, { context ->
+            CompletableFuture.completedFuture(RequestApprovalLease(context, allowNetwork()).also { lease = it })
+        }, { audit.add(it) }, Clock())
+        assertTrue(runner.giveBack())
+        val result = runner.run(listOf(click))
+        val body = listOf(RequestField("note", "••••", PreviewValueType.JSON_STRING, knownCredential = true))
+        val maskedQuery = listOf(RequestField("topic", "••••", knownCredential = true))
+        assertFalse(lease.hold("t1", "POST", url.resolve("?sort=price"), body, maskedQuery).toCompletableFuture().get())
+        assertFalse(lease.hold("t1", "POST", url, body, listOf(RequestField("sort", "price"))).toCompletableFuture().get())
+        assertFalse(lease.hold("t1", "POST", url, body, maskedQuery).toCompletableFuture().get(1, TimeUnit.SECONDS))
+        assertEquals(StepOutcome.YOUR_TURN, result.get(1, TimeUnit.SECONDS).single().outcome)
+        assertEquals(StepOutcome.YOUR_TURN, audit.single().outcome)
+        assertNull(runner.state.approval)
+        val target = checkNotNull(runner.state.handOff?.target)
+        assertEquals(url, target.destination)
+        assertEquals(listOf(PreviewField("topic", "••••", true),
+            PreviewField("note", "••••", true, PreviewValueType.JSON_STRING)), target.fields)
+    }
+
     private fun allowNetwork(cancel: () -> Unit = {}) = object : GuardLease {
         override fun finish(): CompletionStage<Boolean> = CompletableFuture.completedFuture(true)
         override fun cancel() = cancel.invoke()

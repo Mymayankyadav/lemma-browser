@@ -27,6 +27,8 @@ public final class FixtureServer {
 
     private static final class ApprovalRun {
         final List<String> requests = new CopyOnWriteArrayList<>();
+        final CountDownLatch delayedWrite = new CountDownLatch(1);
+        final CountDownLatch interruptedWrite = new CountDownLatch(1);
         volatile CountDownLatch confirmation;
     }
 
@@ -194,12 +196,23 @@ public final class FixtureServer {
                 send(exchange, TEXT, "released".getBytes(StandardCharsets.UTF_8));
                 return;
             }
+            if (method.equals("POST") && operation.equals("release-delayed-write")) {
+                trial.delayedWrite.countDown();
+                send(exchange, TEXT, "released".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            if (method.equals("POST") && operation.equals("interrupt-write")) {
+                trial.interruptedWrite.countDown();
+                send(exchange, TEXT, "interrupted".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
             if (operation.equals("confirmation") && method.equals("GET")) {
                 sendConfirmation(exchange, trial);
                 return;
             }
             boolean form = operation.equals("form") && method.equals("GET");
-            boolean write = List.of("allow", "allow-string", "block", "expire").contains(operation) && method.equals("POST");
+            boolean write = List.of("allow", "allow-string", "block", "expire", "delayed-write", "interrupted-write",
+                "known-credential").contains(operation) && method.equals("POST");
             boolean confirmation = operation.equals("blocked-confirmation") && method.equals("GET");
             if (!form && !write && !confirmation) {
                 exchange.sendResponseHeaders(405, -1);
@@ -212,8 +225,24 @@ public final class FixtureServer {
                 String destination = operation.equals("allow") ? "confirmation" : "blocked-confirmation";
                 exchange.getResponseHeaders().set("Location", "/bf2-approval/" + destination + "?run=" + run);
                 exchange.sendResponseHeaders(303, -1);
+            } else if (operation.equals("delayed-write")) {
+                sendWriteResponse(exchange, 200, trial.delayedWrite, false);
+            } else if (operation.equals("interrupted-write")) {
+                sendWriteResponse(exchange, 201, trial.interruptedWrite, true);
             } else send(exchange, TEXT, "received".getBytes(StandardCharsets.UTF_8));
         }
+    }
+
+    private static void sendWriteResponse(HttpExchange exchange, int status, CountDownLatch pending, boolean interruptBody)
+        throws IOException {
+        byte[] body = "write response finished".getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", TEXT);
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        exchange.sendResponseHeaders(status, body.length);
+        var stream = exchange.getResponseBody();
+        stream.write(body, 0, 1);
+        stream.flush();
+        if (awaitResponse(pending) && !interruptBody) stream.write(body, 1, body.length - 1);
     }
 
     private static void sendConfirmation(HttpExchange exchange, ApprovalRun trial) throws IOException {
@@ -222,16 +251,16 @@ public final class FixtureServer {
         exchange.getResponseHeaders().set("Cache-Control", "no-store");
         exchange.sendResponseHeaders(200, body.length);
         trial.requests.add("confirmation");
-        var pending = trial.confirmation;
-        if (pending != null) {
-            try {
-                if (!pending.await(30, TimeUnit.SECONDS)) return;
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                return;
-            }
+        if (awaitResponse(trial.confirmation)) exchange.getResponseBody().write(body);
+    }
+
+    private static boolean awaitResponse(CountDownLatch pending) {
+        try {
+            return pending == null || pending.await(30, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
         }
-        exchange.getResponseBody().write(body);
     }
 
     private static void send(HttpExchange exchange, String contentType, byte[] body) throws IOException {

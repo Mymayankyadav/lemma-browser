@@ -9,16 +9,28 @@ const scripts = await Promise.all(['input-boundary.js', 'privacy.js', 'page-map.
   file => readFile(new URL(file, assetRoot), 'utf8'),
 ));
 const mockPort = `
-  let listener, response;
+  let listener, response, inspectHeld, requestClick;
   const closedRoots = new WeakMap();
-  const browser = { dom: { openOrClosedShadowRoot: node => closedRoots.get(node) }, runtime: { connectNative(app) {
-    if (app !== 'lemma.page_map') throw new Error('Bad channel');
-    return { onMessage: { addListener(callback) { listener = callback; } },
-      onDisconnect: { addListener() {} }, postMessage(value) { response = value; }, disconnect() {} };
-  } } };
+  const browser = { dom: { openOrClosedShadowRoot: node => closedRoots.get(node) }, runtime: {
+    id: 'fixture-extension', onMessage: { addListener(callback) { inspectHeld = callback; } },
+    sendMessage(message) {
+      if (message.type === 'lemma-request-click') requestClick = message;
+      return Promise.resolve(true);
+    },
+    connectNative(app) {
+      if (app !== 'lemma.page_map') throw new Error('Bad channel');
+      return { onMessage: { addListener(callback) { listener = callback; } },
+        onDisconnect: { addListener() {} }, postMessage(value) { response = value; }, disconnect() {} };
+    },
+  } };
   function call(operation, options) {
     response = undefined;
     listener({ request: 1, operation, options });
+    return response;
+  }
+  async function callAsync(operation, options) {
+    response = undefined;
+    await listener({ request: 1, operation, options });
     return response;
   }
 `;
@@ -393,6 +405,42 @@ test('map destinations with URL-encoded credentials are suppressed', { timeout: 
   assert.equal(data.elements.find(entry => entry.name === 'Submit fixture').form.action, null);
   assert.match(data.elements.find(entry => entry.name === 'Public link').href, /caf%C3%A9$/);
   assert.ok(!JSON.stringify(data).includes(encoded));
+});
+
+test('the trusted request bridge marks known credential values in the assembled fields', { timeout: 30_000 }, async t => {
+  const secret = 'Fixture "quoted" value';
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><input type="password" value='${secret}' hidden><button>Submit fixture</button>
+      <script>
+        document.querySelector('button').addEventListener('click', () => {
+          document.querySelector('input').value = 'Updated fixture value';
+        });
+      </script>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const { data: map } = await browser.evaluate("call('read', {scope:'page'})", true);
+  const { ref } = map.elements.find(entry => entry.name === 'Submit fixture');
+  const token = 'held-request-fixture';
+  const native = (operation, options) => browser.evaluate(`callAsync(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true);
+  assert.equal((await native('hold-request', { token })).data, true);
+  const { data: { ticket } } = await native('input-prepare', { action: 'click', snapshot: map.id, ref });
+  const { data: { rect: [left, top, right, bottom] } } = await native('input-validate', { ticket, requestClick: true });
+  const x = (left + right) / 2;
+  const y = (top + bottom) / 2;
+  const fields = [['note', JSON.stringify(secret), 'string'], ['topic', 'Updated fixture value', 'form'],
+    [secret, 'ordinary value', 'form'], ['quantity', '2', 'number']];
+  const inspect = (key, sender = { id: 'fixture-extension' }) => browser.evaluate(
+    `inspectHeld({type:'lemma-mask-held', token:${JSON.stringify(key)}, url:location.origin+'/submit',
+      fields:${JSON.stringify(fields)}}, ${JSON.stringify(sender)})`, true,
+  );
+  assert.equal(await inspect(token), undefined);
+  await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', x, y, clickCount: 1 });
+  await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x, y, clickCount: 1 });
+  assert.equal(await browser.evaluate('requestClick.token', true), token);
+  assert.equal(await inspect('stale-token'), undefined);
+  assert.equal(await inspect(token, { id: 'fixture-extension', tab: { id: 17 } }), undefined);
+  assert.deepEqual(await inspect(token), [[false, true], [false, true], [true, false], [false, false]]);
+  assert.equal(await inspect(token), undefined);
 });
 
 test('map labels and ordinary inline text share the correct privacy boundaries', { timeout: 30_000 }, async t => {
