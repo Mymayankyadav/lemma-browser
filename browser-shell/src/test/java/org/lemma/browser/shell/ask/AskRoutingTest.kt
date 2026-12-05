@@ -13,6 +13,13 @@ class AskRoutingTest {
         assertEquals(AddressBarInput.Web("https://[::1]:8765"), addressBarInput("[::1]:8765"))
     }
 
+    @Test fun bareIntranetPathsNavigateWithoutSendingAnOwnerMessage() {
+        val route = addressBarInput("intranet/manual")
+        assertEquals(AddressBarInput.Web("https://intranet/manual"), route)
+        assertNull(ownerMessage("fixture-chat", route))
+        assertEquals(AddressBarInput.Ask("intranet"), addressBarInput("intranet"))
+    }
+
     @Test fun questionsAreOfferedForWordsAndSentences() {
         assertEquals(AddressBarInput.Ask("Orchids"), addressBarInput("Orchids"))
         assertEquals(AddressBarInput.Ask("When do orchids bloom?"), addressBarInput("When do orchids bloom?"))
