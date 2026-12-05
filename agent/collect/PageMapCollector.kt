@@ -7,6 +7,7 @@ import org.lemma.browser.agent.PageRead
 import org.lemma.browser.agent.PageScope
 import org.json.JSONObject
 import java.net.URI
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 
 /** Pass the active Drive seat's audited read function and the app's ResultSink adapter. */
@@ -16,17 +17,17 @@ fun pageMapCollector(
     audit: CollectionAudit,
     sink: CollectionDraftSink,
 ): Collector = Collector({ ref ->
-    // Item reads rotate the B12 snapshot cache. Rebind the stable ref in the same document
-    // so a long collection does not evict the snapshot it needs to finish.
-    read(PageRead(scope = PageScope.PAGE)).thenCompose { current ->
+    // A full map can truncate before an item on screen. Rebind against the viewport first.
+    read(PageRead(scope = PageScope.VIEWPORT)).thenCompose { visible ->
         check(isAvailable()) { "The collection session is unavailable" }
-        val data = current.data
-        check(data.opt("untrusted") == true && data.optString("scope") == "page")
-        val currentRef = ElementRef(data.getString("id"), ref.ref)
-        check(currentRef.snapshotId.substringBefore(':') == ref.snapshotId.substringBefore(':')) {
-            "The collection item belongs to another document"
+        val viewportSnapshot = visible.snapshotContaining(ref, PageScope.VIEWPORT)
+        if (viewportSnapshot != null) CompletableFuture.completedFuture(viewportSnapshot)
+        else read(PageRead(scope = PageScope.PAGE)).thenApply { full ->
+            full.snapshotContaining(ref, PageScope.PAGE) ?: ref.snapshotId
         }
-        read(PageRead(scope = PageScope.ELEMENT, element = currentRef.ref, snapshot = currentRef.snapshotId))
+    }.thenCompose { snapshot ->
+        check(isAvailable()) { "The collection session is unavailable" }
+        read(PageRead(scope = PageScope.ELEMENT, element = ref.ref, snapshot = snapshot))
     }.thenApply {
         val data = it.data
         check(data.opt("untrusted") == true && data.optString("scope") == "element" &&
@@ -41,3 +42,13 @@ fun pageMapCollector(
         })
     }
 }, isAvailable, audit, sink)
+
+private fun MappedPage.snapshotContaining(ref: ElementRef, scope: PageScope): String? {
+    check(data.opt("untrusted") == true && data.optString("scope") == scope.wireName && data.opt("sinceLast") == JSONObject.NULL)
+    val current = ElementRef(data.getString("id"), ref.ref)
+    check(current.snapshotId.substringBefore(':') == ref.snapshotId.substringBefore(':')) {
+        "The collection item belongs to another document"
+    }
+    val elements = data.getJSONArray("elements")
+    return current.snapshotId.takeIf { (0 until elements.length()).any { elements.getJSONObject(it).opt("ref") == ref.ref } }
+}
