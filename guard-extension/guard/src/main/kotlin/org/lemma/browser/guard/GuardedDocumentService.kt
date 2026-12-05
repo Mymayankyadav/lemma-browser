@@ -18,6 +18,7 @@ import java.io.File
 import org.json.JSONObject
 import org.lemma.browser.core.BrowserProfile
 import org.lemma.browser.core.strictTrackingSettings
+import org.lemma.browser.lookups.isDedicatedRecipeProcess
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -26,17 +27,14 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.WebExtension
 
-/** Manifest registration lives in the lookup library. This service opens only in its own process. */
+/** The browser-core manifest registers this service in the dedicated recipe process. */
 class GuardedDocumentService : Service() {
     private val endpoint = Messenger(Handler(Looper.getMainLooper(), ::receive))
     private var owned: DocumentLoad? = null
 
     override fun onBind(intent: Intent): IBinder? = endpoint.binder.takeIf {
-        intent.action == DocumentProtocol.ACTION && ownsProcess() && !DocumentProcess.startupFailed
+        intent.action == DocumentProtocol.ACTION && ownsRecipeProcess() && !DocumentProcess.startupFailed
     }
-
-    private fun ownsProcess() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-        Application.getProcessName() == packageName + ":lemma_recipe"
 
     private fun receive(message: Message): Boolean {
         if (message.sendingUid != Process.myUid()) return true
@@ -73,16 +71,19 @@ class GuardedDocumentService : Service() {
     override fun onUnbind(intent: Intent): Boolean {
         owned?.cancel()
         owned = null
-        if (ownsProcess() && DocumentProcess.startupFailed) Process.killProcess(Process.myPid())
+        if (ownsRecipeProcess() && DocumentProcess.startupFailed) Process.killProcess(Process.myPid())
         return false
     }
 
     override fun onDestroy() {
         owned?.cancel()
         super.onDestroy()
-        if (ownsProcess() && DocumentProcess.startupFailed) Process.killProcess(Process.myPid())
+        if (ownsRecipeProcess() && DocumentProcess.startupFailed) Process.killProcess(Process.myPid())
     }
 }
+
+private fun Context.ownsRecipeProcess() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+    isDedicatedRecipeProcess(packageName, applicationInfo.processName, Application.getProcessName())
 
 private object DocumentProcess {
     var active: DocumentLoad? = null
@@ -153,16 +154,16 @@ private class DocumentLoad(
         try {
             DocumentProcess.guard(context).accept({ installed ->
                 if (active && installed != null) prepare(installed, DocumentProcess.runtime(context))
-            }, { startupFailed() })
+            }, { startupFailed(context) })
         } catch (_: RuntimeException) {
-            startupFailed()
+            startupFailed(context)
         }
     }
 
-    private fun startupFailed() {
+    private fun startupFailed(context: Context) {
         DocumentProcess.startupFailed = true
         if (active) failed()
-        else if (DocumentProcess.active == null) Process.killProcess(Process.myPid())
+        else if (DocumentProcess.active == null && context.ownsRecipeProcess()) Process.killProcess(Process.myPid())
     }
 
     private fun prepare(installed: NetworkGuard, engine: GeckoRuntime) {
@@ -184,6 +185,7 @@ private class DocumentLoad(
     }
 
     private fun open(installed: NetworkGuard, engine: GeckoRuntime) {
+        installed.watchSession(::failed)
         val tab = GeckoSession(GeckoSessionSettings.Builder()
             .contextId(profile).usePrivateMode(true).useTrackingProtection(true).build())
         session = tab

@@ -13,6 +13,9 @@ The Kotlin host build registers the scoped guard and recipe sources. Its
 manifest registers the isolated recipe process for consuming apps.
 
 The rule, request and recipe fixture suites run under `:testing:check`.
+The guard regression verifies individual denial replay after a disconnect.
+The recipe runtime regression verifies that the service refuses a foreground
+process with the recipe process name.
 The existing `:sample:assembleDebugAndroidTest` and
 `:sample:connectedDebugAndroidTest` entry points include the separate
 GeckoView guard test APK.

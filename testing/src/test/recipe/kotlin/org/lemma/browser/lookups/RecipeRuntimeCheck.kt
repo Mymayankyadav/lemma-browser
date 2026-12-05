@@ -12,6 +12,7 @@ object RecipeRuntimeCheck {
     fun main(args: Array<String>) {
         followOnlyReturnedReads()
         argumentsAndProfiles()
+        dedicatedProcessBoundary()
         sessionAndSiteRates()
         cancellationAndPublicFallback()
         println("Lookup recipe fixtures, argument and profile bounds, rate budgets and cancellation passed")
@@ -84,6 +85,20 @@ object RecipeRuntimeCheck {
             "catalogue.static", "ai:catalogue", SITE, "$SITE/catalogue?q=reader's", extraction = definition.extraction,
         )
         check(staticQuery.resolve(emptyMap()) == "$SITE/catalogue?q=reader%27s")
+    }
+
+    private fun dedicatedProcessBoundary() {
+        val app = "org.lemma.fixture"
+        val recipe = "$app:lemma_recipe"
+        check(isDedicatedRecipeProcess(app, app, recipe))
+        check(isDedicatedRecipeProcess(app, ":foreground", recipe))
+        check(!isDedicatedRecipeProcess(app, recipe, recipe))
+        check(!isDedicatedRecipeProcess(app, ":lemma_recipe", recipe))
+        check(!isDedicatedRecipeProcess(app, null, recipe))
+        check(!isDedicatedRecipeProcess(app, app, null))
+        check(!isDedicatedRecipeProcess(app, app, app))
+        check(!isDedicatedRecipeProcess(app, app, "$app:lemma_private"))
+        check(!isDedicatedRecipeProcess(app, app, "$app:lemma_lookup"))
     }
 
     private fun sessionAndSiteRates() {
