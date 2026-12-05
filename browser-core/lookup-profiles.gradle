@@ -10,7 +10,7 @@ def lookupHost = 'browser-core/src/main/java/org/lemma/browser/core/LookupProtot
 def lookupService = 'browser-core/src/debug/java/org/lemma/browser/core/LookupPrototypeService.kt'
 def lookupLifecycleFixture = 'browser-core/src/debug/java/org/lemma/browser/core/LookupPrototypeLifecycleFixture.kt'
 def lookupAdapters = [lookupHost, lookupService, lookupLifecycleFixture]
-def foregroundReference = /\b(?:ProfileManager|BrowserPage|StrictPrivateEntry|(?:open|get)?(?:Personal|Private)|PERSONAL|PRIVATE|PRIVATE_PROCESS|isPrivateProcess|confirmPrivateFixtureBlock)\b|"(?:personal|private)"|`(?:personal|private)`/
+def foregroundReference = /\b(?:ProfileManager|BrowserPage|StrictPrivateEntry|PersonalRuntimeFixture|(?:open|get)?(?:Personal|Private)|PERSONAL|PRIVATE|PRIVATE_PROCESS|isPrivateProcess|confirmPrivateFixtureBlock)\b|"(?:personal|private)"|`(?:personal|private)`/
 def engineReference = /\b(?:BrowserRuntime|GeckoRuntime(?:Settings)?|GeckoSession(?:Settings)?|GeckoView)\b|org\.mozilla\.geckoview\b/
 
 def classify = { String path, String source ->
@@ -85,6 +85,8 @@ def testLookupProfileLint = tasks.register('testLookupProfileLint') {
             [lookupHost, 'ProfileManager(context)', 'deny ProfileManager'],
             [lookupService, 'openPrivate(context)', 'deny openPrivate'],
             [lookupHost, 'import example.StrictPrivateEntry as HostEntry', 'deny StrictPrivateEntry'],
+            [lookupHost, 'import example.PersonalRuntimeFixture as Foreground', 'deny PersonalRuntimeFixture'],
+            [lookupService, 'PersonalRuntimeFixture.openPrivateProbeSession(context)', 'deny PersonalRuntimeFixture'],
             [lookupHost, 'BrowserRuntime.open(context, profile)', 'deny BrowserRuntime'],
             [lookupService, 'import example.BrowserRuntime as Foreground', 'deny BrowserRuntime'],
             [lookupHost, 'val engine: GeckoRuntime', 'deny GeckoRuntime'],

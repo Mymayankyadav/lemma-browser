@@ -5,8 +5,17 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Lemma browser fixture</title>
+<title>Loading Lemma browser fixture</title>
 <main><h1>Library catalogue</h1>
 <p>This page contains synthetic content for the sample browser.</p>
-<a href="book.html">Read the sample book record</a></main>
+<a href="book.html">Read the sample book record</a>
+<a id="input-fixture" href="b3-input.html" style="position:absolute;left:8px;top:180px;padding:8px">Open input fixture</a></main>
+<script>
+  window.addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => {
+    document.title = 'Lemma browser fixture';
+  })), {once: true});
+  document.getElementById('input-fixture').addEventListener('click', () => {
+    document.title = 'Opening Lemma input fixture';
+  });
+</script>
 </html>
