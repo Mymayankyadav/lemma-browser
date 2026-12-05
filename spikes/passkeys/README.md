@@ -3,7 +3,7 @@
 This opt-in Android spike uses the same GeckoView and Play services FIDO2 artifacts as `browser-core` under strict dependency verification. Both APK variants use `org.lemma.browser.b26` and the same debug signing key. Install them in turn so the package and signer stay fixed across the comparison.
 
 - `stock` opens the page through the current Lemma `ProfileManager.openPersonal` host.
-- `probe` opens the fixture in GeckoView with the two Android Credential Manager permissions and a Google Play services activity-result delegate. Native buttons call Android Credential Manager with the fixture's web origin, or the Play services privileged-browser FIDO2 client. They make the provider result observable alongside GeckoView's WebAuthn result.
+- `probe` opens the fixture in GeckoView with the two Android Credential Manager permissions, visibility for the Play services package, and a Google Play services activity-result delegate. Native buttons call Android Credential Manager with the fixture's web origin, or the Play services privileged-browser FIDO2 client. They make the provider result observable alongside GeckoView's WebAuthn result.
 
 The server serves a synthetic site and keeps challenges and public keys in memory. The GeckoView and native sign-in trials use the Chrome reference. Chrome can also verify a passkey from a successful creation trial in the spike. The server checks origin, RP ID, challenge, credential ID, user verification, and the assertion signature. A fresh process starts an empty run.
 
@@ -20,7 +20,7 @@ node --test spikes/passkeys/fixture/fixture.test.mjs
 node spikes/passkeys/fixture/server.mjs
 ```
 
-With one authorized disposable Android API 35+ test device attached, run the following from another shell. `PasskeyFixtureTest` launches Gecko, checks that a secure context exposes WebAuthn and rejects a foreign RP for both operations, and checks the permission difference between the installed variants. It uses a synthetic loopback page and requires no account or authenticator.
+With one authorized disposable Android API 35+ test device attached, run the following from another shell. `PasskeyFixtureTest` checks that Gecko's secure context exposes WebAuthn and rejects a foreign RP for both operations, that the installed variants have the expected permissions, and that the Credential Manager adapter submits the same client data bytes it hashed for the provider. It uses a synthetic loopback page and requires no account or authenticator.
 
 ```sh
 adb reverse --no-rebind tcp:8876 tcp:8876
@@ -59,4 +59,4 @@ export B26_ORIGIN=https://passkeys.example.test  # Replace with your controlled 
 node spikes/passkeys/fixture/server.mjs
 ```
 
-A verified page assertion proves the Chrome reference credential signed that challenge. A verified registration followed by a verified Chrome assertion using the same credential from Google Password Manager shows that the created key can sign in on the web. For a direct Credential Manager registration that returned placeholder client data, that Chrome check also distinguishes a usable site passkey from the provider accepting the request alone.
+A verified page assertion proves the selected credential signed that challenge. The direct Credential Manager probe supplies the fixture's browser client-data hash and verifies assertions using those same client data bytes, as GeckoView does. For registration, a successful provider response and fixture registration checks are followed by a Chrome sign-in with that same key from Google Password Manager to establish web interoperability.

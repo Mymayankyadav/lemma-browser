@@ -5,6 +5,11 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.SystemClock;
 import android.test.InstrumentationTestCase;
+import android.util.Base64;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import org.json.JSONObject;
 
 public final class PasskeyFixtureTest extends InstrumentationTestCase {
     public void testSecureContextRejectsForeignRpForCreateAndGet() {
@@ -27,5 +32,18 @@ public final class PasskeyFixtureTest extends InstrumentationTestCase {
         } finally {
             getInstrumentation().runOnMainSync(activity::finish);
         }
+    }
+
+    public void testCredentialManagerUsesTheClientDataFromTheSuppliedHash() throws Exception {
+        String clientData = "{\"type\":\"webauthn.get\",\"challenge\":\"fixture\",\"origin\":\"https://b26.example.test\"}";
+        var request = new NativeProbes.Request("fixture-ticket", new JSONObject(), clientData);
+        var providerResponse = new JSONObject().put("response", new JSONObject()
+                .put("clientDataJSON", "eyJvcmlnaW4iOiJhbmRyb2lkOmFway1rZXktaGFzaDpmaXh0dXJlIn0")
+                .put("signature", "fixture-signature"));
+        var response = request.credentialManagerResponse(providerResponse.toString()).getJSONObject("response");
+        byte[] submitted = Base64.decode(response.getString("clientDataJSON"), Base64.URL_SAFE);
+        assertEquals(clientData, new String(submitted, StandardCharsets.UTF_8));
+        assertTrue(Arrays.equals(request.clientDataHash(), MessageDigest.getInstance("SHA-256").digest(submitted)));
+        assertEquals("fixture-signature", response.getString("signature"));
     }
 }

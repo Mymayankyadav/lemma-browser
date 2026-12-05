@@ -66,13 +66,22 @@ final class NativeProbes implements AutoCloseable {
     private CancellationSignal signal;
     private Request fidoRequest;
 
-    private record Request(String ticket, JSONObject publicKey, String clientData) {
+    record Request(String ticket, JSONObject publicKey, String clientData) {
         byte[] clientDataHash() {
             try {
                 return MessageDigest.getInstance("SHA-256").digest(clientData.getBytes(StandardCharsets.UTF_8));
             } catch (NoSuchAlgorithmException impossible) {
                 throw new IllegalStateException(impossible);
             }
+        }
+
+        JSONObject credentialManagerResponse(String json) throws JSONException {
+            JSONObject credential = new JSONObject(json);
+            // The origin-bearing request supplies this hash to the provider. The
+            // provider's clientDataJSON can carry placeholder or APK identity data.
+            credential.getJSONObject("response").put("clientDataJSON",
+                    Base64.encodeToString(clientData.getBytes(StandardCharsets.UTF_8), BASE64_FLAGS));
+            return credential;
         }
     }
 
@@ -180,17 +189,8 @@ final class NativeProbes implements AutoCloseable {
         try {
             String json = data.getString(CM + "BUNDLE_KEY_" + responseKind + "_RESPONSE_JSON");
             if (json == null) throw new JSONException("Missing response");
-            JSONObject credential = new JSONObject(json);
-            JSONObject response = credential.getJSONObject("response");
-            // Privileged providers can return placeholder client data when signing our supplied hash.
-            // Keep complete client data as returned so app-origin responses fail RP verification.
-            String returned = response.optString("clientDataJSON", "");
-            if (returned.isEmpty() || new String(decode(returned), StandardCharsets.UTF_8).equals("{}")) {
-                response.put("clientDataJSON", Base64.encodeToString(request.clientData.getBytes(StandardCharsets.UTF_8), BASE64_FLAGS));
-                report.accept(operationLabel + " provider returned placeholder-client-data");
-            }
-            verify(request, credential);
-        } catch (JSONException | IllegalArgumentException error) {
+            verify(request, request.credentialManagerResponse(json));
+        } catch (JSONException error) {
             finish("invalid-response");
         }
     }
@@ -228,6 +228,7 @@ final class NativeProbes implements AutoCloseable {
         task.addOnSuccessListener(activity.getMainExecutor(), pending -> launchFido(request, pending));
         task.addOnFailureListener(activity.getMainExecutor(), error -> finish(error instanceof ApiException api
                 ? "play-services-status-" + api.getStatusCode() : "play-services-error"));
+        task.addOnCanceledListener(activity.getMainExecutor(), () -> finish("play-services-canceled"));
     }
 
     private void launchFido(Request request, PendingIntent intent) {
