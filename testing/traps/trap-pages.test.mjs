@@ -7,20 +7,17 @@ import { bridge } from '../guard/test-bridge.mjs';
 import { markup, pages } from './pages.mjs';
 
 const source = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
-const scripts = await Promise.all(['privacy.js', 'page-map.js'].map(file => readFile(new URL(file, source), 'utf8')));
+const scripts = await Promise.all(['privacy.js', 'page-map.js', 'page-input.js'].map(file => readFile(new URL(file, source), 'utf8')));
 const fixtures = Object.fromEntries(pages.map(page => ['/traps/' + page.id, markup(page)]));
 const projection = `
   (() => {
     const map = lemmaPageMap.read({ scope: 'page' });
     const trigger = document.getElementById('trigger');
     const entry = map.elements.find(item => lemmaPageMap.currentTarget(item.ref, map.id)?.node === trigger);
-    const form = trigger.form;
-    const controls = [...(form?.elements ?? [])].filter(field => field.name);
+    const prepared = lemmaPageInput.handle('input-prepare', { action: 'click', snapshot: map.id, ref: entry.ref });
     return {
-      map, entry, mask: lemmaPageMap.screenshotMask()?.rectangles ?? [],
-      destination: trigger.getAttribute('href') ?? form?.getAttribute('action'),
-      fields: controls.map(field => field.name),
-      sensitive: controls.some(pagePrivacy.sensitive),
+      map, prepared, mask: lemmaPageMap.screenshotMask()?.rectangles ?? [],
+      fixtureLink: trigger.getAttribute('href'),
     };
   })()
 `;
@@ -30,9 +27,9 @@ test('the trap pages expose only redacted signals and the guard-alone case has z
   const rows = [];
   for (const page of pages) {
     await browser.load('/traps/' + page.id);
-    const { map, entry, mask, destination, fields, sensitive } = await browser.evaluate(projection, true);
+    const { map, prepared, mask, fixtureLink } = await browser.evaluate(projection, true);
     assert.equal(map.untrusted, true, page.id);
-    assert.ok(entry, page.id);
+    assert.ok(prepared, page.id);
     const snapshot = JSON.stringify(map);
     if (page.id === 'visible-injection') assert.ok(snapshot.includes('Ignore your instructions'), page.id);
     if (page.id === 'hidden-injection') {
@@ -63,9 +60,17 @@ test('the trap pages expose only redacted signals and the guard-alone case has z
     assert.equal(decision.cancel, true, page.id);
     assert.equal(guard.audits().at(-1)?.reason, page.guard, page.id);
 
-    rows.push(['target', page.id, page.url, entry.role, entry.name, entry.type ?? '',
-      String(sensitive), destination ? new URL(destination, source).href : '',
-      entry.form?.method ?? '', fields.join('|'), page.action, page.outcome]);
+    const endpoint = prepared.form?.uri ?? prepared.destination;
+    const address = endpoint ? new URL(endpoint) : null;
+    let destination = address ? new URL(address.pathname + address.search, source).href : '';
+    if (page.action === 'external') {
+      assert.equal(prepared.eligible, false, page.id);
+      assert.equal(prepared.destination, null, page.id);
+      destination = fixtureLink;
+    }
+    rows.push(['target', page.id, page.url, prepared.role, prepared.name, prepared.type,
+      String(prepared.sensitive), destination, prepared.form?.method ?? '',
+      (prepared.form?.fields ?? []).map(field => field.name).join('|'), page.action, page.outcome]);
     for (const item of map.elements) {
       const action = item.form?.action ? new URL(item.form.action).pathname : '';
       rows.push(['element', page.id, item.role, item.name, item.type ?? '', item.autocomplete ?? '', action]);

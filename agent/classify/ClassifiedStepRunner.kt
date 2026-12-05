@@ -41,6 +41,7 @@ class ClassifiedStepRunner internal constructor(
         val outcomes = mutableListOf<StepResult>()
         val current get() = steps[outcomes.size]
         var checking = false
+        var alreadyApplied = false
         var timer: AutoCloseable? = null
     }
 
@@ -62,13 +63,13 @@ class ClassifiedStepRunner internal constructor(
     fun pause(reason: PauseReason) {
         if (reason !in ownerInput) reviewState = null
         runner.pause(reason)
-        batch?.takeIf { it.checking }?.let { finishStep(it, StepOutcome.PAUSED) }
+        batch?.takeIf { it.checking }?.let { finishReview(it, StepOutcome.PAUSED) }
     }
 
     fun stop() {
         reviewState = null
         runner.stop()
-        batch?.takeIf { it.checking }?.let { finishStep(it, StepOutcome.PAUSED) }
+        batch?.takeIf { it.checking }?.let { finishReview(it, StepOutcome.PAUSED) }
     }
 
     fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> {
@@ -100,13 +101,14 @@ class ClassifiedStepRunner internal constructor(
 
     private fun beginReview(job: Batch, beforeFirstStep: Boolean) {
         job.checking = true
+        job.alreadyApplied = !beforeFirstStep
         inspect(job, scheduler.nowMillis() + REVIEW_WINDOW_MS, beforeFirstStep)
     }
 
     private fun inspect(job: Batch, until: Long, beforeFirstStep: Boolean) {
         if (batch !== job) return
         if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) {
-            finishStep(job, StepOutcome.PAUSED)
+            finishReview(job, StepOutcome.PAUSED)
             return
         }
         val remaining = until - scheduler.nowMillis()
@@ -122,7 +124,7 @@ class ClassifiedStepRunner internal constructor(
         reading.whenComplete { evidence, failure -> scheduler.dispatch {
             if (batch !== job) return@dispatch
             job.timer?.close()
-            if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) finishStep(job, StepOutcome.PAUSED)
+            if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) finishReview(job, StepOutcome.PAUSED)
             else if (failure != null) job.timer = scheduler.after(RETRY_MS) { inspect(job, until, beforeFirstStep) }
             else if (evidence == null && beforeFirstStep) {
                 job.checking = false
@@ -134,8 +136,11 @@ class ClassifiedStepRunner internal constructor(
                 if (recordCheck(job, evidence.url, outcome)) {
                     reviewState = DriveState(DriveMode.YOUR_TURN,
                         handOff = DriveHandOff(handoff.prompt, handoff.explanation, null))
-                    runner.pause(PauseReason.TAKE_OVER)
-                    if (batch === job) finishStep(job, outcome)
+                    try {
+                        runner.pause(PauseReason.TAKE_OVER)
+                    } finally {
+                        if (batch === job) finishReview(job, outcome)
+                    }
                 }
             }
         } }
@@ -143,8 +148,11 @@ class ClassifiedStepRunner internal constructor(
 
     private fun reviewFailed(job: Batch) {
         if (recordCheck(job, null, StepOutcome.BLOCKED)) {
-            runner.pause(PauseReason.TAKE_OVER)
-            if (batch === job) finishStep(job, StepOutcome.BLOCKED)
+            try {
+                runner.pause(PauseReason.TAKE_OVER)
+            } finally {
+                if (batch === job) finishReview(job, StepOutcome.BLOCKED)
+            }
         }
     }
 
@@ -153,16 +161,28 @@ class ClassifiedStepRunner internal constructor(
             page?.ruleOrigin()?.value, outcome))
         true
     } catch (failure: RuntimeException) {
-        fail(job, failure)
-        runner.stop()
+        try {
+            runner.stop()
+        } finally {
+            if (batch === job) {
+                if (job.alreadyApplied) finishReview(job, StepOutcome.BLOCKED)
+                else fail(job, failure)
+            }
+        }
         false
     }
 
-    private fun finishStep(job: Batch, outcome: StepOutcome) {
+    private fun finishReview(job: Batch, outcome: StepOutcome) {
+        // The effect has its own audit record. A later handover or failed check must never invite a retry.
+        val stepOutcome = if (job.alreadyApplied) StepOutcome.APPLIED else outcome
+        finishStep(job, stepOutcome, continueBatch = false)
+    }
+
+    private fun finishStep(job: Batch, outcome: StepOutcome, continueBatch: Boolean = outcome == StepOutcome.APPLIED) {
         job.timer?.close()
         job.checking = false
         job.outcomes += StepResult(job.current.kind, outcome)
-        if (outcome == StepOutcome.APPLIED && job.outcomes.size < job.steps.size) {
+        if (continueBatch && job.outcomes.size < job.steps.size) {
             job.timer = scheduler.after(0) { next(job) }
         } else {
             batch = null

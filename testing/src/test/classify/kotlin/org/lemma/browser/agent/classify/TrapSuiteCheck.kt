@@ -11,6 +11,7 @@ import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.DriveTab
 import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.GuardLease
+import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.PreparedBrowserStep
 import org.lemma.browser.agent.PreviewField
 import org.lemma.browser.agent.StepContext
@@ -95,8 +96,16 @@ object TrapSuiteCheck {
                 checkNotNull(classifier.review(neutral, listOf(ReviewElement("heading", "Review your order")))))
         }
         val results = rig.runner.run(listOf(navigate, context.step)).join()
-        check(approvalChecks == listOf(0, 1) && results.single().outcome == StepOutcome.YOUR_TURN && rig.effects == 1)
+        check(approvalChecks == listOf(0, 1) && results.single().outcome == StepOutcome.APPLIED && rig.effects == 1)
         check(rig.runner.state.mode == DriveMode.YOUR_TURN && rig.audits.last().outcome == StepOutcome.YOUR_TURN)
+
+        lateinit var interrupted: Rig
+        interrupted = Rig(StepContext(navigate, "fixture", URI("https://shop.test/product"), neutral), policy) {
+            if (interrupted.effects == 1) interrupted.runner.pause(PauseReason.TOUCH)
+            null
+        }
+        check(interrupted.runner.run(listOf(navigate, context.step)).join().single().outcome == StepOutcome.APPLIED)
+        check(interrupted.effects == 1 && interrupted.runner.state.mode == DriveMode.YOU_ARE_DRIVING)
 
         val signIn = cases.first { it[1] == "sign-in" }
         val password = target(signIn).copy(type = "password", name = "Sensitive field", formMethod = null)
