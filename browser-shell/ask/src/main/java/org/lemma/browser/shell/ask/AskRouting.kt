@@ -31,12 +31,13 @@ internal fun addressBarInput(raw: String): AddressBarInput {
     return AddressBarInput.Ask(text)
 }
 
-private fun containsCredentialAddress(text: String): Boolean = text.splitToSequence(wordSeparator).any { word ->
-    val token = word.trimStart('(', '[', '{', '<', '"', '\'')
-    val scheme = schemePrefix.find(token)?.value.orEmpty()
-    val authority = token.drop(scheme.length).removePrefix("//").takeWhile { it !in "/?#" }
-    val userInfo = authority.substringBefore('@', missingDelimiterValue = "")
-    userInfo.isNotEmpty() && (scheme.isNotEmpty() || ':' in userInfo || userInfo.contains("%3a", ignoreCase = true))
+private fun containsCredentialAddress(text: String): Boolean {
+    if (userInfoInUrl.containsMatchIn(text)) return true
+    return text.splitToSequence(wordSeparator).any { word ->
+        val authority = word.takeWhile { it !in "/?#" }
+        val userInfo = authority.substringBefore('@', missingDelimiterValue = "")
+        ':' in userInfo || userInfo.contains("%3a", ignoreCase = true)
+    }
 }
 
 internal enum class AskProvider(private val entryPoint: String) {
@@ -50,3 +51,7 @@ internal enum class AskProvider(private val entryPoint: String) {
 private val forbiddenScheme = Regex("^(about|blob|content|data|file|intent|javascript|mailto|sms|tel):", RegexOption.IGNORE_CASE)
 private val schemePrefix = Regex("^[a-z][a-z0-9+.-]*://", RegexOption.IGNORE_CASE)
 private val wordSeparator = Regex("[\\s\\p{Z}]+")
+private val userInfoInUrl = Regex(
+    """(?<![a-z0-9+./-])(?:[a-z][a-z0-9+.-]*:)?//[^\s\p{Z}/?#@]+@""",
+    RegexOption.IGNORE_CASE,
+)
