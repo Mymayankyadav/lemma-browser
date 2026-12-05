@@ -108,6 +108,14 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         Bf2ApprovalFixture.screenshot(getActivity(), getInstrumentation(), true);
     }
 
+    public void testB25WarmPaperPasskeyScreenshotsAndTalkBack() {
+        B25ApprovalFixture.screenshots(getActivity(), getInstrumentation(), false);
+    }
+
+    public void testB25WarmGraphitePasskeyScreenshotsAndTalkBack() {
+        B25ApprovalFixture.screenshots(getActivity(), getInstrumentation(), true);
+    }
+
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
         URL ready = new URL("http://127.0.0.1:8765/ready");
         HttpURLConnection connection = (HttpURLConnection) ready.openConnection();

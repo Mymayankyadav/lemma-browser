@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent.approval
+
+import org.lemma.browser.agent.DriveScheduler
+import org.lemma.browser.agent.StepRunner
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+
+enum class PasskeyChoice { APPROVE, YOUR_TURN, BLOCK }
+
+sealed interface PasskeyReply {
+    class Signed(val approval: SignedApproval) : PasskeyReply
+    data object YourTurn : PasskeyReply
+    data object Blocked : PasskeyReply
+}
+
+/** One native sheet, owned by the Drive UI thread. The caller must verify its reply at the effect boundary. */
+class PasskeyPrompt(
+    val summary: ApprovalSummary,
+    private val authority: ApprovalAuthority,
+    private val scheduler: DriveScheduler,
+) {
+    val shownAtMs = scheduler.nowMillis()
+    val expiresAtMs = shownAtMs + StepRunner.APPROVAL_TIMEOUT_MS
+    private val reply = CompletableFuture<PasskeyReply>()
+    val result: CompletionStage<PasskeyReply> get() = reply.thenApply { it }
+    var signing = false
+        private set
+    @Volatile private var retired = false
+    private var signed: SignedApproval? = null
+    private var timeout: AutoCloseable? = scheduler.after(StepRunner.APPROVAL_TIMEOUT_MS, ::cancel)
+
+    fun codeTimeLeftMs(): Long? {
+        val code = summary.details as? ApprovalDetails.Code ?: return null
+        val now = authority.nowMillis()
+        return if (now < code.receivedAtMs) 0 else (code.expiresAtMs - now).coerceAtLeast(0)
+    }
+
+    fun canChoose(choice: PasskeyChoice): Boolean {
+        val now = scheduler.nowMillis()
+        if (retired || now !in shownAtMs + StepRunner.APPROVAL_TAP_GUARD_MS until expiresAtMs) return false
+        return when (choice) {
+            PasskeyChoice.APPROVE -> !reply.isDone && !signing && codeTimeLeftMs() != 0L
+            PasskeyChoice.YOUR_TURN -> !reply.isDone
+            PasskeyChoice.BLOCK -> !reply.isDone || signed != null
+        }
+    }
+
+    fun choose(choice: PasskeyChoice): Boolean {
+        if (scheduler.nowMillis() >= expiresAtMs) cancel()
+        if (!canChoose(choice)) return false
+        when (choice) {
+            PasskeyChoice.BLOCK -> cancel()
+            PasskeyChoice.YOUR_TURN -> complete(PasskeyReply.YourTurn)
+            PasskeyChoice.APPROVE -> requestSignature()
+        }
+        return true
+    }
+
+    fun cancel() {
+        retired = true
+        signed?.let { authority.discard(it.frame) }
+        signed = null
+        complete(PasskeyReply.Blocked)
+    }
+
+    private fun requestSignature() {
+        signing = true
+        try {
+            authority.requestSignature(summary) { !retired && scheduler.nowMillis() < expiresAtMs }.whenComplete { approval, error ->
+                scheduler.dispatch {
+                    if (reply.isDone || scheduler.nowMillis() >= expiresAtMs || codeTimeLeftMs() == 0L || error != null) {
+                        approval?.let { authority.discard(it.frame) }
+                        cancel()
+                    } else if (approval == null) {
+                        cancel()
+                    } else {
+                        signed = approval
+                        complete(PasskeyReply.Signed(approval))
+                    }
+                }
+            }
+        } catch (_: RuntimeException) {
+            cancel()
+        }
+    }
+
+    private fun complete(outcome: PasskeyReply) {
+        if (outcome !is PasskeyReply.Signed) {
+            retired = true
+            signing = false
+            timeout?.close()
+            timeout = null
+        }
+        if (reply.isDone) return
+        reply.complete(outcome)
+    }
+}

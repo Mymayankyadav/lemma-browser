@@ -38,6 +38,8 @@ import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.approval.PasskeyChoice
+import org.lemma.browser.agent.approval.PasskeyPrompt
 import org.lemma.browser.core.R
 import java.util.concurrent.CompletableFuture
 import java.net.URI
@@ -79,6 +81,8 @@ class DriveChrome(
     private var toastTimer: AutoCloseable? = null
     private var setup: Pair<DriveSetupRequest, (DriveSetupSelection) -> Boolean>? = null
     private var state = DriveState(DriveMode.STOPPED)
+    private var passkey: PasskeyPrompt? = null
+    private var passkeySheet: PasskeySheet? = null
     private var client = "Claude"
     private var task = ""
     private var sessionEnd = 0L
@@ -161,12 +165,19 @@ class DriveChrome(
         render()
     }
 
-    fun update(state: DriveState, client: String, task: String, expiresAt: Long) {
+    fun update(state: DriveState, client: String, task: String, expiresAt: Long) =
+        update(state, client, task, expiresAt, null)
+
+    fun update(state: DriveState, client: String, task: String, expiresAt: Long, approval: PasskeyPrompt?) {
+        require(approval == null || state.mode == DriveMode.WAITING_FOR_YOU && state.approval == null)
+        val retired = passkey?.takeIf { it !== approval }
         this.state = state
+        this.passkey = approval
         this.client = client
         this.task = task
         this.sessionEnd = expiresAt
         if (state.mode != DriveMode.STOPPED && expiresAt > 0) setup = null
+        retired?.cancel()
         render()
     }
 
@@ -178,6 +189,10 @@ class DriveChrome(
 
     /** Call from the activity's Back handler while a native sheet is displayed. */
     fun dismissSheet(): Boolean {
+        passkey?.let {
+            it.choose(PasskeyChoice.BLOCK)
+            return true
+        }
         val approval = state.approval
         if (approval != null) {
             decide(approval.id, ApprovalChoice.BLOCK)
@@ -218,12 +233,15 @@ class DriveChrome(
     }
 
     override fun onDetachedFromWindow() {
+        val retired = passkey
+        passkey = null
         ticker?.close()
         toastTimer?.close()
         toastLayer.removeAllViews()
         clearSheet()
         rev++
         super.onDetachedFromWindow()
+        retired?.cancel()
     }
 
     private fun render() {
@@ -251,7 +269,16 @@ class DriveChrome(
             showBand()
         }
         val approval = state.approval
+        val passkey = this.passkey
         when {
+            passkey != null -> {
+                fun stillVisible() = this.passkey === passkey && rev == version && isAttachedToWindow
+                val built = createPasskeySheet(passkey, client, task, { if (stillVisible()) stop() }) { choice ->
+                    if (stillVisible()) passkey.choose(choice)
+                }
+                passkeySheet = built
+                modal(built.content, built.title)
+            }
             approval != null -> showApproval(approval, version)
             setup != null -> {
                 val (request, start) = checkNotNull(setup)
@@ -264,7 +291,7 @@ class DriveChrome(
                 modal(panel, "Let $client drive")
             }
         }
-        if (visible) tick(version)
+        if (visible || passkey != null) tick(version)
     }
 
     private fun showBand() {
@@ -499,6 +526,7 @@ class DriveChrome(
             listOf(task, "$remaining min left").filter(String::isNotBlank).joinToString(" · ")
         } else listOf("$client is paused", task).filter(String::isNotBlank).joinToString(" · ")
         val approval = state.approval
+        passkeySheet?.tick(now)
         if (approval != null) {
             val seconds = ((approval.expiresAt - now + 999L) / 1_000L).coerceAtLeast(0)
             approvalClock?.text = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
@@ -511,7 +539,7 @@ class DriveChrome(
         }
         val tracking = state.mode == DriveMode.YOUR_TURN || state.mode == DriveMode.DRIVING && state.activeTarget != null
         if (tracking && isAttachedToWindow) refreshHighlight(version)
-        if (isAttachedToWindow) ticker = scheduler.after(if (approval != null || tracking) 100 else 1_000) {
+        if (isAttachedToWindow) ticker = scheduler.after(if (approval != null || passkeySheet != null || tracking) 100 else 1_000) {
             tick(version)
         }
     }
@@ -545,6 +573,7 @@ class DriveChrome(
     private fun clearSheet() {
         sheet?.let(::removeView)
         sheet = null
+        passkeySheet = null
         approvalClock = null
         approvalRing = null
         blockChoice = null
