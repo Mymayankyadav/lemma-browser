@@ -191,4 +191,30 @@ class StepRunnerTest {
         assertEquals(1, fixture.browser.canceled)
         assertEquals(DriveMode.STOPPED, fixture.runner.state.mode)
     }
+    @Test fun stopRevokesInputAndTheLeaseBeforeAFailingHostCallback() {
+        val browser = Browser()
+        val pending = CompletableFuture<Boolean>()
+        var revoked = 0
+        val runner = StepRunner(browser, { StepPermission.Allow }, {
+            CompletableFuture.completedFuture(object : GuardLease {
+                override fun finish() = pending
+                override fun cancel() { revoked++ }
+            })
+        }, {}, Clock(), onState = {
+            if (it.mode == DriveMode.STOPPED) {
+                assertEquals(1, revoked)
+                assertEquals(1, browser.canceled)
+                throw IllegalStateException("fixture host callback")
+            }
+        })
+        assertTrue(runner.giveBack())
+        val result = runner.run(listOf(DriveStep.Reload, DriveStep.Back))
+        assertFalse(result.isDone)
+        assertEquals("fixture host callback", runCatching { runner.stop() }.exceptionOrNull()?.message)
+        pending.complete(true)
+        runner.stop()
+        assertEquals(listOf(StepOutcome.PAUSED), result.get(1, TimeUnit.SECONDS).map { it.outcome })
+        assertEquals(listOf(StepKind.RELOAD), browser.applied)
+        assertEquals(1, revoked)
+    }
 }

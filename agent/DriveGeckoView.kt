@@ -21,6 +21,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
+import android.widget.FrameLayout
 import org.mozilla.geckoview.GeckoView
 
 class AndroidDriveScheduler : DriveScheduler {
@@ -96,6 +97,24 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
         val root = rootView
         return root.height - visible.height() - insets.stableInsetTop - insets.stableInsetBottom >
             100 * resources.displayMetrics.density
+    }
+}
+
+/** Routes input aimed at owner chrome through the same gate as input aimed at Gecko. */
+class DriveInputFrame(context: Context, private val ownerAction: (PauseReason) -> Unit) : FrameLayout(context) {
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) ownerAction(PauseReason.TOUCH)
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_SCROLL) ownerAction(PauseReason.TOUCH)
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) ownerAction(PauseReason.KEY)
+        return super.dispatchKeyEvent(event)
     }
 }
 

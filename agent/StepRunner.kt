@@ -63,16 +63,21 @@ class StepRunner(
         if (state.mode == DriveMode.STOPPED || state.mode == DriveMode.YOU_ARE_DRIVING) return
         if (state.mode == DriveMode.YOUR_TURN && reason in setOf(PauseReason.TOUCH, PauseReason.KEY, PauseReason.KEYBOARD)) return
         val outcome = if (state.mode == DriveMode.WAITING_FOR_YOU) StepOutcome.BLOCKED else StepOutcome.PAUSED
-        publish(DriveState(DriveMode.YOU_ARE_DRIVING, pauseReason = reason))
-        active?.let { finish(it, outcome) } ?: runCatching { browser.cancelInput() }
+        interrupt(DriveState(DriveMode.YOU_ARE_DRIVING, pauseReason = reason), outcome)
     }
 
     fun stop() {
         if (state.mode == DriveMode.STOPPED) return
         val outcome = if (state.mode == DriveMode.WAITING_FOR_YOU) StepOutcome.BLOCKED else StepOutcome.PAUSED
-        publish(DriveState(DriveMode.STOPPED))
-        sessionApprovals.clear()
+        interrupt(DriveState(DriveMode.STOPPED), outcome)
+    }
+
+    private fun interrupt(next: DriveState, outcome: StepOutcome) {
+        // Revoke authority before any cancellation callback can re-enter the runner.
+        state = next
+        if (next.mode == DriveMode.STOPPED) sessionApprovals.clear()
         active?.let { finish(it, outcome) } ?: runCatching { browser.cancelInput() }
+        onState(next)
     }
 
     fun decide(id: Long, choice: ApprovalChoice): Boolean {
@@ -271,13 +276,14 @@ class StepRunner(
         batch.prepared = null
         batch.offered = null
         batch.guard = null
-        batch.deadline?.close()
+        val deadline = batch.deadline
         batch.deadline = null
         active = null
         if (outcome != StepOutcome.APPLIED) {
             runCatching { lease?.cancel() }
             runCatching { browser.cancelInput() }
         }
+        runCatching { deadline?.close() }
         try {
             val uri = context?.page
             val origin = uri?.let { URI(it.scheme, null, it.host, it.port, null, null, null).toString() }
@@ -293,7 +299,7 @@ class StepRunner(
             // Let queued Android input reach the state machine before the next action.
             scheduler.after(0) { if (active === batch) next(batch) }
         } else {
-            if (outcome == StepOutcome.BLOCKED) onBlocked(step.kind)
+            if (outcome == StepOutcome.BLOCKED) runCatching { onBlocked(step.kind) }
             batch.result.complete(batch.outcomes.toList())
         }
     }

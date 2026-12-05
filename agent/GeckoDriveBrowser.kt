@@ -62,6 +62,8 @@ class GeckoDriveBrowser(
         val input: JSONObject? = null,
     ) : PreparedBrowserStep
 
+    private inner class Opening(val tab: Tab, val previous: Tab)
+
     private data class Touch(val point: PointF, val downAt: Long)
     private data class Download(
         val tabId: String,
@@ -83,6 +85,7 @@ class GeckoDriveBrowser(
     private var download: Download? = null
     private var elementOperation: Any? = null
     private var agentLoad: GeckoSession? = null
+    private var opening: Opening? = null
     private var closed = false
 
     /** Open the owner's initial page before Drive starts. Subsequent command loads use StepRunner. */
@@ -206,7 +209,15 @@ class GeckoDriveBrowser(
             is DriveStep.OpenTab -> {
                 if (tabs.size >= StepRunner.MAX_TABS || context.tabId != "t${tabSequence + 1}") return done(false)
                 val newTab = createTab(context.tabId, true)
+                val pending = Opening(newTab, tab)
+                opening = pending
                 load(newTab, stillAuthorized) { newTab.session.loadUri(action.uri.toASCIIString()) }
+                    .whenComplete { applied, _ ->
+                        if (opening === pending) {
+                            opening = null
+                            if (applied != true) discardOpening(pending)
+                        }
+                    }
             }
             is DriveStep.SwitchTab -> {
                 select(tab)
@@ -215,9 +226,7 @@ class GeckoDriveBrowser(
             is DriveStep.CloseTab -> {
                 if (tabs.size == 1) return done(false)
                 if (tab.id == activeId) select(tabs.values.first { it !== tab })
-                tabs.remove(tab.id)
-                tab.mapper.close()
-                tab.session.close()
+                closeTab(tab)
                 done(true)
             }
             is DriveStep.Scroll -> {
@@ -497,11 +506,26 @@ class GeckoDriveBrowser(
         activeId = tab.id
     }
 
+    private fun closeTab(tab: Tab) {
+        tabs.remove(tab.id)
+        tab.mapper.close()
+        if (tab.session.isOpen) tab.session.close()
+    }
+
+    private fun discardOpening(pending: Opening) {
+        if (tabs[pending.tab.id] !== pending.tab) return
+        if (activeId == pending.tab.id) select(pending.previous)
+        closeTab(pending.tab)
+    }
+
     override fun cancelInput() {
         val load = agentLoad
         agentLoad = null
+        val pending = opening
+        opening = null
         clearNativeInput()
         load?.takeIf { it.isOpen }?.stop()
+        if (pending != null) discardOpening(pending)
     }
 
     private fun clearNativeInput() {
