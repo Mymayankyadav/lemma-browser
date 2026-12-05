@@ -678,6 +678,22 @@ const lemmaPageMap = (() => {
     return false;
   }
 
+  function paintContainedOutsideCrop(node, frames, clip, view) {
+    if (!clip || frames.length || node.getRootNode() !== document) return false;
+    // A paint-contained box clips its generated descendants. Include a margin
+    // for the compositor's conversion of the crop to bitmap pixels.
+    const style = window.getComputedStyle(node);
+    if (!['block', 'inline-block', 'flow-root', 'flex', 'grid', 'inline-flex', 'inline-grid'].includes(style.display) ||
+        !/\b(?:paint|strict|content)\b/.test(style.contain) || style.overflowX !== 'clip' || style.overflowY !== 'clip' ||
+        (style.overflowClipMargin || '0px') !== '0px') return false;
+    const box = node.getBoundingClientRect();
+    const padding = Math.max(2, Math.ceil(2 / view.scale));
+    const [left, top, right, bottom] = clip;
+    return box.width > 0 && box.height > 0 &&
+      !intersect([left - padding, top - padding, right + padding, bottom + padding],
+        [box.left - view.left, box.top - view.top, box.right - view.left, box.bottom - view.top]);
+  }
+
   function screenshotMask(crop) {
     if (!pagePrivacy.canInspectShadows()) return null;
     const secrets = redactionSecrets();
@@ -710,7 +726,8 @@ const lemmaPageMap = (() => {
     };
     for (const { node, frames, role, sensitive, privateInk } of nodes) {
       const text = node.nodeType === Node.TEXT_NODE;
-      if (!text && hasGeneratedInk(node)) return null;
+      if (!text && hasGeneratedInk(node) &&
+          (unboundedInk(node) || !paintContainedOutsideCrop(node, frames, clip, view))) return null;
       const background = !text && pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node).backgroundImage;
       const needsMask = privateInk || (text
         ? runs.byNode.get(node)?.masked

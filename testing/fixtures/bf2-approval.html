@@ -3,9 +3,10 @@
 <style>
   body { font: 16px system-ui; margin: 16px; }
   button { display: block; min-height: 38px; margin-bottom: 8px; }
+  #category { position: fixed; right: 12px; bottom: 12px; margin: 0; contain: paint; overflow: clip; }
+  #category::before { content: '✦ '; visibility: visible !important; }
 </style>
-<style>h1::before { content: '✦ '; }</style>
-<h1>Catalogue actions</h1>
+<h1>Catalogue actions</h1><h2 id="category">Library</h2>
 <button type="button" data-operation="allow">Send approved fixture</button>
 <button type="button" data-operation="allow-string">Send approved string fixture</button>
 <button type="button" data-operation="block">Send blocked fixture</button>

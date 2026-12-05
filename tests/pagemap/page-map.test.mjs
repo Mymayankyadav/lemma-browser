@@ -238,6 +238,20 @@ test('a screenshot proof retires when the painted document changes', { timeout: 
   assert.equal(await painted(scoped), true);
   assert.equal(await end(scoped.id), true);
   assert.equal(await browser.evaluate("getComputedStyle(document.querySelector('#generated'), '::before').visibility"), 'visible');
+  await browser.evaluate(`{
+    document.querySelector('#generated').style.cssText =
+      'position:fixed;left:420px;top:260px;width:130px;height:38px;margin:0;contain:paint;overflow:clip';
+    document.querySelector('#generated-ink').sheet.cssRules[0].style.setProperty('visibility', 'visible', 'important');
+  }`);
+  assert.equal(await start(), null);
+  const disjoint = await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true);
+  assert.deepEqual(disjoint.clip, crop.rect);
+  assert.equal(await painted(disjoint), true);
+  assert.equal(await end(disjoint.id), true);
+  await browser.evaluate(`Object.assign(document.querySelector('#generated').style, {
+    left: '${crop.rect[0]}px', top: '${crop.rect[1]}px',
+  })`);
+  assert.equal(await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true), null);
   await browser.evaluate("document.querySelector('#generated-ink').remove()");
   await browser.command('Emulation.setPageScaleFactor', { pageScaleFactor: 1.5 });
   await browser.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
