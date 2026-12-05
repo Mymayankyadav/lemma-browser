@@ -5,7 +5,6 @@ export const HOLD_MS = 600;
 const CANCEL = Object.freeze({ cancel: true });
 const ALLOW = Object.freeze({ cancel: false });
 const OFFLINE = Object.freeze({ mode: 'stopped', epoch: '0' });
-const MAX_AUDIT_BACKLOG = 256;
 const GATEWAYS = [
   'razorpay.com', 'payu.in', 'payu.com', 'cashfree.com', 'juspay.in', 'juspay.com',
   'billdesk.com', 'ccavenue.com', 'paytm.com', 'phonepe.com', 'stripe.com', 'paypal.com',
@@ -79,14 +78,8 @@ export function installGuard(api, {
   let sequence = 0;
   let pending = 0;
   const documents = new Map();
-  const auditBacklog = [];
-  let auditOverflow = 0;
+  const auditBacklog = new Set();
   let drainingAudits = false;
-
-  function enqueueAudit(event) {
-    if (auditBacklog.length < MAX_AUDIT_BACKLOG) auditBacklog.push(event);
-    else auditOverflow += 1;
-  }
 
   async function acknowledgedAudit(message, started) {
     const remaining = HOLD_MS - (now() - started);
@@ -112,19 +105,13 @@ export function installGuard(api, {
     if (drainingAudits || !connection || connection !== active) return;
     drainingAudits = true;
     try {
-      while (connection === active && auditBacklog.length) {
-        if (!await acknowledgedAudit(auditBacklog[0], now())) break;
-        auditBacklog.shift();
+      for (const event of auditBacklog) {
+        if (connection !== active || !await acknowledgedAudit(event, now())) break;
+        auditBacklog.delete(event);
       }
-      if (!auditBacklog.length && auditOverflow) {
-        connection.port.postMessage({ type: 'audit-overflow', count: auditOverflow });
-        auditOverflow = 0;
-      }
-    } catch {
-      // Keep queued events for the next native connection.
     } finally {
       drainingAudits = false;
-      if (auditBacklog.length && active) setTimeout(() => { void drainAudits(active); }, 250);
+      if (auditBacklog.size && active) setTimeout(() => { void drainAudits(active); }, 250);
     }
   }
 
@@ -184,7 +171,7 @@ export function installGuard(api, {
           ? ALLOW : finish(false, 'audit-unavailable');
       }
       if (!active || !await acknowledgedAudit(message, started)) {
-        enqueueAudit(message);
+        auditBacklog.add(message);
         void drainAudits(active);
       }
       return CANCEL;

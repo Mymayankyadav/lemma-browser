@@ -173,6 +173,22 @@ test('takeover retires the AI scope and leaves delayed writes fenced', async () 
   assert.equal(guard.audits().at(-1).reason, 'guard-offline');
 });
 
+test('reconnect reports each denial after more than 256 offline decisions', async () => {
+  const guard = bridge(() => assert.fail('An offline request must never reach the rule engine'));
+  guard.disconnect();
+  const requests = Array.from({ length: 257 }, () => guard.request(request('GET', '/read')));
+  for (const decision of await Promise.all(requests)) assert.deepEqual(decision, { cancel: true });
+
+  guard.reconnect();
+  await new Promise(resolve => setImmediate(resolve));
+  const audits = guard.audits();
+  assert.equal(audits.length, requests.length);
+  for (const [index, audit] of audits.entries()) {
+    assert.equal(audit.id, String(index + 1));
+    assert.equal(audit.reason, 'guard-offline');
+  }
+});
+
 test('browser URL canonicalization preserves a configured state-changing GET rule', async () => {
   const guard = bridge(event => Promise.resolve(answer(event, 'ask-every-time')));
   drive(guard, shop, {

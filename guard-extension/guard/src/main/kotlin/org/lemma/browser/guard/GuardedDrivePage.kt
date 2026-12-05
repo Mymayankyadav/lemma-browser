@@ -94,6 +94,7 @@ class GuardedDrivePage internal constructor(
     }
 
     internal fun open(runtime: GeckoRuntime, uri: String) {
+        guard.watchSession(::close)
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest):
                 GeckoResult<AllowOrDeny>? {

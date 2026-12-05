@@ -45,20 +45,36 @@ class NetworkGuard private constructor(
     private var drivePolicy: DrivePolicy? = null
     private var configuration = JSONObject()
     private var pending: GeckoResult<Unit>? = null
+    private var onGuardFailure: (() -> Unit)? = null
     private var documentAudit: GeckoResult<Unit>? = null
     private val documentSinks = linkedMapOf<String, NetworkAudit>()
     private val nativeAudits = ArrayDeque<NetworkDecision>()
     private var nativeAuditSequence = 0L
-    private var missedNativeAudits = 0L
     private var nativeAuditScheduled = false
     private val nativeAuditRetry = Runnable { drainNativeAudits() }
-    private val timeout = Runnable { failPending("Guard configuration timed out") }
+    private val timeout = Runnable {
+        failPending("Guard configuration timed out")
+        onGuardFailure?.invoke()
+    }
 
     /** Wait for acknowledgment before granting AI control or issuing a step. */
     internal fun drive(policy: DrivePolicy): GeckoResult<Unit> = configure("drive", policy.configuration(), policy)
 
     /** Cancels outstanding holds and parks the network listener. */
-    fun stop(): GeckoResult<Unit> = configure("stopped")
+    fun stop(): GeckoResult<Unit> {
+        uiThread()
+        onGuardFailure = null
+        return configure("stopped")
+    }
+
+    /** Retire the active session on guard failure. Its close path must stop the guard. */
+    internal fun watchSession(onFailure: () -> Unit) {
+        uiThread()
+        check(mode != "stopped" && acknowledged == epoch && port != null && onGuardFailure == null) {
+            "The guard has no available session scope"
+        }
+        onGuardFailure = onFailure
+    }
 
     internal fun document(uri: String, audited: GeckoResult<Unit>, sink: NetworkAudit): GeckoResult<Unit> =
         configure("read-document", JSONObject().put("document", uri)).also {
@@ -131,12 +147,6 @@ class NetworkGuard private constructor(
                 pending = null
                 result?.complete(Unit)
             }
-            "audit-overflow" -> {
-                val count = (raw.opt("count") as? Number)?.toLong()?.takeIf { it > 0L } ?: return
-                enqueueNativeAudit(NetworkDecision(
-                    epoch.toString(), "overflow-$count", null, "extension", null, null, false, "audit-overflow", 0,
-                ))
-            }
         }
     }
 
@@ -153,6 +163,7 @@ class NetworkGuard private constructor(
         documentAudit = null
         reading?.completeExceptionally(IllegalStateException("Guard disconnected"))
         failPending("Guard disconnected")
+        onGuardFailure?.invoke()
     }
 
     override fun onMessage(nativeApp: String, raw: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
@@ -168,7 +179,7 @@ class NetworkGuard private constructor(
             val recorded = try {
                 record(raw)
             } catch (_: RuntimeException) {
-                if (current) stop().accept({}, {})
+                if (current && mode != "stopped") retireSession()
                 false
             }
             return GeckoResult.fromValue(JSONObject().put("id", id).put("epoch", revision).put("audited", recorded))
@@ -223,8 +234,7 @@ class NetworkGuard private constructor(
     }
 
     private fun enqueueNativeAudit(decision: NetworkDecision) {
-        if (nativeAudits.size < NATIVE_AUDIT_CAPACITY) nativeAudits.addLast(decision)
-        else missedNativeAudits += 1
+        nativeAudits.addLast(decision)
         if (!nativeAuditScheduled) {
             nativeAuditScheduled = true
             handler.post(nativeAuditRetry)
@@ -237,18 +247,16 @@ class NetworkGuard private constructor(
                 audit.record(nativeAudits.first())
                 nativeAudits.removeFirst()
             }
-            if (missedNativeAudits > 0L) {
-                audit.record(NetworkDecision(
-                    epoch.toString(), "native-overflow-$missedNativeAudits", null, "navigation", null, null,
-                    false, "audit-overflow", 0,
-                ))
-                missedNativeAudits = 0
-            }
             nativeAuditScheduled = false
         } catch (_: RuntimeException) {
-            if (mode != "stopped") stop().accept({}, {})
             handler.postDelayed(nativeAuditRetry, NATIVE_AUDIT_RETRY_MS)
+            if (mode != "stopped") retireSession()
         }
+    }
+
+    private fun retireSession() {
+        val close = onGuardFailure
+        if (close != null) close() else stop().accept({}, {})
     }
 
     companion object {
@@ -256,7 +264,6 @@ class NetworkGuard private constructor(
         private const val EXTENSION_ID = "network-guard@lemma.invalid"
         private const val ASSET_ROOT = "resource://android/assets/lemma-guard/"
         private const val CONFIGURATION_MS = 5_000L
-        private const val NATIVE_AUDIT_CAPACITY = 256
         private const val NATIVE_AUDIT_RETRY_MS = 250L
         private val REQUEST_ID = Regex("[0-9]{1,15}")
         private val METHOD = Regex("[A-Z]{1,16}")
