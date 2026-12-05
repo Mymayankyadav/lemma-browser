@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.agent.approval
 
+import org.lemma.browser.rules.PasskeyRequirement
 import java.security.AlgorithmParameters
 import java.security.GeneralSecurityException
 import java.security.PublicKey
@@ -112,9 +113,13 @@ class ApprovalAuthority(
         }
     }
 
-    /** Call immediately before the effect with a summary rebuilt from the current, trusted action. */
+    /** Rebuild the summary and evaluate the live rule immediately before the trusted effect. */
     @Synchronized
-    fun verifyAndConsume(approval: SignedApproval, current: ApprovalSummary): Boolean {
+    fun verifyAndConsume(
+        approval: SignedApproval,
+        current: ApprovalSummary,
+        currentRequirement: () -> PasskeyRequirement?,
+    ): Boolean {
         val frame = approval.frame
         val now = clock.millis()
         retireExpired(now, monotonicMillis())
@@ -124,7 +129,9 @@ class ApprovalAuthority(
         if (frame.summary.digest != current.digest || !current.isCodeCurrent(now)) return false
         val verified = try {
             val key = enrolledPublicKey() ?: return false
-            verifier.verify(frame, approval.signature, key)
+            val enrollment = key.encoded?.copyOf() ?: return false
+            verifier.verify(frame, approval.signature, key) && current.matches(currentRequirement()) &&
+                enrolledPublicKey()?.encoded?.contentEquals(enrollment) == true
         } catch (_: RuntimeException) {
             false
         }

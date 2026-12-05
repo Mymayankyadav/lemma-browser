@@ -3,6 +3,7 @@ package org.lemma.browser.agent.approval
 
 import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.StepRunner
+import org.lemma.browser.rules.PasskeyRequirement
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 
@@ -15,7 +16,7 @@ sealed interface PasskeyReply {
 }
 
 /** One native sheet, owned by the Drive UI thread. The caller must verify its reply at the effect boundary. */
-class PasskeyPrompt(
+class PasskeyPrompt private constructor(
     val summary: ApprovalSummary,
     private val authority: ApprovalAuthority,
     private val scheduler: DriveScheduler,
@@ -94,5 +95,15 @@ class PasskeyPrompt(
         }
         if (reply.isDone) return
         reply.complete(outcome)
+    }
+
+    companion object {
+        /** A blocked rule or a requirement for another action, origin, or summary leaves the step blocked. */
+        fun open(
+            summary: ApprovalSummary,
+            requirement: PasskeyRequirement?,
+            authority: ApprovalAuthority,
+            scheduler: DriveScheduler,
+        ): PasskeyPrompt? = if (summary.matches(requirement)) PasskeyPrompt(summary, authority, scheduler) else null
     }
 }

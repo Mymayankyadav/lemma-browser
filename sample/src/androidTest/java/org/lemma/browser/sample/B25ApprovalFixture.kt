@@ -16,6 +16,10 @@ import org.lemma.browser.agent.approval.*
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.rules.Origin
+import org.lemma.browser.rules.Preset
+import org.lemma.browser.rules.RuleDefaults
+import org.lemma.browser.rules.RuleEngine
+import org.lemma.browser.rules.RuleRequest
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
@@ -37,6 +41,15 @@ internal object B25ApprovalFixture {
                 frames.add(frame)
                 CompletableFuture.completedFuture(null)
             }, { null }, clock = Clock.fixed(Instant.ofEpochMilli(wall), ZoneOffset.UTC))
+            val defaults = RuleDefaults.bundled()
+            val engine = RuleEngine(defaults, passkeyEnabled = true)
+            val origin = checkNotNull(Origin.parse("https://general.fixture.invalid"))
+            fun requirement(summary: ApprovalSummary) = engine.evaluateStep(
+                RuleRequest("fixture-owner", "fixture-phone", summary.sessionId, defaults.revision, origin,
+                    summary.details.action, Preset.STANDARD), summary.bytes(),
+            ).passkey
+            fun offer(summary: ApprovalSummary, proofAuthority: ApprovalAuthority = authority) =
+                checkNotNull(PasskeyPrompt.open(summary, requirement(summary), proofAuthority, scheduler))
             val chrome = DriveChrome(activity, palette, scheduler, {}, {}, {}, { _, _ -> false },
                 { CompletableFuture.completedFuture(null) }, { CompletableFuture.completedFuture(null) })
             chrome.setBrowserView(View(activity).apply {
@@ -62,12 +75,12 @@ internal object B25ApprovalFixture {
             val task = "Complete the fixture task"
             val waiting = DriveState(DriveMode.WAITING_FOR_YOU)
             for ((details, expectedLabels) in variants) {
-                val summary = ApprovalSummary("session-1", "step-1", "t1", checkNotNull(Origin.parse("https://shop.fixture.invalid")),
+                val summary = ApprovalSummary("session-1", "step-1", "t1", origin,
                     ElementRef("123-456-789:1", "e1"), details,
                     requestCommitment = if (details is ApprovalDetails.AccountChange) {
                         ApprovalRequestCommitment.Binder().commit("setting=recovery&value=fixture".encodeToByteArray())
                     } else null)
-                val prompt = PasskeyPrompt(summary, authority, scheduler)
+                val prompt = offer(summary)
                 val result = prompt.result.toCompletableFuture()
                 chrome.update(waiting, "Claude", task, 1_800_000L, prompt)
                 val fill = details is ApprovalDetails.Code || details is ApprovalDetails.Password
@@ -85,7 +98,7 @@ internal object B25ApprovalFixture {
                 screenshotHas(chrome, palette.surfaceOverlay, palette.surfaceRaised, palette.actionBg)
                 check(approve.width > 0 && approve.height >= (48 * chrome.resources.displayMetrics.density).roundToInt())
                 check(approve.createAccessibilityNodeInfo().isClickable && approve.isEnabled)
-                check(approve.contentDescription.contains("shop.fixture.invalid"))
+                check(approve.contentDescription.contains("general.fixture.invalid"))
                 check(chrome.descendants().filterIsInstance<TextView>().any { it.text.toString() == task })
                 val labels = chrome.descendants().map { it.createAccessibilityNodeInfo().contentDescription.toString() }.toSet()
                 check(labels.containsAll(expectedLabels)) { "${details.action.wireName} missing ${expectedLabels - labels}" }
@@ -106,9 +119,8 @@ internal object B25ApprovalFixture {
                     check(result.getNow(null) == PasskeyReply.YourTurn && frames.size == before)
                 }
             }
-            val pending = PasskeyPrompt(ApprovalSummary("session-1", "step-2", "t1",
-                checkNotNull(Origin.parse("https://shop.fixture.invalid")), ElementRef("123-456-789:1", "e2"),
-                ApprovalDetails.Password), authority, scheduler)
+            val pending = offer(ApprovalSummary("session-1", "step-2", "t1", origin,
+                ElementRef("123-456-789:1", "e2"), ApprovalDetails.Password))
             chrome.update(waiting, "Claude", task, 1_800_000L, pending)
             scheduler.advance(400)
             val stale = chrome.buttonStartingWith("Fill with passkey")
@@ -127,7 +139,7 @@ internal object B25ApprovalFixture {
                 }
                 CompletableFuture.completedFuture(signature)
             }, { key.public })
-            val pendingBack = PasskeyPrompt(pending.summary, signedAuthority, scheduler)
+            val pendingBack = offer(pending.summary, signedAuthority)
             chrome.update(waiting, "Claude", task, 1_800_000L, pendingBack)
             check(pending.result.toCompletableFuture().getNow(null) == PasskeyReply.Blocked)
             check(chrome.dismissSheet() && !pendingBack.result.toCompletableFuture().isDone)
@@ -136,9 +148,9 @@ internal object B25ApprovalFixture {
             val signed = pendingBack.result.toCompletableFuture().getNow(null) as PasskeyReply.Signed
             check(P256ApprovalVerifier.verify(signed.approval.frame, signed.approval.signature, key.public))
             check(chrome.dismissSheet())
-            check(!signedAuthority.verifyAndConsume(signed.approval, pendingBack.summary))
+            check(!signedAuthority.verifyAndConsume(signed.approval, pendingBack.summary) { requirement(pendingBack.summary) })
 
-            val detaching = PasskeyPrompt(pending.summary, authority, scheduler)
+            val detaching = offer(pending.summary)
             chrome.update(waiting, "Claude", task, 1_800_000L, detaching)
             activity.setContentView(View(activity))
             check(detaching.result.toCompletableFuture().getNow(null) == PasskeyReply.Blocked)

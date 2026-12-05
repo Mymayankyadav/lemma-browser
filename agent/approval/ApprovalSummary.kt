@@ -2,29 +2,21 @@
 package org.lemma.browser.agent.approval
 
 import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Origin
+import org.lemma.browser.rules.PasskeyRequirement
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Collections
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-enum class ApprovalAction(val wireName: String) {
-    ORDER("order"),
-    SEND("send"),
-    ACCOUNT_CREATE("account.create"),
-    ACCOUNT_CHANGE("account.change"),
-    DELETE("delete"),
-    FILL_CODE("secret.fill.code"),
-    FILL_PASSWORD("secret.fill.password"),
-}
-
 /** Only reviewable data crosses into the approval sheet. Code digits and passwords have no representation. */
-sealed class ApprovalDetails(val action: ApprovalAction) {
+sealed class ApprovalDetails(val action: ActionClass) {
     internal abstract fun json(): Map<String, Any>
 
     class Order(items: List<String>, val total: String, val paymentLabel: String, val deliveryLabel: String) :
-        ApprovalDetails(ApprovalAction.ORDER) {
+        ApprovalDetails(ActionClass.ORDER) {
         val items = reviewList(items)
 
         init {
@@ -38,7 +30,7 @@ sealed class ApprovalDetails(val action: ApprovalAction) {
     }
 
     class Send(to: List<String>, cc: List<String>, bcc: List<String>, val subject: String, body: String) :
-        ApprovalDetails(ApprovalAction.SEND) {
+        ApprovalDetails(ActionClass.SEND) {
         val to = reviewList(to, allowEmpty = true)
         val cc = reviewList(cc, allowEmpty = true)
         val bcc = reviewList(bcc, allowEmpty = true)
@@ -57,13 +49,13 @@ sealed class ApprovalDetails(val action: ApprovalAction) {
             "firstLines" to firstLines, "subject" to subject, "to" to to)
     }
 
-    class AccountCreate(val account: String) : ApprovalDetails(ApprovalAction.ACCOUNT_CREATE) {
+    class AccountCreate(val account: String) : ApprovalDetails(ActionClass.ACCOUNT_CREATE) {
         init { reviewText(account) }
         override fun json() = mapOf("account" to account)
     }
 
     class AccountChange private constructor(val setting: String, val value: String?) :
-        ApprovalDetails(ApprovalAction.ACCOUNT_CHANGE) {
+        ApprovalDetails(ActionClass.ACCOUNT_CHANGE) {
         init {
             reviewText(setting)
             if (value != null) reviewText(value, allowEmpty = true)
@@ -78,12 +70,12 @@ sealed class ApprovalDetails(val action: ApprovalAction) {
         }
     }
 
-    class Delete(objects: List<String>) : ApprovalDetails(ApprovalAction.DELETE) {
+    class Delete(objects: List<String>) : ApprovalDetails(ActionClass.DELETE) {
         val objects = reviewList(objects)
         override fun json() = mapOf("objects" to objects)
     }
 
-    class Code(val sender: String, val receivedAtMs: Long) : ApprovalDetails(ApprovalAction.FILL_CODE) {
+    class Code(val sender: String, val receivedAtMs: Long) : ApprovalDetails(ActionClass.SECRET_FILL_CODE) {
         init {
             reviewText(sender, limit = 160)
             require(receivedAtMs in 0..MAX_FRAME_TIME_MS - VALIDITY_MS)
@@ -94,7 +86,7 @@ sealed class ApprovalDetails(val action: ApprovalAction) {
         companion object { const val VALIDITY_MS = 600_000L }
     }
 
-    data object Password : ApprovalDetails(ApprovalAction.FILL_PASSWORD) {
+    data object Password : ApprovalDetails(ActionClass.SECRET_FILL_PASSWORD) {
         override fun json() = emptyMap<String, Any>()
     }
 }
@@ -128,7 +120,12 @@ class ApprovalSummary(
     val canonicalJson: String = canonicalJson(json)
     val digest: String = sha256(canonicalJson)
 
+    fun bytes(): ByteArray = canonicalJson.toByteArray(Charsets.UTF_8)
+
     internal fun json() = json
+
+    internal fun matches(requirement: PasskeyRequirement?): Boolean = requirement != null &&
+        requirement.action == details.action && requirement.origin == origin && requirement.stepSummaryDigest == digest
 
     private companion object {
         val identity = Regex("[a-zA-Z0-9_-]{1,64}")

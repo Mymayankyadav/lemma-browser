@@ -6,7 +6,13 @@ import org.junit.Test
 import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.approval.*
+import org.lemma.browser.rules.ActionClass
+import org.lemma.browser.rules.Decision
 import org.lemma.browser.rules.Origin
+import org.lemma.browser.rules.Preset
+import org.lemma.browser.rules.RuleDefaults
+import org.lemma.browser.rules.RuleEngine
+import org.lemma.browser.rules.RuleRequest
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -22,13 +28,17 @@ import java.util.Base64
 import java.util.concurrent.CompletableFuture
 
 class B25ApprovalTest {
+    private val defaults = RuleDefaults.bundled()
+    private val engine = RuleEngine(defaults, passkeyEnabled = true)
+
     @Test fun canonicalOrderAndCodeVectorsVerifyWithTheEnrolledKey() {
         val vectorTime = 1796490000123L
         val order = ApprovalDetails.Order(listOf("2 × Travel mug", "Notebook \"A6\""), "₹1,234.50", "UPI", "Home")
         val code = ApprovalDetails.Code("VM-FIXTURE", 1796490000000)
+        val vectorOrigin = "https://checkout.fixture.invalid"
         val vectors = mapOf(
-            "order" to ApprovalFrame(summary(order), "00112233445566778899aabbccddeeff", vectorTime),
-            "code" to ApprovalFrame(summary(code), "ffeeddccbbaa99887766554433221100", vectorTime),
+            "order" to ApprovalFrame(summary(order, origin = vectorOrigin), "00112233445566778899aabbccddeeff", vectorTime),
+            "code" to ApprovalFrame(summary(code, origin = vectorOrigin), "ffeeddccbbaa99887766554433221100", vectorTime),
         )
         val key = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(base64("public-key.der.base64")))
         for ((name, frame) in vectors) {
@@ -36,6 +46,50 @@ class B25ApprovalTest {
             assertEquals(vectorTime + 60_000L, frame.expiresAtMs)
             assertTrue(P256ApprovalVerifier.verify(frame, ApprovalSignature(base64("$name.sig.base64")), key))
         }
+    }
+
+    @Test fun b22PolicyMustBindTheSameActionOriginAndSummaryAtTheSheet() {
+        val step = order("₹320.00")
+        val clock = ApprovalClock()
+        val signer = TestApprovalSigner()
+        val authority = authority(clock, signer)
+        val eligible = policy(step)
+        assertEquals(Decision.PASSKEY, eligible.decision)
+        assertEquals(step.digest, eligible.passkey?.stepSummaryDigest)
+        assertNotNull(PasskeyPrompt.open(step, eligible.passkey, authority, clock))
+
+        val mismatchedRules = listOf(
+            policy(step, action = ActionClass.SEND),
+            policy(step, origin = checkNotNull(Origin.parse("https://transaction.fixture.invalid"))),
+            policy(order("₹321.00")),
+        )
+        for (mismatch in mismatchedRules) {
+            assertEquals(Decision.PASSKEY, mismatch.decision)
+            assertNull(PasskeyPrompt.open(step, mismatch.passkey, authority, clock))
+        }
+        val disabled = RuleEngine(defaults).evaluateStep(request(step), step.bytes())
+        assertEquals(Decision.BLOCKED, disabled.decision)
+        assertNull(PasskeyPrompt.open(step, disabled.passkey, authority, clock))
+        assertTrue(signer.frames.isEmpty())
+    }
+
+    @Test fun policyRevokedDuringVerificationStopsASignedStep() {
+        val step = order("₹320.00")
+        val clock = ApprovalClock()
+        val signer = TestApprovalSigner()
+        var preset = Preset.STANDARD
+        val authority = ApprovalAuthority(signer, { signer.publicKey }, { frame, signature, key ->
+            preset = Preset.READ_ONLY
+            P256ApprovalVerifier.verify(frame, signature, key)
+        }, clock, clock::nowMillis)
+        val prompt = openPrompt(step, authority, clock)
+        clock.advance(400)
+        assertTrue(prompt.choose(PasskeyChoice.APPROVE))
+        val signed = prompt.result.toCompletableFuture().join() as PasskeyReply.Signed
+        assertFalse(authority.verifyAndConsume(signed.approval, step) {
+            engine.evaluateStep(request(step).copy(preset = preset), step.bytes()).passkey
+        })
+        assertFalse(authority.verifyWithCurrentPolicy(signed.approval, step))
     }
 
     @Test fun totalRecipientAndElementTamperingCannotAuthorizeAnEffect() {
@@ -52,12 +106,12 @@ class B25ApprovalTest {
         val authority = authority(clock, signer)
         for ((signed, changed) in mutations) {
             val approval = authority.requestSignature(signed).toCompletableFuture().join()!!
-            assertFalse(authority.verifyAndConsume(approval, changed))
-            assertFalse(authority.verifyAndConsume(approval, signed))
+            assertFalse(authority.verifyWithCurrentPolicy(approval, changed))
+            assertFalse(authority.verifyWithCurrentPolicy(approval, signed))
         }
         val approval = authority.requestSignature(originalOrder).toCompletableFuture().join()!!
-        assertTrue(authority.verifyAndConsume(approval, originalOrder))
-        assertFalse(authority.verifyAndConsume(approval, originalOrder))
+        assertTrue(authority.verifyWithCurrentPolicy(approval, originalOrder))
+        assertFalse(authority.verifyWithCurrentPolicy(approval, originalOrder))
     }
 
     @Test fun aP256SignatureFromAFormerKeyCannotAuthorizeTheStep() {
@@ -67,9 +121,28 @@ class B25ApprovalTest {
         val authority = ApprovalAuthority(signer, { currentKey }, clock = clock, monotonicMillis = clock::nowMillis)
         val step = order("₹320.00")
         val reply = authority.requestSignature(step).toCompletableFuture().join()!!
-        assertFalse(authority.verifyAndConsume(reply, step))
+        assertFalse(authority.verifyWithCurrentPolicy(reply, step))
         val counterfeit = SignedApproval(reply.frame, TestApprovalSigner().sign(reply.frame).join()!!)
         assertFalse(P256ApprovalVerifier.verify(counterfeit.frame, counterfeit.signature, currentKey))
+    }
+
+    @Test fun anEnrollmentChangeDuringVerificationRevokesTheApproval() {
+        val clock = ApprovalClock()
+        val signer = TestApprovalSigner()
+        val replacement = TestApprovalSigner().publicKey
+        var enrolled: PublicKey? = signer.publicKey
+        val authority = ApprovalAuthority(signer, { enrolled }, clock = clock, monotonicMillis = clock::nowMillis)
+        val step = order("₹320.00")
+        for (newKey in listOf(replacement, null)) {
+            enrolled = signer.publicKey
+            val signed = authority.requestSignature(step).toCompletableFuture().join()!!
+            assertFalse(authority.verifyAndConsume(signed, step) {
+                enrolled = newKey
+                policy(step).passkey
+            })
+            enrolled = signer.publicKey
+            assertFalse(authority.verifyWithCurrentPolicy(signed, step))
+        }
     }
 
     @Test fun expiredApprovalsAreRefusedAtSixtySecondsEvenIfTheWallClockSlows() {
@@ -79,15 +152,15 @@ class B25ApprovalTest {
         val step = order("₹320.00")
         val valid = authority.requestSignature(step).toCompletableFuture().join()!!
         clock.advance(59_999)
-        assertTrue(authority.verifyAndConsume(valid, step))
+        assertTrue(authority.verifyWithCurrentPolicy(valid, step))
         val expired = authority.requestSignature(step).toCompletableFuture().join()!!
         clock.advance(60_000)
-        assertFalse(authority.verifyAndConsume(expired, step))
+        assertFalse(authority.verifyWithCurrentPolicy(expired, step))
         val wallTime = clock.millis()
         val stalled = authority.requestSignature(step).toCompletableFuture().join()!!
         clock.advance(60_000)
         clock.wall = wallTime + 500
-        assertFalse(authority.verifyAndConsume(stalled, step))
+        assertFalse(authority.verifyWithCurrentPolicy(stalled, step))
     }
 
     @Test fun expirationDuringVerificationStillRefusesTheEffect() {
@@ -102,11 +175,11 @@ class B25ApprovalTest {
         val order = order("₹320.00")
         val pendingOrder = authority.requestSignature(order).toCompletableFuture().join()!!
         clock.advance(59_999)
-        assertFalse(authority.verifyAndConsume(pendingOrder, order))
+        assertFalse(authority.verifyWithCurrentPolicy(pendingOrder, order))
 
         val code = summary(ApprovalDetails.Code("Fixture", clock.millis() - 599_999L))
         val pendingCode = authority.requestSignature(code).toCompletableFuture().join()!!
-        assertFalse(authority.verifyAndConsume(pendingCode, code))
+        assertFalse(authority.verifyWithCurrentPolicy(pendingCode, code))
     }
 
     @Test fun aMaskedValueNeedsACommitmentToTheExactPendingRequest() {
@@ -120,7 +193,7 @@ class B25ApprovalTest {
         val signer = TestApprovalSigner()
         val authority = authority(ApprovalClock(), signer)
         val approval = authority.requestSignature(reviewed).toCompletableFuture().join()!!
-        assertFalse(authority.verifyAndConsume(approval, changed))
+        assertFalse(authority.verifyWithCurrentPolicy(approval, changed))
         assertFalse(approval.frame.canonicalJson.contains("address=one"))
     }
 
@@ -128,7 +201,7 @@ class B25ApprovalTest {
         val clock = ApprovalClock()
         val signer = TestApprovalSigner().apply { defer = true }
         val authority = authority(clock, signer)
-        val prompt = PasskeyPrompt(order("₹320.00"), authority, clock)
+        val prompt = openPrompt(order("₹320.00"), authority, clock)
         val reply = prompt.result.toCompletableFuture()
         clock.advance(399)
         PasskeyChoice.entries.forEach { assertFalse(prompt.choose(it)) }
@@ -142,7 +215,7 @@ class B25ApprovalTest {
         clock.advance(1)
         assertEquals(PasskeyReply.Blocked, reply.join())
         val approval = signer.completePending()
-        assertFalse(authority.verifyAndConsume(approval, prompt.summary))
+        assertFalse(authority.verifyWithCurrentPolicy(approval, prompt.summary))
     }
 
     @Test fun removingOrTimingOutTheSheetRetiresAnUnusedSignature() {
@@ -151,19 +224,19 @@ class B25ApprovalTest {
         val authority = authority(clock, signer)
         val step = order("₹320.00")
 
-        val canceled = PasskeyPrompt(step, authority, clock)
+        val canceled = openPrompt(step, authority, clock)
         clock.advance(400)
         assertTrue(canceled.choose(PasskeyChoice.APPROVE))
         val ready = canceled.result.toCompletableFuture().join() as PasskeyReply.Signed
         assertTrue(canceled.choose(PasskeyChoice.BLOCK))
-        assertFalse(authority.verifyAndConsume(ready.approval, step))
+        assertFalse(authority.verifyWithCurrentPolicy(ready.approval, step))
 
-        val timedOut = PasskeyPrompt(step, authority, clock)
+        val timedOut = openPrompt(step, authority, clock)
         clock.advance(119_999)
         assertTrue(timedOut.choose(PasskeyChoice.APPROVE))
         val issuedBeforeDeadline = timedOut.result.toCompletableFuture().join() as PasskeyReply.Signed
         clock.advance(1)
-        assertFalse(authority.verifyAndConsume(issuedBeforeDeadline.approval, step))
+        assertFalse(authority.verifyWithCurrentPolicy(issuedBeforeDeadline.approval, step))
     }
 
     @Test fun sheetTimeoutDuringVerificationWinsAtTheEffectBoundary() {
@@ -174,22 +247,22 @@ class B25ApprovalTest {
             P256ApprovalVerifier.verify(frame, signature, key)
         }, clock, clock::nowMillis)
         val step = order("₹320.00")
-        val prompt = PasskeyPrompt(step, authority, clock)
+        val prompt = openPrompt(step, authority, clock)
         clock.advance(119_999)
         assertTrue(prompt.choose(PasskeyChoice.APPROVE))
         val reply = prompt.result.toCompletableFuture().join() as PasskeyReply.Signed
-        assertFalse(authority.verifyAndConsume(reply.approval, step))
+        assertFalse(authority.verifyWithCurrentPolicy(reply.approval, step))
     }
 
     @Test fun manualAndBlockedChoicesNeverAskForASignature() {
         val clock = ApprovalClock()
         val signer = TestApprovalSigner()
         val authority = authority(clock, signer)
-        val manual = PasskeyPrompt(summary(ApprovalDetails.Password), authority, clock)
+        val manual = openPrompt(summary(ApprovalDetails.Password), authority, clock)
         clock.advance(400)
         assertTrue(manual.choose(PasskeyChoice.YOUR_TURN))
         assertEquals(PasskeyReply.YourTurn, manual.result.toCompletableFuture().join())
-        val blocked = PasskeyPrompt(order("₹320.00"), authority, clock)
+        val blocked = openPrompt(order("₹320.00"), authority, clock)
         clock.advance(400)
         assertTrue(blocked.choose(PasskeyChoice.BLOCK))
         assertEquals(PasskeyReply.Blocked, blocked.result.toCompletableFuture().join())
@@ -200,16 +273,16 @@ class B25ApprovalTest {
         val clock = ApprovalClock()
         val signer = TestApprovalSigner().apply { defer = true }
         val authority = authority(clock, signer)
-        val expired = PasskeyPrompt(summary(ApprovalDetails.Code("Fixture", clock.millis() - 599_599L)), authority, clock)
+        val expired = openPrompt(summary(ApprovalDetails.Code("Fixture", clock.millis() - 599_599L)), authority, clock)
         clock.advance(400)
         assertEquals(1L, expired.codeTimeLeftMs())
         assertTrue(expired.choose(PasskeyChoice.APPROVE))
         clock.advance(1)
         val approval = signer.completePending()
         assertEquals(PasskeyReply.Blocked, expired.result.toCompletableFuture().join())
-        assertFalse(authority.verifyAndConsume(approval, expired.summary))
+        assertFalse(authority.verifyWithCurrentPolicy(approval, expired.summary))
 
-        val canceled = PasskeyPrompt(summary(ApprovalDetails.Password), authority, clock)
+        val canceled = openPrompt(summary(ApprovalDetails.Password), authority, clock)
         clock.advance(400)
         assertTrue(canceled.choose(PasskeyChoice.APPROVE))
         signer.cancelPending()
@@ -235,10 +308,25 @@ class B25ApprovalTest {
     private fun order(total: String) = summary(ApprovalDetails.Order(listOf("Fixture mug"), total, "UPI", "Home"))
     private fun send(to: String) = summary(ApprovalDetails.Send(listOf(to), emptyList(), emptyList(), "Hello", "Body"))
 
-    private fun summary(details: ApprovalDetails, ref: String = "e17", request: ApprovalRequestCommitment? = null) = ApprovalSummary(
-        "session-1", "step-9", "t1", checkNotNull(Origin.parse("https://checkout.fixture.invalid")),
-        ElementRef("123-456-789:4", ref), details, request,
-    )
+    private fun summary(
+        details: ApprovalDetails,
+        ref: String = "e17",
+        request: ApprovalRequestCommitment? = null,
+        origin: String = "https://general.fixture.invalid",
+    ) = ApprovalSummary("session-1", "step-9", "t1", checkNotNull(Origin.parse(origin)),
+        ElementRef("123-456-789:4", ref), details, request)
+
+    private fun request(step: ApprovalSummary) = RuleRequest("fixture-owner", "fixture-phone", step.sessionId,
+        defaults.revision, step.origin, step.details.action, Preset.STANDARD)
+
+    private fun policy(step: ApprovalSummary, action: ActionClass = step.details.action, origin: Origin = step.origin) =
+        engine.evaluateStep(request(step).copy(action = action, origin = origin), step.bytes())
+
+    private fun openPrompt(step: ApprovalSummary, authority: ApprovalAuthority, scheduler: DriveScheduler) =
+        checkNotNull(PasskeyPrompt.open(step, policy(step).passkey, authority, scheduler))
+
+    private fun ApprovalAuthority.verifyWithCurrentPolicy(approval: SignedApproval, step: ApprovalSummary) =
+        verifyAndConsume(approval, step) { policy(step).passkey }
 
     private fun bind(data: String) = ApprovalRequestCommitment.Binder().commit(data.encodeToByteArray())
 
