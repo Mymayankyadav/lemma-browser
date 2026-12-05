@@ -53,10 +53,11 @@ public final class FixtureServer {
         byte[] input = readFixture("/b3-input.html");
         byte[] probeRegressions = readFixture("/b3-probe-regressions.html");
         byte[] drive = readFixture("/bf2-input.html");
+        byte[] driveFrame = readFixture("/bf2-input-frame.html");
         byte[] approval = readFixture("/bf2-approval.html");
         var submissions = new ConcurrentHashMap<String, List<String>>();
         HttpServer server = HttpServer.create(new InetSocketAddress(HOST, port), 0);
-        server.createContext("/", exchange -> serve(exchange, catalogue, book, input, probeRegressions, drive, approval));
+        server.createContext("/", exchange -> serve(exchange, catalogue, book, input, probeRegressions, drive, driveFrame, approval));
         server.createContext("/bf2-approval/", exchange -> captureApproval(exchange, submissions));
         server.start();
         return server;
@@ -72,7 +73,7 @@ public final class FixtureServer {
     }
 
     private static void serve(HttpExchange exchange, byte[] catalogue, byte[] book, byte[] input,
-        byte[] probeRegressions, byte[] drive, byte[] approval) throws IOException {
+        byte[] probeRegressions, byte[] drive, byte[] driveFrame, byte[] approval) throws IOException {
         try (exchange) {
             if (!exchange.getRequestMethod().equals("GET")) {
                 exchange.getResponseHeaders().set("Allow", "GET");
@@ -87,6 +88,7 @@ public final class FixtureServer {
                 case "/b3-input.html" -> send(exchange, HTML, input);
                 case "/b3-probe-regressions.html" -> send(exchange, HTML, probeRegressions);
                 case "/bf2-input.html" -> send(exchange, HTML, drive);
+                case "/bf2-input-frame.html" -> send(exchange, HTML, driveFrame);
                 case "/bf2-approval.html" -> send(exchange, HTML, approval);
                 case "/bf2-hold.html" -> {
                     try {

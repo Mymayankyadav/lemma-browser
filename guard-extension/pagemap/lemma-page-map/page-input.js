@@ -4,6 +4,7 @@
 const lemmaPageInput = (() => {
   const map = lemmaPageMap;
   const EDITOR_SETTLE_MS = 400;
+  const EMBEDDED_SURFACE = 'iframe,frame,object,embed';
   let preparation;
   let serial = 0;
 
@@ -14,20 +15,88 @@ const lemmaPageInput = (() => {
     preparation = null;
   }
 
+  function isolateEmbeddedInput(frames, docs, reject) {
+    const route = new Map(frames.map((frame, index) => [frame, docs[index + 1]]));
+    const inert = new Set();
+    const observed = new WeakSet();
+    const listeners = new AbortController();
+    const options = { subtree: true, childList: true, attributes: true, attributeFilter: ['inert', 'src', 'srcdoc', 'sandbox'] };
+
+    function quarantine(element) {
+      if (route.has(element)) {
+        if (element.contentDocument === route.get(element)) return;
+        route.delete(element);
+        reject();
+      }
+      if (!element.inert) {
+        inert.add(element);
+        element.inert = true;
+      }
+    }
+
+    function scan(root) {
+      const inspect = element => {
+        if (element.matches(EMBEDDED_SURFACE)) quarantine(element);
+        const shadow = pagePrivacy.shadowTree(element);
+        if (shadow && !observed.has(shadow)) scan(shadow);
+      };
+      if (root.nodeType === Node.ELEMENT_NODE) inspect(root);
+      else {
+        observer.observe(root, options);
+        observed.add(root);
+      }
+      for (const element of root.querySelectorAll('*')) inspect(element);
+    }
+
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        if (record.type === 'attributes' && record.target.matches(EMBEDDED_SURFACE)) {
+          if (record.attributeName !== 'inert' && route.delete(record.target)) reject();
+          quarantine(record.target);
+        }
+        for (const node of record.addedNodes) if (node.nodeType === Node.ELEMENT_NODE && node.isConnected) scan(node);
+      }
+    });
+    const restore = () => {
+      observer.disconnect();
+      listeners.abort();
+      for (const element of inert) element.inert = false;
+      inert.clear();
+    };
+    try {
+      for (const doc of docs) scan(doc);
+      for (const [frame, doc] of route) {
+        doc.defaultView.addEventListener('pagehide', event => {
+          if (!event.isTrusted) return;
+          route.delete(frame);
+          reject();
+          quarantine(frame);
+        }, { signal: listeners.signal });
+      }
+    } catch (error) {
+      restore();
+      throw error;
+    }
+    return restore;
+  }
+
   function fence(active, proof) {
     const owner = pagePrivacy.ownerDocument(active.item.node);
     const docs = [document];
     for (const frame of active.item.frames) docs.push(frame.contentDocument);
-    if (docs.some(doc => !doc?.lemmaInputBoundary)) return false;
+    if (!document.lemmaInputBoundary || docs.some(doc => !doc)) return false;
     const reject = () => { active.gestureRevoked = true; };
-    active.disarm = document.lemmaInputBoundary.arm((event, doc) => {
+    // Embedded documents get their own event path. Only the verified route may
+    // receive input while the gesture is armed, including during frame creation.
+    const restoreFrames = isolateEmbeddedInput(active.item.frames, docs, reject);
+    const clearBoundary = document.lemmaInputBoundary.arm((path, doc) => {
       if (active.gestureRevoked || doc !== owner) return false;
       const item = map.currentTarget(active.options.ref, active.options.snapshot);
       if (item?.node !== active.item.node) return false;
       const view = map.viewport();
       const rect = map.viewportRect(item.node, item.frames, view);
       if (!rect || rect.some((value, index) => value !== proof.rect[index]) || !validHit(item, rect, view)) return false;
-      for (const member of event.composedPath()) {
+      for (const member of path) {
         if (member === item.node) return true;
         if (member.nodeType === Node.ELEMENT_NODE && member.matches(
           'a[href],button,input,select,textarea,summary,[contenteditable],[role="button"],[role="link"],' +
@@ -35,7 +104,25 @@ const lemmaPageInput = (() => {
       }
       return false;
     }, reject);
+    const deadline = setTimeout(() => {
+      reject();
+      active.disarm();
+    }, 3_000);
+    active.disarm = () => {
+      clearTimeout(deadline);
+      clearBoundary();
+      restoreFrames();
+    };
     return true;
+  }
+
+  function routeReady(ticket) {
+    const active = preparation;
+    if (!active || active.ticket !== ticket || active.gestureRevoked) return false;
+    if (!active.item.frames.length) return true;
+    if (!document.lemmaInputBoundary.canRelay) return false;
+    const frames = active.item.frames.map(frame => browser.runtime.getFrameId(frame));
+    return browser.runtime.sendMessage({ type: 'lemma-input-route-ready', frames });
   }
 
   function formControls(node) {
@@ -346,5 +433,5 @@ const lemmaPageInput = (() => {
     }
     return null;
   }
-  return { handle, retire: clear };
+  return { handle, retire: clear, routeReady };
 })();

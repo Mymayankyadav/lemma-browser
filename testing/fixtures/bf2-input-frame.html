@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><title>Owned input frame</title>
+<style>body { margin: 0; font: 16px system-ui } button { min-height: 32px }</style>
+<button>Activate framed control</button> <span>Frame clicks 0</span>
+<script>
+  let clicks = 0;
+  document.querySelector('button').addEventListener('click', event => {
+    if (event.isTrusted) document.querySelector('span').textContent = 'Frame clicks ' + (++clicks);
+  });
+</script>

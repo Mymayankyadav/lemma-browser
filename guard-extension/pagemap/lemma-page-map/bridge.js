@@ -30,6 +30,11 @@ function connectLemmaPage() {
               .catch(() => {});
           } else port.postMessage({ ...event, document: location.href });
         });
+        if (operation === 'input-validate' && data && !data.already) {
+          // Give Gecko a paint after the embedded hit-test surfaces were disabled.
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          data = await lemmaPageInput.routeReady(options.ticket) ? lemmaPageInput.handle('input-hit', options) : null;
+        }
       }
       else return;
       if (shown && lemmaNativePort === port) port.postMessage({ request, ok: true, data, document: location.href });
@@ -40,6 +45,7 @@ function connectLemmaPage() {
   port.onDisconnect.addListener(() => {
     if (lemmaNativePort !== port) return;
     lemmaPageCapture.clear();
+    lemmaPageInput.retire();
     lemmaNativePort = null;
     if (shown && canRetry) {
       canRetry = false;

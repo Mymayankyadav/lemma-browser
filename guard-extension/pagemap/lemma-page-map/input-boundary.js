@@ -1,37 +1,80 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// Register at document_start. Every same-origin frame consults the top document's
-// isolated gate, including a sibling frame that moves into the hit after validation.
+// Install before page listeners. Only the top extension context can arm input.
 (() => {
   let active;
   const types = ['pointerdown', 'pointermove', 'pointerup', 'touchstart', 'touchmove', 'touchend',
     'mousedown', 'mouseup', 'click', 'auxclick', 'dblclick', 'contextmenu'];
+  const relayName = 'lemmaFilterNativeInput';
+  const inTop = window === window.top;
+  const eventPath = Event.prototype.composedPath;
+  const currentTarget = Object.getOwnPropertyDescriptor(Event.prototype, 'currentTarget').get;
+
+  function filter(event) {
+    if (!active) return;
+    let path, owner;
+    try {
+      path = eventPath.call(event);
+      if (!event.isTrusted || !types.includes(event.type) || !path.length) return;
+      owner = currentTarget.call(event)?.document;
+    } catch { return; }
+    let allowed = false;
+    try { allowed = active.check(path, owner); } catch { /* Deny when the live hit cannot be verified. */ }
+    if (allowed) return;
+    Event.prototype.preventDefault.call(event);
+    Event.prototype.stopImmediatePropagation.call(event);
+    active.reject();
+  }
+
   function intercept(event) {
     if (!event.isTrusted) return;
-    let boundary;
-    try { boundary = window.top.document.lemmaInputBoundary; } catch { return; }
-    boundary?.filter(event, document);
+    if (inTop) {
+      filter(event);
+      return;
+    }
+    try {
+      const topDoc = window.top.document;
+      if (typeof exportFunction === 'function') topDoc.wrappedJSObject[relayName]?.(event.wrappedJSObject);
+      else topDoc.lemmaInputBoundary?.filter(event);
+    } catch { /* Opaque frames are made inert before a gesture is dispatched. */ }
   }
   for (const type of types) window.addEventListener(type, intercept, { capture: true, passive: false });
-  Object.defineProperty(document, 'lemmaInputBoundary', { value: Object.freeze({
-    filter(event, owner) {
-      if (!active) return;
-      let allowed = false;
-      try { allowed = active.check(event, owner); } catch { /* Deny when the live hit cannot be verified. */ }
-      if (allowed) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      active.reject();
-    },
-    arm(check, reject) {
-      const stamp = { check, reject };
-      active = stamp;
-      const clear = () => {
-        clearTimeout(timer);
-        if (active === stamp) active = null;
-      };
-      const timer = setTimeout(clear, 3_000);
-      return clear;
-    },
-  }) });
+  if (inTop) {
+    // Gecko keeps Xray expandos private to one frame's sandbox. This immutable
+    // relay can only reject a genuine event in dispatch. It exposes no gesture state.
+    let canRelay = false;
+    try {
+      if (typeof exportFunction === 'function') {
+        Object.defineProperty(document.wrappedJSObject, relayName, { value: exportFunction(filter, window) });
+        canRelay = true;
+      }
+    } catch { /* The top document can still fence its own input. */ }
+    Object.defineProperty(document, 'lemmaInputBoundary', { value: Object.freeze({
+      filter,
+      canRelay,
+      arm(check, reject) {
+        const stamp = { check, reject };
+        active = stamp;
+        return () => {
+          if (active === stamp) active = null;
+        };
+      },
+    }) });
+  } else if (typeof browser !== 'undefined') {
+    let registration;
+    function register() {
+      try {
+        const topDoc = window.top.document;
+        if (typeof topDoc.wrappedJSObject?.[relayName] !== 'function') return;
+        registration = browser.runtime.connect({ name: 'lemma-input-boundary' });
+      } catch { /* Opaque contexts have no eligible route. */ }
+    }
+    window.addEventListener('pagehide', event => {
+      if (event.isTrusted) registration?.disconnect();
+    });
+    window.addEventListener('pageshow', event => {
+      if (event.isTrusted && event.persisted) register();
+    });
+    register();
+  }
 })();

@@ -8,6 +8,7 @@ main { display: grid; gap: 8px; justify-items: start; }
 #handoff { position: fixed; bottom: 8px; left: 24px; }
 #secret { background: #ff00ff; }
 #public-swatch { width: 128px; height: 64px; background: #13982f; }
+#owned-frame { width: 250px; height: 56px; border: 0; }
 #retarget { position:fixed; right:14px; top:42%; }
 #moving-action, #wrong-action { width:126px; }
 </style>
@@ -25,6 +26,7 @@ main { display: grid; gap: 8px; justify-items: start; }
 <a id="file" download href="/bf2-download.txt">Download fixture</a>
 <p id="result">Fixture ready</p>
 <div id="public-swatch" aria-hidden="true"></div>
+<iframe id="owned-frame" src="/bf2-input-frame.html" title="Owned fixture frame"></iframe>
 </main>
 <aside id="retarget">
   <button id="moving-action">Move after pointer down</button>
