@@ -75,10 +75,15 @@ class PageMapper(
         return send(active, "input-$operation", options)
     }
 
-    internal fun thumbnail(view: GeckoView): CompletableFuture<Bitmap?> =
-        port?.let { capture(it, view) } ?: CompletableFuture.completedFuture(null)
+    internal fun crop(view: GeckoView, rect: TargetRect): CompletableFuture<Bitmap?> =
+        port?.let { capture(it, view) { mask, bitmap -> mask.crop(bitmap, rect) } }
+            ?: CompletableFuture.completedFuture(null)
 
-    private fun capture(active: WebExtension.Port, view: GeckoView): CompletableFuture<Bitmap?> =
+    private fun capture(
+        active: WebExtension.Port,
+        view: GeckoView,
+        transform: (ScreenshotMask, Bitmap) -> Bitmap? = ScreenshotMask::blur,
+    ): CompletableFuture<Bitmap?> =
         send(active, "screenshot-mask").thenCompose { before ->
             val plan = before.optJSONObject("data")
             val mask = plan?.let(ScreenshotMask::parse)
@@ -94,7 +99,7 @@ class PageMapper(
                 send(active, "screenshot-mask").thenApply { after ->
                     if (view.session === session && view.isShown &&
                         after.optJSONObject("data")?.toString() == plan.toString()
-                    ) mask.blur(bitmap) else null
+                    ) transform(mask, bitmap) else null
                 }.whenComplete { _, _ -> bitmap.recycle() }
             }
         }.exceptionally { null }

@@ -100,7 +100,8 @@ const lemmaPageInput = (() => {
     const initial = pagePrivacy.sensitive(node);
     const type = node.matches('input,button') ? node.type : node.localName;
     const role = map.roleOf(node);
-    const { secrets } = map.scan(document.documentElement, []);
+    const { secrets, redactionOverflow } = map.scan(document.documentElement, []);
+    if (redactionOverflow) return null;
     const form = submission(node, secrets);
     let eligible = false;
     let choice = null;
@@ -170,6 +171,13 @@ const lemmaPageInput = (() => {
   }
 
   function handle(operation, options) {
+    if (operation === 'input-locate') {
+      const item = map.currentTarget(options.ref, options.snapshot);
+      if (!item) return null;
+      const view = map.viewport();
+      const rect = map.viewportRect(item.node, item.frames, view);
+      return rect ? { view, rect } : null;
+    }
     if (operation === 'input-prepare') {
       clear();
       const item = map.currentTarget(options.ref, options.snapshot);

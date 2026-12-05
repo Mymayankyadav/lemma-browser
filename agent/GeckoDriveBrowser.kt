@@ -88,6 +88,12 @@ class GeckoDriveBrowser(
         tab.session.loadUri(uri.toASCIIString())
     }
 
+    internal fun readContext(): StepContext? = tabs[activeId]?.let { tab ->
+        tab.uri?.takeIf { isAvailable() && !tab.loading && allowsUri(it) }?.let {
+            StepContext(DriveStep.ReadMap, tab.id, it)
+        }
+    }
+
     fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> {
         val tab = tabs[activeId]
         if (isAvailable() && tab != null) return tab.mapper.read(request, view).thenApply {
@@ -99,33 +105,27 @@ class GeckoDriveBrowser(
         }
     }
 
-    /** Redacted crop for the native approval overlay, in Gecko client coordinates. */
+    /** Redacted crop for the native approval overlay. It is scoped to the current target. */
     fun crop(target: StepTarget): CompletableFuture<Bitmap?> {
         val tab = tabs[activeId] ?: return done(null)
-        val bounds = RectF()
-        tab.session.getClientBounds(bounds)
-        if (!isAvailable() || bounds.width() <= 0 || bounds.height() <= 0) return done(null)
-        return tab.mapper.thumbnail(view).thenApply { bitmap ->
-            if (bitmap == null) return@thenApply null
-            val x = bitmap.width / bounds.width()
-            val y = bitmap.height / bounds.height()
-            val rect = target.rect
-            val left = (rect.left * x).toInt().coerceIn(0, bitmap.width - 1)
-            val top = (rect.top * y).toInt().coerceIn(0, bitmap.height - 1)
-            val right = (rect.right * x).toInt().coerceIn(left + 1, bitmap.width)
-            val bottom = (rect.bottom * y).toInt().coerceIn(top + 1, bitmap.height)
-            Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top).also {
-                if (it !== bitmap) bitmap.recycle()
-            }
+        if (!isAvailable()) return done(null)
+        return findTarget(tab, target.ref).thenCompose { geometry ->
+            val rect = geometry?.let(::readRect)
+            if (rect != target.rect || view.session !== tab.session) done(null)
+            else tab.mapper.crop(view, rect)
         }
     }
 
-    fun surfaceRect(rect: TargetRect): RectF? {
-        val tab = tabs[activeId] ?: return null
-        val transform = Matrix()
-        tab.session.getClientToSurfaceMatrix(transform)
-        return RectF(rect.left, rect.top, rect.right, rect.bottom).also(transform::mapRect)
+    fun locate(target: StepTarget): CompletableFuture<RectF?> {
+        val tab = tabs[activeId] ?: return done(null)
+        return findTarget(tab, target.ref).thenApply { data ->
+            if (view.session === tab.session) data?.let { toSurface(tab, it) } else null
+        }
     }
+
+    private fun findTarget(tab: Tab, target: ElementRef): CompletableFuture<JSONObject?> =
+        tab.mapper.input("locate", JSONObject().put("snapshot", target.snapshotId).put("ref", target.ref))
+            .handle { answer, _ -> answer?.optJSONObject("data") }
 
     override fun tabs(): List<DriveTab> = tabs.values.map { DriveTab(it.id, it.title.ifEmpty { it.uri?.host.orEmpty() }, it.chat, it.id == activeId) }
 
@@ -519,6 +519,7 @@ class GeckoDriveBrowser(
             },
             form?.optBoolean("complete") ?: true,
             readRect(data) ?: return null,
+            data.opt("choice") as? String,
         )
     }
 

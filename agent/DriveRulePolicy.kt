@@ -30,7 +30,7 @@ class DriveRulePolicy(
         val action = when (context.step.kind) {
             StepKind.TYPE, StepKind.SELECT, StepKind.CHECK -> ActionClass.FIELD_EDIT
             StepKind.DOWNLOAD -> ActionClass.DOWNLOAD
-            StepKind.SCROLL -> ActionClass.READ
+            StepKind.SCROLL, StepKind.READ_MAP -> ActionClass.READ
             StepKind.CLICK -> {
                 if (target == null) return StepPermission.Block
                 val classified = classifyClick(target) ?: return StepPermission.Block

@@ -4,6 +4,7 @@ const lemmaPageMap = (() => {
   const MAX_TOKENS = 6000;
   const MAX_INSPECTED = 12000;
   const MAX_SNAPSHOTS = 8;
+  const MAX_SECRET_VALUES = 128;
   const titleAttrRoles = new Set(['button', 'link', 'heading', 'option', 'summary', 'tab', 'menuitem']);
   const nativeRoles = {
     a: 'link', button: 'button', textarea: 'textbox', select: 'combobox', option: 'option',
@@ -77,6 +78,7 @@ const lemmaPageMap = (() => {
     const secrets = new Set();
     const stack = [{ children: [root][Symbol.iterator](), frames, textOwner: false }];
     let hiddenTextRemoved = 0;
+    let redactionOverflow = false;
     let inspected = 0;
     while (stack.length && inspected < limit) {
       const branch = stack.at(-1);
@@ -95,7 +97,10 @@ const lemmaPageMap = (() => {
       const sensitive = pagePrivacy.sensitive(node);
       if (sensitive || node.type === 'hidden' && node.localName === 'input') {
         const secret = pagePrivacy.secretValue(node);
-        if (secret.length >= 3) secrets.add(secret);
+        if (secret && !secrets.has(secret)) {
+          if (secrets.size < MAX_SECRET_VALUES) secrets.add(secret);
+          else redactionOverflow = true;
+        }
       }
       if (isHidden(node)) {
         if (!node.matches('script, style, template, noscript, head') && node.firstChild) hiddenTextRemoved++;
@@ -112,7 +117,7 @@ const lemmaPageMap = (() => {
     }
     return {
       nodes, secrets: [...secrets].sort((a, b) => b.length - a.length),
-      hiddenTextRemoved, limited: stack.length > 0,
+      hiddenTextRemoved, limited: stack.length > 0, redactionOverflow,
     };
   }
 
@@ -281,8 +286,9 @@ const lemmaPageMap = (() => {
     if (!['viewport', 'page', 'element'].includes(scope)) throw new Error('invalid-scope');
     const anchor = scope === 'element' ? currentTarget(element, snapshot) : null;
     if (scope === 'element' && !anchor) throw new Error('missing-element');
-    const { nodes, secrets, hiddenTextRemoved, limited } = scan(document.documentElement, []);
+    const { nodes, secrets, hiddenTextRemoved, limited, redactionOverflow } = scan(document.documentElement, []);
     const subtree = anchor && scan(anchor.node, anchor.frames);
+    if (redactionOverflow || subtree?.redactionOverflow) throw new Error('page-redaction-limit');
     const view = viewport();
     const targets = new Map();
     const map = {
@@ -332,13 +338,16 @@ const lemmaPageMap = (() => {
   }
 
   function screenshotMask() {
-    const { nodes, limited } = scan(document.documentElement, []);
-    if (limited) return null;
+    const { nodes, secrets, limited, redactionOverflow } = scan(document.documentElement, []);
+    if (limited || redactionOverflow) return null;
     const view = viewport();
     const rectangles = [];
     for (const { node, frames, sensitive } of nodes) {
-      if (node.nodeType !== Node.ELEMENT_NODE || !(sensitive || pagePrivacy.editable(node) ||
-          node.matches('iframe, img, svg, canvas, video, object, embed') || node.localName.includes('-'))) continue;
+      const needsMask = node.nodeType === Node.TEXT_NODE
+        ? pagePrivacy.plain(node.data) !== pagePrivacy.clean(node.data, secrets, 8192)
+        : sensitive || pagePrivacy.editable(node) ||
+          node.matches('iframe, img, svg, canvas, video, object, embed') || node.localName.includes('-');
+      if (!needsMask) continue;
       const rect = viewportRect(node, frames, view);
       if (rect) rectangles.push(rect);
     }

@@ -1,0 +1,527 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.approvals
+
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.os.Build
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import org.lemma.browser.agent.ApprovalChoice
+import org.lemma.browser.agent.DriveApproval
+import org.lemma.browser.agent.DriveHandOff
+import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DriveScheduler
+import org.lemma.browser.agent.DriveState
+import org.lemma.browser.agent.DriveStep
+import org.lemma.browser.agent.DriveTab
+import org.lemma.browser.agent.StepKind
+import org.lemma.browser.agent.StepRunner
+import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.core.R
+import java.util.concurrent.CompletableFuture
+import kotlin.math.roundToInt
+
+/** View root for the B15 browser chrome. Mount the Gecko view and the host's toolbar here. */
+class DriveChrome(
+    context: Context,
+    colors: LemmaColors,
+    private val scheduler: DriveScheduler,
+    private val takeOver: () -> Unit,
+    private val giveBack: () -> Unit,
+    private val stop: () -> Unit,
+    private val decide: (Long, ApprovalChoice) -> Boolean,
+    private val crop: (StepTarget) -> CompletableFuture<Bitmap?>,
+    private val locate: (StepTarget) -> CompletableFuture<RectF?>,
+) : FrameLayout(context) {
+    private val column = stack()
+    private val page = FrameLayout(context)
+    private val band = stack()
+    private val handOff = stack()
+    private val toolbar = FrameLayout(context)
+    private val toastLayer = FrameLayout(context).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+    private val highlight = Highlight(context)
+    private var sheet: FrameLayout? = null
+    private var ticker: AutoCloseable? = null
+    private var toastTimer: AutoCloseable? = null
+    private var setup: Pair<DriveSetupRequest, (DriveSetupSelection) -> Boolean>? = null
+    private var state = DriveState(DriveMode.STOPPED)
+    private var client = "Claude"
+    private var task = ""
+    private var sessionEnd = 0L
+    private var rev = 0L
+    private var bandDetail: TextView? = null
+    private var approvalClock: TextView? = null
+    private var approvalButtons: List<Button> = emptyList()
+    private var cropReady = false
+    private var locating = false
+    internal var palette = colors
+        private set
+
+    init {
+        setBackgroundColor(colors.surfacePage.toInt())
+        page.addView(highlight, LayoutParams(MATCH, MATCH))
+        column.addView(page, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        column.addView(handOff, LinearLayout.LayoutParams(MATCH, WRAP))
+        column.addView(band, LinearLayout.LayoutParams(MATCH, WRAP))
+        column.addView(toolbar, LinearLayout.LayoutParams(MATCH, WRAP))
+        addView(column, LayoutParams(MATCH, MATCH))
+        addView(toastLayer, LayoutParams(MATCH, MATCH))
+        render()
+    }
+
+    fun setBrowserView(view: View) {
+        while (page.childCount > 1) page.removeViewAt(0)
+        page.addView(view, 0, LayoutParams(MATCH, MATCH))
+    }
+
+    fun setToolbar(view: View?) {
+        toolbar.removeAllViews()
+        if (view != null) toolbar.addView(view, LayoutParams(MATCH, WRAP))
+    }
+
+    fun setPalette(colors: LemmaColors) {
+        palette = colors
+        setBackgroundColor(colors.surfacePage.toInt())
+        render()
+    }
+
+    fun update(state: DriveState, client: String, task: String, expiresAt: Long) {
+        this.state = state
+        this.client = client
+        this.task = task
+        this.sessionEnd = expiresAt
+        if (state.mode != DriveMode.STOPPED && expiresAt > 0) setup = null
+        render()
+    }
+
+    fun showSetup(request: DriveSetupRequest, start: (DriveSetupSelection) -> Boolean) {
+        if (sessionEnd > 0 && state.mode != DriveMode.STOPPED) return
+        setup = request to start
+        render()
+    }
+
+    /** Call from the activity's Back handler while a native sheet is displayed. */
+    fun dismissSheet(): Boolean {
+        val approval = state.approval
+        if (approval != null) return decide(approval.id, ApprovalChoice.BLOCK)
+        if (setup == null) return false
+        setup = null
+        render()
+        return true
+    }
+
+    fun tabBadge(tab: DriveTab): View = if (tab.openedByChat) {
+        label("C", LemmaTokens.Type.caption, palette.trustAi, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            background = round(palette.trustAiSubtle, LemmaTokens.Shape.round)
+            contentDescription = "$client’s tab"
+        }
+    } else View(context).apply { visibility = GONE }
+
+    fun showBlocked() {
+        toastTimer?.close()
+        toastLayer.removeAllViews()
+        val notice = label("Step blocked", LemmaTokens.Type.supporting, palette.trustBlocked, bold = true).apply {
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = round(palette.trustBlockedSubtle, LemmaTokens.Shape.radius2, palette.trustBlocked)
+            accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        toastLayer.addView(notice, LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(14)
+        })
+        toastTimer = scheduler.after(3_000) { toastLayer.removeView(notice) }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        render()
+    }
+
+    override fun onDetachedFromWindow() {
+        ticker?.close()
+        toastTimer?.close()
+        toastLayer.removeAllViews()
+        clearSheet()
+        rev++
+        super.onDetachedFromWindow()
+    }
+
+    private fun render() {
+        val version = ++rev
+        ticker?.close()
+        clearSheet()
+        band.removeAllViews()
+        handOff.removeAllViews()
+        bandDetail = null
+        locating = false
+        highlight.set(null, null, palette.trustYours)
+        val visible = sessionEnd > 0 && state.mode != DriveMode.STOPPED
+        band.visibility = if (visible) VISIBLE else GONE
+        handOff.visibility = GONE
+        if (visible) {
+            when (state.mode) {
+                DriveMode.DRIVING -> highlight.set(palette.trustAi, null, palette.trustYours)
+                DriveMode.YOUR_TURN -> {
+                    state.handOff?.let(::showHandOff)
+                }
+                else -> Unit
+            }
+            showBand()
+        }
+        val approval = state.approval
+        when {
+            approval != null -> showApproval(approval, version)
+            setup != null -> {
+                val (request, start) = checkNotNull(setup)
+                val panel = createDriveSetup(request) { selection ->
+                    if (start(selection)) {
+                        setup = null
+                        render()
+                    }
+                }
+                modal(panel, "Let $client drive")
+            }
+        }
+        if (visible) tick(version)
+    }
+
+    private fun showBand() {
+        val yours = state.mode == DriveMode.YOUR_TURN || state.mode == DriveMode.YOU_ARE_DRIVING
+        val tone = if (yours) palette.trustYours else palette.trustAi
+        val tint = if (yours) palette.trustYoursSubtle else palette.trustAiSubtle
+        val title = when (state.mode) {
+            DriveMode.DRIVING -> "$client is driving"
+            DriveMode.WAITING_FOR_YOU -> "Waiting for you"
+            DriveMode.YOUR_TURN -> "Your turn"
+            DriveMode.YOU_ARE_DRIVING -> "You are driving"
+            DriveMode.STOPPED -> return
+        }
+        band.setBackgroundColor(tint.toInt())
+        val row = horizontal().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(6), dp(8), dp(6))
+        }
+        val indicator = View(context).apply {
+            background = round(tone, LemmaTokens.Shape.round)
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        row.addView(indicator, LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(8) })
+        val copy = stack()
+        copy.addView(label(title, LemmaTokens.Type.supporting, palette.textPrimary, bold = true).apply {
+            if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+        })
+        bandDetail = label("", LemmaTokens.Type.caption, palette.textSecondary).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }.also(copy::addView)
+        row.addView(copy, LinearLayout.LayoutParams(0, WRAP, 1f))
+        if (state.mode == DriveMode.DRIVING || state.mode == DriveMode.WAITING_FOR_YOU) {
+            row.addView(button("Take over", "Take over browsing", press = takeOver))
+        } else if (state.mode == DriveMode.YOU_ARE_DRIVING) {
+            row.addView(button("Give back", "Give back to $client", press = giveBack))
+        }
+        row.addView(button("Stop", "Stop $client's drive session", danger = true, press = stop))
+        band.addView(row)
+    }
+
+    private fun showHandOff(info: DriveHandOff) {
+        handOff.visibility = VISIBLE
+        handOff.background = round(palette.surfaceRaised, 0f, palette.borderSubtle)
+        handOff.setPadding(dp(16), dp(10), dp(16), dp(12))
+        handOff.addView(heading("Your turn: ${info.prompt.replaceFirstChar { it.lowercase() }}"))
+        handOff.addView(label(info.explanation, LemmaTokens.Type.supporting, palette.textSecondary))
+        handOff.addView(horizontal().apply {
+            addView(button("Give back to $client", "Give back to $client", press = giveBack))
+            addView(button("Stop", "Stop $client's drive session", danger = true, press = stop))
+        })
+    }
+
+    private fun refreshHighlight(version: Long) {
+        val target = state.handOff?.target ?: return
+        if (locating) return
+        locating = true
+        locate(target).whenComplete { bounds, _ ->
+            scheduler.dispatch {
+                if (rev == version) {
+                    locating = false
+                    if (isAttachedToWindow) highlight.set(null, bounds, palette.trustYours)
+                }
+            }
+        }
+    }
+
+    private fun showApproval(approval: DriveApproval, version: Long) {
+        val request = approval.context
+        val target = request.target
+        val content = panel()
+        content.addView(label("$client wants to", LemmaTokens.Type.caption, palette.trustAi, bold = true))
+        content.addView(heading(actionName(request.step, target)))
+        val destination = request.destination ?: request.page
+        content.addView(label(destination.host.orEmpty(), LemmaTokens.Type.caption, palette.textSecondary, mono = true))
+        val image = ImageView(context).apply {
+            contentDescription = "Preview of ${target?.name.orEmpty().ifEmpty { "the selected element" }}"
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = GONE
+        }
+        cropReady = target == null
+        if (target != null) {
+            content.addView(image, LinearLayout.LayoutParams(MATCH, dp(84)).apply { topMargin = dp(8) })
+            crop(target).whenComplete { bitmap, _ ->
+                scheduler.dispatch {
+                    if (rev != version) {
+                        bitmap?.recycle()
+                    } else {
+                        cropReady = bitmap != null
+                        if (bitmap != null) {
+                            image.background = round(palette.surfaceSunken, LemmaTokens.Shape.radius2, palette.borderSubtle)
+                            image.setImageBitmap(bitmap)
+                            image.visibility = VISIBLE
+                        } else {
+                            content.addView(label("Element preview unavailable", LemmaTokens.Type.caption, palette.textSecondary), 3)
+                        }
+                    }
+                }
+            }
+        }
+        if (target?.formMethod != null) {
+            content.addView(heading("Fields to submit"))
+            if (target.fields.isEmpty()) content.addView(label("No fields", LemmaTokens.Type.supporting, palette.textSecondary))
+            for (field in target.fields) fieldRow(content, field.name, if (field.masked) "••••" else field.value, field.masked)
+        }
+        when (val step = request.step) {
+            is DriveStep.Type -> fieldRow(content, "Text to enter", step.text)
+            is DriveStep.Select -> fieldRow(content, "Option", target?.choiceLabel.orEmpty())
+            is DriveStep.Check -> fieldRow(content, "Set to", if (step.checked) "Checked" else "Unchecked")
+            else -> Unit
+        }
+        if (task.isNotBlank()) fieldRow(content, "Your task", task)
+        val choices = horizontal()
+        choices.addView(button("Block", "Block this step", press = { decide(approval.id, ApprovalChoice.BLOCK) }),
+            LinearLayout.LayoutParams(0, WRAP, 1f))
+        val allow = button("Allow once", "Allow this step once", primary = true) {
+            decide(approval.id, ApprovalChoice.ALLOW_ONCE)
+        }.apply { isEnabled = false }
+        choices.addView(allow, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(8) })
+        content.addView(choices, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
+        val footer = horizontal().apply { gravity = Gravity.CENTER_VERTICAL }
+        val allowSession = if (approval.allowForSession) {
+            button("Allow on this site for this session", "Allow on this site for this session") {
+                decide(approval.id, ApprovalChoice.ALLOW_FOR_SESSION)
+            }.apply { isEnabled = false }.also { footer.addView(it, LinearLayout.LayoutParams(0, WRAP, 1f)) }
+        } else null
+        approvalButtons = listOfNotNull(allow, allowSession)
+        approvalClock = label("", LemmaTokens.Type.caption, palette.textSecondary, mono = true).also {
+            footer.addView(it, if (allowSession == null) LinearLayout.LayoutParams(MATCH, WRAP) else LinearLayout.LayoutParams(WRAP, WRAP))
+        }
+        content.addView(footer)
+        content.addView(label("Orders, payments and passwords come back to you.", LemmaTokens.Type.caption, palette.textSecondary))
+        modal(content, "Approve a step")
+    }
+
+    private fun tick(version: Long) {
+        if (rev != version) return
+        val now = scheduler.nowMillis()
+        val remaining = ((sessionEnd - now + 59_999) / 60_000).coerceAtLeast(0)
+        bandDetail?.text = if (state.mode == DriveMode.DRIVING) {
+            listOf(task, "$remaining min left").filter(String::isNotBlank).joinToString(" · ")
+        } else listOf("$client is paused", task).filter(String::isNotBlank).joinToString(" · ")
+        val approval = state.approval
+        if (approval != null) {
+            val seconds = ((approval.expiresAt - now + 999L) / 1_000L).coerceAtLeast(0)
+            approvalClock?.text = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
+            approvalClock?.contentDescription = "Approval time left, ${seconds / 60} minutes ${seconds % 60} seconds"
+            val enable = now >= approval.shownAt + StepRunner.APPROVAL_TAP_GUARD_MS && now < approval.expiresAt && cropReady
+            approvalButtons.forEach { it.isEnabled = enable }
+        }
+        if (state.mode == DriveMode.YOUR_TURN && isAttachedToWindow) refreshHighlight(version)
+        if (isAttachedToWindow) ticker = scheduler.after(if (approval != null || state.mode == DriveMode.YOUR_TURN) 100 else 1_000) {
+            tick(version)
+        }
+    }
+
+    private fun modal(content: LinearLayout, title: String) {
+        val overlay = FrameLayout(context).apply {
+            setBackgroundColor((LemmaTokens.warmGraphite.surfaceSunken.toInt() and 0x00ffffff) or 0x66000000)
+            isClickable = true
+            if (Build.VERSION.SDK_INT >= 28) accessibilityPaneTitle = title
+        }
+        val scroll = object : ScrollView(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val height = MeasureSpec.getSize(heightMeasureSpec)
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec((height * 0.88f).toInt(), MeasureSpec.AT_MOST))
+            }
+        }.apply {
+            clipToOutline = true
+            elevation = dp(8).toFloat()
+            isFillViewport = false
+            background = round(palette.surfaceOverlay, LemmaTokens.Shape.radius4)
+            addView(content, LayoutParams(MATCH, WRAP))
+        }
+        overlay.addView(scroll, LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+        column.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        addView(overlay, LayoutParams(MATCH, MATCH))
+        sheet = overlay
+        overlay.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+    }
+
+    private fun clearSheet() {
+        sheet?.let(::removeView)
+        sheet = null
+        approvalClock = null
+        approvalButtons = emptyList()
+        cropReady = false
+        column.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO
+    }
+
+    internal fun panel() = stack().apply {
+        setPadding(dp(16), dp(9), dp(16), dp(20))
+        val grab = View(context).apply {
+            background = round(palette.borderDefault, LemmaTokens.Shape.round)
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        addView(grab, LinearLayout.LayoutParams(dp(30), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = dp(12)
+        })
+    }
+
+    internal fun fieldRow(parent: LinearLayout, name: String, value: String, masked: Boolean = false) {
+        val row = horizontal().apply {
+            setPadding(0, dp(8), 0, dp(8))
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+            contentDescription = "$name, ${if (masked) "sensitive value masked" else value.ifEmpty { "empty" }}"
+        }
+        row.addView(label(name, LemmaTokens.Type.supporting, palette.textSecondary).apply {
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        row.addView(label(value.ifEmpty { "Empty" }, LemmaTokens.Type.supporting, palette.textPrimary).apply {
+            gravity = Gravity.END
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(0, WRAP, 2f).apply { marginStart = dp(6) })
+        parent.addView(row)
+    }
+
+    internal fun heading(text: String) = label(text, LemmaTokens.Type.subhead, palette.textPrimary, bold = true).apply {
+        if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+    }
+
+    internal fun label(value: String, size: Float, color: Long, bold: Boolean = false, mono: Boolean = false) =
+        TextView(context).apply {
+            text = value
+            textSize = size
+            setTextColor(color.toInt())
+            typeface = context.resources.getFont(when {
+                mono -> R.font.lemma_drive_numbers_regular
+                bold -> R.font.lemma_drive_body_semibold
+                else -> R.font.lemma_drive_body_regular
+            })
+        }
+
+    internal fun button(
+        text: String, description: String, primary: Boolean = false, danger: Boolean = false, press: () -> Unit,
+    ) = Button(context).apply {
+        this.text = text
+        contentDescription = description
+        isAllCaps = false
+        gravity = Gravity.CENTER
+        textSize = LemmaTokens.Type.supporting
+        typeface = context.resources.getFont(R.font.lemma_drive_body_semibold)
+        minimumHeight = dp(LemmaTokens.Shape.button)
+        minimumWidth = dp(LemmaTokens.Shape.touch)
+        minWidth = minimumWidth
+        minHeight = minimumHeight
+        setPadding(dp(9), dp(5), dp(9), dp(5))
+        val fg = if (primary) palette.textOnAction else if (danger) palette.statusDangerMenu else palette.textPrimary
+        setTextColor(ColorStateList(
+            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+            intArrayOf(palette.textDisabled.toInt(), fg.toInt()),
+        ))
+        background = RippleDrawable(
+            ColorStateList.valueOf(palette.statePressed.toInt()),
+            round(if (primary) palette.actionBg else palette.surfaceMuted, LemmaTokens.Shape.radius2, palette.borderSubtle),
+            null,
+        )
+        setOnClickListener { if (isEnabled) press() }
+    }
+
+    internal fun round(fill: Long, radius: Float, stroke: Long? = null) = GradientDrawable().apply {
+        setColor(fill.toInt())
+        cornerRadius = dp(radius).toFloat()
+        stroke?.let { setStroke(dp(1), it.toInt()) }
+    }
+
+    internal fun stack() = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    internal fun horizontal() = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+    internal fun dp(value: Number) = (value.toFloat() * resources.displayMetrics.density).roundToInt()
+
+    private fun actionName(step: DriveStep, target: StepTarget?): String {
+        val action = when (step.kind) {
+            StepKind.CLICK -> "Tap"
+            StepKind.TYPE -> "Type in"
+            StepKind.SELECT -> "Select an option in"
+            StepKind.CHECK -> "Change"
+            StepKind.DOWNLOAD -> "Download"
+            StepKind.NAVIGATE -> "Open a page"
+            StepKind.TAB_OPEN -> "Open a tab"
+            StepKind.TAB_SWITCH -> "Switch tabs"
+            StepKind.TAB_CLOSE -> "Close a tab"
+            StepKind.BACK -> "Go back"
+            StepKind.FORWARD -> "Go forward"
+            StepKind.RELOAD -> "Reload"
+            StepKind.SCROLL -> "Scroll"
+            StepKind.READ_MAP -> "Read this page"
+        }
+        val name = target?.name?.ifBlank { "the selected ${target.role}" }
+        return if (name == null) action else "$action $name"
+    }
+
+    private class Highlight(context: Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private var edge: Long? = null
+        private var box: RectF? = null
+        private var outline = 0L
+
+        init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+
+        fun set(edge: Long?, bounds: RectF?, outline: Long) {
+            this.edge = edge
+            box = bounds
+            this.outline = outline
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val density = resources.displayMetrics.density
+            edge?.let {
+                paint.strokeWidth = 2f * density
+                paint.color = it.toInt()
+                canvas.drawRect(density, density, width - density, height - density, paint)
+            }
+            box?.let {
+                paint.strokeWidth = 3f * density
+                paint.color = outline.toInt()
+                canvas.drawRoundRect(it, 6f * density, 6f * density, paint)
+            }
+        }
+    }
+
+    internal companion object {
+        const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+    }
+}

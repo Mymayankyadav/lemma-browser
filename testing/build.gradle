@@ -60,7 +60,9 @@ tasks.named('check') {
 // BF2 keeps the in-scope source and asset roots separate from the sample application.
 project(':browser-core').plugins.withId('com.android.library') {
     project(':browser-core').android.sourceSets.main {
-        java.srcDirs(rootProject.file('agent'), rootProject.file('sanitiser'))
+        java.srcDirs(rootProject.file('agent'), rootProject.file('sanitiser'), rootProject.file('approvals-ui'))
+        res.srcDir(rootProject.file('approvals-ui/res'))
+        assets.srcDir(rootProject.file('approvals-ui/assets'))
         assets.srcDir(rootProject.file('guard-extension/pagemap'))
     }
 }

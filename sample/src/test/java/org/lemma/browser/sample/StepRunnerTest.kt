@@ -140,4 +140,47 @@ class StepRunnerTest {
         assertFalse(fixture.runner.giveBack())
         assertEquals(DriveMode.STOPPED, fixture.runner.state.mode)
     }
+    @Test fun nativeApprovalRejectsEarlyAndStaleDecisions() {
+        val fixture = Fixture()
+        fixture.permission = StepPermission.Ask("fixture-scope")
+        val result = fixture.runner.run(listOf(DriveStep.Reload))
+        val id = checkNotNull(fixture.runner.state.approval).id
+        fixture.time.advance(399)
+        assertFalse(fixture.runner.decide(id, ApprovalChoice.ALLOW_ONCE))
+        assertTrue(fixture.browser.applied.isEmpty())
+        fixture.time.advance(1)
+        assertFalse(fixture.runner.decide(id + 1, ApprovalChoice.ALLOW_ONCE))
+        assertTrue(fixture.runner.decide(id, ApprovalChoice.ALLOW_ONCE))
+        assertEquals(StepOutcome.APPLIED, result.get(1, TimeUnit.SECONDS).single().outcome)
+        assertFalse(fixture.runner.decide(id, ApprovalChoice.ALLOW_ONCE))
+    }
+
+    @Test fun approvalExpiresAtTwoMinutesAndIsAuditedAsBlock() {
+        val fixture = Fixture()
+        fixture.permission = StepPermission.Ask()
+        val result = fixture.runner.run(listOf(DriveStep.Reload, DriveStep.Back))
+        val id = checkNotNull(fixture.runner.state.approval).id
+        fixture.time.advance(119_999)
+        assertEquals(DriveMode.WAITING_FOR_YOU, fixture.runner.state.mode)
+        assertFalse(result.isDone)
+        fixture.time.advance(1)
+        assertEquals(listOf(StepOutcome.BLOCKED), result.get(1, TimeUnit.SECONDS).map { it.outcome })
+        assertEquals(StepOutcome.BLOCKED, fixture.audit.single().outcome)
+        assertEquals(StepKind.RELOAD, fixture.blocks.single())
+        assertEquals(0, fixture.guardCalls)
+        assertEquals(DriveMode.DRIVING, fixture.runner.state.mode)
+        assertFalse(fixture.runner.decide(id, ApprovalChoice.ALLOW_ONCE))
+    }
+
+    @Test fun policyRevisionChangeCannotReuseAVisibleApproval() {
+        val fixture = Fixture()
+        fixture.permission = StepPermission.Ask("first revision")
+        val result = fixture.runner.run(listOf(DriveStep.Reload))
+        val id = checkNotNull(fixture.runner.state.approval).id
+        fixture.time.advance(400)
+        fixture.permission = StepPermission.Ask("second revision")
+        assertTrue(fixture.runner.decide(id, ApprovalChoice.ALLOW_FOR_SESSION))
+        assertEquals(StepOutcome.BLOCKED, result.get(1, TimeUnit.SECONDS).single().outcome)
+        assertEquals(0, fixture.guardCalls)
+    }
 }

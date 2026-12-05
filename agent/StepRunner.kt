@@ -30,6 +30,7 @@ class StepRunner(
         var prepared: PreparedBrowserStep? = null
         var guard: GuardLease? = null
         var deadline: AutoCloseable? = null
+        var offered: StepPermission.Ask? = null
     }
 
     private val sessionApprovals = mutableSetOf<String>()
@@ -39,6 +40,15 @@ class StepRunner(
         private set
 
     fun tabs(): List<DriveTab> = browser.tabs()
+
+    internal fun canRead(context: StepContext): Boolean {
+        if (active != null || state.mode != DriveMode.DRIVING || !browser.isAvailable()) return false
+        return when (val permission = permission(context)) {
+            StepPermission.Allow -> true
+            is StepPermission.Ask -> permission.sessionKey in sessionApprovals
+            else -> false
+        }
+    }
 
     /** Begin or resume only from the owner's native Give back / Start control. */
     fun giveBack(): Boolean {
@@ -84,7 +94,7 @@ class StepRunner(
         }
         val prepared = batch.prepared ?: return false
         val current = permission(prepared.context)
-        if (current !is StepPermission.Ask || (current.sessionKey != null) != approval.allowForSession) {
+        if (current !is StepPermission.Ask || current != batch.offered) {
             finish(batch, StepOutcome.BLOCKED)
         } else {
             execute(batch, current, remember = choice == ApprovalChoice.ALLOW_FOR_SESSION)
@@ -171,6 +181,7 @@ class StepRunner(
     private fun ask(batch: Batch, context: StepContext, permission: StepPermission.Ask) {
         batch.deadline?.close()
         val now = scheduler.nowMillis()
+        batch.offered = permission
         val approval = DriveApproval(++approvalSequence, context, permission.sessionKey != null, now, now + APPROVAL_TIMEOUT_MS)
         batch.deadline = scheduler.after(APPROVAL_TIMEOUT_MS) { expire(batch, approval) }
         publish(DriveState(DriveMode.WAITING_FOR_YOU, approval = approval))
@@ -258,6 +269,7 @@ class StepRunner(
         val context = batch.prepared?.context
         val lease = batch.guard
         batch.prepared = null
+        batch.offered = null
         batch.guard = null
         batch.deadline?.close()
         batch.deadline = null

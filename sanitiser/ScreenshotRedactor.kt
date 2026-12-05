@@ -43,6 +43,33 @@ internal data class ScreenshotMask(
         }
     }
 
+    /** Local approval UI receives a crop with the same sensitive-region masks. */
+    fun crop(source: Bitmap, target: TargetRect): Bitmap? {
+        val scaleX = source.width / viewportWidth
+        val scaleY = source.height / viewportHeight
+        val left = floor(target.left * scaleX).toInt().coerceIn(0, source.width)
+        val top = floor(target.top * scaleY).toInt().coerceIn(0, source.height)
+        val right = ceil(target.right * scaleX).toInt().coerceIn(0, source.width)
+        val bottom = ceil(target.bottom * scaleY).toInt().coerceIn(0, source.height)
+        val region = Rect(left, top, right, bottom)
+        if (region.isEmpty) return null
+        val scale = minOf(1f, 420f / max(region.width(), region.height()))
+        val width = (region.width() * scale).roundToInt().coerceAtLeast(1)
+        val height = (region.height() * scale).roundToInt().coerceAtLeast(1)
+        val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(result)
+        canvas.drawBitmap(source, region, Rect(0, 0, width, height), Paint(Paint.FILTER_BITMAP_FLAG))
+        val cover = Paint().apply { color = Color.rgb(108, 108, 108) }
+        for (rect in rectangles) canvas.drawRect(
+            floor((rect.left * scaleX - left) * scale) - 1f,
+            floor((rect.top * scaleY - top) * scale) - 1f,
+            ceil((rect.right * scaleX - left) * scale) + 1f,
+            ceil((rect.bottom * scaleY - top) * scale) + 1f,
+            cover,
+        )
+        return result
+    }
+
     fun blur(source: Bitmap): Bitmap? {
         if (source.width.toLong() * source.height > 16_000_000L) return null
         // Downsampling to a fixed grid removes the fine detail even in page-drawn controls

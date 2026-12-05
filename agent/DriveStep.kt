@@ -4,7 +4,7 @@ package org.lemma.browser.agent
 import java.net.URI
 import java.util.concurrent.CompletionStage
 
-enum class StepKind { NAVIGATE, BACK, FORWARD, RELOAD, TAB_OPEN, TAB_SWITCH, TAB_CLOSE, CLICK, TYPE, SELECT, CHECK, SCROLL, DOWNLOAD }
+enum class StepKind { NAVIGATE, BACK, FORWARD, RELOAD, TAB_OPEN, TAB_SWITCH, TAB_CLOSE, CLICK, TYPE, SELECT, CHECK, SCROLL, DOWNLOAD, READ_MAP }
 
 data class ElementRef(val snapshotId: String, val ref: String) {
     init {
@@ -16,6 +16,7 @@ data class ElementRef(val snapshotId: String, val ref: String) {
 enum class ScrollDirection { UP, DOWN }
 
 sealed class DriveStep(val kind: StepKind) {
+    internal data object ReadMap : DriveStep(StepKind.READ_MAP)
     data class Navigate(val uri: URI) : DriveStep(StepKind.NAVIGATE)
     data object Back : DriveStep(StepKind.BACK)
     data object Forward : DriveStep(StepKind.FORWARD)
@@ -48,6 +49,7 @@ data class StepTarget(
     val fields: List<PreviewField>,
     val previewComplete: Boolean,
     val rect: TargetRect,
+    val choiceLabel: String? = null,
 )
 
 data class StepContext(

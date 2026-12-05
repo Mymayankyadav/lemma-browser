@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.sample
+
+import android.app.Instrumentation
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.RectF
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.TextView
+import org.lemma.browser.agent.*
+import org.lemma.browser.approvals.*
+import java.net.URI
+import java.util.concurrent.CompletableFuture
+import kotlin.math.roundToInt
+
+internal object Bf2ApprovalFixture {
+    @JvmStatic
+    fun screenshot(activity: MainActivity, instrumentation: Instrumentation, dark: Boolean) {
+        val palette = if (dark) LemmaTokens.warmGraphite else LemmaTokens.warmPaper
+        instrumentation.onUi {
+            val clock = Clock()
+            val decisions = mutableListOf<ApprovalChoice>()
+            val chrome = DriveChrome(activity, palette, clock, {}, {}, {}, { id, choice ->
+                check(id == 17L)
+                decisions.add(choice)
+                true
+            }, { target ->
+                check(target.name == "Add to cart")
+                CompletableFuture.completedFuture(Bitmap.createBitmap(128, 48, Bitmap.Config.ARGB_8888).apply {
+                    eraseColor(palette.statusSuccess.toInt())
+                })
+            }, { CompletableFuture.completedFuture(RectF(70f, 95f, 260f, 150f)) })
+            chrome.setBrowserView(View(activity).apply { setBackgroundColor(palette.surfacePage.toInt()) })
+            activity.setContentView(chrome)
+            val sessionEnd = 1_800_000L
+            val task = "Compare fixture catalogue entries"
+            val ref = ElementRef("123-456-789:1", "e1")
+            val origin = URI("https://general.fixture.invalid")
+            val target = StepTarget(ref, "button", "Add to cart", "submit", false, origin, "post",
+                listOf(PreviewField("quantity", "2", false), PreviewField("session", "••••", true)),
+                true, TargetRect(70f, 95f, 260f, 150f))
+            val approval = DriveApproval(17, StepContext(DriveStep.Click(ref), "t1", origin, origin, target),
+                allowForSession = true, shownAt = 0, expiresAt = 120_000)
+
+            chrome.update(DriveState(DriveMode.DRIVING), "Claude", task, sessionEnd)
+            screenshotHas(chrome, palette.trustAiSubtle, palette.trustAi)
+            check(chrome.text("Claude is driving") != null)
+            check(chrome.control("Take over browsing").createAccessibilityNodeInfo().isClickable)
+            check(chrome.control("Stop Claude's drive session").createAccessibilityNodeInfo().isClickable)
+            val badge = chrome.tabBadge(DriveTab("t2", "Fixture tab", openedByChat = true, selected = false))
+            check((badge as TextView).text.toString() == "C")
+            check(badge.createAccessibilityNodeInfo().contentDescription.toString() == "Claude’s tab")
+            check(chrome.tabBadge(DriveTab("t1", "Owner tab", false, false)).visibility == View.GONE)
+
+            chrome.update(DriveState(DriveMode.WAITING_FOR_YOU, approval = approval), "Claude", task, sessionEnd)
+            screenshotHas(chrome, palette.surfaceOverlay, palette.statusSuccess, palette.actionBg)
+            check(chrome.text("Waiting for you") != null)
+            val block = chrome.control("Block this step")
+            val allow = chrome.control("Allow this step once")
+            val allowSite = chrome.control("Allow on this site for this session")
+            check(chrome.accessible("quantity, 2") != null)
+            check(chrome.accessible("session, sensitive value masked") != null)
+            check(chrome.accessible("Preview of Add to cart") != null)
+            check(chrome.text("Tap Add to cart") != null)
+            check(block.createAccessibilityNodeInfo().isEnabled)
+            check(!allow.createAccessibilityNodeInfo().isEnabled && !allowSite.isEnabled)
+            allow.performClick()
+            clock.advance(399)
+            check(decisions.isEmpty() && !allow.isEnabled)
+            clock.advance(1)
+            check(allow.isEnabled && allowSite.isEnabled)
+            allow.performClick()
+            check(decisions == listOf(ApprovalChoice.ALLOW_ONCE))
+
+            chrome.update(DriveState(DriveMode.YOUR_TURN,
+                handOff = DriveHandOff("Place the order yourself", "Orders come back to you.", target)),
+                "Claude", task, sessionEnd)
+            screenshotHas(chrome, palette.trustYoursSubtle, palette.trustYours)
+            check(chrome.text("Your turn: place the order yourself") != null)
+            check(chrome.control("Give back to Claude").createAccessibilityNodeInfo().isClickable)
+
+            chrome.update(DriveState(DriveMode.YOU_ARE_DRIVING, pauseReason = PauseReason.TOUCH), "Claude", task, sessionEnd)
+            check(chrome.text("You are driving") != null)
+            chrome.showBlocked()
+            screenshotHas(chrome, palette.trustYoursSubtle, palette.trustBlockedSubtle)
+            check(chrome.text("Step blocked")?.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE)
+            clock.advance(3_000)
+            check(chrome.text("Step blocked") == null)
+
+            chrome.update(DriveState(DriveMode.STOPPED), "Claude", task, 0L)
+            var selected: DriveSetupSelection? = null
+            chrome.showSetup(DriveSetupRequest("Claude", "claude.ai", task, listOf(
+                DriveSetupPreset("research", "Research", listOf(DriveSetupRule(SetupRuleColor.ALLOW, "Read pages"))),
+                DriveSetupPreset("shopping", "Shopping", listOf(DriveSetupRule(SetupRuleColor.ASK, "Submit forms"))),
+            ), "research")) {
+                selected = it
+                true
+            }
+            screenshotHas(chrome, palette.surfaceOverlay, palette.actionBg, palette.selectionSubtle)
+            check(chrome.text("Let Claude drive") != null)
+            chrome.control("Shopping preset").performClick()
+            chrome.control("60 minutes").performClick()
+            check(chrome.text("Submit forms") != null)
+            chrome.control("Start Claude's drive session").performClick()
+            check(selected == DriveSetupSelection("shopping", 60, false))
+            activity.setContentView(View(activity))
+        }
+    }
+
+    private fun screenshotHas(root: View, vararg colors: Long) {
+        val density = root.resources.displayMetrics.density
+        val width = (390 * density).roundToInt()
+        val height = (844 * density).roundToInt()
+        root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+        root.layout(0, 0, width, height)
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            root.draw(Canvas(bitmap))
+            val pixels = IntArray(width * height)
+            bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+            for (color in colors) check(pixels.count { it == color.toInt() } >= 12) {
+                "Screenshot missing LemmaTokens color ${color.toString(16)}"
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun View.descendants(): Sequence<View> = sequence {
+        if (visibility != View.VISIBLE) return@sequence
+        yield(this@descendants)
+        if (this@descendants is ViewGroup) {
+            for (index in 0 until childCount) yieldAll(getChildAt(index).descendants())
+        }
+    }
+
+    private fun View.text(value: String): TextView? =
+        descendants().filterIsInstance<TextView>().firstOrNull { it.text.toString() == value }
+
+    private fun View.control(label: String): Button =
+        descendants().filterIsInstance<Button>().first { it.contentDescription.toString() == label }
+
+    private fun View.accessible(label: String): View? =
+        descendants().firstOrNull { it.createAccessibilityNodeInfo().contentDescription.toString() == label }
+
+    private class Clock : DriveScheduler {
+        private data class Task(val at: Long, val action: () -> Unit)
+        private val tasks = mutableListOf<Task>()
+        private var now = 0L
+        override fun nowMillis() = now
+        override fun dispatch(action: () -> Unit) = action()
+        override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
+            val task = Task(now + delayMillis, action)
+            tasks.add(task)
+            return AutoCloseable { tasks.remove(task) }
+        }
+        fun advance(millis: Long) {
+            val end = now + millis
+            while (true) {
+                val task = tasks.filter { it.at <= end }.minByOrNull { it.at } ?: break
+                tasks.remove(task)
+                now = task.at
+                task.action()
+            }
+            now = end
+        }
+    }
+}
