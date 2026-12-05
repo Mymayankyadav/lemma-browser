@@ -95,12 +95,19 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B1RegressionFixtures.checkIncompleteRequest();
     }
 
-    public void testB3OwnedViewInput() {
-        B3InputFixture.run(getActivity(), getInstrumentation());
+    public void testB3OwnedViewInput() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            clickTabControl("1 tab");
+            B3InputFixture.run(activity, getInstrumentation());
+        });
     }
 
-    public void testB3OwnerProbeOnLoopback() {
-        B3OwnerProbe.verifyFixture(getActivity(), getInstrumentation());
+    public void testB3OwnerProbeOnLoopback() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            // The probe adds its own footer and measures the full scroll panel.
+            clickTabControl("1 tab");
+            B3OwnerProbe.verifyFixture(activity, getInstrumentation());
+        });
     }
 
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {

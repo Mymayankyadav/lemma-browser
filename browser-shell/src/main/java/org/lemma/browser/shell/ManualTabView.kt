@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Build
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -51,7 +52,10 @@ class ManualTabView private constructor(
     private val pages = mutableMapOf<String, Page>()
     private val popups = mutableListOf<Page>()
     private val viewport = FrameLayout(activity)
-    private val pageTitle = TextView(activity)
+    private val pageTitle = TextView(activity).apply {
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+    }
     private val notices = TextView(activity).apply {
         visibility = GONE
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
