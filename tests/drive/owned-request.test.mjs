@@ -43,7 +43,7 @@ function fixture(t) {
   function click(time = now) {
     events.arm({ type: 'lemma-request-click', page, token, time }, { url: page, frameId: 0, tab: { id: 17 } });
   }
-  return { request, arm, dispatch, click, advance: () => { now += 5; }, events, sent, port };
+  return { request, arm, dispatch, click, advance: () => { now += 5; return now; }, events, sent, port };
 }
 
 test('the owned listener passes assembled write fields to one approval and settles the same request', async t => {
@@ -61,6 +61,7 @@ test('the owned listener passes assembled write fields to one approval and settl
   assert.equal(events.before(early), undefined);
   const pending = events.headers(early);
   assert.deepEqual(sent, []);
+  const clickedAt = advance();
   advance();
   const details = request();
   assert.equal(events.before(details), undefined);
@@ -68,7 +69,7 @@ test('the owned listener passes assembled write fields to one approval and settl
   let released = false;
   held.then(() => { released = true; });
   assert.deepEqual(sent, []);
-  click();
+  click(clickedAt + 0.5);
   assert.deepEqual(await pending, { cancel: true });
   assert.deepEqual(sent.shift(), { type: 'held', requestId: details.requestId, url: details.url, method: 'POST',
     fields: [['item', 'lab=book'], ['quantity', '2']] });
@@ -80,6 +81,24 @@ test('the owned listener passes assembled write fields to one approval and settl
   assert.deepEqual(await held, { cancel: false });
   events.completed(details);
   assert.deepEqual(sent.shift(), { type: 'settled', requestId: details.requestId, sent: true });
+});
+
+test('a request in the trusted click millisecond needs observable event ordering', async t => {
+  const { request, arm, dispatch, click, advance, events, sent, port } = fixture(t);
+  await arm();
+  dispatch();
+  const sameMillisecond = advance();
+  const ambiguous = request({ requestId: 'before-signal' });
+  assert.equal(events.before(ambiguous), undefined);
+  const ambiguousDecision = events.headers(ambiguous);
+  click(sameMillisecond + 0.75);
+  assert.deepEqual(await ambiguousDecision, { cancel: true });
+  const details = request({ requestId: 'after-signal' });
+  assert.equal(events.before(details), undefined);
+  const decision = events.headers(details);
+  assert.equal(sent.shift().requestId, details.requestId);
+  port.disconnect();
+  assert.deepEqual(await decision, { cancel: true });
 });
 
 test('the original form navigation is denied when the owner blocks or the host disconnects', async t => {

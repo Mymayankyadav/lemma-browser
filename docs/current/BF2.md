@@ -12,10 +12,10 @@ of Rework on `651e3b9` and `8ec9425`.
 
 ## Verification
 
-- Chromium page-map and input fixtures, the owned request listener, the B4 guard spike and the gate and merge scripts passed locally.
+- Chromium page-map and input fixtures, the owned request listener, the B4 guard spike and the gate and merge scripts passed all 40 tests.
 - Strict `./gradlew test lint`, the fixture server check, the browser AAR, sample APK and instrumentation APK builds passed.
 - The strict arm64 release train and APK size budget passed.
-- Self-review regressions cover frame verification, request encoding, privacy, and cancellation before state observers.
+- Three self-review rounds verified the frame masks, request encoding and ownership, and cancellation before state observers. Regression tests cover a background request before the trusted click and ordering within the click's millisecond.
 
 Device tests not runnable here (no KVM). The regular API 35 CI job runs the
 compiled GeckoView request, input, screenshot and accessibility fixtures.

@@ -32,7 +32,8 @@ function installOwnedRequestHold(api) {
   function matchClick(request) {
     const session = request.session;
     if (session.clickTime === undefined) return;
-    if (request.time < session.clickTime || session.request && session.request !== request) {
+    const beforeClick = request.time < session.clickTime || request.time === session.clickTime && !request.afterClick;
+    if (beforeClick || session.request && session.request !== request) {
       reject(request);
     } else if (request.decide) {
       session.request = request;
@@ -44,7 +45,9 @@ function installOwnedRequestHold(api) {
     const tab = sender.tab?.id;
     if (message?.type === 'lemma-request-click') {
       const session = sessions.get(tab);
-      const time = Math.ceil(message.time);
+      // Gecko stamps webRequest events with integer Date.now(). An event in
+      // the same millisecond is eligible only after the verified click arrived.
+      const time = Math.floor(message.time);
       if (session && session.dispatchedAt && session.clickTime === undefined &&
           sender.frameId === 0 && sender.url === session.page && message.page === session.page &&
           message.token === session.token && Number.isFinite(time) && time >= session.dispatchedAt - 2 &&
@@ -147,7 +150,7 @@ function installOwnedRequestHold(api) {
     const encoding = method === 'GET' ? null : details.requestBody.formData
       ? 'application/x-www-form-urlencoded' : 'application/json';
     const request = { id: details.requestId, session, url: details.url, method, fields, encoding,
-      time: details.timeStamp, released: false };
+      time: details.timeStamp, afterClick: session.clickTime !== undefined, released: false };
     session.pending.add(request);
     candidates.set(request.id, request);
     return undefined;
