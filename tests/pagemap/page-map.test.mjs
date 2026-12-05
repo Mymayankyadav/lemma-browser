@@ -115,3 +115,22 @@ test('credential discovery includes hidden subtrees and outlasts the visible tra
   const exhausted = await browser.evaluate("call('read', {scope:'page'})", true);
   assert.equal(exhausted.ok, false);
 });
+
+test('map destinations with URL-encoded credentials are suppressed', { timeout: 30_000 }, async t => {
+  const secret = 'Only Fixture / Example';
+  const encoded = encodeURIComponent(secret);
+  const document = '/' + encoded;
+  const browser = await fixtureBrowser(t, {
+    [document]: `<!doctype html><input type="password" value="${secret}">
+      <a href="/${encoded}">Sensitive link</a>
+      <form action="/${encodeURIComponent(encoded)}"><button>Submit fixture</button></form>
+      <a href="/caf%C3%A9">Public link</a>`,
+  }, [mockPort, ...scripts]);
+  await browser.load(document);
+  const { data } = await browser.evaluate("call('read', {scope:'page'})", true);
+  assert.equal(data.url, null);
+  assert.equal(data.elements.find(entry => entry.name === 'Sensitive link').href, null);
+  assert.equal(data.elements.find(entry => entry.name === 'Submit fixture').form.action, null);
+  assert.match(data.elements.find(entry => entry.name === 'Public link').href, /caf%C3%A9$/);
+  assert.ok(!JSON.stringify(data).includes(encoded));
+});

@@ -74,7 +74,15 @@ const pagePrivacy = (() => {
     try {
       const url = base ? new URL(value, base) : new URL(value);
       if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return null;
-      return clean(url.origin + url.pathname, secrets, 240);
+      const locator = url.origin + url.pathname;
+      let candidate = locator;
+      for (let decode = 0; decode < 4; decode++) {
+        const normalized = plain(candidate);
+        if (clean(normalized, secrets, 8192) !== normalized) return null;
+        if (!candidate.includes('%')) return locator.slice(0, 240);
+        candidate = decodeURIComponent(candidate);
+      }
+      return null;
     } catch {
       return null;
     }
