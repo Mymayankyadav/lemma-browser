@@ -217,6 +217,36 @@ class StepRunnerTest {
         assertEquals(listOf(StepKind.RELOAD), browser.applied)
         assertEquals(1, revoked)
     }
+
+    @Test fun aFailingHighlightObserverCompletesTheBatchAndPausesQueuedInput() {
+        for (queueNext in listOf(false, true)) {
+            val browser = Browser()
+            val time = Clock()
+            val ref = ElementRef("123-456-789:1", "e1")
+            browser.target = StepTarget(ref, "button", "Compare", "button", false, null, null, emptyList(),
+                true, TargetRect(0f, 0f, 40f, 40f))
+            val audit = mutableListOf<DriveAuditEvent>()
+            var showedTarget = false
+            val runner = StepRunner(browser, { StepPermission.Allow }, {
+                CompletableFuture.completedFuture(allowNetwork())
+            }, { audit.add(it) }, time, onState = {
+                if (it.activeTarget != null) showedTarget = true
+                if (it.mode == DriveMode.DRIVING && it.activeTarget == null && showedTarget) {
+                    throw IllegalStateException("fixture highlight observer")
+                }
+            })
+            assertTrue(runner.giveBack())
+            val steps = if (queueNext) listOf(DriveStep.Click(ref), DriveStep.Back) else listOf(DriveStep.Click(ref))
+            val result = runner.run(steps)
+            time.advance(0)
+            val expected = if (queueNext) listOf(StepOutcome.APPLIED, StepOutcome.PAUSED) else listOf(StepOutcome.APPLIED)
+            assertEquals(expected, result.get(1, TimeUnit.SECONDS).map { it.outcome })
+            assertEquals(expected, audit.map { it.outcome })
+            assertEquals(listOf(StepKind.CLICK), browser.applied)
+            if (queueNext) assertEquals(DriveMode.YOU_ARE_DRIVING, runner.state.mode)
+        }
+    }
+
     private fun Browser.form(method: String = "get"): DriveStep.Click {
         val ref = ElementRef("123-456-789:1", "e1")
         target = StepTarget(ref, "button", "Search catalogue", "submit", false, uri.resolve("/catalogue"),

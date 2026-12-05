@@ -100,7 +100,7 @@ class StepRunner(
         try {
             publish(DriveState(DriveMode.DRIVING, activeTarget = batch.prepared?.context?.target))
         } catch (failure: RuntimeException) {
-            runCatching { interrupt(DriveState(DriveMode.YOU_ARE_DRIVING), StepOutcome.BLOCKED) }
+            if (active === batch) runCatching { interrupt(DriveState(DriveMode.YOU_ARE_DRIVING), StepOutcome.BLOCKED) }
             throw failure
         }
         val prepared = batch.prepared ?: return false
@@ -360,25 +360,38 @@ class StepRunner(
             runCatching { browser.cancelInput() }
         }
         runCatching { deadline?.close() }
+        val cleared = state.takeIf { it.mode == DriveMode.DRIVING && it.activeTarget != null }?.copy(activeTarget = null)
+        if (cleared != null) state = cleared
         try {
             val uri = context?.page
             val origin = uri?.let { URI(it.scheme, null, it.host, it.port, null, null, null).toString() }
             audit.record(DriveAuditEvent(step.kind, context?.tabId, origin, outcome))
         } catch (failure: RuntimeException) {
-            stop()
-            batch.result.completeExceptionally(failure)
+            try {
+                stop()
+            } finally {
+                batch.result.completeExceptionally(failure)
+            }
             return
         }
-        if (state.mode == DriveMode.DRIVING && state.activeTarget != null) publish(state.copy(activeTarget = null))
         batch.outcomes.add(StepResult(step.kind, outcome))
-        if (outcome == StepOutcome.APPLIED && batch.outcomes.size < batch.steps.size) {
+        val hasNext = outcome == StepOutcome.APPLIED && batch.outcomes.size < batch.steps.size
+        if (hasNext) {
             active = batch
-            // Let queued Android input reach the state machine before the next action.
-            scheduler.after(0) { if (active === batch) next(batch) }
         } else {
             if (outcome == StepOutcome.BLOCKED) runCatching { onBlocked(step.kind) }
             batch.result.complete(batch.outcomes.toList())
         }
+        if (cleared != null && state === cleared) {
+            try {
+                onState(cleared)
+            } catch (failure: RuntimeException) {
+                if (active === batch) runCatching { interrupt(DriveState(DriveMode.YOU_ARE_DRIVING), StepOutcome.PAUSED) }
+                throw failure
+            }
+        }
+        // Let queued Android input reach the state machine before the next action.
+        if (hasNext && active === batch) scheduler.after(0) { if (active === batch) next(batch) }
     }
 
     private fun <T> CompletionStage<T>.deliver(receive: (T?, Throwable?) -> Unit) {
