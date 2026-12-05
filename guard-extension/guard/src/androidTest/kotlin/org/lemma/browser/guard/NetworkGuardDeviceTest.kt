@@ -162,7 +162,8 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
         val attachment = opened.get(10, TimeUnit.SECONDS)
         try {
             awaitAudit(audit) { it.allowed && it.reason == "get" }
-            val process = owner.getSystemService(ActivityManager::class.java).runningAppProcesses.single {
+            val manager = checkNotNull(owner.getSystemService(ActivityManager::class.java))
+            val process = manager.runningAppProcesses.orEmpty().single {
                 it.processName == owner.packageName + DriveLaunch.PROCESS && it.uid == Process.myUid()
             }
             assertTrue(process.pid != Process.myPid())
