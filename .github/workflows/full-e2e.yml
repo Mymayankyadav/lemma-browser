@@ -3,7 +3,9 @@ name: full-e2e
 # Once per PR (rules v4, lemma-control gate/SPEC.md): the merge bot dispatches this for head `sha` after the approvals
 # are in. It runs the synthetic fixture instrumentation on API 35 (former b5.yml) and the arm64 APK budget (former
 # b2.yml), unchanged, and posts the commit status `full-e2e` on `sha`; the bot merges only when it is success. One
-# automatic retry after an infrastructure failure (emulator boot timeout), never more.
+# automatic retry after an infrastructure failure (emulator boot timeout), never more. The two Gradle builds retry a
+# failed dependency fetch up to twice within the run (scripts/ci/gradle-retry.sh; B6's intermittent Kotlin plugin
+# resolution, 5 Dec 2026); a verification or build failure is never retried.
 on:
   workflow_dispatch:
     inputs:
@@ -74,7 +76,7 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' 'emulator' 'system-images;android-35;default;x86_64'
       - name: Build the fixture server, the sample and its instrumentation
         run: |
-          ./gradlew --dependency-verification strict :testing:jar :browser-core:assembleDebug :sample:assembleDebug :sample:assembleDebugAndroidTest
+          scripts/ci/gradle-retry.sh --dependency-verification strict :testing:jar :browser-core:assembleDebug :sample:assembleDebug :sample:assembleDebugAndroidTest
       - name: Run fixture instrumentation on API 35
         timeout-minutes: 15
         run: |
@@ -154,7 +156,7 @@ jobs:
         run: |
           mkdir -p evidence
           git rev-parse HEAD >evidence/source.txt
-          ./gradlew --console=plain --dependency-verification strict -Pb2Shell :sample:assembleRelease :sample:checkB2ReleaseTrain 2>&1 | tee evidence/build.log
+          GRADLE_RETRY_LOG=evidence/build.log scripts/ci/gradle-retry.sh --console=plain --dependency-verification strict -Pb2Shell :sample:assembleRelease :sample:checkB2ReleaseTrain
       - name: Measure and enforce the APK budget
         run: |
           python3 spikes/b2/check_apk_size.py sample/build/outputs/apk/release/sample-release-unsigned.apk | tee evidence/apk-size.json
