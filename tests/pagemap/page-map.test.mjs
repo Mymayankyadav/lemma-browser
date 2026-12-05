@@ -164,18 +164,51 @@ test('credential discovery includes hidden subtrees and outlasts the visible tra
 
 test('a screenshot proof retires when the painted document changes', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
-    '/': '<!doctype html><input id="private" type="password" value="FixtureOnly"><p>Public fixture</p>',
+    '/': '<!doctype html><input id="private" type="password" value="FixtureOnly"><div><p id="echo">FixtureOnly</p></div><p>Public fixture</p>',
   }, [mockPort, ...scripts]);
   await browser.load('/');
   const start = () => browser.evaluate('lemmaPageCapture.begin()', true);
   const end = id => browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(id)})`, true);
+  const painted = async proof => {
+    const { data } = await browser.command('Page.captureScreenshot', { format: 'png' });
+    return browser.evaluate(`(async () => {
+      const proof = ${JSON.stringify(proof)};
+      const image = new Image();
+      image.src = 'data:image/png;base64,${data}';
+      await image.decode();
+      const canvas = new OffscreenCanvas(image.width, image.height);
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      const sx = image.width / proof.view.width, sy = image.height / proof.view.height;
+      return proof.rectangles.every(([l, t, r, b]) => {
+        const left = Math.floor(l * sx), top = Math.floor(t * sy);
+        const pixels = ctx.getImageData(left, top, Math.ceil(r * sx) - left, Math.ceil(b * sy) - top).data;
+        return pixels.every((channel, index) => index % 4 === 3 ? channel === 255 :
+          Math.abs(channel - proof.color[index % 4]) <= 2);
+      });
+    })()`, true);
+  };
   const first = await start();
   assert.ok(first && first.rectangles.length >= 2);
+  assert.equal(await painted(first), true);
   assert.equal(await end(first.id), true);
   const second = await start();
   assert.notEqual(second.id, first.id);
   await browser.evaluate("document.querySelector('#private').style.transform = 'translateX(48px)'");
   assert.equal(await end(second.id), false);
+  await browser.evaluate("document.querySelector('#echo').style.textShadow = '80px 50px black'");
+  assert.equal(await start(), null);
+  await browser.evaluate(`document.querySelector('#echo').style.textShadow = 'none';
+    document.querySelector('#echo').parentElement.style.filter = 'drop-shadow(80px 50px black)'`);
+  assert.equal(await start(), null);
+  await browser.evaluate("document.querySelector('#echo').parentElement.style.filter = 'none'");
+  await browser.command('Emulation.setPageScaleFactor', { pageScaleFactor: 1.5 });
+  await browser.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  const zoomed = await start();
+  assert.ok(zoomed);
+  assert.equal(zoomed.view.scale, 1.5);
+  assert.equal(await painted(zoomed), true);
+  assert.equal(await end(zoomed.id), true);
 });
 
 test('map destinations with URL-encoded credentials are suppressed', { timeout: 30_000 }, async t => {

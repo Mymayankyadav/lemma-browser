@@ -221,8 +221,8 @@ const lemmaPageMap = (() => {
   }
 
   function viewport() {
-    const { offsetLeft, offsetTop, width, height, pageLeft, pageTop } = window.visualViewport;
-    return { left: offsetLeft, top: offsetTop, width, height, pageLeft, pageTop };
+    const { offsetLeft, offsetTop, width, height, pageLeft, pageTop, scale } = window.visualViewport;
+    return { left: offsetLeft, top: offsetTop, width, height, pageLeft, pageTop, scale };
   }
 
   function viewportRect(node, frames, view = viewport(), pixels = false) {
@@ -622,6 +622,19 @@ const lemmaPageMap = (() => {
     const view = viewport();
     const rectangles = [];
     const runs = renderedRuns(nodes, secrets, true);
+    const inkEffects = new WeakMap();
+    const unboundedInk = start => {
+      for (let element = start; element; element = parentOf(element)) {
+        if (!inkEffects.has(element)) {
+          const style = pagePrivacy.ownerDocument(element).defaultView.getComputedStyle(element);
+          inkEffects.set(element, style.textShadow !== 'none' || style.filter !== 'none' ||
+            Number.parseFloat(style.webkitTextStrokeWidth) > 0 ||
+            Boolean(style.webkitBoxReflect && style.webkitBoxReflect !== 'none'));
+        }
+        if (inkEffects.get(element)) return true;
+      }
+      return false;
+    };
     for (const { node, frames, role, sensitive } of nodes) {
       const needsMask = node.nodeType === Node.TEXT_NODE
         ? runs.byNode.get(node)?.masked
@@ -629,6 +642,8 @@ const lemmaPageMap = (() => {
           node.matches('iframe, img, svg, canvas, video, object, embed, input[type="image" i]') ||
           node.localName.includes('-') || labelRedacts(node, role, secrets, runs);
       if (!needsMask) continue;
+      // Layout bounds cannot prove coverage of CSS ink extending beyond the box.
+      if (unboundedInk(node.nodeType === Node.TEXT_NODE ? parentOf(node) : node) || frames.some(unboundedInk)) return null;
       const rect = viewportRect(node, frames, view, true);
       if (rect) rectangles.push(rect);
     }

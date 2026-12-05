@@ -22,13 +22,14 @@ const lemmaPageCapture = (() => {
   async function begin() {
     clear();
     const plan = lemmaPageMap.screenshotMask();
-    if (!plan || plan.rectangles.length > 1023 || window.visualViewport.scale !== 1 ||
+    if (!plan || plan.rectangles.length > 1023 ||
         document.getAnimations().some(animation => animation.pending || animation.playState === 'running')) return null;
 
     // The opaque covers and the random witness must both appear in the captured pixels.
     // The witness moves with the page, so a compositor scroll also invalidates the frame.
     const { view } = plan;
-    if (view.width < 24 || view.height < 24) return null;
+    if (view.width < 24 || view.height < 24 || !Number.isFinite(view.scale) || view.scale <= 0) return null;
+    const pad = Math.max(1, Math.ceil(2 / view.scale));
     const color = Array.from(crypto.getRandomValues(new Uint8Array(3)), byte => 32 + byte % 192);
     const id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
     const witness = [2, 2, 18, 18];
@@ -39,10 +40,10 @@ const lemmaPageCapture = (() => {
     const root = overlay.attachShadow({ mode: 'closed' });
     for (const [left, top, right, bottom] of [...plan.rectangles, witness]) {
       const box = document.createElement('div');
-      const x = Math.floor(left) - 1;
-      const y = Math.floor(top) - 1;
+      const x = Math.floor(left) - pad;
+      const y = Math.floor(top) - pad;
       box.style.cssText = `position:absolute;left:${view.pageLeft + x}px;top:${view.pageTop + y}px;` +
-        `width:${Math.ceil(right) + 1 - x}px;height:${Math.ceil(bottom) + 1 - y}px;` +
+        `width:${Math.ceil(right) + pad - x}px;height:${Math.ceil(bottom) + pad - y}px;` +
         `background:rgb(${color.join(',')});pointer-events:none`;
       root.append(box);
     }
