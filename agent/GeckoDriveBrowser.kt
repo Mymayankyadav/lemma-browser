@@ -82,6 +82,7 @@ class GeckoDriveBrowser(
     private var choiceCleanup: (() -> Unit)? = null
     private var download: Download? = null
     private var elementOperation: Any? = null
+    private var agentLoad: GeckoSession? = null
     private var closed = false
 
     /** Open the owner's initial page before Drive starts. Subsequent command loads use StepRunner. */
@@ -259,6 +260,7 @@ class GeckoDriveBrowser(
                 Download(tab.id, uri, ::running).also { download = it }
             } else null
             if (step is DriveStep.Type) editor = tab.session
+            agentLoad = tab.session
             tap(point, ::current) { toSurface(tab, proof)?.contains(point.x, point.y) == true }.thenCompose { tapped ->
                 if (!tapped) return@thenCompose done(false)
                 if (downloads != null) return@thenCompose poll(::running, 8_000L) { done(downloads.received) }
@@ -276,7 +278,7 @@ class GeckoDriveBrowser(
                 }
             }
         }.whenComplete { _, _ ->
-            if (elementOperation === operation) cancelInput()
+            if (elementOperation === operation) clearNativeInput()
             if (tab.mapper.isReady && tab.mapper.documentEpoch == documentEpoch) tab.mapper.input("clear", args)
         }
     }
@@ -286,29 +288,33 @@ class GeckoDriveBrowser(
         args: JSONObject,
         text: String,
         authorized: () -> Boolean,
-    ): CompletableFuture<Boolean> = poll(authorized, 4_000L) {
-        tab.mapper.input("editor", args).thenApply {
-            it.optJSONObject("data")?.optBoolean("focused") == true && plainConnection() != null
-        }
-    }.thenCompose { ready ->
-        if (!ready || !authorized()) return@thenCompose done(false)
-        val connection = plainConnection() ?: return@thenCompose done(false)
-        val handler = connection.handler ?: view.handler ?: return@thenCompose done(false)
-        val result = CompletableFuture<Boolean>()
+    ): CompletableFuture<Boolean> {
         val token = AtomicBoolean(true)
         textCommit = token
-        val posted = handler.post {
-            val focused = CompletableFuture<Boolean>()
-            scheduler.dispatch {
-                focused.complete(token.get() && authorized() && plainConnection() === connection)
+        val revocation = tab.mapper.onEditorInvalidated(args.getInt("ticket")) { token.set(false) }
+        fun canCommit() = token.get() && authorized()
+        return poll(::canCommit, 4_000L) {
+            tab.mapper.input("editor", args).thenApply {
+                it.optJSONObject("data")?.optBoolean("focused") == true && plainConnection() != null
             }
-            val allowed = runCatching { focused.get(1, TimeUnit.SECONDS) }.getOrDefault(false)
-            val committed = allowed && token.compareAndSet(true, false) &&
-                runCatching { connection.commitText(text, 1) }.getOrDefault(false)
-            scheduler.dispatch { result.complete(committed) }
-        }
-        if (!posted) result.complete(false)
-        result
+        }.thenCompose { ready ->
+            if (!ready || !canCommit()) return@thenCompose done(false)
+            val connection = plainConnection() ?: return@thenCompose done(false)
+            val handler = connection.handler ?: view.handler ?: return@thenCompose done(false)
+            val result = CompletableFuture<Boolean>()
+            val posted = handler.post {
+                val focused = CompletableFuture<Boolean>()
+                scheduler.dispatch {
+                    focused.complete(canCommit() && plainConnection() === connection)
+                }
+                val allowed = runCatching { focused.get(1, TimeUnit.SECONDS) }.getOrDefault(false)
+                val committed = allowed && token.compareAndSet(true, false) &&
+                    runCatching { connection.commitText(text, 1) }.getOrDefault(false)
+                scheduler.dispatch { result.complete(committed) }
+            }
+            if (!posted) result.complete(false)
+            result
+        }.whenComplete { _, _ -> revocation.close() }
     }
 
     private fun plainConnection(): InputConnection? {
@@ -378,6 +384,7 @@ class GeckoDriveBrowser(
         val revision = tab.navigation
         val location = tab.location
         val historyIndex = tab.history?.currentIndex
+        agentLoad = tab.session
         start()
         return poll(authorized, 10_000L) {
             val movedInDocument = target != null && tab.uri == target &&
@@ -446,6 +453,7 @@ class GeckoDriveBrowser(
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 tab.loading = false
                 tab.loaded = success
+                if (agentLoad === session) agentLoad = null
             }
         }
         session.scrollDelegate = object : GeckoSession.ScrollDelegate {
@@ -490,6 +498,13 @@ class GeckoDriveBrowser(
     }
 
     override fun cancelInput() {
+        val load = agentLoad
+        agentLoad = null
+        clearNativeInput()
+        load?.takeIf { it.isOpen }?.stop()
+    }
+
+    private fun clearNativeInput() {
         elementOperation = null
         textCommit?.set(false)
         textCommit = null

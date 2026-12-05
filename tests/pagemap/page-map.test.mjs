@@ -41,7 +41,7 @@ test('page maps redact fields and hidden text, traverse frames and shadows, and 
   assert.match(map.url, /^http:\/\/127\.0\.0\.1:/);
   const text = JSON.stringify(map);
   for (const secret of ['HiddenSecret', 'DisplaySecret', 'InvisibleSecret', 'TransparentSecret', 'AriaSecret',
-    'ClippedSecret', 'OverflowSecret', 'FixturePass', 'FixtureRevealed', 'FixtureToken', 'FrameSecret',
+    'ClippedSecret', 'OverflowSecret', 'FixturePass', 'Fix ture Pass', 'FixtureRevealed', 'FixtureToken', 'FrameSecret',
     '675431', '832', '4111', 'OpaqueSecret', 'opaque-query', '\u200b']) {
     assert.equal(text.includes(secret), false, secret);
   }
@@ -54,7 +54,7 @@ test('page maps redact fields and hidden text, traverse frames and shadows, and 
   const sensitive = map.elements.filter(entry => entry.value === '••••');
   assert.equal(sensitive.length, 6);
   assert.ok(sensitive.every(entry => entry.name === 'Sensitive field' && entry.states.filled));
-  for (const name of ['Fallback title', 'Clipped label fallback', 'Shadow result', 'Inside frame', 'Below the viewport']) {
+  for (const name of ['Fallback title', 'Clipped label fallback', 'Shadow result', 'Assigned name', 'Inside frame', 'Below the viewport']) {
     assert.ok(map.elements.some(entry => entry.name === name), name);
   }
   assert.ok(map.elements.some(entry => entry.role === 'frame' && entry.opaque));
@@ -75,12 +75,12 @@ test('page maps redact fields and hidden text, traverse frames and shadows, and 
   const mask = await browser.evaluate("call('screenshot-mask', {}).data", true);
   assert.ok(mask.rectangles.length >= 8);
   assert.ok(mask.rectangles.every(rect => rect.length === 4 && rect.every(Number.isFinite)));
-  const echo = await browser.evaluate(`(() => {
-    const rect = document.querySelector('#echo-button').getBoundingClientRect();
+  const echoes = await browser.evaluate(`['echo-button', 'split-secret'].map(id => {
+    const rect = document.getElementById(id).getBoundingClientRect();
     return [(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2];
-  })()`);
-  assert.ok(mask.rectangles.some(([left, top, right, bottom]) =>
-    left <= echo[0] && top <= echo[1] && right >= echo[0] && bottom >= echo[1]), 'masked button label');
+  })`);
+  for (const [x, y] of echoes) assert.ok(mask.rectangles.some(([left, top, right, bottom]) =>
+    left <= x && top <= y && right >= x && bottom >= y), 'masked button label');
 });
 
 test('large pages and large deltas stay within the serialized map budget', { timeout: 30_000 }, async t => {
@@ -98,4 +98,20 @@ test('large pages and large deltas stay within the serialized map budget', { tim
   const delta = await browser.evaluate(`call('read',{scope:'page',sinceLast:${JSON.stringify(map.id)}}).data`, true);
   assert.ok(estimate(delta) <= 6000);
   assert.ok(delta.elements.every(entry => entry.name === 'Replaced title.'));
+});
+
+test('credential discovery includes hidden subtrees and outlasts the visible traversal budget', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': '<!doctype html><button>HiddenCredential</button><button>LateCredential</button>' +
+      '<div hidden><input type="password" value="HiddenCredential"></div>' +
+      '<div></div>'.repeat(12_001) + '<input type="password" value="LateCredential">',
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const result = await browser.evaluate("call('read', {scope:'page'})", true);
+  assert.ok(result.ok && result.data.truncated);
+  assert.equal(result.data.elements.filter(entry => entry.role === 'button' && entry.name === '••••').length, 2);
+  assert.doesNotMatch(JSON.stringify(result), /HiddenCredential|LateCredential/);
+  await browser.evaluate("document.body.insertAdjacentHTML('beforeend', '<div></div>'.repeat(20000))");
+  const exhausted = await browser.evaluate("call('read', {scope:'page'})", true);
+  assert.equal(exhausted.ok, false);
 });

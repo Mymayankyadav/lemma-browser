@@ -5,6 +5,7 @@ const lemmaPageMap = (() => {
   const MAX_INSPECTED = 12000;
   const MAX_SNAPSHOTS = 8;
   const MAX_SECRET_VALUES = 128;
+  const MAX_CREDENTIAL_NODES = 30000;
   const titleAttrRoles = new Set(['button', 'link', 'heading', 'option', 'summary', 'tab', 'menuitem']);
   const nativeRoles = {
     a: 'link', button: 'button', textarea: 'textbox', select: 'combobox', option: 'option',
@@ -75,10 +76,8 @@ const lemmaPageMap = (() => {
 
   function scan(root, frames, limit = MAX_INSPECTED, includeNamedText = false) {
     const nodes = [];
-    const secrets = new Set();
     const stack = [{ children: [root][Symbol.iterator](), frames, textOwner: false }];
     let hiddenTextRemoved = 0;
-    let redactionOverflow = false;
     let inspected = 0;
     while (stack.length && inspected < limit) {
       const branch = stack.at(-1);
@@ -95,13 +94,6 @@ const lemmaPageMap = (() => {
       }
       if (node.nodeType !== Node.ELEMENT_NODE) continue;
       const sensitive = pagePrivacy.sensitive(node);
-      if (sensitive || node.type === 'hidden' && node.localName === 'input' && pagePrivacy.sensitiveMarker(node)) {
-        const secret = pagePrivacy.secretValue(node);
-        if (secret && !secrets.has(secret)) {
-          if (secrets.size < MAX_SECRET_VALUES) secrets.add(secret);
-          else redactionOverflow = true;
-        }
-      }
       if (isHidden(node)) {
         if (!node.matches('script, style, template, noscript, head') && node.firstChild) hiddenTextRemoved++;
         continue;
@@ -115,10 +107,39 @@ const lemmaPageMap = (() => {
         textOwner: branch.textOwner || titleAttrRoles.has(role),
       });
     }
-    return {
-      nodes, secrets: [...secrets].sort((a, b) => b.length - a.length),
-      hiddenTextRemoved, limited: stack.length > 0, redactionOverflow,
-    };
+    return { nodes, hiddenTextRemoved, limited: stack.length > 0 };
+  }
+
+  function redactionSecrets() {
+    // A credential can be echoed in visible text even when its input lives in a hidden subtree.
+    const secrets = new Set();
+    const stack = [[document.documentElement][Symbol.iterator]()];
+    let inspected = 0;
+    while (stack.length && inspected < MAX_CREDENTIAL_NODES) {
+      const next = stack.at(-1).next();
+      if (next.done) {
+        stack.pop();
+        continue;
+      }
+      const node = next.value;
+      inspected++;
+      if (pagePrivacy.sensitive(node) ||
+          node.matches('input[type="hidden" i]') && pagePrivacy.sensitiveMarker(node)) {
+        const secret = pagePrivacy.secretValue(node);
+        if (secret) secrets.add(secret);
+        if (secrets.size > MAX_SECRET_VALUES) return null;
+      }
+      if (node.childElementCount) stack.push(node.children[Symbol.iterator]());
+      if (node.shadowRoot?.childElementCount) stack.push(node.shadowRoot.children[Symbol.iterator]());
+      if (node.localName === 'template' && node.content.childElementCount) {
+        stack.push(node.content.children[Symbol.iterator]());
+      }
+      if (node.localName === 'iframe' && node.contentDocument?.documentElement) {
+        stack.push([node.contentDocument.documentElement][Symbol.iterator]());
+      }
+    }
+    if (stack.length) return null;
+    return [...secrets].sort((a, b) => b.length - a.length);
   }
 
   function roleOf(element) {
@@ -195,18 +216,42 @@ const lemmaPageMap = (() => {
 
   function visibleLabel(element) {
     if (hiddenAncestry(element)) return '';
-    const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const stack = [{ siblings: children(element)[Symbol.iterator](), space: false }];
     const parts = [];
-    for (let index = 0, text = walker.nextNode(); text && index < 48; index++, text = walker.nextNode()) {
-      const parent = parentOf(text);
-      const visible = parent && !hiddenAncestry(parent) && !pagePrivacy.editable(parent)
-        ? clippedBounds(text, [], false) : null;
-      const window = text.ownerDocument.defaultView;
-      if (visible && visible[2] + window.scrollX > 0 && visible[3] + window.scrollY > 0) {
-        parts.push(pagePrivacy.plain(text.data).slice(0, 160));
+    let inspected = 0;
+    let remaining = 8192;
+    while (stack.length && inspected < 128 && remaining > 0) {
+      const branch = stack.at(-1);
+      const next = branch.siblings.next();
+      if (next.done) {
+        stack.pop();
+        if (branch.space) parts.push(' ');
+        continue;
       }
+      const node = next.value;
+      inspected++;
+      if (node.nodeType === Node.TEXT_NODE) {
+        const rect = clippedBounds(node, [], false);
+        const owner = node.ownerDocument.defaultView;
+        if (rect && rect[2] + owner.scrollX > 0 && rect[3] + owner.scrollY > 0) {
+          const text = node.data.slice(0, remaining);
+          parts.push(text);
+          remaining -= text.length;
+        }
+        continue;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE || isHidden(node) ||
+          pagePrivacy.editable(node) || node.localName === 'iframe') continue;
+      if (node.localName === 'br') {
+        parts.push(' ');
+        continue;
+      }
+      const display = node.ownerDocument.defaultView.getComputedStyle(node).display;
+      const space = display !== 'contents' && !display.startsWith('inline') && node.localName !== 'slot';
+      if (space) parts.push(' ');
+      stack.push({ siblings: children(node)[Symbol.iterator](), space });
     }
-    return parts.join(' ');
+    return parts.join('');
   }
 
   function nameOf(node, role, sensitive, secrets) {
@@ -268,8 +313,7 @@ const lemmaPageMap = (() => {
     if (node.localName === 'iframe') entry.opaque = !node.contentDocument;
     const form = node.form || (node.localName === 'form' ? node : null);
     if (form) {
-      const action = node.hasAttribute('formaction') ? node.formAction : form.action;
-      const method = node.hasAttribute('formmethod') ? node.formMethod : form.method;
+      const { action, method } = pagePrivacy.formDetails(form, node);
       entry.form = { action: pagePrivacy.safeUrl(action, node.baseURI, secrets), method };
     }
     return entry;
@@ -298,9 +342,10 @@ const lemmaPageMap = (() => {
     if (!['viewport', 'page', 'element'].includes(scope)) throw new Error('invalid-scope');
     const anchor = scope === 'element' ? currentTarget(element, snapshot) : null;
     if (scope === 'element' && !anchor) throw new Error('missing-element');
-    const { nodes, secrets, hiddenTextRemoved, limited, redactionOverflow } = scan(document.documentElement, []);
+    const secrets = redactionSecrets();
+    if (!secrets) throw new Error('page-redaction-limit');
+    const { nodes, hiddenTextRemoved, limited } = scan(document.documentElement, []);
     const subtree = anchor && scan(anchor.node, anchor.frames);
-    if (redactionOverflow || subtree?.redactionOverflow) throw new Error('page-redaction-limit');
     const view = viewport();
     const targets = new Map();
     const map = {
@@ -349,16 +394,24 @@ const lemmaPageMap = (() => {
     return map;
   }
 
+  function labelRedacts(element, secrets) {
+    const label = visibleLabel(element);
+    return pagePrivacy.plain(label) !== pagePrivacy.clean(label, secrets, 8192);
+  }
+
   function screenshotMask() {
-    const { nodes, secrets, limited, redactionOverflow } = scan(document.documentElement, [], MAX_INSPECTED, true);
-    if (limited || redactionOverflow) return null;
+    const secrets = redactionSecrets();
+    if (!secrets) return null;
+    const { nodes, limited } = scan(document.documentElement, [], MAX_INSPECTED, true);
+    if (limited) return null;
     const view = viewport();
     const rectangles = [];
-    for (const { node, frames, sensitive } of nodes) {
+    for (const { node, frames, role, sensitive } of nodes) {
       const needsMask = node.nodeType === Node.TEXT_NODE
         ? pagePrivacy.plain(node.data) !== pagePrivacy.clean(node.data, secrets, 8192)
         : sensitive || pagePrivacy.editable(node) ||
-          node.matches('iframe, img, svg, canvas, video, object, embed') || node.localName.includes('-');
+          node.matches('iframe, img, svg, canvas, video, object, embed') || node.localName.includes('-') ||
+          titleAttrRoles.has(role) && labelRedacts(node, secrets);
       if (!needsMask) continue;
       const rect = viewportRect(node, frames, view);
       if (rect) rectangles.push(rect);
@@ -370,5 +423,5 @@ const lemmaPageMap = (() => {
     snapshots.clear();
   }
 
-  return { read, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, nameOf, scan, parentOf, retire };
+  return { read, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, nameOf, redactionSecrets, parentOf, retire };
 })();

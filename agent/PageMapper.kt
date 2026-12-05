@@ -49,6 +49,7 @@ class PageMapper(
     private data class Pending(val result: CompletableFuture<JSONObject>, val timeout: Runnable)
     private val handler = Handler(Looper.getMainLooper())
     private val pending = mutableMapOf<Int, Pending>()
+    private val editorInvalidations = mutableMapOf<Int, () -> Unit>()
     private var sequence = 0
     private var port: WebExtension.Port? = null
     private var closed = false
@@ -122,12 +123,21 @@ class PageMapper(
         port.setDelegate(this)
     }
 
+    internal fun onEditorInvalidated(ticket: Int, callback: () -> Unit): AutoCloseable {
+        editorInvalidations[ticket] = callback
+        return AutoCloseable { if (editorInvalidations[ticket] === callback) editorInvalidations.remove(ticket) }
+    }
+
     override fun onPortMessage(message: Any, port: WebExtension.Port) {
         if (port !== this.port || message !is JSONObject) return
-        val request = pending.remove(message.optInt("request", -1)) ?: return
-        handler.removeCallbacks(request.timeout)
         val reported = runCatching { URI(message.getString("document")) }.getOrNull()
         val matchesDocument = currentDocument == null || reported != null && reported == currentDocument.invoke()
+        if (message.optString("event") == "editor-invalidated") {
+            editorInvalidations.remove(message.optInt("ticket", -1))?.invoke()
+            return
+        }
+        val request = pending.remove(message.optInt("request", -1)) ?: return
+        handler.removeCallbacks(request.timeout)
         if (matchesDocument && message.optBoolean("ok")) request.result.complete(message)
         else request.result.completeExceptionally(IllegalStateException("Page map request refused"))
     }
@@ -153,6 +163,9 @@ class PageMapper(
     private fun detach() {
         documentEpoch++
         port = null
+        val invalidations = editorInvalidations.values.toList()
+        editorInvalidations.clear()
+        invalidations.forEach { it() }
         val outstanding = pending.values.toList()
         pending.clear()
         for (request in outstanding) {

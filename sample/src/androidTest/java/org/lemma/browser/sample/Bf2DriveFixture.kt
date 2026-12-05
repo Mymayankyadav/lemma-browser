@@ -145,6 +145,17 @@ internal object Bf2DriveFixture {
             check(pending.get(5, TimeUnit.SECONDS).map { it.outcome } == listOf(StepOutcome.PAUSED))
             check(instrumentation.onUi { runner.state.pauseReason } == PauseReason.TOUCH)
             check(audit.none { it.kind == StepKind.BACK && it.outcome == StepOutcome.PAUSED })
+
+            val beforeStop = snapshot().getString("title")
+            val stoppedLoad = instrumentation.onUi {
+                check(runner.giveBack())
+                val future = runner.run(listOf(DriveStep.Navigate(URI("$ROOT/bf2-hold.html"))))
+                AndroidDriveScheduler().after(250, runner::stop)
+                future
+            }
+            check(stoppedLoad.get(5, TimeUnit.SECONDS).single().outcome == StepOutcome.PAUSED)
+            SystemClock.sleep(2_750)
+            check(snapshot().getString("title") == beforeStop)
         } finally {
             instrumentation.onUi {
                 runner.stop()

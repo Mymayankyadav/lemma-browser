@@ -15,7 +15,9 @@ function connectLemmaPage() {
       let data;
       if (operation === 'read') data = lemmaPageMap.read(options);
       else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
-      else if (operation.startsWith('input-')) data = lemmaPageInput.handle(operation, options);
+      else if (operation.startsWith('input-')) data = lemmaPageInput.handle(operation, options, event => {
+        if (shown && lemmaNativePort === port) port.postMessage({ ...event, document: location.href });
+      });
       else return;
       port.postMessage({ request, ok: true, data, document: location.href });
     } catch {

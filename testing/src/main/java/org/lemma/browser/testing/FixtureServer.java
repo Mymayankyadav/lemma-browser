@@ -81,6 +81,16 @@ public final class FixtureServer {
                 case "/b3-input.html" -> send(exchange, HTML, input);
                 case "/b3-probe-regressions.html" -> send(exchange, HTML, probeRegressions);
                 case "/bf2-input.html" -> send(exchange, HTML, drive);
+                case "/bf2-hold.html" -> {
+                    try {
+                        Thread.sleep(2500);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        exchange.sendResponseHeaders(503, -1);
+                        return;
+                    }
+                    send(exchange, HTML, "<title>Late Drive navigation</title>".getBytes(StandardCharsets.UTF_8));
+                }
                 case "/bf2-download.txt" -> {
                     exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=bf2-download.txt");
                     send(exchange, TEXT, "lemma-drive-fixture\n".getBytes(StandardCharsets.UTF_8));

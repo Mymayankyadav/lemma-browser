@@ -56,6 +56,20 @@ const pagePrivacy = (() => {
     return text.replace(cardNumber, MASK).slice(0, limit);
   }
 
+  function formProperty(form, key) {
+    // An input named "action", "method", or "elements" can shadow a form's DOM properties.
+    const native = form.ownerDocument.defaultView.HTMLFormElement.prototype;
+    return Object.getOwnPropertyDescriptor(native, key).get.call(form);
+  }
+
+  function formDetails(form, submitter) {
+    return {
+      action: submitter?.hasAttribute('formaction') ? submitter.formAction : formProperty(form, 'action'),
+      method: submitter?.hasAttribute('formmethod') ? submitter.formMethod : formProperty(form, 'method'),
+      encoding: submitter?.hasAttribute('formenctype') ? submitter.formEnctype : formProperty(form, 'enctype'),
+    };
+  }
+
   function safeUrl(value, base, secrets) {
     try {
       const url = base ? new URL(value, base) : new URL(value);
@@ -66,5 +80,5 @@ const pagePrivacy = (() => {
     }
   }
 
-  return { MASK, clean, plain, declaredAutocomplete, editable, referencedLabels, sensitive, sensitiveMarker, safeUrl, secretValue };
+  return { MASK, clean, plain, declaredAutocomplete, editable, referencedLabels, sensitive, sensitiveMarker, formProperty, formDetails, safeUrl, secretValue };
 })();

@@ -64,7 +64,7 @@ class StepRunner(
         if (state.mode == DriveMode.YOUR_TURN && reason in setOf(PauseReason.TOUCH, PauseReason.KEY, PauseReason.KEYBOARD)) return
         val outcome = if (state.mode == DriveMode.WAITING_FOR_YOU) StepOutcome.BLOCKED else StepOutcome.PAUSED
         publish(DriveState(DriveMode.YOU_ARE_DRIVING, pauseReason = reason))
-        active?.let { finish(it, outcome) }
+        active?.let { finish(it, outcome) } ?: runCatching { browser.cancelInput() }
     }
 
     fun stop() {
@@ -72,7 +72,7 @@ class StepRunner(
         val outcome = if (state.mode == DriveMode.WAITING_FOR_YOU) StepOutcome.BLOCKED else StepOutcome.PAUSED
         publish(DriveState(DriveMode.STOPPED))
         sessionApprovals.clear()
-        active?.let { finish(it, outcome) }
+        active?.let { finish(it, outcome) } ?: runCatching { browser.cancelInput() }
     }
 
     fun decide(id: Long, choice: ApprovalChoice): Boolean {

@@ -11,10 +11,10 @@ const scripts = await Promise.all(['privacy.js', 'page-map.js', 'page-input.js']
 const html = await readFile(new URL('../../testing/fixtures/bf2-input.html', import.meta.url), 'utf8');
 
 test('input proofs reject stale and sensitive targets and distinguish actual browser input from script effects', { timeout: 30_000 }, async t => {
-  const browser = await fixtureBrowser(t, { '/': html }, scripts);
+  const browser = await fixtureBrowser(t, { '/': html }, [...scripts, 'const editorEvents = [];']);
   await browser.load('/');
   const call = (operation, options) => browser.evaluate(
-    `lemmaPageInput.handle(${JSON.stringify(operation)},${JSON.stringify(options)})`, true,
+    `lemmaPageInput.handle(${JSON.stringify(operation)},${JSON.stringify(options)}, e => editorEvents.push(e))`, true,
   );
   const page = async () => browser.evaluate("lemmaPageMap.read({scope: 'page'})", true);
   const awaitRef = async name => {
@@ -65,12 +65,20 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
   assert.deepEqual(await call('input-editor', typeTicket), { focused: true });
   await browser.evaluate("document.querySelector('#plain').setAttribute('autocomplete','current-password')");
   assert.equal(await call('input-editor', typeTicket), null);
-  await browser.evaluate("document.querySelector('#plain').setAttribute('autocomplete','email')");
-  assert.equal(await call('input-editor', typeTicket), null);
+  assert.deepEqual(await browser.evaluate('editorEvents', true), [
+    { event: 'editor-invalidated', ticket: type.ticket },
+  ]);
   await browser.evaluate("document.querySelector('#plain').removeAttribute('autocomplete')");
+  assert.equal(await call('input-editor', typeTicket), null);
+
+  const editable = await prepare('Shelf', 'type');
+  const editableTicket = { ticket: editable.ticket };
+  await tap(await call('input-validate', editableTicket));
+  await new Promise(resolve => setTimeout(resolve, 425));
+  assert.deepEqual(await call('input-editor', editableTicket), { focused: true });
   await browser.command('Input.insertText', { text: 'Gecko fixture text' });
-  assert.deepEqual(await call('input-effect', { ...typeTicket, text: 'Gecko fixture text' }), { effective: true });
-  assert.deepEqual(await call('input-effect', { ...typeTicket, text: 'Different text' }), { effective: false });
+  assert.deepEqual(await call('input-effect', { ...editableTicket, text: 'Gecko fixture text' }), { effective: true });
+  assert.deepEqual(await call('input-effect', { ...editableTicket, text: 'Different text' }), { effective: false });
   assert.equal(await browser.evaluate("document.querySelector('#plain').value"), 'Gecko fixture text');
 
   const check = await prepare('Mark fixture', 'check', { checked: true });
@@ -85,8 +93,11 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
   const select = await call('input-prepare', { action: 'select', snapshot, ref: node.ref, option: green.ref });
   assert.equal(select.choice, 'Green');
   assert.equal(select.eligible, true);
-  await browser.evaluate("document.querySelector('#choice').disabled = true");
+  await browser.evaluate("document.querySelector('#choice').options[2].value = 'replacement'");
   assert.equal(await call('input-validate', { ticket: select.ticket }), null);
+  const replacement = await call('input-prepare', { action: 'select', snapshot, ref: node.ref, option: green.ref });
+  await browser.evaluate("document.querySelector('#choice').disabled = true");
+  assert.equal(await call('input-validate', { ticket: replacement.ticket }), null);
 
   const download = await prepare('Download fixture', 'download');
   assert.equal(download.eligible, true);
@@ -97,6 +108,9 @@ test('approval proofs show actual hidden payload controls and revoke on a hidden
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><form action="/submit" method="post">
       <input type="hidden" name="quantity" value="2">
+      <input type="hidden" name="action" value="catalogue">
+      <input type="hidden" name="method" value="standard">
+      <input type="hidden" name="elements" value="selected">
       <input type="hidden" name="nonce" value="FixtureNonce">
       <button name="intent" value="add">Review item</button>
     </form><a href="/submit">Ordinary link</a>`,
@@ -105,14 +119,21 @@ test('approval proofs show actual hidden payload controls and revoke on a hidden
   const page = await browser.evaluate("lemmaPageMap.read({scope: 'viewport'})", true);
   const button = page.elements.find(entry => entry.name === 'Review item');
   const link = page.elements.find(entry => entry.name === 'Ordinary link');
+  assert.match(button.form.action, /\/submit$/);
+  assert.equal(button.form.method, 'post');
   const call = (operation, options) => browser.evaluate(
     `lemmaPageInput.handle(${JSON.stringify(operation)},${JSON.stringify(options)})`, true,
   );
   const options = { snapshot: page.id, ref: button.ref, action: 'click' };
   const prepared = await call('input-prepare', options);
   assert.equal(prepared.eligible, true);
+  assert.match(prepared.form.uri, /\/submit$/);
+  assert.equal(prepared.form.method, 'post');
   assert.deepEqual(prepared.form.fields, [
     { name: 'quantity', value: '2', masked: false },
+    { name: 'action', value: 'catalogue', masked: false },
+    { name: 'method', value: 'standard', masked: false },
+    { name: 'elements', value: 'selected', masked: false },
     { name: 'nonce', value: '••••', masked: true },
     { name: 'intent', value: 'add', masked: false },
   ]);

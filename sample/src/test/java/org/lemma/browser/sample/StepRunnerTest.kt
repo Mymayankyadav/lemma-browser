@@ -183,4 +183,12 @@ class StepRunnerTest {
         assertEquals(StepOutcome.BLOCKED, result.get(1, TimeUnit.SECONDS).single().outcome)
         assertEquals(0, fixture.guardCalls)
     }
+    @Test fun stopCancelsAnOwnedBrowserOperationEvenAfterItsBatchFinishes() {
+        val fixture = Fixture()
+        assertEquals(StepOutcome.APPLIED, fixture.runner.run(listOf(DriveStep.Reload))
+            .get(1, TimeUnit.SECONDS).single().outcome)
+        fixture.runner.stop()
+        assertEquals(1, fixture.browser.canceled)
+        assertEquals(DriveMode.STOPPED, fixture.runner.state.mode)
+    }
 }

@@ -9,13 +9,18 @@ const lemmaPageInput = (() => {
 
   function clear() {
     preparation?.events?.abort();
+    preparation?.editorObserver?.disconnect();
     preparation = null;
+  }
+
+  function formControls(node) {
+    return node.form ? pagePrivacy.formProperty(node.form, 'elements') : [];
   }
 
   function plainEditor(node) {
     return (node.localName === 'textarea' || node.localName === 'input' && ['text', 'search'].includes(node.type)) &&
       ['', 'text', 'search'].includes(node.inputMode) && !node.matches('[readonly],:disabled') &&
-      !pagePrivacy.sensitive(node) && !Array.from(node.form?.elements ?? []).some(pagePrivacy.sensitive);
+      !pagePrivacy.sensitive(node) && !Array.from(formControls(node)).some(pagePrivacy.sensitive);
   }
 
   function endpoint(value, base) {
@@ -56,13 +61,13 @@ const lemmaPageInput = (() => {
   function submission(node, secrets) {
     const form = node.form;
     if (!form || !['submit', 'image'].includes(node.type) || !node.matches('button,input')) return null;
-    const uri = endpoint(node.hasAttribute('formaction') ? node.formAction : form.action, node.baseURI);
-    const method = node.hasAttribute('formmethod') ? node.formMethod : form.method;
+    const { action, method, encoding } = pagePrivacy.formDetails(form, node);
+    const uri = endpoint(action, node.baseURI);
     const fields = [];
     const exact = [];
     let complete = Boolean(uri) && ['get', 'post'].includes(method) && node.type !== 'image';
     let sensitive = false;
-    for (const field of form.elements) {
+    for (const field of formControls(node)) {
       if (!field.name || field.matches(':disabled')) continue;
       if (['button', 'reset', 'submit'].includes(field.type) && field !== node) continue;
       if (['checkbox', 'radio'].includes(field.type) && !field.checked) continue;
@@ -92,7 +97,7 @@ const lemmaPageInput = (() => {
     }
     return {
       preview: { uri, method, fields, complete, sensitive },
-      proof: [exact, node.getAttribute('formenctype') ?? form.enctype],
+      proof: [exact, encoding],
     };
   }
 
@@ -106,12 +111,13 @@ const lemmaPageInput = (() => {
     const initial = pagePrivacy.sensitive(node);
     const type = node.matches('input,button') ? node.type : node.localName;
     const role = map.roleOf(node);
-    const { secrets, redactionOverflow } = map.scan(document.documentElement, []);
-    if (redactionOverflow) return null;
+    const secrets = map.redactionSecrets();
+    if (!secrets) return null;
     const submit = submission(node, secrets);
     const form = submit?.preview ?? null;
     let eligible = false;
     let choice = null;
+    let choiceProof = null;
     let already = false;
     const downloadTarget = node.matches('a[href][download]');
     switch (options.action) {
@@ -130,6 +136,7 @@ const lemmaPageInput = (() => {
         if (!label || label.length > 160 || pagePrivacy.clean(label, secrets) !== label ||
             Array.from(node.options).filter(value => value.label === label && !value.matches(':disabled')).length !== 1) break;
         choice = label;
+        choiceProof = [option.index, option.value, Array.from(node.selectedOptions, selected => [selected.index, selected.value])];
         eligible = true;
         already = option.selected;
         break;
@@ -148,14 +155,14 @@ const lemmaPageInput = (() => {
     const destination = node.matches('a[href]') ? endpoint(node.href, node.baseURI) : null;
     if (node.matches('a[href]') && !destination || form && (!form.complete || !form.uri)) eligible = false;
     const sensitive = initial || Boolean(form?.sensitive) ||
-      options.action === 'type' && Array.from(node.form?.elements ?? []).some(pagePrivacy.sensitive);
+      options.action === 'type' && Array.from(formControls(node)).some(pagePrivacy.sensitive);
     const description = {
       role, name: map.nameOf(node, role, initial, secrets), type, sensitive, eligible: eligible && !sensitive,
       destination, form, rect, view, choice, already, downloadTarget,
     };
     // These values are compared in the isolated world. The text typed by the owner is never sent.
     const proof = JSON.stringify([
-      description, submit?.proof, node.getAttribute('target'), node.getAttribute('formtarget'),
+      description, submit?.proof, choiceProof, node.getAttribute('target'), node.getAttribute('formtarget'),
       node.getAttribute('autocomplete'), node.getAttribute('inputmode'), node.getAttribute('readonly'),
       type === 'checkbox' || type === 'radio' ? node.checked : null,
     ]);
@@ -191,7 +198,37 @@ const lemmaPageInput = (() => {
     }, listen);
   }
 
-  function handle(operation, options) {
+  function editorFocused(active) {
+    const { node, frames } = active.item;
+    return map.currentTarget(active.options.ref, active.options.snapshot)?.node === node &&
+      plainEditor(node) && node.getRootNode().activeElement === node &&
+      frames.every(frame => frame.ownerDocument.activeElement === frame) &&
+      node.selectionStart !== null && node.selectionEnd !== null;
+  }
+
+  function watchEditor(active, notify) {
+    if (active.editorObserver) return;
+    const invalidate = () => {
+      if (preparation !== active || active.editorRevoked || editorFocused(active)) return;
+      active.editorRevoked = true;
+      active.editorObserver.disconnect();
+      notify?.({ event: 'editor-invalidated', ticket: active.ticket });
+    };
+    const observeFocus = root => {
+      active.editorObserver.observe(root, { subtree: true, attributes: true, childList: true, characterData: true });
+      const listen = { capture: true, signal: active.events.signal };
+      root.addEventListener('focusin', invalidate, listen);
+      root.addEventListener('focusout', () => queueMicrotask(invalidate), listen);
+    };
+    active.editorObserver = new MutationObserver(invalidate);
+    observeFocus(active.item.node.ownerDocument);
+    for (const frame of active.item.frames) observeFocus(frame.ownerDocument);
+    for (let root = active.item.node.getRootNode(); root.host; root = root.host.getRootNode()) {
+      observeFocus(root);
+    }
+  }
+
+  function handle(operation, options, notify) {
     if (operation === 'input-locate') {
       const item = map.currentTarget(options.ref, options.snapshot);
       if (!item) return null;
@@ -209,7 +246,7 @@ const lemmaPageInput = (() => {
     }
     const active = preparation;
     if (!active || active.ticket !== options.ticket) return null;
-    const { node, frames } = active.item;
+    const { node } = active.item;
     const current = map.currentTarget(active.options.ref, active.options.snapshot);
     if (operation === 'input-clear') {
       clear();
@@ -224,9 +261,8 @@ const lemmaPageInput = (() => {
     }
     if (operation === 'input-editor') {
       if (active.releasedAt === null || performance.now() - active.releasedAt < EDITOR_SETTLE_MS ||
-          !plainEditor(node) || node.getRootNode().activeElement !== node ||
-          frames.some(frame => frame.ownerDocument.activeElement !== frame) ||
-          node.selectionStart === null || node.selectionEnd === null) return null;
+          active.editorRevoked || !editorFocused(active)) return null;
+      watchEditor(active, notify);
       active.initialEditor = { value: node.value, start: node.selectionStart, end: node.selectionEnd };
       return { focused: true };
     }
@@ -235,7 +271,7 @@ const lemmaPageInput = (() => {
       let effective = Boolean(active.effect);
       if (action === 'type') {
         const initial = active.initialEditor;
-        effective &&= Boolean(initial && typeof options.text === 'string' && plainEditor(node) &&
+        effective &&= Boolean(initial && !active.editorRevoked && typeof options.text === 'string' && plainEditor(node) &&
           node.value === initial.value.slice(0, initial.start) + options.text + initial.value.slice(initial.end));
       }
       if (action === 'check') effective &&= node.checked === checked;
