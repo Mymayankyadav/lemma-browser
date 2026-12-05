@@ -38,6 +38,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.ArrayDeque;
 import java.util.concurrent.CountDownLatch;
@@ -838,19 +839,42 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         clickTabControl("Close Private tab 2");
         // The private activity renders in a different process from the instrumentation runner.
         assertTrue("Private tray did not report one tab after close", tabControl("1 tab", false, 15_000));
-        assertTrue("The remaining private tab was not shown", tabControl("Private tab 1", false, 15_000));
-        assertFalse("Closed private tab remained visible", tabControl("Private tab 2", false, 500));
+        awaitSinglePrivateTab();
         clickTabControl("Close Private tab 1");
         assertTrue("Last private close did not return to personal", tabControl("Personal tab 1", false, 15_000));
 
         clickTabControl("Private tabs");
-        assertTrue("Reopen did not start with one fresh tab", tabControl("Private tab 1", false, 15_000));
-        assertFalse("A private tab was restored", tabControl("Private tab 2", false, 500));
+        awaitSinglePrivateTab();
         clickTabControl("Done");
         assertTrue("Done did not return to personal", tabControl("Personal tab 1", false, 15_000));
         assertEquals("Private activity mutated the personal snapshot", before,
                 new String(Files.readAllBytes(snapshot.toPath()), StandardCharsets.UTF_8));
         Log.i("LemmaB6", "B7 manual_private=separate_tray switch close_last ephemeral_reopen personal_snapshot_unchanged");
+    }
+
+    private void awaitSinglePrivateTab() {
+        var automation = getInstrumentation().getUiAutomation();
+        String samplePackage = getInstrumentation().getTargetContext().getPackageName();
+        List<String> visibleTabs = new ArrayList<>();
+        long deadline = SystemClock.elapsedRealtime() + 15_000;
+        do {
+            // The count and row updates can reach UiAutomation's cache at different times.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) automation.clearCache();
+            AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+            visibleTabs.clear();
+            if (root != null && samplePackage.equals(String.valueOf(root.getPackageName()))) {
+                for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText("Private tab ")) {
+                    String label = String.valueOf(node.getText());
+                    if (node.isVisibleToUser() && Button.class.getName().equals(String.valueOf(node.getClassName()))
+                            && label.startsWith("Private tab ")) {
+                        visibleTabs.add(label);
+                    }
+                }
+                if (visibleTabs.equals(List.of("Private tab 1"))) return;
+            }
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        fail("Expected only Private tab 1 in the active tray, found " + visibleTabs);
     }
 
     public void testStrictPrivateEntryConfirmsTheDedicatedRenderedHost() throws Exception {
