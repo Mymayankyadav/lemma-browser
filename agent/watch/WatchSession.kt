@@ -83,7 +83,8 @@ class WatchSession(
         if (port !== candidate) return
         candidate.setDelegate(this)
         val configured = send(candidate, JSONObject().put("type", "configure").put("filters", JSONArray(saved.map { it.toJson() })))
-        if (configured && started && isWatching()) send(candidate, JSONObject().put("type", "start"))
+        if (!configured) candidate.disconnect()
+        else if (started && isWatching()) send(candidate, JSONObject().put("type", "start"))
     }
 
     override fun onDisconnect(candidate: WebExtension.Port) {

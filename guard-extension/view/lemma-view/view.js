@@ -44,7 +44,6 @@ const lemmaWatchView = (() => {
 
   function start(getUrl, connect) {
     let port = null;
-    let timer;
     let ready = false;
     let watching = false;
     let showHidden = false;
@@ -219,7 +218,6 @@ const lemmaWatchView = (() => {
 
     function configure(next) {
       if (ready) return;
-      clearTimeout(timer);
       filters = Array.isArray(next) && next.length <= 64 && next.every(validFilter) ? next : [];
       ready = true;
       refresh();
@@ -228,7 +226,6 @@ const lemmaWatchView = (() => {
     function open() {
       ready = false;
       document.documentElement?.removeAttribute('data-lemma-watch-ready');
-      timer = setTimeout(() => configure(filters), 400);
       try {
         const current = connect();
         port = current;

@@ -22,14 +22,15 @@ const structures = {
 };
 
 function card(site, id, title) {
-  return structures[site][1].replace('%id%', id).replace('%title%', title);
+  return structures[site][1].replace('%id%', id).replace('%title%', '<span style="visibility:visible">' + title + '</span>');
 }
 
 const fixtures = Object.fromEntries(Object.keys(structures).map(site => ['/' + site,
   '<!doctype html><style>' + css + '</style><script>' +
   'window.framesSeen = []; function sample() { const item = document.querySelector("#saved");' +
-  'if (item) { const style = getComputedStyle(item); framesSeen.push([style.display, style.visibility]); }' +
-  'if (framesSeen.length < 20) requestAnimationFrame(sample); } requestAnimationFrame(sample);</script>' +
+  'if (item) { const style = getComputedStyle(item); framesSeen.push([style.display, style.opacity,' +
+  'getComputedStyle(item.querySelector("span")).visibility]); }' +
+  'if (framesSeen.length < 90) requestAnimationFrame(sample); } requestAnimationFrame(sample);</script>' +
   structures[site][0] + card(site, 'saved', 'Saved blocked item') + card(site, 'first', 'First result') +
   card(site, 'second', 'Second result') + card(site, 'third', 'Third result') + structures[site][2],
 ]));
@@ -75,12 +76,12 @@ test('saved results filters hide existing and newly inserted cards before paint 
     await browser.load('/' + site);
     const filter = { site, field: 'title', contains: 'saved blocked', effect: 'hide' };
     await browser.evaluate(`(async () => {
-      await ${frames};
+      await new Promise(resolve => setTimeout(resolve, 500));
       watch({ type: 'configure', filters: [${JSON.stringify(filter)}] });
     })()`, true);
     const sample = await browser.evaluate(`(async () => { await ${frames}; return framesSeen; })()`);
     assert.ok(sample.length >= 3, site);
-    assert.ok(sample.every(([display, visibility]) => display === 'none' || visibility === 'hidden'), site);
+    assert.ok(sample.every(([display, opacity, descendant]) => display === 'none' || opacity === '0' || descendant === 'hidden'), site);
     assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).visibility'), 'visible');
     assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#saved")).display'), 'none');
     await browser.evaluate(`document.querySelector('#second').insertAdjacentHTML('afterend',
@@ -92,6 +93,14 @@ test('saved results filters hide existing and newly inserted cards before paint 
     const shown = await browser.evaluate(`watch({ type: 'start' }); watch({ type: 'read', request: 1 })`, true);
     assert.deepEqual(shown.items.map(item => item.name), ['First result', 'Second result', 'Third result']);
   }
+});
+
+test('a disconnected document releases the paint gate without a Watch session', { timeout: 15_000 }, async t => {
+  const browser = await fixtureBrowser(t, fixtures, [native, privacy, map, view, start]);
+  await browser.load('/amazon');
+  assert.equal(await browser.evaluate('getComputedStyle(document.getElementById("saved")).visibility'), 'hidden');
+  await browser.evaluate('gone()', true);
+  assert.equal(await browser.evaluate('getComputedStyle(document.getElementById("saved")).visibility'), 'visible');
 });
 
 test('Watch changes current B12 results, toggles Show, restores order and rejects stale refs and input', { timeout: 25_000 }, async t => {

@@ -10,6 +10,7 @@
   #rso > .MjjYud
 ) {
   visibility: hidden !important;
+  opacity: 0 !important;
 }
 
 [data-lemma-watch-effect="hide"] {
