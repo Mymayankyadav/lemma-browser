@@ -41,8 +41,22 @@ class ClassifiedDrivePolicy(
     private fun askForCart(context: StepContext): StepPermission {
         val target = context.target
         if (context.step.kind != StepKind.CLICK || target?.previewComplete != true) return StepPermission.Block
-        val expected = if (target.destination == null && target.formMethod == null) expectedScriptWrite(context) else null
-        if (expected != null) {
+        val capturedMethod = target.requestMethod
+        val expected = when {
+            target.formMethod != null -> null
+            capturedMethod != null -> {
+                // StepRunner compares this endpoint with the trusted plan before offering approval.
+                val destination = target.destination?.takeIf { it == context.destination } ?: return StepPermission.Block
+                try {
+                    RequestEndpoint(capturedMethod, destination)
+                } catch (_: IllegalArgumentException) {
+                    return StepPermission.Block
+                }
+            }
+            target.destination == null -> expectedScriptWrite(context)
+            else -> null
+        }
+        if (expected != null && capturedMethod == null) {
             val planned = context.copy(destination = expected.uri,
                 target = target.copy(destination = expected.uri, requestMethod = expected.method))
             classifier.classify(planned).restriction()?.let { return it }
