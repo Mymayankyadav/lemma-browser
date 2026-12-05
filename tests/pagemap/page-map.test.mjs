@@ -293,6 +293,8 @@ test('same-color text stays out of viewport and page entries and referenced labe
       <h2 id="on-parent">Visible framed heading</h2>
       <button aria-labelledby="on-parent">Framed button</button>
       <h2 style="background:white">Hidden framed heading</h2>`,
+    '/default-canvas': `<!doctype html><h1 id="on-canvas" style="color:white">Hidden on default canvas</h1>
+      <button aria-labelledby="on-canvas">Visible canvas fallback</button>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
   for (const scope of ['viewport', 'page']) {
@@ -309,6 +311,13 @@ test('same-color text stays out of viewport and page entries and referenced labe
     }
     assert.ok(!names.includes('Hidden framed heading'));
     assert.ok(map.hiddenTextRemoved >= 3);
+  }
+  await browser.load('/default-canvas');
+  for (const scope of ['viewport', 'page']) {
+    const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+    const names = data.elements.map(entry => entry.name);
+    assert.ok(!names.includes('Hidden on default canvas'));
+    assert.ok(names.includes('Visible canvas fallback'));
   }
 });
 
