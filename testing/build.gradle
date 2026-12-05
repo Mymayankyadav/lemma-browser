@@ -161,8 +161,9 @@ tasks.named('check') {
     dependsOn(watchViewTest, collectorCheck)
 }
 
+def watchAssetsDirectory = layout.buildDirectory.dir('watch-assets')
 def watchAssets = tasks.register('watchAssets', Sync) {
-    into(layout.buildDirectory.dir('watch-assets'))
+    into(watchAssetsDirectory)
     into('lemma-view') {
         from(rootProject.file('guard-extension/view/lemma-view'))
         from(rootProject.file('guard-extension/pagemap/lemma-page-map')) {
@@ -179,11 +180,9 @@ project(':browser-core').plugins.withId('com.android.library') {
         res.srcDir(rootProject.file('approvals-ui/res'))
         assets.srcDir(rootProject.file('approvals-ui/assets'))
         assets.srcDir(rootProject.file('guard-extension/pagemap'))
-        assets.srcDir(watchAssets)
+        assets.srcDir(watchAssetsDirectory)
     }
-    project(':browser-core').tasks.matching { task ->
-        task.name.endsWith('Assets') && (task.name.startsWith('merge') || task.name.startsWith('package'))
-    }.configureEach { dependsOn(watchAssets) }
+    project(':browser-core').tasks.named('preBuild') { dependsOn(watchAssets) }
 }
 
 project(':browser-core').dependencies {

@@ -18,7 +18,7 @@ const [manifest, css, view, privacy, map, schema] = await Promise.all([
 const structures = {
   youtube: ['<ytd-search>', '<ytd-video-renderer id="%id%"><h3><a href="/watch?v=1">%title%</a></h3></ytd-video-renderer>', '</ytd-search>'],
   amazon: ['<div class="s-main-slot">', '<div id="%id%" data-component-type="s-search-result"><h2><a href="/item">%title%</a></h2></div>', '</div>'],
-  google: ['<div id="search">', '<div class="g" id="%id%"><h3><a href="/page">%title%</a></h3></div>', '</div>'],
+  google: ['<div id="search"><div id="rso">', '<div class="MjjYud" id="%id%"><div class="g"><h3><a href="/page">%title%</a></h3></div></div>', '</div></div>'],
 };
 
 function card(site, id, title) {
@@ -89,6 +89,8 @@ test('saved results filters hide existing and newly inserted cards before paint 
       return getComputedStyle(document.querySelector('#late')).display; })()`);
     assert.equal(late, 'none', site);
     assert.equal((await browser.evaluate('chip()', true)).name, '2 hidden · Show');
+    const shown = await browser.evaluate(`watch({ type: 'start' }); watch({ type: 'read', request: 1 })`, true);
+    assert.deepEqual(shown.items.map(item => item.name), ['First result', 'Second result', 'Third result']);
   }
 });
 

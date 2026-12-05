@@ -162,7 +162,8 @@ const lemmaWatchView = (() => {
       for (const entry of map.elements) {
         if (!entry.name || !['link', 'heading', 'listitem', 'article'].includes(entry.role)) continue;
         const target = lemmaPageMap.currentTarget(entry.ref, map.id);
-        const card = target?.node.closest(site?.cards ?? ':not(*)');
+        let card = site ? target?.node.closest(site.cards) : null;
+        while (card && !cards.has(card)) card = card.parentElement?.closest(site.cards);
         if (!cards.has(card) || seen.has(card)) continue;
         seen.add(card);
         refs.set(entry.ref, card);

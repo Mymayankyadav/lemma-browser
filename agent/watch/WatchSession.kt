@@ -117,7 +117,8 @@ class WatchSession(
         pending = null
         handler.removeCallbacks(job.timeout)
         try {
-            audit.record(job.audit.copy(count = count, applied = value != false))
+            val applied = job.audit.operation == null || value == true
+            audit.record(job.audit.copy(count = count, applied = applied))
             job.reply.complete(if (job.audit.operation == null) checkNotNull(value) else value == true)
         } catch (error: RuntimeException) {
             pause()
