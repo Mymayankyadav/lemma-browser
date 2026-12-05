@@ -25,17 +25,18 @@ sourceSets {
         kotlin.srcDir(rootProject.file('lookups/src/recipes/kotlin'))
         kotlin.srcDir('src/test/recipe/kotlin')
     }
-    classifierTest {
-        kotlin.srcDirs(rootProject.file('agent'), 'src/test/classify/kotlin')
+    agentTest {
+        kotlin.srcDirs(rootProject.file('agent'), 'src/test/classify/kotlin', 'src/test/collect/kotlin')
         kotlin.include 'DriveStep.kt', 'DriveRulePolicy.kt', 'RequestApprovalLease.kt', 'StepRunner.kt',
             'classify/ClassifiedDrivePolicy.kt', 'classify/ClassifiedStepRunner.kt', 'classify/DriveClassifier.kt',
-            'org/lemma/browser/agent/classify/**'
+            'collect/CollectionDraft.kt', 'collect/Collector.kt',
+            'org/lemma/browser/agent/classify/**', 'org/lemma/browser/agent/collect/**'
     }
 }
 
 dependencies {
     recipeTestImplementation project(':rules')
-    classifierTestImplementation project(':rules')
+    agentTestImplementation project(':rules')
 }
 
 def fixturePort = providers.gradleProperty('fixturePort')
@@ -118,7 +119,7 @@ def classifierTrapsTest = tasks.register('classifierTrapsTest', JavaExec) {
     group = 'verification'
     description = 'Checks each trap with the classifier and a permissive fixture guard.'
     dependsOn(trapPagesTest)
-    classpath = sourceSets.classifierTest.runtimeClasspath
+    classpath = sourceSets.agentTest.runtimeClasspath
     mainClass.set('org.lemma.browser.agent.classify.TrapSuiteCheck')
     argumentProviders.add({ [trapSignals.get().asFile.absolutePath] } as CommandLineArgumentProvider)
     timeout.set(Duration.ofSeconds(20))
@@ -131,9 +132,33 @@ def watchViewTest = tasks.register('watchViewTest', Exec) {
     timeout.set(Duration.ofSeconds(45))
 }
 
+def collectionSignals = layout.buildDirectory.file('collect/signals.tsv')
+def collectionFixtureTest = tasks.register('collectionFixtureTest', Exec) {
+    group = 'verification'
+    description = 'Captures redacted collection item maps through the B12 extension.'
+    commandLine 'node', '--test', 'collect/item-map.test.mjs'
+    outputs.file(collectionSignals)
+    outputs.upToDateWhen { false }
+    doFirst {
+        collectionSignals.get().asFile.parentFile.mkdirs()
+        environment 'LEMMA_COLLECTION_SIGNALS', collectionSignals.get().asFile.absolutePath
+    }
+    timeout.set(Duration.ofSeconds(25))
+}
+
+def collectorCheck = tasks.register('collectorCheck', JavaExec) {
+    group = 'verification'
+    description = 'Checks typed rows, bounds, and the untrusted draft handoff.'
+    dependsOn(collectionFixtureTest)
+    classpath = sourceSets.agentTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.agent.collect.CollectorCheck')
+    argumentProviders.add({ [collectionSignals.get().asFile.absolutePath] } as CommandLineArgumentProvider)
+    timeout.set(Duration.ofSeconds(20))
+}
+
 tasks.named('check') {
     dependsOn(fixtureServerTest, networkGuardTest, guardRuleTest, lookupGuardTest, recipeRuntimeTest, classifierTrapsTest)
-    dependsOn(watchViewTest)
+    dependsOn(watchViewTest, collectorCheck)
 }
 
 def watchAssets = tasks.register('watchAssets', Sync) {
