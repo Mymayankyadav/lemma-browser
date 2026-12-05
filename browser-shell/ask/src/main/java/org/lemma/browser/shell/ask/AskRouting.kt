@@ -20,7 +20,8 @@ internal fun addressBarInput(raw: String): AddressBarInput {
     val address = addressFromInput(text)?.let(::webAddress)
     val host = address?.host?.trimEnd('.').orEmpty()
     if (address != null && (explicit || '.' in host || ':' in host || host.equals("localhost", true) ||
-            address.port != -1 || !address.rawPath.isNullOrEmpty())
+            address.port != -1 || !address.rawPath.isNullOrEmpty() || !address.rawQuery.isNullOrEmpty() ||
+            !address.rawFragment.isNullOrEmpty())
     ) {
         return AddressBarInput.Web(address.toASCIIString())
     }
