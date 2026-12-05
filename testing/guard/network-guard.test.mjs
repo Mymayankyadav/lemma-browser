@@ -284,6 +284,27 @@ test('profile replay keeps a denial with its registered route over a restart', a
   assert.deepEqual(await savedDenials(durable), []);
 });
 
+test('a startup denial retains the profile route while the next owner configures', async () => {
+  const storage = auditStorage();
+  const original = bridge(() => assert.fail('Stopped requests cannot be released'), { storage });
+  original.configure('stopped', { auditRoute: 'owner-a' });
+  await new Promise(resolve => setImmediate(resolve));
+  const snapshot = await storage.get();
+  let readSnapshot;
+  const reading = new Promise(resolve => { readSnapshot = resolve; });
+  const restarted = bridge(() => assert.fail('Startup requests cannot be released'), {
+    storage: { ...storage, get: () => reading },
+  });
+  const first = restarted.request(request('GET', '/startup'));
+  restarted.configure('stopped', { auditRoute: 'owner-b' });
+  readSnapshot(snapshot);
+  assert.deepEqual(await first, { cancel: true });
+  assert.deepEqual(await restarted.request(request('GET', '/new-owner')), { cancel: true });
+  assert.deepEqual(restarted.audits().map(event => event.auditRoute), ['owner-a', 'owner-b']);
+  assert.deepEqual(await savedDenials(storage), []);
+  assert.equal((await storage.get())['last-audit-route'], 'owner-b');
+});
+
 test('the owner writer keeps a deadline denial when the guard restarts mid-write', async () => {
   const durable = auditStorage();
   let finishOwnerWrite;

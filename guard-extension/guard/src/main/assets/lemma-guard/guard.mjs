@@ -81,6 +81,9 @@ export function installGuard(api, {
   let sequence = 0;
   let pending = 0;
   let lastAuditRoute;
+  let resolveStartupRoute;
+  const startupRoute = new Promise(resolve => { resolveStartupRoute = resolve; });
+  let routeWrite = startupRoute;
   const documents = new Map();
   const auditStorage = api.storage.local;
   const auditGeneration = Array.from(crypto.getRandomValues(new Uint8Array(16)),
@@ -130,7 +133,9 @@ export function installGuard(api, {
       if (!restoredAudits) {
         try {
           const saved = await auditStorage.get(null);
-          if (!lastAuditRoute && validAuditRoute(saved[LAST_AUDIT_ROUTE])) lastAuditRoute = saved[LAST_AUDIT_ROUTE];
+          const original = validAuditRoute(saved[LAST_AUDIT_ROUTE]) ? saved[LAST_AUDIT_ROUTE] : undefined;
+          if (!lastAuditRoute) lastAuditRoute = original;
+          resolveStartupRoute(original);
           for (const [key, event] of Object.entries(saved)) {
             if (key.startsWith(AUDIT_PREFIX) && validAuditRoute(event?.auditRoute) && !immediateAudits.has(key)) {
               auditBacklog.set(key, { event, saved: true });
@@ -143,6 +148,7 @@ export function installGuard(api, {
       }
       for (const [key, record] of auditBacklog) {
         if (!record.saved) record.saved = await persistDenial(key, record.event);
+        if (record.saved && !validAuditRoute(record.event.auditRoute)) auditBacklog.delete(key);
       }
       const connection = active;
       const unavailable = new Set();
@@ -168,6 +174,9 @@ export function installGuard(api, {
   }
 
   async function reportDenial(event) {
+    // A request arriving during listener startup belongs to the profile snapshot,
+    // even if a different caller configures the guard before that read completes.
+    if (!event.auditRoute) event.auditRoute = await startupRoute;
     const key = AUDIT_PREFIX + event.auditId;
     immediateAudits.add(key);
     let saved = false;
@@ -339,7 +348,8 @@ export function installGuard(api, {
       try {
         if (lastAuditRoute !== message.auditRoute) {
           lastAuditRoute = message.auditRoute;
-          void auditStorage.set({ [LAST_AUDIT_ROUTE]: lastAuditRoute }).catch(() => {});
+          // Capture startup attribution before replacing it, and persist changes in port order.
+          routeWrite = routeWrite.then(() => auditStorage.set({ [LAST_AUDIT_ROUTE]: message.auditRoute })).catch(() => {});
         }
         port.postMessage({ type: 'configured', epoch: message.epoch });
         void drainAudits();
@@ -355,5 +365,6 @@ export function installGuard(api, {
     }
   }
 
+  void drainAudits();
   connect();
 }
