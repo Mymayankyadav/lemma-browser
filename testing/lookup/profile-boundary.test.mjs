@@ -9,7 +9,7 @@ const topology = [
   '../../lookups/src/main/kotlin/org/lemma/browser/lookups/RecipeRuntime.kt',
 ];
 
-test('the scoped reader adapter can only open an AI context in the isolated service', async () => {
+test('the reader adapter can only open an AI context in the isolated service', async () => {
   const [service, transport, client] = await Promise.all(topology.map(path => readFile(new URL(path, import.meta.url), 'utf8')));
   for (const source of [service, transport, client]) {
     assert.doesNotMatch(source, /\b(?:BrowserRuntime|BrowserPage|ProfileManager|StrictPrivateEntry)\b|BrowserProfile\.(?:Personal|Private)\b/);
@@ -18,6 +18,6 @@ test('the scoped reader adapter can only open an AI context in the isolated serv
   assert.match(service, /BrowserProfile\.lookup\(/);
   assert.match(service, /\.contextId\(profile\)\.usePrivateMode\(true\)/);
   assert.match(transport, /internal class GuardedDocuments\b/);
-  const manifest = await readFile(new URL('../../lookups/src/main/AndroidManifest.xml', import.meta.url), 'utf8');
+  const manifest = await readFile(new URL('../../browser-core/src/main/AndroidManifest.xml', import.meta.url), 'utf8');
   assert.match(manifest, /<service[^>]*GuardedDocumentService"[^>]*android:exported="false"[^>]*android:process=":lemma_recipe"/s);
 });

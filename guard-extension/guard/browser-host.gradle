@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
 def guard = rootProject.file('guard-extension/guard/src')
+def lookups = rootProject.file('lookups/src')
 
 android {
     sourceSets {
         main {
-            java.srcDirs new File(guard, 'main/kotlin'), new File(guard, 'policy/kotlin')
-            assets.srcDirs new File(guard, 'main/assets'), rootProject.file('lookups/src/document-reader/assets')
+            java.srcDirs new File(guard, 'main/kotlin'), new File(guard, 'policy/kotlin'),
+                new File(lookups, 'main/kotlin'), new File(lookups, 'recipes/kotlin')
+            assets.srcDirs new File(guard, 'main/assets'), new File(lookups, 'document-reader/assets')
         }
         androidTest {
             java.srcDir new File(guard, 'androidTest/kotlin')
