@@ -74,13 +74,13 @@ object RecipeRuntimeCheck {
         rejects<IllegalArgumentException> {
             SiteRecipe("recipe", "ai:catalogue", SITE, "https://other.test/path", extraction = definition.extraction)
         }
-        val pathRecipe = SiteRecipe(
-            "catalogue.by-id", "ai:catalogue", SITE, "$SITE/catalogue/{id}",
-            mapOf("id" to RecipeArgument(12, Regex(".+"))), definition.extraction,
-        )
-        rejects<IllegalArgumentException> { pathRecipe.resolve(mapOf("id" to "../cart")) }
-        rejects<IllegalArgumentException> { pathRecipe.resolve(mapOf("id" to "%2f")) }
-        rejects<IllegalArgumentException> { pathRecipe.resolve(mapOf("id" to "..")) }
+        // The fixture's /catalogue/delete and /cart/add links cannot also become Open routes.
+        for (template in listOf("$SITE/catalogue/{id}", "$SITE/cart/{id}?id=5", "$SITE/search?{id}=true")) {
+            rejects<IllegalArgumentException> {
+                SiteRecipe("catalogue.by-id", "ai:catalogue", SITE, template,
+                    mapOf("id" to RecipeArgument(12, Regex(".+"))), definition.extraction)
+            }
+        }
         val staticQuery = SiteRecipe(
             "catalogue.static", "ai:catalogue", SITE, "$SITE/catalogue?q=reader's", extraction = definition.extraction,
         )

@@ -10,14 +10,14 @@ read-only mode. The branch includes B6 through its merge to `main` in PR #3.
 
 The standard browser-core build packages the Kotlin host and WebExtension.
 The Kotlin host build registers the scoped guard and recipe sources. Its
-manifest registers the isolated recipe process for consuming apps.
+manifest registers separate Drive and recipe processes for consuming apps.
 
 The rule, request and recipe fixture suites run under `:testing:check`.
-The Chromium fixtures open and evaluate pages through the DevTools pipe. The
-guard and reader fixtures also pass with DevTools HTTP page creation stalled.
-The guard regression verifies individual denial replay after a disconnect.
-The recipe runtime regression verifies that the service refuses a foreground
-process with the recipe process name.
+The Chromium fixtures use the DevTools pipe. The guard regression verifies
+individual denial replay after a listener restart. The recipe fixture streams
+readiness markup under the production response policy. The Android test suite
+also covers the Drive touch handoff, the native audit journal and receipt
+acknowledgement by the audit sink.
 The existing `:sample:assembleDebugAndroidTest` and
 `:sample:connectedDebugAndroidTest` entry points include the separate
 GeckoView guard test APK.

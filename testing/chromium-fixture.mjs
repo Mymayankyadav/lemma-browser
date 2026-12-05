@@ -21,7 +21,8 @@ async function* readDevToolsMessages(pipe) {
   }
 }
 
-export async function evaluateFixture(expression) {
+export async function evaluateFixture(expression, documentUrl) {
+  if (documentUrl) assert.equal(new URL(documentUrl).hostname, '127.0.0.1');
   const dir = await mkdtemp(join(tmpdir(), 'lemma-reader-'));
   const signal = AbortSignal.timeout(12_000);
   const config = join(dir, 'config');
@@ -29,7 +30,8 @@ export async function evaluateFixture(expression) {
   await Promise.all([mkdir(config), mkdir(cache)]);
   const chromeProcess = spawn(chrome, [
     '--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--disable-background-networking',
-    '--disable-breakpad', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND',
+    '--disable-breakpad', '--no-proxy-server',
+    '--host-resolver-rules=MAP * ~NOTFOUND' + (documentUrl ? ', EXCLUDE 127.0.0.1' : ''),
     '--no-first-run', '--no-default-browser-check', '--remote-debugging-pipe',
     '--user-data-dir=' + join(dir, 'profile'), '--no-startup-window',
   ], {
@@ -46,13 +48,22 @@ export async function evaluateFixture(expression) {
   signal.addEventListener('abort', killOnTimeout, { once: true });
   const messages = readDevToolsMessages(replies);
   let sequence = 0;
+  let streamedResult;
+
+  async function nextReply(method) {
+    const { value: reply, done } = await messages.next();
+    if (done) throw new Error(`Chromium closed its DevTools pipe during ${method}`);
+    if (reply.method === 'Runtime.bindingCalled' && reply.params.name === 'lemmaFixtureResult') {
+      streamedResult = JSON.parse(reply.params.payload);
+    }
+    return reply;
+  }
 
   async function command(method, params, sessionId) {
     const id = ++sequence;
     commands.write(JSON.stringify({ id, method, params, sessionId }) + '\0');
     while (true) {
-      const { value: reply, done } = await messages.next();
-      if (done) throw new Error(`Chromium closed its DevTools pipe during ${method}`);
+      const reply = await nextReply(method);
       if (reply.id !== id) continue;
       if (reply.error) throw new Error(`Chromium ${method}: ${reply.error.message}`);
       return reply.result;
@@ -62,6 +73,19 @@ export async function evaluateFixture(expression) {
   try {
     const { targetId } = await command('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await command('Target.attachToTarget', { targetId, flatten: true });
+    if (documentUrl) {
+      const worldName = 'lemma-fixture-reader';
+      await command('Page.enable', {}, sessionId);
+      await command('Runtime.enable', {}, sessionId);
+      await command('Runtime.addBinding', {
+        name: 'lemmaFixtureResult', executionContextName: worldName,
+      }, sessionId);
+      await command('Page.addScriptToEvaluateOnNewDocument', { source: expression, worldName }, sessionId);
+      const navigation = await command('Page.navigate', { url: documentUrl }, sessionId);
+      assert.ok(!navigation.errorText, navigation.errorText);
+      while (streamedResult === undefined) await nextReply('the streamed fixture');
+      return streamedResult;
+    }
     const result = await command('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
     assert.ok(Object.hasOwn(result.result ?? {}, 'value'), JSON.stringify(result.exceptionDetails));
     return result.result.value;
@@ -71,6 +95,6 @@ export async function evaluateFixture(expression) {
     chromeProcess.kill();
     await stopped;
     signal.removeEventListener('abort', killOnTimeout);
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   }
 }

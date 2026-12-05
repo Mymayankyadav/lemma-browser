@@ -72,6 +72,11 @@ class SiteRecipe(
         require(!extraction.publicReadability || followPaths.isEmpty())
         val placeholders = PLACEHOLDER.findAll(urlTemplate).map { it.groupValues[1] }.toSet()
         require(placeholders == arguments.keys && placeholders.size <= 12)
+        val fixedUrl = urlTemplate.substringBefore('?')
+        val query = urlTemplate.substringAfter('?', "")
+        require(!PLACEHOLDER.containsMatchIn(fixedUrl) && query.split('&').none { parameter ->
+            PLACEHOLDER.containsMatchIn(parameter.substringBefore('='))
+        }) { "Recipe arguments may appear only in query values on a declared read path" }
         require(urlTemplate.startsWith("$origin/") && checked(PLACEHOLDER.replace(urlTemplate, "example")) != null)
     }
 
