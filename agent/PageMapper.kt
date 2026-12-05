@@ -88,23 +88,23 @@ class PageMapper(
         view: GeckoView,
         transform: (ScreenshotMask, Bitmap) -> Bitmap? = ScreenshotMask::blur,
     ): CompletableFuture<Bitmap?> =
-        send(active, "screenshot-mask").thenCompose { before ->
+        send(active, "capture-begin").thenCompose { before ->
             val plan = before.optJSONObject("data")
             val mask = plan?.let(ScreenshotMask::parse)
-            if (mask == null || port !== active || view.session !== session || !view.isShown) {
+            val id = plan?.optString("id").orEmpty()
+            if (mask == null || !id.matches(Regex("[0-9-]{7,43}")) || port !== active ||
+                view.session !== session || !view.isShown
+            ) {
                 return@thenCompose CompletableFuture.completedFuture(null)
             }
-            val raw = CompletableFuture<Bitmap>()
-            view.capturePixels().accept({ bitmap ->
-                if (bitmap == null) raw.completeExceptionally(IllegalStateException("Capture was empty"))
-                else raw.complete(bitmap)
-            }, { error -> raw.completeExceptionally(error ?: IllegalStateException("Capture failed")) })
+            val raw = CompletableFuture<Bitmap?>()
+            view.capturePixels().accept({ raw.complete(it) }, { raw.complete(null) })
             raw.thenCompose { bitmap ->
-                send(active, "screenshot-mask").thenApply { after ->
-                    if (view.session === session && view.isShown &&
-                        after.optJSONObject("data")?.toString() == plan.toString()
+                send(active, "capture-end", JSONObject().put("id", id)).thenApply { after ->
+                    if (bitmap != null && view.session === session && view.isShown && after.optBoolean("data") &&
+                        mask.isPaintedIn(bitmap)
                     ) transform(mask, bitmap) else null
-                }.whenComplete { _, _ -> bitmap.recycle() }
+                }.whenComplete { _, _ -> bitmap?.recycle() }
             }
         }.exceptionally { null }
 

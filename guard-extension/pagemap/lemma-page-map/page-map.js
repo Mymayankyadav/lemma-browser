@@ -58,14 +58,27 @@ const lemmaPageMap = (() => {
     return node.assignedSlot || node.parentElement || node.parentNode?.host || null;
   }
 
+  function collapsed(element) {
+    return element?.localName === 'details' && !element.open;
+  }
+
+  function disclosureSummary(element) {
+    return element.querySelector(':scope > summary');
+  }
+
   function hiddenAncestry(node, pixels = false) {
-    for (let element = node; element; element = parentOf(element)) {
-      if (isHidden(element, pixels)) return true;
+    for (let element = node, parent; element; element = parent) {
+      parent = parentOf(element);
+      if (isHidden(element, pixels) || collapsed(parent) && disclosureSummary(parent) !== element) return true;
     }
     return false;
   }
 
   function children(element) {
+    if (collapsed(element)) {
+      const summary = disclosureSummary(element);
+      return summary ? [summary] : [];
+    }
     if (element.localName === 'iframe') {
       // Firefox returns null for foreign origins and sandboxed opaque documents.
       const document = element.contentDocument;
@@ -488,11 +501,12 @@ const lemmaPageMap = (() => {
     }
     if (pagePrivacy.editable(node)) states.filled = Boolean(pagePrivacy.secretValue(node));
     if (Object.keys(states).length) entry.states = states;
-    const autocomplete = pagePrivacy.declaredAutocomplete(node).join(' ');
+    const autocomplete = pagePrivacy.declaredAutocomplete(node).filter(token => !token.startsWith('section-') ||
+      !secrets.some(secret => token.includes(secret.toLowerCase()))).join(' ');
     if (autocomplete) entry.autocomplete = autocomplete;
     if (node.localName === 'input' || node.localName === 'button') entry.type = node.type;
     if (sensitive) entry.value = pagePrivacy.MASK;
-    if (node.localName === 'select') {
+    if (node.localName === 'select' && !sensitive) {
       entry.options = visibleOptions(node).map(option => ({
         ref: refFor(option), name: pagePrivacy.clean(option.label, secrets, 80),
         selected: option.selected, disabled: option.matches(':disabled'),
@@ -513,6 +527,8 @@ const lemmaPageMap = (() => {
     for (const version of versions) {
       const item = version?.targets.get(ref);
       if (!item?.node.isConnected || item.node.nodeType !== Node.ELEMENT_NODE || hiddenAncestry(item.node)) continue;
+      const select = item.node.localName === 'option' ? item.node.closest('select') : null;
+      if (select && pagePrivacy.sensitive(select)) continue;
       let parentDocument = document;
       let valid = true;
       for (const frame of item.frames) {

@@ -21,7 +21,8 @@ const pagePrivacy = (() => {
 
   function declaredAutocomplete(element) {
     return plain(element.getAttribute('autocomplete')).toLowerCase().split(' ')
-      .filter(token => autocompleteFields.test(token) || sensitiveAutocomplete.test(token));
+      .filter((token, index) => autocompleteFields.test(token) || sensitiveAutocomplete.test(token) ||
+        index === 0 && /^section-[a-z0-9][a-z0-9_-]{0,39}$/.test(token));
   }
 
   function editable(element) {

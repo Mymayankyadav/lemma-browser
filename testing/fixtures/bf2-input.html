@@ -6,6 +6,8 @@ body { margin: 12px; font: 16px system-ui; }
 button, input, select, a { min-height: 32px; }
 main { display: grid; gap: 8px; justify-items: start; }
 #handoff { position: fixed; bottom: 8px; left: 24px; }
+#secret { background: #ff00ff; }
+#public-swatch { width: 128px; height: 64px; background: #13982f; }
 </style>
 <main>
 <button id="click">Activate result</button>
@@ -15,6 +17,7 @@ main { display: grid; gap: 8px; justify-items: start; }
 <label><input id="check" type="checkbox"> Mark fixture</label>
 <a id="file" download href="/bf2-download.txt">Download fixture</a>
 <p id="result">Fixture ready</p>
+<div id="public-swatch" aria-hidden="true"></div>
 </main>
 <div style="height:2200px"></div>
 <p>Bottom of fixture</p>

@@ -4,6 +4,7 @@ package org.lemma.browser.sample
 import android.app.Instrumentation
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.RectF
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -129,7 +130,15 @@ internal object Bf2DriveFixture {
             }.get(10, TimeUnit.SECONDS)
             checkNotNull(redacted.screenshot).let {
                 check(it.width <= 256 && it.height <= 256)
-                it.recycle()
+                try {
+                    val pixels = IntArray(it.width * it.height)
+                    it.getPixels(pixels, 0, it.width, 0, 0, it.width, it.height)
+                    check(pixels.any { pixel -> Color.green(pixel) > 120 && Color.red(pixel) < 45 && Color.blue(pixel) < 75 })
+                    check(pixels.none { pixel -> Color.red(pixel) > 170 && Color.blue(pixel) > 170 && Color.green(pixel) < 60 })
+                    check(pixels.contains(Color.rgb(108, 108, 108)))
+                } finally {
+                    it.recycle()
+                }
             }
             check(!first.toString().contains("OnlyFixtureKnows"))
             applied(DriveStep.Click(ref(first, "Activate result")))

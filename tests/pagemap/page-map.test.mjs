@@ -5,7 +5,7 @@ import test from 'node:test';
 import { fixtureBrowser } from '../browser-fixture.mjs';
 
 const assetRoot = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
-const scripts = await Promise.all(['privacy.js', 'page-map.js', 'page-input.js', 'bridge.js'].map(
+const scripts = await Promise.all(['privacy.js', 'page-map.js', 'page-capture.js', 'page-input.js', 'bridge.js'].map(
   file => readFile(new URL(file, assetRoot), 'utf8'),
 ));
 const mockPort = `
@@ -104,6 +104,48 @@ test('large pages and large deltas stay within the serialized map budget', { tim
   assert.ok(delta.elements.every(entry => entry.name === 'Replaced title.'));
 });
 
+test('collapsed content and credential choices stay private while address sections remain distinct',
+  { timeout: 30_000 }, async t => {
+    const browser = await fixtureBrowser(t, {
+      '/': `<!doctype html>
+        <details id="extra"><summary>More results</summary>
+          <button id="closed-label">Additional details</button><summary>Second summary</summary>
+        </details>
+        <button aria-labelledby="closed-label">Fallback button</button>
+        <label>Address <input autocomplete="section-primary shipping street-address"></label>
+        <label>Other address <input autocomplete="section-secondary shipping street-address"></label>
+        <label>Expiry <select id="month"><option>April</option><option selected>November</option></select></label>`,
+    }, [mockPort, ...scripts]);
+    await browser.load('/');
+    const read = (scope = 'page') => browser.evaluate(`call('read', {scope:${JSON.stringify(scope)}}).data`, true);
+    const closed = await read('viewport');
+    const names = closed.elements.map(entry => entry.name);
+    assert.ok(names.includes('More results') && names.includes('Fallback button'));
+    assert.ok(!names.includes('Additional details') && !names.includes('Second summary'));
+    assert.deepEqual(closed.elements.filter(entry => entry.autocomplete).map(entry => entry.autocomplete),
+      ['section-primary shipping street-address', 'section-secondary shipping street-address']);
+
+    const month = closed.elements.find(entry => entry.role === 'combobox');
+    assert.ok(month.options.some(option => option.name === 'November' && option.selected));
+    const oldOption = month.options.find(option => option.selected);
+    await browser.evaluate("document.querySelector('#month').setAttribute('autocomplete', 'cc-exp-month')");
+    const privateMap = await read();
+    const privateMonth = privateMap.elements.find(entry => entry.ref === month.ref);
+    assert.equal(privateMonth.value, '••••');
+    assert.equal(privateMonth.options, undefined);
+    assert.doesNotMatch(JSON.stringify(privateMap.elements), /April|November/);
+    const scoped = async (ref, snapshot) => browser.evaluate(`call('read',
+      {scope:'element',element:${JSON.stringify(ref)},snapshot:${JSON.stringify(snapshot)}})`, true);
+    assert.equal((await scoped(oldOption.ref, closed.id)).ok, false);
+
+    await browser.evaluate("document.querySelector('#extra').open = true");
+    const open = await read();
+    const details = open.elements.find(entry => entry.name === 'Additional details');
+    assert.ok(details);
+    await browser.evaluate("document.querySelector('#extra').open = false");
+    assert.equal((await scoped(details.ref, open.id)).ok, false);
+  });
+
 test('credential discovery includes hidden subtrees and outlasts the visible traversal budget', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
     '/': '<!doctype html><button>HiddenCredential</button><button>LateCredential</button>' +
@@ -118,6 +160,22 @@ test('credential discovery includes hidden subtrees and outlasts the visible tra
   await browser.evaluate("document.body.insertAdjacentHTML('beforeend', '<div></div>'.repeat(20000))");
   const exhausted = await browser.evaluate("call('read', {scope:'page'})", true);
   assert.equal(exhausted.ok, false);
+});
+
+test('a screenshot proof retires when the painted document changes', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': '<!doctype html><input id="private" type="password" value="FixtureOnly"><p>Public fixture</p>',
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const start = () => browser.evaluate('lemmaPageCapture.begin()', true);
+  const end = id => browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(id)})`, true);
+  const first = await start();
+  assert.ok(first && first.rectangles.length >= 2);
+  assert.equal(await end(first.id), true);
+  const second = await start();
+  assert.notEqual(second.id, first.id);
+  await browser.evaluate("document.querySelector('#private').style.transform = 'translateX(48px)'");
+  assert.equal(await end(second.id), false);
 });
 
 test('map destinations with URL-encoded credentials are suppressed', { timeout: 30_000 }, async t => {

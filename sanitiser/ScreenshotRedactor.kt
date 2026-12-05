@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import org.json.JSONObject
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -18,6 +19,7 @@ internal data class ScreenshotMask(
     val viewportWidth: Float,
     val viewportHeight: Float,
     val rectangles: List<RectF>,
+    private val paint: Int,
 ) {
     companion object {
         fun parse(plan: JSONObject): ScreenshotMask? {
@@ -25,8 +27,10 @@ internal data class ScreenshotMask(
             val width = viewport.optDouble("width").toFloat()
             val height = viewport.optDouble("height").toFloat()
             if (!width.isFinite() || !height.isFinite() || width <= 0 || height <= 0) return null
+            val rgb = plan.optJSONArray("color") ?: return null
+            if (rgb.length() != 3 || (0..2).any { rgb.optInt(it, -1) !in 32..223 }) return null
             val raw = plan.optJSONArray("rectangles") ?: return null
-            if (raw.length() > 1024) return null
+            if (raw.length() !in 1..1024) return null
             val rectangles = ArrayList<RectF>(raw.length())
             for (index in 0 until raw.length()) {
                 val box = raw.optJSONArray(index) ?: return null
@@ -39,8 +43,38 @@ internal data class ScreenshotMask(
                 ) return null
                 rectangles.add(rect)
             }
-            return ScreenshotMask(width, height, rectangles)
+            return ScreenshotMask(width, height, rectangles, Color.rgb(rgb.getInt(0), rgb.getInt(1), rgb.getInt(2)))
         }
+    }
+
+    /** Match the opaque paint in the captured frame, including the unpredictable witness patch. */
+    fun isPaintedIn(source: Bitmap): Boolean {
+        if (source.width.toLong() * source.height > 16_000_000L) return false
+        val scaleX = source.width / viewportWidth
+        val scaleY = source.height / viewportHeight
+        val row = IntArray(source.width)
+        var remaining = 16_000_000L
+        for (rect in rectangles) {
+            val left = floor(rect.left * scaleX).toInt().coerceIn(0, source.width)
+            val right = ceil(rect.right * scaleX).toInt().coerceIn(0, source.width)
+            val top = floor(rect.top * scaleY).toInt().coerceIn(0, source.height)
+            val bottom = ceil(rect.bottom * scaleY).toInt().coerceIn(0, source.height)
+            val width = right - left
+            if (width <= 0 || bottom <= top) return false
+            remaining -= width.toLong() * (bottom - top)
+            if (remaining < 0) return false
+            for (y in top until bottom) {
+                source.getPixels(row, 0, width, left, y, width, 1)
+                for (x in 0 until width) {
+                    val pixel = row[x]
+                    if (Color.alpha(pixel) != 255 || abs(Color.red(pixel) - Color.red(paint)) > 2 ||
+                        abs(Color.green(pixel) - Color.green(paint)) > 2 ||
+                        abs(Color.blue(pixel) - Color.blue(paint)) > 2
+                    ) return false
+                }
+            }
+        }
+        return true
     }
 
     /** Local approval UI receives a crop with the same sensitive-region masks. */
