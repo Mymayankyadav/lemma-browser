@@ -26,6 +26,11 @@ data class NetworkDecision(
     val elapsedMs: Long,
 )
 
+internal fun navigationDenial(revision: String, reason: String): NetworkDecision = NetworkDecision(
+    revision, "navigation-${UUID.randomUUID()}", null, "navigation", null, null,
+    false, reason, 0,
+)
+
 fun interface NetworkAudit {
     fun record(decision: NetworkDecision)
 }
@@ -110,11 +115,11 @@ internal class NetworkGuard private constructor(
     val auditRevision: String get() = epoch.toString()
 
     internal fun reportNavigationDenial(sink: AuditChannel, reason: String, revision: String = auditRevision) {
+        enqueueNativeAudit(sink, navigationDenial(revision, reason))
+    }
+
+    internal fun enqueueNativeAudit(sink: AuditChannel, decision: NetworkDecision) {
         uiThread()
-        val decision = NetworkDecision(
-            revision, "navigation-${UUID.randomUUID()}", null, "navigation", null, null,
-            false, reason, 0,
-        )
         try {
             journal.append(sink.route, decision)
         } catch (_: RuntimeException) {

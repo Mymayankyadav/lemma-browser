@@ -111,9 +111,9 @@ internal class GuardedDrivePage(
                 // Revoke holds owned by the previous document before Gecko proceeds.
                 val configured = guard.drive(scope)
                 val revision = guard.auditRevision
-                return afterNavigationConfiguration(configured, { !closed && guard.auditRevision == revision }) {
-                    guard.denyNavigation(audit, "navigation-configuration", revision)
-                }
+                return afterNavigationConfiguration(
+                    configured, { !closed && guard.auditRevision == revision }, audit, revision, guard::enqueueNativeAudit,
+                )
             }
 
             override fun onSubframeLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest):
@@ -158,7 +158,12 @@ internal fun mainThread() {
 }
 
 internal fun afterNavigationConfiguration(
-    configured: GeckoResult<Unit>, canContinue: () -> Boolean, deny: () -> GeckoResult<AllowOrDeny>,
-): GeckoResult<AllowOrDeny> = configured.then({
-    if (canContinue()) GeckoResult.allow() else deny()
-}, { deny() })
+    configured: GeckoResult<Unit>, canContinue: () -> Boolean, audit: AuditChannel, revision: String,
+    enqueue: (AuditChannel, NetworkDecision) -> Unit,
+): GeckoResult<AllowOrDeny> {
+    fun deny(): GeckoResult<AllowOrDeny> {
+        enqueue(audit, navigationDenial(revision, "navigation-configuration"))
+        return GeckoResult.deny()
+    }
+    return configured.then({ if (canContinue()) GeckoResult.allow() else deny() }, { deny() })
+}

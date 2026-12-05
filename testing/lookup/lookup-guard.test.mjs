@@ -12,7 +12,7 @@ function details(path, { method = 'GET', id = '1', type = 'main_frame' } = {}) {
 
 test('lookup mode admits one GET document and refuses the state-changing link and all secondary traffic', async () => {
   const guard = bridge(() => assert.fail('no rule result may loosen lookup mode'));
-  guard.configure('read-document', { document });
+  await guard.configure('read-document', { document });
   for (const method of ['POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS']) {
     assert.deepEqual(await guard.request(details(document, { method })), { cancel: true });
     assert.equal(guard.audits().at(-1).reason, 'lookup-method');
@@ -32,14 +32,14 @@ test('lookup mode admits one GET document and refuses the state-changing link an
   assert.equal(guard.audits().at(-1).reason, 'lookup-document');
   assert.deepEqual(await guard.request(details(document, { id: '2' })), { cancel: true });
   assert.deepEqual(await guard.request(details('/catalogue/book-5', { id: '3' })), { cancel: true });
-  guard.configure('read-document', { document: site + '/catalogue/book-5' });
+  await guard.configure('read-document', { document: site + '/catalogue/book-5' });
   assert.deepEqual(await guard.request(details('/catalogue/book-5', { id: '4' })), { cancel: false });
   assert.equal(guard.holds.length, 0);
 });
 
 test('only HTML arrives at the reader, with scripts, form posts and page refresh disabled', async () => {
   const guard = bridge(() => assert.fail('lookup never asks for permission to write'));
-  guard.configure('read-document', { document });
+  await guard.configure('read-document', { document });
   assert.deepEqual(await guard.request(details(document)), { cancel: false });
   const html = [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }];
   assert.deepEqual(await guard.headers({ requestId: '1', statusCode: 302, responseHeaders: html }), { cancel: true });
@@ -54,7 +54,7 @@ test('only HTML arrives at the reader, with scripts, form posts and page refresh
   for (const directive of ["default-src 'none'", "script-src 'none'", "form-action 'none'", "base-uri 'none'"]) {
     assert.ok(csp.includes(directive), directive);
   }
-  guard.configure('stopped');
+  await guard.configure('stopped');
   assert.deepEqual(await guard.headers({ requestId: '1', statusCode: 200, responseHeaders: html }), { cancel: true });
 });
 

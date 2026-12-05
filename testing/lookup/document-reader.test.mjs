@@ -21,7 +21,7 @@ async function readFixtures() {
   assert.equal(reader.run_at, 'document_start');
   const guard = bridge(() => assert.fail('A lookup cannot enter Drive'));
   const documentUrl = site + '/fixture';
-  guard.configure('read-document', { document: documentUrl });
+  await guard.configure('read-document', { document: documentUrl });
   assert.deepEqual(await guard.request({
     url: documentUrl, method: 'GET', type: 'main_frame', tabId: 1, requestId: 'stream',
   }), { cancel: false });

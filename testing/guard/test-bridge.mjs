@@ -26,6 +26,7 @@ export function bridge(decide, {
   ...options
 } = {}) {
   const eventsToHost = [];
+  const configured = new Map();
   const holds = [];
   const requests = events();
   const headers = events();
@@ -34,7 +35,13 @@ export function bridge(decide, {
   const port = {
     onDisconnect: events(),
     onMessage: events(),
-    postMessage: message => eventsToHost.push(message),
+    postMessage: message => {
+      eventsToHost.push(message);
+      if (message.type === 'configured') {
+        configured.get(message.epoch)?.();
+        configured.delete(message.epoch);
+      }
+    },
   };
   const api = {
     storage: { local: storage },
@@ -86,8 +93,11 @@ export function bridge(decide, {
     headers: headers.emit,
     disconnect: () => { connected = false; port.onDisconnect.emit(); },
     reconnect: () => reconnect(),
-    configure: (mode, fields = {}) => port.onMessage.emit({
-      type: 'configure', mode, epoch: String(++epoch), auditRoute: 'fixture', ...fields,
-    }),
+    configure: (mode, fields = {}) => {
+      const message = { type: 'configure', mode, epoch: String(++epoch), auditRoute: 'fixture', ...fields };
+      const acknowledged = new Promise(resolve => configured.set(message.epoch, resolve));
+      port.onMessage.emit(message);
+      return acknowledged;
+    },
   };
 }

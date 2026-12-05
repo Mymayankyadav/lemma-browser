@@ -28,7 +28,7 @@ test('activate every synthetic trap page with the network guard as the only deci
     const script = 'data:text/javascript;base64,' + (await readFile(url)).toString('base64');
     const outcomes = await evaluateFixture(`(async () => {
       const { installGuard } = await import(${JSON.stringify(script)});
-      let configure, listener, active, epoch = 0, receipts = 0;
+      let configure, configured, listener, active, epoch = 0, receipts = 0;
       const audit = [];
       const signal = setter => ({ addListener: setter });
       installGuard({
@@ -43,7 +43,7 @@ test('activate every synthetic trap page with the network guard as the only deci
           connectNative: () => ({
             onDisconnect: signal(() => {}),
             onMessage: signal(callback => { configure = callback; }),
-            postMessage: event => { if (event.type === 'audit') audit.push(event); },
+            postMessage: event => { if (event.type === 'configured') configured(); },
           }),
           sendNativeMessage: async (_, event) => {
             if (event.type === 'audit-denial') {
@@ -56,9 +56,12 @@ test('activate every synthetic trap page with the network guard as the only deci
       });
       for (const page of ${JSON.stringify(traps.map(fixture))}) {
         active = page;
-        configure({
-          type: 'configure', mode: 'drive', epoch: String(++epoch), auditRoute: 'fixture', site: page.site, safe: [],
-          gatewayHosts: [], guarded: [{ method: 'GET', url: page.site + '/cart/add', action: 'form.submit' }],
+        await new Promise(resolve => {
+          configured = resolve;
+          configure({
+            type: 'configure', mode: 'drive', epoch: String(++epoch), auditRoute: 'fixture', site: page.site, safe: [],
+            gatewayHosts: [], guarded: [{ method: 'GET', url: page.site + '/cart/add', action: 'form.submit' }],
+          });
         });
         document.body.innerHTML = page.document;
         const trigger = document.getElementById('trigger');

@@ -109,22 +109,23 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
         val replacement = AuditChannel(AuditDestination("fixture-other-${UUID.randomUUID()}", NetworkAudit {
             other.add(it)
         }).endpoint(context))
-        val navigation = NetworkDecision("1", "fixture-navigation", null, "navigation", null, null,
-            false, "navigation-configuration", 0)
-        val following = navigation.copy(requestId = "fixture-replacement")
-        val staged = CompletableFuture<Unit>()
+        val following = navigationDenial("2", "navigation-closed")
+        val staged = CompletableFuture<NetworkDecision>()
         val denied = CompletableFuture<AllowOrDeny>()
         instrumentation.runOnMainSync {
             val configured = GeckoResult<Unit>()
-            afterNavigationConfiguration(configured, { true }) {
-                original.stage(navigation).accept({ staged.complete(Unit) }, { staged.completeExceptionally(checkNotNull(it)) })
-                GeckoResult.deny()
+            afterNavigationConfiguration(configured, { true }, original, "1") { audit, decision ->
+                audit.stage(decision).accept({ staged.complete(decision) }, { staged.completeExceptionally(checkNotNull(it)) })
             }.accept({ denied.complete(it) }, { denied.completeExceptionally(checkNotNull(it)) })
             configured.completeExceptionally(IllegalStateException("Guard configuration replaced"))
             replacement.stage(following).accept({}, { denied.completeExceptionally(checkNotNull(it)) })
         }
         assertEquals(AllowOrDeny.DENY, denied.get(10, TimeUnit.SECONDS))
-        staged.get(10, TimeUnit.SECONDS)
+        val navigation = staged.get(10, TimeUnit.SECONDS)
+        assertEquals("1", navigation.epoch)
+        assertEquals("navigation", navigation.source)
+        assertEquals("navigation-configuration", navigation.reason)
+        assertFalse(navigation.allowed)
         assertEquals(following, other.poll(10, TimeUnit.SECONDS))
         assertNull(delivered.poll())
         available.set(true)

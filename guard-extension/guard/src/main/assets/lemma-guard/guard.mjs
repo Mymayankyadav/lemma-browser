@@ -81,6 +81,7 @@ export function installGuard(api, {
   let sequence = 0;
   let pending = 0;
   let lastAuditRoute;
+  let durableAuditRoute;
   let resolveStartupRoute;
   const startupRoute = new Promise(resolve => { resolveStartupRoute = resolve; });
   let routeWrite = startupRoute;
@@ -134,7 +135,7 @@ export function installGuard(api, {
         try {
           const saved = await auditStorage.get(null);
           const original = validAuditRoute(saved[LAST_AUDIT_ROUTE]) ? saved[LAST_AUDIT_ROUTE] : undefined;
-          if (!lastAuditRoute) lastAuditRoute = original;
+          lastAuditRoute = durableAuditRoute = original;
           resolveStartupRoute(original);
           for (const [key, event] of Object.entries(saved)) {
             if (key.startsWith(AUDIT_PREFIX) && validAuditRoute(event?.auditRoute) && !immediateAudits.has(key)) {
@@ -324,7 +325,7 @@ export function installGuard(api, {
       retry(connect);
       return;
     }
-    const connection = { port, scope: { mode: 'stopped', epoch: '0', abort: new AbortController() } };
+    const connection = { port, configurationEpoch: 0, scope: { ...OFFLINE, abort: new AbortController() } };
     active = connection;
     const disconnect = () => {
       if (active !== connection) return;
@@ -337,25 +338,41 @@ export function installGuard(api, {
       if (active !== connection || message?.type !== 'configure' ||
           !validAuditRoute(message.auditRoute) ||
           !/^[1-9][0-9]{0,14}$/.test(message.epoch) ||
-          Number(message.epoch) <= Number(connection.scope.epoch)) return;
+          Number(message.epoch) <= connection.configurationEpoch) return;
+      connection.configurationEpoch = Number(message.epoch);
       connection.scope.abort.abort();
+      const parked = {
+        mode: 'stopped', epoch: connection.scope.epoch, auditRoute: connection.scope.auditRoute,
+        abort: new AbortController(),
+      };
+      connection.scope = parked;
+      let policy;
       try {
-        connection.scope = { ...normalizePolicy(message), abort: new AbortController() };
+        policy = normalizePolicy(message);
       } catch {
-        connection.scope = { ...OFFLINE, epoch: message.epoch, abort: new AbortController() };
         return;
       }
-      try {
-        if (lastAuditRoute !== message.auditRoute) {
-          lastAuditRoute = message.auditRoute;
-          // Capture startup attribution before replacing it, and persist changes in port order.
-          routeWrite = routeWrite.then(() => auditStorage.set({ [LAST_AUDIT_ROUTE]: message.auditRoute })).catch(() => {});
+      const isCurrent = () => active === connection && connection.scope === parked;
+      // Wait for the startup snapshot, then serialize route writes even across reconnects.
+      routeWrite = routeWrite.then(async () => {
+        while (isCurrent() && durableAuditRoute !== message.auditRoute) {
+          try {
+            await auditStorage.set({ [LAST_AUDIT_ROUTE]: message.auditRoute });
+            durableAuditRoute = message.auditRoute;
+          } catch {
+            if (isCurrent()) await new Promise(resolve => setTimeout(resolve, 250));
+          }
         }
-        port.postMessage({ type: 'configured', epoch: message.epoch });
-        void drainAudits();
-      } catch {
-        disconnect();
-      }
+        if (!isCurrent()) return;
+        lastAuditRoute = message.auditRoute;
+        connection.scope = { ...policy, abort: new AbortController() };
+        try {
+          port.postMessage({ type: 'configured', epoch: message.epoch });
+          void drainAudits();
+        } catch {
+          disconnect();
+        }
+      });
     });
     try {
       port.postMessage({ type: 'listener-registered' });
