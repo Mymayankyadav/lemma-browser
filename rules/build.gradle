@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: MPL-2.0
+import java.time.Duration
+
+apply plugin: 'org.jetbrains.kotlin.jvm'
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+kotlin {
+    jvmToolchain(21)
+    compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+}
+
+def ruleEngineTest = tasks.register('ruleEngineTest', JavaExec) {
+    group = 'verification'
+    description = 'Exercises the pure rule engine with synthetic policy and phone-key fixtures.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher.set(javaToolchains.launcherFor(java.toolchain))
+    mainClass.set('org.lemma.browser.rules.RuleEngineTest')
+    timeout.set(Duration.ofSeconds(30))
+}
+
+tasks.named('check') {
+    dependsOn ruleEngineTest
+}
+
+// The existing repository verification entry point also checks the pure policy module.
+// This adds no application dependency or runtime feature activation.
+project(':testing').plugins.withId('java') {
+    project(':testing').tasks.named('check') {
+        dependsOn ':rules:check'
+    }
+}
