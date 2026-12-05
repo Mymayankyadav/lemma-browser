@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.rules
+
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.Base64
+
+object RuleEngineTest {
+    private const val NOW = 1_700_000_000L
+    private val revision = "a".repeat(64)
+    private val general = origin("https://general.fixture.invalid")
+    private val reference = origin("https://reference.fixture.invalid")
+    private val transaction = origin("https://transaction.fixture.invalid")
+    private val fixture = RuleRequest("owner-one", "phone-one", "session-one", revision, general,
+        ActionClass.FORM_SUBMIT, Preset.STANDARD)
+    private val bundledYaml = checkNotNull(RuleEngineTest::class.java.getResource("/site-rules.defaults.yaml")).readText()
+    private val defaults = RuleDefaults.bundled()
+    private val engine = RuleEngine(defaults)
+    private val clock = Clock.fixed(Instant.ofEpochSecond(NOW), ZoneOffset.UTC)
+
+    @JvmStatic
+    fun main(args: Array<String>) {
+        PolicyMatrixTest.run()
+        scopeAndRequestRefusals()
+        malformedConfiguration()
+        configurationBounds()
+        originBoundaries()
+        phoneSignatures()
+        A5B11InteropTest.run()
+        println("B11 policy matrix, tightening property, defaults and phone signature tests passed")
+    }
+
+    private fun originBoundaries() {
+        val cases = checkNotNull(RuleEngineTest::class.java.getResource("/site-origin-boundaries.tsv")).readText().lines()
+            .filter { it.isNotEmpty() }
+        check(cases.isNotEmpty())
+        for (line in cases) {
+            val (name, expectation, value) = line.split('\t', limit = 3)
+            val accepted = when (expectation) {
+                "accept" -> true
+                "reject" -> false
+                else -> error("Unknown boundary expectation for $name")
+            }
+            val parsed = Origin.parse(value)
+            check((parsed != null) == accepted) { "Origin boundary: $name" }
+            val configuration = bundledYaml.replace(general.value, value)
+            val result = runCatching { RuleDefaults.parse(configuration) }
+            if (accepted) {
+                check(result.getOrThrow().groupFor(checkNotNull(parsed)) == SiteGroup.GENERAL) {
+                    "Accepted origin was not loaded: $name"
+                }
+            } else {
+                check(result.exceptionOrNull() is IllegalArgumentException) { "Defaults boundary: $name" }
+            }
+        }
+        println("B11 origin boundaries: ${cases.size} synthetic configurations")
+    }
+
+    private fun scopeAndRequestRefusals() {
+        check(engine.evaluate(null) == Decision.BLOCKED)
+        for (unknown in listOf(
+            "https://unknown.fixture.invalid",
+            "https://sub.general.fixture.invalid",
+            "https://general.fixture.invalid:8443",
+        )) {
+            check(engine.evaluate(fixture.copy(origin = origin(unknown))) == Decision.BLOCKED) {
+                "Unconfigured exact origin $unknown must be blocked"
+            }
+        }
+
+        val validSite = override(fixture, RuleScope.SITE, Decision.ALLOW)
+        val validSession = override(fixture, RuleScope.SESSION, Decision.ALLOW)
+        for (wrong in listOf(
+            validSite.copy(ownerId = "owner-two"),
+            validSite.copy(origin = reference),
+            validSite.copy(action = ActionClass.DOWNLOAD),
+            validSite.copy(sessionId = fixture.sessionId),
+            validSite.copy(scope = RuleScope.SESSION),
+        )) check(engine.evaluate(fixture, siteRule = wrong, sessionRule = validSession) == Decision.BLOCKED)
+
+        for (wrong in listOf(
+            validSession.copy(ownerId = "owner-two"),
+            validSession.copy(origin = reference),
+            validSession.copy(action = ActionClass.DOWNLOAD),
+            validSession.copy(sessionId = null),
+            validSession.copy(sessionId = "session-two"),
+            validSession.copy(scope = RuleScope.SITE),
+        )) check(engine.evaluate(fixture, siteRule = validSite, sessionRule = wrong) == Decision.BLOCKED)
+
+        for (invalid in listOf(
+            fixture.copy(ownerId = ""),
+            fixture.copy(phoneId = "Phone One"),
+            fixture.copy(sessionId = "x".repeat(65)),
+            fixture.copy(policyRevision = "changed"),
+        )) check(engine.evaluate(invalid) == Decision.BLOCKED)
+    }
+
+    private fun malformedConfiguration() {
+        val yaml = bundledYaml
+        check(RuleDefaults.parse(yaml).revision == defaults.revision)
+        for (invalid in listOf(
+            "",
+            yaml.replace("version: 1", "version: 2"),
+            yaml.replace("version: 1", "version: 01"),
+            yaml.substringBefore("sites:\n"),
+            yaml.replace("classDefaults:\n", "classDefaults:\nclassDefaults:\n"),
+            yaml.replace("  read: session-only\n", ""),
+            yaml.replace("  read: session-only", "  read: session-only\n  read: blocked"),
+            yaml.replace("  read: session-only", "  read: disclosed"),
+            yaml.replace("  read: session-only", "  transact: allow"),
+            yaml.replace("  read: session-only", "  read: *shared"),
+            yaml.replace("  read: session-only", "  read: &shared session-only"),
+            yaml.replace("  read: session-only", "  read: !!str session-only"),
+            yaml.replace("  read: session-only", "  read: null"),
+            yaml.replace("  read: session-only", "  read: session-only # comment"),
+            yaml.replace("  read: session-only", "  read: session-only "),
+            yaml.replace("  read: session-only", "   read: session-only"),
+            yaml.replace("  read: session-only", "\tread: session-only"),
+            yaml.replace("  send: blocked", "  send: allow"),
+            yaml.replace("  reference:", "  foreign:"),
+            yaml.replace("  general:\n", "  general:\n  general:\n"),
+            yaml.replace("  read-only:", "  permissive:"),
+            yaml.replace("  read-only:\n", "  read-only:\n  read-only:\n"),
+            yaml.replace("general.fixture.invalid: general", "general.fixture.invalid: external"),
+            yaml.replace("  https://reference.fixture.invalid: reference", "  https://general.fixture.invalid: reference"),
+            yaml.replace("https://general.fixture.invalid", "https://*.fixture.invalid"),
+            yaml + "unknown:\n",
+            yaml + "version: 1\n",
+            yaml.replace("\n", "\r\n"),
+            yaml + "# non-ASCII é\n",
+        )) check(runCatching { RuleDefaults.parse(invalid) }.exceptionOrNull() is IllegalArgumentException)
+
+        for (invalid in listOf(
+            "http://general.fixture.invalid",
+            "https://GENERAL.fixture.invalid",
+            "https://general.fixture.invalid/",
+            "https://general.fixture.invalid/path",
+            "https://general.fixture.invalid?x=1",
+            "https://general.fixture.invalid#x",
+            "https://general.fixture.invalid\n",
+            "https://user@general.fixture.invalid",
+            "https://general.fixture.invalid.",
+            "https://general.fixture.invalid:443",
+            "https://general.fixture.invalid:08443",
+            "https://general.fixture.invalid:65536",
+            "https://127.0.0.1",
+            "https://localhost",
+            "https://*.fixture.invalid",
+        )) check(Origin.parse(invalid) == null)
+        check(Origin.parse("https://general.fixture.invalid:8443") != null)
+    }
+
+    private fun configurationBounds() {
+        val sitesSection = bundledYaml.substringBefore("sites:\n") + "sites:\n"
+        val siteEntries = (1..33).map { "  https://site-$it.fixture.invalid: general\n" }
+        check(runCatching { RuleDefaults.parse(sitesSection) }.exceptionOrNull() is IllegalArgumentException)
+        val oneSite = RuleDefaults.parse(sitesSection + siteEntries.first())
+        check(oneSite.groupFor(origin("https://site-1.fixture.invalid")) == SiteGroup.GENERAL)
+        val maxSites = RuleDefaults.parse(sitesSection + siteEntries.take(32).joinToString(""))
+        check(maxSites.groupFor(origin("https://site-32.fixture.invalid")) == SiteGroup.GENERAL)
+        check(runCatching { RuleDefaults.parse(sitesSection + siteEntries.joinToString("")) }
+            .exceptionOrNull() is IllegalArgumentException)
+
+        val commentPrefix = bundledYaml.trimEnd('\n') + "\n# "
+        val maxSize = commentPrefix + "x".repeat(16_384 - commentPrefix.length)
+        check(RuleDefaults.parse(maxSize).groupFor(general) == SiteGroup.GENERAL)
+        check(runCatching { RuleDefaults.parse(maxSize + "x") }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    private fun phoneSignatures() {
+        val phone = syntheticKey()
+        val otherPhone = syntheticKey()
+        val authority = checkNotNull(PhoneAuthority.fromPinnedKey("owner-one", "phone-one", "key-one", phone.public.encoded))
+        check(PhoneAuthority.fromPinnedKey("owner-one", "phone-one", "key-one", byteArrayOf(1, 2)) == null)
+        check(PhoneAuthority.fromPinnedKey("owner-one", "phone-one", "key-one", syntheticKey("secp384r1").public.encoded) == null)
+        check(PhoneAuthority.fromPinnedKey("", "phone-one", "key-one", phone.public.encoded) == null)
+        val signedEngine = RuleEngine(defaults, authority, clock)
+        val statement = RelaxationStatement("key-one", fixture, defaults.revision,
+            Decision.ASK_EVERY_TIME, Decision.ALLOW, NOW - 1, NOW + 15)
+        val proof = sign(statement, phone)
+        check(signedEngine.evaluate(fixture, relaxation = proof) == Decision.ALLOW)
+        check(RuleEngine(defaults, clock = clock).evaluate(fixture, relaxation = proof) == Decision.BLOCKED)
+        for ((owner, device, keyId) in listOf(
+            Triple("owner-two", "phone-one", "key-one"),
+            Triple("owner-one", "phone-two", "key-one"),
+            Triple("owner-one", "phone-one", "key-two"),
+        )) {
+            val other = checkNotNull(PhoneAuthority.fromPinnedKey(owner, device, keyId, phone.public.encoded))
+            check(RuleEngine(defaults, other, clock).evaluate(fixture, relaxation = proof) == Decision.BLOCKED)
+        }
+        check(signedEngine.evaluate(fixture) == Decision.ASK_EVERY_TIME)
+        check(signedEngine.evaluate(fixture, siteRule = override(fixture, RuleScope.SITE, Decision.BLOCKED),
+            relaxation = proof) == Decision.BLOCKED)
+        check(signedEngine.evaluate(fixture, sessionRule = override(fixture, RuleScope.SESSION, Decision.SESSION_ONLY),
+            relaxation = proof) == Decision.SESSION_ONLY)
+        val changedDefaults = RuleDefaults.parse(bundledYaml + "# changed defaults revision\n")
+        val updatedEngine = RuleEngine(changedDefaults, authority, clock)
+        check(updatedEngine.evaluate(fixture) == Decision.ASK_EVERY_TIME)
+        check(updatedEngine.evaluate(fixture, relaxation = proof) == Decision.BLOCKED)
+
+        val maxLease = sign(statement.copy(issuedAtEpochSecond = NOW, expiresAtEpochSecond = NOW + 300), phone)
+        check(signedEngine.evaluate(fixture, relaxation = maxLease) == Decision.ALLOW)
+
+        for (wrongRequest in listOf(
+            fixture.copy(ownerId = "owner-two"),
+            fixture.copy(phoneId = "phone-two"),
+            fixture.copy(sessionId = "session-two"),
+            fixture.copy(policyRevision = "b".repeat(64)),
+            fixture.copy(action = ActionClass.FIELD_EDIT),
+        )) check(signedEngine.evaluate(wrongRequest, relaxation = proof) == Decision.BLOCKED)
+
+        val navigate = fixture.copy(action = ActionClass.NAVIGATE)
+        val navigateStatement = statement.copy(request = navigate, from = Decision.SESSION_ONLY)
+        val navigateProof = sign(navigateStatement, phone)
+        check(signedEngine.evaluate(navigate, relaxation = navigateProof) == Decision.ALLOW)
+        for (wrongRequest in listOf(navigate.copy(origin = reference), navigate.copy(preset = Preset.READ_ONLY))) {
+            check(signedEngine.evaluate(wrongRequest) == Decision.SESSION_ONLY)
+            check(signedEngine.evaluate(wrongRequest, relaxation = navigateProof) == Decision.BLOCKED)
+        }
+        val transactionRequest = navigate.copy(origin = transaction)
+        val transactionProof = sign(navigateStatement.copy(request = transactionRequest), phone)
+        check(signedEngine.evaluate(transactionRequest, relaxation = transactionProof) == Decision.ASK_EVERY_TIME)
+
+        for (invalid in listOf(
+            sign(statement, otherPhone),
+            sign(statement.copy(keyId = "key-two"), phone),
+            sign(statement.copy(defaultsRevision = "b".repeat(64)), phone),
+            sign(statement.copy(from = Decision.BLOCKED), phone),
+            sign(statement.copy(to = Decision.ASK_EVERY_TIME), phone),
+            sign(statement.copy(expiresAtEpochSecond = NOW), phone),
+            sign(statement.copy(issuedAtEpochSecond = NOW + 1), phone),
+            sign(statement.copy(issuedAtEpochSecond = NOW - 300), phone),
+            sign(statement.copy(issuedAtEpochSecond = -1), phone),
+            sign(statement.copy(expiresAtEpochSecond = Long.MAX_VALUE), phone),
+            proof.copy(statement = statement.copy(to = Decision.SESSION_ONLY)),
+            proof.copy(signatureBase64 = ""),
+            proof.copy(signatureBase64 = "!".repeat(96)),
+            proof.copy(signatureBase64 = Base64.getEncoder().encodeToString(ByteArray(70))),
+        )) check(signedEngine.evaluate(fixture, relaxation = invalid) == Decision.BLOCKED)
+
+        for (fixed in listOf(ActionClass.SEND, ActionClass.ACCOUNT_CREATE, ActionClass.ORDER,
+            ActionClass.PAYMENT, ActionClass.SENSITIVE_INPUT)
+        ) {
+            val fixedRequest = fixture.copy(action = fixed)
+            val attempted = sign(statement.copy(request = fixedRequest, from = Decision.BLOCKED), phone)
+            check(signedEngine.evaluate(fixedRequest, relaxation = attempted) == Decision.BLOCKED)
+        }
+
+        val referenceRequest = fixture.copy(origin = reference)
+        val referenceProof = sign(statement.copy(request = referenceRequest), phone)
+        check(signedEngine.evaluate(referenceRequest, relaxation = referenceProof) == Decision.BLOCKED)
+        val readOnlyRequest = fixture.copy(preset = Preset.READ_ONLY)
+        val readOnlyProof = sign(statement.copy(request = readOnlyRequest), phone)
+        check(signedEngine.evaluate(readOnlyRequest, relaxation = readOnlyProof) == Decision.BLOCKED)
+
+        val bytes = statement.signingBytes().toString(Charsets.US_ASCII).split('\n')
+        check(bytes == listOf(
+            "org.lemma.browser.rules/class-relaxation/v1", "key-one", "owner-one", "phone-one",
+            "session-one", revision, defaults.revision, general.value, "form.submit", "standard",
+            "ask-every-time", "allow", "1699999999", "1700000015", "",
+        ))
+    }
+
+    private fun override(request: RuleRequest, scope: RuleScope, decision: Decision) = ScopedRule(
+        request.ownerId, request.origin, request.action, scope,
+        if (scope == RuleScope.SESSION) request.sessionId else null, decision,
+    )
+
+    private fun origin(value: String): Origin = checkNotNull(Origin.parse(value))
+
+    private fun syntheticKey(curve: String = "secp256r1"): KeyPair = KeyPairGenerator.getInstance("EC").run {
+        initialize(ECGenParameterSpec(curve))
+        generateKeyPair()
+    }
+
+    private fun sign(statement: RelaxationStatement, key: KeyPair): SignedRelaxation {
+        val signature = Signature.getInstance("SHA256withECDSA").run {
+            initSign(key.private)
+            update(statement.signingBytes())
+            sign()
+        }
+        return SignedRelaxation(statement, Base64.getEncoder().encodeToString(signature))
+    }
+}
