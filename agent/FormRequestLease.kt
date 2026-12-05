@@ -64,9 +64,11 @@ class FormRequestLease(private val context: StepContext, private val network: Gu
         val alreadyMasked = target.fields.filter(PreviewField::masked).map(PreviewField::name).toSet()
         var containsCredentials = false
         val preview = fields.map { field ->
-            val credential = credentialField.containsMatchIn(field.name) || cardNumber.matches(field.value)
+            val words = field.name.replace(acronymBoundary, "$1 $2")
+                .replace(camelBoundary, "$1 $2").replace(fieldSeparator, " ")
+            val credential = credentialField.containsMatchIn(words) || cardNumber.containsMatchIn(field.value)
             containsCredentials = containsCredentials || credential
-            val masked = credential || field.name in alreadyMasked || privateField.containsMatchIn(field.name)
+            val masked = credential || field.name in alreadyMasked || privateField.containsMatchIn(words)
             PreviewField(field.name, if (masked) "••••" else field.value, masked)
         }
         val candidate = HeldForm(destination, preview, containsCredentials)
@@ -119,11 +121,17 @@ class FormRequestLease(private val context: StepContext, private val network: Gu
     private fun blocked() = CompletableFuture.completedFuture(false)
 
     private companion object {
+        val acronymBoundary = Regex("([A-Z])([A-Z][a-z])")
+        val camelBoundary = Regex("([a-z0-9])([A-Z])")
+        val fieldSeparator = Regex("[^A-Za-z0-9]+")
+        // Keep credential names aligned with page-map privacy.js, with anti-CSRF fields masked below.
         val credentialField = Regex(
-            "(?i)pass(word|wd|phrase|code)|one[-_ ]?time|\\botp\\b|(^|[-_ ])(pin|cvv|cvc|pan)([-_ ]|$)|" +
-                "(cc|card|credit|debit)[-_ ]?(num(ber)?|no|expiry|expiration|code|cvc|cvv)",
+            "(?i)\\b(?:pass(?:word|wd|phrase|code|key)|otp|pin|cv[cvn]|cid|pan|" +
+                "(?:one ?time|verification|2fa|mfa|security|access|auth(?:entication)?|confirmation) ?(?:code|number|token|pin)|" +
+                "(?:cc|credit|debit|payment|card) ?(?:num(?:ber)?|no|expiry|expiration|code|holder|cvc|cvv|month|year)|" +
+                "credit ?card|debit ?card|user ?name|login|secret|api ?key|private ?key|upi ?(?:id|pin))\\b",
         )
-        val privateField = Regex("(?i)csrf|xsrf|nonce|token|authenticity|secret|api[-_ ]?key")
-        val cardNumber = Regex("(?:[0-9][ -]?){12,18}[0-9]")
+        val privateField = Regex("(?i)csrf|xsrf|nonce|token|authenticity")
+        val cardNumber = Regex("(?<![0-9])(?:[0-9][ -]?){12,18}[0-9](?![ -]?[0-9])")
     }
 }

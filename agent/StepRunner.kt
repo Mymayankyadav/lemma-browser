@@ -93,11 +93,15 @@ class StepRunner(
         }
         if (choice != ApprovalChoice.BLOCK && now - approval.shownAt < APPROVAL_TAP_GUARD_MS) return false
         if (choice == ApprovalChoice.ALLOW_FOR_SESSION && !approval.allowForSession) return false
-        batch.deadline?.close()
-        publish(DriveState(DriveMode.DRIVING, activeTarget = batch.prepared?.context?.target))
         if (choice == ApprovalChoice.BLOCK) {
-            finish(batch, StepOutcome.BLOCKED)
+            interrupt(DriveState(DriveMode.DRIVING), StepOutcome.BLOCKED)
             return true
+        }
+        try {
+            publish(DriveState(DriveMode.DRIVING, activeTarget = batch.prepared?.context?.target))
+        } catch (failure: RuntimeException) {
+            runCatching { interrupt(DriveState(DriveMode.YOU_ARE_DRIVING), StepOutcome.BLOCKED) }
+            throw failure
         }
         val prepared = batch.prepared ?: return false
         val current = permission(prepared.context)
@@ -209,8 +213,8 @@ class StepRunner(
 
     private fun expire(batch: Batch, approval: DriveApproval) {
         if (active !== batch || state.approval?.id != approval.id) return
-        publish(DriveState(if (browser.isAvailable()) DriveMode.DRIVING else DriveMode.YOU_ARE_DRIVING))
-        finish(batch, StepOutcome.BLOCKED)
+        val mode = if (browser.isAvailable()) DriveMode.DRIVING else DriveMode.YOU_ARE_DRIVING
+        interrupt(DriveState(mode), StepOutcome.BLOCKED)
     }
 
     private fun timeout(batch: Batch) {
