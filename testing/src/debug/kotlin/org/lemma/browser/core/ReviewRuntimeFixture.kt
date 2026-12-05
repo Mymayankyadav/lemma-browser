@@ -5,6 +5,7 @@ import org.lemma.browser.agent.AndroidDriveScheduler
 import org.lemma.browser.agent.DriveAudit
 import org.lemma.browser.agent.DrivePolicy
 import org.lemma.browser.agent.DriveRuleInputs
+import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.GeckoDriveBrowser
 import org.lemma.browser.agent.GuardLease
 import org.lemma.browser.agent.StepContext
@@ -24,11 +25,16 @@ import java.util.concurrent.CompletableFuture
 /** Connects the classified runner to the loopback page that contains only inert test controls. */
 object ReviewRuntimeFixture {
     const val PAGE = "http://127.0.0.1:8765/bf4-review.html"
-    private val loopback = URI(PAGE)
-    private val fixturePolicyPage = URI("https://general.fixture.invalid/bf4-review.html")
+    const val CHECKOUT = "http://127.0.0.1:8765/bf4-checkout.html"
     private val fixtureButtons = setOf("Open summary", "Mark fixture")
 
-    fun runner(browser: GeckoDriveBrowser, audit: DriveAudit): ClassifiedStepRunner {
+    fun runner(browser: GeckoDriveBrowser, loopback: URI, audit: DriveAudit): ClassifiedStepRunner {
+        val site = when (loopback.toString()) {
+            PAGE -> "general.fixture.invalid"
+            CHECKOUT -> "transaction.fixture.invalid"
+            else -> error("Unknown review fixture URL")
+        }
+        val fixturePolicyPage = URI("https://$site${loopback.path}")
         val defaults = RuleDefaults.bundled()
         val classifier = DriveClassifier()
         val policy = ClassifiedDrivePolicy(classifier, RuleEngine(defaults), { origin, action ->
@@ -41,6 +47,9 @@ object ReviewRuntimeFixture {
                 policy.evaluate(context.copy(page = fixturePolicyPage))
             } else StepPermission.Block
         }
+        if (loopback.toString() == CHECKOUT) {
+            check(loopbackPolicy.evaluate(StepContext(DriveStep.ReadMap, "t1", loopback)) is StepPermission.Ask)
+        }
         val fixtureLease = object : GuardLease {
             override fun finish() = CompletableFuture.completedFuture(true)
             override fun cancel() = Unit
@@ -51,7 +60,7 @@ object ReviewRuntimeFixture {
             audit, AndroidDriveScheduler(), { canRead -> review.examine(browser, canRead) }, {}, {})
     }
 
-    private fun fixtureClick(context: StepContext): Boolean = context.page == loopback && context.destination == null &&
+    private fun fixtureClick(context: StepContext): Boolean = context.page.toString() == PAGE && context.destination == null &&
         context.step.kind == StepKind.CLICK && context.target?.let { target ->
             target.role == "button" && target.name in fixtureButtons && target.destination == null && target.formMethod == null
         } == true

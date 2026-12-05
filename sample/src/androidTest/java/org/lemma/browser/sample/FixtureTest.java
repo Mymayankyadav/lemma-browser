@@ -104,6 +104,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         Bf4ReviewFixture.run(getActivity(), getInstrumentation());
     }
 
+    public void testBf4KnownCheckoutHandsOffWithoutReadApproval() {
+        Bf4ReviewFixture.checkout(getActivity(), getInstrumentation());
+    }
+
     public void testBf2WarmPaperApprovalScreenshotAndTalkBack() {
         Bf2ApprovalFixture.screenshot(getActivity(), getInstrumentation(), false);
     }

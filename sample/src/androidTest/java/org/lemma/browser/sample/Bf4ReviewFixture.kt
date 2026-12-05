@@ -27,36 +27,12 @@ import java.util.concurrent.TimeUnit
 internal object Bf4ReviewFixture {
     @JvmStatic
     fun run(activity: MainActivity, instrumentation: Instrumentation) {
-        val runtime = instrumentation.onUi { DriveRuntimeFixture.runtime(activity) }
-        val installed = CompletableFuture<WebExtension>()
-        instrumentation.onUi {
-            PageMapper.install(runtime).accept({ installed.complete(checkNotNull(it)) },
-                { installed.completeExceptionally(checkNotNull(it)) })
-        }
-        val extension = installed.get(90, TimeUnit.SECONDS)
-        val fixture = URI(ReviewRuntimeFixture.PAGE)
-        val audits = mutableListOf<DriveAuditEvent>()
-        lateinit var browser: GeckoDriveBrowser
-        lateinit var lifecycle: DriveLifecycle
-        lateinit var runner: ClassifiedStepRunner
-        instrumentation.onUi {
-            val view = DriveGeckoView(activity)
-            lifecycle = DriveLifecycle(activity, view) { runner.pause(it) }
-            browser = GeckoDriveBrowser(view, runtime, extension, lifecycle::isAvailable, { it == fixture }, { false })
-            runner = ReviewRuntimeFixture.runner(browser) { audits.add(it) }
-            activity.setContentView(view)
-            browser.openOwnerPage(fixture)
-        }
-        try {
+        withSeat(activity, instrumentation, URI(ReviewRuntimeFixture.PAGE)) { browser, runner, audits ->
             val before = snapshot(instrumentation, browser)
             check(before.entries().none { it.optString("name") == "Review your order" })
-            fun click(name: String): DriveStep.Click {
-                val button = before.entries().single { it.optString("role") == "button" && it.optString("name") == name }
-                return DriveStep.Click(ElementRef(before.getString("id"), button.getString("ref")))
-            }
+            val steps = listOf(click(before, "Open summary"), click(before, "Mark fixture"))
             check(instrumentation.onUi(runner::giveBack))
-            val results = instrumentation.onUi { runner.run(listOf(click("Open summary"), click("Mark fixture"))) }
-                .get(30, TimeUnit.SECONDS)
+            val results = instrumentation.onUi { runner.run(steps) }.get(30, TimeUnit.SECONDS)
             check(results.single().outcome == StepOutcome.APPLIED) { "Only the summary step should apply, got $results" }
             check(instrumentation.onUi { runner.state.mode } == DriveMode.YOUR_TURN)
             check(instrumentation.onUi { audits.map { it.kind to it.outcome } } == listOf(
@@ -65,6 +41,50 @@ internal object Bf4ReviewFixture {
             ))
             val names = snapshot(instrumentation, browser).entries().map { it.optString("name") }
             check("Review your order" in names && "Fixture unchanged" in names && "Fixture marked" !in names)
+        }
+    }
+
+    @JvmStatic
+    fun checkout(activity: MainActivity, instrumentation: Instrumentation) {
+        withSeat(activity, instrumentation, URI(ReviewRuntimeFixture.CHECKOUT)) { browser, runner, audits ->
+            val before = snapshot(instrumentation, browser)
+            check(before.entries().none { it.optString("name") == "Review your order" })
+            check(instrumentation.onUi(runner::giveBack))
+            val step = click(before, "Open summary")
+            val result = instrumentation.onUi { runner.run(listOf(step)) }.get(30, TimeUnit.SECONDS).single()
+            check(result.outcome == StepOutcome.YOUR_TURN)
+            check(instrumentation.onUi { audits.map { it.kind to it.outcome } } == listOf(StepKind.CLICK to StepOutcome.YOUR_TURN))
+            check(snapshot(instrumentation, browser).entries().none { it.optString("name") == "Review your order" })
+        }
+    }
+
+    private fun withSeat(
+        activity: MainActivity,
+        instrumentation: Instrumentation,
+        fixture: URI,
+        exercise: (GeckoDriveBrowser, ClassifiedStepRunner, List<DriveAuditEvent>) -> Unit,
+    ) {
+        val runtime = instrumentation.onUi { DriveRuntimeFixture.runtime(activity) }
+        val installed = CompletableFuture<WebExtension>()
+        instrumentation.onUi {
+            PageMapper.install(runtime).accept({ installed.complete(checkNotNull(it)) },
+                { installed.completeExceptionally(checkNotNull(it)) })
+        }
+        val extension = installed.get(90, TimeUnit.SECONDS)
+        val audits = mutableListOf<DriveAuditEvent>()
+        lateinit var browser: GeckoDriveBrowser
+        lateinit var lifecycle: DriveLifecycle
+        lateinit var runner: ClassifiedStepRunner
+        instrumentation.onUi {
+            val view = DriveGeckoView(activity)
+            lifecycle = DriveLifecycle(activity, view) { runner.pause(it) }
+            browser = GeckoDriveBrowser(view, runtime, extension, lifecycle::isAvailable, { it == fixture }, { false })
+            runner = ReviewRuntimeFixture.runner(browser, fixture) { audits.add(it) }
+            activity.setContentView(view)
+        }
+        try {
+            instrumentation.onUi { browser.openOwnerPage(fixture) }
+            exercise(browser, runner, audits)
         } finally {
             instrumentation.onUi {
                 runner.stop()
@@ -72,6 +92,11 @@ internal object Bf4ReviewFixture {
                 browser.close()
             }
         }
+    }
+
+    private fun click(page: JSONObject, name: String): DriveStep.Click {
+        val button = page.entries().single { it.optString("role") == "button" && it.optString("name") == name }
+        return DriveStep.Click(ElementRef(page.getString("id"), button.getString("ref")))
     }
 
     private fun snapshot(instrumentation: Instrumentation, browser: GeckoDriveBrowser): JSONObject {

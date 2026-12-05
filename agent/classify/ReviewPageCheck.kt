@@ -33,6 +33,9 @@ fun ClassifiedDrivePolicy.runner(
 class ReviewPageCheck(private val classifier: DriveClassifier) {
     internal fun examine(browser: GeckoDriveBrowser, canRead: (StepContext) -> Boolean): CompletionStage<ReviewPage?> {
         val binding = checkNotNull(browser.readBinding()) { "The review page is loading" }
+        val url = binding.context.page
+        // The bound URL can require handoff before B11 grants any DOM read.
+        classifier.review(url, emptyList())?.let { return CompletableFuture.completedFuture(ReviewPage(url, it)) }
         fun read(scope: PageScope): CompletionStage<JSONObject> {
             if (!canRead(binding.context)) throw IncompleteReview()
             return browser.read(binding, PageRead(scope = scope)).thenApply { page ->

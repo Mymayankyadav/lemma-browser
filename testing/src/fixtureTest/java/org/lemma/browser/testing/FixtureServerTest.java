@@ -49,6 +49,10 @@ public final class FixtureServerTest {
             requirePackagedFixture(client, port, "/bf2-input-frame.html");
             requirePackagedFixture(client, port, "/bf2-approval.html");
             requirePackagedFixture(client, port, "/bf4-review.html");
+            var checkout = get(client, port, "/bf4-checkout.html");
+            require(checkout.statusCode() == 200 && checkout.body().equals(get(client, port, "/bf4-review.html").body()),
+                "checkout fixture serves the same document at a known checkout path");
+            requireRejectsPost(client, port, "/bf4-checkout.html");
             require(get(client, port, "/missing.html").statusCode() == 404, "missing route status");
             require(get(client, port, "/ready/more").statusCode() == 404, "readiness route matches exactly");
 
