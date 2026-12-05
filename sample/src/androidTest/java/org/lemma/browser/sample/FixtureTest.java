@@ -144,6 +144,27 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         withFreshPersonalTabs(this::verifyB7PersonalTray);
     }
 
+    public void testB8RoomDaoSearchSuggestBookmarkAndClear() {
+        Bf1HistoryFixtures.runDaoTests(getInstrumentation().getTargetContext());
+    }
+
+    public void testB8PrivateTabsNeverReachPersonalHistory() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            long since = System.currentTimeMillis();
+            String personal = CATALOGUE + "book.html?personal-history=" + since;
+            String privatePage = CATALOGUE + "b7-tools.html?private-history=" + since;
+            enterAddress(activity, personal);
+            awaitManualTitle(activity, "Sample book record");
+            getInstrumentation().runOnMainSync(() ->
+                    org.lemma.browser.shell.PrivateTabsActivity.Companion.open(activity, privatePage));
+            assertTrue("Private fixture did not navigate",
+                    tabControl("Mobile fixture load 1", false, 60_000));
+            clickTabControl("Done");
+            awaitActivityFocus(activity, "return to personal tab after private history fixture");
+            Bf1HistoryFixtures.assertPersonalOnly(context, since, personal, privatePage);
+        });
+    }
+
     public void testB7SignInPopupReturnsToRetainedOpener() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             enterAddress(activity, CATALOGUE + "b7-opener.html");
