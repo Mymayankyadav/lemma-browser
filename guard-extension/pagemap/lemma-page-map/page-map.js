@@ -236,7 +236,7 @@ const lemmaPageMap = (() => {
   }
 
   function backdropBoxes(doc) {
-    const stack = [{ nodes: [doc.documentElement][Symbol.iterator](), clip: null, filter: 0, scaled: false }];
+    const stack = [{ nodes: [doc.documentElement][Symbol.iterator](), clip: null, filter: 0, scale: 1, translationOnly: true }];
     const boxes = [];
     const win = doc.defaultView;
     let inspected = 0;
@@ -254,35 +254,89 @@ const lemmaPageMap = (() => {
       const style = win.getComputedStyle(element);
       const { left, top, right, bottom, width, height } = element.getBoundingClientRect();
       const box = [left, top, right, bottom];
-      if (width && height) boxes.push([element, box]);
 
       const topLayer = element.matches(':modal, :popover-open, :fullscreen') || style.overlay === 'auto';
       const clip = topLayer ? null : branch.clip;
-      const scaled = branch.scaled || style.transform !== 'none' || style.perspective !== 'none' ||
-        [style.rotate, style.scale].some(value => value && value !== 'none') ||
-        Boolean(style.zoom && !['normal', '1'].includes(style.zoom));
-      const filter = (topLayer ? 0 : branch.filter) + effectOutset(style.filter, scaled);
-      const shadow = effectOutset(style.boxShadow, scaled);
+      if (width && height) boxes.push([element, limitPaint(box, 0, clip)]);
+      const transform = paintTransform(style, branch);
+      const filter = (topLayer ? 0 : branch.filter) + effectOutset(style.filter, transform.scale);
+      const shadow = effectOutset(style.boxShadow, transform.scale);
       if (filter || shadow) {
         // A filter also applies to overflowing descendants. Carry its extent down the tree.
         if (width && height || shadow) boxes.push([null, limitPaint(box, filter + shadow, clip)]);
       }
-      const childClip = width && height && clipsDescendantPaint(style) ? limitPaint(box, filter, clip) : clip;
-      // Pseudo-elements can paint beyond their originating element's border box.
-      if (hasGeneratedInk(element, true)) boxes.push([null, childClip]);
+      const childClip = width && height && containsPaint(style) ? limitPaint(box, filter, clip) : clip;
+      for (const pseudo of generatedInkStyles(element, true)) {
+        const empty = emptyGeneratedContent(pseudo);
+        if (empty && !paintsEmptyBox(pseudo)) continue;
+        const positioned = empty && transform.translationOnly ? positionedDecoration(element, style, box, pseudo) : null;
+        const outset = filter + effectOutset(pseudo.boxShadow, transform.scale) + effectOutset(pseudo.filter, transform.scale);
+        boxes.push([null, positioned ? limitPaint(positioned, outset + 2, childClip) : childClip]);
+      }
       if (element.localName !== 'iframe') {
-        stack.push({ nodes: children(element, true)[Symbol.iterator](), clip: childClip, filter, scaled });
+        stack.push({ nodes: children(element, true)[Symbol.iterator](), clip: childClip, filter, ...transform });
       }
     }
     return boxes;
   }
 
-  function effectOutset(effect, scaled) {
+  function paintTransform(style, parent) {
+    const matrix = style.transform === 'none' ? null : new DOMMatrixReadOnly(style.transform);
+    const zoom = Number(style.zoom && style.zoom !== 'normal' ? style.zoom : 1);
+    const separateScale = !style.scale || style.scale === 'none' ? [1] : style.scale.split(' ').map(Number);
+    if (matrix && !matrix.is2D || style.perspective !== 'none' || style.rotate && style.rotate !== 'none' ||
+        separateScale.length > 2 || !Number.isFinite(zoom) || separateScale.some(value => !Number.isFinite(value))) {
+      return { scale: Infinity, translationOnly: false };
+    }
+    const affine = matrix ? Math.max(Math.abs(matrix.a) + Math.abs(matrix.c), Math.abs(matrix.b) + Math.abs(matrix.d)) : 1;
+    return {
+      scale: parent.scale * Math.max(1, zoom) * Math.max(1, affine) * Math.max(1, ...separateScale.map(Math.abs)),
+      translationOnly: parent.translationOnly && zoom === 1 && separateScale.every(value => value === 1) &&
+        (!matrix || matrix.a === 1 && matrix.d === 1 && matrix.b === 0 && matrix.c === 0),
+    };
+  }
+
+  function effectOutset(effect, scale) {
     if (effect === 'none') return 0;
-    if (scaled || effect.includes('url(')) return Infinity;
+    if (!Number.isFinite(scale) || effect.includes('url(')) return Infinity;
     // Offset, spread, and the support of the browser's blur kernel all fit inside this margin.
-    return 2 + [...effect.matchAll(/(-?(?:\d*\.)?\d+)px\b/g)]
+    return 2 + scale * [...effect.matchAll(/(-?(?:\d*\.)?\d+)px\b/g)]
       .reduce((outset, match) => outset + 4 * Math.abs(Number(match[1])), 0);
+  }
+
+  function paintsEmptyBox(style) {
+    return style.display === 'list-item' || style.backgroundImage !== 'none' || paintColor(style.backgroundColor)?.alpha !== 0 ||
+      style.borderImageSource !== 'none' || style.outlineStyle !== 'none' || style.boxShadow !== 'none' || style.filter !== 'none' ||
+      Boolean(style.backdropFilter && style.backdropFilter !== 'none') ||
+      [style.borderLeftWidth, style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth].some(value => parseFloat(value) > 0);
+  }
+
+  function positionedDecoration(node, origin, box, pseudo) {
+    // CSSOM exposes used offsets and dimensions for simple absolute boxes. Use
+    // both edges when available, including over-constrained inset placement.
+    if (pseudo.position !== 'absolute' || pseudo.display !== 'block' || origin.position === 'static' ||
+        !['block', 'inline-block', 'flow-root'].includes(origin.display) || node.getClientRects().length !== 1 ||
+        !['visible', 'clip'].includes(origin.overflowX) || !['visible', 'clip'].includes(origin.overflowY) ||
+        !paintTransform(pseudo, { scale: 1, translationOnly: true }).translationOnly ||
+        [pseudo.translate, pseudo.positionArea, pseudo.positionTryFallbacks].some(value => value && value !== 'none') ||
+        pseudo.positionAnchor && !['auto', 'normal'].includes(pseudo.positionAnchor) || pseudo.transform !== 'none' ||
+        pseudo.borderImageSource !== 'none' || pseudo.outlineStyle !== 'none' ||
+        pseudo.webkitBoxReflect && pseudo.webkitBoxReflect !== 'none') return null;
+    const px = value => /^-?(?:\d*\.)?\d+px$/.test(value) ? Number.parseFloat(value) : NaN;
+    const axis = (start, end, insetStart, insetEnd, marginStart, marginEnd, size, paddingAndBorder) => {
+      const edge = paddingAndBorder.reduce((sum, value) => sum + px(value), 0);
+      const dimension = pseudo.boxSizing === 'border-box' ? Math.max(px(size), edge) : px(size) + edge;
+      const positions = [start + px(insetStart) + px(marginStart), end - px(insetEnd) - px(marginEnd) - dimension]
+        .filter(Number.isFinite);
+      return Number.isFinite(dimension) && positions.length ? [Math.min(...positions), Math.max(...positions) + dimension] : null;
+    };
+    const horizontal = axis(box[0] + px(origin.borderLeftWidth), box[2] - px(origin.borderRightWidth),
+      pseudo.left, pseudo.right, pseudo.marginLeft, pseudo.marginRight, pseudo.width,
+      [pseudo.paddingLeft, pseudo.paddingRight, pseudo.borderLeftWidth, pseudo.borderRightWidth]);
+    const vertical = axis(box[1] + px(origin.borderTopWidth), box[3] - px(origin.borderBottomWidth),
+      pseudo.top, pseudo.bottom, pseudo.marginTop, pseudo.marginBottom, pseudo.height,
+      [pseudo.paddingTop, pseudo.paddingBottom, pseudo.borderTopWidth, pseudo.borderBottomWidth]);
+    return horizontal && vertical ? [horizontal[0], vertical[0], horizontal[1], vertical[1]] : null;
   }
 
   function limitPaint(box, outset, clip) {
@@ -743,18 +797,24 @@ const lemmaPageMap = (() => {
     return label === pagePrivacy.MASK || redacts(label, secrets);
   }
 
-  function hasGeneratedInk(node, includingEmptyBoxes = false) {
+  function emptyGeneratedContent(style) {
+    return style.content === '""' || style.content === "''";
+  }
+
+  function* generatedInkStyles(node, includingEmptyBoxes = false) {
     const owner = pagePrivacy.ownerDocument(node).defaultView;
     for (const pseudo of ['::before', '::after', '::marker']) {
       const style = owner.getComputedStyle(node, pseudo);
       if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
-      // CSSOM does not provide a bounded rectangle for generated glyphs or images.
       if (style.content && !['none', 'normal'].includes(style.content) &&
-          (includingEmptyBoxes || !['""', "''"].includes(style.content) || style.backgroundImage !== 'none')) return true;
-      if (pseudo === '::marker' && (style.listStyleImage !== 'none' && style.listStyleImage ||
-          /^["']/.test(style.listStyleType))) return true;
+          (includingEmptyBoxes || !emptyGeneratedContent(style) || style.backgroundImage !== 'none') ||
+          pseudo === '::marker' && (style.listStyleImage !== 'none' && style.listStyleImage ||
+          /^["']/.test(style.listStyleType))) yield style;
     }
-    return false;
+  }
+
+  function hasGeneratedInk(node) {
+    return !generatedInkStyles(node).next().done;
   }
 
   function paintContainedOutsideCrop(node, frames, clip, view) {
@@ -771,9 +831,12 @@ const lemmaPageMap = (() => {
   }
 
   function clipsDescendantPaint(style) {
+    return containsPaint(style) && style.overflowX === 'clip' && style.overflowY === 'clip';
+  }
+
+  function containsPaint(style) {
     return ['block', 'inline-block', 'flow-root', 'flex', 'grid', 'inline-flex', 'inline-grid'].includes(style.display) &&
-      /\b(?:paint|strict|content)\b/.test(style.contain) && style.overflowX === 'clip' && style.overflowY === 'clip' &&
-      (style.overflowClipMargin || '0px') === '0px';
+      /\b(?:paint|strict|content)\b/.test(style.contain) && (style.overflowClipMargin || '0px') === '0px';
   }
 
   function screenshotMask(crop) {

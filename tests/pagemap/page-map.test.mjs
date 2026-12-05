@@ -329,13 +329,19 @@ test('same-color text stays out of viewport and page entries and referenced labe
       <button aria-labelledby="layered">Layered button</button>`,
     '/disjoint-decoration': `<!doctype html><style>
       body { background:white }
+      body::after { content:'';display:table;clear:both }
       h1 { position:relative;color:white }
       .card { position:absolute;top:200px;left:20px;width:100px;height:60px;background:#172839;
-        box-shadow:0 6px 14px #172839 }
+        box-shadow:0 6px 14px #172839;transform:translateX(10px) }
       .filtered { position:absolute;top:320px;filter:blur(4px) }
-      .generated { position:absolute;top:420px;width:100px;height:30px;contain:paint;overflow:clip }
+      .generated { position:absolute;top:420px;width:100px;height:30px;contain:paint }
       .generated::before { content:'';position:fixed;inset:0;background:#172839 }
-      </style><div class="card"></div><div class="filtered">Filtered decoration</div><div class="generated"></div>
+      .generated span { position:absolute;top:-405px;width:140px;height:40px;background:#172839;box-shadow:0 0 3px #172839 }
+      .positioned { position:absolute;top:520px;left:20px;width:100px;height:60px }
+      .positioned::before { content:'';position:absolute;inset:0;background:#172839 }
+      .positioned.overlap::before { top:-510px;bottom:510px }
+      </style><div class="card"></div><div class="filtered">Filtered decoration</div>
+      <div class="generated"><span></span></div><div class="positioned"></div>
       <h1 id="concealed">White heading beside decorations</h1>
       <button aria-labelledby="concealed">Decoration fallback</button>`,
   }, [mockPort, ...scripts]);
@@ -367,11 +373,16 @@ test('same-color text stays out of viewport and page entries and referenced labe
       assert.ok(names.includes(fallback));
     }
   }
-  await browser.evaluate("document.querySelector('.card').style.boxShadow = '0 -190px #172839'");
-  for (const scope of ['viewport', 'page']) {
-    const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
-    for (const role of ['heading', 'button']) {
-      assert.ok(data.elements.some(entry => entry.role === role && entry.name === 'White heading beside decorations'));
+  for (const change of [
+    "document.querySelector('.card').style.boxShadow = '0 -190px #172839'",
+    "document.querySelector('.card').style.boxShadow = ''; document.querySelector('.positioned').classList.add('overlap')",
+  ]) {
+    await browser.evaluate(change);
+    for (const scope of ['viewport', 'page']) {
+      const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+      for (const role of ['heading', 'button']) {
+        assert.ok(data.elements.some(entry => entry.role === role && entry.name === 'White heading beside decorations'));
+      }
     }
   }
   for (const path of ['/layered-canvas', '/generated-canvas']) {
