@@ -7,6 +7,7 @@
     'mousedown', 'mouseup', 'click', 'auxclick', 'dblclick', 'contextmenu'];
   const relayName = 'lemmaFilterNativeInput';
   const inTop = window === window.top;
+  let blocked = !inTop && typeof browser !== 'undefined';
   const eventPath = Event.prototype.composedPath;
   const currentTarget = Object.getOwnPropertyDescriptor(Event.prototype, 'currentTarget').get;
 
@@ -28,6 +29,11 @@
 
   function intercept(event) {
     if (!event.isTrusted) return;
+    if (blocked) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     if (inTop) {
       filter(event);
       return;
@@ -63,14 +69,24 @@
   } else if (typeof browser !== 'undefined') {
     let registration;
     function register() {
+      let relay = false;
       try {
-        const topDoc = window.top.document;
-        if (typeof topDoc.wrappedJSObject?.[relayName] !== 'function') return;
-        registration = browser.runtime.connect({ name: 'lemma-input-boundary' });
-      } catch { /* Opaque contexts have no eligible route. */ }
+        relay = typeof window.top.document.wrappedJSObject?.[relayName] === 'function';
+      } catch { /* Opaque contexts can receive the lock but cannot relay input. */ }
+      const port = browser.runtime.connect({ name: 'lemma-input-boundary' });
+      registration = port;
+      port.onMessage.addListener(message => {
+        if (registration !== port || typeof message?.blocked !== 'boolean') return;
+        blocked = message.blocked;
+        if (typeof message.token === 'string') port.postMessage({ type: 'locked', token: message.token });
+      });
+      port.onDisconnect.addListener(() => { if (registration === port) blocked = true; });
+      port.postMessage({ type: 'ready', relay });
     }
     window.addEventListener('pagehide', event => {
-      if (event.isTrusted) registration?.disconnect();
+      if (!event.isTrusted) return;
+      blocked = true;
+      registration?.disconnect();
     });
     window.addEventListener('pageshow', event => {
       if (event.isTrusted && event.persisted) register();

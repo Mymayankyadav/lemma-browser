@@ -112,17 +112,21 @@ const lemmaPageInput = (() => {
       clearTimeout(deadline);
       clearBoundary();
       restoreFrames();
+      if (active.lease) {
+        void browser.runtime.sendMessage({ type: 'lemma-input-release', token: active.lease }).catch(() => {});
+        active.lease = null;
+      }
     };
     return true;
   }
 
-  function routeReady(ticket) {
+  function fenceEmbeddedInput(ticket) {
     const active = preparation;
     if (!active || active.ticket !== ticket || active.gestureRevoked) return false;
-    if (!active.item.frames.length) return true;
-    if (!document.lemmaInputBoundary.canRelay) return false;
+    if (active.item.frames.length && !document.lemmaInputBoundary.canRelay) return false;
     const frames = active.item.frames.map(frame => browser.runtime.getFrameId(frame));
-    return browser.runtime.sendMessage({ type: 'lemma-input-route-ready', frames });
+    active.lease = `${active.item.snapshotId}/${ticket}`;
+    return browser.runtime.sendMessage({ type: 'lemma-input-fence', token: active.lease, frames });
   }
 
   function formControls(node) {
@@ -433,5 +437,5 @@ const lemmaPageInput = (() => {
     }
     return null;
   }
-  return { handle, retire: clear, routeReady };
+  return { handle, retire: clear, fenceEmbeddedInput };
 })();

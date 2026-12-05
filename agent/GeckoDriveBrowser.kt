@@ -309,12 +309,14 @@ class GeckoDriveBrowser(
         val operation = Any()
         elementOperation = operation
         val documentEpoch = tab.mapper.documentEpoch
+        val validationStarted = SystemClock.uptimeMillis()
         fun current() = elementOperation === operation && before() && tab.mapper.documentEpoch == documentEpoch
+        fun gestureCurrent() = current() && SystemClock.uptimeMillis() - validationStarted < 2_500
         fun running() = elementOperation === operation && authorized()
         return tab.mapper.input("validate", args).thenCompose { response ->
             val proof = response.optJSONObject("data") ?: return@thenCompose done(false)
             val point = toSurface(tab, proof)?.let { PointF(it.centerX(), it.centerY()) }
-            if (!current() || point == null) return@thenCompose done(false)
+            if (!gestureCurrent() || point == null) return@thenCompose done(false)
             if (proof.optBoolean("already")) return@thenCompose done(true)
             if (step is DriveStep.Select) installChoice(tab, args, proof, ::current)
             val downloads = if (step is DriveStep.Download) {
@@ -324,13 +326,16 @@ class GeckoDriveBrowser(
             if (step is DriveStep.Type) editor = tab.session
             agentLoad = tab.session
             val checkRelease = {
-                tab.mapper.input("hit", args).thenCompose { reply ->
-                    val live = reply.optJSONObject("data")
-                    if (!current() || live == null || toSurface(tab, live)?.contains(point.x, point.y) != true) done(false)
-                    else request?.openDispatch()?.toCompletableFuture() ?: done(true)
+                val dispatch = request?.openDispatch()?.toCompletableFuture() ?: done(true)
+                dispatch.thenCompose { open ->
+                    if (!open || !gestureCurrent()) done(false)
+                    else tab.mapper.input("hit", args).thenApply { reply ->
+                        val live = reply.optJSONObject("data")
+                        gestureCurrent() && live != null && toSurface(tab, live)?.contains(point.x, point.y) == true
+                    }
                 }
             }
-            tap(point, ::current, checkRelease) {
+            tap(point, ::gestureCurrent, checkRelease) {
                 toSurface(tab, proof)?.contains(point.x, point.y) == true
             }.thenCompose { tapped ->
                 if (!tapped) return@thenCompose done(false)
@@ -435,7 +440,8 @@ class GeckoDriveBrowser(
                 }
             }
         }
-        return result
+        val deadline = scheduler.after(2_500) { if (touch === gesture) release(false) }
+        return result.whenComplete { _, _ -> deadline.close() }
     }
 
     private fun installChoice(tab: Tab, args: JSONObject, proof: JSONObject, authorized: () -> Boolean) {

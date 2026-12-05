@@ -33,7 +33,7 @@ function connectLemmaPage() {
         if (operation === 'input-validate' && data && !data.already) {
           // Give Gecko a paint after the embedded hit-test surfaces were disabled.
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-          data = await lemmaPageInput.routeReady(options.ticket) ? lemmaPageInput.handle('input-hit', options) : null;
+          data = await lemmaPageInput.fenceEmbeddedInput(options.ticket) ? lemmaPageInput.handle('input-hit', options) : null;
         }
       }
       else return;

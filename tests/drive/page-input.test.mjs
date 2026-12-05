@@ -11,34 +11,47 @@ const scripts = await Promise.all(['input-boundary.js', 'privacy.js', 'page-map.
 ));
 const html = await readFile(new URL('../../testing/fixtures/bf2-input.html', import.meta.url), 'utf8');
 
-test('boundary registrations authorize only live frame routes in the requesting top-level tab', async () => {
+test('a tab input lease locks the live frame set and keeps new documents locked until release', async () => {
   let register, check;
   const browser = { runtime: {
     onConnect: { addListener: listener => { register = listener; } },
     onMessage: { addListener: listener => { check = listener; } },
   } };
   const registry = await readFile(new URL('input-boundary-registry.js', root), 'utf8');
-  runInNewContext(registry, { browser });
-  function connect(tab, frameId) {
-    let disconnect;
+  runInNewContext(registry, { browser, setTimeout, clearTimeout });
+  function connect(tab, frameId, relay = true) {
+    let disconnect, receive;
+    const status = [];
     register({ name: 'lemma-input-boundary', sender: { tab: { id: tab }, frameId },
+      postMessage: message => status.push(message.blocked),
+      onMessage: { addListener: listener => { receive = listener; } },
       onDisconnect: { addListener: listener => { disconnect = listener; } } });
-    return () => disconnect();
+    receive({ type: 'ready', relay });
+    return { disconnect, status, acknowledge: token => receive({ type: 'locked', token }) };
   }
-  const ready = (tab, frames, frameId = 0) => check(
-    { type: 'lemma-input-route-ready', frames }, { tab: { id: tab }, frameId },
+  const fence = (tab, frames, token, frameId = 0) => check(
+    { type: 'lemma-input-fence', frames, token }, { tab: { id: tab }, frameId },
   );
   const first = connect(7, 9);
-  connect(7, 13);
-  connect(8, 15);
-  assert.equal(await ready(7, [9, 13]), true);
-  assert.equal(await ready(7, [9, 15]), false);
-  assert.equal(await ready(7, [9], 13), false);
-  const replacement = connect(7, 9);
-  first();
-  assert.equal(await ready(7, [9, 13]), true);
-  replacement();
-  assert.equal(await ready(7, [9, 13]), false);
+  const target = connect(7, 13);
+  const elsewhere = connect(8, 15);
+  assert.equal(await fence(7, [9, 15], 'external'), false);
+  assert.equal(await fence(7, [9], 'child', 13), false);
+  const armed = fence(7, [9, 13], 'owned');
+  assert.deepEqual(first.status, [false, true]);
+  assert.deepEqual(target.status, [false, false]);
+  assert.deepEqual(elsewhere.status, [false]);
+  const newDocument = connect(7, 17, false);
+  assert.deepEqual(newDocument.status, [true]);
+  first.acknowledge('owned');
+  target.acknowledge('owned');
+  assert.equal(await armed, true);
+  const replacement = connect(7, 13);
+  target.disconnect();
+  assert.deepEqual(replacement.status, [true]);
+  assert.equal(await check({ type: 'lemma-input-release', token: 'owned' }, { tab: { id: 7 }, frameId: 0 }), true);
+  assert.deepEqual(newDocument.status, [true, false]);
+  assert.deepEqual(replacement.status, [true, false]);
 });
 
 test('input proofs reject stale and sensitive targets and distinguish actual browser input from script effects', { timeout: 30_000 }, async t => {
@@ -268,6 +281,45 @@ test('a sandboxed frame cannot take trusted input from an armed element and rega
   await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
   const ownerEvents = await browser.evaluate('new Promise(resolve => setTimeout(() => resolve(embeddedEvents), 50))');
   assert.deepEqual(ownerEvents, ['pointerdown', 'mousedown', 'click']);
+});
+
+test('a new embedded document waits for its isolated input status before receiving a trusted tap', { timeout: 30_000 }, async t => {
+  const runtime = `if (window !== window.top) {
+    globalThis.browser = { runtime: { connect: () => ({
+      onMessage: { addListener(listener) {
+        window.addEventListener('message', event => {
+          if (event.source === parent && event.data === 'fixture-unlocked') listener({blocked:false});
+        });
+      } }, onDisconnect: { addListener() {} }, postMessage() {}, disconnect() {},
+    }) } };
+  }`;
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><div id="panel"></div><script>
+      window.observed = [];
+      window.addEventListener('message', e => { if (e.source === window.embedded) observed.push(e.data); });
+    </script>`,
+    '/embedded': `<!doctype html><button style="width:180px;height:72px">Embedded fixture</button>
+      <script>addEventListener('pointerdown', e => { if (e.isTrusted) parent.postMessage('pressed','*'); }, true);</script>`,
+  }, [runtime, ...scripts]);
+  await browser.load('/');
+  await browser.evaluate(`new Promise(resolve => {
+    const root = document.querySelector('#panel').attachShadow({mode:'closed'});
+    const frame = document.createElement('iframe');
+    frame.src = '/embedded';
+    frame.sandbox.add('allow-scripts');
+    frame.onload = resolve;
+    root.append(frame);
+    window.embedded = frame.contentWindow;
+  })`);
+  async function tap() {
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await browser.command('Input.dispatchMouseEvent', { type, button: 'left', x: 80, y: 43, clickCount: 1 });
+    }
+    return browser.evaluate('new Promise(resolve => setTimeout(() => resolve(observed), 50))');
+  }
+  assert.deepEqual(await tap(), []);
+  await browser.evaluate("embedded.postMessage('fixture-unlocked', '*')");
+  assert.deepEqual(await tap(), ['pressed']);
 });
 
 test('approval proofs show actual hidden payload controls and revoke on a hidden nonce change', { timeout: 30_000 }, async t => {
