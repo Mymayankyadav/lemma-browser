@@ -253,6 +253,8 @@ test('same-color text stays out of viewport and page entries and referenced labe
     '/': `<!doctype html><style>body { background:white } .concealed { color:white }</style>
       <h1 id="concealed" class="concealed">Hidden white heading</h1>
       <button aria-labelledby="concealed">Visible fallback</button>
+      <h2 id="same-paint" style="color:color(srgb 1 1 1)">Hidden sRGB heading</h2>
+      <button aria-labelledby="same-paint">Visible sRGB fallback</button>
       <h2 class="concealed" style="background:#172839">Visible dark-background heading</h2>
       <h2 class="concealed" style="text-shadow:0 0 1px #000">Visible shadowed heading</h2>`,
   }, [mockPort, ...scripts]);
@@ -261,10 +263,12 @@ test('same-color text stays out of viewport and page entries and referenced labe
     const map = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
     const names = map.elements.map(entry => entry.name);
     assert.ok(!names.includes('Hidden white heading'));
+    assert.ok(!names.includes('Hidden sRGB heading'));
     assert.ok(names.includes('Visible fallback'));
+    assert.ok(names.includes('Visible sRGB fallback'));
     assert.ok(names.includes('Visible dark-background heading'));
     assert.ok(names.includes('Visible shadowed heading'));
-    assert.ok(map.hiddenTextRemoved > 0);
+    assert.ok(map.hiddenTextRemoved >= 2);
   }
 });
 

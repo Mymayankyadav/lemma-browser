@@ -25,7 +25,9 @@ const lemmaPageMap = (() => {
   const encoder = new TextEncoder();
   const nodeRefs = new WeakMap();
   const snapshots = new Map();
+  const paintColors = new Map();
   const documentId = crypto.getRandomValues(new Uint32Array(3)).join('-');
+  let colorContext;
   let sequence = 0;
   let refSequence = 0;
 
@@ -191,23 +193,39 @@ const lemmaPageMap = (() => {
     const style = win.getComputedStyle(parent);
     if (style.fontSize === '0px') return true;
     if (style.textShadow !== 'none' || Number.parseFloat(style.webkitTextStrokeWidth) > 0) return false;
-    const color = style.webkitTextFillColor || style.color;
-    const transparent = value => /^(transparent|rgba\([^)]*,\s*0\))$/.test(value);
-    if (transparent(color)) return true;
-    if (!/^rgb\(/.test(color) || win.matchMedia('(forced-colors: active)').matches) return false;
+    const color = paintColor(style.webkitTextFillColor || style.color);
+    if (color?.alpha === 0) return true;
+    if (color?.alpha !== 255 || win.matchMedia('(forced-colors: active)').matches) return false;
 
     for (let element = parent; element; element = parentOf(element)) {
       const paint = win.getComputedStyle(element);
       if (paint.backgroundImage !== 'none' || paint.mixBlendMode !== 'normal' || paint.filter !== 'none' ||
           paint.opacity !== '1' || paint.backgroundClip === 'text') return false;
-      if (transparent(paint.backgroundColor)) continue;
-      if (paint.backgroundColor !== color || paint.backgroundClip !== 'border-box' || paint.borderRadius !== '0px') return false;
+      const backgroundColor = paintColor(paint.backgroundColor);
+      if (backgroundColor?.alpha === 0) continue;
+      if (backgroundColor?.rgba !== color.rgba || paint.backgroundClip !== 'border-box' || paint.borderRadius !== '0px') return false;
       const background = element.getBoundingClientRect();
       return bounds.left >= background.left && bounds.right <= background.right &&
         bounds.top >= background.top && bounds.bottom <= background.bottom;
     }
     const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
-    return color === 'rgb(255, 255, 255)' && (scheme === 'normal' || scheme === 'light' || scheme === 'only light');
+    return color.rgba === '255,255,255,255' && (scheme === 'normal' || scheme === 'light' || scheme === 'only light');
+  }
+
+  function paintColor(value) {
+    if (paintColors.has(value)) return paintColors.get(value);
+    colorContext ??= new OffscreenCanvas(1, 1).getContext('2d', { colorSpace: 'display-p3', willReadFrequently: true });
+    if (!colorContext) return null;
+    // CSSOM can serialize equal paints differently, such as rgb() and color(srgb ...).
+    colorContext.clearRect(0, 0, 1, 1);
+    colorContext.fillStyle = 'transparent';
+    colorContext.fillStyle = value;
+    colorContext.fillRect(0, 0, 1, 1);
+    const pixel = colorContext.getImageData(0, 0, 1, 1).data;
+    const color = { rgba: pixel.join(','), alpha: pixel[3] };
+    if (paintColors.size >= 256) paintColors.clear();
+    paintColors.set(value, color);
+    return color;
   }
 
   function intersect(a, b) {
