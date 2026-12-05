@@ -1,0 +1,10 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application>
+        <service
+            android:name="org.lemma.browser.guard.GuardedDocumentService"
+            android:exported="false"
+            android:process=":lemma_recipe" />
+    </application>
+</manifest>

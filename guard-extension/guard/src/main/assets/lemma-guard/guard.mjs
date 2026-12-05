@@ -8,6 +8,8 @@ const GATEWAYS = [
   'razorpay.com', 'payu.in', 'payu.com', 'cashfree.com', 'juspay.in', 'juspay.com',
   'billdesk.com', 'ccavenue.com', 'paytm.com', 'phonepe.com', 'stripe.com', 'paypal.com',
 ];
+const DOCUMENT_CSP = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; " +
+  "form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 function networkUrl(value) {
   try {
@@ -53,7 +55,6 @@ function decideDrive(details, url, policy) {
   if (details.method === 'GET') return ['allow', 'get'];
   if (!attributed) return ['block', 'unattributed'];
   if (policy.safe.some(route => matchesRoute(route, url, details.method))) return ['allow', 'safe-list'];
-  if (url.origin !== policy.site) return ['block', 'cross-site-write'];
   return ['hold', 'form.submit'];
 }
 
@@ -64,6 +65,7 @@ export function installGuard(api, {
   let active;
   let sequence = 0;
   let pending = 0;
+  const documents = new Map();
 
   async function hold(port, scope, event, action, started) {
     if (pending >= 16) return [false, 'hold-capacity'];
@@ -124,16 +126,43 @@ export function installGuard(api, {
     }
 
     if (scope.mode === 'human') return finish(true, 'owner-control');
-    if (scope.mode !== 'drive') return finish(false, 'stopped');
     if (!url || url.username || url.password || !event.method) return finish(false, 'invalid-request');
     // Fragments are never sent, and cannot distinguish a safe endpoint from a guarded one.
     url.hash = '';
+    if (scope.mode === 'read-document') {
+      if (details.method !== 'GET') return finish(false, 'lookup-method');
+      if (gatewayHost(url, [])) return finish(false, 'payment-gateway');
+      if (scope.admitted || details.type !== 'main_frame' || typeof details.requestId !== 'string' ||
+          url.protocol !== 'https:' || url.href !== scope.document) return finish(false, 'lookup-destination');
+      scope.admitted = true;
+      documents.set(details.requestId, { scope, finish });
+      return finish(true, 'lookup-document');
+    }
+    if (scope.mode !== 'drive') return finish(false, 'stopped');
     const [decision, value] = decideDrive(details, url, scope);
     if (decision !== 'hold') return finish(decision === 'allow', value);
     return hold(port, scope, event, value, started).then(([allow, reason]) => finish(allow, reason));
   }
 
   api.webRequest.onBeforeRequest.addListener(beforeRequest, { urls: ['<all_urls>'] }, ['blocking']);
+  api.webRequest.onHeadersReceived.addListener(details => {
+    const request = documents.get(details.requestId);
+    if (!request) return undefined;
+    if (request.scope !== active?.scope || details.statusCode < 200 || details.statusCode >= 300) {
+      return request.finish(false, 'lookup-response');
+    }
+    const headers = details.responseHeaders ?? [];
+    const isHtml = headers.some(header => header.name.toLowerCase() === 'content-type' &&
+      /^text\/html(?:\s*;|$)/i.test(header.value ?? ''));
+    if (!isHtml) return request.finish(false, 'lookup-response');
+    return { responseHeaders: [
+      ...headers.filter(header => header.name.toLowerCase() !== 'refresh'),
+      { name: 'Content-Security-Policy', value: DOCUMENT_CSP },
+    ] };
+  }, { urls: ['https://*/*'], types: ['main_frame'] }, ['blocking', 'responseHeaders']);
+  for (const event of [api.webRequest.onCompleted, api.webRequest.onErrorOccurred]) {
+    event.addListener(details => documents.delete(details.requestId), { urls: ['https://*/*'] });
+  }
 
   function connect() {
     let port;

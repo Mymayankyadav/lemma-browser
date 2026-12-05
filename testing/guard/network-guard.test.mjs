@@ -3,58 +3,10 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
 import test from 'node:test';
-import { HOLD_MS, installGuard, NATIVE_APP } from '../../guard-extension/guard/src/main/assets/lemma-guard/guard.mjs';
+import { HOLD_MS } from '../../guard-extension/guard/src/main/assets/lemma-guard/guard.mjs';
 import { mail, shop, traps } from './traps.mjs';
 
-const events = () => {
-  let handler;
-  return {
-    addListener: listener => { handler = listener; },
-    emit: (...args) => handler(...args),
-  };
-};
-
-export function bridge(decide, options) {
-  const eventsToHost = [];
-  const holds = [];
-  const requests = events();
-  const port = {
-    onDisconnect: events(),
-    onMessage: events(),
-    postMessage: message => eventsToHost.push(message),
-  };
-  const api = {
-    webRequest: { onBeforeRequest: {
-      addListener: (handler, filter, flags) => {
-        assert.deepEqual(filter, { urls: ['<all_urls>'] });
-        assert.deepEqual(flags, ['blocking']);
-        requests.addListener(handler);
-      },
-    } },
-    runtime: {
-      connectNative: name => {
-        assert.equal(name, NATIVE_APP);
-        return port;
-      },
-      sendNativeMessage: (name, message) => {
-        assert.equal(name, NATIVE_APP);
-        holds.push(message);
-        return decide(message);
-      },
-    },
-  };
-  installGuard(api, { retry() {}, ...options });
-  let epoch = 0;
-  return {
-    eventsToHost, holds,
-    audits: () => eventsToHost.filter(event => event.type === 'audit'),
-    request: requests.emit,
-    disconnect: () => port.onDisconnect.emit(),
-    configure: (mode, fields = {}) => port.onMessage.emit({
-      type: 'configure', mode, epoch: String(++epoch), ...fields,
-    }),
-  };
-}
+import { bridge } from './test-bridge.mjs';
 
 function drive(guard, site = shop, settings = {}) {
   guard.configure('drive', {
@@ -114,10 +66,10 @@ test('the safe list is exact, per initiating site and subordinate to gateway and
   assert.deepEqual(await guard.request(request('POST', 'https://outside.test/search')), { cancel: true });
   assert.deepEqual(await guard.request(request('POST', shop + '/search', mail)), { cancel: true });
   assert.deepEqual(await guard.request({ ...request('POST', '/search'), documentUrl: mail }), { cancel: true });
-  assert.deepEqual(guard.holds.map(hold => hold.action), ['form.submit', 'form.submit', 'order']);
+  assert.deepEqual(guard.holds.map(hold => hold.action), ['form.submit', 'form.submit', 'order', 'form.submit']);
   assert.deepEqual(guard.audits().map(event => event.reason), [
     'get', 'safe-list', 'rule-block', 'rule-block', 'rule-block', 'payment-gateway', 'get',
-    'payment-gateway', 'cross-site-write', 'unattributed', 'unattributed',
+    'payment-gateway', 'rule-block', 'unattributed', 'unattributed',
   ]);
 });
 

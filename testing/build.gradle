@@ -7,6 +7,7 @@ import java.time.Duration
 plugins {
     id 'java'
 }
+apply plugin: 'org.jetbrains.kotlin.jvm'
 
 java {
     toolchain.languageVersion.set(JavaLanguageVersion.of(21))
@@ -17,6 +18,10 @@ sourceSets {
     fixtureTest {
         compileClasspath += main.output
         runtimeClasspath += main.output
+    }
+    recipeTest {
+        kotlin.srcDir(rootProject.file('lookups/src/recipes/kotlin'))
+        kotlin.srcDir('src/test/recipe/kotlin')
     }
 }
 
@@ -58,6 +63,21 @@ def networkGuardTest = tasks.register('networkGuardTest', Exec) {
     timeout.set(Duration.ofSeconds(20))
 }
 
+def lookupGuardTest = tasks.register('lookupGuardTest', Exec) {
+    group = 'verification'
+    description = 'Checks the GET-only listener and closed lookup schema.'
+    commandLine 'node', '--test', 'lookup/lookup-guard.test.mjs', 'lookup/document-reader.test.mjs'
+    timeout.set(Duration.ofSeconds(20))
+}
+
+def recipeRuntimeTest = tasks.register('recipeRuntimeTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the production recipe policy with synthetic documents and a controlled clock.'
+    classpath = sourceSets.recipeTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.lookups.RecipeRuntimeCheck')
+    timeout.set(Duration.ofSeconds(20))
+}
+
 tasks.named('check') {
-    dependsOn(fixtureServerTest, networkGuardTest)
+    dependsOn(fixtureServerTest, networkGuardTest, lookupGuardTest, recipeRuntimeTest)
 }

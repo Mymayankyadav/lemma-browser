@@ -32,7 +32,7 @@ fun interface NetworkAudit {
  * sessions when guard installation begins. Use this API on the Android main thread.
  */
 class NetworkGuard private constructor(
-    private val extension: WebExtension,
+    internal val extension: WebExtension,
     private val audit: NetworkAudit,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate {
     private val handler = Handler(Looper.getMainLooper())
@@ -44,6 +44,7 @@ class NetworkGuard private constructor(
     private var drivePolicy: DrivePolicy? = null
     private var configuration = JSONObject()
     private var pending: GeckoResult<Unit>? = null
+    private var documentAudit: GeckoResult<Unit>? = null
     private val timeout = Runnable { failPending("Guard configuration timed out") }
 
     /** Wait for acknowledgment before granting AI control or issuing a step. */
@@ -54,6 +55,9 @@ class NetworkGuard private constructor(
 
     /** Cancels outstanding holds and parks the network listener. */
     fun stop(): GeckoResult<Unit> = configure("stopped")
+
+    internal fun document(uri: String, audited: GeckoResult<Unit>): GeckoResult<Unit> =
+        configure("read-document", JSONObject().put("document", uri)).also { documentAudit = audited }
 
     /** Compose with the host navigation delegate before dispatching external URLs. */
     fun navigationDecision(uri: String): GeckoResult<AllowOrDeny>? {
@@ -74,6 +78,8 @@ class NetworkGuard private constructor(
     ): GeckoResult<Unit> {
         uiThread()
         val old = pending
+        val oldDocument = documentAudit
+        documentAudit = null
         val result = GeckoResult<Unit>()
         pending = result
         mode = newMode
@@ -83,6 +89,7 @@ class NetworkGuard private constructor(
         handler.removeCallbacks(timeout)
         handler.postDelayed(timeout, CONFIGURATION_MS)
         old?.completeExceptionally(IllegalStateException("Guard configuration replaced"))
+        oldDocument?.completeExceptionally(IllegalStateException("Guard document changed"))
         sendConfiguration()
         return result
     }
@@ -125,6 +132,9 @@ class NetworkGuard private constructor(
         drivePolicy = null
         epoch += 1
         configuration = JSONObject().put("type", "configure").put("mode", mode).put("epoch", epoch.toString())
+        val reading = documentAudit
+        documentAudit = null
+        reading?.completeExceptionally(IllegalStateException("Guard disconnected"))
         failPending("Guard disconnected")
     }
 
@@ -174,6 +184,11 @@ class NetworkGuard private constructor(
             raw.string("destination")?.let { networkOrigin(it, AUDIT_SCHEMES) },
             allowed, reason, elapsed,
         ))
+        if (mode == "read-document" && revision == epoch.toString() && reason == "lookup-document" && allowed) {
+            val reading = documentAudit
+            documentAudit = null
+            reading?.complete(Unit)
+        }
     }
 
     companion object {
@@ -192,14 +207,29 @@ class NetworkGuard private constructor(
         fun install(runtime: GeckoRuntime, audit: NetworkAudit): GeckoResult<NetworkGuard> {
             uiThread()
             check(runtime !in owners) { "This Gecko runtime already has a guard owner" }
-            val installing = runtime.webExtensionController.ensureBuiltIn(ASSET_ROOT, EXTENSION_ID).then { extension ->
-                val guard = NetworkGuard(checkNotNull(extension), audit)
-                val stopped = guard.stop()
-                extension.setMessageDelegate(guard, NATIVE_APP)
-                stopped.map { guard }
+            val controller = runtime.webExtensionController
+            val result = GeckoResult<NetworkGuard>()
+            val main = Handler(Looper.getMainLooper())
+            val fail = GeckoResult.Consumer<Throwable> { error ->
+                result.completeExceptionally(error ?: IllegalStateException("Guard installation failed"))
             }
-            owners[runtime] = installing
-            return installing
+            controller.ensureBuiltIn(ASSET_ROOT, EXTENSION_ID).then { initial ->
+                controller.setAllowedInPrivateBrowsing(checkNotNull(initial), true)
+            }.accept({ installed ->
+                main.post {
+                    try {
+                        val extension = checkNotNull(installed)
+                        val guard = NetworkGuard(extension, audit)
+                        val stopped = guard.stop()
+                        extension.setMessageDelegate(guard, NATIVE_APP)
+                        stopped.accept({ result.complete(guard) }, fail)
+                    } catch (error: RuntimeException) {
+                        result.completeExceptionally(error)
+                    }
+                }
+            }, fail)
+            owners[runtime] = result
+            return result
         }
 
         private fun trusted(sender: WebExtension.MessageSender): Boolean =

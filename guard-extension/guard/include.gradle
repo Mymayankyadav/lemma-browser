@@ -1,12 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 // Package the guard in the browser Kotlin host using the host's pinned GeckoView dependency.
+gradle.settingsEvaluated { settings ->
+    settings.include ':lookups'
+}
+
 gradle.beforeProject { host ->
     if (host.path == ':browser-core') {
         host.plugins.withId('com.android.library') {
             def guard = host.rootProject.file('guard-extension/guard/src/main')
             host.android.sourceSets.main.java.srcDir(new File(guard, 'kotlin'))
             host.android.sourceSets.main.assets.srcDir(new File(guard, 'assets'))
+            host.android.sourceSets.main.assets.srcDir(host.rootProject.file('lookups/src/document-reader/assets'))
             host.dependencies.add('implementation', host.dependencies.project(path: ':rules'))
+        }
+    }
+    if (host.path == ':sample') {
+        host.plugins.withId('com.android.application') {
+            host.dependencies.add('implementation', host.dependencies.project(path: ':lookups'))
         }
     }
 }
