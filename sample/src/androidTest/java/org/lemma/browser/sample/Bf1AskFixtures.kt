@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.Button
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertFalse
 import junit.framework.Assert.assertTrue
@@ -92,5 +93,14 @@ object Bf1AskFixtures {
 
     @JvmStatic fun assertDraft(activity: Activity, expected: String) {
         assertEquals(expected, activity.findViewById<EditText>(R.id.browser_address).text.toString())
+    }
+
+    @JvmStatic fun pinTwice(activity: Activity) {
+        val panel = activity.findViewById<ViewGroup>(R.id.ask_answer)
+        val controls = panel.getChildAt(panel.childCount - 1) as ViewGroup
+        val pin = (0 until controls.childCount).map(controls::getChildAt).filterIsInstance<Button>()
+            .single { it.text.toString() == activity.getString(R.string.ask_pin) }
+        assertTrue(pin.performClick())
+        assertTrue(pin.performClick())
     }
 }

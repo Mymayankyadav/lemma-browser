@@ -256,7 +256,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.snapshot(activity, true));
             clickTabControl("Copy");
             getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.assertClipboard(activity, answer));
-            clickTabControl("Pin");
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.pinTwice(activity));
             assertTrue(tabControl("Unpin", false, 5_000));
             clickTabControl("Dismiss");
             clickPageMenu("Pinned answers");

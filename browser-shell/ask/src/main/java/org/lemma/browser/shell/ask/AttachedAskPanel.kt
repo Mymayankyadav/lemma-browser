@@ -99,19 +99,19 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
 
     private fun show(answer: AskSayAnswer) {
         val shown = ++version
-        view.show(answer, false) { togglePin(answer, shown) }
+        view.show(answer, false) { setPinned(answer, shown, true) }
         pins.run({ answer in list() }) { result ->
             if (!closed && version == shown && view.isShown && result.getOrDefault(false)) {
-                view.show(answer, true) { togglePin(answer, shown) }
+                view.show(answer, true) { setPinned(answer, shown, false) }
             }
         }
     }
 
-    private fun togglePin(answer: AskSayAnswer, shown: Long) {
-        pins.run({ toggle(answer) }) { result ->
+    private fun setPinned(answer: AskSayAnswer, shown: Long, desired: Boolean) {
+        pins.run({ setPinned(answer, desired) }) { result ->
             if (closed) return@run
             val pinned = result.getOrElse { pinError(); return@run }
-            if (version == shown && view.isShown) view.show(answer, pinned) { togglePin(answer, shown) }
+            if (version == shown && view.isShown) view.show(answer, pinned) { setPinned(answer, shown, !pinned) }
         }
     }
 
@@ -153,10 +153,10 @@ private class PinnedAnswers(context: Context) {
         }
     }
 
-    fun toggle(answer: AskSayAnswer): Boolean {
+    fun setPinned(answer: AskSayAnswer, desired: Boolean): Boolean {
         val before = list()
-        val added = answer !in before
-        val after = if (added) listOf(answer) + before else before - answer
+        if ((answer in before) == desired) return desired
+        val after = if (desired) listOf(answer) + before else before - answer
         val json = JSONArray(after.map { entry ->
             JSONObject().put("say", entry.say).put("title", entry.title.orEmpty()).put("sources", JSONArray(
                 entry.sources.map { JSONObject().put("label", it.label).put("address", it.address.orEmpty()) },
@@ -170,7 +170,7 @@ private class PinnedAnswers(context: Context) {
             file.failWrite(output)
             throw error
         }
-        return added
+        return desired
     }
 
     fun <T> run(operation: PinnedAnswers.() -> T, result: (Result<T>) -> Unit) {
