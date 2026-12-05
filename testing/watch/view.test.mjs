@@ -6,10 +6,11 @@ import { fixtureBrowser } from '../../tests/browser-fixture.mjs';
 
 const viewRoot = new URL('../../guard-extension/view/lemma-view/', import.meta.url);
 const pageRoot = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
-const [manifest, css, view, privacy, map, schema] = await Promise.all([
+const [manifest, css, view, settings, privacy, map, schema] = await Promise.all([
   readFile(new URL('manifest.json', viewRoot), 'utf8').then(JSON.parse),
   readFile(new URL('view.css', viewRoot), 'utf8'),
   readFile(new URL('view.js', viewRoot), 'utf8'),
+  readFile(new URL('settings.js', viewRoot), 'utf8'),
   readFile(new URL('privacy.js', pageRoot), 'utf8'),
   readFile(new URL('page-map.js', pageRoot), 'utf8'),
   readFile(new URL('../../agent/watch/watch-command.schema.json', import.meta.url), 'utf8').then(JSON.parse),
@@ -43,11 +44,19 @@ const native = `
     closed.set(this, root);
     return root;
   };
-  let listener, gone, response, paused = 0;
-  const browser = { dom: { openOrClosedShadowRoot: element => closed.get(element) } };
+  let listener, response, paused = 0, settingsListener, resolveSettings, rejectSettings;
+  const browser = { dom: { openOrClosedShadowRoot: element => closed.get(element) }, runtime: {
+    onMessage: { addListener: callback => { settingsListener = callback; } },
+    sendNativeMessage: (channel, message) => {
+      if (channel !== 'lemma.watch_settings' || message.type !== 'read-filters') throw new Error('Wrong settings channel');
+      return new Promise((resolve, reject) => { resolveSettings = resolve; rejectSettings = reject; });
+    },
+  } };
+  function getSettings() { return settingsListener('watch-saved-filters', { tab: { id: 1 }, frameId: 0 }); }
+  function provide(filters) { resolveSettings({ filters }); }
   function connect() {
     return { onMessage: { addListener: fn => { listener = fn; } },
-      onDisconnect: { addListener: fn => { gone = fn; } },
+      onDisconnect: { addListener() {} },
       postMessage: message => { if (message.type === 'paused') paused++; else response = message.data; } };
   }
   function watch(message) { response = null; listener(message); return response; }
@@ -65,19 +74,20 @@ const native = `
     '/amazon': 'https://www.amazon.in/s?k=example', '/google': 'https://www.google.com/search?q=example' };
 `;
 
-const start = `lemmaWatchView.start(() => new URL(urls[location.pathname]), connect);`;
+const start = `lemmaWatchView.start(() => new URL(urls[location.pathname]), connect, getSettings);`;
+const watchScripts = [native, settings, privacy, map, view, start];
 const frames = `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`;
 
 test('saved results filters hide existing and newly inserted cards before paint on all three sites', { timeout: 25_000 }, async t => {
   assert.equal(manifest.content_scripts[0].run_at, 'document_start');
   assert.deepEqual(manifest.content_scripts[0].css, ['view.css']);
-  const browser = await fixtureBrowser(t, fixtures, [native, privacy, map, view, start]);
+  const browser = await fixtureBrowser(t, fixtures, watchScripts);
   for (const site of Object.keys(structures)) {
     await browser.load('/' + site);
     const filter = { site, field: 'title', contains: 'saved blocked', effect: 'hide' };
     await browser.evaluate(`(async () => {
       await new Promise(resolve => setTimeout(resolve, 500));
-      watch({ type: 'configure', filters: [${JSON.stringify(filter)}] });
+      provide([${JSON.stringify(filter)}]);
     })()`, true);
     const sample = await browser.evaluate(`(async () => { await ${frames}; return framesSeen; })()`);
     assert.ok(sample.length >= 3, site);
@@ -95,22 +105,26 @@ test('saved results filters hide existing and newly inserted cards before paint 
   }
 });
 
-test('a disconnected document releases the paint gate without a Watch session', { timeout: 15_000 }, async t => {
-  const browser = await fixtureBrowser(t, fixtures, [native, privacy, map, view, start]);
+test('runtime filters release the paint gate even when the native tab port never replies', { timeout: 15_000 }, async t => {
+  const browser = await fixtureBrowser(t, fixtures, watchScripts);
   await browser.load('/amazon');
   assert.equal(await browser.evaluate('getComputedStyle(document.getElementById("saved")).visibility'), 'hidden');
-  await browser.evaluate('gone()', true);
+  await browser.evaluate(`provide([{ site: 'amazon', field: 'title', contains: 'saved blocked', effect: 'hide' }])`, true);
+  assert.equal(await browser.evaluate('getComputedStyle(document.getElementById("saved")).display'), 'none');
+  assert.equal(await browser.evaluate('getComputedStyle(document.getElementById("first")).visibility'), 'visible');
+  await browser.load('/amazon');
+  await browser.evaluate('rejectSettings(new Error("Settings disconnected"))', true);
   assert.equal(await browser.evaluate('getComputedStyle(document.getElementById("saved")).visibility'), 'visible');
 });
 
 test('a hydrated source marker activates a saved filter before the next frame', { timeout: 15_000 }, async t => {
   const html = fixtures['/amazon'].replace('First result</span></a></h2>',
     'First result</span></a></h2><div id="seller">Fixture seller</div>');
-  const browser = await fixtureBrowser(t, { '/amazon': html }, [native, privacy, map, view, start]);
+  const browser = await fixtureBrowser(t, { '/amazon': html }, watchScripts);
   await browser.load('/amazon');
-  await browser.evaluate(`watch({ type: 'configure', filters: [
+  await browser.evaluate(`provide([
     { site: 'amazon', field: 'source', contains: 'fixture seller', effect: 'hide' }
-  ] })`, true);
+  ])`, true);
   assert.notEqual(await browser.evaluate('getComputedStyle(document.querySelector("#first")).display'), 'none');
   await browser.evaluate('document.querySelector("#seller").setAttribute("data-cy", "brand-recipe")');
   assert.equal(await browser.evaluate(`(async () => { await ${frames};
@@ -120,9 +134,9 @@ test('a hydrated source marker activates a saved filter before the next frame', 
 test('visible results beyond a truncated full map have Watch refs', { timeout: 15_000 }, async t => {
   const padding = '<p>Public catalogue information in a long fixture page.</p>'.repeat(500);
   const html = fixtures['/google'].replace('<div id="search">', padding + '<div id="search">');
-  const browser = await fixtureBrowser(t, { '/google': html }, [native, privacy, map, view, start]);
+  const browser = await fixtureBrowser(t, { '/google': html }, watchScripts);
   await browser.load('/google');
-  await browser.evaluate('watch({ type: "configure", filters: [] }); watch({ type: "start" })', true);
+  await browser.evaluate('provide([]); watch({ type: "start" })', true);
   await browser.evaluate('document.querySelector("#first").scrollIntoView()');
   const observed = await browser.evaluate(`(() => {
     const page = lemmaPageMap.read({ scope: 'page' });
@@ -137,10 +151,10 @@ test('visible results beyond a truncated full map have Watch refs', { timeout: 1
 });
 
 test('Watch changes current B12 results, toggles Show, restores order and rejects stale refs and input', { timeout: 25_000 }, async t => {
-  const browser = await fixtureBrowser(t, fixtures, [native, privacy, map, view, start]);
+  const browser = await fixtureBrowser(t, fixtures, watchScripts);
   await browser.load('/youtube');
   const run = (type, command) => browser.evaluate(`watch(${JSON.stringify({ type, request: 1, command })})`, true);
-  await browser.evaluate('watch({ type: "configure", filters: [] }); watch({ type: "start" })', true);
+  await browser.evaluate('provide([]); watch({ type: "start" })', true);
   const snapshot = await run('read');
   assert.equal(snapshot.untrusted, true);
   const refs = Object.fromEntries(snapshot.items.map(item => [item.name, item.ref]));
@@ -180,6 +194,7 @@ test('Watch schema and content adapter expose the same closed view vocabulary', 
   assert.deepEqual(schema.required, ['op', 'snapshot', 'items']);
   assert.deepEqual(schema.properties.op.enum, ['hide', 'dim', 'highlight', 'reorder']);
   assert.equal(schema.properties.items.uniqueItems, true);
+  assert.deepEqual(manifest.background.scripts, ['settings.js']);
   assert.deepEqual(manifest.permissions, ['geckoViewAddons', 'nativeMessaging', 'nativeMessagingFromContent']);
   const browser = await fixtureBrowser(t, fixtures, [view]);
   await browser.load('/amazon');

@@ -42,7 +42,7 @@ const lemmaWatchView = (() => {
       filter.contains.trim().length > 0 && filter.contains.length <= 80;
   }
 
-  function start(getUrl, connect) {
+  function start(getUrl, connect, loadFilters) {
     let port = null;
     let ready = false;
     let watching = false;
@@ -53,6 +53,7 @@ const lemmaWatchView = (() => {
     let order = [];
     let chipHost;
     let chip;
+    let settingsRequest;
     const chatEffects = new Map();
     const decorated = new Set();
 
@@ -229,13 +230,19 @@ const lemmaWatchView = (() => {
     function open() {
       ready = false;
       document.documentElement?.removeAttribute('data-lemma-watch-ready');
+      const request = {};
+      settingsRequest = request;
+      Promise.resolve().then(loadFilters).then(next => {
+        if (settingsRequest === request) configure(next);
+      }, () => {
+        if (settingsRequest === request) configure(filters);
+      });
       try {
         const current = connect();
         port = current;
         current.onMessage.addListener(message => {
           if (port !== current) return;
-          if (message?.type === 'configure') configure(message.filters);
-          else if (message?.type === 'start') watching = !document.hidden;
+          if (message?.type === 'start') watching = !document.hidden;
           else if (message?.type === 'pause') pause();
           else if (watching && ready && !document.hidden && Number.isSafeInteger(message?.request)) {
             refresh();
@@ -251,10 +258,9 @@ const lemmaWatchView = (() => {
           if (port !== current) return;
           port = null;
           pause();
-          configure(filters);
         });
       } catch {
-        configure(filters);
+        port = null;
       }
     }
 
@@ -271,6 +277,7 @@ const lemmaWatchView = (() => {
     });
     window.addEventListener('pagehide', event => {
       if (!event.isTrusted) return;
+      settingsRequest = null;
       pause();
       const previous = port;
       port = null;

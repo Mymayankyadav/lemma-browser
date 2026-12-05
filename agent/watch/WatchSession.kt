@@ -18,16 +18,14 @@ fun interface WatchAudit {
     fun record(event: WatchAuditEvent)
 }
 
-/** Attach before loading the tab so owner filters reach the document-start paint gate. UI thread only. */
+/** Attach to the tab the owner chose for Watch. UI thread only. */
 class WatchSession(
     private val session: GeckoSession,
     private val extension: WebExtension,
-    savedFilters: List<SavedWatchFilter>,
     private val isWatching: () -> Boolean,
     private val audit: WatchAudit,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
     private class Pending(val id: Long, val audit: WatchAuditEvent, val reply: CompletableFuture<Any>, val timeout: Runnable)
-    private val saved = savedFilters.toList()
     private val handler = Handler(Looper.getMainLooper())
     private var port: WebExtension.Port? = null
     private var pending: Pending? = null
@@ -37,7 +35,7 @@ class WatchSession(
 
     init {
         checkMainThread()
-        require(extension.id == EXTENSION_ID && saved.size <= 64)
+        require(extension.id == EXTENSION_ID)
         session.webExtensionController.setMessageDelegate(extension, this, NATIVE_APP)
     }
 
@@ -82,9 +80,7 @@ class WatchSession(
         old?.disconnect()
         if (port !== candidate) return
         candidate.setDelegate(this)
-        val configured = send(candidate, JSONObject().put("type", "configure").put("filters", JSONArray(saved.map { it.toJson() })))
-        if (!configured) candidate.disconnect()
-        else if (started && isWatching()) send(candidate, JSONObject().put("type", "start"))
+        if (started && isWatching() && !send(candidate, JSONObject().put("type", "start"))) candidate.disconnect()
     }
 
     override fun onDisconnect(candidate: WebExtension.Port) {
@@ -169,12 +165,28 @@ class WatchSession(
     companion object {
         private const val EXTENSION_ID = "watch-view@lemma.invalid"
         private const val NATIVE_APP = "lemma.watch_view"
+        private const val SETTINGS_APP = "lemma.watch_settings"
 
-        fun install(runtime: GeckoRuntime): GeckoResult<WebExtension> {
+        /** Installs runtime-wide saved filters. Ordinary tabs can read them without attaching Watch. */
+        fun install(runtime: GeckoRuntime, filters: List<SavedWatchFilter> = emptyList()): GeckoResult<WebExtension> {
             checkMainThread()
+            require(filters.size <= 64)
+            val saved = filters.toList()
             val controller = runtime.webExtensionController
             return controller.ensureBuiltIn("resource://android/assets/lemma-view/", EXTENSION_ID).then {
                 controller.setAllowedInPrivateBrowsing(checkNotNull(it), true)
+            }.map { installed ->
+                val extension = checkNotNull(installed)
+                extension.setMessageDelegate(object : WebExtension.MessageDelegate {
+                    override fun onMessage(nativeApp: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
+                        val request = message as? JSONObject ?: return null
+                        if (nativeApp != SETTINGS_APP || sender.webExtension.id != EXTENSION_ID || sender.session != null ||
+                            sender.environmentType != WebExtension.MessageSender.ENV_TYPE_EXTENSION || request.opt("type") != "read-filters"
+                        ) return null
+                        return GeckoResult.fromValue(JSONObject().put("filters", JSONArray(saved.map { it.toJson() })))
+                    }
+                }, SETTINGS_APP)
+                extension
             }
         }
 
