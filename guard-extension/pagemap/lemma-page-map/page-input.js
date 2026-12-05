@@ -8,9 +8,34 @@ const lemmaPageInput = (() => {
   let serial = 0;
 
   function clear() {
+    preparation?.disarm?.();
     preparation?.events?.abort();
     preparation?.editorObserver?.disconnect();
     preparation = null;
+  }
+
+  function fence(active, proof) {
+    const owner = pagePrivacy.ownerDocument(active.item.node);
+    const docs = [document];
+    for (const frame of active.item.frames) docs.push(frame.contentDocument);
+    if (docs.some(doc => !doc?.lemmaInputBoundary)) return false;
+    const reject = () => { active.gestureRevoked = true; };
+    const checks = docs.map(doc => doc.lemmaInputBoundary.arm(event => {
+      const item = map.currentTarget(active.options.ref, active.options.snapshot);
+      if (active.gestureRevoked || doc !== owner || item?.node !== active.item.node) return false;
+      const view = map.viewport();
+      const rect = map.viewportRect(item.node, item.frames, view);
+      if (!rect || rect.some((value, index) => value !== proof.rect[index]) || !validHit(item, rect, view)) return false;
+      for (const member of event.composedPath()) {
+        if (member === item.node) return true;
+        if (member.nodeType === Node.ELEMENT_NODE && member.matches(
+          'a[href],button,input,select,textarea,summary,[contenteditable],[role="button"],[role="link"],' +
+          '[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"]')) return false;
+      }
+      return false;
+    }, reject));
+    active.disarm = () => checks.forEach(disarm => disarm());
+    return true;
   }
 
   function formControls(node) {
@@ -220,6 +245,9 @@ const lemmaPageInput = (() => {
       }
       active.effect = true;
     }, listen);
+    root.addEventListener('click', event => {
+      if (event.isTrusted && event.composedPath().includes(node)) queueMicrotask(() => active.disarm?.());
+    }, listen);
   }
 
   function editorFocused(active) {
@@ -282,19 +310,23 @@ const lemmaPageInput = (() => {
       return null;
     }
     if (current?.node !== node) return null;
-    if (operation === 'input-validate') {
+    if (operation === 'input-validate' || operation === 'input-hit') {
       const fresh = inspect(current, active.options);
-      if (!fresh?.description.eligible || fresh.proof !== active.proof) return null;
-      observe(active, node, options.requestClick === true, notify);
+      if (active.gestureRevoked || !fresh?.description.eligible || fresh.proof !== active.proof) return null;
+      if (operation === 'input-validate' && !fresh.description.already) {
+        active.disarm?.();
+        if (!fence(active, fresh.description)) return null;
+        observe(active, node, options.requestClick === true, notify);
+      }
       return fresh.description;
     }
     if (operation === 'input-confirm-choice') {
-      if (active.options.action !== 'select' || active.pointer === null) return null;
+      if (active.gestureRevoked || active.options.action !== 'select' || active.pointer === null) return null;
       const fresh = inspect(current, active.options);
       return fresh?.description.eligible && fresh.proof === active.proof ? fresh.description : null;
     }
     if (operation === 'input-editor') {
-      if (active.releasedAt === null || performance.now() - active.releasedAt < EDITOR_SETTLE_MS ||
+      if (active.gestureRevoked || active.releasedAt === null || performance.now() - active.releasedAt < EDITOR_SETTLE_MS ||
           active.editorRevoked || !editorFocused(active)) return null;
       watchEditor(active, notify);
       active.initialEditor = { value: node.value, start: node.selectionStart, end: node.selectionEnd };
@@ -302,7 +334,7 @@ const lemmaPageInput = (() => {
     }
     if (operation === 'input-effect') {
       const { action, checked, option, snapshot } = active.options;
-      let effective = Boolean(active.effect);
+      let effective = !active.gestureRevoked && Boolean(active.effect);
       if (action === 'type') {
         const initial = active.initialEditor;
         effective &&= Boolean(initial && !active.editorRevoked && typeof options.text === 'string' && plainEditor(node) &&

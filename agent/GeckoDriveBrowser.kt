@@ -317,7 +317,14 @@ class GeckoDriveBrowser(
             } else null
             if (step is DriveStep.Type) editor = tab.session
             agentLoad = tab.session
-            tap(point, ::current, request?.let { it::openDispatch }) {
+            val checkRelease = {
+                tab.mapper.input("hit", args).thenCompose { reply ->
+                    val live = reply.optJSONObject("data")
+                    if (!current() || live == null || toSurface(tab, live)?.contains(point.x, point.y) != true) done(false)
+                    else request?.openDispatch()?.toCompletableFuture() ?: done(true)
+                }
+            }
+            tap(point, ::current, checkRelease) {
                 toSurface(tab, proof)?.contains(point.x, point.y) == true
             }.thenCompose { tapped ->
                 if (!tapped) return@thenCompose done(false)
@@ -389,7 +396,7 @@ class GeckoDriveBrowser(
     private fun tap(
         point: PointF,
         authorized: () -> Boolean,
-        beforeRelease: (() -> CompletionStage<Boolean>)?,
+        beforeRelease: () -> CompletionStage<Boolean>,
         positionValid: () -> Boolean,
     ): CompletableFuture<Boolean> {
         val result = CompletableFuture<Boolean>()
@@ -410,11 +417,15 @@ class GeckoDriveBrowser(
             }
         }
         scheduler.after(24) {
-            if (beforeRelease == null || touch !== gesture || !authorized() || !positionValid()) {
-                release(beforeRelease == null)
+            if (touch !== gesture || !authorized() || !positionValid()) {
+                release(false)
             } else {
-                beforeRelease().whenComplete { ready, error ->
-                    scheduler.dispatch { release(ready == true && error == null) }
+                try {
+                    beforeRelease().whenComplete { ready, error ->
+                        scheduler.dispatch { release(ready == true && error == null) }
+                    }
+                } catch (_: RuntimeException) {
+                    release(false)
                 }
             }
         }

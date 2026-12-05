@@ -143,6 +143,8 @@ internal object Bf2DriveFixture {
             }
             check(!first.toString().contains("OnlyFixtureKnows"))
             applied(DriveStep.Click(ref(first, "Activate result")))
+            check(perform(DriveStep.Click(ref(snapshot(), "Move after pointer down"))) == listOf(StepOutcome.FAILED))
+            check(target(snapshot(), "Retarget hits 0", text = true).getString("role") == "text")
             applied(DriveStep.Type(ref(snapshot(), "Shelf"), "Science"))
 
             val choiceMap = snapshot()

@@ -5,7 +5,7 @@ import test from 'node:test';
 import { fixtureBrowser } from '../browser-fixture.mjs';
 
 const root = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
-const scripts = await Promise.all(['privacy.js', 'page-map.js', 'page-input.js'].map(
+const scripts = await Promise.all(['input-boundary.js', 'privacy.js', 'page-map.js', 'page-input.js'].map(
   file => readFile(new URL(file, root), 'utf8'),
 ));
 const html = await readFile(new URL('../../testing/fixtures/bf2-input.html', import.meta.url), 'utf8');
@@ -120,6 +120,34 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
   const readTarget = await call('input-locate', { ref: element.node.ref, describe: true });
   assert.equal(readTarget.name, 'Activate result');
   assert.equal(readTarget.snapshot, element.snapshot);
+});
+
+test('a live input fence stops a replaced hit before page capture listeners or controls', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>button { position:fixed;left:40px;top:40px;width:160px;height:42px }</style>
+      <button id="intended">Verified control</button><button id="stray" hidden>Different control</button>
+      <script>
+        window.strayEvents = [];
+        for (const type of ['pointerdown','pointerup','mousedown','mouseup','click']) {
+          window.addEventListener(type, e => { if (e.target.id === 'stray') strayEvents.push(type); }, true);
+        }
+      </script>`,
+  }, scripts);
+  await browser.load('/');
+  const map = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  const target = map.elements.find(entry => entry.name === 'Verified control');
+  const call = (name, args) => browser.evaluate(`lemmaPageInput.handle(${JSON.stringify(name)}, ${JSON.stringify(args)})`, true);
+  const prepare = () => call('input-prepare', { action: 'click', ref: target.ref, snapshot: map.id });
+  const ticket = { ticket: (await prepare()).ticket };
+  const valid = await call('input-validate', ticket);
+  const [left, top, right, bottom] = valid.rect;
+  const x = (left + right) / 2, y = (top + bottom) / 2;
+  await browser.evaluate("document.querySelector('#intended').style.left = '240px'; document.querySelector('#stray').hidden = false;");
+  await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', x, y, clickCount: 1 });
+  await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x, y, clickCount: 1 });
+  assert.deepEqual(await browser.evaluate('strayEvents'), []);
+  assert.equal(await call('input-hit', ticket), null);
+  assert.deepEqual(await call('input-effect', ticket), { effective: false });
 });
 
 test('approval proofs show actual hidden payload controls and revoke on a hidden nonce change', { timeout: 30_000 }, async t => {

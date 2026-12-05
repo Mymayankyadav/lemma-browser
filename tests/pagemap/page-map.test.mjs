@@ -5,7 +5,7 @@ import test from 'node:test';
 import { fixtureBrowser } from '../browser-fixture.mjs';
 
 const assetRoot = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
-const scripts = await Promise.all(['privacy.js', 'page-map.js', 'page-capture.js', 'page-input.js', 'bridge.js'].map(
+const scripts = await Promise.all(['input-boundary.js', 'privacy.js', 'page-map.js', 'page-capture.js', 'page-input.js', 'bridge.js'].map(
   file => readFile(new URL(file, assetRoot), 'utf8'),
 ));
 const mockPort = `

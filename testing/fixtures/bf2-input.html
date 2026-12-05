@@ -8,6 +8,8 @@ main { display: grid; gap: 8px; justify-items: start; }
 #handoff { position: fixed; bottom: 8px; left: 24px; }
 #secret { background: #ff00ff; }
 #public-swatch { width: 128px; height: 64px; background: #13982f; }
+#retarget { position:fixed; right:14px; top:42%; }
+#moving-action, #wrong-action { width:126px; }
 </style>
 <main>
 <button id="click">Activate result</button>
@@ -24,6 +26,11 @@ main { display: grid; gap: 8px; justify-items: start; }
 <p id="result">Fixture ready</p>
 <div id="public-swatch" aria-hidden="true"></div>
 </main>
+<aside id="retarget">
+  <button id="moving-action">Move after pointer down</button>
+  <button id="wrong-action" hidden>Wrong control</button>
+  <p id="retarget-result">Retarget hits 0</p>
+</aside>
 <div style="height:2200px"></div>
 <p>Bottom of fixture</p>
 <button id="handoff">Complete fixture handoff</button>
@@ -41,5 +48,17 @@ for (const [id, event, key] of [['click','click','click'], ['plain','input','inp
 window.addEventListener('scroll', event => { if (event.isTrusted) state.scroll++; show(); });
 document.querySelector('#edition').addEventListener('change', event => {
   if (event.isTrusted) document.querySelector('#edition-result').textContent = 'Edition ' + event.target.value;
+});
+const moving = document.querySelector('#moving-action');
+const wrong = document.querySelector('#wrong-action');
+moving.addEventListener('pointerdown', event => {
+  if (event.isTrusted) {
+    moving.hidden = true;
+    wrong.hidden = false;
+  }
+});
+let wrongHits = 0;
+for (const type of ['pointerdown', 'pointerup', 'click']) wrong.addEventListener(type, event => {
+  if (event.isTrusted) document.querySelector('#retarget-result').textContent = 'Retarget hits ' + (++wrongHits);
 });
 </script></html>
