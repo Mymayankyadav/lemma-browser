@@ -4,6 +4,8 @@
 package org.lemma.browser.core
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
@@ -45,6 +47,7 @@ class BrowserPage private constructor(
     private val geckoView = GeckoView(context)
     val view: View get() = geckoView
     private var closed = false
+    private var popupHandoffs = 0
     val desktopSite: Boolean
         get() = session.settings.userAgentMode == GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
 
@@ -76,8 +79,7 @@ class BrowserPage private constructor(
                             useDesktopSite(this@BrowserPage.desktopSite)
                         }
                     }
-                    // Gecko opens the child itself with its native opener relationship.
-                    return popup?.let { GeckoResult.fromValue(it.session) }
+                    return popup?.let(::handOffPopup)
                 }
             }
             if (initialLocation != null) session.open(BrowserRuntime.engine(context, profile))
@@ -96,8 +98,36 @@ class BrowserPage private constructor(
         try {
             geckoView.releaseSession()
         } finally {
-            if (session.isOpen) session.close()
+            closeSessionIfUnused()
         }
+    }
+
+    private fun handOffPopup(popup: BrowserPage): GeckoResult<GeckoSession> {
+        val response = GeckoResult<GeckoSession>(ui)
+        ui.post {
+            if (closed || popup.closed || !session.isOpen) {
+                response.complete(null)
+                return@post
+            }
+            popupHandoffs++
+            popup.popupHandoffs++
+            // The result queues Gecko's open callback. Keep both sessions alive through that callback.
+            response.complete(popup.session)
+            ui.post {
+                popup.finishHandoff()
+                finishHandoff()
+            }
+        }
+        return response
+    }
+
+    private fun finishHandoff() {
+        popupHandoffs--
+        closeSessionIfUnused()
+    }
+
+    private fun closeSessionIfUnused() {
+        if (closed && popupHandoffs == 0 && session.isOpen) session.close()
     }
 
     internal fun confirmPrivateFixtureBlock(context: Context, origin: String, onResult: (Boolean) -> Unit) =
@@ -150,4 +180,8 @@ class BrowserPage private constructor(
     }
 
     internal fun loadFixture(uri: String) = navigate(uri)
+
+    private companion object {
+        val ui = Handler(Looper.getMainLooper())
+    }
 }

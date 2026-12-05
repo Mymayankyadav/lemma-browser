@@ -102,6 +102,10 @@ internal class AiFixturePanel(
         tabs.add(tab)
         selected = tab
         lease.onClosed {
+            if (profiles === manager && !hasForegroundGrant()) {
+                stop()
+                return@onClosed
+            }
             if (tabs.remove(tab) && selected === tab) {
                 releaseControl()
                 selected = tabs.lastOrNull()

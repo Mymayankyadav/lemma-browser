@@ -10,6 +10,7 @@ class WebAddressTest {
         assertEquals("https://example.test/path?filter=1#part", addressFromInput(" example.test/path?filter=1#part "))
         assertEquals("http://127.0.0.1:8765/", addressFromInput("http://127.0.0.1:8765/"))
         assertEquals("https://[::1]:8443/", addressFromInput("[::1]:8443/"))
+        assertEquals("https://example.test/?next=https://other.test/", addressFromInput("example.test/?next=https://other.test/"))
     }
 
     @Test fun rejectsCredentialsAndNonWebInput() {
