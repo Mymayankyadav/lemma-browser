@@ -1,4 +1,4 @@
-version: 1
+version: 2
 classDefaults:
   navigate: session-only
   read: session-only
@@ -8,10 +8,14 @@ classDefaults:
   upload: blocked
   account.sign_in: blocked
   sensitive.input: blocked
-  send: blocked
-  account.create: blocked
-  order: blocked
+  send: passkey
+  account.create: passkey
+  order: passkey
   payment: blocked
+  delete: passkey
+  account.change: passkey
+  secret.fill.code: passkey
+  secret.fill.password: passkey
 groups:
   reference:
     navigate: allow
@@ -26,6 +30,10 @@ groups:
     account.create: blocked
     order: blocked
     payment: blocked
+    delete: blocked
+    account.change: blocked
+    secret.fill.code: blocked
+    secret.fill.password: blocked
   general:
     navigate: allow
     read: allow
@@ -35,10 +43,14 @@ groups:
     upload: allow
     account.sign_in: allow
     sensitive.input: blocked
-    send: blocked
-    account.create: blocked
-    order: blocked
+    send: passkey
+    account.create: passkey
+    order: passkey
     payment: blocked
+    delete: passkey
+    account.change: passkey
+    secret.fill.code: passkey
+    secret.fill.password: passkey
   transaction:
     navigate: ask-every-time
     read: ask-every-time
@@ -50,8 +62,12 @@ groups:
     sensitive.input: blocked
     send: blocked
     account.create: blocked
-    order: blocked
+    order: passkey
     payment: blocked
+    delete: blocked
+    account.change: blocked
+    secret.fill.code: passkey
+    secret.fill.password: passkey
 presets:
   standard:
     navigate: allow
@@ -62,10 +78,14 @@ presets:
     upload: allow
     account.sign_in: allow
     sensitive.input: blocked
-    send: blocked
-    account.create: blocked
-    order: blocked
+    send: passkey
+    account.create: passkey
+    order: passkey
     payment: blocked
+    delete: passkey
+    account.change: passkey
+    secret.fill.code: passkey
+    secret.fill.password: passkey
   read-only:
     navigate: allow
     read: allow
@@ -79,8 +99,12 @@ presets:
     account.create: blocked
     order: blocked
     payment: blocked
+    delete: blocked
+    account.change: blocked
+    secret.fill.code: blocked
+    secret.fill.password: blocked
 sites:
   https://general.fixture.invalid: general
   https://reference.fixture.invalid: reference
   https://transaction.fixture.invalid: transaction
-# B11 synthetic defaults. Site origins use reserved .invalid names.
+# Synthetic defaults. Site origins use reserved .invalid names.

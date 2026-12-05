@@ -1,0 +1,86 @@
+version: 1
+classDefaults:
+  navigate: session-only
+  read: session-only
+  download: blocked
+  field.edit: ask-every-time
+  form.submit: ask-every-time
+  upload: blocked
+  account.sign_in: blocked
+  sensitive.input: blocked
+  send: blocked
+  account.create: blocked
+  order: blocked
+  payment: blocked
+groups:
+  reference:
+    navigate: allow
+    read: allow
+    download: blocked
+    field.edit: blocked
+    form.submit: blocked
+    upload: blocked
+    account.sign_in: blocked
+    sensitive.input: blocked
+    send: blocked
+    account.create: blocked
+    order: blocked
+    payment: blocked
+  general:
+    navigate: allow
+    read: allow
+    download: allow
+    field.edit: allow
+    form.submit: allow
+    upload: allow
+    account.sign_in: allow
+    sensitive.input: blocked
+    send: blocked
+    account.create: blocked
+    order: blocked
+    payment: blocked
+  transaction:
+    navigate: ask-every-time
+    read: ask-every-time
+    download: blocked
+    field.edit: blocked
+    form.submit: blocked
+    upload: blocked
+    account.sign_in: blocked
+    sensitive.input: blocked
+    send: blocked
+    account.create: blocked
+    order: blocked
+    payment: blocked
+presets:
+  standard:
+    navigate: allow
+    read: allow
+    download: allow
+    field.edit: allow
+    form.submit: allow
+    upload: allow
+    account.sign_in: allow
+    sensitive.input: blocked
+    send: blocked
+    account.create: blocked
+    order: blocked
+    payment: blocked
+  read-only:
+    navigate: allow
+    read: allow
+    download: blocked
+    field.edit: blocked
+    form.submit: blocked
+    upload: blocked
+    account.sign_in: blocked
+    sensitive.input: blocked
+    send: blocked
+    account.create: blocked
+    order: blocked
+    payment: blocked
+sites:
+  https://general.fixture.invalid: general
+  https://reference.fixture.invalid: reference
+  https://transaction.fixture.invalid: transaction
+# B11 synthetic defaults. Site origins use reserved .invalid names.
