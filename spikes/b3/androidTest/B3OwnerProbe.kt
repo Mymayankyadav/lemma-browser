@@ -12,7 +12,6 @@ import android.os.SystemClock
 import android.test.InstrumentationTestRunner
 import android.util.Log
 import android.view.Display
-import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -20,7 +19,6 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
-import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONObject
@@ -232,23 +230,15 @@ internal class B3OwnerProbe private constructor(
             text = "B3 ${site.name} · Waiting for page"
         }
         button = Button(activity).apply { text = "Measure"; isEnabled = false }
-        val content = activity.findViewById<FrameLayout>(android.R.id.content)
-        val page = content.getChildAt(0)
+        val content = activity.findViewById<ViewGroup>(android.R.id.content)
+        val shell = content.getChildAt(0) as LinearLayout
         val chrome = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            fitsSystemWindows = true
             addView(status)
             addView(button)
         }
-        chrome.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
-            val pageLayout = page.layoutParams as FrameLayout.LayoutParams
-            val height = bottom - top
-            if (pageLayout.bottomMargin != height) {
-                pageLayout.bottomMargin = height
-                page.layoutParams = pageLayout
-            }
-        }
-        content.addView(chrome, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
+        // The shell already applies keyboard insets. Measure the probe controls inside that layout.
+        shell.addView(chrome, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
     override fun onConnect(port: WebExtension.Port) {
@@ -576,7 +566,7 @@ internal class B3OwnerProbe private constructor(
             SystemClock.sleep(80)
         }
         val input = instrumentation.onUi {
-            "viewFocused=${view.isFocused}, imeActive=${keyboard.isActive(view)}, " +
+            "viewFocused=${view.isFocused}, viewHeight=${view.height}, imeActive=${keyboard.isActive(view)}, " +
                 "acceptingText=${keyboard.isAcceptingText}"
         }
         throw MeasurementRefused("The selected plain editor did not become ready after touch ($lastState, $input)")
