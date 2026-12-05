@@ -74,7 +74,7 @@ const lemmaPageMap = (() => {
     return false;
   }
 
-  function children(element) {
+  function children(element, pixels = false) {
     if (collapsed(element)) {
       const summary = disclosureSummary(element);
       return summary ? [summary] : [];
@@ -88,7 +88,7 @@ const lemmaPageMap = (() => {
       const assigned = element.assignedNodes({ flatten: true });
       if (assigned.length) return assigned;
     }
-    return (element.shadowRoot ?? element).childNodes;
+    return ((pixels ? pagePrivacy.shadowTree(element) : element.shadowRoot) ?? element).childNodes;
   }
 
   function scan(root, frames, limit = MAX_INSPECTED, pixels = false) {
@@ -119,7 +119,7 @@ const lemmaPageMap = (() => {
       nodes.push({ node, frames: branch.frames, role, sensitive });
       if (sensitive || pagePrivacy.editable(node) && node.localName !== 'select') continue;
       stack.push({
-        children: children(node)[Symbol.iterator](),
+        children: children(node, pixels)[Symbol.iterator](),
         frames: node.localName === 'iframe' ? [...branch.frames, node] : branch.frames,
         textOwner: branch.textOwner || titleAttrRoles.has(role),
       });
@@ -147,7 +147,8 @@ const lemmaPageMap = (() => {
         if (secrets.size > MAX_SECRET_VALUES) return null;
       }
       if (node.childElementCount) stack.push(node.children[Symbol.iterator]());
-      if (node.shadowRoot?.childElementCount) stack.push(node.shadowRoot.children[Symbol.iterator]());
+      const root = pagePrivacy.shadowTree(node);
+      if (root?.childElementCount) stack.push(root.children[Symbol.iterator]());
       if (node.localName === 'template' && node.content.childElementCount) {
         stack.push(node.content.children[Symbol.iterator]());
       }
@@ -614,7 +615,22 @@ const lemmaPageMap = (() => {
     return label === pagePrivacy.MASK || redacts(label, secrets);
   }
 
+  function hasGeneratedInk(node) {
+    const owner = pagePrivacy.ownerDocument(node).defaultView;
+    for (const pseudo of ['::before', '::after', '::marker']) {
+      const style = owner.getComputedStyle(node, pseudo);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
+      // CSSOM does not provide a bounded rectangle for generated glyphs or images.
+      if (style.content && !['none', 'normal', '""', "''"].includes(style.content)) return true;
+      if (style.content && !['none', 'normal'].includes(style.content) && style.backgroundImage !== 'none') return true;
+      if (pseudo === '::marker' && (style.listStyleImage !== 'none' && style.listStyleImage ||
+          /^["']/.test(style.listStyleType))) return true;
+    }
+    return false;
+  }
+
   function screenshotMask() {
+    if (!pagePrivacy.canInspectShadows()) return null;
     const secrets = redactionSecrets();
     if (!secrets) return null;
     const { nodes, limited } = scan(document.documentElement, [], MAX_INSPECTED, true);
@@ -636,14 +652,18 @@ const lemmaPageMap = (() => {
       return false;
     };
     for (const { node, frames, role, sensitive } of nodes) {
-      const needsMask = node.nodeType === Node.TEXT_NODE
+      const text = node.nodeType === Node.TEXT_NODE;
+      if (!text && hasGeneratedInk(node)) return null;
+      const background = !text && pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node).backgroundImage;
+      const needsMask = text
         ? runs.byNode.get(node)?.masked
         : sensitive || pagePrivacy.editable(node) ||
           node.matches('iframe, img, svg, canvas, video, object, embed, input[type="image" i]') ||
-          node.localName.includes('-') || labelRedacts(node, role, secrets, runs);
+          node.localName.includes('-') || !node.shadowRoot && Boolean(pagePrivacy.shadowTree(node)) ||
+          /url\(|image-set\(/i.test(background) || labelRedacts(node, role, secrets, runs);
       if (!needsMask) continue;
       // Layout bounds cannot prove coverage of CSS ink extending beyond the box.
-      if (unboundedInk(node.nodeType === Node.TEXT_NODE ? parentOf(node) : node) || frames.some(unboundedInk)) return null;
+      if (unboundedInk(text ? parentOf(node) : node) || frames.some(unboundedInk)) return null;
       const rect = viewportRect(node, frames, view, true);
       if (rect) rectangles.push(rect);
     }

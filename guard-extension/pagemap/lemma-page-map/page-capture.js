@@ -54,7 +54,10 @@ const lemmaPageCapture = (() => {
     active = token;
     const observe = root => {
       observer.observe(root, { attributes: true, childList: true, characterData: true, subtree: true });
-      for (const element of root.querySelectorAll('*')) if (element.shadowRoot) observe(element.shadowRoot);
+      for (const element of root.querySelectorAll('*')) {
+        const shadow = pagePrivacy.shadowTree(element);
+        if (shadow) observe(shadow);
+      }
     };
     observe(document);
     const options = { capture: true, signal: listeners.signal };

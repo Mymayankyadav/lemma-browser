@@ -10,7 +10,8 @@ const scripts = await Promise.all(['privacy.js', 'page-map.js', 'page-capture.js
 ));
 const mockPort = `
   let listener, response;
-  const browser = { runtime: { connectNative(app) {
+  const closedRoots = new WeakMap();
+  const browser = { dom: { openOrClosedShadowRoot: node => closedRoots.get(node) }, runtime: { connectNative(app) {
     if (app !== 'lemma.page_map') throw new Error('Bad channel');
     return { onMessage: { addListener(callback) { listener = callback; } },
       onDisconnect: { addListener() {} }, postMessage(value) { response = value; }, disconnect() {} };
@@ -164,9 +165,17 @@ test('credential discovery includes hidden subtrees and outlasts the visible tra
 
 test('a screenshot proof retires when the painted document changes', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
-    '/': '<!doctype html><input id="private" type="password" value="FixtureOnly"><div><p id="echo">FixtureOnly</p></div><p>Public fixture</p>',
+    '/': `<!doctype html><input id="private" type="password" value="FixtureOnly">
+      <div><p id="echo">FixtureOnly</p></div><p>Public fixture</p><div id="closed-host"></div>
+      <p id="generated" data-value="FixtureOnly"></p>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
+  await browser.evaluate(`{
+    const host = document.querySelector('#closed-host');
+    const shadow = host.attachShadow({mode:'closed'});
+    closedRoots.set(host, shadow);
+    shadow.innerHTML = '<input type="password" value="ClosedFixture"><p>ClosedFixture</p>';
+  }`, true);
   const start = () => browser.evaluate('lemmaPageCapture.begin()', true);
   const end = id => browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(id)})`, true);
   const painted = async proof => {
@@ -189,7 +198,7 @@ test('a screenshot proof retires when the painted document changes', { timeout: 
     })()`, true);
   };
   const first = await start();
-  assert.ok(first && first.rectangles.length >= 2);
+  assert.ok(first && first.rectangles.length >= 5);
   assert.equal(await painted(first), true);
   assert.equal(await end(first.id), true);
   const second = await start();
@@ -202,6 +211,14 @@ test('a screenshot proof retires when the painted document changes', { timeout: 
     document.querySelector('#echo').parentElement.style.filter = 'drop-shadow(80px 50px black)'`);
   assert.equal(await start(), null);
   await browser.evaluate("document.querySelector('#echo').parentElement.style.filter = 'none'");
+  await browser.evaluate(`{
+    const style = document.createElement('style');
+    style.id = 'generated-ink';
+    style.textContent = '#generated::before { content: attr(data-value); }';
+    document.head.append(style);
+  }`);
+  assert.equal(await start(), null);
+  await browser.evaluate("document.querySelector('#generated-ink').remove()");
   await browser.command('Emulation.setPageScaleFactor', { pageScaleFactor: 1.5 });
   await browser.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   const zoomed = await start();

@@ -3,9 +3,19 @@
 const pagePrivacy = (() => {
   const MASK = '••••';
   const getOwnerDocument = Object.getOwnPropertyDescriptor(Node.prototype, 'ownerDocument').get;
+  const getShadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, 'openOrClosedShadowRoot')?.get;
 
   function ownerDocument(node) {
     return getOwnerDocument.call(node);
+  }
+
+  function shadowTree(element) {
+    if (getShadowRoot) return getShadowRoot.call(element);
+    return (typeof browser === 'undefined' ? null : browser.dom?.openOrClosedShadowRoot?.(element)) ?? element.shadowRoot;
+  }
+
+  function canInspectShadows() {
+    return Boolean(getShadowRoot || typeof browser !== 'undefined' && browser.dom?.openOrClosedShadowRoot);
   }
   const sensitiveAutocomplete = /^(?:username|email|current-password|new-password|one-time-code|cc-[a-z-]+|transaction-amount)$/;
   const autocompleteFields = /^(?:on|off|name|honorific-(?:prefix|suffix)|(?:given|additional|family)-name|nickname|organization(?:-title)?|street-address|address-line[1-3]|address-level[1-4]|country(?:-name)?|postal-code|language|bday(?:-day|-month|-year)?|sex|url|photo|tel(?:-[a-z-]+)?|email|impp|webauthn|shipping|billing|home|work|mobile|fax|pager)$/;
@@ -94,5 +104,6 @@ const pagePrivacy = (() => {
     }
   }
 
-  return { MASK, clean, plain, declaredAutocomplete, editable, referencedLabels, sensitive, sensitiveMarker, ownerDocument, formProperty, formDetails, safeUrl, secretValue };
+  return { MASK, clean, plain, declaredAutocomplete, editable, referencedLabels, sensitive, sensitiveMarker, ownerDocument,
+    shadowTree, canInspectShadows, formProperty, formDetails, safeUrl, secretValue };
 })();
