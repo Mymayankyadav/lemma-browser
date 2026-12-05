@@ -5,7 +5,6 @@ import android.Manifest.permission.CAMERA
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DatePickerDialog
-import android.app.TimePickerDialog
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
@@ -17,7 +16,9 @@ import android.view.inputmethod.EditorInfo
 import android.webkit.MimeTypeMap
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.TimePicker
 import org.lemma.browser.shell.R
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
@@ -31,6 +32,7 @@ import org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse
 import java.io.File
 import java.io.IOException
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -105,36 +107,37 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
 
     override fun onDateTimePrompt(session: GeckoSession, prompt: DateTimePrompt): GeckoResult<PromptResponse> =
         present(prompt) { request, result ->
-            val value = prompt.defaultValue.orEmpty()
+            val value = prompt.defaultValue.orEmpty().replace(' ', 'T')
             fun confirm(chosen: String) {
                 request.finish { result.complete(prompt.confirm(chosen)) }
             }
-            fun time(datePrefix: String) {
-                val initial = parseTime(value.substringAfter('T')) ?: LocalTime.now().withSecond(0).withNano(0)
-                val precision = pickerTimePrecision(prompt.stepValue, initial,
-                    parseTime(prompt.minValue.orEmpty().substringAfter('T')),
-                    parseTime(prompt.maxValue.orEmpty().substringAfter('T')))
-                request.show(TimePickerDialog(activity, { _, hour, minute ->
-                    val chosen = initial.withHour(hour).withMinute(minute)
-                    if (precision == PickerTimePrecision.MINUTES) confirm(datePrefix + precision.format(chosen))
-                    else chooseSubMinute(request, chosen, precision) { confirm(datePrefix + it) }
-                }, initial.hour, initial.minute, DateFormat.is24HourFormat(activity)).apply {
-                    setTitle(R.string.browser_time)
-                })
+            fun time(date: LocalDate?) {
+                val bounds = pickerTimeBounds(date, prompt.minValue, prompt.maxValue)
+                val preferred = parseTime(value.substringAfter('T')) ?: LocalTime.now().withSecond(0).withNano(0)
+                val initial = if (preferred in bounds) preferred else bounds.minimum ?: bounds.maximum ?: preferred
+                val precision = pickerTimePrecision(prompt.stepValue, preferred,
+                    parseTime(prompt.minValue.orEmpty().replace(' ', 'T').substringAfter('T')),
+                    parseTime(prompt.maxValue.orEmpty().replace(' ', 'T').substringAfter('T')))
+                val datePrefix = date?.let { "${it}T" }.orEmpty()
+                showTime(request, initial, precision, bounds) { confirm(datePrefix + it) }
             }
 
             if (prompt.type == DateTimePrompt.Type.TIME) {
-                time("")
+                time(null)
             } else {
                 val minimum = pickerDate(prompt.minValue.orEmpty(), prompt.type)
                 val maximum = pickerDate(prompt.maxValue.orEmpty(), prompt.type)?.takeIf { minimum == null || it >= minimum }
-                var initial = pickerDate(value, prompt.type) ?: LocalDate.now()
-                if (minimum != null && initial < minimum) initial = minimum
-                if (maximum != null && initial > maximum) initial = maximum
+                val lastDay = when (prompt.type) {
+                    DateTimePrompt.Type.MONTH -> maximum?.let { it.withDayOfMonth(it.lengthOfMonth()) }
+                    DateTimePrompt.Type.WEEK -> maximum?.plusDays(6)
+                    else -> maximum
+                }
+                val bounds = pickerDateBounds(minimum, lastDay)
+                val initial = (pickerDate(value, prompt.type) ?: LocalDate.now()).coerceIn(bounds)
                 request.show(DatePickerDialog(activity, { _, year, month, day ->
                     val date = LocalDate.of(year, month + 1, day)
                     when (prompt.type) {
-                        DateTimePrompt.Type.DATETIME_LOCAL -> time("${date}T")
+                        DateTimePrompt.Type.DATETIME_LOCAL -> time(date)
                         DateTimePrompt.Type.MONTH -> confirm(date.format(yearMonth))
                         DateTimePrompt.Type.WEEK -> confirm(isoWeek(date))
                         else -> confirm(date.toString())
@@ -142,11 +145,12 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
                 }, initial.year, initial.monthValue - 1, initial.dayOfMonth).apply {
                     setTitle(R.string.browser_date)
                     val zone = ZoneId.systemDefault()
-                    minimum?.let { datePicker.minDate = it.atStartOfDay(zone).toInstant().toEpochMilli() }
-                    val lastDay = if (prompt.type == DateTimePrompt.Type.MONTH) {
-                        maximum?.let { it.withDayOfMonth(it.lengthOfMonth()) }
-                    } else if (prompt.type == DateTimePrompt.Type.WEEK) maximum?.plusDays(6) else maximum
-                    lastDay?.let { datePicker.maxDate = it.atStartOfDay(zone).toInstant().toEpochMilli() }
+                    val first = bounds.start.atStartOfDay(zone).toInstant().toEpochMilli()
+                    val last = bounds.endInclusive.atStartOfDay(zone).toInstant().toEpochMilli()
+                    if (first > datePicker.maxDate) datePicker.maxDate = last
+                    datePicker.minDate = first
+                    datePicker.maxDate = last
+                    datePicker.updateDate(initial.year, initial.monthValue - 1, initial.dayOfMonth)
                 })
             }
         }
@@ -194,33 +198,58 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
         }
     }
 
-    private fun chooseSubMinute(
+    private fun showTime(
         request: OwnerInteraction.Request,
-        chosen: LocalTime,
+        initial: LocalTime,
         precision: PickerTimePrecision,
+        bounds: PickerTimeBounds,
         confirm: (String) -> Unit,
     ) {
-        val seconds = timeField(R.string.browser_seconds, chosen.second)
-        val millis = if (precision == PickerTimePrecision.MILLIS) timeField(R.string.browser_milliseconds, chosen.nano / 1_000_000) else null
+        val picker = TimePicker(activity).apply {
+            setIs24HourView(DateFormat.is24HourFormat(activity))
+            hour = initial.hour
+            minute = initial.minute
+        }
+        val seconds = if (precision == PickerTimePrecision.MINUTES) null else timeField(R.string.browser_seconds, initial.second)
+        val millis = if (precision == PickerTimePrecision.MILLIS) timeField(R.string.browser_milliseconds, initial.nano / 1_000_000) else null
+        val rangeError = TextView(activity).apply {
+            setText(R.string.browser_time_out_of_range)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+        }
         val fields = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            addView(timeLabel(R.string.browser_seconds, seconds))
-            addView(seconds)
+            addView(picker)
+            if (seconds != null) {
+                addView(timeLabel(R.string.browser_seconds, seconds))
+                addView(seconds)
+            }
             if (millis != null) {
                 addView(timeLabel(R.string.browser_milliseconds, millis))
                 addView(millis)
             }
         }
-        val dialog = AlertDialog.Builder(activity).setTitle(R.string.browser_time).setView(fields)
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(rangeError)
+            addView(ScrollView(activity).apply { addView(fields) })
+        }
+        val dialog = AlertDialog.Builder(activity).setTitle(R.string.browser_time)
+            .setView(content)
             .setNegativeButton(android.R.string.cancel, null).setPositiveButton(android.R.string.ok, null).create()
         request.show(dialog)
         dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
-            val second = seconds.text.toString().toIntOrNull()?.takeIf { it in 0..59 }
+            picker.clearFocus()
+            rangeError.visibility = View.GONE
+            val second = if (seconds == null) 0 else seconds.text.toString().toIntOrNull()?.takeIf { it in 0..59 }
             val subSecond = if (millis == null) 0 else millis.text.toString().toIntOrNull()?.takeIf { it in 0..999 }
             when {
-                second == null -> seconds.error = activity.getString(R.string.browser_seconds_invalid)
+                second == null -> seconds?.error = activity.getString(R.string.browser_seconds_invalid)
                 subSecond == null -> millis?.error = activity.getString(R.string.browser_milliseconds_invalid)
-                else -> confirm(precision.format(chosen.withSecond(second).withNano(subSecond * 1_000_000)))
+                else -> {
+                    val chosen = LocalTime.of(picker.hour, picker.minute, second, subSecond * 1_000_000)
+                    if (chosen in bounds) confirm(precision.format(chosen)) else rangeError.visibility = View.VISIBLE
+                }
             }
         }
     }
@@ -322,6 +351,31 @@ internal fun pickerTimePrecision(step: String?, vararg values: LocalTime?): Pick
     }
 }
 
+internal fun pickerDateBounds(minimum: LocalDate?, maximum: LocalDate?): ClosedRange<LocalDate> {
+    val first = minimum ?: LocalDate.of(1, 1, 1)
+    val lastSupported = LocalDate.of(9999, 12, 31)
+    return first..(maximum?.takeIf { it >= first }?.coerceAtMost(lastSupported) ?: lastSupported)
+}
+
+internal data class PickerTimeBounds(val minimum: LocalTime?, val maximum: LocalTime?, private val allowOvernight: Boolean) {
+    operator fun contains(time: LocalTime): Boolean {
+        if (allowOvernight && minimum != null && maximum != null && minimum > maximum) {
+            return time >= minimum || time <= maximum
+        }
+        return (minimum == null || time >= minimum) && (maximum == null || time <= maximum)
+    }
+}
+
+internal fun pickerTimeBounds(date: LocalDate?, minimum: String?, maximum: String?): PickerTimeBounds {
+    fun limit(value: String?): LocalTime? {
+        if (value == null) return null
+        if (date == null) return parseTime(value)
+        val dateTime = try { LocalDateTime.parse(value.replace(' ', 'T')) } catch (_: DateTimeParseException) { return null }
+        return dateTime.takeIf { it.toLocalDate() == date }?.toLocalTime()
+    }
+    return PickerTimeBounds(limit(minimum), limit(maximum), allowOvernight = date == null)
+}
+
 private fun pickerMime(raw: String): String? {
     val value = raw.trim().lowercase(Locale.ROOT)
     if (value.startsWith('.')) return MimeTypeMap.getSingleton().getMimeTypeFromExtension(value.drop(1))
@@ -334,7 +388,7 @@ private fun pickerDate(value: String, type: Int): LocalDate? = try {
     when (type) {
         DateTimePrompt.Type.MONTH -> LocalDate.parse("$value-01")
         DateTimePrompt.Type.WEEK -> LocalDate.parse("$value-1", DateTimeFormatter.ISO_WEEK_DATE)
-        else -> LocalDate.parse(value.substringBefore('T'))
+        else -> LocalDate.parse(value.substringBefore('T').substringBefore(' '))
     }.takeIf { it.year in 1..9999 }
 } catch (_: DateTimeParseException) {
     null

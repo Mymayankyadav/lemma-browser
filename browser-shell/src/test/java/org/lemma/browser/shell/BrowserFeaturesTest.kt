@@ -11,10 +11,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.lemma.browser.shell.features.browserOrigin
 import org.lemma.browser.shell.features.permissionsGranted
+import org.lemma.browser.shell.features.pickerDateBounds
+import org.lemma.browser.shell.features.pickerTimeBounds
 import org.lemma.browser.shell.features.pickerTimePrecision
 import org.lemma.browser.shell.features.safeFileName
 import org.w3c.dom.Element
 import java.io.File
+import java.time.LocalDate
 import java.time.LocalTime
 import javax.xml.parsers.DocumentBuilderFactory
 
@@ -60,5 +63,39 @@ class BrowserFeaturesTest {
         assertEquals("09:30:45", pickerTimePrecision(null, time).format(time))
         assertEquals("09:30:45.125", pickerTimePrecision("0.001", time).format(time.withNano(125_000_000)))
         assertEquals("09:30", pickerTimePrecision(null).format(LocalTime.of(9, 30)))
+    }
+
+    @Test fun datePickersHonorBoundsOutsideAndroidsDefaultYears() {
+        val historical = pickerDateBounds(null, LocalDate.parse("1899-12-31"))
+        assertTrue(LocalDate.parse("1899-12-20") in historical)
+        assertFalse(LocalDate.parse("1900-01-01") in historical)
+
+        val future = pickerDateBounds(LocalDate.parse("2101-01-01"), null)
+        assertTrue(LocalDate.parse("2101-01-02") in future)
+        assertFalse(LocalDate.parse("2100-12-31") in future)
+    }
+
+    @Test fun timePickersHonorDailyAndOvernightBounds() {
+        val hours = pickerTimeBounds(null, "09:00", "17:00")
+        assertFalse(LocalTime.parse("08:59") in hours)
+        assertTrue(LocalTime.parse("09:00") in hours)
+        assertTrue(LocalTime.parse("17:00") in hours)
+        assertFalse(LocalTime.parse("17:01") in hours)
+
+        val overnight = pickerTimeBounds(null, "23:00", "02:00")
+        assertTrue(LocalTime.parse("23:30") in overnight)
+        assertTrue(LocalTime.parse("01:30") in overnight)
+        assertFalse(LocalTime.parse("12:00") in overnight)
+    }
+
+    @Test fun datetimePickersApplyTheTimeBoundsToTheirOwnDay() {
+        val min = "2026-12-01T09:00"
+        val max = "2026-12-03 17:00"
+        val beforeHours = LocalTime.parse("08:00")
+        val afterHours = LocalTime.parse("18:00")
+        assertFalse(beforeHours in pickerTimeBounds(LocalDate.parse("2026-12-01"), min, max))
+        assertTrue(beforeHours in pickerTimeBounds(LocalDate.parse("2026-12-02"), min, max))
+        assertTrue(afterHours in pickerTimeBounds(LocalDate.parse("2026-12-02"), min, max))
+        assertFalse(afterHours in pickerTimeBounds(LocalDate.parse("2026-12-03"), min, max))
     }
 }
