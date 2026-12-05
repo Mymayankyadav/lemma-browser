@@ -5,11 +5,11 @@ import android.annotation.SuppressLint
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import org.lemma.browser.guard.AuditDestination
 import org.lemma.browser.guard.GuardedDocuments
-import org.lemma.browser.guard.NetworkAudit
 
 /** Host entry point. Register only trusted recipe definitions for the authorized lookup grant. */
-class RecipeRuntime(context: Context, recipes: Collection<SiteRecipe>, audit: NetworkAudit) {
+class RecipeRuntime(context: Context, recipes: Collection<SiteRecipe>, audit: AuditDestination) {
     private val definitions = recipes.associateBy { it.id }
     private val reader = GuardedDocuments(context, audit)
     private val rate = RateBudget(AndroidRateStore(context.applicationContext))

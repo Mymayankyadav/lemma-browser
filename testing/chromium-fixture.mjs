@@ -4,7 +4,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addAbortSignal } from 'node:stream';
+
+const STARTUP_TIMEOUT_MS = 30_000;
+const EVALUATION_TIMEOUT_MS = 20_000;
 
 const chrome = ['chromium', 'chromium-browser', 'google-chrome'].find(binary =>
   spawnSync('which', [binary], { stdio: 'ignore' }).status === 0);
@@ -21,17 +23,14 @@ async function* readDevToolsMessages(pipe) {
   }
 }
 
-export async function evaluateFixture(expression, documentUrl) {
-  if (documentUrl) assert.equal(new URL(documentUrl).hostname, '127.0.0.1');
+export async function evaluateFixture(expression) {
   const dir = await mkdtemp(join(tmpdir(), 'lemma-reader-'));
-  const signal = AbortSignal.timeout(12_000);
   const config = join(dir, 'config');
   const cache = join(dir, 'cache');
   await Promise.all([mkdir(config), mkdir(cache)]);
   const chromeProcess = spawn(chrome, [
     '--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--disable-background-networking',
-    '--disable-breakpad', '--no-proxy-server',
-    '--host-resolver-rules=MAP * ~NOTFOUND' + (documentUrl ? ', EXCLUDE 127.0.0.1' : ''),
+    '--disable-breakpad', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND',
     '--no-first-run', '--no-default-browser-check', '--remote-debugging-pipe',
     '--user-data-dir=' + join(dir, 'profile'), '--no-startup-window',
   ], {
@@ -41,60 +40,53 @@ export async function evaluateFixture(expression, documentUrl) {
   });
   const stopped = new Promise(resolve => chromeProcess.once('close', resolve));
   const commands = chromeProcess.stdio[3];
-  const replies = addAbortSignal(signal, chromeProcess.stdio[4]);
+  const replies = chromeProcess.stdio[4];
   commands.on('error', error => replies.destroy(error));
   chromeProcess.on('error', error => replies.destroy(error));
-  const killOnTimeout = () => chromeProcess.kill('SIGKILL');
-  signal.addEventListener('abort', killOnTimeout, { once: true });
   const messages = readDevToolsMessages(replies);
   let sequence = 0;
-  let streamedResult;
+  let methodInFlight;
 
-  async function nextReply(method) {
-    const { value: reply, done } = await messages.next();
-    if (done) throw new Error(`Chromium closed its DevTools pipe during ${method}`);
-    if (reply.method === 'Runtime.bindingCalled' && reply.params.name === 'lemmaFixtureResult') {
-      streamedResult = JSON.parse(reply.params.payload);
-    }
-    return reply;
+  function deadline(milliseconds) {
+    return setTimeout(() => {
+      replies.destroy(new Error(`Chromium DevTools timed out after ${milliseconds} ms waiting for ${methodInFlight}`));
+      chromeProcess.kill('SIGKILL');
+    }, milliseconds);
   }
 
   async function command(method, params, sessionId) {
+    methodInFlight = method;
     const id = ++sequence;
     commands.write(JSON.stringify({ id, method, params, sessionId }) + '\0');
     while (true) {
-      const reply = await nextReply(method);
+      const { value: reply, done } = await messages.next();
+      if (done) throw new Error(`Chromium closed its DevTools pipe during ${method}`);
       if (reply.id !== id) continue;
       if (reply.error) throw new Error(`Chromium ${method}: ${reply.error.message}`);
       return reply.result;
     }
   }
 
+  let timer = deadline(STARTUP_TIMEOUT_MS);
   try {
     const { targetId } = await command('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await command('Target.attachToTarget', { targetId, flatten: true });
-    if (documentUrl) {
-      const worldName = 'lemma-fixture-reader';
-      await command('Page.enable', {}, sessionId);
-      await command('Runtime.enable', {}, sessionId);
-      await command('Runtime.addBinding', {
-        name: 'lemmaFixtureResult', executionContextName: worldName,
-      }, sessionId);
-      await command('Page.addScriptToEvaluateOnNewDocument', { source: expression, worldName }, sessionId);
-      const navigation = await command('Page.navigate', { url: documentUrl }, sessionId);
-      assert.ok(!navigation.errorText, navigation.errorText);
-      while (streamedResult === undefined) await nextReply('the streamed fixture');
-      return streamedResult;
-    }
+    clearTimeout(timer);
+    timer = deadline(EVALUATION_TIMEOUT_MS);
     const result = await command('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
     assert.ok(Object.hasOwn(result.result ?? {}, 'value'), JSON.stringify(result.exceptionDetails));
     return result.result.value;
   } finally {
+    clearTimeout(timer);
     commands.destroy();
     replies.destroy();
     chromeProcess.kill();
-    await stopped;
-    signal.removeEventListener('abort', killOnTimeout);
+    const forceStop = setTimeout(() => chromeProcess.kill('SIGKILL'), 2_000);
+    try {
+      await stopped;
+    } finally {
+      clearTimeout(forceStop);
+    }
     await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   }
 }

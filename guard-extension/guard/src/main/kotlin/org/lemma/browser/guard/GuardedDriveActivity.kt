@@ -12,7 +12,6 @@ import android.os.Process
 import android.view.MotionEvent
 import android.view.WindowManager
 import java.io.File
-import org.json.JSONObject
 import org.lemma.browser.core.strictTrackingSettings
 import org.lemma.browser.rules.Decision
 import org.mozilla.geckoview.GeckoResult
@@ -66,26 +65,27 @@ class GuardedDriveActivity : Activity() {
 
     private fun start(data: Bundle) {
         val endpoint = checkNotNull(data.getBinder("owner"))
-        val audit = checkNotNull(data.getBinder("audit")).remoteAudit()
+        val audit = AuditChannel(checkNotNull(data.getBundle("audit")))
         val uri = checkNotNull(data.getString("uri"))
-        val scope = DriveScope(JSONObject(checkNotNull(data.getString("scope")))) { initiator, destination, action ->
-            val event = Bundle().apply {
-                putString("initiator", initiator)
-                putString("destination", destination)
-                putString("action", action)
-            }
-            GuardChannel.call(endpoint, GuardChannel.EVALUATE, event).map { answer ->
-                Decision.entries.firstOrNull { it.wireName == answer?.getString("decision") } ?: Decision.BLOCKED
-            }
-        }
         endpoint.linkToDeath(ownerDied, 0)
         owner = endpoint
-        GuardChannel.call(endpoint, GuardChannel.CLAIM, Bundle().apply { putBinder("stop", stop.binder) }).accept({
-            if (!ended) open(uri, scope, audit)
+        GuardChannel.claimDrive(endpoint, stop.binder).accept({ config ->
+            if (!ended && config != null) {
+                open(uri, DriveScope(config, audit) { initiator, destination, action ->
+                    val event = Bundle().apply {
+                        putString("initiator", initiator)
+                        putString("destination", destination)
+                        putString("action", action)
+                    }
+                    GuardChannel.call(endpoint, GuardChannel.EVALUATE, event).map { answer ->
+                        Decision.entries.firstOrNull { it.wireName == answer?.getString("decision") } ?: Decision.BLOCKED
+                    }
+                }, audit)
+            }
         }, { finishDrive(DriveExit.UNAVAILABLE) })
     }
 
-    private fun open(uri: String, scope: DriveScope, audit: GuardAudit) {
+    private fun open(uri: String, scope: DriveScope, audit: AuditChannel) {
         try {
             DriveProcess.guard(applicationContext, audit).accept({ guard ->
                 if (!ended) {
@@ -149,15 +149,11 @@ private object DriveProcess {
     var active: GuardedDriveActivity? = null
     private var engine: GeckoRuntime? = null
     private var installed: GeckoResult<NetworkGuard>? = null
-    private var audit: GuardAudit? = null
 
     fun runtime(context: Context): GeckoRuntime = engine ?: createRuntime(context).also { engine = it }
 
-    fun guard(context: Context, sink: GuardAudit): GeckoResult<NetworkGuard> {
-        audit = sink
-        return installed ?: NetworkGuard.install(context, runtime(context), GuardAudit { decision ->
-            checkNotNull(audit).record(decision)
-        }, "lemma-drive-audit.sqlite").also { result ->
+    fun guard(context: Context, sink: AuditChannel): GeckoResult<NetworkGuard> {
+        return installed ?: NetworkGuard.install(context, runtime(context), sink, "lemma-drive-audit.sqlite").also { result ->
             installed = result
             result.accept({}, { if (installed === result) installed = null })
         }

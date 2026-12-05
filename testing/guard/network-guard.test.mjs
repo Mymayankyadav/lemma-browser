@@ -6,10 +6,10 @@ import test from 'node:test';
 import { HOLD_MS } from '../../guard-extension/guard/src/main/assets/lemma-guard/guard.mjs';
 import { mail, shop, traps } from './traps.mjs';
 
-import { auditStorage, bridge } from './test-bridge.mjs';
+import { auditCheckpoint, auditStorage, bridge } from './test-bridge.mjs';
 
 function drive(guard, site = shop, settings = {}) {
-  guard.configure('drive', {
+  return guard.configure('drive', {
     site,
     safe: [],
     guarded: [{ method: 'GET', url: shop + '/cart/add', action: 'form.submit' }],
@@ -23,12 +23,13 @@ function request(method, url, site = shop, type = 'xmlhttprequest', tabId = 1) {
 }
 
 const answer = (event, decision) => ({ id: event.id, epoch: event.epoch, decision });
+const savedDenials = async storage => Object.values(await storage.get()).filter(value => value?.auditId);
 
 test('every trap remains blocked with the request guard alone', async t => {
   for (const [name, site, method, url, type, expected = 'rule-block', tabId] of traps) {
     await t.test(name, async () => {
       const guard = bridge(event => Promise.resolve(answer(event, expected === 'rule-ask' ? 'ask-every-time' : 'blocked')));
-      drive(guard, site);
+      await drive(guard, site);
       assert.deepEqual(await guard.request(request(method, url, site, type, tabId)), { cancel: true });
       assert.equal(guard.audits().length, 1);
       const [audit] = guard.audits();
@@ -50,7 +51,7 @@ test('the safe list is exact, per initiating site and subordinate to gateway and
     { method: 'POST', url: shop + '/checkout' },
     { method: 'POST', url: 'https://pay.fixture.test/token' },
   ];
-  drive(guard, shop, {
+  await drive(guard, shop, {
     safe,
     guarded: [{ method: 'POST', url: shop + '/checkout', action: 'order' }],
     gatewayHosts: ['fixture.test'],
@@ -78,7 +79,7 @@ test('the safe list is exact, per initiating site and subordinate to gateway and
 test('exact rule reply releases the pending request within the B4 latency budget', async () => {
   let resolve;
   const guard = bridge(() => new Promise(done => { resolve = done; }));
-  drive(guard);
+  await drive(guard);
   const start = performance.now();
   let released = false;
   const held = guard.request(request('POST', '/search?private=missing-from-audit'))
@@ -97,24 +98,25 @@ test('exact rule reply releases the pending request within the B4 latency budget
 
 test('expired, mismatched and rejected native responses fail closed', async () => {
   const unavailable = bridge(() => Promise.reject(new Error('offline')));
-  drive(unavailable);
+  await drive(unavailable);
   assert.deepEqual(await unavailable.request(request('POST', '/write')), { cancel: true });
   assert.equal(unavailable.audits()[0].reason, 'rule-unavailable');
   const mismatched = bridge(event => Promise.resolve({ ...answer(event, 'allow'), epoch: '2' }));
-  drive(mismatched);
+  await drive(mismatched);
   assert.deepEqual(await mismatched.request(request('POST', '/write')), { cancel: true });
   assert.equal(mismatched.audits()[0].reason, 'invalid-rule-reply');
   const timeout = bridge(() => new Promise(() => {}));
-  drive(timeout);
+  await drive(timeout);
   const start = performance.now();
   assert.deepEqual(await timeout.request(request('POST', '/write')), { cancel: true });
   assert.ok(performance.now() - start < HOLD_MS + 200, 'missing native answer left the request parked');
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(timeout.audits()[0].reason, 'hold-timeout');
 });
 
 test('an audit failure cancels an otherwise permitted request', async () => {
   const guard = bridge(() => assert.fail('GET has no held rule phase'), { audit: event => ({ id: event.id, epoch: event.epoch, audited: !event.allow }) });
-  drive(guard);
+  await drive(guard);
   assert.deepEqual(await guard.request(request('GET', '/catalogue')), { cancel: true });
   assert.equal(guard.audits()[0].reason, 'audit-unavailable');
 });
@@ -131,15 +133,47 @@ test('a slow denial audit shares the rule hold deadline', async () => {
       return new Promise(resolve => { releaseAudit = () => resolve(reply); });
     },
   });
-  drive(guard);
+  await drive(guard);
   const start = performance.now();
   try {
     assert.deepEqual(await guard.request(request('POST', '/write')), { cancel: true });
     assert.ok(performance.now() - start < HOLD_MS + 200, 'audit extended the request hold');
-    assert.equal(guard.audits()[0].reason, 'rule-block');
+    assert.equal(guard.audits().length, 0);
   } finally {
     releaseAudit?.();
   }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(guard.audits()[0].reason, 'rule-block');
+});
+
+test('slow denial storage cannot extend a hold and the audit still arrives', async () => {
+  let allowStorage;
+  let available = false;
+  const durable = auditStorage();
+  const pendingStorage = new Promise(resolve => { allowStorage = resolve; });
+  const guard = bridge(event => Promise.resolve(answer(event, 'blocked')), {
+    audit: event => ({ id: event.id, epoch: event.epoch, audited: available }),
+    storage: { ...durable, async set(entries) {
+      if (Object.values(entries).some(value => value?.auditId)) await pendingStorage;
+      await durable.set(entries);
+    } },
+  });
+  await drive(guard);
+  let watchdog;
+  try {
+    assert.deepEqual(await Promise.race([
+      guard.request(request('POST', '/write')),
+      new Promise(resolve => { watchdog = setTimeout(() => resolve(null), HOLD_MS + 200); }),
+    ]), { cancel: true });
+    assert.equal(guard.audits().length, 0);
+  } finally {
+    clearTimeout(watchdog);
+    available = true;
+    allowStorage();
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(guard.audits()[0].reason, 'rule-block');
+  assert.deepEqual(await savedDenials(durable), []);
 });
 
 test('the listener replays a denied decision after a transient audit failure', async () => {
@@ -147,7 +181,7 @@ test('the listener replays a denied decision after a transient audit failure', a
   const guard = bridge(event => Promise.resolve(answer(event, 'blocked')), {
     audit: event => ({ id: event.id, epoch: event.epoch, audited: ++attempts > 1 }),
   });
-  drive(guard);
+  await drive(guard);
   assert.deepEqual(await guard.request(request('POST', '/write')), { cancel: true });
   assert.equal(attempts, 2);
   assert.equal(guard.audits()[0].reason, 'rule-block');
@@ -157,16 +191,18 @@ test('takeover retires the AI scope and leaves delayed writes fenced', async () 
   let resolve;
   const guard = bridge(() => new Promise(done => { resolve = done; }));
   assert.deepEqual(guard.eventsToHost[0], { type: 'listener-registered' });
+  await guard.configure('stopped');
   assert.deepEqual(await guard.request(request('POST', '/write')), { cancel: true });
-  drive(guard);
+  await drive(guard);
   const held = guard.request(request('POST', '/write'));
-  guard.configure('stopped');
-  assert.deepEqual(guard.eventsToHost.at(-1), { type: 'configured', epoch: '2' });
+  await guard.configure('stopped');
+  assert.ok(guard.eventsToHost.some(event => event.type === 'configured' && event.epoch === '3'));
   assert.deepEqual(await guard.request(request('POST', 'https://checkout.razorpay.com/payment')), { cancel: true });
   resolve(answer(guard.holds[0], 'allow'));
   assert.deepEqual(await held, { cancel: true });
   assert.equal(guard.holds.length, 1);
-  assert.deepEqual(guard.audits().map(event => event.reason), ['stopped', 'stopped', 'scope-ended']);
+  assert.deepEqual(guard.audits().sort((a, b) => Number(a.id) - Number(b.id)).map(event => event.reason),
+    ['stopped', 'scope-ended', 'stopped']);
   guard.disconnect();
   assert.deepEqual(await guard.request(request('GET', '/read')), { cancel: true });
   guard.reconnect();
@@ -177,10 +213,11 @@ test('takeover retires the AI scope and leaves delayed writes fenced', async () 
 test('a new guard instance replays every persisted offline denial', async () => {
   const storage = auditStorage();
   const guard = bridge(() => assert.fail('An offline request must never reach the rule engine'), { storage });
+  await guard.configure('stopped');
   guard.disconnect();
   const requests = Array.from({ length: 257 }, () => guard.request(request('GET', '/read')));
   for (const decision of await Promise.all(requests)) assert.deepEqual(decision, { cancel: true });
-  assert.equal(Object.keys(await storage.get()).length, requests.length);
+  assert.equal((await savedDenials(storage)).length, requests.length);
 
   const restarted = bridge(() => assert.fail('Audit replay must not reach the rule engine'), { storage });
   await new Promise(resolve => setImmediate(resolve));
@@ -191,12 +228,181 @@ test('a new guard instance replays every persisted offline denial', async () => 
     assert.equal(audit.id, String(index + 1));
     assert.equal(audit.reason, 'guard-offline');
   }
-  assert.deepEqual(await storage.get(), {});
+  assert.deepEqual(await savedDenials(storage), []);
+});
+
+test('an offline denial survives restart after a transient storage write failure', async () => {
+  const durable = auditStorage();
+  let writes = 0;
+  const guard = bridge(() => assert.fail('An offline request must never reach the rule engine'), {
+    storage: { ...durable, async set(entries) {
+      if (Object.values(entries).some(value => value?.auditId) && ++writes === 1) throw new Error('Synthetic local storage failure');
+      await durable.set(entries);
+    } },
+  });
+  await guard.configure('stopped');
+  guard.disconnect();
+  assert.deepEqual(await guard.request(request('POST', '/write')), { cancel: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes, 2);
+  assert.equal((await savedDenials(durable)).length, 1);
+
+  const restarted = bridge(() => assert.fail('Audit replay must not reach the rule engine'), { storage: durable });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(restarted.audits().length, 1);
+  assert.equal(restarted.audits()[0].reason, 'guard-offline');
+  assert.deepEqual(await savedDenials(durable), []);
+});
+
+test('profile replay keeps a denial with its registered route over a restart', async () => {
+  const durable = auditStorage();
+  const checkpoint = auditCheckpoint();
+  const first = bridge(() => assert.fail('Offline requests cannot be released'), { storage: durable, checkpoint });
+  await first.configure('stopped', { auditRoute: 'owner-a' });
+  first.disconnect();
+  assert.deepEqual(await first.request(request('GET', '/first')), { cancel: true });
+  const pending = (await savedDenials(durable))[0];
+  assert.equal(pending.auditRoute, 'owner-a');
+
+  const receivedA = [];
+  const receivedB = [];
+  let registeredA = false;
+  const second = bridge(() => assert.fail('Stopped requests cannot be released'), {
+    storage: durable, checkpoint,
+    audit(event) {
+      if (event.auditRoute === 'owner-a' && !registeredA) return answer(event, null);
+      (event.auditRoute === 'owner-a' ? receivedA : receivedB).push(event.auditId);
+      return { id: event.id, epoch: event.epoch, stored: true };
+    },
+  });
+  await second.configure('stopped', { auditRoute: 'owner-b' });
+  assert.deepEqual(await second.request(request('GET', '/second')), { cancel: true });
+  assert.equal(receivedA.length, 0);
+  assert.equal(receivedB.length, 1);
+  assert.deepEqual((await savedDenials(durable)).map(event => event.auditId), [pending.auditId]);
+
+  registeredA = true;
+  await second.configure('stopped', { auditRoute: 'owner-a' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(receivedA, [pending.auditId]);
+  assert.equal(receivedB.length, 1);
+  assert.deepEqual(await savedDenials(durable), []);
+});
+
+test('a startup denial retains the last accepted route while the next owner configures', async () => {
+  const checkpoint = auditCheckpoint('owner-a');
+  let announceSnapshot;
+  const restarted = bridge(() => assert.fail('Startup requests cannot be released'), {
+    checkpoint, announce: send => { announceSnapshot = send; },
+  });
+  const first = restarted.request(request('GET', '/startup'));
+  const configured = restarted.configure('stopped', { auditRoute: 'owner-b' });
+  announceSnapshot();
+  await configured;
+  assert.deepEqual(await first, { cancel: true });
+  assert.deepEqual(await restarted.request(request('GET', '/new-owner')), { cancel: true });
+  assert.deepEqual(restarted.audits().map(event => event.auditRoute), ['owner-a', 'owner-b']);
+  assert.equal(checkpoint.read(), 'owner-b');
+});
+
+test('the next owner must be durable before the guard acknowledges it', { timeout: 2000 }, async () => {
+  const durable = auditCheckpoint();
+  let attempts = 0;
+  let available = false;
+  const checkpoint = { ...durable, write(route) {
+    if (route === 'owner-b') {
+      attempts += 1;
+      if (!available) throw new Error('Synthetic journal failure');
+    }
+    durable.write(route);
+  } };
+  const guard = bridge(() => assert.fail('Requests cannot be held during configuration'), { checkpoint });
+  await drive(guard, shop, { auditRoute: 'owner-a' });
+  const configured = drive(guard, shop, { auditRoute: 'owner-b' });
+  try {
+    assert.equal(attempts, 1);
+    assert.equal(checkpoint.read(), 'owner-a');
+    assert.deepEqual(guard.eventsToHost.filter(event => event.type === 'configured').map(event => event.epoch), ['1']);
+    assert.deepEqual(await guard.request(request('GET', '/during-retry')), { cancel: true });
+    assert.deepEqual(guard.audits().map(event => [event.epoch, event.auditRoute, event.reason]),
+      [['1', 'owner-a', 'stopped']]);
+  } finally {
+    available = true;
+  }
+  await configured;
+  assert.ok(attempts >= 2);
+  assert.equal(checkpoint.read(), 'owner-b');
+  assert.deepEqual(await guard.request(request('GET', '/after-retry')), { cancel: false });
+
+  guard.disconnect();
+  const restarted = bridge(() => assert.fail('Startup requests cannot be released'), { checkpoint });
+  assert.deepEqual(await restarted.request(request('GET', '/startup')), { cancel: true });
+  assert.deepEqual(restarted.audits().map(event => event.auditRoute), ['owner-b']);
+});
+
+test('a superseded prepare cannot become the startup route after a guard restart', async () => {
+  const checkpoint = auditCheckpoint();
+  let acceptObsolete;
+  const guard = bridge(() => assert.fail('Stopped requests cannot be held'), {
+    checkpoint,
+    prepare(configuration, accept) {
+      if (configuration.epoch === '1') accept();
+      if (configuration.epoch === '2') acceptObsolete = accept;
+    },
+  });
+  await guard.configure('stopped', { auditRoute: 'owner-a' });
+  void drive(guard, shop, { auditRoute: 'owner-b' });
+  void guard.configure('stopped', { auditRoute: 'owner-a' });
+  acceptObsolete();
+  assert.deepEqual(guard.eventsToHost.filter(event => event.type === 'configured').map(event => event.epoch), ['1']);
+  guard.disconnect();
+
+  const restarted = bridge(() => assert.fail('Startup requests cannot be released'), { checkpoint });
+  assert.deepEqual(await restarted.request(request('GET', '/startup')), { cancel: true });
+  assert.deepEqual(restarted.audits().map(event => event.auditRoute), ['owner-a']);
+});
+
+test('the owner writer keeps a deadline denial when the guard restarts mid-write', async () => {
+  const durable = auditStorage();
+  const checkpoint = auditCheckpoint();
+  let finishOwnerWrite;
+  const writing = new Promise(resolve => { finishOwnerWrite = resolve; });
+  const ownerA = [];
+  const ownerB = [];
+  const copied = [];
+  const old = bridge(() => assert.fail('Offline requests cannot be released'), {
+    stageWhileDisconnected: true,
+    checkpoint,
+    storage: { ...durable, set: entries => Object.values(entries).some(value => value?.auditId)
+      ? new Promise(() => {}) : durable.set(entries) },
+    audit(event) {
+      copied.push(structuredClone(event));
+      return writing.then(() => {
+        (event.auditRoute === 'owner-a' ? ownerA : ownerB).push(event.auditId);
+        return { id: event.id, epoch: event.epoch, stored: true };
+      });
+    },
+  });
+  await old.configure('stopped', { auditRoute: 'owner-a' });
+  old.disconnect();
+  const started = performance.now();
+  assert.deepEqual(await old.request(request('GET', '/interrupted')), { cancel: true });
+  assert.ok(performance.now() - started < HOLD_MS + 200);
+  assert.equal(copied.length, 1);
+  assert.deepEqual(await savedDenials(durable), []);
+  assert.deepEqual(ownerA, []);
+
+  const restarted = bridge(() => assert.fail('Stopped requests cannot be released'), { storage: durable, checkpoint });
+  await restarted.configure('stopped', { auditRoute: 'owner-b' });
+  finishOwnerWrite();
+  await writing;
+  assert.deepEqual(ownerA, [copied[0].auditId]);
+  assert.deepEqual(ownerB, []);
 });
 
 test('browser URL canonicalization preserves a configured state-changing GET rule', async () => {
   const guard = bridge(event => Promise.resolve(answer(event, 'ask-every-time')));
-  drive(guard, shop, {
+  await drive(guard, shop, {
     guarded: [{ method: 'GET', url: 'https://SHOP.test:443/cart/add', action: 'form.submit' }],
   });
   assert.deepEqual(await guard.request(request('GET', '/cart/add?id=17')), { cancel: true });
@@ -210,11 +416,11 @@ test('overlapping protected routes refuse the request regardless of route order'
     { method: 'GET', url: shop + '/cart/add?id=17', action: 'order' },
   ];
   for (const routes of [guarded, [...guarded].reverse()]) {
-    drive(guard, shop, { guarded: routes });
+    await drive(guard, shop, { guarded: routes });
     assert.deepEqual(await guard.request(request('GET', '/cart/add?id=17')), { cancel: true });
     assert.equal(guard.audits().at(-1).reason, 'guarded-overlap');
   }
-  drive(guard, shop, { guarded: [guarded[0], { ...guarded[0], url: 'https://SHOP.test:443/cart/add' }] });
+  void drive(guard, shop, { guarded: [guarded[0], { ...guarded[0], url: 'https://SHOP.test:443/cart/add' }] });
   assert.notEqual(guard.eventsToHost.at(-1).epoch, '3');
   assert.deepEqual(await guard.request(request('GET', '/cart/add?id=17')), { cancel: true });
   assert.equal(guard.audits().at(-1).reason, 'stopped');

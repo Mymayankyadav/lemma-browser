@@ -10,6 +10,7 @@ import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
@@ -28,12 +29,12 @@ object GuardedDriveEntry {
      */
     @JvmStatic
     fun open(
-        activity: Activity, uri: String, policy: DrivePolicy, audit: NetworkAudit,
+        activity: Activity, uri: String, policy: DrivePolicy, audit: AuditDestination,
         onExit: (DriveExit) -> Unit = {},
     ): AutoCloseable = launch(activity, uri, policy, audit, policy::evaluate, onExit)
 
     internal fun launch(
-        activity: Activity, uri: String, policy: DrivePolicy, audit: NetworkAudit,
+        activity: Activity, uri: String, policy: DrivePolicy, audit: AuditDestination,
         evaluate: (String?, String?, String?) -> Decision, onExit: (DriveExit) -> Unit,
     ): AutoCloseable {
         mainThread()
@@ -46,14 +47,13 @@ object GuardedDriveEntry {
         check(activity.applicationInfo.processName != host.processName)
         val origin = networkOrigin(uri, setOf("https", "http"))
         require(origin == policy.site || (activity.debuggable && origin?.startsWith("http://127.0.0.1:") == true))
-        return DriveLease(activity, evaluate, onExit).also { lease ->
+        return DriveLease(activity, policy.configuration().toString(), evaluate, onExit).also { lease ->
             try {
                 activity.startActivity(Intent().setComponent(component).putExtra(DriveLaunch.EXTRA, Bundle().apply {
                     putString("uri", uri)
-                    putString("scope", policy.configuration().toString())
                     putBinder("owner", lease.authority)
                     putBinder("exit", lease.exit.binder)
-                    putBinder("audit", audit.endpoint())
+                    putBundle("audit", audit.endpoint(activity))
                 }))
             } catch (error: RuntimeException) {
                 lease.finish(DriveExit.UNAVAILABLE)
@@ -65,11 +65,13 @@ object GuardedDriveEntry {
 
 private class DriveLease(
     private val activity: Activity,
+    private val configuration: String,
     private val evaluate: (String?, String?, String?) -> Decision,
     private val onExit: (DriveExit) -> Unit,
 ) : AutoCloseable, Application.ActivityLifecycleCallbacks {
     private val main = Handler(Looper.getMainLooper())
     private val timeout = Runnable { finish(DriveExit.UNAVAILABLE) }
+    private val hostDied = IBinder.DeathRecipient { main.post { finish(DriveExit.UNAVAILABLE) } }
     private var stopped = false
     private var host: Messenger? = null
     val exit = Messenger(Handler(main.looper) { message ->
@@ -81,6 +83,7 @@ private class DriveLease(
     val authority = GuardChannel { code, data ->
         when (code) {
             GuardChannel.CLAIM -> claim(data)
+            GuardChannel.TEXT_PAGE -> configurationPage(data)
             GuardChannel.EVALUATE -> Bundle().apply {
                 val result = if (active()) evaluate(
                     data.getString("initiator"), data.getString("destination"), data.getString("action"),
@@ -100,9 +103,16 @@ private class DriveLease(
     private fun claim(data: Bundle): Bundle? {
         val receiver = data.getBinder("stop") ?: return null
         if (stopped || host != null) return null
+        receiver.linkToDeath(hostDied, 0)
         host = Messenger(receiver)
         main.removeCallbacks(timeout)
-        return Bundle.EMPTY
+        return Bundle().apply { putInt("length", configuration.length) }
+    }
+
+    @Synchronized
+    private fun configurationPage(data: Bundle): Bundle? {
+        if (stopped || host == null) return null
+        return configuration.textPage(data)
     }
 
     @Synchronized
@@ -116,7 +126,14 @@ private class DriveLease(
         }
         main.removeCallbacks(timeout)
         activity.application.unregisterActivityLifecycleCallbacks(this)
-        remote?.sendDriveMessage(DriveLaunch.STOP)
+        if (remote != null) {
+            try {
+                remote.binder.unlinkToDeath(hostDied, 0)
+            } catch (_: NoSuchElementException) {
+                // Android can retire the death recipient before the UI callback runs.
+            }
+            remote.sendDriveMessage(DriveLaunch.STOP)
+        }
         onExit(reason)
     }
 
@@ -134,7 +151,6 @@ private class DriveLease(
     override fun onActivityPaused(owner: Activity) = Unit
     override fun onActivityStopped(owner: Activity) = Unit
     override fun onActivitySaveInstanceState(owner: Activity, state: Bundle) = Unit
-
 }
 
 internal object DriveLaunch {

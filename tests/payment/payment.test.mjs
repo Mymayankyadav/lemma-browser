@@ -160,7 +160,7 @@ test('gateway redirect is refused and the native notice carries only its classif
 
   const target = 'https://checkout.razorpay.com/fixture?am=931&app=PrivateFixture';
   const guard = bridge(() => { throw new Error('A gateway must not ask for rule approval'); });
-  guard.configure('watch-payment');
+  await guard.configure('watch-payment');
   await page.command('Fetch.enable', { patterns: [{ urlPattern: '*/redirect' }, { urlPattern: target }] });
   const first = page.event('Fetch.requestPaused');
   await page.evaluate("document.querySelector('a').click()");
@@ -173,15 +173,21 @@ test('gateway redirect is refused and the native notice carries only its classif
   const gateway = await next;
   assert.equal(gateway.request.url, target);
   try {
-    assert.deepEqual(await guard.request({ url: gateway.request.url, method: 'GET', type: 'main_frame', tabId: 1 }),
-      { cancel: true });
+    assert.deepEqual(await guard.request({
+      url: gateway.request.url, originUrl: 'https://merchant.fixture.invalid/checkout',
+      method: 'GET', type: 'main_frame', tabId: 1,
+    }), { cancel: true });
   } finally {
     await page.command('Fetch.failRequest', { requestId: gateway.requestId, errorReason: 'BlockedByClient' });
   }
   assert.deepEqual(guard.eventsToHost.find(event => event.type === 'payment-request'),
     { type: 'payment-request', epoch: '1', tabId: 1 });
-  assert.equal(guard.audits().at(-1).reason, 'payment-gateway');
-  assert.doesNotMatch(JSON.stringify(guard.eventsToHost), /am=931|PrivateFixture/);
+  const audit = guard.audits().at(-1);
+  assert.equal(audit.reason, 'payment-gateway');
+  assert.equal(audit.auditRoute, 'fixture');
+  assert.equal(audit.initiator, null);
+  assert.equal(audit.destination, null);
+  assert.doesNotMatch(JSON.stringify(guard.eventsToHost), /am=931|PrivateFixture|checkout\.razorpay\.com/);
   assert.ok(!page.requests.includes('/redirect'));
 });
 

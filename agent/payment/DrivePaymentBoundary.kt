@@ -184,8 +184,7 @@ internal class DrivePaymentBoundary(
 
     private fun denyPayment(tab: Tab, uri: String): GeckoResult<AllowOrDeny>? {
         if (network.isPaymentGateway(uri)) {
-            network.reportNavigationDenial("payment-gateway")
-            markGateway(tab)
+            if (network.reportPaymentDenial("payment-gateway")) markGateway(tab)
             return GeckoResult.deny()
         }
         if (!PaymentLink.isPayment(uri)) return null
@@ -380,8 +379,7 @@ internal class DrivePaymentBoundary(
             else -> null
         }
         if (target != null && network.isPaymentGateway(target.toString())) {
-            network.reportNavigationDenial("payment-gateway")
-            selected?.let(::markGateway)
+            if (network.reportPaymentDenial("payment-gateway")) selected?.let(::markGateway)
             return CompletableFuture.completedFuture(false)
         }
         val tab = selected

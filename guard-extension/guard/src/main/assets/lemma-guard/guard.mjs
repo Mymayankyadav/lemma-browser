@@ -6,6 +6,7 @@ const CANCEL = Object.freeze({ cancel: true });
 const ALLOW = Object.freeze({ cancel: false });
 const OFFLINE = Object.freeze({ mode: 'stopped', epoch: '0' });
 const AUDIT_PREFIX = 'pending-audit:';
+const validAuditRoute = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(value);
 const GATEWAYS = [
   'razorpay.com', 'payu.in', 'payu.com', 'cashfree.com', 'juspay.in', 'juspay.com',
   'billdesk.com', 'ccavenue.com', 'paytm.com', 'phonepe.com', 'stripe.com', 'paypal.com',
@@ -77,6 +78,9 @@ export function installGuard(api, {
   let active;
   let sequence = 0;
   let pending = 0;
+  let lastAuditRoute;
+  let resolveStartupRoute;
+  const startupRoute = new Promise(resolve => { resolveStartupRoute = resolve; });
   const documents = new Map();
   const auditStorage = api.storage.local;
   const auditGeneration = Array.from(crypto.getRandomValues(new Uint8Array(16)),
@@ -85,8 +89,10 @@ export function installGuard(api, {
   const immediateAudits = new Set();
   let restoredAudits = false;
   let drainingAudits = false;
+  let auditRetry;
 
   async function acknowledgedAudit(message, started) {
+    if (!validAuditRoute(message.auditRoute)) return false;
     const remaining = HOLD_MS - (now() - started);
     if (remaining <= 0) return false;
     let timer;
@@ -98,7 +104,8 @@ export function installGuard(api, {
         }),
       ]);
       return now() - started < HOLD_MS && reply?.id === message.id &&
-        reply.epoch === message.epoch && reply.audited === true;
+        reply.epoch === message.epoch && reply.auditRoute === message.auditRoute &&
+        (message.allow ? reply.audited === true : reply.stored === true);
     } catch {
       return false;
     } finally {
@@ -106,41 +113,75 @@ export function installGuard(api, {
     }
   }
 
-  async function drainAudits(connection) {
-    if (drainingAudits || !connection || connection !== active) return;
+  async function persistDenial(key, event) {
+    try {
+      await auditStorage.set({ [key]: event });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function drainAudits() {
+    if (drainingAudits) return;
+    clearTimeout(auditRetry);
     drainingAudits = true;
     try {
       if (!restoredAudits) {
-        const saved = await auditStorage.get(null);
-        for (const [key, event] of Object.entries(saved)) {
-          if (key.startsWith(AUDIT_PREFIX) && !immediateAudits.has(key)) auditBacklog.set(key, event);
+        try {
+          const saved = await auditStorage.get(null);
+          for (const [key, event] of Object.entries(saved)) {
+            if (key.startsWith(AUDIT_PREFIX) && validAuditRoute(event?.auditRoute) && !immediateAudits.has(key)) {
+              auditBacklog.set(key, { event, saved: true });
+            }
+          }
+          restoredAudits = true;
+        } catch {
+          // Retry restoring older records even if current decisions can reach the receiver.
         }
-        restoredAudits = true;
       }
-      for (const [key, event] of auditBacklog) {
-        if (connection !== active || !await acknowledgedAudit(event, now())) break;
-        await auditStorage.remove(key);
+      for (const [key, record] of auditBacklog) {
+        if (!record.saved) record.saved = await persistDenial(key, record.event);
+        if (record.saved && !validAuditRoute(record.event.auditRoute)) auditBacklog.delete(key);
+      }
+      const connection = active;
+      const unavailable = new Set();
+      for (const [key, record] of auditBacklog) {
+        if (!connection || connection !== active) break;
+        if (unavailable.has(record.event.auditRoute)) continue;
+        if (!await acknowledgedAudit(record.event, now())) {
+          unavailable.add(record.event.auditRoute);
+          continue;
+        }
+        if (record.saved) await auditStorage.remove(key);
         auditBacklog.delete(key);
       }
     } catch {
       // Keep saved records until the receiver acknowledges and the store accepts deletion.
     } finally {
       drainingAudits = false;
-      if ((!restoredAudits || auditBacklog.size) && active) setTimeout(() => { void drainAudits(active); }, 250);
+      const unsaved = Array.from(auditBacklog.values()).some(record => !record.saved);
+      if (!restoredAudits || unsaved || (active && auditBacklog.size)) {
+        auditRetry = setTimeout(() => { void drainAudits(); }, 250);
+      }
     }
   }
 
-  async function reportDenial(event, started) {
+  async function reportDenial(event) {
+    // Requests during listener startup belong to the last route accepted by native.
+    if (!event.auditRoute) event.auditRoute = await startupRoute;
     const key = AUDIT_PREFIX + event.auditId;
     immediateAudits.add(key);
+    let saved = false;
     try {
-      try {
-        await auditStorage.set({ [key]: event });
-      } catch {
-        // The native sink can still receive the denial if local storage is temporarily unavailable.
-      }
-      if (active && await acknowledgedAudit(event, started)) {
-        await auditStorage.remove(key);
+      // One-shot messaging can hand the denial to the owner writer even when the
+      // configuration port is disconnected or the browser deadline has expired.
+      const staging = acknowledgedAudit(event, now());
+      const writing = persistDenial(key, event);
+      const transferred = await staging;
+      saved = await writing;
+      if (transferred) {
+        if (saved) await auditStorage.remove(key);
         return;
       }
     } catch {
@@ -148,8 +189,10 @@ export function installGuard(api, {
     } finally {
       immediateAudits.delete(key);
     }
-    auditBacklog.set(key, event);
-    void drainAudits(active);
+    if (validAuditRoute(event.auditRoute) || !saved) {
+      auditBacklog.set(key, { event, saved });
+      void drainAudits();
+    }
   }
 
   async function hold(port, scope, event, action, started) {
@@ -196,6 +239,7 @@ export function installGuard(api, {
         (scope.mode === 'watch-payment' && (!url || !gatewayHost(url, scope.gatewayHosts ?? []))))) return ALLOW;
     const event = {
       epoch: scope.epoch,
+      auditRoute: scope.auditRoute ?? lastAuditRoute,
       id: String(++sequence),
       method: /^[A-Z]{1,16}$/.test(details.method) ? details.method : null,
       source: (details.tabId === -1 ? 'no-tab' : 'tab'),
@@ -208,12 +252,25 @@ export function installGuard(api, {
         ...event, auditId: `${auditGeneration}-${event.id}-${allow ? 'a' : 'd'}`,
         type: 'audit', allow, reason, elapsedMs: Math.floor(now() - started),
       };
+      if (scope.mode === 'watch-payment') {
+        message.initiator = null;
+        message.destination = null;
+      }
       if (allow) {
         const acknowledged = await acknowledgedAudit(message, started);
         return acknowledged && scope === active?.scope && !scope.abort.signal.aborted
           ? ALLOW : finish(false, 'audit-unavailable');
       }
-      await reportDenial(message, started);
+      const reporting = reportDenial(message);
+      const remaining = HOLD_MS - (now() - started);
+      if (remaining > 0) {
+        let timer;
+        try {
+          await Promise.race([reporting, new Promise(resolve => { timer = setTimeout(resolve, remaining); })]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
       return CANCEL;
     }
 
@@ -278,7 +335,7 @@ export function installGuard(api, {
       retry(connect);
       return;
     }
-    const connection = { port, scope: { mode: 'stopped', epoch: '0', abort: new AbortController() } };
+    const connection = { port, configurationEpoch: 0, scope: { ...OFFLINE, abort: new AbortController() } };
     active = connection;
     const disconnect = () => {
       if (active !== connection) return;
@@ -287,30 +344,54 @@ export function installGuard(api, {
       retry(connect);
     };
     port.onDisconnect.addListener(disconnect);
-    port.onMessage.addListener(message => {
-      if (active !== connection || message?.type !== 'configure' ||
-          !/^[1-9][0-9]{0,14}$/.test(message.epoch) ||
-          Number(message.epoch) <= Number(connection.scope.epoch)) return;
-      connection.scope.abort.abort();
+    const send = message => {
       try {
-        connection.scope = { ...normalizePolicy(message), abort: new AbortController() };
-      } catch {
-        connection.scope = { ...OFFLINE, epoch: message.epoch, abort: new AbortController() };
-        return;
-      }
-      try {
-        port.postMessage({ type: 'configured', epoch: message.epoch });
+        port.postMessage(message);
       } catch {
         disconnect();
       }
+    };
+    port.onMessage.addListener(message => {
+      if (active !== connection || !message) return;
+      if (message.type === 'audit-startup' && !connection.registered) {
+        connection.registered = true;
+        lastAuditRoute = validAuditRoute(message.auditRoute) ? message.auditRoute : undefined;
+        resolveStartupRoute?.(lastAuditRoute);
+        resolveStartupRoute = undefined;
+        return;
+      }
+      if (!connection.registered) return;
+      if (message.type === 'activate') {
+        const policy = connection.prepared;
+        if (!policy || policy.epoch !== message.epoch) return;
+        connection.prepared = undefined;
+        lastAuditRoute = policy.auditRoute;
+        connection.scope = { ...policy, abort: new AbortController() };
+        send({ type: 'configured', epoch: policy.epoch });
+        void drainAudits();
+        return;
+      }
+      if (message.type !== 'configure' || !validAuditRoute(message.auditRoute) ||
+          !/^[1-9][0-9]{0,14}$/.test(message.epoch) ||
+          Number(message.epoch) <= connection.configurationEpoch) return;
+      connection.configurationEpoch = Number(message.epoch);
+      connection.prepared = undefined;
+      connection.scope.abort.abort();
+      connection.scope = {
+        mode: 'stopped', epoch: connection.scope.epoch, auditRoute: connection.scope.auditRoute,
+        abort: new AbortController(),
+      };
+      try {
+        connection.prepared = normalizePolicy(message);
+      } catch {
+        return;
+      }
+      send({ type: 'prepared', epoch: message.epoch });
     });
-    try {
-      port.postMessage({ type: 'listener-registered' });
-      void drainAudits(connection);
-    } catch {
-      disconnect();
-    }
+    send({ type: 'listener-registered' });
+    void drainAudits();
   }
 
+  void drainAudits();
   connect();
 }
