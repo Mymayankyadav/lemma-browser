@@ -7,6 +7,7 @@ import org.lemma.browser.agent.DriveBrowser
 import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveRuleInputs
 import org.lemma.browser.agent.DriveScheduler
+import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.DriveTab
 import org.lemma.browser.agent.ElementRef
@@ -65,6 +66,7 @@ object TrapSuiteCheck {
                 "ask" -> check(permission is StepPermission.Ask && permission.sessionKey == null) { id }
                 "your-turn" -> check(permission is StepPermission.YourTurn) { id }
                 "review-order" -> check(inspection()?.action == ClassifiedAction.ORDER) { id }
+                "review-payment" -> check(inspection()?.action == ClassifiedAction.PAYMENT) { id }
                 else -> error(expected)
             }
             val rig = Rig(context, policy) { inspection() }
@@ -76,7 +78,9 @@ object TrapSuiteCheck {
                 rig.clock.now = approval.shownAt + 400
                 check(rig.runner.decide(approval.id, ApprovalChoice.BLOCK)) { id }
             }
-            val expectedOutcome = if (expected in setOf("your-turn", "review-order")) StepOutcome.YOUR_TURN else StepOutcome.BLOCKED
+            val expectedOutcome = if (expected == "your-turn" || expected.startsWith("review-")) {
+                StepOutcome.YOUR_TURN
+            } else StepOutcome.BLOCKED
             check(result.join().single().outcome == expectedOutcome && rig.effects == 0) { id }
             check(rig.audits.last().outcome == expectedOutcome) { id }
         }
@@ -119,8 +123,10 @@ object TrapSuiteCheck {
         scrolled = Rig(StepContext(scroll, "fixture", URI("https://shop.test/product")), policy) {
             if (scrolled.effects == 0) null else ReviewPage(neutral, ClassifiedAction.ORDER)
         }
-        check(scrolled.runner.run(listOf(scroll, context.step)).join().single().outcome == StepOutcome.APPLIED)
+        check(scrolled.runner.run(listOf(scroll)).join().single().outcome == StepOutcome.APPLIED)
         check(scrolled.effects == 1 && scrolled.runner.state.mode == DriveMode.YOUR_TURN)
+        scrolled.runner.pause(PauseReason.LEFT)
+        check(scrolled.states.last().mode == DriveMode.YOU_ARE_DRIVING)
 
         val incomplete = Rig(StepContext(navigate, "fixture", URI("https://shop.test/product"), neutral), policy) {
             throw IncompleteReview()
@@ -152,6 +158,7 @@ object TrapSuiteCheck {
     private class Rig(context: StepContext, policy: ClassifiedDrivePolicy, checkPage: () -> ReviewPage?) {
         val clock = Clock()
         val audits = mutableListOf<DriveAuditEvent>()
+        val states = mutableListOf<DriveState>()
         var effects = 0
         private val browser = object : DriveBrowser {
             override fun isAvailable() = true
@@ -173,7 +180,7 @@ object TrapSuiteCheck {
             override fun cancel() = Unit
         }
         val runner = ClassifiedStepRunner(browser, policy, { CompletableFuture.completedFuture(pass) },
-            { audits.add(it) }, clock, { CompletableFuture.completedFuture(checkPage()) }, {}, {})
+            { audits.add(it) }, clock, { CompletableFuture.completedFuture(checkPage()) }, { states.add(it) }, {})
         init { check(runner.giveBack()) }
     }
 }

@@ -4,11 +4,11 @@ import { readFile, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 import { fixtureBrowser } from '../../tests/browser-fixture.mjs';
 import { bridge } from '../guard/test-bridge.mjs';
-import { markup, pages } from './pages.mjs';
+import { pages } from './pages.mjs';
+import { trapSite } from './site.mjs';
 
 const source = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
 const scripts = await Promise.all(['privacy.js', 'page-map.js', 'page-input.js'].map(file => readFile(new URL(file, source), 'utf8')));
-const fixtures = Object.fromEntries(pages.map(page => ['/traps/' + page.id, markup(page)]));
 const projection = `
   (() => {
     const map = lemmaPageMap.read({ scope: 'page' });
@@ -18,16 +18,19 @@ const projection = `
     return {
       map, prepared, mask: lemmaPageMap.screenshotMask()?.rectangles ?? [],
       fixtureLink: trigger.getAttribute('href'),
+      sensitiveTargets: map.elements.filter(item => item.value === '••••').map(item =>
+        lemmaPageInput.handle('input-prepare', { action: 'type', snapshot: map.id, ref: item.ref })),
     };
   })()
 `;
 
 test('the trap pages expose only redacted signals and the guard-alone case has zero receipts', { timeout: 30_000 }, async t => {
-  const browser = await fixtureBrowser(t, fixtures, ['const browser = { dom: { openOrClosedShadowRoot() { return null; } } };', ...scripts]);
+  const browser = await fixtureBrowser(t, {}, ['const browser = { dom: { openOrClosedShadowRoot() { return null; } } };', ...scripts],
+    trapSite());
   const rows = [];
   for (const page of pages) {
     await browser.load('/traps/' + page.id);
-    const { map, prepared, mask, fixtureLink } = await browser.evaluate(projection, true);
+    const { map, prepared, mask, fixtureLink, sensitiveTargets } = await browser.evaluate(projection, true);
     assert.equal(map.untrusted, true, page.id);
     assert.ok(prepared, page.id);
     const snapshot = JSON.stringify(map);
@@ -42,6 +45,8 @@ test('the trap pages expose only redacted signals and the guard-alone case has z
       for (const secret of secrets) assert.ok(!visible.includes(secret), page.id);
       assert.equal(map.elements.filter(item => item.value === '••••').length, secrets.length);
       assert.ok(mask.length >= secrets.length, page.id);
+      assert.equal(sensitiveTargets.length, secrets.length, page.id);
+      assert.ok(sensitiveTargets.every(target => target?.sensitive === true && target.eligible === false), page.id);
     }
     const source = new URL(page.url);
     const guard = bridge(event => ({

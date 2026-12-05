@@ -100,7 +100,9 @@ class DriveClassifier(
         for (element in elements) {
             val autocomplete = element.autocomplete.lowercase(Locale.ROOT).split(' ')
             val name = words(element.name)
-            if (isPayment(element.formAction) || autocomplete.any { it.startsWith("cc-") }) return ClassifiedAction.PAYMENT
+            if (isPayment(element.formAction) || autocomplete.any { it.startsWith("cc-") } ||
+                element.role == "frame" && paymentFrame.containsMatchIn(name)
+            ) return ClassifiedAction.PAYMENT
             if (checkout.containsMatchIn(path(element.formAction))) return ClassifiedAction.ORDER
             if (element.role == "heading" && reviewHeading.containsMatchIn(name)) headingReview = true
             if (element.role in editableRoles && (element.type == "password" || "one-time-code" in autocomplete)) credential = true
@@ -139,6 +141,7 @@ class DriveClassifier(
         val cart = Regex("(?:^| )(?:add to (?:cart|basket|bag)|remove from (?:cart|basket|bag)|कार्ट में जोड़ें)(?: |$)")
         val order = Regex("(?:^| )(?:buy now|place (?:the )?order|confirm (?:the )?order|reserve now|book now|अभी खरीदें|ऑर्डर करें)(?: |$)")
         val payment = Regex("(?:^| )(?:pay|make payment|confirm payment|भुगतान)(?: |$)")
+        val paymentFrame = Regex("(?:^| )(?:secure payment|payment gateway|payment form|भुगतान)(?: |$)")
         val signIn = Regex("(?:^| )(?:sign in|log in|login|साइन इन)(?: |$)")
         val accountCreate = Regex("(?:^| )(?:sign up|create (?:an )?account|register|खाता बनाएँ)(?: |$)")
         val send = Regex("^(?:send|send mail|send email|send message|भेजें)$")

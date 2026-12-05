@@ -8,6 +8,7 @@ import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.GeckoDriveBrowser
 import org.lemma.browser.agent.PageRead
 import org.lemma.browser.agent.PageScope
+import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepKind
 import org.json.JSONObject
 import java.net.URI
@@ -24,22 +25,27 @@ fun ClassifiedDrivePolicy.runner(
     onBlocked: (StepKind) -> Unit = {},
 ): ClassifiedStepRunner {
     val review = ReviewPageCheck(classifier)
-    return ClassifiedStepRunner(browser, this, guard, audit, scheduler, { review.examine(browser) }, onState, onBlocked)
+    return ClassifiedStepRunner(browser, this, guard, audit, scheduler, { canRead -> review.examine(browser, canRead) },
+        onState, onBlocked)
 }
 
 /** Runs on the trusted B12 page-map result for the currently selected Drive document. */
 class ReviewPageCheck(private val classifier: DriveClassifier) {
-    fun examine(browser: GeckoDriveBrowser): CompletionStage<ReviewPage?> =
-        browser.read(PageRead(scope = PageScope.PAGE)).thenCompose { full ->
-            val observed = inspect(full.data)
-            if (observed != null || full.data.opt("truncated") == false) CompletableFuture.completedFuture(observed)
-            else browser.read(PageRead(scope = PageScope.VIEWPORT)).thenApply { visible ->
-                if (full.data.getString("id").substringBefore(':') != visible.data.getString("id").substringBefore(':') ||
-                    full.data.opt("url") != visible.data.opt("url")
-                ) throw IncompleteReview()
-                inspect(visible.data) ?: throw IncompleteReview()
+    internal fun examine(browser: GeckoDriveBrowser, canRead: (StepContext) -> Boolean): CompletionStage<ReviewPage?> {
+        val binding = checkNotNull(browser.readBinding()) { "The review page is loading" }
+        fun read(scope: PageScope): CompletionStage<JSONObject> {
+            if (!canRead(binding.context)) throw IncompleteReview()
+            return browser.read(binding, PageRead(scope = scope)).thenApply { page ->
+                if (!canRead(binding.context)) throw IncompleteReview()
+                page.data
             }
         }
+        return read(PageScope.PAGE).thenCompose { full ->
+            val observed = inspect(full)
+            if (observed != null || full.opt("truncated") == false) CompletableFuture.completedFuture(observed)
+            else read(PageScope.VIEWPORT).thenApply { visible -> inspect(visible) ?: throw IncompleteReview() }
+        }
+    }
 
     fun examine(page: JSONObject): ReviewPage? = inspect(page) ?: when {
         page.opt("truncated") == false && page.optString("scope") == "page" -> null

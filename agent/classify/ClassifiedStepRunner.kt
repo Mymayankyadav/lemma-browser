@@ -13,6 +13,7 @@ import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.PauseReason
+import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepResult
@@ -34,8 +35,8 @@ class ClassifiedStepRunner internal constructor(
     guard: DriveGuard,
     private val audit: DriveAudit,
     private val scheduler: DriveScheduler,
-    private val review: () -> CompletionStage<ReviewPage?>,
-    onState: (DriveState) -> Unit,
+    private val review: ((StepContext) -> Boolean) -> CompletionStage<ReviewPage?>,
+    private val onState: (DriveState) -> Unit,
     onBlocked: (StepKind) -> Unit,
 ) {
     private class Batch(val steps: List<DriveStep>) {
@@ -63,8 +64,11 @@ class ClassifiedStepRunner internal constructor(
     }
 
     fun pause(reason: PauseReason) {
+        val priorReview = reviewState
+        val priorRunnerState = runner.state
         if (reason !in ownerInput) reviewState = null
         runner.pause(reason)
+        if (priorReview != null && reviewState == null && runner.state === priorRunnerState) onState(runner.state)
         batch?.takeIf { it.checking }?.let { finishReview(it, StepOutcome.PAUSED) }
     }
 
@@ -81,8 +85,7 @@ class ClassifiedStepRunner internal constructor(
         }
         val job = Batch(steps.toList())
         batch = job
-        if (job.steps.all { it.kind in noReviewNeeded }) next(job)
-        else beginReview(job, beforeFirstStep = true)
+        beginReview(job, beforeFirstStep = true)
         return job.result
     }
 
@@ -94,8 +97,7 @@ class ClassifiedStepRunner internal constructor(
             if (failure != null) fail(job, failure)
             else {
                 val outcome = outcomes.single().outcome
-                val pendingInput = job.steps.drop(job.outcomes.size + 1).any { it.kind !in noReviewNeeded }
-                if (outcome == StepOutcome.APPLIED && (step.kind !in noReviewNeeded || pendingInput)) {
+                if (outcome == StepOutcome.APPLIED) {
                     beginReview(job, beforeFirstStep = false)
                 } else finishStep(job, outcome)
             }
@@ -121,7 +123,7 @@ class ClassifiedStepRunner internal constructor(
         }
         job.timer?.close()
         job.timer = scheduler.after(remaining) { if (batch === job) reviewFailed(job) }
-        val reading = runCatching(review).getOrElse { failure ->
+        val reading = runCatching { review(runner::canRead) }.getOrElse { failure ->
             CompletableFuture<ReviewPage?>().apply { completeExceptionally(failure) }
         }
         reading.whenComplete { evidence, failure -> scheduler.dispatch {
@@ -204,6 +206,5 @@ class ClassifiedStepRunner internal constructor(
         const val REVIEW_WINDOW_MS = 2500L
         const val RETRY_MS = 50L
         val ownerInput = setOf(PauseReason.TOUCH, PauseReason.KEY, PauseReason.KEYBOARD)
-        val noReviewNeeded = setOf(StepKind.SCROLL, StepKind.DOWNLOAD)
     }
 }
