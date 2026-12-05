@@ -24,7 +24,12 @@ import java.util.Properties
 internal object A5B11InteropTest {
     private const val NOW = 1_700_000_000L
     private const val SIGNATURE_ALGORITHM = "SHA256withECDSA"
+    private const val APPROVAL_KEY_ID = "approval-a5-fixture"
     private val base64 = Base64.getEncoder()
+    private val approvalKey = KeyPairGenerator.getInstance("EC").run {
+        initialize(ECGenParameterSpec("secp256r1"))
+        generateKeyPair()
+    }
 
     fun run() {
         val vector = Properties().apply {
@@ -36,7 +41,8 @@ internal object A5B11InteropTest {
         val publicKey = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(publicBytes)) as ECPublicKey
         val keyId = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(publicBytes))
 
-        val defaults = RuleDefaults.bundled()
+        val legacy = checkNotNull(A5B11InteropTest::class.java.getResource("/site-rules-v1.fixture.yaml")).readText()
+        val defaults = RuleDefaults.parse(legacy)
         val request = RuleRequest(
             "owner-a5-fixture", "phone-a5-fixture", "session-a5-fixture", "a".repeat(64),
             checkNotNull(Origin.parse("https://general.fixture.invalid")), ActionClass.READ, Preset.STANDARD,
@@ -47,10 +53,20 @@ internal object A5B11InteropTest {
         check(statement.signingBytes().contentEquals(expectedStatement)) { "The A5 and B11 canonical statements must agree" }
         check(verifies(publicKey, expectedStatement, signature)) { "The shared golden signature must verify" }
 
-        val authority = checkNotNull(PhoneAuthority.fromPinnedKey(request.ownerId, request.phoneId, statement.keyId, publicBytes))
-        val proof = SignedRelaxation(statement, base64.encodeToString(signature))
+        val authority = checkNotNull(PhoneAuthority.fromPinnedKey(request.ownerId, request.phoneId, statement.keyId, publicBytes)
+            ?.withPinnedPasskey(APPROVAL_KEY_ID, approvalKey.public.encoded))
+        val legacyProof = SignedRelaxation(statement, base64.encodeToString(signature))
+        val proof = withApproval(legacyProof)
         val engine = RuleEngine(defaults, authority, at(NOW))
         check(engine.evaluate(request) == Decision.SESSION_ONLY)
+        check(engine.evaluate(request, relaxation = legacyProof) == Decision.BLOCKED)
+        check(RuleEngine(RuleDefaults.bundled(), authority, at(NOW)).evaluate(request, relaxation = proof) == Decision.BLOCKED)
+        for (action in listOf(ActionClass.DELETE, ActionClass.ACCOUNT_CHANGE, ActionClass.SECRET_FILL_CODE,
+            ActionClass.SECRET_FILL_PASSWORD)
+        ) {
+            val result = RuleEngine(defaults, passkeyEnabled = true).evaluateStep(request.copy(action = action), "Step".toByteArray())
+            check(result.decision == Decision.BLOCKED)
+        }
         repeat(2) {
             check(engine.evaluate(request, relaxation = proof) == Decision.ALLOW) {
                 "Golden proof must elevate the runtime decision"
@@ -62,7 +78,8 @@ internal object A5B11InteropTest {
         for ((time, expected) in listOf(
             statement.issuedAtEpochSecond - 1 to Decision.BLOCKED,
             statement.issuedAtEpochSecond to Decision.ALLOW,
-            statement.expiresAtEpochSecond - 1 to Decision.ALLOW,
+            statement.issuedAtEpochSecond + 59 to Decision.ALLOW,
+            statement.issuedAtEpochSecond + 60 to Decision.BLOCKED,
             statement.expiresAtEpochSecond to Decision.BLOCKED,
         )) {
             check(RuleEngine(defaults, authority, at(time)).evaluate(request, relaxation = proof) == expected)
@@ -73,7 +90,8 @@ internal object A5B11InteropTest {
             generateKeyPair()
         }
         val syntheticAuthority = checkNotNull(
-            PhoneAuthority.fromPinnedKey(request.ownerId, request.phoneId, statement.keyId, syntheticKey.public.encoded),
+            PhoneAuthority.fromPinnedKey(request.ownerId, request.phoneId, statement.keyId, syntheticKey.public.encoded)
+                ?.withPinnedPasskey(APPROVAL_KEY_ID, approvalKey.public.encoded),
         )
         val syntheticEngine = RuleEngine(defaults, syntheticAuthority, at(NOW))
         check(syntheticEngine.evaluate(request, relaxation = proof) == Decision.BLOCKED) {
@@ -248,12 +266,20 @@ internal object A5B11InteropTest {
         key: PrivateKey,
         bytes: ByteArray = statement.signingBytes(),
     ): SignedRelaxation {
+        return withApproval(SignedRelaxation(statement, signBytes(key, bytes)))
+    }
+
+    private fun withApproval(proof: SignedRelaxation): SignedRelaxation = proof.copy(
+        passkeySignatureBase64 = signBytes(approvalKey.private, proof.statement.approvalSigningBytes(APPROVAL_KEY_ID)),
+    )
+
+    private fun signBytes(key: PrivateKey, bytes: ByteArray): String {
         val signature = Signature.getInstance(SIGNATURE_ALGORITHM).run {
             initSign(key)
             update(bytes)
             sign()
         }
-        return SignedRelaxation(statement, base64.encodeToString(signature))
+        return base64.encodeToString(signature)
     }
 
     private fun at(epochSecond: Long): Clock = Clock.fixed(Instant.ofEpochSecond(epochSecond), ZoneOffset.UTC)
