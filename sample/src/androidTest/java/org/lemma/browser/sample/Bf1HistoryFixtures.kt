@@ -15,7 +15,8 @@ import junit.framework.Assert.assertTrue
 
 object Bf1HistoryFixtures {
     @JvmStatic fun runDaoTests(context: Context) {
-        Room.inMemoryDatabaseBuilder(context, HistoryDatabase::class.java).build().use { db ->
+        val db = Room.inMemoryDatabaseBuilder(context, HistoryDatabase::class.java).build()
+        try {
             val dao = db.history()
             val orchid = "https://garden.example.invalid/orchid"
             val lily = "https://garden.example.invalid/lily"
@@ -38,6 +39,8 @@ object Bf1HistoryFixtures {
             assertEquals(orchid, dao.bookmarks("", 20).single().address)
             dao.removeBookmark(orchid)
             assertTrue(dao.bookmarks("", 20).isEmpty())
+        } finally {
+            db.close()
         }
     }
 
