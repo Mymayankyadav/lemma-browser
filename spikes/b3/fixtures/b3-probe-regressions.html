@@ -1,0 +1,97 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>B3 probe regressions</title>
+<style>
+  body { margin: 8px; font: 16px sans-serif; }
+  h1 { margin: 0 0 8px; font-size: 1.15rem; }
+  label { display: block; margin-bottom: 8px; }
+  input, select, button { box-sizing: border-box; min-height: 32px; font: inherit; }
+  input, select { display: block; width: min(100%, 240px); }
+</style>
+<h1>B3 probe regressions</h1>
+<label>Revealed field <input id="revealed-editor" type="text" autocomplete="current-password"></label>
+<label>Changing editor <input id="changing-editor" type="text" autocomplete="off"></label>
+<label>Truncated text <input id="truncated-text" type="text" autocomplete="off"></label>
+<label>Reverted dropdown
+  <select id="reverted-dropdown">
+    <option value="blue">Dropdown blue</option>
+    <option value="green">Dropdown green</option>
+  </select>
+</label>
+<button id="mixed-target" type="button">Touch counter</button>
+<label>Username <input id="account-entry" type="text"></label>
+<script>
+  const shownPassword = document.getElementById('revealed-editor');
+  const username = document.getElementById('account-entry');
+  const editor = document.getElementById('changing-editor');
+  const truncated = document.getElementById('truncated-text');
+  const dropdown = document.getElementById('reverted-dropdown');
+  const mixedTarget = document.getElementById('mixed-target');
+  let shownPasswordInputEvents = 0;
+  let usernameInputEvents = 0;
+  let editorInputEvents = 0;
+  let truncatedInputEvents = 0;
+  let truncatedTrusted = 0;
+  let truncatedClicks = 0;
+  let dropdownChanges = 0;
+  let dropdownTrusted = 0;
+  let mixedClicks = 0;
+  let mixedTrusted = 0;
+
+  function report() {
+    document.title = 'B3:' + JSON.stringify({
+      editorType: editor.type,
+      editorFocused: document.activeElement === editor,
+      editorInputEvents, shownPasswordInputEvents, usernameInputEvents,
+      truncatedValue: truncated.value, truncatedInputEvents, truncatedTrusted, truncatedClicks,
+      truncatedFocused: document.activeElement === truncated,
+      dropdown: dropdown.value, dropdownChanges, dropdownTrusted, mixedClicks, mixedTrusted
+    });
+  }
+
+  shownPassword.addEventListener('input', () => {
+    shownPasswordInputEvents++;
+    report();
+  });
+  username.addEventListener('input', () => {
+    usernameInputEvents++;
+    report();
+  });
+  function changeEditorToUrl() {
+    editor.type = 'url';
+    report();
+  }
+  editor.addEventListener('click', changeEditorToUrl);
+  editor.addEventListener('focus', () => setTimeout(changeEditorToUrl, 100), {once: true});
+  editor.addEventListener('input', () => {
+    editorInputEvents++;
+    report();
+  });
+  // A tap can focus the field without delivering a click to the editor's listener.
+  document.addEventListener('click', event => {
+    if (event.target === truncated) event.stopPropagation();
+  }, true);
+  truncated.addEventListener('click', () => truncatedClicks++);
+  truncated.addEventListener('input', event => {
+    truncated.value = truncated.value.slice(0, 'sample'.length);
+    truncatedInputEvents++;
+    truncatedTrusted += Number(event.isTrusted);
+    report();
+  });
+  dropdown.addEventListener('change', event => {
+    dropdown.value = 'blue';
+    dropdownChanges++;
+    dropdownTrusted += Number(event.isTrusted);
+    report();
+  });
+  mixedTarget.addEventListener('click', event => {
+    mixedClicks++;
+    mixedTrusted += Number(event.isTrusted);
+    report();
+  });
+  report();
+</script>
