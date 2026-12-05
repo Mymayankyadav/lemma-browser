@@ -21,6 +21,8 @@ android {
         testInstrumentationRunnerArguments class: 'org.lemma.browser.sample.FixtureTest'
     }
     buildFeatures { compose true }
+    sourceSets.androidTest.java.srcDir(rootProject.file('spikes/b1/androidTest'))
+    sourceSets.androidTest.assets.srcDir(rootProject.file('spikes/b1/fixtures'))
     sourceSets.androidTest.java.srcDir(rootProject.file('spikes/b3/androidTest'))
     sourceSets.test.resources.srcDir('src/main/res/xml')
     compileOptions {

@@ -18,6 +18,30 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         super(MainActivity.class);
     }
 
+    public void testB1PassiveLifecycleFixture() {
+        B1LifecycleFixture.run(getActivity(), getInstrumentation());
+    }
+
+    public void testB1LockedScreenObservationRequiresDisplayOff() {
+        B1RegressionFixtures.checkLockedScreenObservation();
+    }
+
+    public void testB1LockedWindowDeadlinesAndProgress() {
+        B1LockWindowFixtures.checkObservation();
+    }
+
+    public void testB1OwnTaskRefusalAndStop() {
+        B1RegressionFixtures.checkTaskOutcomes(getInstrumentation());
+    }
+
+    public void testB1VanishedOwnedTaskLookupAndReturn() {
+        B1RegressionFixtures.checkVanishedTask(getInstrumentation());
+    }
+
+    public void testB1StopClosesAnIncompleteLoopbackRequest() {
+        B1RegressionFixtures.checkIncompleteRequest();
+    }
+
     public void testB3OwnedViewInput() {
         B3InputFixture.run(getActivity(), getInstrumentation());
     }

@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// The ordinary sample and kit do not include or package the spike.
+gradle.settingsEvaluated { settings ->
+    settings.include ':b4'
+    settings.project(':b4').projectDir = new File(settings.rootDir, 'spikes/b4')
+}

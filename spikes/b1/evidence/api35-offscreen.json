@@ -1,0 +1,472 @@
+{
+  "sourceRevision": "4fcd68f8b6d965192796c9a926f209299d297acf",
+  "environment": "Android 15 AOSP x86_64 emulator using TCG software emulation",
+  "runner": "android.test.InstrumentationTestRunner (adb shell am instrument -w -r --no-window-animation)",
+  "automated": {
+    "tests": [
+      "testB1LockedScreenObservationRequiresDisplayOff",
+      "testB1LockedWindowDeadlinesAndProgress",
+      "testB1OwnTaskRefusalAndStop",
+      "testB1PassiveLifecycleFixture",
+      "testB1StopClosesAnIncompleteLoopbackRequest",
+      "testB1VanishedOwnedTaskLookupAndReturn",
+      "testGuestReachesReadyFixtureAndGeckoLoadsTitle"
+    ],
+    "result": {
+      "sdk": 35,
+      "release": "15",
+      "model": "Android SDK built for x86_64",
+      "abi": "x86_64",
+      "gecko": "145.0.20251124145406",
+      "background": "observed-and-returned",
+      "ownerLock": "not-attempted",
+      "stopSource": "button",
+      "activityAndSessionClosed": true,
+      "offscreenSurfaceClosed": true,
+      "loopbackClosed": true,
+      "measurements": [
+        {
+          "phase": "foreground-attached",
+          "start": {
+            "elapsedMs": 39879,
+            "page": {
+              "ms": 19,
+              "ticks": 0,
+              "frames": 0,
+              "visibility": "visible",
+              "visibilityChanges": 0,
+              "expired": false,
+              "lastTimerPageMs": null
+            },
+            "reports": 1,
+            "lastTimerAdvanceElapsedMs": null,
+            "offscreen": null,
+            "native": {
+              "lifecycle": "RESUMED",
+              "focus": true,
+              "windowVisible": true,
+              "viewAttached": true,
+              "sessionAttached": true,
+              "sessionOpen": true,
+              "notificationsEnabled": false,
+              "contentPaints": 1,
+              "paintResets": 0,
+              "interactive": true,
+              "locked": false,
+              "displayState": 2
+            }
+          },
+          "end": {
+            "elapsedMs": 42522,
+            "page": {
+              "ms": 2647,
+              "ticks": 5,
+              "frames": 9,
+              "visibility": "visible",
+              "visibilityChanges": 0,
+              "expired": false,
+              "lastTimerPageMs": 2647
+            },
+            "reports": 6,
+            "lastTimerAdvanceElapsedMs": 42389,
+            "offscreen": null,
+            "native": {
+              "lifecycle": "RESUMED",
+              "focus": true,
+              "windowVisible": true,
+              "viewAttached": true,
+              "sessionAttached": true,
+              "sessionOpen": true,
+              "notificationsEnabled": false,
+              "contentPaints": 6,
+              "paintResets": 0,
+              "interactive": true,
+              "locked": false,
+              "displayState": 2
+            }
+          }
+        },
+        {
+          "phase": "foreground-offscreen",
+          "start": {
+            "elapsedMs": 43951,
+            "page": {
+              "ms": 4301,
+              "ticks": 7,
+              "frames": 13,
+              "visibility": "visible",
+              "visibilityChanges": 2,
+              "expired": false,
+              "lastTimerPageMs": 4280
+            },
+            "reports": 9,
+            "lastTimerAdvanceElapsedMs": 43921,
+            "offscreen": {
+              "deliveredFrames": 1,
+              "fixtureColoredFrames": 1,
+              "lastFrameElapsedMs": 43244
+            },
+            "native": {
+              "lifecycle": "RESUMED",
+              "focus": true,
+              "windowVisible": true,
+              "viewAttached": true,
+              "sessionAttached": false,
+              "sessionOpen": true,
+              "notificationsEnabled": false,
+              "contentPaints": 8,
+              "paintResets": 0,
+              "interactive": true,
+              "locked": false,
+              "displayState": 2
+            }
+          },
+          "end": {
+            "elapsedMs": 46529,
+            "page": {
+              "ms": 6736,
+              "ticks": 11,
+              "frames": 17,
+              "visibility": "visible",
+              "visibilityChanges": 2,
+              "expired": false,
+              "lastTimerPageMs": 6735
+            },
+            "reports": 13,
+            "lastTimerAdvanceElapsedMs": 46408,
+            "offscreen": {
+              "deliveredFrames": 5,
+              "fixtureColoredFrames": 5,
+              "lastFrameElapsedMs": 45499
+            },
+            "native": {
+              "lifecycle": "RESUMED",
+              "focus": true,
+              "windowVisible": true,
+              "viewAttached": true,
+              "sessionAttached": false,
+              "sessionOpen": true,
+              "notificationsEnabled": false,
+              "contentPaints": 12,
+              "paintResets": 0,
+              "interactive": true,
+              "locked": false,
+              "displayState": 2
+            }
+          }
+        },
+        {
+          "phase": "reattached-report-observed",
+          "state": {
+            "elapsedMs": 47077,
+            "page": {
+              "ms": 7239,
+              "ticks": 13,
+              "frames": 18,
+              "visibility": "visible",
+              "visibilityChanges": 2,
+              "expired": false,
+              "lastTimerPageMs": 7239
+            },
+            "reports": 15,
+            "lastTimerAdvanceElapsedMs": 46988,
+            "offscreen": null,
+            "native": {
+              "lifecycle": "RESUMED",
+              "focus": true,
+              "windowVisible": true,
+              "viewAttached": true,
+              "sessionAttached": true,
+              "sessionOpen": true,
+              "notificationsEnabled": false,
+              "contentPaints": 13,
+              "paintResets": 0,
+              "interactive": true,
+              "locked": false,
+              "displayState": 2
+            }
+          }
+        },
+        {
+          "phase": "background-owned-task",
+          "start": {
+            "elapsedMs": 51051,
+            "page": {
+              "ms": 9667,
+              "ticks": 20,
+              "frames": 23,
+              "visibility": "visible",
+              "visibilityChanges": 2,
+              "expired": false,
+              "lastTimerPageMs": 9667
+            },
+            "reports": 22,
+            "lastTimerAdvanceElapsedMs": 50979,
+            "offscreen": null,
+            "native": {
+              "lifecycle": "STARTED",
+              "focus": false,
+              "windowVisible": true,
+              "viewAttached": true,
+              "sessionAttached": true,
+              "sessionOpen": true,
+              "notificationsEnabled": false,
+              "contentPaints": 16,
+              "paintResets": 0,
+              "interactive": true,
+              "locked": false,
+              "displayState": 2
+            }
+          },
+          "end": {
+            "elapsedMs": 53611,
+            "page": {
+              "ms": 11856,
+              "ticks": 27,
+              "frames": 25,
+              "visibility": "hidden",
+              "visibilityChanges": 3,
+              "expired": false,
+              "lastTimerPageMs": 11752
+            },
+            "reports": 30,
+            "lastTimerAdvanceElapsedMs": 51926,
+            "offscreen": null,
+            "native": {
+              "lifecycle": "CREATED",
+              "focus": false,
+              "windowVisible": false,
+              "viewAttached": true,
+              "sessionAttached": true,
+              "sessionOpen": true,
+              "notificationsEnabled": false,
+              "contentPaints": 16,
+              "paintResets": 0,
+              "interactive": true,
+              "locked": false,
+              "displayState": 2
+            }
+          }
+        },
+        {
+          "phase": "returned-report-observed",
+          "state": {
+            "elapsedMs": 56627,
+            "page": {
+              "ms": 16419,
+              "ticks": 30,
+              "frames": 28,
+              "visibility": "visible",
+              "visibilityChanges": 4,
+              "expired": false,
+              "lastTimerPageMs": 16419
+            },
+            "reports": 33,
+            "lastTimerAdvanceElapsedMs": 56349,
+            "offscreen": null,
+            "native": {
+              "lifecycle": "RESUMED",
+              "focus": true,
+              "windowVisible": true,
+              "viewAttached": true,
+              "sessionAttached": true,
+              "sessionOpen": true,
+              "notificationsEnabled": false,
+              "contentPaints": 16,
+              "paintResets": 0,
+              "interactive": true,
+              "locked": false,
+              "displayState": 2
+            }
+          }
+        }
+      ]
+    }
+  },
+  "ownerModeWithoutLock": {
+    "tests": [
+      "testB1LockedScreenFixture"
+    ],
+    "result": {
+      "sdk": 35,
+      "release": "15",
+      "model": "Android SDK built for x86_64",
+      "abi": "x86_64",
+      "gecko": "145.0.20251124145406",
+      "background": "not-attempted",
+      "ownerLock": "not-observed",
+      "stopSource": "button",
+      "activityAndSessionClosed": true,
+      "offscreenSurfaceClosed": true,
+      "loopbackClosed": true,
+      "measurements": [
+        {
+          "phase": "foreground-attached",
+          "start": {
+            "elapsedMs": 38834,
+            "page": {
+              "ms": 95,
+              "ticks": 0,
+              "frames": 0,
+              "visibility": "visible",
+              "visibilityChanges": 0,
+              "expired": false,
+              "lastTimerPageMs": null
+            },
+            "reports": 1,
+            "lastTimerAdvanceElapsedMs": null,
+            "offscreen": null,
+            "native": {
+              "lifecycle": "RESUMED",
+              "focus": true,
+              "windowVisible": true,
+              "viewAttached": true,
+              "sessionAttached": true,
+              "sessionOpen": true,
+              "notificationsEnabled": false,
+              "contentPaints": 1,
+              "paintResets": 0,
+              "interactive": true,
+              "locked": false,
+              "displayState": 2
+            }
+          },
+          "end": {
+            "elapsedMs": 41400,
+            "page": {
+              "ms": 3170,
+              "ticks": 3,
+              "frames": 7,
+              "visibility": "visible",
+              "visibilityChanges": 0,
+              "expired": false,
+              "lastTimerPageMs": 3170
+            },
+            "reports": 4,
+            "lastTimerAdvanceElapsedMs": 41325,
+            "offscreen": null,
+            "native": {
+              "lifecycle": "RESUMED",
+              "focus": true,
+              "windowVisible": true,
+              "viewAttached": true,
+              "sessionAttached": true,
+              "sessionOpen": true,
+              "notificationsEnabled": false,
+              "contentPaints": 5,
+              "paintResets": 0,
+              "interactive": true,
+              "locked": false,
+              "displayState": 2
+            }
+          }
+        },
+        {
+          "phase": "foreground-offscreen",
+          "start": {
+            "elapsedMs": 42390,
+            "page": {
+              "ms": 3430,
+              "ticks": 4,
+              "frames": 9,
+              "visibility": "visible",
+              "visibilityChanges": 0,
+              "expired": false,
+              "lastTimerPageMs": 3430
+            },
+            "reports": 5,
+            "lastTimerAdvanceElapsedMs": 41802,
+            "offscreen": {
+              "deliveredFrames": 2,
+              "fixtureColoredFrames": 2,
+              "lastFrameElapsedMs": 42275
+            },
+            "native": {
+              "lifecycle": "RESUMED",
+              "focus": true,
+              "windowVisible": true,
+              "viewAttached": true,
+              "sessionAttached": false,
+              "sessionOpen": true,
+              "notificationsEnabled": false,
+              "contentPaints": 6,
+              "paintResets": 0,
+              "interactive": true,
+              "locked": false,
+              "displayState": 2
+            }
+          },
+          "end": {
+            "elapsedMs": 44931,
+            "page": {
+              "ms": 6287,
+              "ticks": 8,
+              "frames": 16,
+              "visibility": "visible",
+              "visibilityChanges": 0,
+              "expired": false,
+              "lastTimerPageMs": 6287
+            },
+            "reports": 9,
+            "lastTimerAdvanceElapsedMs": 44422,
+            "offscreen": {
+              "deliveredFrames": 7,
+              "fixtureColoredFrames": 7,
+              "lastFrameElapsedMs": 44783
+            },
+            "native": {
+              "lifecycle": "RESUMED",
+              "focus": true,
+              "windowVisible": true,
+              "viewAttached": true,
+              "sessionAttached": false,
+              "sessionOpen": true,
+              "notificationsEnabled": false,
+              "contentPaints": 11,
+              "paintResets": 0,
+              "interactive": true,
+              "locked": false,
+              "displayState": 2
+            }
+          }
+        },
+        {
+          "phase": "owner-lock-not-observed",
+          "state": {
+            "elapsedMs": 75074,
+            "page": {
+              "ms": 37030,
+              "ticks": 120,
+              "frames": 907,
+              "visibility": "visible",
+              "visibilityChanges": 0,
+              "expired": false,
+              "lastTimerPageMs": 37030
+            },
+            "reports": 121,
+            "lastTimerAdvanceElapsedMs": 75045,
+            "offscreen": {
+              "deliveredFrames": 112,
+              "fixtureColoredFrames": 112,
+              "lastFrameElapsedMs": 74765
+            },
+            "native": {
+              "lifecycle": "RESUMED",
+              "focus": true,
+              "windowVisible": true,
+              "viewAttached": true,
+              "sessionAttached": false,
+              "sessionOpen": true,
+              "notificationsEnabled": false,
+              "contentPaints": 119,
+              "paintResets": 0,
+              "interactive": true,
+              "locked": false,
+              "displayState": 2
+            }
+          }
+        }
+      ]
+    }
+  }
+}
