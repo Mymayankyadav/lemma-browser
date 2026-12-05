@@ -7,17 +7,34 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.io.File
 
+/** Accepts an ownership change on the main thread that serializes configurations. */
+internal class AuditCheckpoint(private val journal: NativeAuditJournal) {
+    var route = journal.checkpoint()
+        private set
+
+    fun accept(preparedRevision: String, currentRevision: Long, candidate: String): Boolean {
+        if (preparedRevision != currentRevision.toString()) return false
+        if (route != candidate) {
+            journal.acceptRoute(candidate)
+            route = candidate
+        }
+        return true
+    }
+}
+
 /** App-private denial outbox. Each row belongs to the stable route that created it. */
 internal class NativeAuditJournal(context: Context, name: String) : SQLiteOpenHelper(
-    context.applicationContext, File(context.noBackupFilesDir, name).absolutePath, null, 2,
+    context.applicationContext, File(context.noBackupFilesDir, name).absolutePath, null, 3,
 ) {
     override fun onCreate(db: SQLiteDatabase) {
         createOutbox(db)
+        createCheckpoint(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         // Legacy rows lack an owner route. Retain them without assigning them to a new caller.
-        if (oldVersion == 1 && newVersion == 2) createOutbox(db) else error("Unknown audit journal version")
+        if (oldVersion < 2) createOutbox(db)
+        if (oldVersion < 3) createCheckpoint(db)
     }
 
     private fun createOutbox(db: SQLiteDatabase) {
@@ -25,6 +42,18 @@ internal class NativeAuditJournal(context: Context, name: String) : SQLiteOpenHe
             "epoch TEXT NOT NULL, request_id TEXT NOT NULL, method TEXT, source TEXT NOT NULL, " +
             "initiator TEXT, destination TEXT, reason TEXT NOT NULL, elapsed INTEGER NOT NULL, UNIQUE (route, request_id))")
         db.execSQL("CREATE INDEX audit_outbox_route ON audit_outbox (route, id)")
+    }
+
+    private fun createCheckpoint(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE audit_checkpoint (id INTEGER PRIMARY KEY, route TEXT NOT NULL)")
+    }
+
+    fun checkpoint(): String? = readableDatabase.rawQuery("SELECT route FROM audit_checkpoint WHERE id = 1", null).use {
+        if (it.moveToFirst()) it.getString(0) else null
+    }
+
+    fun acceptRoute(route: String) {
+        writableDatabase.execSQL("INSERT OR REPLACE INTO audit_checkpoint (id, route) VALUES (1, ?)", arrayOf(route))
     }
 
     fun append(route: String, decision: NetworkDecision) {

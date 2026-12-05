@@ -6,7 +6,6 @@ const CANCEL = Object.freeze({ cancel: true });
 const ALLOW = Object.freeze({ cancel: false });
 const OFFLINE = Object.freeze({ mode: 'stopped', epoch: '0' });
 const AUDIT_PREFIX = 'pending-audit:';
-const LAST_AUDIT_ROUTE = 'last-audit-route';
 const validAuditRoute = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(value);
 const GATEWAYS = [
   'razorpay.com', 'payu.in', 'payu.com', 'cashfree.com', 'juspay.in', 'juspay.com',
@@ -83,7 +82,6 @@ export function installGuard(api, {
   let lastAuditRoute;
   let resolveStartupRoute;
   const startupRoute = new Promise(resolve => { resolveStartupRoute = resolve; });
-  let routeWrite = startupRoute;
   const documents = new Map();
   const auditStorage = api.storage.local;
   const auditGeneration = Array.from(crypto.getRandomValues(new Uint8Array(16)),
@@ -133,9 +131,6 @@ export function installGuard(api, {
       if (!restoredAudits) {
         try {
           const saved = await auditStorage.get(null);
-          const original = validAuditRoute(saved[LAST_AUDIT_ROUTE]) ? saved[LAST_AUDIT_ROUTE] : undefined;
-          if (!lastAuditRoute) lastAuditRoute = original;
-          resolveStartupRoute(original);
           for (const [key, event] of Object.entries(saved)) {
             if (key.startsWith(AUDIT_PREFIX) && validAuditRoute(event?.auditRoute) && !immediateAudits.has(key)) {
               auditBacklog.set(key, { event, saved: true });
@@ -174,8 +169,7 @@ export function installGuard(api, {
   }
 
   async function reportDenial(event) {
-    // A request arriving during listener startup belongs to the profile snapshot,
-    // even if a different caller configures the guard before that read completes.
+    // Requests during listener startup belong to the last route accepted by native.
     if (!event.auditRoute) event.auditRoute = await startupRoute;
     const key = AUDIT_PREFIX + event.auditId;
     immediateAudits.add(key);
@@ -324,7 +318,7 @@ export function installGuard(api, {
       retry(connect);
       return;
     }
-    const connection = { port, scope: { mode: 'stopped', epoch: '0', abort: new AbortController() } };
+    const connection = { port, configurationEpoch: 0, scope: { ...OFFLINE, abort: new AbortController() } };
     active = connection;
     const disconnect = () => {
       if (active !== connection) return;
@@ -333,36 +327,52 @@ export function installGuard(api, {
       retry(connect);
     };
     port.onDisconnect.addListener(disconnect);
-    port.onMessage.addListener(message => {
-      if (active !== connection || message?.type !== 'configure' ||
-          !validAuditRoute(message.auditRoute) ||
-          !/^[1-9][0-9]{0,14}$/.test(message.epoch) ||
-          Number(message.epoch) <= Number(connection.scope.epoch)) return;
-      connection.scope.abort.abort();
+    const send = message => {
       try {
-        connection.scope = { ...normalizePolicy(message), abort: new AbortController() };
-      } catch {
-        connection.scope = { ...OFFLINE, epoch: message.epoch, abort: new AbortController() };
-        return;
-      }
-      try {
-        if (lastAuditRoute !== message.auditRoute) {
-          lastAuditRoute = message.auditRoute;
-          // Capture startup attribution before replacing it, and persist changes in port order.
-          routeWrite = routeWrite.then(() => auditStorage.set({ [LAST_AUDIT_ROUTE]: message.auditRoute })).catch(() => {});
-        }
-        port.postMessage({ type: 'configured', epoch: message.epoch });
-        void drainAudits();
+        port.postMessage(message);
       } catch {
         disconnect();
       }
+    };
+    port.onMessage.addListener(message => {
+      if (active !== connection || !message) return;
+      if (message.type === 'audit-startup' && !connection.registered) {
+        connection.registered = true;
+        lastAuditRoute = validAuditRoute(message.auditRoute) ? message.auditRoute : undefined;
+        resolveStartupRoute?.(lastAuditRoute);
+        resolveStartupRoute = undefined;
+        return;
+      }
+      if (!connection.registered) return;
+      if (message.type === 'activate') {
+        const policy = connection.prepared;
+        if (!policy || policy.epoch !== message.epoch) return;
+        connection.prepared = undefined;
+        lastAuditRoute = policy.auditRoute;
+        connection.scope = { ...policy, abort: new AbortController() };
+        send({ type: 'configured', epoch: policy.epoch });
+        void drainAudits();
+        return;
+      }
+      if (message.type !== 'configure' || !validAuditRoute(message.auditRoute) ||
+          !/^[1-9][0-9]{0,14}$/.test(message.epoch) ||
+          Number(message.epoch) <= connection.configurationEpoch) return;
+      connection.configurationEpoch = Number(message.epoch);
+      connection.prepared = undefined;
+      connection.scope.abort.abort();
+      connection.scope = {
+        mode: 'stopped', epoch: connection.scope.epoch, auditRoute: connection.scope.auditRoute,
+        abort: new AbortController(),
+      };
+      try {
+        connection.prepared = normalizePolicy(message);
+      } catch {
+        return;
+      }
+      send({ type: 'prepared', epoch: message.epoch });
     });
-    try {
-      port.postMessage({ type: 'listener-registered' });
-      void drainAudits();
-    } catch {
-      disconnect();
-    }
+    send({ type: 'listener-registered' });
+    void drainAudits();
   }
 
   void drainAudits();
