@@ -24,11 +24,19 @@ internal fun addressBarInput(raw: String): AddressBarInput {
     }
     val addressLike = text.none(Char::isWhitespace) && schemePrefix.containsMatchIn(text)
     if (addressLike || forbiddenScheme.containsMatchIn(text) ||
-        text.any { it.isISOControl() && it !in "\r\n\t" } || text.length > 2000
+        text.any { it.isISOControl() && it !in "\r\n\t" } || text.length > 2000 || containsCredentialAddress(text)
     ) {
         return AddressBarInput.Invalid
     }
     return AddressBarInput.Ask(text)
+}
+
+private fun containsCredentialAddress(text: String): Boolean = text.splitToSequence(wordSeparator).any { word ->
+    val token = word.trimStart('(', '[', '{', '<', '"', '\'')
+    val scheme = schemePrefix.find(token)?.value.orEmpty()
+    val authority = token.drop(scheme.length).removePrefix("//").takeWhile { it !in "/?#" }
+    val userInfo = authority.substringBefore('@', missingDelimiterValue = "")
+    userInfo.isNotEmpty() && (scheme.isNotEmpty() || ':' in userInfo || userInfo.contains("%3a", ignoreCase = true))
 }
 
 internal enum class AskProvider(private val entryPoint: String) {
@@ -41,3 +49,4 @@ internal enum class AskProvider(private val entryPoint: String) {
 
 private val forbiddenScheme = Regex("^(about|blob|content|data|file|intent|javascript|mailto|sms|tel):", RegexOption.IGNORE_CASE)
 private val schemePrefix = Regex("^[a-z][a-z0-9+.-]*://", RegexOption.IGNORE_CASE)
+private val wordSeparator = Regex("[\\s\\p{Z}]+")

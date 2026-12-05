@@ -58,7 +58,7 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
     fun send(question: String, accepted: () -> Unit) {
         val current = attachment ?: return
         if (busy || current.answers == null) return
-        val event = ownerMessage(current.chat.sessionId, AddressBarInput.Ask(question)) ?: return
+        val event = ownerMessage(current.chat.sessionId, addressBarInput(question)) ?: return
         busy = true
         val request = ++version
         view.showStatus(R.string.ask_waiting)

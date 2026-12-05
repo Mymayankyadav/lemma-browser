@@ -17,7 +17,25 @@ class AskRoutingTest {
         assertEquals(AddressBarInput.Ask("Orchids"), addressBarInput("Orchids"))
         assertEquals(AddressBarInput.Ask("When do orchids bloom?"), addressBarInput("When do orchids bloom?"))
         assertEquals(AddressBarInput.Ask("What is on https://example.invalid?"), addressBarInput("What is on https://example.invalid?"))
+        assertEquals(AddressBarInput.Ask("What is an alias for owner@example.invalid?"),
+            addressBarInput("What is an alias for owner@example.invalid?"))
         assertEquals(AddressBarInput.Empty, addressBarInput(" \t"))
+    }
+
+    @Test fun urlsContainingCredentialsCannotBecomeQuestions() {
+        val inputs = listOf(
+            "sample-user:sample-pass@example.invalid",
+            "sample-user%3Asample-pass@example.invalid",
+            "//sample-user:sample-pass@example.invalid",
+            "https://sample-user:sample-pass@example.invalid/",
+            "What about (https://sample-user:sample-pass@example.invalid/)?",
+            "What about https://sample-user@example.invalid/?",
+        )
+        for (input in inputs) {
+            val route = addressBarInput(input)
+            assertEquals(AddressBarInput.Invalid, route)
+            assertNull(ownerMessage("fixture-chat", route))
+        }
     }
 
     @Test fun malformedAndUnsafeAddressesAreNotOfferedToAProvider() {
