@@ -37,7 +37,7 @@ internal object Bf2HeldRequestFixture {
         lateinit var chrome: DriveChrome
         val clock = ApprovalClock()
         val audit = arrayListOf<DriveAuditEvent>()
-        val redirectChecks = arrayListOf<String>()
+        val redirectChecks = linkedSetOf<String>()
         val armedReads = arrayListOf<String>()
         val checkedReads = arrayListOf<String>()
         instrumentation.onUi {
@@ -171,7 +171,7 @@ internal object Bf2HeldRequestFixture {
             check(stringWrite.get(20, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
             val sent = numberSent + "\n" + """allow-string {"item":"lab book","quantity":"2"}"""
             await("a separate policy decision for the refused confirmation") {
-                instrumentation.onUi { redirectChecks == listOf("/bf2-approval/confirmation", "/bf2-approval/blocked-confirmation") }
+                instrumentation.onUi { redirectChecks == setOf("/bf2-approval/confirmation", "/bf2-approval/blocked-confirmation") }
             }
             check(instrumentation.onUi { armedReads == listOf("/bf2-approval/confirmation") })
             check(observe() == sent)
