@@ -44,7 +44,7 @@ const lemmaPageMap = (() => {
         element.matches('script, style, template, noscript, head')) return true;
     if (!pixels && (element.hidden || element.getAttribute('aria-hidden')?.toLowerCase() === 'true' ||
         element.hasAttribute('inert'))) return true;
-    const style = element.ownerDocument.defaultView.getComputedStyle(element);
+    const style = pagePrivacy.ownerDocument(element).defaultView.getComputedStyle(element);
     const noPaint = style.display === 'none' || style.opacity === '0' || style.contentVisibility === 'hidden';
     // A clipped element, ARIA-hidden element, or visible override under visibility:hidden
     // can still paint pixels. Screenshot masking errs on the side of covering its bounds.
@@ -158,9 +158,9 @@ const lemmaPageMap = (() => {
     if (node.nodeType === Node.ELEMENT_NODE) return node.getBoundingClientRect();
     const parent = parentOf(node);
     if (!parent) return null;
-    const style = parent.ownerDocument.defaultView.getComputedStyle(parent);
+    const style = pagePrivacy.ownerDocument(parent).defaultView.getComputedStyle(parent);
     if (!pixels && (style.fontSize === '0px' || /^(transparent|rgba\([^)]*,\s*0\))$/.test(style.color))) return null;
-    const range = node.ownerDocument.createRange();
+    const range = pagePrivacy.ownerDocument(node).createRange();
     range.selectNodeContents(node);
     return range.getBoundingClientRect();
   }
@@ -178,8 +178,8 @@ const lemmaPageMap = (() => {
     for (let depth = frames.length; depth >= 0; depth--) {
       // Mask clipped overflow and off-canvas text. Scrollable content remains in page-scoped maps.
       for (let ancestor = parentOf(current); ancestor; ancestor = parentOf(ancestor)) {
-        if (ancestor === current.ownerDocument.scrollingElement || ancestor.localName === 'body') continue;
-        const style = ancestor.ownerDocument.defaultView.getComputedStyle(ancestor);
+        if (ancestor === pagePrivacy.ownerDocument(current).scrollingElement || ancestor.localName === 'body') continue;
+        const style = pagePrivacy.ownerDocument(ancestor).defaultView.getComputedStyle(ancestor);
         const clips = axis => axis === 'hidden' || axis === 'clip' || viewOnly && axis !== 'visible';
         if (!clips(style.overflowX) && !clips(style.overflowY)) continue;
         const clip = ancestor.getBoundingClientRect();
@@ -236,7 +236,7 @@ const lemmaPageMap = (() => {
       inspected++;
       if (node.nodeType === Node.TEXT_NODE) {
         const rect = clippedBounds(node, [], false, pixels);
-        const owner = node.ownerDocument.defaultView;
+        const owner = pagePrivacy.ownerDocument(node).defaultView;
         if (rect && rect[2] + owner.scrollX > 0 && rect[3] + owner.scrollY > 0) {
           const text = node.data.slice(0, remaining);
           parts.push(text);
@@ -250,7 +250,7 @@ const lemmaPageMap = (() => {
         parts.push(' ');
         continue;
       }
-      const display = node.ownerDocument.defaultView.getComputedStyle(node).display;
+      const display = pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node).display;
       const space = display !== 'contents' && !display.startsWith('inline') && node.localName !== 'slot';
       if (space) parts.push(' ');
       stack.push({ siblings: children(node)[Symbol.iterator](), space });
@@ -331,13 +331,13 @@ const lemmaPageMap = (() => {
       let parentDocument = document;
       let valid = true;
       for (const frame of item.frames) {
-        if (!frame.isConnected || frame.ownerDocument !== parentDocument || hiddenAncestry(frame)) {
+        if (!frame.isConnected || pagePrivacy.ownerDocument(frame) !== parentDocument || hiddenAncestry(frame)) {
           valid = false;
           break;
         }
         parentDocument = frame.contentDocument;
       }
-      if (valid && parentDocument === item.node.ownerDocument) return item;
+      if (valid && parentDocument === pagePrivacy.ownerDocument(item.node)) return item;
     }
     return null;
   }

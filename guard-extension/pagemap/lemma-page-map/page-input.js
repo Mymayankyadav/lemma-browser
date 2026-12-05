@@ -176,7 +176,7 @@ const lemmaPageInput = (() => {
     active.releasedAt = null;
     active.initialEditor = null;
     active.effect = false;
-    const root = node.ownerDocument;
+    const root = pagePrivacy.ownerDocument(node);
     const listen = { capture: true, signal: signals.signal };
     root.addEventListener('pointerdown', event => {
       if (event.isTrusted && event.composedPath().includes(node)) active.pointer = event.pointerId;
@@ -202,7 +202,7 @@ const lemmaPageInput = (() => {
     const { node, frames } = active.item;
     return map.currentTarget(active.options.ref, active.options.snapshot)?.node === node &&
       plainEditor(node) && node.getRootNode().activeElement === node &&
-      frames.every(frame => frame.ownerDocument.activeElement === frame) &&
+      frames.every(frame => pagePrivacy.ownerDocument(frame).activeElement === frame) &&
       node.selectionStart !== null && node.selectionEnd !== null;
   }
 
@@ -221,8 +221,8 @@ const lemmaPageInput = (() => {
       root.addEventListener('focusout', () => queueMicrotask(invalidate), listen);
     };
     active.editorObserver = new MutationObserver(invalidate);
-    observeFocus(active.item.node.ownerDocument);
-    for (const frame of active.item.frames) observeFocus(frame.ownerDocument);
+    observeFocus(pagePrivacy.ownerDocument(active.item.node));
+    for (const frame of active.item.frames) observeFocus(pagePrivacy.ownerDocument(frame));
     for (let root = active.item.node.getRootNode(); root.host; root = root.host.getRootNode()) {
       observeFocus(root);
     }

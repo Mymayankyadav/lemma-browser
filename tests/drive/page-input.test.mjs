@@ -111,6 +111,7 @@ test('approval proofs show actual hidden payload controls and revoke on a hidden
       <input type="hidden" name="action" value="catalogue">
       <input type="hidden" name="method" value="standard">
       <input type="hidden" name="elements" value="selected">
+      <input type="hidden" name="ownerDocument" value="synthetic">
       <input type="hidden" name="nonce" value="FixtureNonce">
       <button name="intent" value="add">Review item</button>
     </form><a href="/submit">Ordinary link</a>`,
@@ -134,6 +135,7 @@ test('approval proofs show actual hidden payload controls and revoke on a hidden
     { name: 'action', value: 'catalogue', masked: false },
     { name: 'method', value: 'standard', masked: false },
     { name: 'elements', value: 'selected', masked: false },
+    { name: 'ownerDocument', value: 'synthetic', masked: false },
     { name: 'nonce', value: '••••', masked: true },
     { name: 'intent', value: 'add', masked: false },
   ]);
