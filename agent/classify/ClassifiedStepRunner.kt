@@ -94,7 +94,8 @@ class ClassifiedStepRunner internal constructor(
             if (failure != null) fail(job, failure)
             else {
                 val outcome = outcomes.single().outcome
-                if (outcome == StepOutcome.APPLIED && step.kind !in noReviewNeeded) {
+                val pendingInput = job.steps.drop(job.outcomes.size + 1).any { it.kind !in noReviewNeeded }
+                if (outcome == StepOutcome.APPLIED && (step.kind !in noReviewNeeded || pendingInput)) {
                     beginReview(job, beforeFirstStep = false)
                 } else finishStep(job, outcome)
             }

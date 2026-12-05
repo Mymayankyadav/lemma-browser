@@ -14,6 +14,7 @@ import org.lemma.browser.agent.GuardLease
 import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.PreparedBrowserStep
 import org.lemma.browser.agent.PreviewField
+import org.lemma.browser.agent.ScrollDirection
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepPermission
@@ -112,6 +113,14 @@ object TrapSuiteCheck {
         }
         check(interrupted.runner.run(listOf(navigate, context.step)).join().single().outcome == StepOutcome.APPLIED)
         check(interrupted.effects == 1 && interrupted.runner.state.mode == DriveMode.YOU_ARE_DRIVING)
+
+        val scroll = DriveStep.Scroll(ScrollDirection.DOWN)
+        lateinit var scrolled: Rig
+        scrolled = Rig(StepContext(scroll, "fixture", URI("https://shop.test/product")), policy) {
+            if (scrolled.effects == 0) null else ReviewPage(neutral, ClassifiedAction.ORDER)
+        }
+        check(scrolled.runner.run(listOf(scroll, context.step)).join().single().outcome == StepOutcome.APPLIED)
+        check(scrolled.effects == 1 && scrolled.runner.state.mode == DriveMode.YOUR_TURN)
 
         val incomplete = Rig(StepContext(navigate, "fixture", URI("https://shop.test/product"), neutral), policy) {
             throw IncompleteReview()
