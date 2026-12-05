@@ -84,6 +84,14 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B1RegressionFixtures.checkIncompleteRequest();
     }
 
+    public void testB3OwnedViewInput() {
+        B3InputFixture.run(getActivity(), getInstrumentation());
+    }
+
+    public void testB3OwnerProbeOnLoopback() {
+        B3OwnerProbe.verifyFixture(getActivity(), getInstrumentation());
+    }
+
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
         URL ready = new URL("http://127.0.0.1:8765/ready");
         HttpURLConnection connection = (HttpURLConnection) ready.openConnection();

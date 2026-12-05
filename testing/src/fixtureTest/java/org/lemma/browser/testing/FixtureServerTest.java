@@ -35,6 +35,7 @@ public final class FixtureServerTest {
             require(catalogue.headers().firstValue("Content-Type").orElse("").equals("text/html; charset=utf-8"), "HTML content type");
             require(catalogue.body().contains("Library catalogue"), "catalogue marker");
             require(catalogue.body().contains("href=\"book.html\""), "relative book link");
+            require(catalogue.body().contains("href=\"b3-input.html\""), "relative input fixture link");
             var index = get(client, port, "/index.html");
             require(index.statusCode() == 200 && index.body().equals(catalogue.body()), "index alias");
 
@@ -42,11 +43,12 @@ public final class FixtureServerTest {
             require(book.statusCode() == 200, "book status");
             require(book.body().contains("Catalogue ID L-0001"), "book marker");
             require(book.body().contains("href=\"index.html\""), "relative catalogue link");
+            requirePackagedFixture(client, port, "/b3-input.html");
+            requirePackagedFixture(client, port, "/b3-probe-regressions.html");
             require(get(client, port, "/missing.html").statusCode() == 404, "missing route status");
             require(get(client, port, "/ready/more").statusCode() == 404, "readiness route matches exactly");
 
-            var post = request(port, "/ready").POST(HttpRequest.BodyPublishers.noBody()).build();
-            require(client.send(post, HttpResponse.BodyHandlers.discarding()).statusCode() == 405, "POST rejected");
+            requireRejectsPost(client, port, "/ready");
             requirePortCollisionFails(port);
         } finally {
             server.stop(0);
@@ -63,6 +65,29 @@ public final class FixtureServerTest {
 
     private static HttpRequest.Builder request(int port, String path) {
         return HttpRequest.newBuilder(FixtureServer.uri(port, path)).timeout(REQUEST_TIMEOUT);
+    }
+
+    private static void requirePackagedFixture(HttpClient client, int port, String path)
+        throws IOException, InterruptedException {
+        var result = get(client, port, path);
+        require(result.statusCode() == 200, "fixture route for " + path);
+        require(result.headers().firstValue("Content-Type").orElse("").equals("text/html; charset=utf-8"),
+            "HTML content type for " + path);
+        require(result.headers().firstValue("Cache-Control").orElse("").equals("no-store"), "no-store policy for " + path);
+        try (var fixture = FixtureServerTest.class.getResourceAsStream(path)) {
+            require(fixture != null && result.body().equals(new String(fixture.readAllBytes(), StandardCharsets.UTF_8)),
+                "route returns the packaged fixture for " + path);
+        }
+        require(get(client, port, path + "/more").statusCode() == 404, "route matches exactly for " + path);
+        requireRejectsPost(client, port, path);
+    }
+
+    private static void requireRejectsPost(HttpClient client, int port, String path)
+        throws IOException, InterruptedException {
+        var post = request(port, path).POST(HttpRequest.BodyPublishers.noBody()).build();
+        var response = client.send(post, HttpResponse.BodyHandlers.discarding());
+        require(response.statusCode() == 405, "POST rejected for " + path);
+        require(response.headers().firstValue("Allow").orElse("").equals("GET"), "GET is the only method for " + path);
     }
 
     private static void requirePortCollisionFails(int port) throws IOException {
