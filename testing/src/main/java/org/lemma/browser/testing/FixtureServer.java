@@ -106,6 +106,7 @@ public final class FixtureServer {
                 case "/bf2-input.html" -> send(exchange, HTML, drive);
                 case "/bf2-input-frame.html" -> send(exchange, HTML, driveFrame);
                 case "/bf2-approval.html" -> send(exchange, HTML, approval);
+                case "/b24-upi.html" -> send(exchange, HTML, readFixture("/b24-upi.html"));
                 case "/bf2-hold.html" -> {
                     try {
                         Thread.sleep(2500);

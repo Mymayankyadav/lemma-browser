@@ -100,6 +100,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         Bf2HeldRequestFixture.run(getActivity(), getInstrumentation());
     }
 
+    public void testB24PaymentHandoverOpensChooserOnlyFromOwnerTap() {
+        B24PaymentFixture.run(getActivity(), getInstrumentation());
+    }
+
     public void testBf2WarmPaperApprovalScreenshotAndTalkBack() {
         Bf2ApprovalFixture.screenshot(getActivity(), getInstrumentation(), false);
     }

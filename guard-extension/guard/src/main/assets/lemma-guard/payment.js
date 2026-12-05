@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: MPL-2.0
+(() => {
+  const app = 'lemma.payment';
+  const schemes = new Set(['upi', 'tez', 'gpay', 'phonepe', 'paytmmp', 'bhim']);
+  const payWords = /^(?:pay(?: now| securely| (?:by|with|using|via)\b.*| [₹$€£].*| (?:inr|usd|eur|gbp|rs\.?)\s+.*)?|make (?:a )?payment|complete payment|submit payment|open (?:your |a )?upi app|भुगतान करें)$/i;
+  const paymentText = /\b(?:payment (?:method|details|information)|pay(?:ment)? (?:by|with|via|using) (?:any )?(?:upi|card|net banking)|pay using a qr code|scan (?:the |this )?(?:upi )?qr(?: code)? to pay|upi (?:payment|collect(?: request)?|qr(?: code)?)|collect request|enter (?:your )?upi (?:id|pin))\b/i;
+  const receiptText = /\b(?:payment (?:successful|completed?|received|confirmed)|paid\s+(?:₹|[$€£]|inr|usd|eur|gbp|rs\.?)[\s\d,.]+\s+(?:via|using|with))\b/i;
+  const fieldText = /\b(?:card (?:number|no|holder|expiry|expiration|security code)|(?:credit|debit) card|cc (?:number|name|csc|exp)|cvv|cvc|upi (?:id|pin)|vpa)\b/i;
+  const paymentPath = /\/(?:checkout\/pay(?:ment)?|pay|payments?)(?:\/|$)/i;
+  const currency = /(?:₹|[$€£]|(?:INR|USD|EUR|GBP|Rs\.?)[ \u00a0]+)[ \u00a0]*(?:[0-9]{1,3}(?:,[0-9]{2,3})+|[0-9]{1,10})(?:\.[0-9]{2})?(?![0-9]|[.,][0-9])/gi;
+  const label = element => (element.getAttribute('aria-label') || element.innerText ||
+    element.getAttribute('alt') || (element.matches('input[type=button], input[type=submit]') ? element.value : '') ||
+    '').trim().slice(0, 180);
+  const parentElement = element => element.parentElement ?? element.getRootNode().host;
+  function opaque(element) {
+    for (let current = element; current; current = parentElement(current)) {
+      if (getComputedStyle(current).opacity === '0') return false;
+    }
+    return true;
+  }
+  const visible = element => element.getClientRects().length && opaque(element) &&
+    !['hidden', 'collapse'].includes(getComputedStyle(element).visibility);
+  const mutationOptions = { subtree: true, childList: true, attributes: true, characterData: true };
+  const getShadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, 'openOrClosedShadowRoot')?.get;
+  const shadowTree = element => getShadowRoot ? getShadowRoot.call(element) :
+    (browser.dom?.openOrClosedShadowRoot?.(element) ?? element.shadowRoot);
+  let observedRoots = new WeakSet();
+  const maskCovers = new WeakSet();
+  const maskStyle = {
+    position: 'absolute', left: '0px', top: '0px', width: '0px', height: '0px',
+    'pointer-events': 'none', 'z-index': '2147483647',
+  };
+
+  function emptyPaintMask(element) {
+    if (!(element instanceof HTMLDivElement) || element.attributes.length !== 2 ||
+        element.getAttribute('aria-hidden') !== 'true' || element.childNodes.length !== 0 ||
+        element.style.length !== Object.keys(maskStyle).length + 1 ||
+        element.style.getPropertyPriority('all') !== 'important' ||
+        ![element.style.getPropertyValue('all'), element.style.display].includes('initial') ||
+        !Object.entries(maskStyle).every(([key, value]) => element.style.getPropertyValue(key) === value &&
+          element.style.getPropertyPriority(key) === 'important')) return false;
+    const root = shadowTree(element);
+    if (!root || root.mode !== 'closed' || root.childNodes.length === 0 ||
+        !Array.from(root.childNodes).every(box => box instanceof HTMLDivElement && box.childNodes.length === 0 &&
+          box.attributes.length === 1 && box.style.position === 'absolute' && box.style.pointerEvents === 'none' &&
+          /^rgb\(\d+, \d+, \d+\)$/.test(box.style.background) &&
+          Array.from(box.style).every(key => key.startsWith('background') ||
+            ['position', 'left', 'top', 'width', 'height', 'pointer-events'].includes(key)))) return false;
+    observer.observe(root, mutationOptions);
+    maskCovers.add(element);
+    return true;
+  }
+
+  function recordMutations(records) {
+    let changed = false;
+    for (const record of records) {
+      // The page mapper briefly paints an empty, opaque redaction overlay outside the body.
+      if (record.type !== 'childList' || record.target !== document.documentElement ||
+          !Array.from(record.addedNodes).every(emptyPaintMask) ||
+          !Array.from(record.removedNodes).every(element => maskCovers.has(element))) changed = true;
+    }
+    if (changed) revision++;
+    return changed;
+  }
+
+  function paymentLink(raw) {
+    if (!raw) return false;
+    const scheme = raw.split(':', 1)[0].toLowerCase();
+    if (schemes.has(scheme)) return true;
+    if (scheme !== 'intent' || !raw.endsWith(';end')) return false;
+    const fields = raw.split('#Intent;')[1]?.split(';').filter(field => field.startsWith('scheme='));
+    return fields?.length === 1 && schemes.has(fields[0].slice(7).toLowerCase());
+  }
+
+  function gatewayUrl(raw, base) {
+    try {
+      const url = new URL(raw, base);
+      const host = url.hostname.replace(/\.$/, '');
+      return ['http:', 'https:'].includes(url.protocol) && gatewayHosts.some(domain =>
+        host === domain || host.endsWith('.' + domain));
+    } catch {
+      return false;
+    }
+  }
+
+  function paymentField(field) {
+    const autocomplete = field.getAttribute('autocomplete') ?? '';
+    const names = [field.name, field.id, field.placeholder, label(field),
+      ...Array.from(field.labels ?? [], label)];
+    return /\b(?:cc-(?:number|name|given-name|family-name|additional-name|csc|exp|exp-month|exp-year|type)|transaction-(?:amount|currency))\b/i.test(autocomplete)
+      || fieldText.test(names.filter(Boolean).join(' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' '));
+  }
+
+  function visibleAmounts(text) {
+    const values = Array.from(text.matchAll(currency), ([amount]) => amount
+      .replace(/\u00a0/g, ' ').replace(/^(₹|[$€£]) +/, '$1').replace(/ +/g, ' ').toUpperCase()
+      .replace(/^RS\.? /, 'Rs. '));
+    return [...new Set(values)];
+  }
+
+  function renderedLines(root) {
+    const owner = root.ownerDocument;
+    const walker = owner.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const range = owner.createRange();
+    const lines = [];
+    let previousBlock;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!parent || !node.data.trim() || !opaque(parent) ||
+          ['hidden', 'collapse'].includes(getComputedStyle(parent).visibility)) continue;
+      range.selectNode(node);
+      const bounds = range.getBoundingClientRect();
+      if (bounds.width <= 0 || bounds.height <= 0) continue;
+      let block = parent;
+      while (block.parentElement && getComputedStyle(block).display.startsWith('inline')) block = block.parentElement;
+      if (block === previousBlock) lines[lines.length - 1] += node.data;
+      else lines.push(node.data);
+      previousBlock = block;
+    }
+    return lines.map(line => line.replace(/\s+/g, ' ').trim()).join('\n');
+  }
+
+  function scan(force = false, reader = false) {
+    const body = document.body;
+    if (!body) return { payment: force, amount: null, private: true };
+    const roots = [body];
+    const hiddenRoots = new Set();
+    const addRoot = (root, observed, hidden) => {
+      if (!root || roots.includes(root)) return;
+      roots.push(root);
+      if (hidden) hiddenRoots.add(root);
+      if (mode && !observedRoots.has(observed)) {
+        observedRoots.add(observed);
+        observer.observe(observed, mutationOptions);
+        revision++;
+      }
+    };
+    for (const root of roots) {
+      for (const element of root.querySelectorAll('*')) {
+        const hidden = hiddenRoots.has(root);
+        const shadow = shadowTree(element);
+        if (shadow) addRoot(shadow, shadow, hidden || !visible(element));
+        if (element.matches('iframe, frame')) {
+          const embedded = element.contentDocument;
+          if (embedded?.body) addRoot(embedded.body, embedded, hidden || !visible(element));
+        }
+      }
+    }
+    const within = (selector, includeHidden = false) => roots
+      .filter(root => includeHidden || !hiddenRoots.has(root)).flatMap(root => Array.from(root.querySelectorAll(selector)));
+    const buttons = within('button, [role=button], input[type=submit], a[href]');
+    const payButtons = buttons.filter(element => visible(element) && payWords.test(label(element)));
+    const fields = within('input, select, textarea');
+    const hints = within('img[alt], iframe[title], [role=img], [role=heading], h1, h2, h3');
+    const embeddedText = roots.slice(1).filter(root => !hiddenRoots.has(root))
+      .flatMap(root => Array.from(root.children).filter(visible).map(element => element.innerText));
+    const text = [body.innerText, ...embeddedText].join('\n').slice(0, 24000);
+    const receipt = receiptText.test(text);
+    const payment = force || !receipt && (paymentPath.test(location.pathname) || paymentText.test(text)) ||
+      payButtons.length > 0 || buttons.some(element => {
+        const href = element.getAttribute('href');
+        return visible(element) && (paymentLink(href) || href && gatewayUrl(href, element.baseURI));
+      }) ||
+      fields.some(field => visible(field) && paymentField(field)) ||
+      hints.some(element => visible(element) && paymentText.test(label(element) || element.title)) ||
+      within('form[action]').some(form => {
+        try {
+          return visible(form) && (paymentPath.test(new URL(form.action).pathname) || gatewayUrl(form.action, form.baseURI));
+        } catch {
+          return false;
+        }
+      });
+    if (!payment) {
+      // A hidden payment control can become visible during a screenshot through CSS alone.
+      const hiddenPayment = reader && (within('button, [role=button], input[type=submit], a[href]', true)
+        .some(element => paymentLink(element.getAttribute('href')) || payWords.test(label(element))) ||
+        within('input, select, textarea', true).some(paymentField) ||
+        roots.some(root => paymentText.test(root.textContent.slice(0, 24000))));
+      return { payment, amount: null, private: receipt || hiddenPayment, receipt };
+    }
+    const shown = frameShown ? roots.filter(root => !hiddenRoots.has(root)).map(renderedLines).join('\n') : '';
+    const totals = shown.match(/^(?:amount (?:due|payable)|(?:grand |order )?total(?: due| payable)?|to pay)[ \t]*:?[ \t]*(?:[^\n]+|\n[^\n]+)/gim) ?? [];
+    const controls = payButtons.map(element => element.localName === 'input' ? element.value : renderedLines(element));
+    const amounts = frameShown ? visibleAmounts([...totals, ...controls].join(' ')) : [];
+    return { payment, amount: amounts.length === 1 ? amounts[0] : null, ambiguous: amounts.length > 1, private: true, receipt };
+  }
+
+  let port;
+  let mode;
+  let reportTimer;
+  let lastReport;
+  let pressed;
+  let retry;
+  let revision = 0;
+  let gatewayHosts = [];
+  let frameShown = window === top;
+  let frameVisibility;
+
+  function report() {
+    if (!mode || !port) return;
+    const { payment, amount, ambiguous, receipt } = scan();
+    const info = { payment, amount, ambiguous, receipt };
+    const key = JSON.stringify(info);
+    if (lastReport === key) return;
+    lastReport = key;
+    port.postMessage({ type: 'page', ...info });
+  }
+
+  function scheduleReport() {
+    if (reportTimer != null || !mode) return;
+    reportTimer = setTimeout(() => {
+      reportTimer = undefined;
+      report();
+    }, 40);
+  }
+
+  function connect() {
+    if (port) return;
+    const owner = browser.runtime.connectNative(app);
+    port = owner;
+    identifyTab(owner);
+    owner.onMessage.addListener(message => {
+      if (port !== owner) return;
+      if (message.type === 'mode' && ['observing', 'driving', 'owner'].includes(message.mode)) {
+        if (!mode) scheduleStartup();
+        gatewayHosts = Array.isArray(message.gatewayHosts) ? message.gatewayHosts : [];
+        if (mode !== message.mode) {
+          pressed = undefined;
+          lastReport = undefined;
+        }
+        mode = message.mode;
+        scheduleReport();
+      } else if (message.type === 'scan' && Number.isSafeInteger(message.id)) {
+        recordMutations(observer.takeRecords());
+        const info = scan(message.amountOnly === true, message.reader === true);
+        port.postMessage({ type: 'scan', id: message.id, revision, ...info });
+      }
+    });
+    owner.onDisconnect.addListener(() => {
+      if (port !== owner) return;
+      port = undefined;
+      mode = undefined;
+      pressed = undefined;
+      lastReport = undefined;
+      observer.disconnect();
+      frameVisibility?.disconnect();
+    });
+  }
+
+  async function identifyTab(owner) {
+    try {
+      const tabId = await browser.runtime.sendMessage({ type: 'lemma-payment-tab' });
+      if (port === owner && Number.isSafeInteger(tabId) && tabId >= 0) owner.postMessage({ type: 'tab', tabId });
+    } catch {
+      // Requests from an unregistered tab are still refused and audited by the network guard.
+    }
+  }
+
+  const observer = new MutationObserver(records => {
+    if (recordMutations(records)) scheduleReport();
+  });
+  function scheduleStartup() {
+    observedRoots = new WeakSet();
+    observer.observe(document, mutationOptions);
+  }
+
+  window.addEventListener('load', event => {
+    if (event.target?.localName === 'iframe' || event.target?.localName === 'frame') {
+      revision++;
+      scheduleReport();
+    }
+  }, true);
+  function observeFrame() {
+    if (window === top || !document.documentElement) return;
+    frameVisibility?.disconnect();
+    frameVisibility = new IntersectionObserver(([entry]) => {
+      frameShown = entry.isIntersecting;
+      scheduleReport();
+    });
+    frameVisibility.observe(document.documentElement);
+  }
+
+  function guardInput(event) {
+    if (!mode || !port) return;
+    const control = event.composedPath().find(node => node instanceof Element &&
+      node.matches('a, area, button, [role=button], input[type=button], input[type=submit]'));
+    const href = control?.getAttribute('href');
+    const external = paymentLink(href);
+    const ownerOption = external || (control && payWords.test(label(control)));
+    if (event.type === 'pointerdown') {
+      pressed = mode === 'owner' && ownerOption && event.isTrusted && event.isPrimary && event.button === 0
+        ? { control, href } : undefined;
+    }
+    const clicked = event.type === 'click';
+    if (clicked && event.isTrusted && event.button === 0 && mode === 'owner' && ownerOption &&
+        pressed?.control === control && pressed.href === href) {
+      // Screen coordinates are relative to the native window even inside a cross-origin frame.
+      const scale = window.devicePixelRatio;
+      port.postMessage({
+        type: external ? 'owner-tap' : 'owner-activation',
+        href: external ? href : null,
+        document: location.href,
+        x: event.clientX, y: event.clientY,
+        screenX: event.screenX * scale, screenY: event.screenY * scale,
+      });
+    }
+    if (clicked) {
+      pressed = undefined;
+      if (external) {
+        // A literal link is relayed only by the authenticated native gesture path.
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (mode === 'driving') report();
+        return;
+      }
+    }
+    if (mode === 'driving' && (external || scan().payment)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      report();
+    }
+  }
+
+  for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'click', 'beforeinput', 'submit']) {
+    window.addEventListener(type, guardInput, { capture: true, passive: false });
+  }
+  window.addEventListener('pointercancel', () => { pressed = undefined; }, true);
+  window.addEventListener('pageshow', event => {
+    if (event.isTrusted && event.persisted) {
+      observeFrame();
+      connect();
+    }
+  });
+  window.addEventListener('pagehide', event => {
+    if (!event.isTrusted) return;
+    clearTimeout(retry);
+    port?.disconnect();
+    port = undefined;
+    mode = undefined;
+    pressed = undefined;
+    lastReport = undefined;
+    observer.disconnect();
+    frameVisibility?.disconnect();
+  });
+  if (typeof browser !== 'undefined') {
+    connect();
+    if (document.documentElement) observeFrame();
+    else window.addEventListener('DOMContentLoaded', observeFrame, { once: true });
+    // Gecko may attach native delegates just after the content script starts.
+    retry = setTimeout(() => { if (!port) connect(); }, 100);
+  }
+})();

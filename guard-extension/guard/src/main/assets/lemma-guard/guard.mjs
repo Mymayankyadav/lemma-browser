@@ -57,7 +57,6 @@ function normalizePolicy(message) {
 }
 
 function decideDrive(details, url, policy) {
-  if (gatewayHost(url, policy.gatewayHosts)) return ['block', 'payment-gateway'];
   if (url.protocol === 'ws:' || url.protocol === 'wss:' || details.type === 'websocket') {
     return ['block', 'websocket'];
   }
@@ -192,6 +191,9 @@ export function installGuard(api, {
     const connection = active;
     const scope = connection?.scope ?? OFFLINE;
     const url = networkUrl(details.url);
+    // A Drive seat can add the payment boundary around its existing step guard.
+    if (connection && (scope.mode === 'payment-idle' ||
+        (scope.mode === 'watch-payment' && (!url || !gatewayHost(url, scope.gatewayHosts ?? []))))) return ALLOW;
     const event = {
       epoch: scope.epoch,
       id: String(++sequence),
@@ -227,6 +229,17 @@ export function installGuard(api, {
       scope.admitted = true;
       documents.set(details.requestId, { scope, finish });
       return finish(true, 'lookup-document');
+    }
+    if ((scope.mode === 'drive' && (gatewayHost(url, scope.gatewayHosts) ||
+        scope.guarded.some(route => route.action === 'payment' && matchesGuardedRoute(route, url, event.method)))) ||
+        (scope.mode === 'watch-payment' && gatewayHost(url, scope.gatewayHosts ?? []))) {
+      // Only the WebExtension tab ID travels with the classification. Native binds it to its own session.
+      try {
+        connection.port.postMessage({ type: 'payment-request', epoch: scope.epoch, tabId: details.tabId });
+      } catch {
+        // The request is denied even when the seat is unavailable.
+      }
+      return finish(false, 'payment-gateway');
     }
     if (scope.mode !== 'drive') return finish(false, 'stopped');
     const [decision, value] = decideDrive(details, url, scope);

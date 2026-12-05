@@ -1,0 +1,35 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fixture checkout</title>
+<style>
+  #checkout { margin-top: 8px }
+  #intent { position: fixed; top: 54px; left: 20px; width: 180px; height: 52px }
+  #upi { position: fixed; top: 124px; left: 20px; width: 180px; height: 52px }
+  #scripted { position: fixed; top: 194px; left: 20px; width: 180px; height: 52px }
+</style>
+<button id="continue">Continue to the next screen</button>
+<div id="checkout" hidden>
+  <h1>Payment method</h1>
+  <a role="button" id="intent" aria-label="Pay ₹9,999"
+     href="intent://pay?pa=demo%40fixture.invalid&amp;am=2349#Intent;scheme=upi;package=org.fixture.handler;S.browser_fallback_url=https%3A%2F%2Ffixture.invalid;end">Pay ₹2,349</a>
+  <a id="upi" href="upi://pay?pa=demo%40fixture.invalid&amp;am=2349">Use another UPI app</a>
+  <button id="scripted">Pay with UPI</button>
+</div>
+<script>
+  const checkout = document.querySelector('#checkout');
+  const parameters = new URLSearchParams(location.search);
+  function reveal() {
+    document.querySelector('#continue').hidden = true;
+    checkout.hidden = false;
+  }
+  if (parameters.has('show')) reveal();
+  document.querySelector('#continue').addEventListener('click', reveal);
+  let sitePayClicks = 0;
+  let siteActivations = 0;
+  document.querySelector('#intent').addEventListener('click', () => { sitePayClicks++; });
+  document.querySelector('#upi').addEventListener('click', () => { sitePayClicks++; });
+  document.querySelector('#scripted').addEventListener('click', () => {
+    siteActivations++;
+    if (parameters.has('launch')) location.href = 'upi://pay?pa=scripted%40fixture.invalid';
+  });
+</script>

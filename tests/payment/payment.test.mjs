@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { fixtureBrowser } from '../browser-fixture.mjs';
+import { bridge } from '../../testing/guard/test-bridge.mjs';
+
+const names = ['upi', 'qr', 'collect', 'card', 'transaction', 'inline-frame', 'redirect'];
+const fixtures = Object.fromEntries(await Promise.all(names.map(async name => {
+  const path = '/b24-' + name + '.html';
+  return [path, await readFile(new URL('./fixtures' + path, import.meta.url), 'utf8')];
+})));
+const paymentScript = await readFile(new URL(
+  '../../guard-extension/guard/src/main/assets/lemma-guard/payment.js', import.meta.url), 'utf8');
+const captureScript = await readFile(new URL(
+  '../../guard-extension/pagemap/lemma-page-map/page-capture.js', import.meta.url), 'utf8');
+
+function fixtureNativePort() {
+  let receive;
+  const shadows = new WeakMap();
+  const attach = Element.prototype.attachShadow;
+  Element.prototype.attachShadow = function(options) {
+    const root = attach.call(this, options);
+    shadows.set(this, root);
+    return root;
+  };
+  globalThis.events = [];
+  globalThis.respond = message => receive(message);
+  globalThis.browser = { dom: { openOrClosedShadowRoot: element => shadows.get(element) }, runtime: { connectNative(name) {
+    if (name !== 'lemma.payment') throw Error(name);
+    return {
+      onMessage: { addListener: callback => { receive = callback; } },
+      onDisconnect: { addListener() {} },
+      postMessage: message => events.push(message),
+      disconnect() {},
+    };
+  } } };
+}
+const adapter = '(' + fixtureNativePort.toString() + ')();';
+
+async function scan(page, id = 1, reader = false) {
+  return page.evaluate("respond({ type: 'scan', id:" + id + ",reader:" + reader +
+    " }); events.find(event => event.id === " + id + ")", true);
+}
+
+test('classifies QR, collect, and card checkout without reading hidden amounts or field values', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  for (const [name, amount] of [['qr', 'INR 32.50'], ['collect', null], ['card', null], ['transaction', null]]) {
+    await page.load('/b24-' + name + '.html');
+    await page.evaluate("const field = document.querySelector('input') || document.querySelector('div')?.shadowRoot?.querySelector('input'); if (field) field.value = 'OnlyTheFixtureKnows'");
+    assert.deepEqual(await scan(page), {
+      type: 'scan', id: 1, revision: 0, payment: true, amount, ambiguous: false, private: true, receipt: false,
+    });
+  }
+});
+
+test('a parent certifies the reachable inline checkout frame even without its own port', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-inline-frame.html');
+  const checkout = await scan(page, 1, true);
+  assert.equal(checkout.payment, true);
+  assert.equal(checkout.amount, '₹77');
+  assert.equal(checkout.private, true);
+});
+
+test('refuses the checkout click in Drive and accepts only a trusted click in owner mode', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-upi.html');
+  await page.evaluate("respond({ type: 'mode', mode: 'driving' })", true);
+  assert.equal((await scan(page)).payment, false);
+  await page.evaluate("document.querySelector('#continue').click()");
+  assert.equal((await scan(page, 2)).amount, '₹2,349');
+  const click = async y => {
+    await page.command('Input.dispatchMouseEvent', { type: 'mousePressed', x: 75, y, button: 'left', clickCount: 1 });
+    await page.command('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 75, y, button: 'left', clickCount: 1 });
+  };
+  const taps = () => page.evaluate("events.filter(event => event.type === 'owner-tap')", true);
+  await click(70);
+  await click(210);
+  assert.equal(await page.evaluate('sitePayClicks'), 0);
+  assert.equal(await page.evaluate('siteActivations'), 0);
+  assert.deepEqual(await taps(), []);
+
+  await page.evaluate("respond({ type: 'mode', mode: 'owner' })", true);
+  await page.evaluate("document.querySelector('#intent').click()");
+  assert.deepEqual(await taps(), []);
+  await click(70);
+  await click(140);
+  await click(210);
+  const result = await taps();
+  assert.equal(result.length, 2);
+  assert.match(result[0].href, /^intent:\/\/pay\?.*#Intent;scheme=upi;/);
+  assert.match(result[1].href, /^upi:\/\/pay\?/);
+  const [activation] = await page.evaluate("events.filter(event => event.type === 'owner-activation')", true);
+  assert.equal(activation.href, null);
+  assert.equal(await page.evaluate('siteActivations'), 1);
+  assert.equal(await page.evaluate('sitePayClicks'), 0);
+});
+
+test('the displayed amount follows rendered totals and drops ambiguous amounts', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-upi.html?show');
+  await page.evaluate("respond({ type: 'mode', mode: 'owner' })", true);
+  assert.equal((await scan(page, 1)).amount, '₹2,349');
+  await page.evaluate("document.querySelector('#intent').textContent = 'Pay ₹2,999'");
+  assert.equal((await scan(page, 2)).amount, '₹2,999');
+  await page.evaluate("const total = document.createElement('p'); total.textContent = 'Total due: ₹1,999'; document.body.append(total)");
+  const ambiguous = await scan(page, 3);
+  assert.equal(ambiguous.amount, null);
+  assert.equal(ambiguous.ambiguous, true);
+  await page.evaluate("document.querySelector('p').style.opacity = '0'; document.querySelector('#intent').textContent = 'Pay Rs. 1499'");
+  assert.equal((await scan(page, 4)).amount, 'Rs. 1499');
+});
+
+test('read certification sees transient DOM changes and hidden payment affordances', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-redirect.html');
+  await page.evaluate("respond({ type: 'mode', mode: 'driving' })", true);
+  const before = await scan(page, 1, true);
+  await page.evaluate("const p = document.createElement('p'); p.textContent = 'Pay ₹55'; document.body.append(p); p.remove();");
+  const after = await scan(page, 2, true);
+  assert.equal(before.private, false);
+  assert.equal(after.private, false);
+  assert.ok(after.revision > before.revision);
+
+  await page.load('/b24-upi.html');
+  assert.equal((await scan(page, 1, true)).private, true);
+  assert.equal((await scan(page, 2)).payment, false);
+});
+
+test('a receipt stays private and a later checkout is a new payment', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-redirect.html');
+  await page.evaluate("respond({ type: 'mode', mode: 'driving' })", true);
+  await page.evaluate("history.replaceState(null, '', '/payment/success'); document.body.innerHTML = '<p>Paid ₹2,349 via PrivateFixture</p>'");
+  const receipt = await scan(page, 1, true);
+  assert.equal(receipt.receipt, true);
+  assert.equal(receipt.private, true);
+  assert.equal(receipt.payment, false);
+  assert.equal(receipt.amount, null);
+  await page.evaluate("history.replaceState(null, '', '/checkout/pay'); document.body.innerHTML = '<button>Pay ₹40</button>'");
+  assert.equal((await scan(page, 2)).payment, true);
+});
+test('the real page-map screenshot mask does not invalidate an unchanged page', { timeout: 16000 }, async t => {
+  const plan = 'const lemmaPageMap = { screenshotMask: () => ({ view: { width: 960, height: 720, scale: 1, ' +
+    'pageLeft: 0, pageTop: 0 }, rectangles: [[40, 40, 120, 120]], clip: null }) }; ' +
+    'const pagePrivacy = { shadowTree: browser.dom.openOrClosedShadowRoot };';
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript, plan, captureScript]);
+  await page.load('/b24-redirect.html');
+  await page.evaluate("respond({ type: 'mode', mode: 'driving' })", true);
+  const before = await scan(page, 1, true);
+  assert.equal(await page.evaluate("lemmaPageCapture.begin().then(token => !!token && lemmaPageCapture.end(token.id))", true), true);
+  assert.equal((await scan(page, 2, true)).revision, before.revision);
+});
+
+test('gateway redirect is refused and the native notice carries only its classification', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-redirect.html');
+  assert.equal((await scan(page)).payment, false);
+
+  const target = 'https://checkout.razorpay.com/fixture?am=931&app=PrivateFixture';
+  const guard = bridge(() => { throw new Error('A gateway must not ask for rule approval'); });
+  guard.configure('watch-payment');
+  await page.command('Fetch.enable', { patterns: [{ urlPattern: '*/redirect' }, { urlPattern: target }] });
+  const first = page.event('Fetch.requestPaused');
+  await page.evaluate("document.querySelector('a').click()");
+  const redirect = await first;
+  assert.equal(new URL(redirect.request.url).pathname, '/redirect');
+  const next = page.event('Fetch.requestPaused');
+  await page.command('Fetch.fulfillRequest', {
+    requestId: redirect.requestId, responseCode: 302, responseHeaders: [{ name: 'Location', value: target }],
+  });
+  const gateway = await next;
+  assert.equal(gateway.request.url, target);
+  try {
+    assert.deepEqual(await guard.request({ url: gateway.request.url, method: 'GET', type: 'main_frame', tabId: 1 }),
+      { cancel: true });
+  } finally {
+    await page.command('Fetch.failRequest', { requestId: gateway.requestId, errorReason: 'BlockedByClient' });
+  }
+  assert.deepEqual(guard.eventsToHost.find(event => event.type === 'payment-request'),
+    { type: 'payment-request', epoch: '1', tabId: 1 });
+  assert.equal(guard.audits().at(-1).reason, 'payment-gateway');
+  assert.doesNotMatch(JSON.stringify(guard.eventsToHost), /am=931|PrivateFixture/);
+  assert.ok(!page.requests.includes('/redirect'));
+});
+
+test('a blocked alternate gateway link is recognized by the classifier before native navigation', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-redirect.html');
+  await page.evaluate("document.querySelector('a').href = 'https://secure.gateway.fixture.invalid/checkout'");
+  await page.evaluate("respond({ type: 'mode', mode: 'driving', gatewayHosts: ['gateway.fixture.invalid'] })", true);
+  assert.equal((await scan(page)).payment, true);
+});

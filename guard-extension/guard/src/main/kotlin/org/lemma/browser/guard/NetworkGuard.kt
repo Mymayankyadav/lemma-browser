@@ -4,6 +4,8 @@ package org.lemma.browser.guard
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import java.net.URI
+import java.util.Locale
 import java.util.UUID
 import java.util.WeakHashMap
 import org.json.JSONArray
@@ -54,6 +56,8 @@ class NetworkGuard private constructor(
     private var configuration = JSONObject()
     private var pending: GeckoResult<Unit>? = null
     private var onGuardFailure: (() -> Unit)? = null
+    private var onPaymentRequest: ((Int) -> Unit)? = null
+    private var paymentOnly = false
     private var documentAudit: GeckoResult<Unit>? = null
     private val documentSinks = linkedMapOf<String, GuardAudit>()
     private val unsavedAudits = ArrayDeque<NetworkDecision>()
@@ -160,6 +164,22 @@ class NetworkGuard private constructor(
                 val result = pending
                 pending = null
                 result?.complete(Unit)
+            }
+            "payment-request" -> {
+                if (acknowledged == epoch && raw.opt("epoch") == epoch.toString() &&
+                    mode in setOf("drive", "watch-payment")
+                ) onPaymentRequest?.let { request ->
+                    try {
+                        journal.append(NetworkDecision(epoch.toString(), "payment-" + UUID.randomUUID(),
+                            null, "navigation", null, null, false, "payment-handover", 0))
+                    } catch (_: RuntimeException) {
+                        retireSession()
+                        return
+                    }
+                    scheduleNativeAudits()
+                    val tabId = raw.optInt("tabId", -1)
+                    if (tabId >= 0) request(tabId)
+                }
             }
         }
     }
@@ -309,10 +329,41 @@ class NetworkGuard private constructor(
         private val WEB_SCHEMES = setOf("http", "https")
         private val AUDIT_SCHEMES = WEB_SCHEMES + setOf("ws", "wss")
         private val owners = WeakHashMap<GeckoRuntime, GeckoResult<NetworkGuard>>()
+        // Also recognized by the WebExtension's standalone lookup guard.
+        private val PAYMENT_GATEWAYS = setOf(
+            "razorpay.com", "payu.in", "payu.com", "cashfree.com", "juspay.in", "juspay.com",
+            "billdesk.com", "ccavenue.com", "paytm.com", "phonepe.com", "stripe.com", "paypal.com",
+        )
+
+        /**
+         * Add payment detection to a Drive-owned runtime. The seat's ordinary DriveGuard
+         * continues to govern other traffic. Reuse a full NetworkGuard when the host has one.
+         */
+        internal fun paymentMonitor(context: Context, runtime: GeckoRuntime): GeckoResult<NetworkGuard> {
+            uiThread()
+            val existing = owners[runtime]
+            val installed = existing ?: run {
+                // This journal records only the decision ID, epoch and reason. Payment URLs and data never enter it.
+                val payments = NativeAuditJournal(context, "lemma-payment-audit.sqlite")
+                install(context, runtime, GuardAudit { decision ->
+                    payments.append(decision)
+                    GeckoResult.fromValue(Unit)
+                }, "lemma-payment-delivery.sqlite", paymentOnly = true)
+            }
+            return installed.then { network ->
+                val guard = checkNotNull(network)
+                if (guard.paymentOnly) {
+                    guard.configure("watch-payment", JSONObject().put("gatewayHosts", JSONArray(PAYMENT_GATEWAYS.toList())))
+                        .map { guard }
+                }
+                else GeckoResult.fromValue(guard)
+            }
+        }
 
         /** Install the blocking listener before opening any guarded tab. One owner per runtime. */
         internal fun install(
             context: Context, runtime: GeckoRuntime, audit: GuardAudit, journalName: String,
+            paymentOnly: Boolean = false,
         ): GeckoResult<NetworkGuard> {
             uiThread()
             check(runtime !in owners) { "This Gecko runtime already has a guard owner" }
@@ -332,7 +383,8 @@ class NetworkGuard private constructor(
                     try {
                         val extension = checkNotNull(installed)
                         val guard = NetworkGuard(extension, audit, NativeAuditJournal(context, journalName))
-                        val stopped = guard.stop()
+                        guard.paymentOnly = paymentOnly
+                        val stopped = guard.configure(if (paymentOnly) "payment-idle" else "stopped")
                         extension.setMessageDelegate(guard, NATIVE_APP)
                         stopped.accept({
                             guard.scheduleNativeAudits()
@@ -359,6 +411,35 @@ class NetworkGuard private constructor(
 
         private fun uiThread() {
             check(Looper.myLooper() == Looper.getMainLooper()) { "Network guard requires the Android main thread" }
+        }
+    }
+
+    internal fun gatewayHosts(): Set<String> {
+        val extra = configuration.optJSONArray("gatewayHosts")
+        return PAYMENT_GATEWAYS + (extra?.let { hosts -> List(hosts.length()) { hosts.getString(it) } } ?: emptyList())
+    }
+
+    internal fun isPaymentGateway(raw: String): Boolean {
+        val uri = runCatching { URI(raw) }.getOrNull() ?: return false
+        if (uri.scheme !in WEB_SCHEMES) return false
+        val host = uri.host?.lowercase(Locale.ROOT)?.removeSuffix(".") ?: return false
+        return gatewayHosts().any { host == it || host.endsWith(".$it") }
+    }
+
+    internal fun observePayments(onRequest: (Int) -> Unit, onFailure: () -> Unit): AutoCloseable {
+        uiThread()
+        check(onPaymentRequest == null)
+        onPaymentRequest = onRequest
+        if (paymentOnly) watchSession(onFailure)
+        return AutoCloseable {
+            uiThread()
+            if (onPaymentRequest === onRequest) {
+                onPaymentRequest = null
+                if (paymentOnly) {
+                    onGuardFailure = null
+                    configure("payment-idle").accept({}, {})
+                }
+            }
         }
     }
 }
