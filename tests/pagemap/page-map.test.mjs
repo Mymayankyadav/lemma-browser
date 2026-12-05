@@ -305,6 +305,16 @@ test('same-color text stays out of viewport and page entries and referenced labe
       <h2 style="background:white">Hidden framed heading</h2>`,
     '/default-canvas': `<!doctype html><h1 id="on-canvas" style="color:white">Hidden on default canvas</h1>
       <button aria-labelledby="on-canvas">Visible canvas fallback</button>`,
+    '/layered-canvas': `<!doctype html><style>
+      #backdrop { position:absolute;inset:0;background:#172839;pointer-events:none }
+      #layered { position:relative;color:white }
+      </style><div id="backdrop"></div><h1 id="layered">Visible layered heading</h1>
+      <button aria-labelledby="layered">Layered button</button>`,
+    '/generated-canvas': `<!doctype html><style>
+      body::before { content:'';position:absolute;inset:0;background:#172839;pointer-events:none }
+      #layered { position:relative;color:white }
+      </style><h1 id="layered">Visible layered heading</h1>
+      <button aria-labelledby="layered">Layered button</button>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
   for (const scope of ['viewport', 'page']) {
@@ -328,6 +338,18 @@ test('same-color text stays out of viewport and page entries and referenced labe
     const names = data.elements.map(entry => entry.name);
     assert.ok(!names.includes('Hidden on default canvas'));
     assert.ok(names.includes('Visible canvas fallback'));
+  }
+  for (const path of ['/layered-canvas', '/generated-canvas']) {
+    await browser.load(path);
+    for (const background of ['transparent', 'white']) {
+      await browser.evaluate(`document.body.style.background = ${JSON.stringify(background)}`);
+      for (const scope of ['viewport', 'page']) {
+        const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+        for (const role of ['heading', 'button']) {
+          assert.ok(data.elements.some(entry => entry.role === role && entry.name === 'Visible layered heading'));
+        }
+      }
+    }
   }
 });
 

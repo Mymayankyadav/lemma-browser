@@ -3,8 +3,9 @@
 BF2 ships B12, B14 and B15 together. The branch started on B3 and merged
 `origin/main` after B3 (#6) merged. PR #11 incorporates Rework on `651e3b9`,
 `8ec9425`, `3657b2d` and `7e746d8`. The latest continuation keeps visible text
-from transparent frames, proves crops beside contained rotation, and records
-an approved write while its confirmation response is still pending.
+in transparent frames and over intervening paint, proves crops beside contained
+rotation, and records an approved write while its confirmation response is
+still pending.
 
 The merge of `43d3133` retains B6's profile and tracking fixture routes beside
 the BF2 drive and approval routes. The Drive and held-request device fixtures

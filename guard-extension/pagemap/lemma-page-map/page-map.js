@@ -30,6 +30,7 @@ const lemmaPageMap = (() => {
   const paintColors = new Map();
   const documentId = crypto.getRandomValues(new Uint32Array(3)).join('-');
   let colorContext;
+  let backdropProbes;
   let sequence = 0;
   let refSequence = 0;
 
@@ -208,12 +209,54 @@ const lemmaPageMap = (() => {
       if (backgroundColor?.rgba !== color.rgba || paint.backgroundClip !== 'border-box' || paint.borderRadius !== '0px') return false;
       const background = element.getBoundingClientRect();
       return bounds.left >= background.left && bounds.right <= background.right &&
-        bounds.top >= background.top && bounds.bottom <= background.bottom;
+        bounds.top >= background.top && bounds.bottom <= background.bottom && unobstructedBackdrop(parent, bounds);
     }
     // Only the top-level document has the browser's own light canvas behind it.
     if (doc !== document) return false;
     const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
-    return color.rgba === '255,255,255,255' && (scheme === 'normal' || scheme === 'light' || scheme === 'only light');
+    return color.rgba === '255,255,255,255' && ['normal', 'light', 'only light'].includes(scheme) &&
+      unobstructedBackdrop(parent, bounds);
+  }
+
+  function unobstructedBackdrop(parent, bounds) {
+    const doc = pagePrivacy.ownerDocument(parent);
+    if (!backdropProbes) {
+      // Reuse the geometry within one synchronous map read, including its labels.
+      backdropProbes = new WeakMap();
+      queueMicrotask(() => { backdropProbes = null; });
+    }
+    if (!backdropProbes.has(doc)) backdropProbes.set(doc, backdropBoxes(doc));
+    const boxes = backdropProbes.get(doc);
+    if (!boxes) return false;
+    const ancestors = new Set();
+    for (let element = parent; element; element = parentOf(element)) ancestors.add(element);
+    const area = [bounds.left, bounds.top, bounds.right, bounds.bottom];
+    // An intersecting box can paint between text and its background, even with pointer events disabled.
+    return boxes.every(([element, rect]) => ancestors.has(element) || !intersect(area, rect));
+  }
+
+  function backdropBoxes(doc) {
+    const stack = [[doc.documentElement][Symbol.iterator]()];
+    const boxes = [];
+    let inspected = 0;
+    while (stack.length) {
+      const next = stack.at(-1).next();
+      if (next.done) {
+        stack.pop();
+        continue;
+      }
+      if (++inspected > MAX_INSPECTED) return null;
+      const element = next.value;
+      if (isHidden(element, true)) continue;
+      const style = doc.defaultView.getComputedStyle(element);
+      if (style.filter !== 'none' || style.boxShadow !== 'none' || hasGeneratedInk(element, true)) return null;
+      const box = element.getBoundingClientRect();
+      if (box.width && box.height) boxes.push([element, [box.left, box.top, box.right, box.bottom]]);
+      if (element.childElementCount) stack.push(element.children[Symbol.iterator]());
+      const shadow = pagePrivacy.shadowTree(element);
+      if (shadow?.childElementCount) stack.push(shadow.children[Symbol.iterator]());
+    }
+    return boxes;
   }
 
   function paintColor(value) {
@@ -668,14 +711,14 @@ const lemmaPageMap = (() => {
     return label === pagePrivacy.MASK || redacts(label, secrets);
   }
 
-  function hasGeneratedInk(node) {
+  function hasGeneratedInk(node, includingEmptyBoxes = false) {
     const owner = pagePrivacy.ownerDocument(node).defaultView;
     for (const pseudo of ['::before', '::after', '::marker']) {
       const style = owner.getComputedStyle(node, pseudo);
       if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
       // CSSOM does not provide a bounded rectangle for generated glyphs or images.
-      if (style.content && !['none', 'normal', '""', "''"].includes(style.content)) return true;
-      if (style.content && !['none', 'normal'].includes(style.content) && style.backgroundImage !== 'none') return true;
+      if (style.content && !['none', 'normal'].includes(style.content) &&
+          (includingEmptyBoxes || !['""', "''"].includes(style.content) || style.backgroundImage !== 'none')) return true;
       if (pseudo === '::marker' && (style.listStyleImage !== 'none' && style.listStyleImage ||
           /^["']/.test(style.listStyleType))) return true;
     }
