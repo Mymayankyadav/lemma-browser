@@ -51,6 +51,12 @@ test('classifies QR, collect, and card checkout without reading hidden amounts o
     assert.deepEqual(await scan(page), {
       type: 'scan', id: 1, revision: 0, payment: true, amount, ambiguous: false, private: true, receipt: false,
     });
+    if (name === 'qr') {
+      await page.evaluate("document.body.insertAdjacentHTML('beforeend', '<p>₹77</p>')");
+      const conflicting = await scan(page, 2);
+      assert.equal(conflicting.amount, null);
+      assert.equal(conflicting.ambiguous, true);
+    }
   }
 });
 
@@ -110,6 +116,13 @@ test('the displayed amount follows rendered totals and drops ambiguous amounts',
   assert.equal(ambiguous.ambiguous, true);
   await page.evaluate("document.querySelector('p').style.opacity = '0'; document.querySelector('#intent').textContent = 'Pay Rs. 1499'");
   assert.equal((await scan(page, 4)).amount, 'Rs. 1499');
+  await page.evaluate([
+    "const clipped = document.createElement('div')",
+    "clipped.style.cssText = 'height:0; overflow:hidden'",
+    "clipped.innerHTML = '<p>Total due: ₹9,999</p>'",
+    "document.body.append(clipped)",
+  ].join(';\n'));
+  assert.equal((await scan(page, 5)).amount, 'Rs. 1499');
 });
 
 test('read certification sees transient DOM changes and hidden payment affordances', { timeout: 16000 }, async t => {
@@ -197,4 +210,47 @@ test('a blocked alternate gateway link is recognized by the classifier before na
   await page.evaluate("document.querySelector('a').href = 'https://secure.gateway.fixture.invalid/checkout'");
   await page.evaluate("respond({ type: 'mode', mode: 'driving', gatewayHosts: ['gateway.fixture.invalid'] })", true);
   assert.equal((await scan(page)).payment, true);
+});
+
+test('a painted child of a payment link triggers the handover even without a link rectangle', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-redirect.html');
+  await page.evaluate("document.body.innerHTML = '<a href=\"upi://pay?pa=demo%40fixture.invalid\" style=\"display:contents\"><span>Choose an app</span></a>'");
+  await page.evaluate("respond({ type: 'mode', mode: 'driving' })", true);
+  assert.equal((await scan(page)).payment, false);
+  await page.evaluate("document.querySelector('span').click()");
+  const classifications = await page.evaluate("events.filter(event => event.type === 'page' && event.payment)", true);
+  assert.equal(classifications.length, 1);
+  assert.equal(classifications[0].amount, null);
+});
+
+test('a payment input button is classified and its click handler cannot run in Drive', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-redirect.html');
+  const point = await page.evaluate([
+    "document.body.innerHTML = '<input type=\"button\" value=\"Pay ₹10\" onclick=\"window.handlerRan=true\">'",
+    "const box = document.querySelector('input').getBoundingClientRect()",
+    "({ x: box.x + box.width / 2, y: box.y + box.height / 2 })",
+  ].join(';\n'));
+  await page.evaluate("respond({ type: 'mode', mode: 'driving' })", true);
+  assert.equal((await scan(page)).amount, '₹10');
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await page.command('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+  }
+  assert.equal(await page.evaluate('Boolean(window.handlerRan)'), false);
+  assert.equal(await page.evaluate("events.some(event => event.type === 'page' && event.payment)", true), true);
+});
+
+test('a gateway worker denial reaches native attribution without a tab ID or a payment URL', async () => {
+  const guard = bridge(() => { throw new Error('A gateway must not ask for rule approval'); });
+  await guard.configure('watch-payment');
+  assert.deepEqual(await guard.request({
+    url: 'https://checkout.razorpay.com/fixture?amount=800',
+    originUrl: 'https://merchant.fixture.invalid/payment-worker.js?receipt=fixture', method: 'POST',
+    type: 'xmlhttprequest', tabId: -1,
+  }), { cancel: true });
+  assert.deepEqual(guard.eventsToHost.find(event => event.type === 'payment-request'),
+    { type: 'payment-request', epoch: '1', tabId: -1, origin: 'https://merchant.fixture.invalid' });
+  assert.equal(guard.audits().at(-1).destination, null);
+  assert.equal(guard.audits().at(-1).initiator, null);
 });

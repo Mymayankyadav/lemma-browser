@@ -19,11 +19,11 @@ internal class PaymentProvenance {
         tab.restricted = true
         tab.departure = null
         tab.reachedDeparture = false
-        origin(uri)?.let(checkoutOrigins::add)
+        paymentOrigin(uri)?.let(checkoutOrigins::add)
     }
 
     fun visit(tab: Tab, uri: URI?) {
-        val origin = origin(uri)
+        val origin = paymentOrigin(uri)
         if (tab.restricted && uri != null && tab.departure == uri && origin !in checkoutOrigins) {
             tab.reachedDeparture = true
         } else if (tab.restricted || origin in checkoutOrigins) {
@@ -31,15 +31,15 @@ internal class PaymentProvenance {
         }
     }
 
-    fun restricted(tab: Tab, uri: URI?) = tab.restricted || origin(uri) in checkoutOrigins
+    fun restricted(tab: Tab, uri: URI?) = tab.restricted || paymentOrigin(uri) in checkoutOrigins
 
     fun beginDeparture(tab: Tab, uri: URI) {
-        if (tab.restricted && origin(uri)?.let { it !in checkoutOrigins } == true) tab.departure = uri
+        if (tab.restricted && paymentOrigin(uri)?.let { it !in checkoutOrigins } == true) tab.departure = uri
     }
 
     fun finishDeparture(tab: Tab, page: URI?, applied: Boolean) {
         if (tab.departure != null) {
-            if (applied && tab.reachedDeparture && page == tab.departure && origin(page) !in checkoutOrigins) {
+            if (applied && tab.reachedDeparture && page == tab.departure && paymentOrigin(page) !in checkoutOrigins) {
                 tab.restricted = false
             } else if (tab.reachedDeparture) {
                 protect(tab, page)
@@ -48,10 +48,10 @@ internal class PaymentProvenance {
         tab.departure = null
         tab.reachedDeparture = false
     }
+}
 
-    private fun origin(uri: URI?): String? {
-        if (uri == null || !uri.isWebUri()) return null
-        val port = if (uri.port >= 0) uri.port else if (uri.scheme == "https") 443 else 80
-        return uri.scheme + "://" + uri.host.lowercase(Locale.ROOT) + ":" + port
-    }
+internal fun paymentOrigin(uri: URI?): String? {
+    if (uri == null || !uri.isWebUri()) return null
+    val port = if (uri.port >= 0) uri.port else if (uri.scheme == "https") 443 else 80
+    return uri.scheme + "://" + uri.host.lowercase(Locale.ROOT) + ":" + port
 }

@@ -66,7 +66,7 @@ internal class NetworkGuard private constructor(
     private var configuration = JSONObject()
     private var pending: GeckoResult<Unit>? = null
     private var onGuardFailure: (() -> Unit)? = null
-    private var onPaymentRequest: ((Int) -> Unit)? = null
+    private var onPaymentRequest: ((Int, String?) -> Unit)? = null
     private var paymentOnly = false
     private var documentAudit: GeckoResult<Unit>? = null
     private val unsavedAudits = ArrayDeque<Pair<String, NetworkDecision>>()
@@ -212,8 +212,10 @@ internal class NetworkGuard private constructor(
                 if (acknowledged == epoch && raw.opt("epoch") == epoch.toString() &&
                     mode in setOf("drive", "watch-payment")
                 ) onPaymentRequest?.let { request ->
-                    val tabId = raw.optInt("tabId", -1)
-                    if (tabId >= 0 && reportPaymentDenial("payment-handover")) request(tabId)
+                    val tabId = raw.optInt("tabId", -2)
+                    if (tabId >= -1 && reportPaymentDenial("payment-handover")) {
+                        request(tabId, raw.string("origin")?.let { networkOrigin(it, WEB_SCHEMES) })
+                    }
                 }
             }
         }
@@ -484,11 +486,11 @@ internal class NetworkGuard private constructor(
         return gatewayHosts().any { host == it || host.endsWith(".$it") }
     }
 
-    internal fun observePayments(onRequest: (Int) -> Unit, onFailure: () -> Unit): AutoCloseable {
+    internal fun observePayments(onRequest: (Int, String?) -> Unit, onFailure: () -> Unit): AutoCloseable {
         uiThread()
         check(onPaymentRequest == null)
-        onPaymentRequest = onRequest
         if (paymentOnly) watchSession(onFailure)
+        onPaymentRequest = onRequest
         return AutoCloseable {
             uiThread()
             if (onPaymentRequest === onRequest) {

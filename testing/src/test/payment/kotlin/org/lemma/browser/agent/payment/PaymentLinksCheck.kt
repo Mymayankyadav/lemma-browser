@@ -36,7 +36,20 @@ object PaymentLinksCheck {
         check(PaymentPrompt.visibleAmount("Rs. 1499") != null)
         check(PaymentPrompt.visibleAmount("PrivateApp ₹2,349") == null)
         checkoutProvenance()
-        println("B24 payment link, display value and checkout provenance checks passed")
+        earlyGatewayDenials()
+        println("B24 payment links, display values, checkout provenance and gateway ordering checks passed")
+    }
+
+    private fun earlyGatewayDenials() {
+        val waiting = PendingGatewayNotices()
+        for (tab in 1..32) check(waiting.remember(tab))
+        check(waiting.remember(7))
+        check(!waiting.remember(33))
+        check(!waiting.take(33))
+        check(waiting.take(7) && !waiting.take(7))
+        check(waiting.remember(33) && waiting.take(33))
+        waiting.clear()
+        check(!waiting.take(8))
     }
 
     private fun checkoutProvenance() {

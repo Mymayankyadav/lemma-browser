@@ -2,12 +2,15 @@
 (() => {
   const app = 'lemma.payment';
   const schemes = new Set(['upi', 'tez', 'gpay', 'phonepe', 'paytmmp', 'bhim']);
+  const controls = 'a, area, button, [role=button], input[type=button], input[type=submit]';
   const payWords = /^(?:pay(?: now| securely| (?:by|with|using|via)\b.*| [₹$€£].*| (?:inr|usd|eur|gbp|rs\.?)\s+.*)?|make (?:a )?payment|complete payment|submit payment|open (?:your |a )?upi app|भुगतान करें)$/i;
   const paymentText = /\b(?:payment (?:method|details|information)|pay(?:ment)? (?:by|with|via|using) (?:any )?(?:upi|card|net banking)|pay using a qr code|scan (?:the |this )?(?:upi )?qr(?: code)? to pay|upi (?:payment|collect(?: request)?|qr(?: code)?)|collect request|enter (?:your )?upi (?:id|pin))\b/i;
   const receiptText = /\b(?:payment (?:successful|completed?|received|confirmed)|paid\s+(?:₹|[$€£]|inr|usd|eur|gbp|rs\.?)[\s\d,.]+\s+(?:via|using|with))\b/i;
   const fieldText = /\b(?:card (?:number|no|holder|expiry|expiration|security code)|(?:credit|debit) card|cc (?:number|name|csc|exp)|cvv|cvc|upi (?:id|pin)|vpa)\b/i;
   const paymentPath = /\/(?:checkout\/pay(?:ment)?|pay|payments?)(?:\/|$)/i;
   const currency = /(?:₹|[$€£]|(?:INR|USD|EUR|GBP|Rs\.?)[ \u00a0]+)[ \u00a0]*(?:[0-9]{1,3}(?:,[0-9]{2,3})+|[0-9]{1,10})(?:\.[0-9]{2})?(?![0-9]|[.,][0-9])/gi;
+  const standaloneCurrency = new RegExp('^' + currency.source + '$', 'i');
+  const otherTotals = /\b(?:balance|sub ?total|discount|refund|savings|shipping|tax|fee)\b/i;
   const label = element => (element.getAttribute('aria-label') || element.innerText ||
     element.getAttribute('alt') || (element.matches('input[type=button], input[type=submit]') ? element.value : '') ||
     '').trim().slice(0, 180);
@@ -110,7 +113,7 @@
           ['hidden', 'collapse'].includes(getComputedStyle(parent).visibility)) continue;
       range.selectNode(node);
       const bounds = range.getBoundingClientRect();
-      if (bounds.width <= 0 || bounds.height <= 0) continue;
+      if (bounds.width <= 0 || bounds.height <= 0 || !insideOverflow(bounds, parent)) continue;
       let block = parent;
       while (block.parentElement && getComputedStyle(block).display.startsWith('inline')) block = block.parentElement;
       if (block === previousBlock) lines[lines.length - 1] += node.data;
@@ -118,6 +121,18 @@
       previousBlock = block;
     }
     return lines.map(line => line.replace(/\s+/g, ' ').trim()).join('\n');
+  }
+
+  function insideOverflow(bounds, element) {
+    for (let ancestor = element; ancestor; ancestor = parentElement(ancestor)) {
+      const style = getComputedStyle(ancestor);
+      if (style.display === 'inline' || style.display === 'contents') continue;
+      if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+      const clip = ancestor.getBoundingClientRect();
+      if (style.overflowX !== 'visible' && (bounds.left < clip.left || bounds.right > clip.right) ||
+          style.overflowY !== 'visible' && (bounds.top < clip.top || bounds.bottom > clip.bottom)) return false;
+    }
+    return true;
   }
 
   function scan(force = false, reader = false) {
@@ -148,7 +163,7 @@
     }
     const within = (selector, includeHidden = false) => roots
       .filter(root => includeHidden || !hiddenRoots.has(root)).flatMap(root => Array.from(root.querySelectorAll(selector)));
-    const buttons = within('button, [role=button], input[type=submit], a[href]');
+    const buttons = within(controls);
     const payButtons = buttons.filter(element => visible(element) && payWords.test(label(element)));
     const fields = within('input, select, textarea');
     const hints = within('img[alt], iframe[title], [role=img], [role=heading], h1, h2, h3');
@@ -156,7 +171,7 @@
       .flatMap(root => Array.from(root.children).filter(visible).map(element => element.innerText));
     const text = [body.innerText, ...embeddedText].join('\n').slice(0, 24000);
     const receipt = receiptText.test(text);
-    const payment = force || !receipt && (paymentPath.test(location.pathname) || paymentText.test(text)) ||
+    const checkout = !receipt && (paymentPath.test(location.pathname) || paymentText.test(text)) ||
       payButtons.length > 0 || buttons.some(element => {
         const href = element.getAttribute('href');
         return visible(element) && (paymentLink(href) || href && gatewayUrl(href, element.baseURI));
@@ -170,9 +185,10 @@
           return false;
         }
       });
+    const payment = force || checkout;
     if (!payment) {
       // A hidden payment control can become visible during a screenshot through CSS alone.
-      const hiddenPayment = reader && (within('button, [role=button], input[type=submit], a[href]', true)
+      const hiddenPayment = reader && (within(controls, true)
         .some(element => paymentLink(element.getAttribute('href')) || payWords.test(label(element))) ||
         within('input, select, textarea', true).some(paymentField) ||
         roots.some(root => paymentText.test(root.textContent.slice(0, 24000))));
@@ -180,8 +196,16 @@
     }
     const shown = frameShown ? roots.filter(root => !hiddenRoots.has(root)).map(renderedLines).join('\n') : '';
     const totals = shown.match(/^(?:amount (?:due|payable)|(?:grand |order )?total(?: due| payable)?|to pay)[ \t]*:?[ \t]*(?:[^\n]+|\n[^\n]+)/gim) ?? [];
-    const controls = payButtons.map(element => element.localName === 'input' ? element.value : renderedLines(element));
-    const amounts = frameShown ? visibleAmounts([...totals, ...controls].join(' ')) : [];
+    const paymentLabels = payButtons.map(element => {
+      if (element.localName !== 'input') return renderedLines(element);
+      return insideOverflow(element.getBoundingClientRect(), parentElement(element)) ? element.value : '';
+    });
+    const amounts = frameShown ? visibleAmounts([...totals, ...paymentLabels].join(' ')) : [];
+    if (checkout && amounts.length === 0) {
+      const standalone = shown.split('\n').filter((line, index, lines) =>
+        standaloneCurrency.test(line) && !otherTotals.test(lines[index - 1] ?? ''));
+      amounts.push(...visibleAmounts(standalone.join(' ')));
+    }
     return { payment, amount: amounts.length === 1 ? amounts[0] : null, ambiguous: amounts.length > 1, private: true, receipt };
   }
 
@@ -196,9 +220,9 @@
   let frameShown = window === top;
   let frameVisibility;
 
-  function report() {
+  function report(knownPayment = false) {
     if (!mode || !port) return;
-    const { payment, amount, ambiguous, receipt } = scan();
+    const { payment, amount, ambiguous, receipt } = scan(knownPayment);
     const info = { payment, amount, ambiguous, receipt };
     const key = JSON.stringify(info);
     if (lastReport === key) return;
@@ -282,18 +306,19 @@
 
   function guardInput(event) {
     if (!mode || !port) return;
-    const control = event.composedPath().find(node => node instanceof Element &&
-      node.matches('a, area, button, [role=button], input[type=button], input[type=submit]'));
+    const control = event.composedPath().find(node => node instanceof Element && node.matches(controls));
     const href = control?.getAttribute('href');
     const external = paymentLink(href);
-    const ownerOption = external || (control && payWords.test(label(control)));
+    const ownerOption = external || Boolean(control && payWords.test(label(control)));
+    // A handover can begin on a checkout whose scripted payment control is labeled Continue.
+    const checkedOwnerControl = () => ownerOption || Boolean(control && (window === top || scan().payment));
     if (event.type === 'pointerdown') {
-      pressed = mode === 'owner' && ownerOption && event.isTrusted && event.isPrimary && event.button === 0
+      pressed = mode === 'owner' && event.isTrusted && event.isPrimary && event.button === 0 && checkedOwnerControl()
         ? { control, href } : undefined;
     }
     const clicked = event.type === 'click';
-    if (clicked && event.isTrusted && event.button === 0 && mode === 'owner' && ownerOption &&
-        pressed?.control === control && pressed.href === href) {
+    if (clicked && event.isTrusted && event.button === 0 && mode === 'owner' &&
+        pressed?.control === control && pressed.href === href && checkedOwnerControl()) {
       // Screen coordinates are relative to the native window even inside a cross-origin frame.
       const scale = window.devicePixelRatio;
       port.postMessage({
@@ -310,14 +335,14 @@
         // A literal link is relayed only by the authenticated native gesture path.
         event.preventDefault();
         event.stopImmediatePropagation();
-        if (mode === 'driving') report();
+        if (mode === 'driving') report(true);
         return;
       }
     }
-    if (mode === 'driving' && (external || scan().payment)) {
+    if (mode === 'driving' && (ownerOption || scan().payment)) {
       event.preventDefault();
       event.stopImmediatePropagation();
-      report();
+      report(ownerOption);
     }
   }
 

@@ -169,7 +169,7 @@ class GeckoDriveSeat(
             val boundary = DrivePaymentBoundary(activity, gecko, scheduler, network, ::driving, {
                 updatePaymentWindow()
                 if (driving()) runner.pause(PauseReason.TAKE_OVER) else renderState(runner.state)
-            }, PaymentHandover { status ->
+            }, runner::stop, PaymentHandover { status ->
                 try {
                     handover.onStatus(status)
                 } catch (_: RuntimeException) {

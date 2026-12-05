@@ -29,7 +29,7 @@ sourceSets {
     paymentTest {
         kotlin.srcDirs(rootProject.file('agent'), 'src/test/payment/kotlin')
         kotlin.include('DriveStep.kt', 'StepRunner.kt', 'RequestApprovalLease.kt', 'payment/PaymentHandover.kt',
-            'payment/PaymentProvenance.kt',
+            'payment/PaymentProvenance.kt', 'payment/PendingGatewayNotices.kt',
             '**/PaymentLinksCheck.kt')
     }
 }

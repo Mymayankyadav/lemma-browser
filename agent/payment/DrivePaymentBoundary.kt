@@ -39,6 +39,7 @@ internal class DrivePaymentBoundary(
     private val network: NetworkGuard,
     private val isDriving: () -> Boolean,
     private val onPromptChanged: () -> Unit,
+    private val onAttributionFailure: () -> Unit,
     private val handover: PaymentHandover,
 ) : AutoCloseable {
     private class Document {
@@ -46,6 +47,7 @@ internal class DrivePaymentBoundary(
         var protected = false
         var coverageLost = false
         var gateway = false
+        var gatewayAmountTrusted = true
         var handedBack = false
     }
 
@@ -54,6 +56,7 @@ internal class DrivePaymentBoundary(
         var document = Document()
         val provenance = PaymentProvenance.Tab()
         var networkId: Int? = null
+        var waitingForNetwork: CompletableFuture<Boolean>? = null
     }
 
     private class Probe(val top: Boolean) {
@@ -77,6 +80,7 @@ internal class DrivePaymentBoundary(
     private class Opening(val source: Tab?, val destination: URI) {
         var checkout: Tab? = null
         var gateway = false
+        var gatewayAmountTrusted = true
     }
 
     private data class Touch(val document: Document, val downTime: Long, val x: Float, val y: Float)
@@ -86,6 +90,7 @@ internal class DrivePaymentBoundary(
     }
 
     private val tabs = linkedMapOf<GeckoSession, Tab>()
+    private val pendingGateways = PendingGatewayNotices()
     private val provenance = PaymentProvenance()
     private val extension get() = network.extension
     private var nextRequest = 0
@@ -113,8 +118,12 @@ internal class DrivePaymentBoundary(
 
     fun bind(session: GeckoSession) {
         tabs.keys.filterNot { it.isOpen }.forEach { old ->
-            tabs.remove(old)?.document?.let(::retire)
+            tabs.remove(old)?.let { tab ->
+                retire(tab.document)
+                tab.waitingForNetwork?.complete(false)
+            }
         }
+        if (!hasUnboundTab()) pendingGateways.clear()
         val tab = Tab()
         tabs[session] = tab
         session.webExtensionController.setMessageDelegate(extension, object : WebExtension.MessageDelegate {
@@ -233,10 +242,7 @@ internal class DrivePaymentBoundary(
                     }
                     "owner-tap", "owner-activation" ->
                         if (selected === tab) acceptOwnerClick(document, port, top, message)
-                    "tab" -> {
-                        val id = message.optInt("tabId", -1)
-                        if (id >= 0 && tab.networkId == null) tab.networkId = id
-                    }
+                    "tab" -> bindNetworkId(tab, message.optInt("tabId", -1))
                 }
             }
 
@@ -268,13 +274,48 @@ internal class DrivePaymentBoundary(
         }
     }
 
-    fun gatewayRequest(networkId: Int) {
-        val tab = tabs.entries.singleOrNull { it.key.isOpen && it.value.networkId == networkId }?.value ?: return
-        markGateway(tab)
+    fun gatewayRequest(networkId: Int, origin: String?) {
+        if (closed || stopped) return
+        if (networkId == -1) {
+            markWorkerGateway(origin)
+            return
+        }
+        val tab = tabForNetworkId(networkId)
+        if (tab != null) markGateway(tab)
+        else if (hasUnboundTab() && !pendingGateways.remember(networkId)) onAttributionFailure()
     }
 
-    private fun markGateway(tab: Tab) {
+    private fun markWorkerGateway(origin: String?) {
+        val current = selected ?: return
+        val initiator = paymentOrigin(webUri(origin))
+        val matching = if (initiator == null) emptyList() else tabs.entries
+            .filter { (session, tab) -> session.isOpen && (paymentOrigin(tab.page) == initiator ||
+                tab.document.ports.keys.any { paymentOrigin(webUri(it.sender.url)) == initiator }) }
+            .map { it.value }
+        val known = matching.singleOrNull()
+        if (known != null) markGateway(known)
+        else if (isDriving() && (matching.isEmpty() || current in matching)) {
+            // A worker denial fences the active seat even without an exact checkout match.
+            markGateway(current, showAmount = false)
+        }
+    }
+
+    private fun tabForNetworkId(id: Int): Tab? =
+        tabs.entries.singleOrNull { it.key.isOpen && it.value.networkId == id }?.value
+
+    private fun hasUnboundTab(): Boolean = tabs.any { (session, tab) -> session.isOpen && tab.networkId == null }
+
+    private fun bindNetworkId(tab: Tab, id: Int) {
+        if (stopped || id < 0 || tab.networkId != null || tabForNetworkId(id) != null) return
+        tab.networkId = id
+        if (pendingGateways.take(id)) markGateway(tab)
+        tab.waitingForNetwork?.complete(!stopped)
+        if (!hasUnboundTab()) pendingGateways.clear()
+    }
+
+    private fun markGateway(tab: Tab, showAmount: Boolean = true) {
         tab.document.gateway = true
+        if (!showAmount) tab.document.gatewayAmountTrusted = false
         tab.document.protected = true
         provenance.protect(tab.provenance, tab.page)
         if (selected !== tab) return
@@ -282,10 +323,11 @@ internal class DrivePaymentBoundary(
         if (pending != null && tab !== pending.source) {
             pending.checkout = tab
             pending.gateway = true
+            if (!showAmount) pending.gatewayAmountTrusted = false
             return
         }
         offer(tab, explicitAttempt = true)
-        if (ownerTab === tab) {
+        if (ownerTab === tab && tab.document.gatewayAmountTrusted) {
             tab.document.ports.entries.firstOrNull { it.value.top }?.let { (port, probe) ->
                 scan(port, probe, amountOnly = true)
             }
@@ -310,6 +352,7 @@ internal class DrivePaymentBoundary(
     }
 
     private fun visibleAmount(tab: Tab): String? {
+        if (!tab.document.gatewayAmountTrusted) return null
         val probes = tab.document.ports.values
         return if (probes.any { it.ambiguous }) null else probes.mapNotNull { it.amount }.distinct().singleOrNull()
     }
@@ -359,6 +402,8 @@ internal class DrivePaymentBoundary(
         ownerTab = null
         opening = null
         departure = null
+        pendingGateways.clear()
+        tabs.values.toList().forEach { it.waitingForNetwork?.complete(false) }
         revokeTouch()
         updateMode()
     }
@@ -408,6 +453,7 @@ internal class DrivePaymentBoundary(
         if (opening !== pending) return
         opening = null
         val checkout = pending.checkout ?: return
+        if (!pending.gatewayAmountTrusted) checkout.document.gatewayAmountTrusted = false
         if ((applied && selected === checkout) || pending.gateway) {
             offer(checkout, explicitAttempt = pending.gateway, fallbackSite = pending.destination.host)
         }
@@ -441,6 +487,11 @@ internal class DrivePaymentBoundary(
     private fun snapshot(reader: Boolean, stepAttempt: Boolean = false): CompletableFuture<Map<WebExtension.Port, Long>?> {
         val tab = selected ?: return CompletableFuture.completedFuture(null)
         val document = tab.document
+        if (stopped || prompt != null) return CompletableFuture.completedFuture(null)
+        if (tab.networkId == null) return awaitNetworkBinding(tab).thenCompose { bound ->
+            if (bound && selected === tab && tab.document === document) snapshot(reader, stepAttempt)
+            else CompletableFuture.completedFuture(null)
+        }
         val ports = document.ports.toMap()
         if (document.gateway && (!document.handedBack || stepAttempt) && prompt == null) offer(tab, explicitAttempt = true)
         if (prompt != null || document.coverageLost || ports.values.none(Probe::top)) {
@@ -457,6 +508,18 @@ internal class DrivePaymentBoundary(
             }
             revisions
         }
+    }
+
+    private fun awaitNetworkBinding(tab: Tab): CompletableFuture<Boolean> {
+        tab.waitingForNetwork?.let { return it }
+        val result = CompletableFuture<Boolean>()
+        tab.waitingForNetwork = result
+        val deadline = scheduler.after(2_000) { result.complete(false) }
+        result.whenComplete { _, _ ->
+            deadline.close()
+            tab.waitingForNetwork = null
+        }
+        return result
     }
 
     private fun scan(

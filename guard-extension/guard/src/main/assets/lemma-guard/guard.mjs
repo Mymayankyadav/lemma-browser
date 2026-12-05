@@ -290,9 +290,11 @@ export function installGuard(api, {
     if ((scope.mode === 'drive' && (gatewayHost(url, scope.gatewayHosts) ||
         scope.guarded.some(route => route.action === 'payment' && matchesGuardedRoute(route, url, event.method)))) ||
         (scope.mode === 'watch-payment' && gatewayHost(url, scope.gatewayHosts ?? []))) {
-      // Only the WebExtension tab ID travels with the classification. Native binds it to its own session.
+      // Bind to the WebExtension tab, or to the initiator's origin for worker traffic.
+      const notice = { type: 'payment-request', epoch: scope.epoch, tabId: details.tabId };
+      if (details.tabId === -1) notice.origin = event.initiator ?? originOf(details.documentUrl);
       try {
-        connection.port.postMessage({ type: 'payment-request', epoch: scope.epoch, tabId: details.tabId });
+        connection.port.postMessage(notice);
       } catch {
         // The request is denied even when the seat is unavailable.
       }
