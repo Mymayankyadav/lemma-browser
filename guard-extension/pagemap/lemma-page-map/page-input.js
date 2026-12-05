@@ -113,6 +113,7 @@ const lemmaPageInput = (() => {
     const role = map.roleOf(node);
     const secrets = map.redactionSecrets();
     if (!secrets) return null;
+    const nameOf = map.liveNames(secrets);
     const submit = submission(node, secrets);
     const form = submit?.preview ?? null;
     let eligible = false;
@@ -157,7 +158,7 @@ const lemmaPageInput = (() => {
     const sensitive = initial || Boolean(form?.sensitive) ||
       options.action === 'type' && Array.from(formControls(node)).some(pagePrivacy.sensitive);
     const description = {
-      role, name: map.nameOf(node, role, initial, secrets), type, sensitive, eligible: eligible && !sensitive,
+      role, name: nameOf(node, role, initial), type, sensitive, eligible: eligible && !sensitive,
       destination, form, rect, view, choice, already, downloadTarget,
     };
     // These values are compared in the isolated world. The text typed by the owner is never sent.

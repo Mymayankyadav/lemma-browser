@@ -151,23 +151,35 @@ test('map labels and ordinary inline text share the correct privacy boundaries',
       <div style="display:flex;width:max-content;font-family:monospace">
         <span id="flex-prefix">629</span><span id="flex-suffix">471</span>
       </div>
+      <button aria-labelledby="flex-prefix flex-suffix">Fallback</button>
+      <input type="button" value="Safe action">
+      <input type="submit" id="private-submit" value="629471">
+      <div style="display:flex;width:max-content;font-family:monospace">
+        <label for="copy-query">629</label><label for="copy-query">471</label>
+      </div>
+      <input id="copy-query" type="search">
       <p>Before <span role="region" id="fragment">FixtureRun</span><strong id="suffix">Pass</strong> after</p>
       <p>Browse <span>this</span> <strong>catalogue</strong></p>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
   const { data: page } = await browser.evaluate("call('read', {scope:'page'})", true);
-  assert.equal(page.elements.find(entry => entry.role === 'button').name, 'Public label');
-  assert.equal(page.elements.find(entry => entry.role === 'searchbox').name, 'Search query');
+  const buttons = page.elements.filter(entry => entry.role === 'button');
+  assert.deepEqual(buttons.map(entry => entry.name), ['Public label', '••••', 'Safe action', '••••']);
+  assert.deepEqual(page.elements.filter(entry => entry.role === 'searchbox').map(entry => entry.name),
+    ['Search query', '••••']);
+  const redactedButton = { action: 'click', ref: buttons[1].ref, snapshot: page.id };
+  const prepared = await browser.evaluate(`call('input-prepare', ${JSON.stringify(redactedButton)}).data`, true);
+  assert.equal(prepared.name, '••••');
   const text = page.elements.filter(entry => entry.role === 'text').map(entry => entry.name);
   assert.ok(text.includes('Browse this catalogue'));
   assert.ok(text.includes('••••'));
-  assert.doesNotMatch(JSON.stringify(page.elements), /FixtureRun|\bPass\b|\b629\b|\b471\b|Private label|Private query/);
+  assert.doesNotMatch(JSON.stringify(page.elements), /FixtureRun|\bPass\b|629(?:471)?|\b471\b|Private label|Private query/);
   const fragment = page.elements.find(entry => entry.role === 'region');
   const scoped = await browser.evaluate(`call('read', {scope:'element', element:${JSON.stringify(fragment.ref)},
     snapshot:${JSON.stringify(page.id)}}).data`, true);
   assert.ok(scoped.elements.some(entry => entry.role === 'text' && entry.name === '••••'));
   const mask = await browser.evaluate("call('screenshot-mask', {}).data", true);
-  const points = await browser.evaluate(`['fragment', 'suffix', 'flex-prefix', 'flex-suffix'].map(id => {
+  const points = await browser.evaluate(`['fragment', 'suffix', 'flex-prefix', 'flex-suffix', 'private-submit'].map(id => {
     const rect = document.getElementById(id).getBoundingClientRect();
     return [(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2];
   })`);

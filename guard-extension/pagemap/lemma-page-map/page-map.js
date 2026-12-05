@@ -392,7 +392,7 @@ const lemmaPageMap = (() => {
     if (first) yield entry();
   }
 
-  function visibleLabel(element, pixels = false) {
+  function visibleLabel(element, runs, pixels = false) {
     if (hiddenAncestry(element, pixels)) return '';
     const stack = [{ siblings: children(element)[Symbol.iterator](), space: false }];
     const parts = [];
@@ -412,6 +412,7 @@ const lemmaPageMap = (() => {
         const rect = clippedBounds(node, [], false, pixels);
         const owner = pagePrivacy.ownerDocument(node).defaultView;
         if (rect && rect[2] + owner.scrollX > 0 && rect[3] + owner.scrollY > 0) {
+          if (runs.byNode.get(node)?.masked !== false) return pagePrivacy.MASK;
           const text = node.data.slice(0, remaining);
           parts.push(text);
           remaining -= text.length;
@@ -432,14 +433,24 @@ const lemmaPageMap = (() => {
     return parts.join('');
   }
 
-  function nameOf(node, role, sensitive, secrets) {
+  function joinedLabels(labels, runs, secrets) {
+    const parts = Array.from(labels ?? [], label => pagePrivacy.plain(visibleLabel(label, runs))).filter(Boolean);
+    return parts.includes(pagePrivacy.MASK) || redacts(parts.join(''), secrets)
+      ? pagePrivacy.MASK : parts.join(' ');
+  }
+
+  function inputButtonLabel(node) {
+    return node.localName === 'input' && ['button', 'submit', 'reset'].includes(node.type) ? node.value : '';
+  }
+
+  function nameOf(node, role, sensitive, secrets, runs) {
     if (sensitive) return 'Sensitive field';
     const options = [
       node.getAttribute('aria-label'),
-      pagePrivacy.referencedLabels(node).map(label => visibleLabel(label)).join(' '),
-      Array.from(node.labels ?? [], label => visibleLabel(label)).join(' '),
-      node.getAttribute('alt'), node.getAttribute('placeholder'), node.getAttribute('title'),
-      titleAttrRoles.has(role) ? visibleLabel(node) : '',
+      joinedLabels(pagePrivacy.referencedLabels(node), runs, secrets),
+      joinedLabels(node.labels, runs, secrets),
+      node.getAttribute('alt'), node.getAttribute('placeholder'), inputButtonLabel(node), node.getAttribute('title'),
+      titleAttrRoles.has(role) ? visibleLabel(node, runs) : '',
     ];
     return options.map(label => pagePrivacy.clean(label, secrets)).find(Boolean) ?? '';
   }
@@ -458,13 +469,11 @@ const lemmaPageMap = (() => {
     return options;
   }
 
-  function describe(item, secrets, maskedElements) {
+  function describe(item, secrets, runs) {
     const { node, role, sensitive } = item;
     const ref = refFor(node);
     if (!role) return { ref, role: 'text', name: item.text };
-    const name = !sensitive && titleAttrRoles.has(role) && maskedElements.has(node)
-      ? pagePrivacy.MASK : nameOf(node, role, sensitive, secrets);
-    const entry = { ref, role, name };
+    const entry = { ref, role, name: nameOf(node, role, sensitive, secrets, runs) };
     const states = {};
     if (node.matches(':disabled,[aria-disabled="true"]')) states.disabled = true;
     if (node.matches('[readonly],[aria-readonly="true"]')) states.readonly = true;
@@ -543,8 +552,8 @@ const lemmaPageMap = (() => {
       if (!pageRect || pageRect[2] + window.scrollX <= 0 || pageRect[3] + window.scrollY <= 0 ||
           scope === 'viewport' && !viewportRect(item.node, item.frames, view)) continue;
       const entry = item.role || item.node.nodeType === Node.TEXT_NODE
-        ? describe(item, secrets, runs.maskedElements)
-        : { ref: refFor(item.node), role: 'region', name: nameOf(item.node, 'region', false, secrets) };
+        ? describe(item, secrets, runs)
+        : { ref: refFor(item.node), role: 'region', name: nameOf(item.node, 'region', false, secrets, runs) };
       if (entry.role === 'text' && !entry.name) continue;
       const cost = tokens(JSON.stringify(entry)) + 1;
       if (used + cost > MAX_TOKENS) {
@@ -575,9 +584,18 @@ const lemmaPageMap = (() => {
     return map;
   }
 
-  function labelRedacts(element, secrets) {
-    const label = visibleLabel(element, true);
-    return redacts(label, secrets);
+  function liveNames(secrets) {
+    const { nodes, limited } = scan(document.documentElement, []);
+    const runs = renderedRuns(nodes, secrets, false, limited);
+    return (node, role, sensitive) => nameOf(node, role, sensitive, secrets, runs);
+  }
+
+  function labelRedacts(node, role, secrets, runs) {
+    if (redacts(inputButtonLabel(node), secrets)) return true;
+    if (!titleAttrRoles.has(role)) return false;
+    if (runs.maskedElements.has(node)) return true;
+    const label = visibleLabel(node, runs, true);
+    return label === pagePrivacy.MASK || redacts(label, secrets);
   }
 
   function screenshotMask() {
@@ -592,8 +610,8 @@ const lemmaPageMap = (() => {
       const needsMask = node.nodeType === Node.TEXT_NODE
         ? runs.byNode.get(node)?.masked
         : sensitive || pagePrivacy.editable(node) ||
-          node.matches('iframe, img, svg, canvas, video, object, embed') || node.localName.includes('-') ||
-          titleAttrRoles.has(role) && (runs.maskedElements.has(node) || labelRedacts(node, secrets));
+          node.matches('iframe, img, svg, canvas, video, object, embed, input[type="image" i]') ||
+          node.localName.includes('-') || labelRedacts(node, role, secrets, runs);
       if (!needsMask) continue;
       const rect = viewportRect(node, frames, view, true);
       if (rect) rectangles.push(rect);
@@ -605,5 +623,5 @@ const lemmaPageMap = (() => {
     snapshots.clear();
   }
 
-  return { read, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, nameOf, redactionSecrets, parentOf, retire };
+  return { read, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, liveNames, redactionSecrets, parentOf, retire };
 })();
