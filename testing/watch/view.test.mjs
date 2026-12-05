@@ -103,6 +103,39 @@ test('a disconnected document releases the paint gate without a Watch session', 
   assert.equal(await browser.evaluate('getComputedStyle(document.getElementById("saved")).visibility'), 'visible');
 });
 
+test('a hydrated source marker activates a saved filter before the next frame', { timeout: 15_000 }, async t => {
+  const html = fixtures['/amazon'].replace('First result</span></a></h2>',
+    'First result</span></a></h2><div id="seller">Fixture seller</div>');
+  const browser = await fixtureBrowser(t, { '/amazon': html }, [native, privacy, map, view, start]);
+  await browser.load('/amazon');
+  await browser.evaluate(`watch({ type: 'configure', filters: [
+    { site: 'amazon', field: 'source', contains: 'fixture seller', effect: 'hide' }
+  ] })`, true);
+  assert.notEqual(await browser.evaluate('getComputedStyle(document.querySelector("#first")).display'), 'none');
+  await browser.evaluate('document.querySelector("#seller").setAttribute("data-cy", "brand-recipe")');
+  assert.equal(await browser.evaluate(`(async () => { await ${frames};
+    return getComputedStyle(document.querySelector('#first')).display; })()`), 'none');
+});
+
+test('visible results beyond a truncated full map have Watch refs', { timeout: 15_000 }, async t => {
+  const padding = '<p>Public catalogue information in a long fixture page.</p>'.repeat(500);
+  const html = fixtures['/google'].replace('<div id="search">', padding + '<div id="search">');
+  const browser = await fixtureBrowser(t, { '/google': html }, [native, privacy, map, view, start]);
+  await browser.load('/google');
+  await browser.evaluate('watch({ type: "configure", filters: [] }); watch({ type: "start" })', true);
+  await browser.evaluate('document.querySelector("#first").scrollIntoView()');
+  const observed = await browser.evaluate(`(() => {
+    const page = lemmaPageMap.read({ scope: 'page' });
+    const snapshot = watch({ type: 'read', request: 1 });
+    const item = snapshot.items.find(entry => entry.name === 'First result');
+    const applied = watch({ type: 'apply', request: 2,
+      command: { op: 'hide', snapshot: snapshot.snapshot, items: [item.ref] } });
+    return { truncated: page.truncated, applied, inFullMap: page.elements.some(entry => entry.name === item.name) };
+  })()`, true);
+  assert.deepEqual(observed, { truncated: true, applied: true, inFullMap: false });
+  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).display'), 'none');
+});
+
 test('Watch changes current B12 results, toggles Show, restores order and rejects stale refs and input', { timeout: 25_000 }, async t => {
   const browser = await fixtureBrowser(t, fixtures, [native, privacy, map, view, start]);
   await browser.load('/youtube');

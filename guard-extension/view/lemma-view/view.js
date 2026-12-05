@@ -154,22 +154,25 @@ const lemmaWatchView = (() => {
     function read() {
       const site = adapter();
       const cards = new Set(results(site));
-      const map = lemmaPageMap.read({ scope: 'page' });
+      const visible = lemmaPageMap.read({ scope: 'viewport' });
+      const full = lemmaPageMap.read({ scope: 'page' });
       const refs = new Map();
       const seen = new Set();
       const items = [];
-      for (const entry of map.elements) {
-        if (!entry.name || !['link', 'heading', 'listitem', 'article'].includes(entry.role)) continue;
-        const target = lemmaPageMap.currentTarget(entry.ref, map.id);
-        let card = site ? target?.node.closest(site.cards) : null;
-        while (card && !cards.has(card)) card = card.parentElement?.closest(site.cards);
-        if (!cards.has(card) || seen.has(card)) continue;
-        seen.add(card);
-        refs.set(entry.ref, card);
-        items.push({ ref: entry.ref, name: entry.name, href: entry.href ?? null });
+      for (const map of [visible, full]) {
+        for (const entry of map.elements) {
+          if (!entry.name || !['link', 'heading', 'listitem', 'article'].includes(entry.role)) continue;
+          const target = lemmaPageMap.currentTarget(entry.ref, map.id);
+          let card = site ? target?.node.closest(site.cards) : null;
+          while (card && !cards.has(card)) card = card.parentElement?.closest(site.cards);
+          if (!cards.has(card) || seen.has(card)) continue;
+          seen.add(card);
+          refs.set(entry.ref, card);
+          items.push({ ref: entry.ref, name: entry.name, href: entry.href ?? null });
+        }
       }
-      snapshot = { id: map.id, url: revision, refs };
-      return { snapshot: map.id, items, untrusted: true };
+      snapshot = { id: full.id, url: revision, refs };
+      return { snapshot: snapshot.id, items, untrusted: true };
     }
 
     function apply(command) {
@@ -257,7 +260,7 @@ const lemmaWatchView = (() => {
 
     const observer = new MutationObserver(refresh);
     observer.observe(document, { subtree: true, childList: true, characterData: true,
-      attributes: true, attributeFilter: ['href', 'class', 'data-component-type', 'aria-label'] });
+      attributes: true, attributeFilter: ['id', 'href', 'class', 'data-component-type', 'data-cy', 'aria-label'] });
     for (const event of ['pointerdown', 'keydown']) {
       document.addEventListener(event, input => {
         if (watching && input.isTrusted && !input.composedPath().includes(chipHost)) pause(true);
