@@ -16,8 +16,8 @@ Three independent review rounds led to fixes for applied-step receipts, incomple
 
 On code head `7bb03cc`, the strict Gradle `test lint :testing:check :testing:jar :browser-core:assembleDebug :sample:assembleDebug :sample:assembleDebugAndroidTest` run passed. The B12 page-map and repository gate suites passed all 27 tests. The local gate reported no findings for the changes above the BF2/BF3 stack.
 
-The API 35 guard device test timed out while installing the guard, before any trap page opened. The same test timed out at the same line on the inherited stack at `6b26a8f`. The JVM guard and Chromium fixture suites passed.
+The API 35 guard device test timed out while installing the guard, before any trap page opened. The first BF4 attempt, the inherited stack at `6b26a8f`, and the final BF4 retry all timed out at the same line. The JVM guard and Chromium fixture suites passed.
 
-The separate sample instrumentation run reached inherited fixture failures. Android System UI took focus during the lifecycle and input checks, and the profile fixture reported a startup timeout after focus was restored. The device run remains open as a verification gap.
+The separate API 35 sample instrumentation run completed with 16 passing and 10 failing tests. Android System UI took focus during early lifecycle and input checks. The remaining failures included startup timeouts and Gecko runtime errors in inherited profile and Drive fixtures.
 
 Waiting for base: #11, #12
