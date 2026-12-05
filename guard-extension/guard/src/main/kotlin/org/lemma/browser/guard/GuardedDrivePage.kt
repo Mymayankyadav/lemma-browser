@@ -105,6 +105,11 @@ class GuardedDrivePage internal constructor(
                     if (closed) GeckoResult.deny() else GeckoResult.allow()
                 }, { GeckoResult.deny() })
             }
+
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+                guard.reportNavigationDenial("new-window")
+                return null
+            }
         }
         session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onCrash(session: GeckoSession) = close()

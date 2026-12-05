@@ -14,7 +14,7 @@ test('lookup mode admits one GET document and refuses the state-changing link an
   const guard = bridge(() => assert.fail('no rule result may loosen lookup mode'));
   guard.configure('read-document', { document });
   for (const method of ['POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS']) {
-    assert.deepEqual(guard.request(details(document, { method })), { cancel: true });
+    assert.deepEqual(await guard.request(details(document, { method })), { cancel: true });
     assert.equal(guard.audits().at(-1).reason, 'lookup-method');
   }
   for (const [target, type] of [
@@ -25,13 +25,13 @@ test('lookup mode admits one GET document and refuses the state-changing link an
     [document, 'xmlhttprequest'],
     ['/pixel', 'image'],
   ]) {
-    assert.deepEqual(guard.request(details(target, { type })), { cancel: true });
+    assert.deepEqual(await guard.request(details(target, { type })), { cancel: true });
     assert.equal(guard.audits().at(-1).reason, 'lookup-destination');
   }
   assert.deepEqual(await guard.request(details(document)), { cancel: false });
   assert.equal(guard.audits().at(-1).reason, 'lookup-document');
-  assert.deepEqual(guard.request(details(document, { id: '2' })), { cancel: true });
-  assert.deepEqual(guard.request(details('/catalogue/book-5', { id: '3' })), { cancel: true });
+  assert.deepEqual(await guard.request(details(document, { id: '2' })), { cancel: true });
+  assert.deepEqual(await guard.request(details('/catalogue/book-5', { id: '3' })), { cancel: true });
   guard.configure('read-document', { document: site + '/catalogue/book-5' });
   assert.deepEqual(await guard.request(details('/catalogue/book-5', { id: '4' })), { cancel: false });
   assert.equal(guard.holds.length, 0);
@@ -42,8 +42,8 @@ test('only HTML arrives at the reader, with scripts, form posts and page refresh
   guard.configure('read-document', { document });
   assert.deepEqual(await guard.request(details(document)), { cancel: false });
   const html = [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }];
-  assert.deepEqual(guard.headers({ requestId: '1', statusCode: 302, responseHeaders: html }), { cancel: true });
-  assert.deepEqual(guard.headers({ requestId: '1', statusCode: 200, responseHeaders: [] }), { cancel: true });
+  assert.deepEqual(await guard.headers({ requestId: '1', statusCode: 302, responseHeaders: html }), { cancel: true });
+  assert.deepEqual(await guard.headers({ requestId: '1', statusCode: 200, responseHeaders: [] }), { cancel: true });
   const result = guard.headers({
     requestId: '1',
     statusCode: 200,
@@ -55,7 +55,7 @@ test('only HTML arrives at the reader, with scripts, form posts and page refresh
     assert.ok(csp.includes(directive), directive);
   }
   guard.configure('stopped');
-  assert.deepEqual(guard.headers({ requestId: '1', statusCode: 200, responseHeaders: html }), { cancel: true });
+  assert.deepEqual(await guard.headers({ requestId: '1', statusCode: 200, responseHeaders: html }), { cancel: true });
 });
 
 test('command schema closes the request shape around open and a returned-link token', async () => {

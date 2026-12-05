@@ -41,7 +41,7 @@ export function bridge(decide, { audit = message => ({ id: message.id, epoch: me
       },
       sendNativeMessage: (name, message) => {
         assert.equal(name, NATIVE_APP);
-        if (message.type === 'audit-before-release') {
+        if (message.type === 'audit-before-release' || message.type === 'audit-denial') {
           const result = audit(message);
           if (result?.audited) eventsToHost.push({ ...message, type: 'audit' });
           return result;

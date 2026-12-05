@@ -66,13 +66,17 @@ class NetworkGuard private constructor(
     fun navigationDecision(uri: String): GeckoResult<AllowOrDeny>? {
         uiThread()
         if (networkOrigin(uri.substringBefore('#'), WEB_SCHEMES) != null) return null
+        reportNavigationDenial("external-navigation")
+        return GeckoResult.deny()
+    }
+
+    internal fun reportNavigationDenial(reason: String) {
         auditOrStop {
             audit.record(NetworkDecision(
                 epoch.toString(), "navigation", null, "navigation", null, null,
-                false, "external-navigation", 0,
+                false, reason, 0,
             ))
         }
-        return GeckoResult.deny()
     }
 
     private fun configure(
@@ -152,19 +156,21 @@ class NetworkGuard private constructor(
         if (nativeApp != NATIVE_APP || !trusted(sender) || raw !is JSONObject) return null
         val id = raw.string("id") ?: return null
         val revision = raw.string("epoch") ?: return null
-        if (acknowledged != epoch || revision != epoch.toString() || !REQUEST_ID.matches(id)) return null
-        if (raw.opt("type") == "audit-before-release" && raw.opt("allow") == true &&
+        if (!REQUEST_ID.matches(id) || !REQUEST_ID.matches(revision)) return null
+        val current = acknowledged == epoch && revision == epoch.toString()
+        val denial = raw.opt("type") == "audit-denial" && raw.opt("allow") == false
+        val release = raw.opt("type") == "audit-before-release" && raw.opt("allow") == true && current &&
             (mode == "drive" || mode == "read-document")
-        ) {
+        if (denial || release) {
             val recorded = try {
                 record(raw)
             } catch (_: RuntimeException) {
-                stop().accept({}, {})
+                if (current) stop().accept({}, {})
                 false
             }
             return GeckoResult.fromValue(JSONObject().put("id", id).put("epoch", revision).put("audited", recorded))
         }
-        if (mode != "drive" || raw.opt("type") != "hold") return null
+        if (!current || mode != "drive" || raw.opt("type") != "hold") return null
         val decision = try {
             drivePolicy?.evaluate(raw.string("initiator"), raw.string("destination"), raw.string("action"))
         } catch (_: RuntimeException) {

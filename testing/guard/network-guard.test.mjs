@@ -113,28 +113,39 @@ test('expired, mismatched and rejected native responses fail closed', async () =
 });
 
 test('an audit failure cancels an otherwise permitted request', async () => {
-  const guard = bridge(() => assert.fail('GET has no held rule phase'), { audit: () => ({ audited: false }) });
+  const guard = bridge(() => assert.fail('GET has no held rule phase'), { audit: event => ({ id: event.id, epoch: event.epoch, audited: !event.allow }) });
   drive(guard);
   assert.deepEqual(await guard.request(request('GET', '/catalogue')), { cancel: true });
   assert.equal(guard.audits()[0].reason, 'audit-unavailable');
+});
+
+test('the listener replays a denied decision after a transient audit failure', async () => {
+  let attempts = 0;
+  const guard = bridge(event => Promise.resolve(answer(event, 'blocked')), {
+    audit: event => ({ id: event.id, epoch: event.epoch, audited: ++attempts > 1 }),
+  });
+  drive(guard);
+  assert.deepEqual(await guard.request(request('POST', '/write')), { cancel: true });
+  assert.equal(attempts, 2);
+  assert.equal(guard.audits()[0].reason, 'rule-block');
 });
 
 test('takeover retires the AI scope and leaves delayed writes fenced', async () => {
   let resolve;
   const guard = bridge(() => new Promise(done => { resolve = done; }));
   assert.deepEqual(guard.eventsToHost[0], { type: 'listener-registered' });
-  assert.deepEqual(guard.request(request('POST', '/write')), { cancel: true });
+  assert.deepEqual(await guard.request(request('POST', '/write')), { cancel: true });
   drive(guard);
   const held = guard.request(request('POST', '/write'));
   guard.configure('stopped');
   assert.deepEqual(guard.eventsToHost.at(-1), { type: 'configured', epoch: '2' });
-  assert.deepEqual(guard.request(request('POST', 'https://checkout.razorpay.com/payment')), { cancel: true });
+  assert.deepEqual(await guard.request(request('POST', 'https://checkout.razorpay.com/payment')), { cancel: true });
   resolve(answer(guard.holds[0], 'allow'));
   assert.deepEqual(await held, { cancel: true });
   assert.equal(guard.holds.length, 1);
   assert.deepEqual(guard.audits().map(event => event.reason), ['stopped', 'stopped', 'scope-ended']);
   guard.disconnect();
-  assert.deepEqual(guard.request(request('GET', '/read')), { cancel: true });
+  assert.deepEqual(await guard.request(request('GET', '/read')), { cancel: true });
   guard.reconnect();
   assert.equal(guard.audits().at(-1).reason, 'guard-offline');
 });
@@ -161,7 +172,7 @@ test('overlapping protected routes refuse the request regardless of route order'
   }
   drive(guard, shop, { guarded: [guarded[0], { ...guarded[0], url: 'https://SHOP.test:443/cart/add' }] });
   assert.notEqual(guard.eventsToHost.at(-1).epoch, '3');
-  assert.deepEqual(guard.request(request('GET', '/cart/add?id=17')), { cancel: true });
+  assert.deepEqual(await guard.request(request('GET', '/cart/add?id=17')), { cancel: true });
   assert.equal(guard.audits().at(-1).reason, 'stopped');
 });
 

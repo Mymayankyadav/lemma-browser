@@ -81,27 +81,50 @@ export function installGuard(api, {
   const documents = new Map();
   const auditBacklog = [];
   let auditOverflow = 0;
+  let drainingAudits = false;
 
   function enqueueAudit(event) {
     if (auditBacklog.length < MAX_AUDIT_BACKLOG) auditBacklog.push(event);
     else auditOverflow += 1;
   }
 
-  async function acknowledgedAudit(message, scope, started) {
+  async function acknowledgedAudit(message, started) {
     const remaining = HOLD_MS - (now() - started);
     if (remaining <= 0) return false;
     let timer;
     try {
       const reply = await Promise.race([
         new Promise(resolve => { timer = setTimeout(() => resolve(null), remaining); }),
-        api.runtime.sendNativeMessage(NATIVE_APP, { ...message, type: 'audit-before-release' }),
+        api.runtime.sendNativeMessage(NATIVE_APP, {
+          ...message, type: message.allow ? 'audit-before-release' : 'audit-denial',
+        }),
       ]);
-      return active?.scope === scope && !scope.abort.signal.aborted && now() - started < HOLD_MS &&
-        reply?.id === message.id && reply.epoch === message.epoch && reply.audited === true;
+      return now() - started < HOLD_MS && reply?.id === message.id &&
+        reply.epoch === message.epoch && reply.audited === true;
     } catch {
       return false;
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  async function drainAudits(connection) {
+    if (drainingAudits || !connection || connection !== active) return;
+    drainingAudits = true;
+    try {
+      while (connection === active && auditBacklog.length) {
+        if (!await acknowledgedAudit(auditBacklog[0], now())) break;
+        auditBacklog.shift();
+      }
+      if (!auditBacklog.length && auditOverflow) {
+        connection.port.postMessage({ type: 'audit-overflow', count: auditOverflow });
+        auditOverflow = 0;
+      }
+    } catch {
+      // Keep queued events for the next native connection.
+    } finally {
+      drainingAudits = false;
+      if (auditBacklog.length && active) setTimeout(() => { void drainAudits(active); }, 250);
     }
   }
 
@@ -151,15 +174,16 @@ export function installGuard(api, {
       destination: originOf(details.url),
     };
 
-    function finish(allow, reason) {
+    async function finish(allow, reason) {
       const message = { ...event, type: 'audit', allow, reason, elapsedMs: Math.floor(now() - started) };
-      if (allow) return acknowledgedAudit(message, scope, started).then(acknowledged =>
-        acknowledged ? ALLOW : finish(false, 'audit-unavailable'));
-      try {
-        if (!connection || connection !== active) throw new Error('Guard port is offline');
-        connection.port.postMessage(message);
-      } catch {
+      if (allow) {
+        const acknowledged = await acknowledgedAudit(message, started);
+        return acknowledged && scope === active?.scope && !scope.abort.signal.aborted
+          ? ALLOW : finish(false, 'audit-unavailable');
+      }
+      if (!active || !await acknowledgedAudit(message, now())) {
         enqueueAudit(message);
+        void drainAudits(active);
       }
       return CANCEL;
     }
@@ -242,14 +266,7 @@ export function installGuard(api, {
     });
     try {
       port.postMessage({ type: 'listener-registered' });
-      while (auditBacklog.length) {
-        port.postMessage(auditBacklog[0]);
-        auditBacklog.shift();
-      }
-      if (auditOverflow) {
-        port.postMessage({ type: 'audit-overflow', count: auditOverflow });
-        auditOverflow = 0;
-      }
+      void drainAudits(connection);
     } catch {
       disconnect();
     }

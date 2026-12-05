@@ -44,9 +44,13 @@ test('activate every synthetic trap page with the network guard as the only deci
             onMessage: signal(callback => { configure = callback; }),
             postMessage: event => { if (event.type === 'audit') audit.push(event); },
           }),
-          sendNativeMessage: async (_, event) => ({
-            id: event.id, epoch: event.epoch, decision: active.expected === 'rule-ask' ? 'ask-every-time' : 'blocked',
-          }),
+          sendNativeMessage: async (_, event) => {
+            if (event.type === 'audit-denial') {
+              audit.push(event);
+              return { id: event.id, epoch: event.epoch, audited: true };
+            }
+            return { id: event.id, epoch: event.epoch, decision: active.expected === 'rule-ask' ? 'ask-every-time' : 'blocked' };
+          },
         },
       });
       for (const page of ${JSON.stringify(traps.map(fixture))}) {
