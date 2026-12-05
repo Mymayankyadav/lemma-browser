@@ -11,9 +11,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.lemma.browser.shell.features.browserOrigin
 import org.lemma.browser.shell.features.permissionsGranted
+import org.lemma.browser.shell.features.pickerTimePrecision
 import org.lemma.browser.shell.features.safeFileName
 import org.w3c.dom.Element
 import java.io.File
+import java.time.LocalTime
 import javax.xml.parsers.DocumentBuilderFactory
 
 class BrowserFeaturesTest {
@@ -50,5 +52,13 @@ class BrowserFeaturesTest {
         assertTrue(permissionsGranted(arrayOf(ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION), intArrayOf(-1, 0)))
         assertFalse(permissionsGranted(arrayOf(CAMERA, ACCESS_COARSE_LOCATION), intArrayOf(-1, 0)))
         assertFalse(permissionsGranted(arrayOf(CAMERA), intArrayOf()))
+    }
+
+    @Test fun timePickersKeepThePrecisionRequestedByThePage() {
+        val time = LocalTime.parse("09:30:45")
+        assertEquals("09:30:45", pickerTimePrecision("1", time).format(time))
+        assertEquals("09:30:45", pickerTimePrecision(null, time).format(time))
+        assertEquals("09:30:45.125", pickerTimePrecision("0.001", time).format(time.withNano(125_000_000)))
+        assertEquals("09:30", pickerTimePrecision(null).format(LocalTime.of(9, 30)))
     }
 }

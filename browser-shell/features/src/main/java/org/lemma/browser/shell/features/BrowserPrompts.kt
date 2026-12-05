@@ -17,8 +17,8 @@ import android.view.inputmethod.EditorInfo
 import android.webkit.MimeTypeMap
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.TextView
 import org.lemma.browser.shell.R
-import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.PromptDelegate
@@ -27,7 +27,6 @@ import org.mozilla.geckoview.GeckoSession.PromptDelegate.BasePrompt
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.ColorPrompt
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.DateTimePrompt
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.FilePrompt
-import org.mozilla.geckoview.GeckoSession.PromptDelegate.FolderUploadPrompt
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse
 import java.io.File
 import java.io.IOException
@@ -111,9 +110,14 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
                 request.finish { result.complete(prompt.confirm(chosen)) }
             }
             fun time(datePrefix: String) {
-                val initial = parseTime(value.substringAfter('T')) ?: LocalTime.now()
+                val initial = parseTime(value.substringAfter('T')) ?: LocalTime.now().withSecond(0).withNano(0)
+                val precision = pickerTimePrecision(prompt.stepValue, initial,
+                    parseTime(prompt.minValue.orEmpty().substringAfter('T')),
+                    parseTime(prompt.maxValue.orEmpty().substringAfter('T')))
                 request.show(TimePickerDialog(activity, { _, hour, minute ->
-                    confirm(datePrefix + LocalTime.of(hour, minute).format(hourMinute))
+                    val chosen = initial.withHour(hour).withMinute(minute)
+                    if (precision == PickerTimePrecision.MINUTES) confirm(datePrefix + precision.format(chosen))
+                    else chooseSubMinute(request, chosen, precision) { confirm(datePrefix + it) }
                 }, initial.hour, initial.minute, DateFormat.is24HourFormat(activity)).apply {
                     setTitle(R.string.browser_time)
                 })
@@ -147,23 +151,20 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
             }
         }
 
-    override fun onFilePrompt(session: GeckoSession, prompt: FilePrompt): GeckoResult<PromptResponse> =
-        present(prompt) { request, result ->
+    override fun onFilePrompt(session: GeckoSession, prompt: FilePrompt): GeckoResult<PromptResponse> {
+        if (prompt.type == FilePrompt.Type.FOLDER) return GeckoResult.fromValue(prompt.dismiss())
+        return present(prompt) { request, result ->
             val mimeTypes = prompt.mimeTypes.orEmpty().mapNotNull(::pickerMime).distinct()
             fun documents() {
                 request.hide()
-                val choose = if (prompt.type == FilePrompt.Type.FOLDER) {
-                    Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                } else {
-                    Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).apply {
-                        type = mimeTypes.singleOrNull() ?: "*/*"
-                        if (mimeTypes.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
-                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, prompt.type == FilePrompt.Type.MULTIPLE)
-                    }
+                val choose = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).apply {
+                    type = mimeTypes.singleOrNull() ?: "*/*"
+                    if (mimeTypes.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, prompt.type == FilePrompt.Type.MULTIPLE)
                 }
                 BrowserSystemActivity.pick(activity, choose) { accepted, files ->
                     val selected = if (prompt.type == FilePrompt.Type.MULTIPLE) files else files.take(1)
-                    (files - selected.toSet()).forEach(::releaseSelection)
+                    (files - selected.toSet()).forEach(BrowserSystemActivity::removeUpload)
                     if (request.pending && accepted && selected.isNotEmpty()) {
                         request.finish {
                             try {
@@ -171,12 +172,12 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
                                 selectedFiles.addAll(selected)
                                 result.complete(response)
                             } catch (_: SecurityException) {
-                                selected.forEach(::releaseSelection)
+                                selected.forEach(BrowserSystemActivity::removeUpload)
                                 result.complete(if (prompt.isComplete) null else prompt.dismiss())
                             }
                         }
                     } else {
-                        selected.forEach(::releaseSelection)
+                        selected.forEach(BrowserSystemActivity::removeUpload)
                         request.cancel()
                     }
                 }
@@ -191,20 +192,52 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
                     .create())
             } else documents()
         }
+    }
 
-    override fun onFolderUploadPrompt(session: GeckoSession, prompt: FolderUploadPrompt): GeckoResult<PromptResponse> =
-        present(prompt) { request, result ->
-            val name = prompt.directoryName.orEmpty().take(160)
-            val message = if (name.isBlank()) activity.getString(R.string.browser_send_folder)
-                else activity.getString(R.string.browser_send_named_folder, name)
-            request.show(AlertDialog.Builder(activity)
-                .setTitle(R.string.browser_share_folder)
-                .setMessage(message)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.browser_share) { _, _ ->
-                    request.finish { result.complete(prompt.confirm(AllowOrDeny.ALLOW)) }
-                }.create())
+    private fun chooseSubMinute(
+        request: OwnerInteraction.Request,
+        chosen: LocalTime,
+        precision: PickerTimePrecision,
+        confirm: (String) -> Unit,
+    ) {
+        val seconds = timeField(R.string.browser_seconds, chosen.second)
+        val millis = if (precision == PickerTimePrecision.MILLIS) timeField(R.string.browser_milliseconds, chosen.nano / 1_000_000) else null
+        val fields = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(timeLabel(R.string.browser_seconds, seconds))
+            addView(seconds)
+            if (millis != null) {
+                addView(timeLabel(R.string.browser_milliseconds, millis))
+                addView(millis)
+            }
         }
+        val dialog = AlertDialog.Builder(activity).setTitle(R.string.browser_time).setView(fields)
+            .setNegativeButton(android.R.string.cancel, null).setPositiveButton(android.R.string.ok, null).create()
+        request.show(dialog)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            val second = seconds.text.toString().toIntOrNull()?.takeIf { it in 0..59 }
+            val subSecond = if (millis == null) 0 else millis.text.toString().toIntOrNull()?.takeIf { it in 0..999 }
+            when {
+                second == null -> seconds.error = activity.getString(R.string.browser_seconds_invalid)
+                subSecond == null -> millis?.error = activity.getString(R.string.browser_milliseconds_invalid)
+                else -> confirm(precision.format(chosen.withSecond(second).withNano(subSecond * 1_000_000)))
+            }
+        }
+    }
+
+    private fun timeField(label: Int, value: Int) = EditText(activity).apply {
+        id = View.generateViewId()
+        setSingleLine(true)
+        inputType = InputType.TYPE_CLASS_NUMBER
+        setHint(label)
+        setText(value.toString())
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+    }
+
+    private fun timeLabel(label: Int, field: EditText) = TextView(activity).apply {
+        setText(label)
+        labelFor = field.id
+    }
 
     private fun takePhoto(request: OwnerInteraction.Request, prompt: FilePrompt, result: GeckoResult<PromptResponse>) {
         request.hide()
@@ -262,23 +295,30 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
     fun clearCaptures() {
         captureFiles.forEach(File::delete)
         captureFiles.clear()
-        selectedFiles.forEach(::releaseSelection)
+        selectedFiles.forEach(BrowserSystemActivity::removeUpload)
         selectedFiles.clear()
-    }
-
-    private fun releaseSelection(uri: Uri) {
-        if (uri.scheme == "file") {
-            BrowserSystemActivity.removeUpload(uri)
-        } else if (uri.scheme == "content") {
-            runCatching { CameraCaptureProvider.releaseTree(activity.applicationContext, uri) }
-        }
     }
 
     private companion object {
         val hexColor = Regex("#[0-9a-fA-F]{6}")
         val standardColors = listOf("#000000", "#ffffff", "#e53935", "#ffb300", "#43a047", "#1e88e5", "#8e24aa")
-        val hourMinute: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
         val yearMonth: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM", Locale.ROOT)
+    }
+}
+
+internal enum class PickerTimePrecision(pattern: String) {
+    MINUTES("HH:mm"), SECONDS("HH:mm:ss"), MILLIS("HH:mm:ss.SSS");
+
+    private val formatter = DateTimeFormatter.ofPattern(pattern, Locale.ROOT)
+    fun format(time: LocalTime): String = time.format(formatter)
+}
+
+internal fun pickerTimePrecision(step: String?, vararg values: LocalTime?): PickerTimePrecision {
+    val size = step?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 } ?: 60.0
+    return when {
+        step == "any" || size % 1.0 != 0.0 || values.any { it != null && it.nano != 0 } -> PickerTimePrecision.MILLIS
+        size % 60.0 != 0.0 || values.any { it != null && it.second != 0 } -> PickerTimePrecision.SECONDS
+        else -> PickerTimePrecision.MINUTES
     }
 }
 

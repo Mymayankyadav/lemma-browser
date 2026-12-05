@@ -9,13 +9,13 @@
     <string name="browser_color_invalid">Enter a colour like #1e88e5</string>
     <string name="browser_date">Choose a date</string>
     <string name="browser_time">Choose a time</string>
+    <string name="browser_seconds">Seconds</string>
+    <string name="browser_seconds_invalid">Enter a number from 0 to 59.</string>
+    <string name="browser_milliseconds">Milliseconds</string>
+    <string name="browser_milliseconds_invalid">Enter a number from 0 to 999.</string>
     <string name="browser_choose_image">Choose an image</string>
     <string name="browser_choose_files">Choose files</string>
     <string name="browser_take_photo">Take a photo</string>
-    <string name="browser_share_folder">Share folder files?</string>
-    <string name="browser_send_folder">Allow this page to read the files in the selected folder.</string>
-    <string name="browser_send_named_folder">Allow this page to read the files in %1$s.</string>
-    <string name="browser_share">Share</string>
     <string name="browser_site_permission">Site permission</string>
     <string name="browser_location">your location</string>
     <string name="browser_local_device">services on this device</string>

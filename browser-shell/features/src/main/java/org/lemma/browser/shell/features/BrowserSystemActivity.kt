@@ -16,7 +16,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ResultReceiver
-import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.view.View
@@ -57,10 +56,6 @@ class BrowserSystemActivity : Activity() {
         val action = intent.getParcelableExtra<Intent>(PICKER)?.action
         if (resultCode != RESULT_OK || selection.isEmpty() || action == MediaStore.ACTION_IMAGE_CAPTURE) {
             deliver(resultCode == RESULT_OK)
-        } else if (action == Intent.ACTION_OPEN_DOCUMENT_TREE) {
-            val tree = selection.singleOrNull()?.takeIf(DocumentsContract::isTreeUri)
-            val granted = tree != null && BrowserTreeGrants.acquire(this, tree)
-            deliver(granted, if (granted) listOfNotNull(tree) else emptyList())
         } else {
             // Gecko's FilePrompt needs readable file paths. SAF providers can serve streams without a path.
             uploads.execute {
