@@ -262,12 +262,7 @@ class StepRunner(
                 if (requiresRequest) {
                     val redirectConsent = redirectEpoch
                     browser.holdRequest(prepared, lease, expected) { from, to ->
-                        if (redirectEpoch != redirectConsent || state.mode != DriveMode.DRIVING || !browser.isAvailable()) false
-                        else when (val redirect = permission(StepContext(DriveStep.Navigate(to), prepared.context.tabId, from, to))) {
-                            StepPermission.Allow -> true
-                            is StepPermission.Ask -> redirect.sessionKey in sessionApprovals
-                            else -> false
-                        }
+                        armRedirect(prepared.context.tabId, from, to, redirectConsent)
                     }.deliver binding@{ heldLease, bindingError ->
                         if (!authorized() || bindingError != null || heldLease == null || !heldLease.begin(prepared.context)) {
                             if (heldLease !== lease) runCatching { heldLease?.cancel() }
@@ -282,6 +277,32 @@ class StepRunner(
         } catch (_: RuntimeException) {
             finish(batch, StepOutcome.FAILED)
         }
+    }
+
+    private fun armRedirect(tabId: String, from: URI, to: URI, epoch: Long): CompletionStage<GuardLease?> {
+        val context = StepContext(DriveStep.Navigate(to), tabId, from, to)
+        fun permitted(): Boolean {
+            if (redirectEpoch != epoch || state.mode != DriveMode.DRIVING || !browser.isAvailable()) return false
+            return when (val decision = permission(context)) {
+                StepPermission.Allow -> true
+                is StepPermission.Ask -> decision.sessionKey in sessionApprovals
+                else -> false
+            }
+        }
+        if (!permitted()) return CompletableFuture.completedFuture(null)
+        val result = CompletableFuture<GuardLease?>()
+        try {
+            guard.arm(context).deliver { lease, error ->
+                if (error == null && lease != null && permitted()) result.complete(lease)
+                else {
+                    runCatching { lease?.cancel() }
+                    result.complete(null)
+                }
+            }
+        } catch (_: RuntimeException) {
+            result.complete(null)
+        }
+        return result
     }
 
     private fun dispatchPrepared(

@@ -130,9 +130,39 @@ test('the 303 delivers the write before the separately governed confirmation com
       t.after(priorDisconnect);
       await arm();
       events.completed(followed);
+      assert.deepEqual(sent.shift(), { type: 'redirect-settled', requestId: details.requestId, hop: 1, sent: true });
     } else events.error(followed);
     assert.deepEqual(sent.shift(), { type: 'settled', requestId: details.requestId });
   }
+});
+
+test('each followed hop posts its own receipt before the next read is gated', async t => {
+  const { request, arm, dispatch, click, events, sent } = fixture(t);
+  await arm();
+  dispatch();
+  click();
+  let details = request();
+  assert.equal(events.before(details), undefined);
+  const held = events.headers(details);
+  assert.equal(sent.shift().type, 'held');
+  events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+  assert.deepEqual(await held, { cancel: false });
+  for (const [hop, statusCode] of [[1, 303], [2, 302]]) {
+    const redirectUrl = `${page}/confirmation-${hop}`;
+    events.redirect({ ...details, statusCode, redirectUrl });
+    assert.deepEqual(sent.shift(), hop === 1
+      ? { type: 'delivered', requestId: details.requestId }
+      : { type: 'redirect-settled', requestId: details.requestId, hop: 1, sent: true });
+    details = request({ url: redirectUrl, method: 'GET' });
+    const pending = events.before(details);
+    assert.equal(sent.shift().hop, hop);
+    events.reply({ type: 'redirect-decision', requestId: details.requestId, hop, allow: true });
+    assert.deepEqual(await pending, { cancel: false });
+    assert.equal(events.headers(details), undefined);
+  }
+  events.error(details);
+  assert.deepEqual(sent.shift(), { type: 'redirect-settled', requestId: details.requestId, hop: 2, sent: false });
+  assert.deepEqual(sent.shift(), { type: 'settled', requestId: details.requestId });
 });
 
 test('a request in the trusted click millisecond needs observable event ordering', async t => {

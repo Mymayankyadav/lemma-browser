@@ -222,12 +222,19 @@ class GeckoDriveBrowser(
         step: PreparedBrowserStep,
         network: GuardLease,
         expected: RequestEndpoint?,
-        canFollowRedirect: (URI, URI) -> Boolean,
+        armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
     ): CompletionStage<RequestApprovalLease?> {
         val prepared = step as? Prepared ?: return done(null)
         if (!isAvailable() || tabs[activeId] !== prepared.source || prepared.context.target == null) return done(null)
+        fun ownsTab() = isAvailable() && tabs[activeId] === prepared.source
         return GeckoRequestGate.arm(extension, prepared.source.mapper, prepared.context, network, allowsUri, expected) { from, to ->
-            isAvailable() && tabs[activeId] === prepared.source && canFollowRedirect(from, to)
+            if (!ownsTab()) done(null)
+            else armRedirect(from, to).thenApply { redirect ->
+                if (ownsTab()) redirect else {
+                    runCatching { redirect?.cancel() }
+                    null
+                }
+            }
         }.thenApply { lease ->
             if (lease != null) {
                 stagedRequest = StagedRequest(prepared, lease)

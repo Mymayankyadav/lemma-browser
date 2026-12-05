@@ -184,7 +184,7 @@ function installOwnedRequestHold(api) {
       // its own exact request ID and read policy, so it cannot hold the tab.
       freeTab(session);
       post(session, { type: 'delivered', requestId: request.id });
-    }
+    } else settleRead(request, true);
     const hop = (previous?.hop ?? 0) + 1;
     if (session.closed || hop > 8) return;
     try {
@@ -235,10 +235,19 @@ function installOwnedRequestHold(api) {
     request.session.pending.delete(request);
     if (!request.retired && request.session.request === request) {
       freeTab(request.session);
+      const read = request.followUp;
+      settleRead(request, completed && read?.headersSeen && details.url === read.url);
       const sent = completed && request.released && details.url === request.url;
       post(request.session, { type: 'settled', requestId: request.id,
         ...(request.originalDelivered ? {} : { sent }) });
     }
+  }
+
+  function settleRead(request, sent) {
+    const read = request.followUp;
+    if (!read?.allowed || read.settled) return;
+    read.settled = true;
+    post(request.session, { type: 'redirect-settled', requestId: request.id, hop: read.hop, sent: Boolean(sent) });
   }
 
   const filter = { urls: ['http://*/*', 'https://*/*'] };

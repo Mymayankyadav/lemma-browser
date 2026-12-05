@@ -734,7 +734,9 @@ const lemmaPageMap = (() => {
       const effect = animation.effect;
       if (!clip || effect?.target?.nodeType !== Node.ELEMENT_NODE || effect.pseudoElement || !effect.getKeyframes) return null;
       let contained = false;
-      for (let boundary = parentOf(effect.target); boundary; boundary = parentOf(boundary)) {
+      let child = effect.target;
+      for (let boundary = parentOf(child); boundary; child = boundary, boundary = parentOf(boundary)) {
+        if (child.matches(':modal, :popover-open, :fullscreen') || window.getComputedStyle(child).overlay === 'auto') break;
         if (!paintContainedOutsideCrop(boundary, [], clip, view) || unboundedInk(boundary)) continue;
         let staticBoundary = true;
         for (let ancestor = boundary; ancestor; ancestor = parentOf(ancestor)) {

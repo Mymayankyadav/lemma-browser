@@ -260,6 +260,16 @@ test('a screenshot proof retires when the painted document changes', { timeout: 
   assert.deepEqual(animated.clip, crop.rect);
   assert.equal(await painted(animated), true);
   assert.equal(await end(animated.id), true);
+  await browser.evaluate(`{
+    const popover = document.querySelector('#generated').appendChild(document.createElement('div'));
+    popover.id = 'top-decoration';
+    popover.popover = 'manual';
+    popover.textContent = 'Popup decoration';
+    popover.showPopover();
+    popover.animate([{transform: 'none'}, {transform: 'rotate(90deg)'}], {duration: 30_000});
+  }`);
+  assert.equal(await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true), null);
+  await browser.evaluate("document.querySelector('#top-decoration').remove()");
   await browser.evaluate(`document.querySelector('#generated').animate(
     [{transform: 'none'}, {transform: 'translateX(-420px)'}], {duration: 30_000})`);
   assert.equal(await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true), null);

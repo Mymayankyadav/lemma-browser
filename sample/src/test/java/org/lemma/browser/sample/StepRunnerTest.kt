@@ -328,15 +328,17 @@ class StepRunnerTest {
         val click = browser.form("post")
         val clock = Clock()
         lateinit var lease: RequestApprovalLease
-        lateinit var redirectPolicy: (URI, URI) -> Boolean
+        lateinit var armRead: (URI, URI) -> CompletionStage<GuardLease?>
+        val readGuard = allowNetwork()
+        var redirectGuard = CompletableFuture.completedFuture<GuardLease?>(readGuard)
         val guarded = object : DriveBrowser by browser {
             override fun holdRequest(
                 step: PreparedBrowserStep,
                 network: GuardLease,
                 expected: RequestEndpoint?,
-                canFollowRedirect: (URI, URI) -> Boolean,
+                armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
             ): CompletionStage<RequestApprovalLease?> {
-                redirectPolicy = canFollowRedirect
+                armRead = armRedirect
                 return CompletableFuture.completedFuture(lease)
             }
         }
@@ -347,8 +349,11 @@ class StepRunnerTest {
                 else -> StepPermission.Ask()
             }
         }, { context ->
-            lease = RequestApprovalLease(context, allowNetwork())
-            CompletableFuture.completedFuture(lease)
+            if (context.step is DriveStep.Navigate) redirectGuard
+            else {
+                lease = RequestApprovalLease(context, allowNetwork())
+                CompletableFuture.completedFuture(lease)
+            }
         }, {}, clock)
         assertTrue(runner.giveBack())
         val result = runner.run(listOf(click))
@@ -358,12 +363,18 @@ class StepRunnerTest {
         assertTrue(runner.decide(checkNotNull(runner.state.approval).id, ApprovalChoice.ALLOW_ONCE))
         assertTrue(held.toCompletableFuture().get())
         assertEquals(StepOutcome.APPLIED, result.get().single().outcome)
-        assertTrue(redirectPolicy(original, confirmation))
-        assertFalse(redirectPolicy(original, browser.uri.resolve("/other")))
+        assertSame(readGuard, armRead(original, confirmation).toCompletableFuture().get(1, TimeUnit.SECONDS))
+        assertNull(armRead(original, browser.uri.resolve("/other")).toCompletableFuture().get(1, TimeUnit.SECONDS))
+        redirectGuard = CompletableFuture()
+        val pending = armRead(original, confirmation).toCompletableFuture()
         runner.pause(PauseReason.TOUCH)
-        assertFalse(redirectPolicy(original, confirmation))
+        var canceled = false
+        redirectGuard.complete(allowNetwork { canceled = true })
+        assertNull(pending.get(1, TimeUnit.SECONDS))
+        assertTrue(canceled)
+        assertNull(armRead(original, confirmation).toCompletableFuture().get(1, TimeUnit.SECONDS))
         assertTrue(runner.giveBack())
-        assertFalse(redirectPolicy(original, confirmation))
+        assertNull(armRead(original, confirmation).toCompletableFuture().get(1, TimeUnit.SECONDS))
     }
 
     @Test fun blockAndExpiryDenyHeldRequestsBeforeAFailingObserver() {

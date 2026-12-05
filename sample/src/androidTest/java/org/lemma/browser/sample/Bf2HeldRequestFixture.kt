@@ -38,6 +38,8 @@ internal object Bf2HeldRequestFixture {
         val clock = ApprovalClock()
         val audit = arrayListOf<DriveAuditEvent>()
         val redirectChecks = arrayListOf<String>()
+        val armedReads = arrayListOf<String>()
+        val checkedReads = arrayListOf<String>()
         instrumentation.onUi {
             val gecko = DriveGeckoView(activity)
             lifetime = DriveLifecycle(activity, gecko) { runner.pause(it) }
@@ -61,9 +63,14 @@ internal object Bf2HeldRequestFixture {
                     }
                     else -> StepPermission.Allow
                 }
-            }, {
+            }, { context ->
+                val path = (context.step as? DriveStep.Navigate)?.uri?.path
+                if (path != null) armedReads.add(path)
                 CompletableFuture.completedFuture(object : GuardLease {
-                    override fun finish() = CompletableFuture.completedFuture(true)
+                    override fun finish(): CompletableFuture<Boolean> {
+                        if (path != null) checkedReads.add(path)
+                        return CompletableFuture.completedFuture(true)
+                    }
                     override fun cancel() = Unit
                 })
             }, { audit.add(it) }, clock, onState = { chrome.update(it, "Claude", "Verify held requests", clock.nowMillis() + 600_000) })
@@ -141,12 +148,18 @@ internal object Bf2HeldRequestFixture {
                 await("the separately allowed confirmation with its body held") { observe() == numberSent }
                 check(allowed.get(5, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
                 check(audit.single().outcome == StepOutcome.APPLIED)
+                check(instrumentation.onUi {
+                    armedReads == listOf("/bf2-approval/confirmation") && checkedReads.isEmpty()
+                })
             } finally {
                 check(fixtureRequest("release-confirmation", "POST") == "released")
             }
             await("the confirmation response after release") {
                 runCatching { instrumentation.onUi { browser.read() }.get(4, TimeUnit.SECONDS).data }
                     .getOrNull()?.toString()?.contains("Confirmation finished") == true
+            }
+            await("the confirmation's own guard post-check") {
+                instrumentation.onUi { checkedReads == listOf("/bf2-approval/confirmation") }
             }
 
             val stringWrite = click("Send approved string fixture")
@@ -160,6 +173,7 @@ internal object Bf2HeldRequestFixture {
             await("a separate policy decision for the refused confirmation") {
                 instrumentation.onUi { redirectChecks == listOf("/bf2-approval/confirmation", "/bf2-approval/blocked-confirmation") }
             }
+            check(instrumentation.onUi { armedReads == listOf("/bf2-approval/confirmation") })
             check(observe() == sent)
 
             val blocked = click("Send blocked fixture")

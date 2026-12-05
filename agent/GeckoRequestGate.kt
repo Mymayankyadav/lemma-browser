@@ -14,6 +14,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
     private const val APP = "lemma.request_hold"
     private const val EXTENSION = "page-map@lemma.invalid"
     private val waiting = mutableMapOf<String, Binding>()
+    private val scheduler = AndroidDriveScheduler()
 
     fun arm(
         extension: WebExtension,
@@ -22,10 +23,10 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         network: GuardLease,
         allowsUri: (URI) -> Boolean,
         expected: RequestEndpoint?,
-        canFollowRedirect: (URI, URI) -> Boolean,
+        armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
     ): CompletionStage<RequestApprovalLease?> {
         extension.setMessageDelegate(this, APP)
-        val binding = Binding(UUID.randomUUID().toString(), context, network, allowsUri, expected, canFollowRedirect)
+        val binding = Binding(UUID.randomUUID().toString(), context, network, allowsUri, expected, armRedirect)
         waiting[binding.token] = binding
         return mapper.holdRequest(binding.token).handle { ready, _ ->
             if (ready == true && binding.port != null) binding.lease
@@ -76,15 +77,24 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         private val network: GuardLease,
         private val allowsUri: (URI) -> Boolean,
         private val expected: RequestEndpoint?,
-        private val canFollowRedirect: (URI, URI) -> Boolean,
+        private val armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
     ) : GuardLease {
+        private class Redirect(val hop: Int, val guard: GuardLease) {
+            var checking = false
+        }
+
         val lease = RequestApprovalLease(context, this, expected, ::dispatch)
         private val delivered = CompletableFuture<Boolean>()
+        private val originalChecked = delivered.thenCompose { sent ->
+            if (sent) network.finish() else CompletableFuture.completedFuture(false)
+        }
+        private var redirectChecked: CompletionStage<Boolean> = originalChecked
         private val dispatched = CompletableFuture<Boolean>()
         var port: WebExtension.Port? = null
             private set
         private var requestId: String? = null
         private var lastHop = 0
+        private var redirect: Redirect? = null
         private var canceled = false
 
         fun bind(port: WebExtension.Port) {
@@ -124,15 +134,22 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                     delivered.complete(message.optBoolean("sent"))
                 }
                 "redirect" -> {
+                    if (id != requestId || requestId == null) return
                     val hop = message.optInt("hop")
                     val from = uri(message.optString("from"))
                     val to = uri(message.optString("url"))
-                    if (id != requestId || requestId == null || hop !in (lastHop + 1)..8) return
+                    if (hop != lastHop + 1 || hop > 8 || redirect?.checking == false) return
                     lastHop = hop
-                    val allowed = from != null && to != null && message.optString("method") in setOf("GET", "HEAD") &&
-                        runCatching { allowsUri(to) && canFollowRedirect(from, to) }.getOrDefault(false)
-                    post(JSONObject().put("type", "redirect-decision").put("requestId", id).put("hop", hop)
-                        .put("allow", allowed))
+                    if (from != null && to != null && message.optString("method") in setOf("GET", "HEAD")) {
+                        authorizeRedirect(id, hop, from, to)
+                    } else redirectDecision(id, hop, false)
+                }
+                "redirect-settled" -> {
+                    if (id != requestId || requestId == null) return
+                    val current = redirect ?: return
+                    if (current.hop == message.optInt("hop") && !current.checking) {
+                        settleRedirect(current, message.optBoolean("sent"))
+                    }
                 }
             }
         }
@@ -141,16 +158,63 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
             if (this.port !== port) return
             this.port = null
             if (!delivered.getNow(false)) lease.cancel()
-            else lease.transportClosed.complete(Unit)
+            else closePort()
         }
 
-        override fun finish(): CompletionStage<Boolean> = delivered.thenCompose { sent ->
-            if (sent) network.finish() else CompletableFuture.completedFuture(false)
+        private fun authorizeRedirect(id: String, hop: Int, from: URI, to: URI) {
+            redirectChecked.onUi { safe, failure ->
+                if (canceled || port == null || lastHop != hop) return@onUi
+                if (safe != true || failure != null || !runCatching { allowsUri(to) }.getOrDefault(false)) {
+                    redirectDecision(id, hop, false)
+                    return@onUi
+                }
+                try {
+                    armRedirect(from, to).onUi { guard, error ->
+                        if (guard != null && error == null && !canceled && port != null && lastHop == hop) {
+                            redirect = Redirect(hop, guard)
+                            redirectDecision(id, hop, true)
+                        } else {
+                            runCatching { guard?.cancel() }
+                            redirectDecision(id, hop, false)
+                        }
+                    }
+                } catch (_: RuntimeException) {
+                    redirectDecision(id, hop, false)
+                }
+            }
         }
+
+        private fun redirectDecision(id: String, hop: Int, allowed: Boolean) {
+            post(JSONObject().put("type", "redirect-decision").put("requestId", id).put("hop", hop).put("allow", allowed))
+        }
+
+        private fun settleRedirect(read: Redirect, sent: Boolean) {
+            read.checking = true
+            val checked = CompletableFuture<Boolean>()
+            redirectChecked = checked
+            fun complete(passed: Boolean) {
+                val current = redirect === read
+                if (current) {
+                    redirect = null
+                    if (!passed) runCatching { read.guard.cancel() }
+                }
+                checked.complete(current && passed)
+                retireTransport()
+            }
+            try {
+                if (sent) read.guard.finish().onUi { safe, error -> complete(safe == true && error == null) }
+                else complete(false)
+            } catch (_: RuntimeException) {
+                complete(false)
+            }
+        }
+
+        override fun finish(): CompletionStage<Boolean> = originalChecked
 
         override fun cancel() {
             if (canceled) return
             canceled = true
+            cancelRedirect()
             closePort()
             try {
                 network.cancel()
@@ -171,7 +235,22 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
             val previous = port
             port = null
             runCatching { previous?.disconnect() }
-            lease.transportClosed.complete(Unit)
+            if (redirect?.checking == false) cancelRedirect()
+            retireTransport()
+        }
+
+        private fun cancelRedirect() {
+            val read = redirect
+            redirect = null
+            runCatching { read?.guard?.cancel() }
+        }
+
+        private fun retireTransport() {
+            if (port == null && redirect == null) lease.transportClosed.complete(Unit)
+        }
+
+        private fun <T> CompletionStage<T>.onUi(callback: (T?, Throwable?) -> Unit) {
+            whenComplete { value, error -> scheduler.dispatch { callback(value, error) } }
         }
 
         private fun post(message: JSONObject) {
