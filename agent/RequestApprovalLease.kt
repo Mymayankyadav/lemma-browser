@@ -25,6 +25,7 @@ internal class HeldRequest(
 class RequestApprovalLease(
     private val context: StepContext,
     private val network: GuardLease,
+    private val endpoint: RequestEndpoint? = null,
     private val dispatch: (() -> CompletionStage<Boolean>)? = null,
 ) : GuardLease {
     private val lock = Any()
@@ -53,18 +54,18 @@ class RequestApprovalLease(
         body: List<RequestField>? = null,
     ): CompletionStage<Boolean> {
         val target = context.target ?: return blocked()
-        val planned = context.destination ?: context.page
-        val expected = target.formMethod
+        val planned = endpoint?.uri ?: context.destination ?: return blocked()
+        val expected = endpoint?.method ?: target.formMethod ?: return blocked()
         if (tabId != context.tabId || !destination.isWebUri() || destination.rawFragment != null ||
             destination.scheme != planned.scheme || !destination.host.equals(planned.host, ignoreCase = true) ||
             port(destination) != port(planned)
         ) return blocked()
-        if (expected != null && (!method.equals(expected, ignoreCase = true) || path(destination) != path(planned) ||
-                method != "GET" && destination.rawQuery != planned.rawQuery)
+        if (!method.equals(expected, ignoreCase = true) || path(destination) != path(planned) ||
+            method != "GET" && destination.rawQuery != planned.rawQuery
         ) return blocked()
 
         val fields = when (method) {
-            "GET" -> if (expected != null) queryFields(destination.rawQuery) else null
+            "GET" -> queryFields(destination.rawQuery)
             "POST", "PUT", "PATCH", "DELETE" -> body?.let { data -> queryFields(destination.rawQuery)?.plus(data) }
             else -> null
         } ?: return blocked()

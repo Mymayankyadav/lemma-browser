@@ -11,10 +11,7 @@ function installOwnedRequestHold(api) {
     sessions.delete(session.tab);
     clearTimeout(session.timer);
     session.arm(false);
-    if (session.request) {
-      session.request.retired = true;
-      session.request.decide?.(cancel);
-    }
+    for (const request of session.pending) reject(request);
     session.port.disconnect();
   }
 
@@ -26,14 +23,44 @@ function installOwnedRequestHold(api) {
     }
   }
 
+  function reject(request) {
+    request.session.pending.delete(request);
+    request.retired = true;
+    request.decide?.(cancel);
+  }
+
+  function matchClick(request) {
+    const session = request.session;
+    if (session.clickTime === undefined) return;
+    if (request.time < session.clickTime || session.request && session.request !== request) {
+      reject(request);
+    } else if (request.decide) {
+      session.request = request;
+      post(session, { type: 'held', requestId: request.id, url: request.url, method: request.method, fields: request.fields });
+    }
+  }
+
   api.runtime.onMessage.addListener((message, sender) => {
-    if (message?.type !== 'lemma-hold-request') return undefined;
     const tab = sender.tab?.id;
+    if (message?.type === 'lemma-request-click') {
+      const session = sessions.get(tab);
+      const time = Math.ceil(message.time);
+      if (session && session.dispatchedAt && session.clickTime === undefined &&
+          sender.frameId === 0 && sender.url === session.page && message.page === session.page &&
+          message.token === session.token && Number.isFinite(time) && time >= session.dispatchedAt - 2 &&
+          time <= Date.now() + 2 && Date.now() - time < 5_000) {
+        session.clickTime = time;
+        for (const request of session.pending) matchClick(request);
+      }
+      return undefined;
+    }
+    if (message?.type !== 'lemma-hold-request') return undefined;
     if (!Number.isInteger(tab) || tab < 0 || sender.frameId !== 0 || sessions.has(tab) ||
         !/^[a-f0-9-]{36}$/.test(message.token) || sender.url !== message.page) return Promise.resolve(false);
     const port = api.runtime.connectNative('lemma.request_hold');
     return new Promise(arm => {
-      const session = { tab, port, arm, source: new URL(sender.url).origin, request: null };
+      const session = { tab, port, arm, page: sender.url, token: message.token,
+        source: new URL(sender.url).origin, request: null, pending: new Set() };
       sessions.set(tab, session);
       session.timer = setTimeout(() => close(session), 140_000);
       port.onDisconnect.addListener(() => close(session));
@@ -42,9 +69,10 @@ function installOwnedRequestHold(api) {
         if (reply?.type === 'bound' && session.endpoint === undefined) {
           session.endpoint = new URL(reply.endpoint);
           session.method = reply.method;
+          session.form = reply.form === true;
           arm(true);
-        } else if (reply?.type === 'dispatch' && session.endpoint && !session.open) {
-          session.open = true;
+        } else if (reply?.type === 'dispatch' && session.endpoint && !session.dispatchedAt) {
+          session.dispatchedAt = Date.now();
           post(session, { type: 'dispatch' });
         } else if (reply?.type === 'decision' && session.request?.decide && reply.requestId === session.request.id) {
           if (reply.allow === true) {
@@ -102,23 +130,25 @@ function installOwnedRequestHold(api) {
       const source = details.originUrl ?? details.documentUrl;
       return source && [...sessions.values()].some(active => new URL(source).origin === active.source) ? cancel : undefined;
     }
-    if (!session.open || session.request || details.frameId !== 0 ||
+    if (!session.dispatchedAt || session.request || session.pending.size >= 8 || details.frameId !== 0 ||
+        !Number.isFinite(details.timeStamp) || details.timeStamp < session.dispatchedAt ||
+        session.clickTime !== undefined && details.timeStamp < session.clickTime ||
         !['main_frame', 'xmlhttprequest'].includes(details.type)) return cancel;
     const url = new URL(details.url);
     const source = details.originUrl ?? details.documentUrl;
     if (!source || new URL(source).origin !== session.source || url.origin !== session.endpoint.origin) return cancel;
     const method = details.method;
-    if (session.method) {
-      if (method !== session.method || url.pathname !== session.endpoint.pathname ||
-          method !== 'GET' && url.search !== session.endpoint.search || details.type !== 'main_frame') return cancel;
-    } else if (!methods.has(method) || details.type !== 'xmlhttprequest') return cancel;
+    if (method !== session.method || url.pathname !== session.endpoint.pathname ||
+        method !== 'GET' && url.search !== session.endpoint.search ||
+        (session.form ? details.type !== 'main_frame' : !methods.has(method) || details.type !== 'xmlhttprequest')) return cancel;
 
-    const fields = method === 'GET' ? [] : bodyFields(details.requestBody, Boolean(session.method));
+    const fields = method === 'GET' ? [] : bodyFields(details.requestBody, session.form);
     if (!fields || fields.some(([name, value]) => name.length > 160 || value.length > 512)) return cancel;
     const encoding = method === 'GET' ? null : details.requestBody.formData
       ? 'application/x-www-form-urlencoded' : 'application/json';
-    const request = { id: details.requestId, session, url: details.url, method, fields, encoding, released: false };
-    session.request = request;
+    const request = { id: details.requestId, session, url: details.url, method, fields, encoding,
+      time: details.timeStamp, released: false };
+    session.pending.add(request);
     candidates.set(request.id, request);
     return undefined;
   }
@@ -133,7 +163,7 @@ function installOwnedRequestHold(api) {
     }
     return new Promise(decide => {
       request.decide = decide;
-      post(request.session, { type: 'held', requestId: request.id, url: request.url, method: request.method, fields: request.fields });
+      matchClick(request);
     });
   }
 
@@ -141,9 +171,10 @@ function installOwnedRequestHold(api) {
     const request = candidates.get(details.requestId);
     if (!request) return;
     candidates.delete(request.id);
-    if (request.retired) return;
-    if (!request.decide) close(request.session);
-    else post(request.session, { type: 'settled', requestId: request.id, sent: completed && request.released });
+    request.session.pending.delete(request);
+    if (!request.retired && request.session.request === request) {
+      post(request.session, { type: 'settled', requestId: request.id, sent: completed && request.released });
+    }
   }
 
   const filter = { urls: ['http://*/*', 'https://*/*'] };

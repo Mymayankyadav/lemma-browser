@@ -439,7 +439,7 @@ class DriveChrome(
                 }
             }
         }
-        if (target?.formMethod != null) {
+        if (target != null && (target.formMethod != null || target.requestMethod != null)) {
             content.addView(heading("Fields to submit"))
             if (target.fields.isEmpty()) content.addView(label("No fields", LemmaTokens.Type.supporting, palette.textSecondary))
             for (field in target.fields) fieldRow(content, field.name, if (field.masked) "••••" else field.value, field.masked)

@@ -49,11 +49,15 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
 
   const click = await prepare('Activate result', 'click');
   const clickTicket = { ticket: click.ticket };
-  const clickProof = await call('input-validate', clickTicket);
+  const clickProof = await call('input-validate', { ...clickTicket, requestClick: true });
   await browser.evaluate("document.querySelector('#click').click()");
+  assert.deepEqual(await browser.evaluate('editorEvents', true), []);
   assert.deepEqual(await call('input-effect', clickTicket), { effective: false });
   await tap(clickProof);
   assert.deepEqual(await call('input-effect', clickTicket), { effective: true });
+  const [requestClick] = await browser.evaluate('editorEvents.splice(0)', true);
+  assert.equal(requestClick.event, 'request-click');
+  assert.ok(Math.abs(requestClick.time - Date.now()) < 5_000);
 
   const type = await prepare('Shelf', 'type');
   const typeTicket = { ticket: type.ticket };

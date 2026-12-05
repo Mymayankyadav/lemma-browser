@@ -217,10 +217,10 @@ class GeckoDriveBrowser(
         }
     }
 
-    override fun holdRequest(step: PreparedBrowserStep, network: GuardLease): CompletionStage<RequestApprovalLease?> {
+    override fun holdRequest(step: PreparedBrowserStep, network: GuardLease, expected: RequestEndpoint?): CompletionStage<RequestApprovalLease?> {
         val prepared = step as? Prepared ?: return done(null)
         if (!isAvailable() || tabs[activeId] !== prepared.source || prepared.context.target == null) return done(null)
-        return GeckoRequestGate.arm(extension, prepared.source.mapper, prepared.context, network, allowsUri).thenApply { lease ->
+        return GeckoRequestGate.arm(extension, prepared.source.mapper, prepared.context, network, allowsUri, expected).thenApply { lease ->
             if (lease != null) stagedRequest = StagedRequest(prepared, lease)
             lease
         }
@@ -296,7 +296,8 @@ class GeckoDriveBrowser(
         val data = prepared.input ?: return done(false)
         if (!data.optBoolean("eligible")) return done(false)
         val tab = prepared.source
-        val args = JSONObject().put("ticket", data.getInt("ticket"))
+        val request = stagedRequest?.takeIf { it.step === prepared }?.lease
+        val args = JSONObject().put("ticket", data.getInt("ticket")).put("requestClick", request != null)
         val step = prepared.context.step
         if (elementOperation != null) return done(false)
         val operation = Any()
@@ -316,7 +317,6 @@ class GeckoDriveBrowser(
             } else null
             if (step is DriveStep.Type) editor = tab.session
             agentLoad = tab.session
-            val request = stagedRequest?.takeIf { it.step === prepared }?.lease
             tap(point, ::current, request?.let { it::openDispatch }) {
                 toSurface(tab, proof)?.contains(point.x, point.y) == true
             }.thenCompose { tapped ->
@@ -338,7 +338,7 @@ class GeckoDriveBrowser(
             }
         }.whenComplete { _, _ ->
             if (elementOperation === operation) clearNativeInput()
-            if (tab.mapper.isReady && tab.mapper.documentEpoch == documentEpoch) tab.mapper.input("clear", args)
+            if (request == null && tab.mapper.isReady && tab.mapper.documentEpoch == documentEpoch) tab.mapper.input("clear", args)
         }
     }
 

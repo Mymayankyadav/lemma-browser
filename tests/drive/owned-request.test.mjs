@@ -8,6 +8,7 @@ const page = 'http://127.0.0.1:8765/bf2-approval.html';
 const token = '11111111-1111-4111-8111-111111111111';
 
 function fixture(t) {
+  let now = 10_000;
   const events = {};
   const event = name => ({ addListener(callback) { events[name] = callback; } });
   const sent = [];
@@ -21,41 +22,54 @@ function fixture(t) {
     webRequest: { onBeforeRequest: event('before'), onBeforeSendHeaders: event('headers'),
       onCompleted: event('completed'), onErrorOccurred: event('error') },
   };
-  new Function('browser', source)(browser);
+  new Function('browser', 'Date', source)(browser, { now: () => now });
   t.after(() => port.disconnect());
   const request = (overrides = {}) => ({ tabId: 17, frameId: 0, type: 'xmlhttprequest', originUrl: page,
-    requestId: 'request-1', method: 'POST', url: 'http://127.0.0.1:8765/bf2-approval/allow',
+    requestId: 'request-1', method: 'POST', url: 'http://127.0.0.1:8765/bf2-approval/allow', timeStamp: now,
     requestHeaders: [{ name: 'Content-Type', value: 'application/json' }],
     requestBody: { raw: [{ bytes: new TextEncoder().encode('{"item":"lab=book","quantity":2}').buffer }] },
     ...overrides });
-  async function arm(method, endpoint = page) {
+  async function arm(method = 'POST', endpoint = 'http://127.0.0.1:8765/bf2-approval/allow', form = false) {
     const active = events.arm({ type: 'lemma-hold-request', page, token }, { url: page, frameId: 0, tab: { id: 17 } });
     assert.deepEqual(sent.shift(), { type: 'bind', token, page, tab: 17 });
-    events.reply({ type: 'bound', method, endpoint });
+    events.reply({ type: 'bound', method, endpoint, form });
     assert.equal(await active, true);
   }
   function dispatch() {
+    now += 10;
     events.reply({ type: 'dispatch' });
     assert.deepEqual(sent.shift(), { type: 'dispatch' });
   }
-  return { request, arm, dispatch, events, sent, port };
+  function click(time = now) {
+    events.arm({ type: 'lemma-request-click', page, token, time }, { url: page, frameId: 0, tab: { id: 17 } });
+  }
+  return { request, arm, dispatch, click, advance: () => { now += 5; }, events, sent, port };
 }
 
 test('the owned listener passes assembled write fields to one approval and settles the same request', async t => {
-  const { request, arm, dispatch, events, sent } = fixture(t);
-  await arm(null);
+  const { request, arm, dispatch, click, advance, events, sent } = fixture(t);
+  await arm();
   assert.deepEqual(events.before(request({ requestId: 'background-write' })), { cancel: true });
   assert.deepEqual(sent, []);
   dispatch();
   assert.equal(events.before(request({ tabId: 18 })), undefined);
   assert.deepEqual(events.before(request({ url: 'https://foreign.invalid/write' })), { cancel: true });
+  assert.deepEqual(events.before(request({ url: 'http://127.0.0.1:8765/bf2-approval/block' })), { cancel: true });
   assert.deepEqual(events.before(request({ frameId: 3 })), { cancel: true });
   assert.deepEqual(events.before(request({ requestBody: { formData: { item: ['lab'] } } })), { cancel: true });
+  const early = request({ requestId: 'before-click' });
+  assert.equal(events.before(early), undefined);
+  const pending = events.headers(early);
+  assert.deepEqual(sent, []);
+  advance();
   const details = request();
   assert.equal(events.before(details), undefined);
   const held = events.headers(details);
   let released = false;
   held.then(() => { released = true; });
+  assert.deepEqual(sent, []);
+  click();
+  assert.deepEqual(await pending, { cancel: true });
   assert.deepEqual(sent.shift(), { type: 'held', requestId: details.requestId, url: details.url, method: 'POST',
     fields: [['item', 'lab=book'], ['quantity', '2']] });
   events.reply({ type: 'decision', requestId: 'another-request', allow: true });
@@ -70,10 +84,11 @@ test('the owned listener passes assembled write fields to one approval and settl
 
 test('the original form navigation is denied when the owner blocks or the host disconnects', async t => {
   for (const decision of ['block', 'expire']) {
-    const { request, arm, dispatch, events, sent, port } = fixture(t);
+    const { request, arm, dispatch, click, events, sent, port } = fixture(t);
     const endpoint = 'http://127.0.0.1:8765/bf2-approval/form';
-    await arm('GET', endpoint);
+    await arm('GET', endpoint, true);
     dispatch();
+    click();
     const details = request({ url: `${endpoint}?query=fiction&sort=price`, method: 'GET', type: 'main_frame' });
     assert.deepEqual(events.before({ ...details, url: page }), { cancel: true });
     assert.equal(events.before(details), undefined);
@@ -87,7 +102,7 @@ test('the original form navigation is denied when the owner blocks or the host d
 
 test('multipart uploads and requests canceled between browser callbacks never reach the wire', async t => {
   const { request, arm, dispatch, events, sent, port } = fixture(t);
-  await arm(null);
+  await arm();
   dispatch();
   const details = request({ requestHeaders: [{ name: 'Content-Type', value: 'multipart/form-data; boundary=fixture' }] });
   assert.equal(events.before(details), undefined);
@@ -95,7 +110,7 @@ test('multipart uploads and requests canceled between browser callbacks never re
   assert.deepEqual(sent, []);
   port.disconnect();
 
-  await arm(null);
+  await arm();
   dispatch();
   const late = request({ requestId: 'late-request' });
   assert.equal(events.before(late), undefined);
@@ -104,10 +119,11 @@ test('multipart uploads and requests canceled between browser callbacks never re
 });
 
 test('browser-serialized forms keep repeated names and complete decoded values', async t => {
-  const { request, arm, dispatch, events, sent, port } = fixture(t);
+  const { request, arm, dispatch, click, events, sent, port } = fixture(t);
   const endpoint = 'http://127.0.0.1:8765/bf2-approval/form';
-  await arm('POST', endpoint);
+  await arm('POST', endpoint, true);
   dispatch();
+  click();
   const details = request({ url: endpoint, type: 'main_frame',
     requestHeaders: [{ name: 'Content-Type', value: 'application/x-www-form-urlencoded' }],
     requestBody: { formData: { item: ['lab', 'a=b'] } } });

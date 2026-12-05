@@ -237,7 +237,13 @@ class StepRunner(
         }
         if (state.activeTarget != prepared.context.target) publish(state.copy(activeTarget = prepared.context.target))
         timeout(batch)
-        val requiresRequest = prepared.context.target?.formMethod != null || approved is StepPermission.Ask && approved.awaitRequest
+        val form = prepared.context.target?.formMethod != null
+        val requiresRequest = form || approved is StepPermission.Ask && approved.awaitRequest
+        val expected = (approved as? StepPermission.Ask)?.expectedWrite
+        if (requiresRequest && !form && expected == null) {
+            finish(batch, StepOutcome.BLOCKED)
+            return
+        }
         try {
             guard.arm(prepared.context).deliver arm@{ lease, error ->
                 if (!authorized()) {
@@ -252,7 +258,7 @@ class StepRunner(
                 }
                 batch.guard = lease
                 if (requiresRequest) {
-                    browser.holdRequest(prepared, lease).deliver binding@{ heldLease, bindingError ->
+                    browser.holdRequest(prepared, lease, expected).deliver binding@{ heldLease, bindingError ->
                         if (!authorized() || bindingError != null || heldLease == null || !heldLease.begin(prepared.context)) {
                             if (heldLease !== lease) runCatching { heldLease?.cancel() }
                             if (active === batch && batch.prepared === prepared) finish(batch, StepOutcome.BLOCKED)
@@ -303,7 +309,7 @@ class StepRunner(
                 return@deliver
             }
             val captured = prepared.context.copy(destination = held.destination, target = prepared.context.target?.copy(
-                destination = held.destination, formMethod = held.method.lowercase(java.util.Locale.ROOT),
+                destination = held.destination, requestMethod = held.method,
                 fields = held.fields, sensitive = held.containsCredentials,
             ))
             val current = permission(captured)

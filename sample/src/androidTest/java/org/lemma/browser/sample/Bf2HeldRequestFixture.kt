@@ -43,7 +43,15 @@ internal object Bf2HeldRequestFixture {
                 url.scheme == root.scheme && url.host == root.host && url.port == root.port
             }, { false })
             runner = StepRunner(browser, { context ->
-                if (context.step is DriveStep.Click) StepPermission.Ask(awaitRequest = true) else StepPermission.Allow
+                val operation = when (context.target?.name) {
+                    "Send approved fixture" -> "allow"
+                    "Send blocked fixture" -> "block"
+                    "Send expired fixture" -> "expire"
+                    else -> null
+                }
+                if (context.step is DriveStep.Click) StepPermission.Ask(awaitRequest = true,
+                    expectedWrite = operation?.let { RequestEndpoint("POST", root.resolve("/bf2-approval/$it?run=$run")) })
+                else StepPermission.Allow
             }, {
                 CompletableFuture.completedFuture(object : GuardLease {
                     override fun finish() = CompletableFuture.completedFuture(true)

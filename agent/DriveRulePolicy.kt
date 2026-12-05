@@ -23,6 +23,7 @@ data class DriveRuleInputs(
 class DriveRulePolicy(
     private val engine: RuleEngine,
     private val inputs: (Origin, ActionClass) -> DriveRuleInputs?,
+    private val expectedScriptWrite: (StepContext) -> RequestEndpoint? = { null },
     private val classifyTarget: (StepTarget) -> ActionClass?,
 ) : DrivePolicy {
     override fun evaluate(context: StepContext): StepPermission {
@@ -58,7 +59,8 @@ class DriveRulePolicy(
             )
         }
         val source = canonicalOrigin(context.page) ?: return StepPermission.Block
-        val destination = context.destination?.let { canonicalOrigin(it) ?: return StepPermission.Block }
+        val expected = if (action == ActionClass.FORM_SUBMIT && target?.formMethod == null) expectedScriptWrite(context) else null
+        val destination = (expected?.uri ?: context.destination)?.let { canonicalOrigin(it) ?: return StepPermission.Block }
         val permissions = listOfNotNull(source, destination).distinct().associateWith { evaluateOrigin(it, action) }
         if (permissions.values.any { it == StepPermission.Block }) return StepPermission.Block
         val asks = permissions.mapNotNull { (origin, permission) ->
@@ -66,9 +68,10 @@ class DriveRulePolicy(
         }
         if (asks.isEmpty()) return StepPermission.Allow
         val awaitRequest = action == ActionClass.FORM_SUBMIT
-        if (asks.any { it.second.sessionKey == null }) return StepPermission.Ask(awaitRequest = awaitRequest)
+        if (awaitRequest && target?.formMethod == null && expected == null) return StepPermission.Block
+        if (asks.any { it.second.sessionKey == null }) return StepPermission.Ask(awaitRequest = awaitRequest, expectedWrite = expected)
         return StepPermission.Ask(asks.mapNotNull { it.second.sessionKey }.joinToString("->"),
-            asks.map { it.first.value }, awaitRequest)
+            asks.map { it.first.value }, awaitRequest, expected)
     }
 
     private fun evaluateOrigin(origin: Origin, action: ActionClass): StepPermission {

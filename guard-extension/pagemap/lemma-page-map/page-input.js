@@ -189,7 +189,7 @@ const lemmaPageInput = (() => {
     return { description, proof };
   }
 
-  function observe(active, node) {
+  function observe(active, node, requestClick, notify) {
     const signals = new AbortController();
     active.events = signals;
     active.pointer = null;
@@ -214,7 +214,11 @@ const lemmaPageInput = (() => {
     }, listen);
     const eventType = { click: 'click', download: 'click', type: 'input', select: 'change', check: 'change' }[active.options.action];
     root.addEventListener(eventType, event => {
-      if (active.pointer !== null && event.isTrusted && event.composedPath().includes(node)) active.effect = true;
+      if (active.pointer === null || !event.isTrusted || !event.composedPath().includes(node)) return;
+      if (requestClick && eventType === 'click' && !active.effect && active.releasedAt !== null) {
+        notify?.({ event: 'request-click', time: root.defaultView.performance.timeOrigin + event.timeStamp });
+      }
+      active.effect = true;
     }, listen);
   }
 
@@ -281,7 +285,7 @@ const lemmaPageInput = (() => {
     if (operation === 'input-validate') {
       const fresh = inspect(current, active.options);
       if (!fresh?.description.eligible || fresh.proof !== active.proof) return null;
-      observe(active, node);
+      observe(active, node, options.requestClick === true, notify);
       return fresh.description;
     }
     if (operation === 'input-confirm-choice') {

@@ -39,6 +39,13 @@ data class TargetRect(val left: Float, val top: Float, val right: Float, val bot
 
 data class PreviewField(val name: String, val value: String, val masked: Boolean)
 
+/** Exact HTTP endpoint supplied by trusted policy for a script-backed write. */
+data class RequestEndpoint(val method: String, val uri: URI) {
+    init {
+        require(method in setOf("POST", "PUT", "PATCH", "DELETE") && uri.isWebUri() && uri.rawFragment == null)
+    }
+}
+
 data class StepTarget(
     val ref: ElementRef,
     val role: String,
@@ -52,6 +59,7 @@ data class StepTarget(
     val rect: TargetRect,
     val choiceLabel: String? = null,
     val downloadTarget: Boolean = false,
+    val requestMethod: String? = null,
 )
 
 data class StepContext(
@@ -72,7 +80,7 @@ interface DriveBrowser {
     fun tabs(): List<DriveTab>
     fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?>
     fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean>
-    fun holdRequest(step: PreparedBrowserStep, network: GuardLease): CompletionStage<RequestApprovalLease?> =
+    fun holdRequest(step: PreparedBrowserStep, network: GuardLease, expected: RequestEndpoint?): CompletionStage<RequestApprovalLease?> =
         CompletableFuture.completedFuture(network as? RequestApprovalLease)
     fun cancelInput()
 }
@@ -95,6 +103,7 @@ sealed interface StepPermission {
         val sessionKey: String? = null,
         val sessionOrigins: List<String> = emptyList(),
         val awaitRequest: Boolean = false,
+        val expectedWrite: RequestEndpoint? = null,
     ) : StepPermission
     data class YourTurn(val prompt: String, val explanation: String) : StepPermission
 }

@@ -3,6 +3,7 @@
 let lemmaNativePort = null;
 let shown = true;
 let canRetry = true;
+let requestToken = null;
 
 function connectLemmaPage() {
   if (!shown || lemmaNativePort) return;
@@ -17,12 +18,19 @@ function connectLemmaPage() {
       else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
       else if (operation === 'capture-begin') data = await lemmaPageCapture.begin();
       else if (operation === 'capture-end') data = lemmaPageCapture.end(options.id);
-      else if (operation === 'hold-request') data = await browser.runtime.sendMessage({
-        type: 'lemma-hold-request', token: options.token, page: location.href,
-      });
-      else if (operation.startsWith('input-')) data = lemmaPageInput.handle(operation, options, event => {
-        if (shown && lemmaNativePort === port) port.postMessage({ ...event, document: location.href });
-      });
+      else if (operation === 'hold-request') {
+        requestToken = options.token;
+        data = await browser.runtime.sendMessage({ type: 'lemma-hold-request', token: requestToken, page: location.href });
+      } else if (operation.startsWith('input-')) {
+        const token = requestToken;
+        data = lemmaPageInput.handle(operation, options, event => {
+          if (!shown || lemmaNativePort !== port) return;
+          if (event.event === 'request-click' && token) {
+            void browser.runtime.sendMessage({ type: 'lemma-request-click', token, page: location.href, time: event.time })
+              .catch(() => {});
+          } else port.postMessage({ ...event, document: location.href });
+        });
+      }
       else return;
       if (shown && lemmaNativePort === port) port.postMessage({ request, ok: true, data, document: location.href });
     } catch {
@@ -46,6 +54,7 @@ window.addEventListener('pagehide', event => {
   lemmaPageMap.retire();
   lemmaPageCapture.clear();
   lemmaPageInput.retire();
+  requestToken = null;
   const port = lemmaNativePort;
   lemmaNativePort = null;
   port?.disconnect();

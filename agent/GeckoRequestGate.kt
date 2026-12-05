@@ -21,9 +21,10 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         context: StepContext,
         network: GuardLease,
         allowsUri: (URI) -> Boolean,
+        expected: RequestEndpoint?,
     ): CompletionStage<RequestApprovalLease?> {
         extension.setMessageDelegate(this, APP)
-        val binding = Binding(UUID.randomUUID().toString(), context, network, allowsUri)
+        val binding = Binding(UUID.randomUUID().toString(), context, network, allowsUri, expected)
         waiting[binding.token] = binding
         return mapper.holdRequest(binding.token).handle { ready, _ ->
             if (ready == true && binding.port != null) binding.lease
@@ -73,8 +74,9 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         val context: StepContext,
         private val network: GuardLease,
         private val allowsUri: (URI) -> Boolean,
+        private val expected: RequestEndpoint?,
     ) : GuardLease {
-        val lease = RequestApprovalLease(context, this, ::dispatch)
+        val lease = RequestApprovalLease(context, this, expected, ::dispatch)
         private val settled = CompletableFuture<Boolean>()
         private val dispatched = CompletableFuture<Boolean>()
         var port: WebExtension.Port? = null
@@ -84,9 +86,10 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
 
         fun bind(port: WebExtension.Port) {
             this.port = port
-            val endpoint = context.destination ?: context.page
+            val endpoint = expected?.uri ?: context.destination ?: context.page
+            val form = context.target?.formMethod
             post(JSONObject().put("type", "bound").put("endpoint", endpoint.toASCIIString())
-                .put("method", context.target?.formMethod?.uppercase(Locale.ROOT)))
+                .put("method", form?.uppercase(Locale.ROOT) ?: expected?.method).put("form", form != null))
         }
 
         fun receive(message: JSONObject) {
