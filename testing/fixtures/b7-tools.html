@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fixture page tools</title>
+<main>
+  <h1>Fixture page tools</h1>
+  <p>Orchid plant</p>
+  <p>Orchid flower</p>
+</main>
+<script>
+const count = 1 + Number(sessionStorage.getItem("b7-loads") || 0);
+sessionStorage.setItem("b7-loads", count);
+const site = navigator.userAgent.includes("Android") ? "Mobile" : "Desktop";
+document.title = site + " fixture load " + count;
+</script>
+</html>

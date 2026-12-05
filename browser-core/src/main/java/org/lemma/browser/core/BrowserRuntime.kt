@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.core
+
+import android.app.ActivityManager
+import android.app.Application
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.os.Build
+import android.os.Looper
+import android.os.Process
+import java.io.File
+import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoRuntimeSettings
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
+
+/** Sole process owner. Closing a page only closes its session. */
+internal object BrowserRuntime {
+    const val PRIVATE_PROCESS = ForegroundProcessRole.PRIVATE_SUFFIX
+    private var runtime: GeckoRuntime? = null
+
+    fun engine(context: Context, profile: BrowserProfile): GeckoRuntime {
+        requireProfileHost(context, profile)
+        val privatePage = profile === BrowserProfile.Private
+        val engine = runtime ?: create(context.applicationContext, privatePage).also { runtime = it }
+        if (privatePage) {
+            val settings = engine.settings
+            val policy = settings.contentBlocking
+            if (policy.enhancedTrackingProtectionCategory != ContentBlocking.EtpCategory.STRICT ||
+                !policy.strictSocialTrackingProtection ||
+                settings.allowInsecureConnections != GeckoRuntimeSettings.HTTPS_ONLY ||
+                settings.remoteDebuggingEnabled
+            ) throw StrictPrivatePolicyUnavailable()
+        }
+        return engine
+    }
+
+    fun newSession(context: Context, profile: BrowserProfile): GeckoSession {
+        requireProfileHost(context, profile)
+        return GeckoSession(
+            GeckoSessionSettings.Builder()
+                .contextId(profile.id)
+                .usePrivateMode(profile.isPrivate)
+                .useTrackingProtection(profile.isPrivate)
+                .build(),
+        ).apply {
+            if (profile === BrowserProfile.Private && isDebuggable(context)) {
+                // Gecko enables its content-blocking log module through this delegate.
+                contentBlockingDelegate = object : ContentBlocking.Delegate {}
+            }
+        }
+    }
+
+    fun requireProfileHost(context: Context, profile: BrowserProfile) {
+        requireUiThread()
+        when (profile) {
+            BrowserProfile.Private -> check(isPrivateProcess(context)) {
+                "Strict private browsing requires the dedicated host. Use StrictPrivateEntry.openPrivate to launch it."
+            }
+            BrowserProfile.Personal -> check(isPersonalProcess(context)) { "Personal browsing requires the foreground host" }
+            else -> error("Expected a foreground profile")
+        }
+    }
+
+    fun isPrivateProcess(context: Context): Boolean = processRole(context) == ForegroundProcessRole.STRICT_PRIVATE
+
+    fun isPersonalProcess(context: Context): Boolean = processRole(context) == ForegroundProcessRole.PERSONAL
+
+    private fun processRole(context: Context): ForegroundProcessRole {
+        val current = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Application.getProcessName()
+        } else {
+            context.getSystemService(ActivityManager::class.java)?.runningAppProcesses?.singleOrNull {
+                it.pid == Process.myPid() && it.uid == Process.myUid()
+            }?.processName
+        }
+        return ForegroundProcessRole.resolve(
+            context.packageName, context.applicationInfo.processName, current,
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
+        )
+    }
+
+    fun confirmPrivateFixtureBlock(context: Context, session: GeckoSession, origin: String, onResult: (Boolean) -> Unit) {
+        requireUiThread()
+        check(isPrivateProcess(context) && isDebuggable(context))
+        checkNotNull(runtime).confirmSocialBlock(session, origin, onResult)
+    }
+
+    internal fun personalFixtureRuntime(context: Context): GeckoRuntime {
+        requireProfileHost(context, BrowserProfile.Personal)
+        check(isDebuggable(context)) { "The browser fixture requires a debug host" }
+        return checkNotNull(runtime) { "The personal browser runtime has not started" }
+    }
+
+    fun requireUiThread() {
+        check(Looper.myLooper() == Looper.getMainLooper()) { "Browser sessions require the UI thread" }
+    }
+
+    private fun create(context: Context, privatePage: Boolean): GeckoRuntime {
+        // Android Components Recommended uses the Standard category and strict annotation level.
+        val standard = ContentBlocking.Settings.Builder()
+            .enhancedTrackingProtectionCategory(ContentBlocking.EtpCategory.STANDARD)
+            .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.STRICT)
+            .antiTracking(
+                ContentBlocking.AntiTracking.DEFAULT or ContentBlocking.AntiTracking.STP or
+                    ContentBlocking.AntiTracking.CRYPTOMINING or ContentBlocking.AntiTracking.FINGERPRINTING,
+            )
+            .strictSocialTrackingProtection(false)
+            .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+            .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+            .cookiePurging(true)
+            .bounceTrackingProtectionMode(
+                ContentBlocking.BounceTrackingProtectionMode.BOUNCE_TRACKING_PROTECTION_MODE_ENABLED_STANDBY,
+            )
+            .allowListBaselineTrackingProtection(true)
+            .allowListConvenienceTrackingProtection(true)
+            .emailTrackerBlockingPrivateMode(true)
+            .queryParameterStrippingPrivateBrowsingEnabled(true)
+            .build()
+        val config = File.createTempFile("browser-prefs-", ".yaml", context.noBackupFilesDir)
+        try {
+            val fixturePrefs = if (privatePage && isDebuggable(context)) {
+                "\n  urlclassifier.features.socialtracking.blacklistHosts: localhost"
+            } else {
+                ""
+            }
+            config.writeText("$STARTUP_PREFS$fixturePrefs\n")
+            val builder = GeckoRuntimeSettings.Builder()
+                .configFilePath(config.absolutePath)
+                .contentBlocking(if (privatePage) strictTrackingSettings() else standard)
+                .allowInsecureConnections(
+                    if (privatePage) GeckoRuntimeSettings.HTTPS_ONLY else GeckoRuntimeSettings.HTTPS_ONLY_PRIVATE,
+                )
+                .remoteDebuggingEnabled(false)
+                .debugLogging(false)
+                .consoleOutput(false)
+                .aboutConfigEnabled(false)
+            if (privatePage) {
+                val storage = File(context.noBackupFilesDir, "lemma-b6-foreground-private")
+                check(storage.isDirectory || storage.mkdir()) { "Could not create the Strict private Gecko profile" }
+                builder.arguments(arrayOf("-profile", storage.absolutePath)).isolatedProcessEnabled(true)
+            }
+            return GeckoRuntime.create(context, builder.build()).also { it.notifyTelemetryPrefChanged(false) }
+        } finally {
+            config.delete()
+        }
+    }
+
+    private fun isDebuggable(context: Context): Boolean =
+        context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+
+    private val STARTUP_PREFS = """
+        prefs:
+          dom.security.https_first: true
+          dom.security.https_first_pbm: true
+          privacy.fingerprintingProtection.pbmode: true
+          datareporting.healthreport.uploadEnabled: false
+          datareporting.policy.dataSubmissionEnabled: false
+          toolkit.telemetry.enabled: false
+          toolkit.telemetry.unified: false
+          toolkit.telemetry.archive.enabled: false
+    """.trimIndent()
+}
+
+internal class StrictPrivatePolicyUnavailable : IllegalStateException("Strict private policy is unavailable")

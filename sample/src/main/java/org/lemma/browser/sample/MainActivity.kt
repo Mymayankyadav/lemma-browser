@@ -3,25 +3,52 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 package org.lemma.browser.sample
 
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.os.Build
 import android.os.Bundle
+import android.widget.Button
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.compose.ui.viewinterop.AndroidView
-import org.lemma.browser.core.BrowserPage
+import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.PrivateTabsActivity
 
 internal const val CATALOGUE = "http://127.0.0.1:8765/"
 
 class MainActivity : ComponentActivity() {
-    private lateinit var page: BrowserPage
+    private lateinit var tray: ManualTabView
+    private var aiFixture: AiFixturePanel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        page = BrowserPage(this, CATALOGUE) { title = it }
-        setContent { AndroidView(factory = { page.view }) }
+        val privateAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val privateEntry: (() -> Unit)? = if (privateAvailable) {
+            { PrivateTabsActivity.open(this, CATALOGUE) }
+        } else null
+        val fixtureAvailable = privateAvailable && applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val b6Fixture = if (fixtureAvailable) listOf(Button(this).apply {
+            setText(R.string.open_private_fixture)
+            isAllCaps = false
+            setOnClickListener { openFixture("org.lemma.browser.core.PrivateBrowserFixtureActivity") }
+        }) else emptyList()
+        aiFixture = if (fixtureAvailable) AiFixturePanel(this, ::selectedPersonalTab) else null
+        tray = ManualTabView.personal(this, CATALOGUE, privateEntry, b6Fixture + listOfNotNull(aiFixture))
+        setContentView(tray)
+    }
+
+    private fun selectedPersonalTab(): ManualTabView.SelectedTab? =
+        if (::tray.isInitialized) tray.selectedPersonalTab() else null
+
+    private fun openFixture(component: String) {
+        startActivity(Intent().setClassName(packageName, component))
+    }
+
+    override fun onPause() {
+        aiFixture?.stop()
+        super.onPause()
     }
 
     override fun onDestroy() {
-        page.close()
+        if (::tray.isInitialized) tray.close()
         super.onDestroy()
     }
 }

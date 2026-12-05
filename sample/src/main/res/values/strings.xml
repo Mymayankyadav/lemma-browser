@@ -1,2 +1,18 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-<resources><string name="app_name">Lemma fixture browser</string></resources>
+<resources>
+    <string name="app_name">Lemma fixture browser</string>
+    <string name="open_private_fixture">Open private fixture</string>
+    <string name="allow_ai_fixture">Allow AI fixture tabs</string>
+    <string name="new_ai_tab">New AI tab</string>
+    <string name="attach_ai_tab">Attach AI</string>
+    <string name="stop_ai">Stop AI</string>
+    <string name="take_back">Take back</string>
+    <string name="follow_fixture">Follow fixture link</string>
+    <string name="ai_tab_number">AI tab %1$d</string>
+    <string name="ai_tab_opening">Opening isolated AI tab…</string>
+    <string name="ai_isolated_tab_read_only">Isolated AI tab · read only</string>
+    <string name="ai_controls_isolated_tab">AI controls the isolated tab</string>
+    <string name="ai_fixture_allowed">AI fixture tabs allowed</string>
+    <string name="ai_tab_open_failed">Could not open the isolated AI tab</string>
+    <string name="ai_fixture_address_required">Open the local B6 read fixture in the selected tab to attach AI</string>
+</resources>
