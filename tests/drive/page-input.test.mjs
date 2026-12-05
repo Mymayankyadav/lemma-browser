@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { fixtureBrowser } from '../browser-fixture.mjs';
+
+const root = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
+const scripts = await Promise.all(['privacy.js', 'page-map.js', 'page-input.js'].map(
+  file => readFile(new URL(file, root), 'utf8'),
+));
+const html = await readFile(new URL('../../testing/fixtures/bf2-input.html', import.meta.url), 'utf8');
+
+test('input proofs reject stale and sensitive targets and distinguish actual browser input from script effects', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, { '/': html }, scripts);
+  await browser.load('/');
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)},${JSON.stringify(options)})`, true,
+  );
+  const page = async () => browser.evaluate("lemmaPageMap.read({scope: 'page'})", true);
+  const awaitRef = async name => {
+    const snapshot = await page();
+    const node = snapshot.elements.find(entry => entry.name === name && entry.role !== 'text');
+    assert.ok(node, name);
+    return { node, snapshot: snapshot.id };
+  };
+  async function prepare(name, action, options = {}) {
+    const { node, snapshot } = await awaitRef(name);
+    const result = await call('input-prepare', { action, snapshot, ref: node.ref, ...options });
+    assert.ok(result, name);
+    return result;
+  }
+  async function tap(proof) {
+    const [left, top, right, bottom] = proof.rect;
+    const x = (left + right) / 2;
+    const y = (top + bottom) / 2;
+    await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', x, y, clickCount: 1 });
+    await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x, y, clickCount: 1 });
+  }
+
+  const sensitive = await prepare('Sensitive field', 'type');
+  assert.equal(sensitive.sensitive, true);
+  assert.equal(sensitive.eligible, false);
+  assert.equal(await call('input-validate', { ticket: sensitive.ticket }), null);
+  assert.equal(JSON.stringify(sensitive).includes('OnlyFixtureKnows'), false);
+  const stale = await prepare('Activate result', 'click');
+  await browser.evaluate("document.querySelector('#click').style.marginLeft = '48px'");
+  assert.equal(await call('input-validate', { ticket: stale.ticket }), null);
+  await browser.evaluate("document.querySelector('#click').style.marginLeft = ''");
+
+  const click = await prepare('Activate result', 'click');
+  const clickTicket = { ticket: click.ticket };
+  const clickProof = await call('input-validate', clickTicket);
+  await browser.evaluate("document.querySelector('#click').click()");
+  assert.deepEqual(await call('input-effect', clickTicket), { effective: false });
+  await tap(clickProof);
+  assert.deepEqual(await call('input-effect', clickTicket), { effective: true });
+
+  const type = await prepare('Shelf', 'type');
+  const typeTicket = { ticket: type.ticket };
+  const typeProof = await call('input-validate', typeTicket);
+  assert.equal(await call('input-editor', typeTicket), null);
+  await tap(typeProof);
+  assert.deepEqual(await call('input-editor', typeTicket), { focused: true });
+  await browser.evaluate("document.querySelector('#plain').setAttribute('autocomplete','current-password')");
+  assert.equal(await call('input-editor', typeTicket), null);
+  await browser.evaluate("document.querySelector('#plain').setAttribute('autocomplete','email')");
+  assert.equal(await call('input-editor', typeTicket), null);
+  await browser.evaluate("document.querySelector('#plain').removeAttribute('autocomplete')");
+  await browser.command('Input.insertText', { text: 'Gecko fixture text' });
+  assert.deepEqual(await call('input-effect', typeTicket), { effective: true });
+  assert.equal(await browser.evaluate("document.querySelector('#plain').value"), 'Gecko fixture text');
+
+  const check = await prepare('Mark fixture', 'check', { checked: true });
+  const checkTicket = { ticket: check.ticket };
+  await tap(await call('input-validate', checkTicket));
+  assert.deepEqual(await call('input-effect', checkTicket), { effective: true });
+  assert.equal(await browser.evaluate("document.querySelector('#check').checked"), true);
+
+  const { node, snapshot } = await awaitRef('Section');
+  const green = node.options.find(option => option.name === 'Green');
+  const select = await call('input-prepare', { action: 'select', snapshot, ref: node.ref, option: green.ref });
+  assert.equal(select.choice, 'Green');
+  assert.equal(select.eligible, true);
+  await browser.evaluate("document.querySelector('#choice').disabled = true");
+  assert.equal(await call('input-validate', { ticket: select.ticket }), null);
+
+  const download = await prepare('Download fixture', 'download');
+  assert.equal(download.eligible, true);
+  assert.match(download.destination, /\/bf2-download\.txt$/);
+});
