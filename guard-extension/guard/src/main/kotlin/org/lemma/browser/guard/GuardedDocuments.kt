@@ -17,7 +17,7 @@ import java.util.concurrent.CompletableFuture
 import org.json.JSONObject
 
 /** One-shot client for the host package's non-exported, isolated reader service. */
-class GuardedDocuments(context: Context, private val audit: NetworkAudit) {
+internal class GuardedDocuments(context: Context, private val audit: NetworkAudit) {
     private val app = context.applicationContext
 
     fun read(profileId: String, document: String, extraction: JSONObject): CompletableFuture<JSONObject> =

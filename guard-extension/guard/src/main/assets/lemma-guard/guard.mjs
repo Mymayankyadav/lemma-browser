@@ -4,6 +4,8 @@ export const HOLD_MS = 600;
 
 const CANCEL = Object.freeze({ cancel: true });
 const ALLOW = Object.freeze({ cancel: false });
+const OFFLINE = Object.freeze({ mode: 'stopped', epoch: '0' });
+const MAX_AUDIT_BACKLOG = 256;
 const GATEWAYS = [
   'razorpay.com', 'payu.in', 'payu.com', 'cashfree.com', 'juspay.in', 'juspay.com',
   'billdesk.com', 'ccavenue.com', 'paytm.com', 'phonepe.com', 'stripe.com', 'paypal.com',
@@ -44,6 +46,12 @@ function fromSite(details, site) {
     (details.documentUrl == null || originOf(details.documentUrl) === site);
 }
 
+function normalizePolicy(message) {
+  if (message.mode !== 'drive') return message;
+  const normalizeRoutes = routes => routes.map(route => ({ ...route, url: new URL(route.url).href }));
+  return { ...message, safe: normalizeRoutes(message.safe), guarded: normalizeRoutes(message.guarded) };
+}
+
 function decideDrive(details, url, policy) {
   if (gatewayHost(url, policy.gatewayHosts)) return ['block', 'payment-gateway'];
   if (url.protocol === 'ws:' || url.protocol === 'wss:' || details.type === 'websocket') {
@@ -66,6 +74,13 @@ export function installGuard(api, {
   let sequence = 0;
   let pending = 0;
   const documents = new Map();
+  const auditBacklog = [];
+  let auditOverflow = 0;
+
+  function enqueueAudit(event) {
+    if (auditBacklog.length < MAX_AUDIT_BACKLOG) auditBacklog.push(event);
+    else auditOverflow += 1;
+  }
 
   async function hold(port, scope, event, action, started) {
     if (pending >= 16) return [false, 'hold-capacity'];
@@ -101,8 +116,7 @@ export function installGuard(api, {
 
   function beforeRequest(details) {
     const connection = active;
-    if (!connection) return CANCEL;
-    const { port, scope } = connection;
+    const scope = connection?.scope ?? OFFLINE;
     const url = networkUrl(details.url);
     const started = now();
     const event = {
@@ -115,17 +129,21 @@ export function installGuard(api, {
     };
 
     function finish(allow, reason) {
+      const message = { ...event, type: 'audit', allow, reason, elapsedMs: Math.floor(now() - started) };
       try {
-        port.postMessage({
-          ...event, type: 'audit', allow, reason, elapsedMs: Math.floor(now() - started),
-        });
+        if (!connection || connection !== active) throw new Error('Guard port is offline');
+        connection.port.postMessage(message);
       } catch {
-        if (scope.mode !== 'human') return CANCEL;
+        if (allow) {
+          message.allow = false;
+          message.reason = 'audit-unavailable';
+        }
+        enqueueAudit(message);
       }
-      return allow ? ALLOW : CANCEL;
+      return message.allow ? ALLOW : CANCEL;
     }
 
-    if (scope.mode === 'human') return finish(true, 'owner-control');
+    if (!connection) return finish(false, 'guard-offline');
     if (!url || url.username || url.password || !event.method) return finish(false, 'invalid-request');
     // Fragments are never sent, and cannot distinguish a safe endpoint from a guarded one.
     url.hash = '';
@@ -141,7 +159,7 @@ export function installGuard(api, {
     if (scope.mode !== 'drive') return finish(false, 'stopped');
     const [decision, value] = decideDrive(details, url, scope);
     if (decision !== 'hold') return finish(decision === 'allow', value);
-    return hold(port, scope, event, value, started).then(([allow, reason]) => finish(allow, reason));
+    return hold(connection.port, scope, event, value, started).then(([allow, reason]) => finish(allow, reason));
   }
 
   api.webRequest.onBeforeRequest.addListener(beforeRequest, { urls: ['<all_urls>'] }, ['blocking']);
@@ -186,8 +204,8 @@ export function installGuard(api, {
           !/^[1-9][0-9]{0,14}$/.test(message.epoch) ||
           Number(message.epoch) <= Number(connection.scope.epoch)) return;
       connection.scope.abort.abort();
-      connection.scope = { ...message, abort: new AbortController() };
       try {
+        connection.scope = { ...normalizePolicy(message), abort: new AbortController() };
         port.postMessage({ type: 'configured', epoch: message.epoch });
       } catch {
         disconnect();
@@ -195,6 +213,14 @@ export function installGuard(api, {
     });
     try {
       port.postMessage({ type: 'listener-registered' });
+      while (auditBacklog.length) {
+        port.postMessage(auditBacklog[0]);
+        auditBacklog.shift();
+      }
+      if (auditOverflow) {
+        port.postMessage({ type: 'audit-overflow', count: auditOverflow });
+        auditOverflow = 0;
+      }
     } catch {
       disconnect();
     }

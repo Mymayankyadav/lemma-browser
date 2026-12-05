@@ -25,7 +25,7 @@ object RecipeRuntimeCheck {
                 readySelector = "#loaded", waitMs = 1000, rowSelector = ".book",
                 fields = listOf(ExtractField("name", ".name", FieldKind.TEXT), ExtractField("link", "a", FieldKind.LINK)),
             ),
-            followPaths = setOf("/catalogue/"),
+            followPaths = setOf("/catalogue/book-5"),
             rate = limit,
         )
 
@@ -38,6 +38,7 @@ object RecipeRuntimeCheck {
             CompletableFuture.completedFuture(PageExtraction(listOf(
                 mapOf("name" to "Read this", "link" to "$SITE/catalogue/book-5"),
                 mapOf("name" to "Add to cart", "link" to "$SITE/cart/add?id=5"),
+                mapOf("name" to "Delete in the catalogue", "link" to "$SITE/catalogue/delete"),
                 mapOf("name" to "Delete", "link" to "$SITE/catalogue/book-5?delete=true"),
                 mapOf("name" to "Untrusted", "link" to "https://other.test/catalogue/book-5"),
                 mapOf("name" to "Encoded", "link" to "$SITE/catalogue/%2faccount"),

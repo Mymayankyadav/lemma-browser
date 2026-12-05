@@ -32,9 +32,11 @@ class GuardedDocumentService : Service() {
     private var owned: DocumentLoad? = null
 
     override fun onBind(intent: Intent): IBinder? = endpoint.binder.takeIf {
-        intent.action == DocumentProtocol.ACTION && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-            Application.getProcessName() == packageName + ":lemma_recipe"
+        intent.action == DocumentProtocol.ACTION && ownsProcess() && !DocumentProcess.startupFailed
     }
+
+    private fun ownsProcess() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+        Application.getProcessName() == packageName + ":lemma_recipe"
 
     private fun receive(message: Message): Boolean {
         if (message.sendingUid != Process.myUid()) return true
@@ -71,24 +73,27 @@ class GuardedDocumentService : Service() {
     override fun onUnbind(intent: Intent): Boolean {
         owned?.cancel()
         owned = null
+        if (ownsProcess() && DocumentProcess.startupFailed) Process.killProcess(Process.myPid())
         return false
     }
 
     override fun onDestroy() {
         owned?.cancel()
         super.onDestroy()
+        if (ownsProcess() && DocumentProcess.startupFailed) Process.killProcess(Process.myPid())
     }
 }
 
 private object DocumentProcess {
     var active: DocumentLoad? = null
+    var startupFailed = false
     private var runtime: GeckoRuntime? = null
     private var owner: GeckoResult<NetworkGuard>? = null
 
     fun runtime(context: Context): GeckoRuntime = runtime ?: createRuntime(context).also { runtime = it }
 
     fun guard(context: Context): GeckoResult<NetworkGuard> = owner ?: NetworkGuard.install(
-        runtime(context), NetworkAudit { active?.report(it) },
+        runtime(context), NetworkAudit {},
     ).also { owner = it }
 
     private fun createRuntime(context: Context): GeckoRuntime {
@@ -145,9 +150,19 @@ private class DocumentLoad(
     fun start(context: Context) {
         client.binder.linkToDeath(clientDied, 0)
         handler.postDelayed(deadline, 24_000L)
-        DocumentProcess.guard(context).accept({ installed ->
-            if (active && installed != null) prepare(installed, DocumentProcess.runtime(context))
-        }, { failed() })
+        try {
+            DocumentProcess.guard(context).accept({ installed ->
+                if (active && installed != null) prepare(installed, DocumentProcess.runtime(context))
+            }, { startupFailed() })
+        } catch (_: RuntimeException) {
+            startupFailed()
+        }
+    }
+
+    private fun startupFailed() {
+        DocumentProcess.startupFailed = true
+        if (active) failed()
+        else if (DocumentProcess.active == null) Process.killProcess(Process.myPid())
     }
 
     private fun prepare(installed: NetworkGuard, engine: GeckoRuntime) {
@@ -157,7 +172,7 @@ private class DocumentLoad(
             audited = true
             deliver()
         }, { failed() })
-        installed.document(uri, audit).accept({
+        installed.document(uri, audit, NetworkAudit(::report)).accept({
             if (active) {
                 try {
                     open(installed, engine)

@@ -2,8 +2,6 @@
 package org.lemma.browser.guard
 
 import java.net.URI
-import org.json.JSONArray
-import org.json.JSONObject
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Decision
 import org.lemma.browser.rules.RuleEngine
@@ -36,9 +34,9 @@ class DrivePolicy(
     private val relaxation: (ActionClass) -> SignedRelaxation? = { null },
 ) {
     internal val site = session.origin.value
-    private val safe = safeRequests.toSet()
-    private val guarded = guardedRequests.associateBy { it.request }
-    private val gateways = extraGatewayHosts.toSet()
+    internal val safe = safeRequests.toSet()
+    internal val guarded = guardedRequests.associateBy { it.request }.values.toList()
+    internal val gateways = extraGatewayHosts.toSet()
 
     init {
         require(safe.size <= 128 && guarded.size <= 128 && gateways.size <= 128) { "Too many guard entries" }
@@ -46,19 +44,11 @@ class DrivePolicy(
         require(gateways.all { it.length <= 253 && gatewayName.matches(it) }) { "Invalid gateway host" }
     }
 
-    internal fun configuration() = JSONObject()
-        .put("site", site)
-        .put("safe", JSONArray(safe.map { route(it) }))
-        .put("guarded", JSONArray(guarded.values.map { route(it.request).put("action", it.action.wireName) }))
-        .put("gatewayHosts", JSONArray(gateways.toList()))
-
     internal fun evaluate(initiator: String?, destination: String?, wireAction: String?): Decision {
         if (initiator != site || destination != site) return Decision.BLOCKED
         val action = ActionClass.entries.firstOrNull { it.wireName == wireAction } ?: return Decision.BLOCKED
         return rules.evaluate(session.copy(action = action), siteRule(action), sessionRule(action), relaxation(action))
     }
-
-    private fun route(route: RequestRoute) = JSONObject().put("method", route.method).put("url", route.url)
 }
 
 internal fun networkOrigin(raw: String, schemes: Set<String>): String? {

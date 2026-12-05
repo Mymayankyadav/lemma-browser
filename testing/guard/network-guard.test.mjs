@@ -110,22 +110,33 @@ test('expired, mismatched and rejected native responses fail closed', async () =
   assert.equal(timeout.audits()[0].reason, 'hold-timeout');
 });
 
-test('take back revokes pending AI writes and forwards physical-touch requests without a hold', async () => {
+test('takeover retires the AI scope and leaves delayed writes fenced', async () => {
   let resolve;
   const guard = bridge(() => new Promise(done => { resolve = done; }));
   assert.deepEqual(guard.eventsToHost[0], { type: 'listener-registered' });
   assert.deepEqual(guard.request(request('POST', '/write')), { cancel: true });
   drive(guard);
   const held = guard.request(request('POST', '/write'));
-  guard.configure('human');
+  guard.configure('stopped');
   assert.deepEqual(guard.eventsToHost.at(-1), { type: 'configured', epoch: '2' });
-  assert.deepEqual(guard.request(request('POST', 'https://checkout.razorpay.com/payment')), { cancel: false });
+  assert.deepEqual(guard.request(request('POST', 'https://checkout.razorpay.com/payment')), { cancel: true });
   resolve(answer(guard.holds[0], 'allow'));
   assert.deepEqual(await held, { cancel: true });
   assert.equal(guard.holds.length, 1);
-  assert.deepEqual(guard.audits().map(event => event.reason), ['stopped', 'owner-control', 'scope-ended']);
+  assert.deepEqual(guard.audits().map(event => event.reason), ['stopped', 'stopped', 'scope-ended']);
   guard.disconnect();
   assert.deepEqual(guard.request(request('GET', '/read')), { cancel: true });
+  guard.reconnect();
+  assert.equal(guard.audits().at(-1).reason, 'guard-offline');
+});
+
+test('browser URL canonicalization preserves a configured state-changing GET rule', async () => {
+  const guard = bridge(event => Promise.resolve(answer(event, 'ask-every-time')));
+  drive(guard, shop, {
+    guarded: [{ method: 'GET', url: 'https://SHOP.test:443/cart/add', action: 'form.submit' }],
+  });
+  assert.deepEqual(await guard.request(request('GET', '/cart/add?id=17')), { cancel: true });
+  assert.equal(guard.audits().at(-1).reason, 'rule-ask');
 });
 
 test('manifest grants blocking requests and native messages without cookie or body permissions', async () => {

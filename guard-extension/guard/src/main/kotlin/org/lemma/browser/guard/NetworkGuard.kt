@@ -4,6 +4,7 @@ package org.lemma.browser.guard
 import android.os.Handler
 import android.os.Looper
 import java.util.WeakHashMap
+import org.json.JSONArray
 import org.json.JSONObject
 import org.lemma.browser.rules.Decision
 import org.mozilla.geckoview.AllowOrDeny
@@ -45,29 +46,32 @@ class NetworkGuard private constructor(
     private var configuration = JSONObject()
     private var pending: GeckoResult<Unit>? = null
     private var documentAudit: GeckoResult<Unit>? = null
+    private val documentSinks = linkedMapOf<String, NetworkAudit>()
     private val timeout = Runnable { failPending("Guard configuration timed out") }
 
     /** Wait for acknowledgment before granting AI control or issuing a step. */
-    fun drive(policy: DrivePolicy): GeckoResult<Unit> = configure("drive", policy.configuration(), policy)
-
-    /** Take back AI control, then forward the initiating physical touch after acknowledgment. */
-    fun takeBack(): GeckoResult<Unit> = configure("human")
+    internal fun drive(policy: DrivePolicy): GeckoResult<Unit> = configure("drive", policy.configuration(), policy)
 
     /** Cancels outstanding holds and parks the network listener. */
     fun stop(): GeckoResult<Unit> = configure("stopped")
 
-    internal fun document(uri: String, audited: GeckoResult<Unit>): GeckoResult<Unit> =
-        configure("read-document", JSONObject().put("document", uri)).also { documentAudit = audited }
+    internal fun document(uri: String, audited: GeckoResult<Unit>, sink: NetworkAudit): GeckoResult<Unit> =
+        configure("read-document", JSONObject().put("document", uri)).also {
+            documentAudit = audited
+            documentSinks[epoch.toString()] = sink
+            if (documentSinks.size > 16) documentSinks.remove(documentSinks.keys.first())
+        }
 
     /** Compose with the host navigation delegate before dispatching external URLs. */
     fun navigationDecision(uri: String): GeckoResult<AllowOrDeny>? {
         uiThread()
-        if (mode == "human" && acknowledged == epoch) return null
         if (networkOrigin(uri.substringBefore('#'), WEB_SCHEMES) != null) return null
-        audit.record(NetworkDecision(
-            epoch.toString(), "navigation", null, "navigation", null, null,
-            false, "external-navigation", 0,
-        ))
+        auditOrStop {
+            audit.record(NetworkDecision(
+                epoch.toString(), "navigation", null, "navigation", null, null,
+                false, "external-navigation", 0,
+            ))
+        }
         return GeckoResult.deny()
     }
 
@@ -119,7 +123,13 @@ class NetworkGuard private constructor(
                 pending = null
                 result?.complete(Unit)
             }
-            "audit" -> record(raw)
+            "audit" -> auditOrStop { record(raw) }
+            "audit-overflow" -> auditOrStop {
+                val count = (raw.opt("count") as? Number)?.toLong()?.takeIf { it > 0L } ?: return@auditOrStop
+                audit.record(NetworkDecision(
+                    epoch.toString(), "overflow-$count", null, "extension", null, null, false, "audit-overflow", 0,
+                ))
+            }
         }
     }
 
@@ -178,7 +188,8 @@ class NetworkGuard private constructor(
         val allowed = raw.opt("allow") as? Boolean ?: return
         val elapsed = (raw.opt("elapsedMs") as? Number)?.toLong()?.takeIf { it >= 0L } ?: return
         val reason = raw.string("reason")?.takeIf { REASON.matches(it) } ?: return
-        audit.record(NetworkDecision(
+        val sink = documentSinks[revision] ?: audit
+        sink.record(NetworkDecision(
             revision, id, raw.string("method")?.takeIf(METHOD::matches), source,
             raw.string("initiator")?.let { networkOrigin(it, AUDIT_SCHEMES) },
             raw.string("destination")?.let { networkOrigin(it, AUDIT_SCHEMES) },
@@ -188,6 +199,14 @@ class NetworkGuard private constructor(
             val reading = documentAudit
             documentAudit = null
             reading?.complete(Unit)
+        }
+    }
+
+    private fun auditOrStop(report: () -> Unit) {
+        try {
+            report()
+        } catch (_: RuntimeException) {
+            stop().accept({}, {})
         }
     }
 
@@ -243,3 +262,11 @@ class NetworkGuard private constructor(
 }
 
 private fun JSONObject.string(key: String): String? = opt(key) as? String
+
+private fun DrivePolicy.configuration() = JSONObject()
+    .put("site", site)
+    .put("safe", JSONArray(safe.map(RequestRoute::configuration)))
+    .put("guarded", JSONArray(guarded.map { it.request.configuration().put("action", it.action.wireName) }))
+    .put("gatewayHosts", JSONArray(gateways.toList()))
+
+private fun RequestRoute.configuration() = JSONObject().put("method", method).put("url", url)

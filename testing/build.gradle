@@ -20,9 +20,14 @@ sourceSets {
         runtimeClasspath += main.output
     }
     recipeTest {
+        kotlin.srcDir(rootProject.file('guard-extension/guard/src/policy/kotlin'))
         kotlin.srcDir(rootProject.file('lookups/src/recipes/kotlin'))
         kotlin.srcDir('src/test/recipe/kotlin')
     }
+}
+
+dependencies {
+    recipeTestImplementation project(':rules')
 }
 
 def fixturePort = providers.gradleProperty('fixturePort')
@@ -59,7 +64,7 @@ def fixtureServerTest = tasks.register('fixtureServerTest', JavaExec) {
 def networkGuardTest = tasks.register('networkGuardTest', Exec) {
     group = 'verification'
     description = 'Checks the blocking WebExtension listener against synthetic network traps.'
-    commandLine 'node', '--test', 'guard/network-guard.test.mjs'
+    commandLine 'node', '--test', 'guard/network-guard.test.mjs', 'guard/trap-pages.test.mjs'
     timeout.set(Duration.ofSeconds(20))
 }
 
@@ -78,6 +83,14 @@ def recipeRuntimeTest = tasks.register('recipeRuntimeTest', JavaExec) {
     timeout.set(Duration.ofSeconds(20))
 }
 
+def guardRuleTest = tasks.register('guardRuleTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks the Kotlin network host against the real rule engine and the hold budget.'
+    classpath = sourceSets.recipeTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.guard.GuardRuleCheck')
+    timeout.set(Duration.ofSeconds(20))
+}
+
 tasks.named('check') {
-    dependsOn(fixtureServerTest, networkGuardTest, lookupGuardTest, recipeRuntimeTest)
+    dependsOn(fixtureServerTest, networkGuardTest, guardRuleTest, lookupGuardTest, recipeRuntimeTest)
 }

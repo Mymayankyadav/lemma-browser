@@ -15,6 +15,7 @@ export function bridge(decide, options) {
   const holds = [];
   const requests = events();
   const headers = events();
+  let reconnect;
   const port = {
     onDisconnect: events(),
     onMessage: events(),
@@ -45,7 +46,7 @@ export function bridge(decide, options) {
       },
     },
   };
-  installGuard(api, { retry() {}, ...options });
+  installGuard(api, { retry: callback => { reconnect = callback; }, ...options });
   let epoch = 0;
   return {
     eventsToHost, holds,
@@ -53,6 +54,7 @@ export function bridge(decide, options) {
     request: requests.emit,
     headers: headers.emit,
     disconnect: () => port.onDisconnect.emit(),
+    reconnect: () => reconnect(),
     configure: (mode, fields = {}) => port.onMessage.emit({
       type: 'configure', mode, epoch: String(++epoch), ...fields,
     }),

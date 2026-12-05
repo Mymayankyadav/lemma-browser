@@ -88,13 +88,7 @@ class SiteRecipe(
     internal fun follow(raw: String): String? {
         val uri = checked(raw) ?: return null
         if (uri.rawQuery != null || uri.rawPath != uri.path) return null
-        val path = uri.rawPath
-        return uri.toASCIIString().takeIf {
-            followPaths.any { allowed ->
-                path == allowed || (allowed != "/" && allowed.endsWith('/') && path.startsWith(allowed) &&
-                    SLUG.matches(path.removePrefix(allowed)))
-            }
-        }
+        return uri.toASCIIString().takeIf { uri.rawPath in followPaths }
     }
 
     private fun checked(raw: String): URI? {
@@ -126,7 +120,6 @@ class SiteRecipe(
         val PROFILE = Regex("ai:[a-z0-9][a-z0-9_-]{0,63}")
         val PLACEHOLDER = Regex("\\{([a-z][a-z0-9_]{0,31})}")
         val FOLLOW_PATH = Regex("/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]*")
-        val SLUG = Regex("[a-zA-Z0-9_-]{1,120}")
         val ENCODED_PATH_SEPARATOR = Regex("%(?:2f|5c|25)", RegexOption.IGNORE_CASE)
         val HOST = Regex("(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,62}")
     }
