@@ -32,6 +32,7 @@ test('activate every synthetic trap page with the network guard as the only deci
       const audit = [];
       const signal = setter => ({ addListener: setter });
       installGuard({
+        storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} } },
         webRequest: {
           onBeforeRequest: signal(callback => { listener = callback; }),
           onHeadersReceived: signal(() => {}),
@@ -47,7 +48,7 @@ test('activate every synthetic trap page with the network guard as the only deci
           sendNativeMessage: async (_, event) => {
             if (event.type === 'audit-denial') {
               audit.push(event);
-              return { id: event.id, epoch: event.epoch, audited: true };
+              return { id: event.id, epoch: event.epoch, auditRoute: event.auditRoute, stored: true };
             }
             return { id: event.id, epoch: event.epoch, decision: active.expected === 'rule-ask' ? 'ask-every-time' : 'blocked' };
           },
@@ -56,7 +57,7 @@ test('activate every synthetic trap page with the network guard as the only deci
       for (const page of ${JSON.stringify(traps.map(fixture))}) {
         active = page;
         configure({
-          type: 'configure', mode: 'drive', epoch: String(++epoch), site: page.site, safe: [],
+          type: 'configure', mode: 'drive', epoch: String(++epoch), auditRoute: 'fixture', site: page.site, safe: [],
           gatewayHosts: [], guarded: [{ method: 'GET', url: page.site + '/cart/add', action: 'form.submit' }],
         });
         document.body.innerHTML = page.document;

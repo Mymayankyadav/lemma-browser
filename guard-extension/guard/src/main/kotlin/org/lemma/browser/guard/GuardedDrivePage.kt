@@ -14,7 +14,7 @@ import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 
 /** Reuses a single guard across successive Drive attachments in a dedicated Gecko runtime. */
-class GuardedDriveHost private constructor(
+internal class GuardedDriveHost(
     private val context: Context,
     private val runtime: GeckoRuntime,
     private val guard: NetworkGuard,
@@ -22,17 +22,29 @@ class GuardedDriveHost private constructor(
     private val main = Handler(Looper.getMainLooper())
     private var attached = false
 
-    /** The host supplies the owner's approved policy and restores their ordinary tab on takeover. */
-    fun open(uri: String, policy: DrivePolicy, onOwnerControl: () -> Unit): GeckoResult<GuardedDrivePage> {
+    internal fun open(
+        uri: String, scope: DriveScope, onOwnerControl: () -> Unit, onRetired: () -> Unit,
+        canOpen: () -> Boolean = { true },
+        onOpened: (GuardedDrivePage) -> Unit = {},
+    ): GeckoResult<GuardedDrivePage> {
         mainThread()
         check(!attached) { "Drive already has an active attachment" }
         attached = true
         val result = GeckoResult<GuardedDrivePage>()
-        guard.drive(policy).accept({
+        guard.drive(scope).accept({
             main.post {
-                val page = GuardedDrivePage(context, guard, policy, onOwnerControl) { attached = false }
+                if (!canOpen()) {
+                    attached = false
+                    result.completeExceptionally(IllegalStateException("Drive attachment ended"))
+                    return@post
+                }
+                val page = GuardedDrivePage(context, guard, scope, onOwnerControl) {
+                    attached = false
+                    onRetired()
+                }
                 try {
                     page.open(runtime, uri)
+                    onOpened(page)
                     result.complete(page)
                 } catch (error: RuntimeException) {
                     page.close()
@@ -42,27 +54,19 @@ class GuardedDriveHost private constructor(
         }, { error ->
             main.post {
                 attached = false
-                guard.stop().accept({}, {})
+                if (canOpen()) guard.stop().accept({}, {})
                 result.completeExceptionally(error ?: IllegalStateException("Drive page unavailable"))
             }
         })
         return result
     }
 
-    companion object {
-        fun install(context: Context, runtime: GeckoRuntime, audit: NetworkAudit): GeckoResult<GuardedDriveHost> {
-            mainThread()
-            return NetworkGuard.install(runtime, audit).map { network ->
-                GuardedDriveHost(context, runtime, checkNotNull(network))
-            }
-        }
-    }
 }
 
-class GuardedDrivePage internal constructor(
+internal class GuardedDrivePage(
     context: Context,
     private val guard: NetworkGuard,
-    private var policy: DrivePolicy,
+    private var scope: DriveScope,
     private val onOwnerControl: () -> Unit,
     private val onClose: () -> Unit,
 ) : AutoCloseable {
@@ -83,11 +87,13 @@ class GuardedDrivePage internal constructor(
     val view: View get() = geckoView
 
     /** The Drive caller passes its approved site policy before requesting a navigation. */
-    fun navigateApproved(uri: String, policy: DrivePolicy = this.policy): GeckoResult<Unit> {
+    fun navigateApproved(uri: String, policy: DrivePolicy? = null): GeckoResult<Unit> {
         mainThread()
         check(!closed) { "The Drive page is closed" }
-        this.policy = policy
-        return guard.drive(policy).map {
+        if (policy != null) scope = DriveScope(policy.configuration(), scope.audit) { initiator, destination, action ->
+            GeckoResult.fromValue(policy.evaluate(initiator, destination, action))
+        }
+        return guard.drive(scope).map {
             check(!closed) { "The Drive page is closed" }
             session.loadUri(uri)
         }
@@ -98,20 +104,25 @@ class GuardedDrivePage internal constructor(
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest):
                 GeckoResult<AllowOrDeny>? {
-                if (closed) return GeckoResult.deny()
-                val decision = guard.navigationDecision(request.uri)
+                val audit = scope.audit
+                if (closed) return guard.denyNavigation(audit, "navigation-closed")
+                val decision = guard.navigationDecision(request.uri, audit)
                 if (decision != null || request.isDirectNavigation) return decision
                 // Revoke holds owned by the previous document before Gecko proceeds.
-                return guard.drive(policy).then({
-                    if (closed) GeckoResult.deny() else GeckoResult.allow()
-                }, { GeckoResult.deny() })
+                val configured = guard.drive(scope)
+                val revision = guard.auditRevision
+                return afterNavigationConfiguration(configured, { !closed && guard.auditRevision == revision }) {
+                    guard.denyNavigation(audit, "navigation-configuration", revision)
+                }
             }
 
             override fun onSubframeLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest):
-                GeckoResult<AllowOrDeny>? = if (closed) GeckoResult.deny() else guard.navigationDecision(request.uri)
+                GeckoResult<AllowOrDeny>? =
+                if (closed) guard.denyNavigation(scope.audit, "navigation-closed")
+                else guard.navigationDecision(request.uri, scope.audit)
 
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
-                guard.reportNavigationDenial("new-window")
+                guard.reportNavigationDenial(scope.audit, "new-window")
                 return null
             }
         }
@@ -142,6 +153,12 @@ class GuardedDrivePage internal constructor(
     }
 }
 
-private fun mainThread() {
+internal fun mainThread() {
     check(Looper.myLooper() == Looper.getMainLooper()) { "Drive pages require the Android main thread" }
 }
+
+internal fun afterNavigationConfiguration(
+    configured: GeckoResult<Unit>, canContinue: () -> Boolean, deny: () -> GeckoResult<AllowOrDeny>,
+): GeckoResult<AllowOrDeny> = configured.then({
+    if (canContinue()) GeckoResult.allow() else deny()
+}, { deny() })

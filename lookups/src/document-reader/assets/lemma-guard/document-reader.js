@@ -50,18 +50,20 @@
   }
 
   function waitFor(selector, timeoutMs) {
-    if (!selector || document.querySelector(selector)) return Promise.resolve(true);
+    const ready = () => (!selector || document.querySelector(selector)) && document.readyState !== 'loading';
+    if (ready()) return Promise.resolve(true);
     return new Promise(resolve => {
-      const observer = new MutationObserver(() => {
-        if (document.querySelector(selector)) finish(true);
-      });
+      const check = () => { if (ready()) finish(true); };
+      const observer = new MutationObserver(check);
       const timer = setTimeout(() => finish(false), timeoutMs);
       function finish(ready) {
         observer.disconnect();
+        document.removeEventListener('DOMContentLoaded', check);
         clearTimeout(timer);
         resolve(ready);
       }
       observer.observe(document, { childList: true, subtree: true, attributes: true });
+      document.addEventListener('DOMContentLoaded', check);
     });
   }
 

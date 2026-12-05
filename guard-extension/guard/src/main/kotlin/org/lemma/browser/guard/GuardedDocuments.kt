@@ -15,17 +15,20 @@ import android.os.Process
 import android.os.RemoteException
 import java.util.concurrent.CompletableFuture
 import org.json.JSONObject
+import org.lemma.browser.lookups.MAX_RECIPE_RESULT_CHARS
+import org.mozilla.geckoview.GeckoResult
 
 /** One-shot client for the host package's non-exported, isolated reader service. */
-internal class GuardedDocuments(context: Context, private val audit: NetworkAudit) {
+internal class GuardedDocuments(context: Context, audit: AuditDestination) {
     private val app = context.applicationContext
+    private val auditEndpoint = audit.endpoint(app)
 
     fun read(profileId: String, document: String, extraction: JSONObject): CompletableFuture<JSONObject> =
-        Request(app, audit, profileId, document, extraction.toString()).start()
+        Request(app, auditEndpoint, profileId, document, extraction.toString()).start()
 
     private class Request(
         private val app: Context,
-        private val audit: NetworkAudit,
+        private val auditEndpoint: Bundle,
         private val profile: String,
         private val document: String,
         private val extraction: String,
@@ -36,6 +39,7 @@ internal class GuardedDocuments(context: Context, private val audit: NetworkAudi
         private val timeout = Runnable { fail() }
         private var registered = false
         private var service: Messenger? = null
+        private var receiving = false
 
         fun start(): CompletableFuture<JSONObject> {
             result.whenComplete { _, _ -> handler.post(::release) }
@@ -66,6 +70,7 @@ internal class GuardedDocuments(context: Context, private val audit: NetworkAudi
                         putString("profile", profile)
                         putString("document", document)
                         putString("extraction", extraction)
+                        putBundle("audit", auditEndpoint)
                     }
                 })
             } catch (_: RemoteException) {
@@ -81,8 +86,12 @@ internal class GuardedDocuments(context: Context, private val audit: NetworkAudi
             if (result.isDone || message.sendingUid != Process.myUid()) return true
             try {
                 when (message.what) {
-                    DocumentProtocol.AUDIT -> audit.record(message.data.decision())
-                    DocumentProtocol.RESULT -> result.complete(JSONObject(message.data.getString("result").orEmpty()))
+                    DocumentProtocol.RESULT -> if (!receiving) {
+                        receiving = true
+                        readDocumentResult(message.data).accept({
+                            result.complete(checkNotNull(it))
+                        }, { fail() })
+                    }
                     DocumentProtocol.FAILED -> fail()
                 }
             } catch (_: Exception) {
@@ -120,25 +129,23 @@ internal object DocumentProtocol {
     const val ACTION = "org.lemma.browser.guard.READ_DOCUMENT"
     const val READ = 1
     const val CANCEL = 2
-    const val AUDIT = 3
-    const val RESULT = 4
-    const val FAILED = 5
+    const val RESULT = 3
+    const val FAILED = 4
 }
 
-internal fun NetworkDecision.bundle() = Bundle().apply {
-    putString("epoch", epoch)
-    putString("requestId", requestId)
-    putString("method", method)
-    putString("source", source)
-    putString("initiator", initiator)
-    putString("destination", destination)
-    putBoolean("allowed", allowed)
-    putString("reason", reason)
-    putLong("elapsedMs", elapsedMs)
+/** Transfer only a handle in the initial Messenger reply. The caller pulls bounded Binder pages. */
+internal fun documentResult(text: String): Bundle {
+    require(text.length in 1..MAX_RECIPE_RESULT_CHARS)
+    return Bundle().apply {
+        putInt("length", text.length)
+        putBinder("result", GuardChannel { code, data ->
+            if (code == GuardChannel.TEXT_PAGE) text.textPage(data) else null
+        })
+    }
 }
 
-private fun Bundle.decision() = NetworkDecision(
-    getString("epoch").orEmpty(), getString("requestId").orEmpty(), getString("method"),
-    getString("source").orEmpty(), getString("initiator"), getString("destination"),
-    getBoolean("allowed"), getString("reason").orEmpty(), getLong("elapsedMs"),
-)
+internal fun readDocumentResult(result: Bundle): GeckoResult<JSONObject> {
+    val length = result.getInt("length")
+    require(length in 1..MAX_RECIPE_RESULT_CHARS)
+    return GuardChannel.readDocumentResult(checkNotNull(result.getBinder("result")), length)
+}

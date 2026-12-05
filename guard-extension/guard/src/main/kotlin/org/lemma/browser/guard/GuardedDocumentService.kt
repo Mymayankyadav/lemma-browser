@@ -19,6 +19,7 @@ import org.json.JSONObject
 import org.lemma.browser.core.BrowserProfile
 import org.lemma.browser.core.strictTrackingSettings
 import org.lemma.browser.lookups.isDedicatedRecipeProcess
+import org.lemma.browser.lookups.MAX_RECIPE_RESULT_CHARS
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -58,7 +59,8 @@ class GuardedDocumentService : Service() {
             val extraction = data.getString("extraction").orEmpty()
             require(extraction.length in 2..4096)
             val config = JSONObject(extraction).put("type", "read")
-            owned = DocumentLoad(client, profile.id, uri, config).also { load ->
+            val sink = AuditChannel(checkNotNull(data.getBundle("audit")))
+            owned = DocumentLoad(client, profile.id, uri, config, sink).also { load ->
                 DocumentProcess.active = load
                 load.start(applicationContext)
             }
@@ -93,9 +95,8 @@ private object DocumentProcess {
 
     fun runtime(context: Context): GeckoRuntime = runtime ?: createRuntime(context).also { runtime = it }
 
-    fun guard(context: Context): GeckoResult<NetworkGuard> = owner ?: NetworkGuard.install(
-        runtime(context), NetworkAudit {},
-    ).also { owner = it }
+    fun guard(context: Context, sink: AuditChannel): GeckoResult<NetworkGuard> =
+        owner ?: NetworkGuard.install(context, runtime(context), sink, "lemma-recipe-audit.sqlite").also { owner = it }
 
     private fun createRuntime(context: Context): GeckoRuntime {
         val profile = File(context.noBackupFilesDir, "lemma-recipe-profile")
@@ -137,6 +138,7 @@ private class DocumentLoad(
     private val profile: String,
     private val uri: String,
     private val config: JSONObject,
+    private val auditSink: AuditChannel,
 ) : WebExtension.MessageDelegate {
     private val handler = Handler(Looper.getMainLooper())
     private val deadline = Runnable(::failed)
@@ -152,7 +154,7 @@ private class DocumentLoad(
         client.binder.linkToDeath(clientDied, 0)
         handler.postDelayed(deadline, 24_000L)
         try {
-            DocumentProcess.guard(context).accept({ installed ->
+            DocumentProcess.guard(context, auditSink).accept({ installed ->
                 if (active && installed != null) prepare(installed, DocumentProcess.runtime(context))
             }, { startupFailed(context) })
         } catch (_: RuntimeException) {
@@ -173,7 +175,7 @@ private class DocumentLoad(
             audited = true
             deliver()
         }, { failed() })
-        installed.document(uri, audit, NetworkAudit(::report)).accept({
+        installed.document(uri, audit, auditSink).accept({
             if (active) {
                 try {
                     open(installed, engine)
@@ -194,10 +196,10 @@ private class DocumentLoad(
             override fun onLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest):
                 GeckoResult<AllowOrDeny> =
                 if (active && !request.isRedirect && request.isDirectNavigation && request.uri == uri) GeckoResult.allow()
-                else GeckoResult.deny()
+                else installed.denyNavigation(auditSink, "lookup-navigation")
 
             override fun onSubframeLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest):
-                GeckoResult<AllowOrDeny> = GeckoResult.deny()
+                GeckoResult<AllowOrDeny> = installed.denyNavigation(auditSink, "lookup-subframe")
         }
         tab.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStop(session: GeckoSession, success: Boolean) {
@@ -226,7 +228,7 @@ private class DocumentLoad(
             "failed" -> failed()
             "result" -> if (ready && output == null) {
                 val data = raw.toString()
-                if (data.length > 65_536) failed() else {
+                if (data.length > MAX_RECIPE_RESULT_CHARS) failed() else {
                     output = data
                     deliver()
                 }
@@ -235,15 +237,11 @@ private class DocumentLoad(
         return null
     }
 
-    fun report(decision: NetworkDecision) {
-        check(client.reply(DocumentProtocol.AUDIT, decision.bundle()) || !active) { "Lookup audit client disconnected" }
-    }
-
     private fun deliver() {
         val data = output ?: return
         if (!active || !audited) return
         cancel()
-        client.reply(DocumentProtocol.RESULT, Bundle().apply { putString("result", data) })
+        client.reply(DocumentProtocol.RESULT, documentResult(data))
     }
 
     private fun failed() {

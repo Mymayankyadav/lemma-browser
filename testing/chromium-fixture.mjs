@@ -46,7 +46,6 @@ export async function evaluateFixture(expression) {
   signal.addEventListener('abort', killOnTimeout, { once: true });
   const messages = readDevToolsMessages(replies);
   let sequence = 0;
-
   async function command(method, params, sessionId) {
     const id = ++sequence;
     commands.write(JSON.stringify({ id, method, params, sessionId }) + '\0');
@@ -71,6 +70,6 @@ export async function evaluateFixture(expression) {
     chromeProcess.kill();
     await stopped;
     signal.removeEventListener('abort', killOnTimeout);
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   }
 }
