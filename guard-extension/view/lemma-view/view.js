@@ -26,7 +26,7 @@ const lemmaWatchView = (() => {
   const viewActions = new Set(['hide', 'dim', 'highlight', 'reorder']);
   const filterFields = new Set(['kind', 'title', 'source']);
   const filterEffects = ['hide', 'highlight', 'dim'];
-  const maxItems = 500;
+  const maxSnapshotItems = 500;
 
   function validCommand(command) {
     return command && Object.keys(command).length === 3 && viewActions.has(command.op) &&
@@ -67,8 +67,8 @@ const lemmaWatchView = (() => {
       if (!site) return [];
       const nodes = document.querySelectorAll(site.cards);
       const cards = [];
-      for (let i = 0; i < nodes.length && cards.length < maxItems; i++) {
-        if (!nodes[i].parentElement?.closest(site.cards)) cards.push(nodes[i]);
+      for (const node of nodes) {
+        if (!node.parentElement?.closest(site.cards)) cards.push(node);
       }
       return cards;
     }
@@ -162,6 +162,7 @@ const lemmaWatchView = (() => {
       const items = [];
       for (const map of [visible, full]) {
         for (const entry of map.elements) {
+          if (items.length === maxSnapshotItems) break;
           if (!entry.name || !['link', 'heading', 'listitem', 'article'].includes(entry.role)) continue;
           const target = lemmaPageMap.currentTarget(entry.ref, map.id);
           let card = site ? target?.node.closest(site.cards) : null;
@@ -213,9 +214,9 @@ const lemmaWatchView = (() => {
       restoreOrder();
     }
 
-    function pause(report = false) {
+    function pause(report = false, keepView = false) {
       watching = false;
-      resetView();
+      if (!keepView) resetView();
       refresh();
       if (report) port?.postMessage({ type: 'paused' });
     }
@@ -269,7 +270,7 @@ const lemmaWatchView = (() => {
       attributes: true, attributeFilter: ['id', 'href', 'class', 'data-component-type', 'data-cy', 'aria-label'] });
     for (const event of ['pointerdown', 'keydown']) {
       document.addEventListener(event, input => {
-        if (watching && input.isTrusted && !input.composedPath().includes(chipHost)) pause(true);
+        if (watching && input.isTrusted) pause(true, input.composedPath().includes(chipHost));
       }, true);
     }
     document.addEventListener('visibilitychange', () => {

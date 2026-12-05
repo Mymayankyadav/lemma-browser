@@ -52,8 +52,7 @@ class WatchSession(
 
     fun pause() {
         checkMainThread()
-        started = false
-        failPending("Watch paused")
+        pauseControls()
         port?.let { send(it, JSONObject().put("type", "pause")) }
     }
 
@@ -92,7 +91,8 @@ class WatchSession(
     override fun onPortMessage(message: Any, candidate: WebExtension.Port) {
         if (port !== candidate || message !is JSONObject) return
         if (message.opt("type") == "paused") {
-            pause()
+            // The content script has already stopped accepting commands in this document.
+            pauseControls()
             return
         }
         val job = pending ?: return
@@ -157,6 +157,11 @@ class WatchSession(
         pending = null
         handler.removeCallbacks(job.timeout)
         job.reply.completeExceptionally(IllegalStateException(reason))
+    }
+
+    private fun pauseControls() {
+        started = false
+        failPending("Watch paused")
     }
 
     private fun send(current: WebExtension.Port, message: JSONObject): Boolean =

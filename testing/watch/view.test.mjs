@@ -131,6 +131,16 @@ test('a hydrated source marker activates a saved filter before the next frame', 
     return getComputedStyle(document.querySelector('#first')).display; })()`), 'none');
 });
 
+test('saved filters also apply to results beyond the Watch snapshot limit', { timeout: 15_000 }, async t => {
+  const earlierResults = Array.from({ length: 500 }, (_, i) => card('amazon', 'earlier-' + i, 'Other result')).join('');
+  const html = fixtures['/amazon'].replace(structures.amazon[0], structures.amazon[0] + earlierResults);
+  const browser = await fixtureBrowser(t, { '/amazon': html }, watchScripts);
+  await browser.load('/amazon');
+  await browser.evaluate(`provide([{ site: 'amazon', field: 'title', contains: 'saved blocked', effect: 'hide' }])`, true);
+  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#saved")).display'), 'none');
+  assert.equal((await browser.evaluate('chip()', true)).name, '1 hidden · Show');
+});
+
 test('visible results beyond a truncated full map have Watch refs', { timeout: 15_000 }, async t => {
   const padding = '<p>Public catalogue information in a long fixture page.</p>'.repeat(500);
   const html = fixtures['/google'].replace('<div id="search">', padding + '<div id="search">');
@@ -180,6 +190,9 @@ test('Watch changes current B12 results, toggles Show, restores order and reject
   chip = await browser.evaluate('chip()', true);
   assert.equal(chip.name, '1 hidden · Hide');
   assert.notEqual(await browser.evaluate('getComputedStyle(document.querySelector("#first")).display'), 'none');
+  assert.equal(await browser.evaluate('paused', true), 1);
+  assert.equal(await command('hide', third), null);
+  await browser.evaluate('watch({ type: "start" })', true);
   await run('read');
   assert.equal(await command('dim', third), false);
   await browser.evaluate('watch({ type: "pause" })', true);
