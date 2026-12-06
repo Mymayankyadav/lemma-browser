@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: MPL-2.0
+
+// Install before page listeners. Only the top extension context can arm input.
+(() => {
+  let active;
+  const types = ['pointerdown', 'pointermove', 'pointerup', 'touchstart', 'touchmove', 'touchend',
+    'mousedown', 'mouseup', 'click', 'auxclick', 'dblclick', 'contextmenu'];
+  const editTypes = ['beforeinput', 'input', 'focusout'];
+  const relayName = 'lemmaFilterNativeInput';
+  const inTop = window === window.top;
+  let blocked = !inTop && typeof browser !== 'undefined';
+  const eventPath = Event.prototype.composedPath;
+  const currentTarget = Object.getOwnPropertyDescriptor(Event.prototype, 'currentTarget').get;
+
+  function filter(event) {
+    if (!active) return;
+    let path, owner;
+    try {
+      path = eventPath.call(event);
+      if (!event.isTrusted || !path.length || !types.includes(event.type) && !editTypes.includes(event.type)) return;
+      owner = currentTarget.call(event)?.document;
+    } catch { return; }
+    let allowed = false;
+    try {
+      if (editTypes.includes(event.type)) {
+        if (!active.checkEdit) return;
+        allowed = active.checkEdit(event, path, owner);
+      } else {
+        allowed = active.check(path, owner);
+      }
+    } catch { /* Deny when the live hit cannot be verified. */ }
+    if (allowed) return;
+    Event.prototype.preventDefault.call(event);
+    Event.prototype.stopImmediatePropagation.call(event);
+    active.reject();
+  }
+
+  function intercept(event) {
+    if (!event.isTrusted) return;
+    if (blocked) {
+      if (editTypes.includes(event.type)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (inTop) {
+      filter(event);
+      return;
+    }
+    try {
+      const topDoc = window.top.document;
+      if (typeof exportFunction === 'function') topDoc.wrappedJSObject[relayName]?.(event.wrappedJSObject);
+      else topDoc.lemmaInputBoundary?.filter(event);
+    } catch { /* Opaque frames are made inert before a gesture is dispatched. */ }
+  }
+  for (const type of [...types, ...editTypes]) window.addEventListener(type, intercept, { capture: true, passive: false });
+  if (inTop) {
+    // Gecko keeps Xray expandos private to one frame's sandbox. This immutable
+    // relay can only reject a genuine event in dispatch. It exposes no gesture state.
+    let canRelay = false;
+    try {
+      if (typeof exportFunction === 'function') {
+        Object.defineProperty(document.wrappedJSObject, relayName, { value: exportFunction(filter, window) });
+        canRelay = true;
+      }
+    } catch { /* The top document can still fence its own input. */ }
+    Object.defineProperty(document, 'lemmaInputBoundary', { value: Object.freeze({
+      filter,
+      canRelay,
+      arm(check, reject, checkEdit) {
+        const stamp = { check, reject, checkEdit };
+        active = stamp;
+        return () => {
+          if (active === stamp) active = null;
+        };
+      },
+    }) });
+  } else if (typeof browser !== 'undefined') {
+    let registration;
+    function register() {
+      let relay = false;
+      try {
+        relay = typeof window.top.document.wrappedJSObject?.[relayName] === 'function';
+      } catch { /* Opaque contexts can receive the lock but cannot relay input. */ }
+      const port = browser.runtime.connect({ name: 'lemma-input-boundary' });
+      registration = port;
+      port.onMessage.addListener(message => {
+        if (registration !== port || typeof message?.blocked !== 'boolean') return;
+        blocked = message.blocked;
+        if (typeof message.token === 'string') port.postMessage({ type: 'locked', token: message.token });
+      });
+      port.onDisconnect.addListener(() => { if (registration === port) blocked = true; });
+      port.postMessage({ type: 'ready', relay });
+    }
+    window.addEventListener('pagehide', event => {
+      if (!event.isTrusted) return;
+      blocked = true;
+      registration?.disconnect();
+    });
+    window.addEventListener('pageshow', event => {
+      if (event.isTrusted && event.persisted) register();
+    });
+    register();
+  }
+})();

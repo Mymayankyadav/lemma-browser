@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: MPL-2.0
+
+def guard = rootProject.file('guard-extension/guard/src')
+def lookups = rootProject.file('lookups/src')
+
+android {
+    sourceSets {
+        main {
+            java.srcDirs new File(guard, 'main/kotlin'), new File(guard, 'policy/kotlin'),
+                new File(lookups, 'main/kotlin'), new File(lookups, 'recipes/kotlin')
+            assets.srcDirs new File(guard, 'main/assets'), new File(lookups, 'document-reader/assets')
+        }
+        androidTest {
+            java.srcDir new File(guard, 'androidTest/kotlin')
+            manifest.srcFile new File(guard, 'androidTest/AndroidManifest.xml')
+        }
+    }
+    defaultConfig {
+        testInstrumentationRunner 'android.test.InstrumentationTestRunner'
+        testInstrumentationRunnerArguments class: 'org.lemma.browser.guard.NetworkGuardDeviceTest'
+    }
+}
+
+dependencies {
+    api project(':rules')
+    androidTestCompileOnly files(androidComponents.sdkComponents.sdkDirectory.map { sdk ->
+        fileTree(sdk.dir('platforms/android-36/optional')) { include 'android.test.*.jar' }
+    })
+}
+
+// The sample's existing CI entry points also build and run the isolated BF3 test APK.
+project(':sample').tasks.matching { it.name == 'assembleDebugAndroidTest' }.configureEach {
+    dependsOn ':browser-core:assembleDebugAndroidTest'
+}
+project(':sample').tasks.matching { it.name == 'connectedDebugAndroidTest' }.configureEach {
+    dependsOn ':browser-core:connectedDebugAndroidTest'
+}

@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { fixtureBrowser } from '../../tests/browser-fixture.mjs';
+
+const viewRoot = new URL('../../guard-extension/view/lemma-view/', import.meta.url);
+const pageRoot = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
+const [manifest, css, view, settings, privacy, map, schema] = await Promise.all([
+  readFile(new URL('manifest.json', viewRoot), 'utf8').then(JSON.parse),
+  readFile(new URL('view.css', viewRoot), 'utf8'),
+  readFile(new URL('view.js', viewRoot), 'utf8'),
+  readFile(new URL('settings.js', viewRoot), 'utf8'),
+  readFile(new URL('privacy.js', pageRoot), 'utf8'),
+  readFile(new URL('page-map.js', pageRoot), 'utf8'),
+  readFile(new URL('../../agent/watch/watch-command.schema.json', import.meta.url), 'utf8').then(JSON.parse),
+]);
+
+const structures = {
+  youtube: ['<ytd-search>', '<ytd-video-renderer id="%id%"><h3><a href="/watch?v=1">%title%</a></h3></ytd-video-renderer>', '</ytd-search>'],
+  amazon: ['<div class="s-main-slot">', '<div id="%id%" data-component-type="s-search-result"><h2><a href="/item">%title%</a></h2></div>', '</div>'],
+  google: ['<div id="search"><div id="rso">', '<div class="MjjYud" id="%id%"><div class="g"><h3><a href="/page">%title%</a></h3></div></div>', '</div></div>'],
+};
+
+function card(site, id, title) {
+  return structures[site][1].replace('%id%', id).replace('%title%', '<span style="visibility:visible">' + title + '</span>');
+}
+
+const fixtures = Object.fromEntries(Object.keys(structures).map(site => ['/' + site,
+  '<!doctype html><style>' + css + '</style><script>' +
+  'window.framesSeen = []; function sample() { const item = document.querySelector("#saved");' +
+  'if (item) { const style = getComputedStyle(item); framesSeen.push([style.display, style.opacity,' +
+  'getComputedStyle(item.querySelector("span")).visibility]); }' +
+  'if (framesSeen.length < 90) requestAnimationFrame(sample); } requestAnimationFrame(sample);</script>' +
+  structures[site][0] + card(site, 'saved', 'Saved blocked item') + card(site, 'first', 'First result') +
+  card(site, 'second', 'Second result') + card(site, 'third', 'Third result') + structures[site][2],
+]));
+
+const native = `
+  const closed = new WeakMap();
+  const attach = Element.prototype.attachShadow;
+  Element.prototype.attachShadow = function(settings) {
+    const root = attach.call(this, settings);
+    closed.set(this, root);
+    return root;
+  };
+  let listener, paused = 0, settingsListener, resolveSettings, rejectSettings;
+  const responses = new Map();
+  const browser = { dom: { openOrClosedShadowRoot: element => closed.get(element) }, runtime: {
+    onMessage: { addListener: callback => { settingsListener = callback; } },
+    sendNativeMessage: (channel, message) => {
+      if (channel !== 'lemma.watch_settings' || message.type !== 'read-filters') throw new Error('Wrong settings channel');
+      return new Promise((resolve, reject) => { resolveSettings = resolve; rejectSettings = reject; });
+    },
+  } };
+  function getSettings() { return settingsListener('watch-saved-filters', { tab: { id: 1 }, frameId: 0 }); }
+  function provide(filters) { resolveSettings({ filters }); }
+  function connect() {
+    return { onMessage: { addListener: fn => { listener = fn; } },
+      onDisconnect: { addListener() {} },
+      postMessage: message => { if (message.type === 'paused') paused++; else responses.set(message.request, message.data); } };
+  }
+  function watch(message) {
+    responses.delete(message.request);
+    const handled = listener(message);
+    const response = () => responses.get(message.request) ?? null;
+    return message.type === 'read' ? Promise.resolve(handled).then(response) : response();
+  }
+  function chip() {
+    for (const child of document.body.children) {
+      const button = closed.get(child)?.querySelector('button');
+      if (button) {
+        const bounds = button.getBoundingClientRect();
+        return { name: button.textContent, x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
+      }
+    }
+    return null;
+  }
+  const urls = { '/youtube': 'https://www.youtube.com/results?search_query=example',
+    '/amazon': 'https://www.amazon.in/s?k=example', '/google': 'https://www.google.com/search?q=example' };
+`;
+
+const start = `lemmaWatchView.start(() => new URL(urls[location.pathname]), connect, getSettings);`;
+const watchScripts = [native, settings, privacy, map, view, start];
+const frames = `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`;
+
+test('saved results filters hide existing and newly inserted cards before paint on all three sites', { timeout: 25_000 }, async t => {
+  assert.equal(manifest.content_scripts[0].run_at, 'document_start');
+  assert.equal(manifest.content_scripts[0].css_origin, 'user');
+  assert.deepEqual(manifest.content_scripts[0].css, ['view.css']);
+  const browser = await fixtureBrowser(t, fixtures, watchScripts);
+  for (const site of Object.keys(structures)) {
+    await browser.load('/' + site);
+    const filter = { site, field: 'title', contains: 'saved blocked', effect: 'hide' };
+    await browser.evaluate(`(async () => {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      provide([${JSON.stringify(filter)}]);
+    })()`, true);
+    const sample = await browser.evaluate(`(async () => { await ${frames}; return framesSeen; })()`);
+    assert.ok(sample.length >= 3, site);
+    assert.ok(sample.every(([display, opacity, descendant]) => display === 'none' || opacity === '0' || descendant === 'hidden'), site);
+    assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).visibility'), 'visible');
+    assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#saved")).display'), 'none');
+    await browser.evaluate(`document.querySelector('#second').insertAdjacentHTML('afterend',
+      ${JSON.stringify(card(site, 'late', 'Saved blocked async result'))})`);
+    const late = await browser.evaluate(`(async () => { await ${frames};
+      return getComputedStyle(document.querySelector('#late')).display; })()`);
+    assert.equal(late, 'none', site);
+    assert.equal((await browser.evaluate('chip()', true)).name, '2 hidden · Show');
+    const shown = await browser.evaluate(`watch({ type: 'start' }); watch({ type: 'read', request: 1 })`, true);
+    assert.deepEqual(shown.items.map(item => item.name), ['First result', 'Second result', 'Third result']);
+  }
+});
+
+test('runtime filters release the paint gate even when the native tab port never replies', { timeout: 15_000 }, async t => {
+  const browser = await fixtureBrowser(t, fixtures, watchScripts);
+  await browser.load('/amazon');
+  assert.equal(await browser.evaluate('getComputedStyle(document.getElementById("saved")).visibility'), 'hidden');
+  await browser.evaluate(`provide([{ site: 'amazon', field: 'title', contains: 'saved blocked', effect: 'hide' }])`, true);
+  assert.equal(await browser.evaluate('getComputedStyle(document.getElementById("saved")).display'), 'none');
+  assert.equal(await browser.evaluate('getComputedStyle(document.getElementById("first")).visibility'), 'visible');
+  await browser.load('/amazon');
+  await browser.evaluate('rejectSettings(new Error("Settings disconnected"))', true);
+  assert.equal(await browser.evaluate('getComputedStyle(document.getElementById("saved")).visibility'), 'visible');
+});
+
+test('a hydrated source marker activates a saved filter before the next frame', { timeout: 15_000 }, async t => {
+  const html = fixtures['/amazon'].replace('First result</span></a></h2>',
+    'First result</span></a></h2><div id="seller">Fixture seller</div>');
+  const browser = await fixtureBrowser(t, { '/amazon': html }, watchScripts);
+  await browser.load('/amazon');
+  await browser.evaluate(`provide([
+    { site: 'amazon', field: 'source', contains: 'fixture seller', effect: 'hide' }
+  ])`, true);
+  assert.notEqual(await browser.evaluate('getComputedStyle(document.querySelector("#first")).display'), 'none');
+  await browser.evaluate('document.querySelector("#seller").setAttribute("data-cy", "brand-recipe")');
+  assert.equal(await browser.evaluate(`(async () => { await ${frames};
+    return getComputedStyle(document.querySelector('#first')).display; })()`), 'none');
+});
+
+test('saved filters also apply to results beyond the Watch snapshot limit', { timeout: 15_000 }, async t => {
+  const earlierResults = Array.from({ length: 500 }, (_, i) => card('amazon', 'earlier-' + i, 'Other result')).join('');
+  const html = fixtures['/amazon'].replace(structures.amazon[0], structures.amazon[0] + earlierResults);
+  const browser = await fixtureBrowser(t, { '/amazon': html }, watchScripts);
+  await browser.load('/amazon');
+  await browser.evaluate(`provide([{ site: 'amazon', field: 'title', contains: 'saved blocked', effect: 'hide' }])`, true);
+  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#saved")).display'), 'none');
+  assert.equal((await browser.evaluate('chip()', true)).name, '1 hidden · Show');
+});
+
+test('visible results beyond a truncated full map have Watch refs', { timeout: 15_000 }, async t => {
+  const padding = '<p>Public catalogue information in a long fixture page.</p>'.repeat(500);
+  const html = fixtures['/google'].replace('<div id="search">', padding + '<div id="search">');
+  const browser = await fixtureBrowser(t, { '/google': html }, watchScripts);
+  await browser.load('/google');
+  await browser.evaluate('provide([]); watch({ type: "start" })', true);
+  await browser.evaluate('document.querySelector("#first").scrollIntoView()');
+  const observed = await browser.evaluate(`(async () => {
+    const page = await lemmaPageMap.read({ scope: 'page' });
+    const snapshot = await watch({ type: 'read', request: 1 });
+    const item = snapshot.items.find(entry => entry.name === 'First result');
+    const applied = watch({ type: 'apply', request: 2,
+      command: { op: 'hide', snapshot: snapshot.snapshot, items: [item.ref] } });
+    return { truncated: page.truncated, applied, inFullMap: page.elements.some(entry => entry.name === item.name) };
+  })()`, true);
+  assert.deepEqual(observed, { truncated: true, applied: true, inFullMap: false });
+  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).display'), 'none');
+});
+
+test('Watch awaits asynchronous B12 maps and discards a read across pause and restart', { timeout: 15_000 }, async t => {
+  const delay = `
+    const readB12 = lemmaPageMap.read;
+    let delayNextMap = false;
+    let releaseMap;
+    lemmaPageMap.read = async options => {
+      const result = readB12(options);
+      if (delayNextMap) {
+        delayNextMap = false;
+        await new Promise(resolve => { releaseMap = resolve; });
+      }
+      return result;
+    };
+  `;
+  const browser = await fixtureBrowser(t, fixtures, [native, settings, privacy, map, delay, view, start]);
+  await browser.load('/amazon');
+  await browser.evaluate('provide([]); watch({ type: "start" })', true);
+  const result = await browser.evaluate(`(async () => {
+    const original = await watch({ type: 'read', request: 1 });
+    if (!original) return { original };
+    delayNextMap = true;
+    const old = watch({ type: 'read', request: 2 });
+    watch({ type: 'pause' });
+    watch({ type: 'start' });
+    const fresh = await watch({ type: 'read', request: 3 });
+    releaseMap();
+    const late = await old;
+    const first = fresh.items.find(item => item.name === 'First result');
+    const applied = watch({ type: 'apply', request: 4,
+      command: { op: 'hide', snapshot: fresh.snapshot, items: [first.ref] } });
+    return { original: original.items.length, late, applied };
+  })()`, true);
+  assert.deepEqual(result, { original: 4, late: null, applied: true });
+  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).display'), 'none');
+});
+
+test('Watch changes current B12 results, toggles Show, restores order and rejects stale refs and input', { timeout: 25_000 }, async t => {
+  const browser = await fixtureBrowser(t, fixtures, watchScripts);
+  await browser.load('/youtube');
+  const run = (type, command) => browser.evaluate(`watch(${JSON.stringify({ type, request: 1, command })})`, true);
+  await browser.evaluate('provide([]); watch({ type: "start" })', true);
+  const snapshot = await run('read');
+  assert.equal(snapshot.untrusted, true);
+  const refs = Object.fromEntries(snapshot.items.map(item => [item.name, item.ref]));
+  const first = refs['First result'];
+  const second = refs['Second result'];
+  const third = refs['Third result'];
+  assert.ok(first && second && third);
+  const command = (op, ...items) => run('apply', { op, snapshot: snapshot.snapshot, items });
+  assert.equal(await command('click', first), false);
+  assert.equal(await command('type', first), false);
+  assert.equal(await command('dim', first), true);
+  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).opacity'), '0.4');
+  assert.equal(await command('highlight', second), true);
+  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#second")).outlineWidth'), '2px');
+  assert.equal(await command('reorder', third, first, second), true);
+  assert.deepEqual(await browser.evaluate('[...document.querySelector("ytd-search").children].map(item => item.id)'),
+    ['saved', 'third', 'first', 'second']);
+  assert.equal(await command('hide', first), true);
+  let chip = await browser.evaluate('chip()', true);
+  assert.equal(chip.name, '1 hidden · Show');
+  for (const type of ['mousePressed', 'mouseReleased']) await browser.command('Input.dispatchMouseEvent',
+    { type, x: chip.x, y: chip.y, button: 'left', clickCount: 1 });
+  chip = await browser.evaluate('chip()', true);
+  assert.equal(chip.name, '1 hidden · Hide');
+  assert.notEqual(await browser.evaluate('getComputedStyle(document.querySelector("#first")).display'), 'none');
+  assert.equal(await browser.evaluate('paused', true), 1);
+  assert.equal(await command('hide', third), null);
+  await browser.evaluate('watch({ type: "start" })', true);
+  await run('read');
+  assert.equal(await command('dim', third), false);
+  await browser.evaluate('watch({ type: "pause" })', true);
+  assert.deepEqual(await browser.evaluate('[...document.querySelector("ytd-search").children].map(item => item.id)'),
+    ['saved', 'first', 'second', 'third']);
+  assert.equal(await browser.evaluate('chip()', true), null);
+  assert.equal(await command('hide', third), null);
+});
+
+test('Watch schema and content adapter expose the same closed view vocabulary', { timeout: 15_000 }, async t => {
+  assert.equal(schema.additionalProperties, false);
+  assert.deepEqual(schema.required, ['op', 'snapshot', 'items']);
+  assert.deepEqual(schema.properties.op.enum, ['hide', 'dim', 'highlight', 'reorder']);
+  assert.equal(schema.properties.items.uniqueItems, true);
+  assert.deepEqual(manifest.background.scripts, ['settings.js']);
+  assert.deepEqual(manifest.permissions, ['geckoViewAddons', 'nativeMessaging', 'nativeMessagingFromContent']);
+  const browser = await fixtureBrowser(t, fixtures, [view]);
+  await browser.load('/amazon');
+  const positive = { op: 'reorder', snapshot: '123-456-789:2', items: ['e2', 'e1'] };
+  const probe = [positive,
+    { ...positive, op: 'click' }, { ...positive, op: 'type' }, { ...positive, text: 'extra' },
+    { ...positive, snapshot: 'stale' }, { ...positive, items: ['e1', 'e1'] }, { ...positive, items: ['#css'] },
+    { ...positive, items: [] }, { ...positive, items: [1] }, { ...positive, items: Array.from({ length: 101 }, (_, n) => 'e' + (n + 1)) }];
+  const actual = await browser.evaluate(`${JSON.stringify(probe)}.map(lemmaWatchView.validCommand)`, true);
+  assert.deepEqual(actual, [true, ...Array(probe.length - 1).fill(false)]);
+});

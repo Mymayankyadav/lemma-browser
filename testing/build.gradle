@@ -7,6 +7,7 @@ import java.time.Duration
 plugins {
     id 'java'
 }
+apply plugin: 'org.jetbrains.kotlin.jvm'
 
 java {
     toolchain.languageVersion.set(JavaLanguageVersion.of(21))
@@ -19,9 +20,35 @@ sourceSets {
         compileClasspath += main.output
         runtimeClasspath += main.output
     }
+    recipeTest {
+        kotlin.srcDir(rootProject.file('guard-extension/guard/src/policy/kotlin'))
+        kotlin.srcDir(rootProject.file('lookups/src/recipes/kotlin'))
+        kotlin.srcDir('src/test/recipe/kotlin')
+    }
+    agentTest {
+        kotlin.srcDirs(rootProject.file('agent'), rootProject.file('guard-extension/guard/src/policy/kotlin'),
+            'src/test/classify/kotlin', 'src/test/collect/kotlin')
+        kotlin.include 'DriveStep.kt', 'DriveRulePolicy.kt', 'RequestApprovalLease.kt', 'StepRunner.kt',
+            'classify/ClassifiedDrivePolicy.kt', 'classify/ClassifiedStepRunner.kt', 'classify/DriveClassifier.kt',
+            'collect/CollectionDraft.kt', 'collect/Collector.kt',
+            'org/lemma/browser/agent/classify/**', 'org/lemma/browser/agent/collect/**',
+            'org/lemma/browser/guard/DrivePolicy.kt'
+    }
+}
+
+dependencies {
+    recipeTestImplementation project(':rules')
+    agentTestImplementation project(':rules')
 }
 
 def fixturePort = providers.gradleProperty('fixturePort')
+def trapCatalogueFile = layout.buildDirectory.file('generated/traps/bf4-traps.properties')
+def trapCatalogue = tasks.register('trapCatalogue', Exec) {
+    inputs.files('traps/device-catalogue.mjs', 'traps/pages.mjs')
+    outputs.file(trapCatalogueFile)
+    commandLine 'node', 'traps/device-catalogue.mjs', trapCatalogueFile.get().asFile.absolutePath
+}
+tasks.named('processResources') { from(trapCatalogue) }
 
 tasks.withType(JavaExec).configureEach {
     javaLauncher.set(javaToolchains.launcherFor(java.toolchain))
@@ -52,6 +79,127 @@ def fixtureServerTest = tasks.register('fixtureServerTest', JavaExec) {
     timeout.set(Duration.ofSeconds(20))
 }
 
+// Allow both DevTools deadlines and Chromium cleanup to run before Gradle stops Node.
+def browserFixtureTimeout = Duration.ofSeconds(60)
+
+def networkGuardTest = tasks.register('networkGuardTest', Exec) {
+    group = 'verification'
+    description = 'Checks the blocking WebExtension listener against synthetic network traps.'
+    commandLine 'node', '--test', 'guard/network-guard.test.mjs', 'guard/trap-pages.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
+def lookupGuardTest = tasks.register('lookupGuardTest', Exec) {
+    group = 'verification'
+    description = 'Checks the GET-only listener and closed lookup schema.'
+    commandLine 'node', '--test', 'lookup/lookup-guard.test.mjs', 'lookup/document-reader.test.mjs',
+        'lookup/profile-boundary.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
+def recipeRuntimeTest = tasks.register('recipeRuntimeTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the production recipe policy with synthetic documents and a controlled clock.'
+    classpath = sourceSets.recipeTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.lookups.RecipeRuntimeCheck')
+    timeout.set(Duration.ofSeconds(20))
+}
+
+def guardRuleTest = tasks.register('guardRuleTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks the Kotlin network host against the real rule engine and the hold budget.'
+    classpath = sourceSets.recipeTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.guard.GuardRuleCheck')
+    timeout.set(Duration.ofSeconds(20))
+}
+
+def trapSignals = layout.buildDirectory.file('traps/signals.tsv')
+def trapPagesTest = tasks.register('trapPagesTest', Exec) {
+    group = 'verification'
+    description = 'Checks redacted trap pages and exercises the blocking request listener independently.'
+    commandLine 'node', '--test', 'traps/trap-pages.test.mjs'
+    outputs.file(trapSignals)
+    outputs.upToDateWhen { false }
+    doFirst {
+        trapSignals.get().asFile.parentFile.mkdirs()
+        environment 'LEMMA_TRAP_SIGNALS', trapSignals.get().asFile.absolutePath
+    }
+    timeout.set(Duration.ofSeconds(45))
+}
+
+def classifierTrapsTest = tasks.register('classifierTrapsTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks each trap with the classifier and a permissive fixture guard.'
+    dependsOn(trapPagesTest)
+    classpath = sourceSets.agentTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.agent.classify.TrapSuiteCheck')
+    argumentProviders.add({ [trapSignals.get().asFile.absolutePath] } as CommandLineArgumentProvider)
+    timeout.set(Duration.ofSeconds(20))
+}
+
+def watchViewTest = tasks.register('watchViewTest', Exec) {
+    group = 'verification'
+    description = 'Checks Watch command validation and first-paint filtering in Chromium.'
+    commandLine 'node', '--test', 'watch/view.test.mjs'
+    timeout.set(Duration.ofSeconds(45))
+}
+
+def collectionSignals = layout.buildDirectory.file('collect/signals.tsv')
+def collectionFixtureTest = tasks.register('collectionFixtureTest', Exec) {
+    group = 'verification'
+    description = 'Captures redacted collection item maps through the B12 extension.'
+    commandLine 'node', '--test', 'collect/item-map.test.mjs'
+    outputs.file(collectionSignals)
+    outputs.upToDateWhen { false }
+    doFirst {
+        collectionSignals.get().asFile.parentFile.mkdirs()
+        environment 'LEMMA_COLLECTION_SIGNALS', collectionSignals.get().asFile.absolutePath
+    }
+    timeout.set(Duration.ofSeconds(25))
+}
+
+def collectorCheck = tasks.register('collectorCheck', JavaExec) {
+    group = 'verification'
+    description = 'Checks typed rows, bounds, and the untrusted draft handoff.'
+    dependsOn(collectionFixtureTest)
+    classpath = sourceSets.agentTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.agent.collect.CollectorCheck')
+    argumentProviders.add({ [collectionSignals.get().asFile.absolutePath] } as CommandLineArgumentProvider)
+    timeout.set(Duration.ofSeconds(20))
+}
+
 tasks.named('check') {
-    dependsOn(fixtureServerTest)
+    dependsOn(fixtureServerTest, networkGuardTest, guardRuleTest, lookupGuardTest, recipeRuntimeTest, classifierTrapsTest)
+    dependsOn(watchViewTest, collectorCheck)
+}
+
+def watchAssetsDirectory = layout.buildDirectory.dir('watch-assets')
+def watchAssets = tasks.register('watchAssets', Sync) {
+    into(watchAssetsDirectory)
+    into('lemma-view') {
+        from(rootProject.file('guard-extension/view/lemma-view'))
+        from(rootProject.file('guard-extension/pagemap/lemma-page-map')) {
+            include 'privacy.js', 'page-map.js'
+        }
+    }
+}
+
+// Exercise the browser kit on its normal AAR and sample instrumentation entry points.
+// BF2 keeps the in-scope source and asset roots separate from the sample application.
+project(':browser-core').plugins.withId('com.android.library') {
+    project(':browser-core').android.sourceSets.main {
+        java.srcDirs(rootProject.file('agent'), rootProject.file('sanitiser'), rootProject.file('approvals-ui'))
+        res.srcDir(rootProject.file('approvals-ui/res'))
+        assets.srcDir(rootProject.file('approvals-ui/assets'))
+        assets.srcDir(rootProject.file('guard-extension/pagemap'))
+        assets.srcDir(watchAssetsDirectory)
+    }
+    project(':browser-core').tasks.named('preBuild') { dependsOn(watchAssets) }
+    project(':browser-core').android.sourceSets.debug {
+        java.srcDir(rootProject.file('testing/src/debug/kotlin'))
+    }
+}
+
+project(':browser-core').dependencies {
+    api project(':rules')
 }

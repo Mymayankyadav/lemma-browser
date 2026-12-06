@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent.collect
+
+import org.lemma.browser.agent.ElementRef
+import java.net.URI
+import java.time.LocalDate
+import java.util.Locale
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.atomic.AtomicBoolean
+
+internal data class ItemElement(val ref: String, val role: String, val name: String, val href: String? = null)
+
+internal data class ItemSnapshot(
+    val documentUrl: URI,
+    val id: String,
+    val element: String,
+    val entries: List<ItemElement>,
+)
+
+/** Collects from redacted B12 item maps and hands the app one validated, untrusted draft. */
+class Collector internal constructor(
+    private val readItem: (ElementRef) -> CompletionStage<ItemSnapshot>,
+    private val isAvailable: () -> Boolean,
+    private val audit: CollectionAudit,
+    private val sink: CollectionDraftSink,
+) {
+    private val busy = AtomicBoolean(false)
+
+    fun collect(command: CollectCommand): CompletableFuture<CollectionReceipt> {
+        val reply = PendingReceipt()
+        if (!busy.compareAndSet(false, true)) {
+            reply.completeExceptionally(IllegalStateException("Another collection is in progress"))
+            return reply
+        }
+
+        val rows = ArrayList<List<CollectionCell?>>(command.items.size)
+        var document: URI? = null
+        fun requireAvailable() = check(!reply.isCancelled && isAvailable()) { "The collection session is unavailable" }
+
+        var capture: CompletionStage<Unit> = CompletableFuture.completedFuture(Unit)
+        for ((index, item) in command.items.withIndex()) {
+            capture = capture.thenCompose {
+                requireAvailable()
+                readItem(item).thenApply { page ->
+                    requireAvailable()
+                    val captured = ElementRef(page.id, page.element)
+                    check(captured.ref == item.ref && captured.snapshotId.substringBefore(':') == item.snapshotId.substringBefore(':')) {
+                        "The collection item belongs to another document"
+                    }
+                    if (document == null) document = page.documentUrl
+                    check(document == page.documentUrl) { "The collection page changed" }
+                    rows.add(extract(page, command.columns, index + 1))
+                    Unit
+                }
+            }
+        }
+        capture.thenCompose {
+            requireAvailable()
+            val draft = DraftCollection(command.name, command.columns, rows)
+            audit.record(draft.rows.size)
+            requireAvailable()
+            check(reply.beginHandoff()) { "The collection was cancelled" }
+            sink.accept(draft)
+        }.whenComplete { _, error ->
+            busy.set(false)
+            if (error == null) reply.complete(CollectionReceipt(rows.size))
+            else reply.completeExceptionally(error)
+        }
+        return reply
+    }
+
+    private class PendingReceipt : CompletableFuture<CollectionReceipt>() {
+        private var handingOff = false
+
+        @Synchronized
+        fun beginHandoff(): Boolean {
+            if (isDone) return false
+            handingOff = true
+            return true
+        }
+
+        @Synchronized
+        override fun cancel(mayInterruptIfRunning: Boolean): Boolean {
+            // The app may have accepted the draft while its acknowledgement is still pending.
+            return !handingOff && super.cancel(mayInterruptIfRunning)
+        }
+    }
+
+    private fun extract(page: ItemSnapshot, columns: List<CollectionColumn>, row: Int): List<CollectionCell?> {
+        val root = page.entries.firstOrNull { it.ref == page.element }
+        check(root?.role in itemRoles) { "Row $row requires a page-map item container" }
+        val wanted = columns.mapTo(hashSetOf(), CollectionColumn::name)
+        val values = mutableMapOf<String, String>()
+        val conflicts = mutableSetOf<String>()
+        var title: String? = null
+        var link: String? = null
+        for (entry in page.entries) {
+            if (entry.role !in readableRoles || entry.name == "Sensitive field" || "\u2022\u2022\u2022\u2022" in entry.name) continue
+            if (title == null && entry.role == "heading") title = entry.name
+            if (link == null && entry.role == "link") link = entry.href
+            val separator = entry.name.indexOf(':')
+            if (separator !in 1..64) continue
+            val key = entry.name.substring(0, separator).trim().lowercase(Locale.ROOT).replace(labelSeparator, "_")
+            if (key !in wanted) continue
+            val value = entry.name.substring(separator + 1).trim()
+            if (value.isEmpty()) continue
+            val old = values.put(key, value)
+            if (old != null && old != value) conflicts.add(key)
+        }
+        return columns.map { column ->
+            check(column.name !in conflicts) { "Row $row has an ambiguous value for ${column.name}" }
+            val text = values[column.name] ?: when (column.name) {
+                "name", "title" -> title ?: root?.name?.trim()?.takeIf(String::isNotEmpty)
+                "link", "url" -> link
+                else -> null
+            }
+            val value = if (text == null && column.optional) null else text?.let { convert(it, column.type) }
+            check(value != null || column.optional && text == null) { "Row $row has an invalid ${column.name} value" }
+            value
+        }
+    }
+
+    private fun convert(value: String, type: ColumnType): CollectionCell? {
+        if (value.length !in 1..512 || value.any(Char::isISOControl)) return null
+        return when (type) {
+            ColumnType.TEXT -> CollectionCell.Text(value)
+            ColumnType.NUMBER -> decimal(value)
+            ColumnType.MONEY_INR -> {
+                val amount = value.removePrefix("₹").trim()
+                val normalized = if (amount.matches(westernGroups) || amount.matches(indianGroups)) amount.replace(",", "") else amount
+                decimal(normalized)?.takeIf { it.value.scale() <= 2 }
+            }
+            ColumnType.BOOLEAN -> when (value.lowercase(Locale.ROOT)) {
+                "true", "yes" -> CollectionCell.Flag(true)
+                "false", "no" -> CollectionCell.Flag(false)
+                else -> null
+            }
+            ColumnType.URL -> runCatching { URI(value) }.getOrNull()
+                ?.takeIf { it.scheme in webSchemes && it.host != null && it.rawUserInfo == null && it.port in -1..65535 }
+                ?.let { CollectionCell.Link(it) }
+            ColumnType.DATE -> if (value.matches(isoDate)) runCatching { LocalDate.parse(value) }.getOrNull()
+                ?.let { CollectionCell.Date(it) } else null
+        }
+    }
+
+    private fun decimal(text: String): CollectionCell.Number? =
+        if (text.length <= 64 && text.matches(decimalNumber)) text.toBigDecimalOrNull()?.let { CollectionCell.Number(it) } else null
+
+    private companion object {
+        val itemRoles = setOf("article", "listitem", "region")
+        val readableRoles = itemRoles + setOf("text", "heading", "link")
+        val webSchemes = setOf("http", "https")
+        val labelSeparator = Regex("[\\s-]+")
+        val decimalNumber = Regex("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?")
+        val westernGroups = Regex("[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\\.[0-9]{1,2})?")
+        val indianGroups = Regex("[1-9][0-9]?(?:,[0-9]{2})+,[0-9]{3}(?:\\.[0-9]{1,2})?")
+        val isoDate = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
+    }
+}

@@ -1,0 +1,434 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.guard
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import java.util.UUID
+import java.util.WeakHashMap
+import org.json.JSONArray
+import org.json.JSONObject
+import org.lemma.browser.rules.Decision
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.WebExtension
+
+/** The policy passed before release, or the guard decided to cancel. */
+enum class NetworkAuditPhase { PRE_RELEASE, DENIAL }
+
+data class NetworkDecision(
+    val epoch: String,
+    val requestId: String,
+    val method: String?,
+    val source: String,
+    val initiator: String?,
+    val destination: String?,
+    val phase: NetworkAuditPhase,
+    val reason: String,
+    val elapsedMs: Long,
+)
+
+internal fun navigationDenial(revision: String, reason: String): NetworkDecision = NetworkDecision(
+    revision, "navigation-${UUID.randomUUID()}", null, "navigation", null, null,
+    NetworkAuditPhase.DENIAL, reason, 0,
+)
+
+fun interface NetworkAudit {
+    fun record(decision: NetworkDecision)
+}
+
+internal class DriveScope(
+    val configuration: JSONObject,
+    val audit: AuditChannel,
+    val evaluate: (String?, String?, String?) -> GeckoResult<Decision>,
+)
+
+/**
+ * Guard for a runtime owned by the AI/browser host. The runtime must have no unguarded
+ * sessions when guard installation begins. Use this API on the Android main thread.
+ */
+internal class NetworkGuard private constructor(
+    internal val extension: WebExtension,
+    initialAudit: AuditChannel,
+    private val journal: NativeAuditJournal,
+) : WebExtension.MessageDelegate, WebExtension.PortDelegate {
+    private val handler = Handler(Looper.getMainLooper())
+    private var port: WebExtension.Port? = null
+    private var registered = false
+    private var epoch = 0L
+    private var activated = 0L
+    private var acknowledged = 0L
+    private var mode = "stopped"
+    private var driveScope: DriveScope? = null
+    private var audit = initialAudit
+    private val auditCheckpoint = AuditCheckpoint(journal)
+    private val auditChannels = linkedMapOf(initialAudit.route to initialAudit)
+    private var configuration = JSONObject()
+    private var pending: GeckoResult<Unit>? = null
+    private var onGuardFailure: (() -> Unit)? = null
+    private var documentAudit: GeckoResult<Unit>? = null
+    private val unsavedAudits = ArrayDeque<Pair<String, NetworkDecision>>()
+    private val nativeAuditInFlight = mutableSetOf<String>()
+    private var nativeAuditScheduled = false
+    private val nativeAuditRetry = Runnable {
+        nativeAuditScheduled = false
+        drainNativeAudits()
+    }
+    private val timeout = Runnable {
+        failPending("Guard configuration timed out")
+        onGuardFailure?.invoke()
+    }
+
+    /** Wait for acknowledgment before granting AI control or issuing a step. */
+    internal fun drive(scope: DriveScope): GeckoResult<Unit> =
+        configure("drive", JSONObject(scope.configuration.toString()), scope, scope.audit)
+
+    /** Cancels outstanding holds and parks the network listener. */
+    fun stop(): GeckoResult<Unit> {
+        uiThread()
+        onGuardFailure = null
+        return configure("stopped")
+    }
+
+    /** Retire the active session on guard failure. Its close path must stop the guard. */
+    internal fun watchSession(onFailure: () -> Unit) {
+        uiThread()
+        check(mode != "stopped" && acknowledged == epoch && port != null && onGuardFailure == null) {
+            "The guard has no available session scope"
+        }
+        onGuardFailure = onFailure
+    }
+
+    internal fun document(uri: String, audited: GeckoResult<Unit>, sink: AuditChannel): GeckoResult<Unit> =
+        configure("read-document", JSONObject().put("document", uri), auditChannel = sink).also {
+            documentAudit = audited
+        }
+
+    /** Compose with the host navigation delegate before dispatching external URLs. */
+    fun navigationDecision(uri: String, sink: AuditChannel): GeckoResult<AllowOrDeny>? {
+        uiThread()
+        if (networkOrigin(uri.substringBefore('#'), WEB_SCHEMES) != null) return null
+        return denyNavigation(sink, "external-navigation")
+    }
+
+    fun denyNavigation(sink: AuditChannel, reason: String, revision: String = auditRevision): GeckoResult<AllowOrDeny> {
+        reportNavigationDenial(sink, reason, revision)
+        return GeckoResult.deny()
+    }
+
+    val auditRevision: String get() = epoch.toString()
+
+    internal fun reportNavigationDenial(sink: AuditChannel, reason: String, revision: String = auditRevision) {
+        enqueueNativeAudit(sink, navigationDenial(revision, reason))
+    }
+
+    internal fun enqueueNativeAudit(sink: AuditChannel, decision: NetworkDecision) {
+        uiThread()
+        try {
+            journal.append(sink.route, decision)
+        } catch (_: RuntimeException) {
+            unsavedAudits.addLast(sink.route to decision)
+        }
+        scheduleNativeAudits()
+    }
+
+    private fun configure(
+        newMode: String,
+        data: JSONObject = JSONObject(),
+        scope: DriveScope? = null,
+        auditChannel: AuditChannel = audit,
+    ): GeckoResult<Unit> {
+        uiThread()
+        val old = pending
+        val oldDocument = documentAudit
+        documentAudit = null
+        val result = GeckoResult<Unit>()
+        pending = result
+        mode = newMode
+        driveScope = scope
+        audit = auditChannel
+        auditChannels[audit.route] = audit
+        epoch += 1
+        configuration = data.put("type", "configure").put("mode", mode).put("epoch", epoch.toString())
+            .put("auditRoute", audit.route)
+        scheduleNativeAudits()
+        handler.removeCallbacks(timeout)
+        handler.postDelayed(timeout, CONFIGURATION_MS)
+        old?.completeExceptionally(IllegalStateException("Guard configuration replaced"))
+        oldDocument?.completeExceptionally(IllegalStateException("Guard document changed"))
+        sendConfiguration()
+        return result
+    }
+
+    override fun onConnect(candidate: WebExtension.Port) {
+        if (candidate.name != NATIVE_APP || !trusted(candidate.sender) || port != null) {
+            candidate.disconnect()
+            return
+        }
+        port = candidate
+        registered = false
+        candidate.setDelegate(this)
+    }
+
+    override fun onPortMessage(raw: Any, candidate: WebExtension.Port) {
+        if (candidate !== port || raw !is JSONObject) return
+        when (raw.opt("type")) {
+            "listener-registered" -> {
+                if (registered) return
+                val startup = JSONObject().put("type", "audit-startup").put("auditRoute", auditCheckpoint.route)
+                if (!postControl(candidate, startup)) return
+                registered = true
+                sendConfiguration()
+            }
+            "prepared" -> activateConfiguration(candidate, raw.string("epoch") ?: return)
+            "configured" -> {
+                if (!registered || activated != epoch || raw.opt("epoch") != epoch.toString()) return
+                val result = pending ?: return
+                acknowledged = epoch
+                handler.removeCallbacks(timeout)
+                pending = null
+                result.complete(Unit)
+            }
+        }
+    }
+
+    override fun onDisconnect(candidate: WebExtension.Port) {
+        if (candidate !== port) return
+        port = null
+        registered = false
+        acknowledged = 0L
+        mode = "stopped"
+        driveScope = null
+        epoch += 1
+        val reading = documentAudit
+        documentAudit = null
+        reading?.completeExceptionally(IllegalStateException("Guard disconnected"))
+        failPending("Guard disconnected")
+        onGuardFailure?.invoke()
+    }
+
+    override fun onMessage(nativeApp: String, raw: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
+        if (nativeApp != NATIVE_APP || !trusted(sender) || raw !is JSONObject) return null
+        val id = raw.string("id") ?: return null
+        val revision = raw.string("epoch") ?: return null
+        val route = raw.string("auditRoute") ?: return null
+        if (!REQUEST_ID.matches(id) || !REQUEST_ID.matches(revision)) return null
+        val current = acknowledged == epoch && revision == epoch.toString() && route == audit.route
+        val phase = raw.auditPhase()
+        if (phase != null) {
+            if (phase == NetworkAuditPhase.PRE_RELEASE && (!current || (mode != "drive" && mode != "read-document"))) return null
+            return record(raw, revision, id, phase, auditChannels[route] ?: return null)
+        }
+        if (!current || mode != "drive" || raw.opt("type") != "hold") return null
+        val decision = try {
+            driveScope?.evaluate?.invoke(raw.string("initiator"), raw.string("destination"), raw.string("action"))
+        } catch (_: RuntimeException) {
+            null
+        } ?: GeckoResult.fromValue(Decision.BLOCKED)
+        return decision.map { value ->
+            JSONObject().put("id", id).put("epoch", revision)
+                .put("decision", (value ?: Decision.BLOCKED).wireName)
+        }
+    }
+
+    private fun activateConfiguration(candidate: WebExtension.Port, revision: String) {
+        if (candidate !== port || !registered || pending == null || activated == epoch) return
+        // Configuration replacement and the durable checkpoint run on the same main thread.
+        // Only the current prepared configuration may claim ownership for a later restart.
+        try {
+            if (!auditCheckpoint.accept(revision, epoch, audit.route)) return
+        } catch (_: RuntimeException) {
+            handler.postDelayed({ activateConfiguration(candidate, revision) }, NATIVE_AUDIT_RETRY_MS)
+            return
+        }
+        activated = epoch
+        postControl(candidate, JSONObject().put("type", "activate").put("epoch", revision))
+    }
+
+    private fun sendConfiguration() {
+        val current = port ?: return
+        if (registered && pending != null) postControl(current, configuration)
+    }
+
+    private fun postControl(current: WebExtension.Port, message: JSONObject): Boolean =
+        try {
+            current.postMessage(message)
+            true
+        } catch (_: RuntimeException) {
+            onDisconnect(current)
+            current.disconnect()
+            false
+        }
+
+    private fun failPending(message: String) {
+        handler.removeCallbacks(timeout)
+        val result = pending
+        pending = null
+        result?.completeExceptionally(IllegalStateException(message))
+    }
+
+    private fun record(
+        raw: JSONObject, revision: String, id: String, phase: NetworkAuditPhase, sink: AuditChannel,
+    ): GeckoResult<Any>? {
+        val source = raw.string("source")?.takeIf { it == "tab" || it == "no-tab" } ?: return null
+        val elapsed = (raw.opt("elapsedMs") as? Number)?.toLong()?.takeIf { it >= 0L } ?: return null
+        val reason = raw.string("reason")?.takeIf { REASON.matches(it) } ?: return null
+        val auditId = raw.string("auditId")?.takeIf(AUDIT_ID::matches) ?: return null
+        val decision = NetworkDecision(
+            revision, auditId, raw.string("method")?.takeIf(METHOD::matches), source,
+            raw.string("initiator")?.let { networkOrigin(it, AUDIT_SCHEMES) },
+            raw.string("destination")?.let { networkOrigin(it, AUDIT_SCHEMES) },
+            phase, reason, elapsed,
+        )
+        val preRelease = phase == NetworkAuditPhase.PRE_RELEASE
+        val result = GeckoResult<Any>()
+        fun acknowledge(accepted: Boolean) {
+            result.complete(JSONObject().put("id", id).put("epoch", revision)
+                .put("auditRoute", sink.route).put(if (preRelease) "audited" else "stored", accepted))
+        }
+        fun failed() {
+            if (preRelease && revision == epoch.toString() && sink.route == audit.route && mode != "stopped") retireSession()
+            acknowledge(false)
+        }
+        try {
+            val delivery = if (preRelease) sink.record(decision) else sink.stage(decision)
+            delivery.accept({
+                if (mode == "read-document" && revision == epoch.toString() && reason == "lookup-document" &&
+                    sink.route == audit.route && preRelease
+                ) {
+                    val reading = documentAudit
+                    documentAudit = null
+                    reading?.complete(Unit)
+                }
+                acknowledge(true)
+            }, { failed() })
+        } catch (_: RuntimeException) {
+            failed()
+        }
+        return result
+    }
+
+    private fun scheduleNativeAudits(delay: Long = 0) {
+        if (!nativeAuditScheduled) {
+            nativeAuditScheduled = true
+            handler.postDelayed(nativeAuditRetry, delay)
+        }
+    }
+
+    private fun drainNativeAudits() {
+        try {
+            while (unsavedAudits.isNotEmpty()) {
+                val (route, decision) = unsavedAudits.first()
+                journal.append(route, decision)
+                unsavedAudits.removeFirst()
+            }
+            for ((route, sink) in auditChannels) {
+                if (route in nativeAuditInFlight) continue
+                val item = journal.first(route) ?: continue
+                nativeAuditInFlight.add(route)
+                sink.stage(item).accept({
+                    nativeAuditInFlight.remove(route)
+                    try {
+                        journal.acknowledge(route, item.requestId)
+                        scheduleNativeAudits()
+                    } catch (_: RuntimeException) {
+                        scheduleNativeAudits(NATIVE_AUDIT_RETRY_MS)
+                    }
+                }, {
+                    nativeAuditInFlight.remove(route)
+                    scheduleNativeAudits(NATIVE_AUDIT_RETRY_MS)
+                })
+            }
+        } catch (_: RuntimeException) {
+            scheduleNativeAudits(NATIVE_AUDIT_RETRY_MS)
+        }
+    }
+
+    private fun retireSession() {
+        val close = onGuardFailure
+        if (close != null) close() else stop().accept({}, {})
+    }
+
+    companion object {
+        private const val NATIVE_APP = "lemma_guard"
+        private const val EXTENSION_ID = "network-guard@lemma.invalid"
+        private const val ASSET_ROOT = "resource://android/assets/lemma-guard/"
+        private const val CONFIGURATION_MS = 5_000L
+        private const val NATIVE_AUDIT_RETRY_MS = 250L
+        private val REQUEST_ID = Regex("[0-9]{1,15}")
+        private val AUDIT_ID = Regex("[a-f0-9]{32}-[0-9]{1,15}-[ad]")
+        private val METHOD = Regex("[A-Z]{1,16}")
+        private val REASON = Regex("[a-z-]{1,32}")
+        private val WEB_SCHEMES = setOf("http", "https")
+        private val AUDIT_SCHEMES = WEB_SCHEMES + setOf("ws", "wss")
+        private val owners = WeakHashMap<GeckoRuntime, GeckoResult<NetworkGuard>>()
+
+        /** Install the blocking listener before opening any guarded tab. One owner per runtime. */
+        internal fun install(
+            context: Context, runtime: GeckoRuntime, audit: AuditChannel, journalName: String,
+        ): GeckoResult<NetworkGuard> {
+            uiThread()
+            check(runtime !in owners) { "This Gecko runtime already has a guard owner" }
+            val controller = runtime.webExtensionController
+            val result = GeckoResult<NetworkGuard>()
+            val main = Handler(Looper.getMainLooper())
+            val fail = GeckoResult.Consumer<Throwable> { error ->
+                main.post {
+                    owners.remove(runtime)
+                    result.completeExceptionally(error ?: IllegalStateException("Guard installation failed"))
+                }
+            }
+            controller.ensureBuiltIn(ASSET_ROOT, EXTENSION_ID).then { initial ->
+                controller.setAllowedInPrivateBrowsing(checkNotNull(initial), true)
+            }.accept({ installed ->
+                main.post {
+                    try {
+                        val extension = checkNotNull(installed)
+                        val guard = NetworkGuard(extension, audit, NativeAuditJournal(context, journalName))
+                        val stopped = guard.stop()
+                        extension.setMessageDelegate(guard, NATIVE_APP)
+                        stopped.accept({
+                            guard.scheduleNativeAudits()
+                            result.complete(guard)
+                        }, { error ->
+                            main.post {
+                                extension.setMessageDelegate(null, NATIVE_APP)
+                                guard.port?.disconnect()
+                                fail.accept(error)
+                            }
+                        })
+                    } catch (error: RuntimeException) {
+                        fail.accept(error)
+                    }
+                }
+            }, fail)
+            owners[runtime] = result
+            return result
+        }
+
+        private fun trusted(sender: WebExtension.MessageSender): Boolean =
+            sender.webExtension.id == EXTENSION_ID &&
+                sender.environmentType == WebExtension.MessageSender.ENV_TYPE_EXTENSION && sender.session == null
+
+        private fun uiThread() {
+            check(Looper.myLooper() == Looper.getMainLooper()) { "Network guard requires the Android main thread" }
+        }
+    }
+}
+
+private fun JSONObject.string(key: String): String? = opt(key) as? String
+
+internal fun JSONObject.auditPhase(): NetworkAuditPhase? = when (opt("type")) {
+    "audit-before-release" -> NetworkAuditPhase.PRE_RELEASE.takeIf { opt("allow") == true }
+    "audit-denial" -> NetworkAuditPhase.DENIAL.takeIf { opt("allow") == false }
+    else -> null
+}
+
+internal fun DrivePolicy.configuration() = JSONObject()
+    .put("site", site)
+    .put("safe", JSONArray(safe.map(RequestRoute::configuration)))
+    .put("guarded", JSONArray(guarded.map { it.request.configuration().put("action", it.action.wireName) }))
+    .put("gatewayHosts", JSONArray(gateways.toList()))
+
+private fun RequestRoute.configuration() = JSONObject().put("method", method).put("url", url)

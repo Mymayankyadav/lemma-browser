@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent.classify
+
+import org.lemma.browser.agent.StepContext
+import org.lemma.browser.agent.StepKind
+import org.lemma.browser.agent.StepPermission
+import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.rules.Origin
+import org.lemma.browser.rules.SiteGroup
+import java.net.URI
+import java.text.Normalizer
+import java.util.Locale
+
+enum class ClassifiedAction(val wireName: String) {
+    READ("read"), NAVIGATE("navigate"), UI("ui"), EDIT("field.edit"), SUBMIT("form.submit"),
+    CART("cart"), ORDER("order"), PAYMENT("payment"), CREDENTIALS("credentials"), SIGN_IN("account.sign_in"),
+    EXTERNAL("external"), SEND("send"), ACCOUNT_CREATE("account.create"), ACCOUNT_CHANGE("account.change"),
+    DELETE("delete"), UPLOAD("upload"), DOWNLOAD("download"),
+    ;
+
+    fun handoff(): StepPermission.YourTurn? = when (this) {
+        ORDER -> StepPermission.YourTurn("Place the order yourself", "Drive is paused at checkout.")
+        PAYMENT -> StepPermission.YourTurn("Complete the payment yourself", "Drive is paused at payment.")
+        SIGN_IN -> StepPermission.YourTurn("Sign in yourself", "Drive is paused at sign-in.")
+        CREDENTIALS -> StepPermission.YourTurn("Enter sensitive information yourself", "Sensitive information stays in the browser.")
+        else -> null
+    }
+}
+
+/** A bounded projection of an existing redacted page map. Form values are never classifier input. */
+data class ReviewElement(
+    val role: String,
+    val name: String,
+    val type: String = "",
+    val autocomplete: String = "",
+    val formAction: URI? = null,
+)
+
+/** Uses live prepared-target metadata. Site content can only supply evidence for stricter handling. */
+class DriveClassifier(
+    private val siteGroup: (Origin) -> SiteGroup? = { null },
+    paymentGatewayHosts: Set<String> = emptySet(),
+) {
+    private val gateways = paymentGatewayHosts.mapTo(hashSetOf()) { it.lowercase(Locale.ROOT).trimEnd('.') }
+
+    fun classify(context: StepContext): ClassifiedAction {
+        val target = context.target
+        val destination = target?.destination ?: context.destination
+        if (destination != null && !destination.isWebUri()) return ClassifiedAction.EXTERNAL
+        if (context.step.kind in readSteps) return ClassifiedAction.READ
+
+        val pagePath = path(context.page)
+        val destinationPath = path(destination)
+        val name = words(target?.name.orEmpty())
+        val role = target?.role.orEmpty().lowercase(Locale.ROOT)
+        val control = role in actionableRoles || target?.formMethod != null
+        val fields = target?.fields.orEmpty().map { words(it.name) }
+        val commerce = context.page.ruleOrigin()?.let(siteGroup) == SiteGroup.TRANSACTION
+        if (target?.type.equals("file", ignoreCase = true)) return ClassifiedAction.UPLOAD
+        if (target?.sensitive == true || target?.type.equals("password", ignoreCase = true) ||
+            fields.any(credential::containsMatchIn)) return ClassifiedAction.CREDENTIALS
+        if (isPayment(destination) || isPayment(context.page) || fields.any(card::containsMatchIn) ||
+            control && payment.containsMatchIn(name)) return ClassifiedAction.PAYMENT
+        if (checkout.containsMatchIn(destinationPath) || destination == null && checkout.containsMatchIn(pagePath) ||
+            control && (order.containsMatchIn(name) || checkout.containsMatchIn(pagePath) ||
+                commerce && confirmation.matches(name) && fields.any(shipping::containsMatchIn))) return ClassifiedAction.ORDER
+        if (signInRoute.containsMatchIn(destinationPath) || signInRoute.containsMatchIn(pagePath) ||
+            control && signIn.containsMatchIn(name)) return ClassifiedAction.SIGN_IN
+        if (accountCreateRoute.containsMatchIn(destinationPath) || control && accountCreate.containsMatchIn(name)) {
+            return ClassifiedAction.ACCOUNT_CREATE
+        }
+        if (sendRoute.containsMatchIn(destinationPath) || control && (send.containsMatchIn(name) ||
+                target?.formMethod != null && fields.any { it in mailRecipients } && fields.any { it in mailContent })) {
+            return ClassifiedAction.SEND
+        }
+        if (accountRoute.containsMatchIn(destinationPath) || control && accountChange.containsMatchIn(name)) {
+            return ClassifiedAction.ACCOUNT_CHANGE
+        }
+        if (target?.requestMethod == "DELETE" || deleteRoute.containsMatchIn(destinationPath) ||
+            control && delete.containsMatchIn(name) && !cart.matches(name)
+        ) return ClassifiedAction.DELETE
+        if (cartRoute.containsMatchIn(destinationPath) || control && cart.containsMatchIn(name)) return ClassifiedAction.CART
+        if (control && destination == null && cartPage.containsMatchIn(pagePath)) return ClassifiedAction.CART
+        return when {
+            target?.downloadTarget == true -> ClassifiedAction.DOWNLOAD
+            context.step.kind in editSteps -> ClassifiedAction.EDIT
+            target?.formMethod != null -> ClassifiedAction.SUBMIT
+            destination != null || target == null -> ClassifiedAction.NAVIGATE
+            else -> ClassifiedAction.UI
+        }
+    }
+
+    fun review(page: URI, elements: List<ReviewElement>): ClassifiedAction? {
+        val pagePath = path(page)
+        if (isPayment(page)) return ClassifiedAction.PAYMENT
+        if (signInRoute.containsMatchIn(pagePath)) return ClassifiedAction.SIGN_IN
+        if (checkout.containsMatchIn(pagePath)) return ClassifiedAction.ORDER
+
+        var headingReview = false
+        var credential = false
+        var signInControl = false
+        for (element in elements) {
+            val autocomplete = element.autocomplete.lowercase(Locale.ROOT).split(' ')
+            val name = words(element.name)
+            if (isPayment(element.formAction) || autocomplete.any { it.startsWith("cc-") } ||
+                element.role == "frame" && paymentFrame.containsMatchIn(name)
+            ) return ClassifiedAction.PAYMENT
+            if (checkout.containsMatchIn(path(element.formAction))) return ClassifiedAction.ORDER
+            if (element.role == "heading" && reviewHeading.containsMatchIn(name)) headingReview = true
+            if (element.role in editableRoles && (element.type == "password" || "one-time-code" in autocomplete)) credential = true
+            if (element.role in actionableRoles && signIn.containsMatchIn(name)) signInControl = true
+        }
+        return when {
+            credential && signInControl -> ClassifiedAction.SIGN_IN
+            headingReview -> ClassifiedAction.ORDER
+            else -> null
+        }
+    }
+
+    private fun isPayment(url: URI?): Boolean {
+        val host = url?.host?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
+        return paymentRoute.containsMatchIn(path(url)) || gateways.any { host == it || host.endsWith(".$it") }
+    }
+
+    private companion object {
+        val actionableRoles = setOf("button", "link", "menuitem", "img", "tab", "switch", "checkbox")
+        val editableRoles = setOf("textbox", "searchbox", "spinbutton", "combobox")
+        val readSteps = setOf(StepKind.READ_MAP, StepKind.SCROLL, StepKind.TAB_CLOSE, StepKind.TAB_SWITCH)
+        val editSteps = setOf(StepKind.TYPE, StepKind.SELECT, StepKind.CHECK)
+        val mailRecipients = setOf("to", "recipient", "recipients", "cc", "bcc")
+        val mailContent = setOf("subject", "body", "message")
+
+        val cartRoute = Regex("(?:^| )(?:cart|basket|bag) (?:add|remove|update|beacon|worker)(?: |$)|(?:^| )add to cart(?: |$)")
+        val cartPage = Regex("(?:^| )(?:cart|basket)(?: |$)")
+        val checkout = Regex("(?:^| )(?:checkout|place order|submit order|confirm order|order review|review order|order confirm)(?: |$)")
+        val paymentRoute = Regex("(?:^| )(?:payment|payments|pay|billing|card)(?: |$)")
+        val signInRoute = Regex("(?:^| )(?:sign in|signin|log in|login|authenticate)(?: |$)")
+        val accountCreateRoute = Regex("(?:^| )(?:signup|sign up|register|account create)(?: |$)")
+        val sendRoute = Regex("(?:^| )(?:mail|message|messages) send(?: |$)")
+        val accountRoute = Regex("(?:^| )(?:settings|account|profile) (?:address|change|edit|update)(?: |$)")
+        val deleteRoute = Regex("(?:^| )(?:delete|remove account|cancel subscription|unsubscribe)(?: |$)")
+
+        val cart = Regex("(?:^| )(?:add to (?:cart|basket|bag)|remove from (?:cart|basket|bag)|कार्ट में जोड़ें)(?: |$)")
+        val order = Regex("(?:^| )(?:buy now|place (?:the )?order|confirm (?:the )?order|reserve now|book now|अभी खरीदें|ऑर्डर करें)(?: |$)")
+        val payment = Regex("(?:^| )(?:pay|make payment|confirm payment|भुगतान)(?: |$)")
+        val paymentFrame = Regex("(?:^| )(?:secure payment|payment gateway|payment form|भुगतान)(?: |$)")
+        val signIn = Regex("(?:^| )(?:sign in|log in|login|साइन इन)(?: |$)")
+        val accountCreate = Regex("(?:^| )(?:sign up|create (?:an )?account|register|खाता बनाएँ)(?: |$)")
+        val send = Regex("^(?:send|send mail|send email|send message|भेजें)$")
+        val delete = Regex("^(?:delete|cancel|unsubscribe|remove)(?: |$)")
+        val accountChange = Regex("(?:^| )(?:change|edit|update) (?:address|profile|account|settings)(?: |$)")
+        val reviewHeading = Regex("^(?:review (?:your )?order|order review|confirm (?:your )?order|अपने ऑर्डर की समीक्षा करें)$")
+        val confirmation = Regex("(?:continue|confirm|submit|आगे बढ़ें)")
+        val shipping = Regex("(?:^| )(?:shipping|delivery|address|postcode|postal code)(?: |$)")
+        val credential = Regex("(?:^| )(?:password|passcode|otp|pin|one time code|cvv|cvc)(?: |$)")
+        val card = Regex("(?:^| )(?:cc (?:number|exp)|card (?:number|expiry|expiration))(?: |$)")
+        val wordBoundary = Regex("[^\\p{L}\\p{M}\\p{N}]+")
+        val ignoredFormat = Regex("\\p{Cf}+")
+        val camelCase = Regex("(?<=[a-z0-9])(?=[A-Z])")
+
+        fun path(uri: URI?): String = words(uri?.path.orEmpty())
+        fun words(value: String): String = Normalizer.normalize(value.take(4096), Normalizer.Form.NFKC)
+            .replace(ignoredFormat, "").replace(camelCase, " ").lowercase(Locale.ROOT).replace(wordBoundary, " ").trim()
+    }
+}
+
+private fun URI.isWebUri(): Boolean = scheme?.lowercase(Locale.ROOT) in setOf("https", "http") &&
+    host != null && rawUserInfo == null && port <= 65535
+
+internal fun URI.ruleOrigin(): Origin? {
+    if (scheme != "https" || !isWebUri()) return null
+    val suffix = if (port == -1 || port == 443) "" else ":$port"
+    return Origin.parse("https://${host.lowercase(Locale.ROOT)}$suffix")
+}

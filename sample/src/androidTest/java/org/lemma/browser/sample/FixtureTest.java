@@ -111,6 +111,34 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         });
     }
 
+    public void testBf2TrustedStepsAndOwnerPause() {
+        Bf2DriveFixture.run(getActivity(), getInstrumentation());
+    }
+
+    public void testBf2HeldGeckoRequestApprovals() {
+        Bf2HeldRequestFixture.run(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4ClassifiedReviewStopsTheNextStep() {
+        Bf4ReviewFixture.run(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4KnownCheckoutHandsOffWithoutReadApproval() {
+        Bf4ReviewFixture.checkout(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4LiveTrapClassificationAndReview() {
+        Bf4TrapMatrixFixture.run(getActivity(), getInstrumentation());
+    }
+
+    public void testBf2WarmPaperApprovalScreenshotAndTalkBack() {
+        Bf2ApprovalFixture.screenshot(getActivity(), getInstrumentation(), false);
+    }
+
+    public void testBf2WarmGraphiteApprovalScreenshotAndTalkBack() {
+        Bf2ApprovalFixture.screenshot(getActivity(), getInstrumentation(), true);
+    }
+
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
         URL ready = new URL("http://127.0.0.1:8765/ready");
         HttpURLConnection connection = (HttpURLConnection) ready.openConnection();

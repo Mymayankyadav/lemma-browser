@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent.classify
+
+import org.lemma.browser.agent.ApprovalChoice
+import org.lemma.browser.agent.DriveAudit
+import org.lemma.browser.agent.DriveAuditEvent
+import org.lemma.browser.agent.DriveBrowser
+import org.lemma.browser.agent.DriveGuard
+import org.lemma.browser.agent.DriveHandOff
+import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DrivePolicy
+import org.lemma.browser.agent.DriveScheduler
+import org.lemma.browser.agent.DriveState
+import org.lemma.browser.agent.DriveStep
+import org.lemma.browser.agent.PauseReason
+import org.lemma.browser.agent.StepContext
+import org.lemma.browser.agent.StepKind
+import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.StepResult
+import org.lemma.browser.agent.StepRunner
+import java.net.URI
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+
+data class ReviewPage(val url: URI, val action: ClassifiedAction) {
+    init { require(action.handoff() != null) }
+
+    // A native page read supplies a revocable B12 origin proof.
+    internal var originForAudit: (() -> String?)? = null
+}
+
+internal class IncompleteReview : IllegalStateException("The page map is too limited to finish the review check")
+
+/** Runs one guarded step at a time so a review page cannot be followed by another step in the batch. */
+class ClassifiedStepRunner internal constructor(
+    private val browser: DriveBrowser,
+    policy: DrivePolicy,
+    guard: DriveGuard,
+    private val audit: DriveAudit,
+    private val scheduler: DriveScheduler,
+    private val review: ((StepContext) -> Boolean) -> CompletionStage<ReviewPage?>,
+    private val onState: (DriveState) -> Unit,
+    onBlocked: (StepKind) -> Unit,
+) {
+    private class Batch(val steps: List<DriveStep>) {
+        val result = CompletableFuture<List<StepResult>>()
+        val outcomes = mutableListOf<StepResult>()
+        val current get() = steps[outcomes.size]
+        var checking = false
+        var alreadyApplied = false
+        var timer: AutoCloseable? = null
+    }
+
+    private var reviewState: DriveState? = null
+    private var batch: Batch? = null
+    private val runner = StepRunner(browser, policy, guard, audit, scheduler, { onState(reviewState ?: it) }, onBlocked)
+    val state: DriveState get() = reviewState ?: runner.state
+
+    fun tabs() = runner.tabs()
+    fun decide(id: Long, choice: ApprovalChoice): Boolean = runner.decide(id, choice)
+
+    fun giveBack(): Boolean {
+        if (batch != null) return false
+        val previous = reviewState
+        reviewState = null
+        return runner.giveBack().also { if (!it) reviewState = previous }
+    }
+
+    fun pause(reason: PauseReason) {
+        val priorReview = reviewState
+        val priorRunnerState = runner.state
+        if (reason !in ownerInput) reviewState = null
+        runner.pause(reason)
+        if (priorReview != null && reviewState == null && runner.state === priorRunnerState) onState(runner.state)
+        batch?.takeIf { it.checking }?.let { finishReview(it, StepOutcome.PAUSED) }
+    }
+
+    fun stop() {
+        reviewState = null
+        runner.stop()
+        batch?.takeIf { it.checking }?.let { finishReview(it, StepOutcome.PAUSED) }
+    }
+
+    fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> {
+        require(steps.size in 1..StepRunner.MAX_BATCH)
+        if (batch != null) return CompletableFuture<List<StepResult>>().apply {
+            completeExceptionally(IllegalStateException("A Drive batch is already active"))
+        }
+        val job = Batch(steps.toList())
+        batch = job
+        beginReview(job, beforeFirstStep = true)
+        return job.result
+    }
+
+    private fun next(job: Batch) {
+        if (batch !== job) return
+        val step = job.current
+        runner.run(listOf(step)).whenComplete { outcomes, failure -> scheduler.dispatch {
+            if (batch !== job) return@dispatch
+            if (failure != null) fail(job, failure)
+            else {
+                val outcome = outcomes.single().outcome
+                if (outcome == StepOutcome.APPLIED) {
+                    beginReview(job, beforeFirstStep = false)
+                } else finishStep(job, outcome)
+            }
+        } }
+    }
+
+    private fun beginReview(job: Batch, beforeFirstStep: Boolean) {
+        job.checking = true
+        job.alreadyApplied = !beforeFirstStep
+        inspect(job, scheduler.nowMillis() + REVIEW_WINDOW_MS, beforeFirstStep)
+    }
+
+    private fun inspect(job: Batch, until: Long, beforeFirstStep: Boolean) {
+        if (batch !== job) return
+        if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) {
+            finishReview(job, StepOutcome.PAUSED)
+            return
+        }
+        val remaining = until - scheduler.nowMillis()
+        if (remaining <= 0) {
+            reviewFailed(job)
+            return
+        }
+        job.timer?.close()
+        job.timer = scheduler.after(remaining) { if (batch === job) reviewFailed(job) }
+        val reading = runCatching { review(runner::canRead) }.getOrElse { failure ->
+            CompletableFuture<ReviewPage?>().apply { completeExceptionally(failure) }
+        }
+        reading.whenComplete { evidence, failure -> scheduler.dispatch {
+            if (batch !== job) return@dispatch
+            job.timer?.close()
+            if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) finishReview(job, StepOutcome.PAUSED)
+            else if (failure is IncompleteReview || failure?.cause is IncompleteReview) reviewFailed(job)
+            else if (failure != null) job.timer = scheduler.after(RETRY_MS) { inspect(job, until, beforeFirstStep) }
+            else if (evidence == null && beforeFirstStep) {
+                job.checking = false
+                next(job)
+            } else if (evidence == null) finishStep(job, StepOutcome.APPLIED)
+            else {
+                val handoff = checkNotNull(evidence.action.handoff())
+                val outcome = StepOutcome.YOUR_TURN
+                if (recordCheck(job, evidence, outcome)) {
+                    try {
+                        if (state.mode == DriveMode.DRIVING) {
+                            reviewState = DriveState(DriveMode.YOUR_TURN,
+                                handOff = DriveHandOff(handoff.prompt, handoff.explanation, null))
+                            runner.pause(PauseReason.TAKE_OVER)
+                        }
+                    } finally {
+                        if (batch === job) finishReview(job, outcome)
+                    }
+                }
+            }
+        } }
+    }
+
+    private fun reviewFailed(job: Batch) {
+        if (recordCheck(job, null, StepOutcome.BLOCKED)) {
+            try {
+                runner.pause(PauseReason.TAKE_OVER)
+            } finally {
+                if (batch === job) finishReview(job, StepOutcome.BLOCKED)
+            }
+        }
+    }
+
+    private fun recordCheck(job: Batch, evidence: ReviewPage?, outcome: StepOutcome): Boolean {
+        job.checking = false
+        return try {
+            val kind = if (job.alreadyApplied) StepKind.READ_MAP else job.current.kind
+            audit.record(DriveAuditEvent(kind, browser.tabs().singleOrNull { it.selected }?.id,
+                evidence?.originForAudit?.invoke(), outcome))
+            true
+        } catch (failure: RuntimeException) {
+            try {
+                runner.stop()
+            } finally {
+                if (batch === job) {
+                    if (job.alreadyApplied) finishReview(job, StepOutcome.BLOCKED)
+                    else fail(job, failure)
+                }
+            }
+            false
+        }
+    }
+
+    private fun finishReview(job: Batch, outcome: StepOutcome) {
+        if (outcome == StepOutcome.PAUSED && !job.alreadyApplied && !recordCheck(job, null, outcome)) return
+        // The effect has its own audit record. A later handover or failed check must never invite a retry.
+        val stepOutcome = if (job.alreadyApplied) StepOutcome.APPLIED else outcome
+        finishStep(job, stepOutcome, continueBatch = false)
+    }
+
+    private fun finishStep(job: Batch, outcome: StepOutcome, continueBatch: Boolean = outcome == StepOutcome.APPLIED) {
+        job.timer?.close()
+        job.checking = false
+        job.outcomes += StepResult(job.current.kind, outcome)
+        if (continueBatch && job.outcomes.size < job.steps.size) {
+            job.timer = scheduler.after(0) { next(job) }
+        } else {
+            batch = null
+            job.result.complete(job.outcomes.toList())
+        }
+    }
+
+    private fun fail(job: Batch, failure: Throwable) {
+        job.timer?.close()
+        batch = null
+        job.result.completeExceptionally(failure)
+    }
+
+    private companion object {
+        const val REVIEW_WINDOW_MS = 2500L
+        const val RETRY_MS = 50L
+        val ownerInput = setOf(PauseReason.TOUCH, PauseReason.KEY, PauseReason.KEYBOARD)
+    }
+}

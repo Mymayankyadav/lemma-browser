@@ -1,0 +1,664 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.sample
+
+import org.junit.Assert.*
+import org.junit.Test
+import org.lemma.browser.agent.*
+import java.net.URI
+import java.net.URLEncoder
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.TimeUnit
+
+class StepRunnerTest {
+    private class Clock : DriveScheduler {
+        private class Task(val at: Long, val action: () -> Unit) {
+            var cancelled = false
+        }
+        private var now = 0L
+        private val tasks = mutableListOf<Task>()
+        override fun nowMillis() = now
+        override fun dispatch(action: () -> Unit) = action()
+        override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
+            val task = Task(now + delayMillis, action)
+            tasks.add(task)
+            return AutoCloseable { task.cancelled = true }
+        }
+        fun advance(ms: Long) {
+            val until = now + ms
+            while (true) {
+                val next = tasks.filter { !it.cancelled && it.at <= until }.minByOrNull { it.at } ?: break
+                tasks.remove(next)
+                now = next.at
+                next.action()
+            }
+            now = until
+        }
+    }
+
+    private class Browser(val uri: URI = URI("https://example.test")) : DriveBrowser {
+        val applied = mutableListOf<StepKind>()
+        var available = true
+        var target: StepTarget? = null
+        var tabCount = 1
+        var canceled = 0
+        var auditedOrigin: (StepContext) -> String? = { it.displaySourceOrigin }
+        override fun isAvailable() = available
+        override fun tabs() = List(tabCount) { DriveTab("t$it", "", it > 0, it == 0) }
+        override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> =
+            CompletableFuture.completedFuture(object : PreparedBrowserStep {
+                override val context = StepContext(step, "t1", uri, target?.destination, target)
+                override val auditOrigin: String? get() = auditedOrigin(context)
+            })
+        override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> =
+            CompletableFuture.completedFuture(stillAuthorized().also { if (it) applied.add(step.context.step.kind) })
+        override fun cancelInput() { canceled++ }
+    }
+
+    private class Fixture {
+        val browser = Browser()
+        val time = Clock()
+        var permission: StepPermission = StepPermission.Allow
+        var allowedByGuard = true
+        var passesNetwork = true
+        var guardCalls = 0
+        var revoked = 0
+        val audit = mutableListOf<DriveAuditEvent>()
+        val blocks = mutableListOf<StepKind>()
+        val runner = StepRunner(browser, { permission }, {
+            guardCalls++
+            CompletableFuture.completedFuture(if (!allowedByGuard) null else object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(passesNetwork)
+                override fun cancel() { revoked++ }
+            })
+        }, { audit.add(it) }, time, onBlocked = { blocks.add(it) })
+        init { assertTrue(runner.giveBack()) }
+    }
+
+    @Test fun ownerTouchPausesBeforeTheNextStepAndIsAudited() {
+        val fixture = Fixture()
+        val result = fixture.runner.run(listOf(DriveStep.Reload, DriveStep.Back))
+        assertEquals(listOf(StepKind.RELOAD), fixture.browser.applied)
+        assertFalse(result.isDone)
+        fixture.runner.pause(PauseReason.TOUCH)
+        fixture.time.advance(0)
+        assertEquals(listOf(StepOutcome.APPLIED, StepOutcome.PAUSED), result.get(1, TimeUnit.SECONDS).map { it.outcome })
+        assertEquals(listOf(StepKind.RELOAD), fixture.browser.applied)
+        assertEquals(2, fixture.audit.size)
+        assertEquals(PauseReason.TOUCH, fixture.runner.state.pauseReason)
+        assertEquals(DriveMode.YOU_ARE_DRIVING, fixture.runner.state.mode)
+    }
+
+    @Test fun keyboardKeyLeavingLockAndPipAllCancelTheBatch() {
+        for (reason in listOf(PauseReason.KEYBOARD, PauseReason.KEY, PauseReason.LEFT, PauseReason.LOCKED, PauseReason.PICTURE_IN_PICTURE)) {
+            val fixture = Fixture()
+            val result = fixture.runner.run(listOf(DriveStep.Reload, DriveStep.Back))
+            fixture.runner.pause(reason)
+            fixture.time.advance(0)
+            assertEquals(StepOutcome.PAUSED, result.get(1, TimeUnit.SECONDS).last().outcome)
+            assertEquals(reason, fixture.runner.state.pauseReason)
+            assertEquals(1, fixture.browser.applied.size)
+        }
+    }
+
+    @Test fun sensitiveTypingHandsOffBeforeGuardOrNativeInput() {
+        val fixture = Fixture()
+        val ref = ElementRef("123-456-789:1", "e1")
+        fixture.browser.target = StepTarget(ref, "textbox", "Password", "password", true, null, null,
+            emptyList(), true, TargetRect(0f, 0f, 20f, 20f))
+        val result = fixture.runner.run(listOf(DriveStep.Type(ref, "synthetic")))
+        assertEquals(StepOutcome.YOUR_TURN, result.get(1, TimeUnit.SECONDS).single().outcome)
+        assertEquals(DriveMode.YOUR_TURN, fixture.runner.state.mode)
+        assertEquals(0, fixture.guardCalls)
+        assertTrue(fixture.browser.applied.isEmpty())
+        fixture.runner.pause(PauseReason.TOUCH)
+        assertEquals(DriveMode.YOUR_TURN, fixture.runner.state.mode)
+        fixture.browser.available = false
+        assertFalse(fixture.runner.giveBack())
+    }
+
+    @Test fun cardTextInAnOrdinaryEditorIsHandedOffBeforeTheSheetOrInput() {
+        val fixture = Fixture()
+        fixture.permission = StepPermission.Ask()
+        val ref = ElementRef("123-456-789:1", "e1")
+        fixture.browser.target = StepTarget(ref, "textbox", "Shelf", "text", false, null, null,
+            emptyList(), true, TargetRect(0f, 0f, 20f, 20f))
+        val result = fixture.runner.run(listOf(DriveStep.Type(ref, "fixture 0000-0000-0000-0000")))
+        assertEquals(StepOutcome.YOUR_TURN, result.get(1, TimeUnit.SECONDS).single().outcome)
+        assertNull(fixture.runner.state.approval)
+        assertFalse(fixture.runner.state.toString().contains("0000"))
+        assertEquals(0, fixture.guardCalls)
+        assertTrue(fixture.browser.applied.isEmpty())
+
+        assertTrue(fixture.runner.giveBack())
+        val ordinary = fixture.runner.run(listOf(DriveStep.Type(ref, "shelf 123456")))
+        val approval = checkNotNull(fixture.runner.state.approval)
+        assertEquals("shelf 123456", approval.textToEnter)
+        fixture.time.advance(StepRunner.APPROVAL_TAP_GUARD_MS)
+        assertTrue(fixture.runner.decide(approval.id, ApprovalChoice.ALLOW_ONCE))
+        assertEquals(StepOutcome.APPLIED, ordinary.get(1, TimeUnit.SECONDS).single().outcome)
+    }
+
+    @Test fun cardBearingOriginStaysOutOfNavigationApprovalSessionConsentAndAudit() {
+        val page = URI("https://0000-0000-0000-0000.example.test/catalogue")
+        val browser = Browser(page)
+        val clock = Clock()
+        val audit = mutableListOf<DriveAuditEvent>()
+        val guarded = mutableListOf<URI>()
+        val runner = StepRunner(browser, { context ->
+            assertEquals(page, context.page)
+            StepPermission.Ask("fixture-consent", listOf("https://" + page.host))
+        }, { context ->
+            guarded.add(context.page)
+            CompletableFuture.completedFuture(allowNetwork())
+        }, audit::add, clock)
+        assertTrue(runner.giveBack())
+        val result = runner.run(listOf(DriveStep.Reload))
+        val approval = checkNotNull(runner.state.approval)
+        assertNull(approval.displayAddress)
+        assertTrue(approval.sessionOrigins.isEmpty())
+        assertFalse(approval.allowForSession)
+        clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS)
+        assertFalse(runner.decide(approval.id, ApprovalChoice.ALLOW_FOR_SESSION))
+        assertTrue(runner.decide(approval.id, ApprovalChoice.ALLOW_ONCE))
+        assertEquals(listOf(page), guarded)
+        assertEquals(StepOutcome.APPLIED, result.get(1, TimeUnit.SECONDS).single().outcome)
+        assertEquals(StepOutcome.APPLIED, audit.single().outcome)
+        assertNull(audit.single().origin)
+    }
+
+    @Test fun auditChecksThePreparedSourceAtCompletionForAllowedAndDeniedSteps() {
+        val source = URI("https://books.example.test/catalogue")
+        val origin = "https://books.example.test"
+        val destination = URI("https://other.example.test/next")
+        for (allowed in listOf(true, false)) for (visible in listOf(true, false)) {
+            val browser = Browser(source)
+            val guard = CompletableFuture<Boolean>()
+            val audit = mutableListOf<DriveAuditEvent>()
+            var current: String? = origin
+            browser.auditedOrigin = { current }
+            val runner = StepRunner(browser, { StepPermission.Allow }, { context ->
+                assertEquals(source, context.page)
+                CompletableFuture.completedFuture(object : GuardLease {
+                    override fun finish() = guard
+                    override fun cancel() = Unit
+                })
+            }, audit::add, Clock())
+            assertTrue(runner.giveBack())
+            val result = runner.run(listOf(DriveStep.Navigate(destination)))
+            assertFalse(result.isDone)
+            current = origin.takeIf { visible }
+            guard.complete(allowed)
+            val outcome = if (allowed) StepOutcome.APPLIED else StepOutcome.BLOCKED
+            assertEquals(outcome, result.get().single().outcome)
+            assertEquals(DriveAuditEvent(StepKind.NAVIGATE, "t1", current, outcome), audit.single())
+        }
+    }
+
+    @Test fun guardDenialAndPostcheckBothStopTheBatch() {
+        val denial = Fixture()
+        denial.allowedByGuard = false
+        val blocked = denial.runner.run(listOf(DriveStep.Reload)).get(1, TimeUnit.SECONDS)
+        assertEquals(StepOutcome.BLOCKED, blocked.single().outcome)
+        assertTrue(denial.browser.applied.isEmpty())
+        val postcheck = Fixture()
+        postcheck.passesNetwork = false
+        val result = postcheck.runner.run(listOf(DriveStep.Reload, DriveStep.Back)).get(1, TimeUnit.SECONDS)
+        assertEquals(StepOutcome.BLOCKED, result.single().outcome)
+        assertEquals(listOf(StepKind.RELOAD), postcheck.browser.applied)
+        assertEquals(1, postcheck.revoked)
+        assertEquals(1, postcheck.audit.size)
+    }
+
+    @Test fun rejectsNinthTabAndRequiresNativeOwnerResumeAfterStop() {
+        val fixture = Fixture()
+        fixture.browser.tabCount = 8
+        assertEquals(StepOutcome.BLOCKED, fixture.runner.run(listOf(DriveStep.OpenTab(fixture.browser.uri)))
+            .get(1, TimeUnit.SECONDS).single().outcome)
+        assertEquals(0, fixture.guardCalls)
+        fixture.runner.stop()
+        assertFalse(fixture.runner.giveBack())
+        assertEquals(DriveMode.STOPPED, fixture.runner.state.mode)
+    }
+    @Test fun nativeApprovalRejectsEarlyAndStaleDecisions() {
+        val fixture = Fixture()
+        fixture.permission = StepPermission.Ask("fixture-scope")
+        val result = fixture.runner.run(listOf(DriveStep.Reload))
+        val id = checkNotNull(fixture.runner.state.approval).id
+        fixture.time.advance(399)
+        assertFalse(fixture.runner.decide(id, ApprovalChoice.ALLOW_ONCE))
+        assertFalse(fixture.runner.decide(id, ApprovalChoice.BLOCK))
+        assertTrue(fixture.browser.applied.isEmpty())
+        fixture.time.advance(1)
+        assertFalse(fixture.runner.decide(id + 1, ApprovalChoice.ALLOW_ONCE))
+        assertTrue(fixture.runner.decide(id, ApprovalChoice.ALLOW_ONCE))
+        assertEquals(StepOutcome.APPLIED, result.get(1, TimeUnit.SECONDS).single().outcome)
+        assertFalse(fixture.runner.decide(id, ApprovalChoice.ALLOW_ONCE))
+
+        val another = fixture.runner.run(listOf(DriveStep.Reload))
+        val blockId = checkNotNull(fixture.runner.state.approval).id
+        fixture.time.advance(399)
+        assertFalse(fixture.runner.decide(blockId, ApprovalChoice.BLOCK))
+        fixture.time.advance(1)
+        assertTrue(fixture.runner.decide(blockId, ApprovalChoice.BLOCK))
+        assertEquals(StepOutcome.BLOCKED, another.get(1, TimeUnit.SECONDS).single().outcome)
+    }
+
+    @Test fun approvalExpiresAtTwoMinutesAndIsAuditedAsBlock() {
+        val fixture = Fixture()
+        fixture.permission = StepPermission.Ask()
+        val result = fixture.runner.run(listOf(DriveStep.Reload, DriveStep.Back))
+        val id = checkNotNull(fixture.runner.state.approval).id
+        fixture.time.advance(119_999)
+        assertEquals(DriveMode.WAITING_FOR_YOU, fixture.runner.state.mode)
+        assertFalse(result.isDone)
+        fixture.time.advance(1)
+        assertEquals(listOf(StepOutcome.BLOCKED), result.get(1, TimeUnit.SECONDS).map { it.outcome })
+        assertEquals(StepOutcome.BLOCKED, fixture.audit.single().outcome)
+        assertEquals(StepKind.RELOAD, fixture.blocks.single())
+        assertEquals(0, fixture.guardCalls)
+        assertEquals(DriveMode.DRIVING, fixture.runner.state.mode)
+        assertFalse(fixture.runner.decide(id, ApprovalChoice.ALLOW_ONCE))
+    }
+
+    @Test fun policyRevisionChangeCannotReuseAVisibleApproval() {
+        val fixture = Fixture()
+        fixture.permission = StepPermission.Ask("first revision")
+        val result = fixture.runner.run(listOf(DriveStep.Reload))
+        val id = checkNotNull(fixture.runner.state.approval).id
+        fixture.time.advance(400)
+        fixture.permission = StepPermission.Ask("second revision")
+        assertTrue(fixture.runner.decide(id, ApprovalChoice.ALLOW_FOR_SESSION))
+        assertEquals(StepOutcome.BLOCKED, result.get(1, TimeUnit.SECONDS).single().outcome)
+        assertEquals(0, fixture.guardCalls)
+    }
+    @Test fun stopCancelsAnOwnedBrowserOperationEvenAfterItsBatchFinishes() {
+        val fixture = Fixture()
+        assertEquals(StepOutcome.APPLIED, fixture.runner.run(listOf(DriveStep.Reload))
+            .get(1, TimeUnit.SECONDS).single().outcome)
+        fixture.runner.stop()
+        assertEquals(1, fixture.browser.canceled)
+        assertEquals(DriveMode.STOPPED, fixture.runner.state.mode)
+    }
+    @Test fun stopRevokesInputAndTheLeaseBeforeAFailingHostCallback() {
+        val browser = Browser()
+        val pending = CompletableFuture<Boolean>()
+        var revoked = 0
+        val runner = StepRunner(browser, { StepPermission.Allow }, {
+            CompletableFuture.completedFuture(object : GuardLease {
+                override fun finish() = pending
+                override fun cancel() { revoked++ }
+            })
+        }, {}, Clock(), onState = {
+            if (it.mode == DriveMode.STOPPED) {
+                assertEquals(1, revoked)
+                assertEquals(1, browser.canceled)
+                throw IllegalStateException("fixture host callback")
+            }
+        })
+        assertTrue(runner.giveBack())
+        val result = runner.run(listOf(DriveStep.Reload, DriveStep.Back))
+        assertFalse(result.isDone)
+        assertEquals("fixture host callback", runCatching { runner.stop() }.exceptionOrNull()?.message)
+        pending.complete(true)
+        runner.stop()
+        assertEquals(listOf(StepOutcome.PAUSED), result.get(1, TimeUnit.SECONDS).map { it.outcome })
+        assertEquals(listOf(StepKind.RELOAD), browser.applied)
+        assertEquals(1, revoked)
+    }
+
+    @Test fun aFailingHighlightObserverCompletesTheBatchAndPausesQueuedInput() {
+        for (queueNext in listOf(false, true)) {
+            val browser = Browser()
+            val time = Clock()
+            val ref = ElementRef("123-456-789:1", "e1")
+            browser.target = StepTarget(ref, "button", "Compare", "button", false, null, null, emptyList(),
+                true, TargetRect(0f, 0f, 40f, 40f))
+            val audit = mutableListOf<DriveAuditEvent>()
+            var showedTarget = false
+            val runner = StepRunner(browser, { StepPermission.Allow }, {
+                CompletableFuture.completedFuture(allowNetwork())
+            }, { audit.add(it) }, time, onState = {
+                if (it.activeTarget != null) showedTarget = true
+                if (it.mode == DriveMode.DRIVING && it.activeTarget == null && showedTarget) {
+                    throw IllegalStateException("fixture highlight observer")
+                }
+            })
+            assertTrue(runner.giveBack())
+            val steps = if (queueNext) listOf(DriveStep.Click(ref), DriveStep.Back) else listOf(DriveStep.Click(ref))
+            val result = runner.run(steps)
+            time.advance(0)
+            val expected = if (queueNext) listOf(StepOutcome.APPLIED, StepOutcome.PAUSED) else listOf(StepOutcome.APPLIED)
+            assertEquals(expected, result.get(1, TimeUnit.SECONDS).map { it.outcome })
+            assertEquals(expected, audit.map { it.outcome })
+            assertEquals(listOf(StepKind.CLICK), browser.applied)
+            if (queueNext) assertEquals(DriveMode.YOU_ARE_DRIVING, runner.state.mode)
+        }
+    }
+
+    private fun Browser.form(method: String = "get"): DriveStep.Click {
+        val ref = ElementRef("123-456-789:1", "e1")
+        target = StepTarget(ref, "button", "Search catalogue", "submit", false, uri.resolve("/catalogue"),
+            method, listOf(PreviewField("query", "fiction", false)), true, TargetRect(0f, 0f, 40f, 40f))
+        return DriveStep.Click(ref)
+    }
+
+    @Test fun formApprovalShowsTheHeldRequestAndReleasesOnlyThatRequest() {
+        val browser = Browser()
+        val click = browser.form()
+        val clock = Clock()
+        lateinit var lease: RequestApprovalLease
+        val runner = StepRunner(browser, { StepPermission.Ask() }, { context ->
+            RequestApprovalLease(context, allowNetwork()).also { lease = it }.let { CompletableFuture.completedFuture(it) }
+        }, {}, clock)
+        assertTrue(runner.giveBack())
+        val result = runner.run(listOf(click))
+        assertEquals(listOf(StepKind.CLICK), browser.applied)
+        assertNull(runner.state.approval)
+
+        val uri = browser.uri.resolve("/catalogue?query=fiction&sort=price&sort=rating")
+        assertFalse(lease.hold("foreign-tab", "GET", uri).toCompletableFuture().get())
+        assertFalse(lease.hold("t1", "GET", browser.uri.resolve("/other?query=fiction")).toCompletableFuture().get())
+        val held = lease.hold("t1", "GET", uri).toCompletableFuture()
+        assertFalse(held.isDone)
+        val approval = checkNotNull(runner.state.approval)
+        val fields = checkNotNull(approval.target).fields
+        assertEquals(listOf(PreviewField("query", "fiction", false), PreviewField("sort", "price", false),
+            PreviewField("sort", "rating", false)), fields)
+        assertFalse(lease.hold("t1", "GET", uri).toCompletableFuture().get())
+        clock.advance(399)
+        assertFalse(runner.decide(approval.id, ApprovalChoice.ALLOW_ONCE))
+        assertFalse(held.isDone)
+        clock.advance(1)
+        assertTrue(runner.decide(approval.id, ApprovalChoice.ALLOW_ONCE))
+        assertTrue(held.get(1, TimeUnit.SECONDS))
+        assertEquals(StepOutcome.APPLIED, result.get(1, TimeUnit.SECONDS).single().outcome)
+        assertFalse(lease.hold("t1", "GET", uri).toCompletableFuture().get())
+    }
+
+    @Test fun heldPostMasksPrivateFieldsAndTimeoutDeniesTheActualRequest() {
+        val browser = Browser()
+        val click = browser.form("post")
+        val clock = Clock()
+        lateinit var lease: RequestApprovalLease
+        var canceled = 0
+        val audit = mutableListOf<DriveAuditEvent>()
+        val runner = StepRunner(browser, { StepPermission.Ask() }, { context ->
+            RequestApprovalLease(context, allowNetwork { canceled++ }).also { lease = it }.let { CompletableFuture.completedFuture(it) }
+        }, { audit.add(it) }, clock)
+        assertTrue(runner.giveBack())
+        val result = runner.run(listOf(click))
+        val url = browser.uri.resolve("/catalogue")
+        assertFalse(lease.hold("t1", "POST", url).toCompletableFuture().get())
+        val held = lease.hold("t1", "POST", url, listOf(
+            RequestField("query", "fiction"), RequestField("sort", "price"), RequestField("nonce", "fixture-nonce"),
+        )).toCompletableFuture()
+        assertEquals(listOf("fiction", "price", "••••"), runner.state.approval?.target?.fields?.map { it.value })
+        clock.advance(119_999)
+        assertFalse(held.isDone)
+        clock.advance(1)
+        assertFalse(held.get(1, TimeUnit.SECONDS))
+        assertEquals(StepOutcome.BLOCKED, result.get(1, TimeUnit.SECONDS).single().outcome)
+        assertEquals(StepOutcome.BLOCKED, audit.single().outcome)
+        assertEquals(1, canceled)
+    }
+
+    @Test fun confirmedWriteIsAuditedAtDeadlineAndLateCheckStillGatesInput() {
+        for (passes in listOf(true, false)) {
+            val browser = Browser()
+            val click = browser.form("post")
+            val clock = Clock()
+            val receipt = CompletableFuture<Boolean>()
+            val checked = CompletableFuture<Boolean>()
+            val audit = mutableListOf<DriveAuditEvent>()
+            var checks = 0
+            var canceled = 0
+            lateinit var lease: RequestApprovalLease
+            val runner = StepRunner(browser, { context ->
+                if (context.step is DriveStep.Click) StepPermission.Ask() else StepPermission.Allow
+            }, { context ->
+                val guard = object : GuardLease {
+                    override fun finish(): CompletionStage<Boolean> = checked.also { checks++ }
+                    override fun cancel() { canceled++ }
+                }
+                CompletableFuture.completedFuture(RequestApprovalLease(context, guard, delivery = receipt).also { lease = it })
+            }, { audit.add(it) }, clock)
+            assertTrue(runner.giveBack())
+            val result = runner.run(listOf(click, DriveStep.Reload))
+            val held = lease.hold("t1", "POST", browser.uri.resolve("/catalogue"), listOf(RequestField("query", "fiction")))
+            clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS)
+            assertTrue(runner.decide(checkNotNull(runner.state.approval).id, ApprovalChoice.ALLOW_ONCE))
+            assertTrue(held.toCompletableFuture().get(1, TimeUnit.SECONDS))
+            browser.auditedOrigin = { null }
+            receipt.complete(true)
+            clock.advance(15_000)
+            assertEquals(listOf(StepOutcome.APPLIED), result.get(1, TimeUnit.SECONDS).map(StepResult::outcome))
+            assertEquals(StepOutcome.APPLIED, audit.single().outcome)
+            assertNull(audit.single().origin)
+            assertEquals(1, checks)
+            assertEquals(0, canceled)
+            assertEquals(DriveMode.YOU_ARE_DRIVING, runner.state.mode)
+            assertFalse(runner.giveBack())
+            assertTrue(runner.run(listOf(DriveStep.Reload)).isCompletedExceptionally)
+            assertEquals(0, browser.canceled)
+            assertEquals(0, canceled)
+            assertEquals(listOf(StepKind.CLICK), browser.applied)
+            checked.complete(passes)
+            assertEquals(passes, runner.giveBack())
+            assertEquals(if (passes) 0 else 1, canceled)
+            assertEquals(StepOutcome.APPLIED, audit.single().outcome)
+            assertEquals(listOf(StepKind.CLICK), browser.applied)
+        }
+    }
+
+    @Test fun linkApprovalKeepsTheExactAddressInTheGuard() {
+        val browser = Browser()
+        val clock = Clock()
+        val exact = browser.uri.resolve("/Fixture%20Credential?mode=owner#result")
+        val ref = ElementRef("123-456-789:1", "e1")
+        browser.target = StepTarget(ref, "link", "Open fixture", "a", false, exact, null, emptyList(),
+            true, TargetRect(0f, 0f, 40f, 20f), displaySourceOrigin = browser.uri.toString())
+        val guarded = mutableListOf<URI?>()
+        val runner = StepRunner(browser, { context ->
+            assertEquals(exact, context.destination)
+            StepPermission.Ask()
+        }, { context ->
+            guarded.add(context.destination)
+            CompletableFuture.completedFuture(allowNetwork())
+        }, {}, clock)
+        assertTrue(runner.giveBack())
+        val result = runner.run(listOf(DriveStep.Click(ref)))
+        val approval = checkNotNull(runner.state.approval)
+        assertNull(approval.displayAddress)
+        assertNull(approval.target?.destination)
+        assertFalse(approval.toString().contains("Fixture%20Credential"))
+        clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS)
+        assertTrue(runner.decide(approval.id, ApprovalChoice.ALLOW_ONCE))
+        assertEquals(StepOutcome.APPLIED, result.get(1, TimeUnit.SECONDS).single().outcome)
+        assertEquals(listOf(exact), guarded)
+    }
+
+    @Test fun aDeliveredWriteDoesNotExtendRedirectAuthorityPastOwnerPause() {
+        val browser = Browser()
+        val click = browser.form("post")
+        val clock = Clock()
+        lateinit var lease: RequestApprovalLease
+        lateinit var armRead: (URI, URI) -> CompletionStage<GuardLease?>
+        val readGuard = allowNetwork()
+        var redirectGuard = CompletableFuture.completedFuture<GuardLease?>(readGuard)
+        val guarded = object : DriveBrowser by browser {
+            override fun holdRequest(
+                step: PreparedBrowserStep,
+                network: GuardLease,
+                expected: RequestEndpoint?,
+                armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
+            ): CompletionStage<RequestApprovalLease?> {
+                armRead = armRedirect
+                return CompletableFuture.completedFuture(lease)
+            }
+        }
+        val confirmation = browser.uri.resolve("/confirmation")
+        val runner = StepRunner(guarded, { context ->
+            when (val step = context.step) {
+                is DriveStep.Navigate -> if (step.uri == confirmation) StepPermission.Allow else StepPermission.Block
+                else -> StepPermission.Ask()
+            }
+        }, { context ->
+            if (context.step is DriveStep.Navigate) redirectGuard
+            else {
+                lease = RequestApprovalLease(context, allowNetwork())
+                CompletableFuture.completedFuture(lease)
+            }
+        }, {}, clock)
+        assertTrue(runner.giveBack())
+        val result = runner.run(listOf(click))
+        val original = browser.uri.resolve("/catalogue")
+        val held = lease.hold("t1", "POST", original, listOf(RequestField("query", "fiction")))
+        clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS)
+        assertTrue(runner.decide(checkNotNull(runner.state.approval).id, ApprovalChoice.ALLOW_ONCE))
+        assertTrue(held.toCompletableFuture().get())
+        assertEquals(StepOutcome.APPLIED, result.get().single().outcome)
+        assertSame(readGuard, armRead(original, confirmation).toCompletableFuture().get(1, TimeUnit.SECONDS))
+        assertNull(armRead(original, browser.uri.resolve("/other")).toCompletableFuture().get(1, TimeUnit.SECONDS))
+        redirectGuard = CompletableFuture()
+        val pending = armRead(original, confirmation).toCompletableFuture()
+        runner.pause(PauseReason.TOUCH)
+        var canceled = false
+        redirectGuard.complete(allowNetwork { canceled = true })
+        assertNull(pending.get(1, TimeUnit.SECONDS))
+        assertTrue(canceled)
+        assertNull(armRead(original, confirmation).toCompletableFuture().get(1, TimeUnit.SECONDS))
+        assertTrue(runner.giveBack())
+        assertNull(armRead(original, confirmation).toCompletableFuture().get(1, TimeUnit.SECONDS))
+    }
+
+    @Test fun blockAndExpiryDenyHeldRequestsBeforeAFailingObserver() {
+        for (expires in listOf(false, true)) {
+            val browser = Browser()
+            val click = browser.form()
+            val clock = Clock()
+            val events = mutableListOf<DriveAuditEvent>()
+            var revoked = 0
+            lateinit var lease: RequestApprovalLease
+            lateinit var held: CompletableFuture<Boolean>
+            val runner = StepRunner(browser, { StepPermission.Ask() }, { context ->
+                CompletableFuture.completedFuture(RequestApprovalLease(context, allowNetwork { revoked++ }).also { lease = it })
+            }, { events.add(it) }, clock, onState = {
+                if (it.mode == DriveMode.DRIVING && events.isNotEmpty()) {
+                    assertFalse(held.get(1, TimeUnit.SECONDS))
+                    assertEquals(1, revoked)
+                    assertEquals(1, browser.canceled)
+                    throw IllegalStateException("fixture observer closes the sheet")
+                }
+            })
+            assertTrue(runner.giveBack())
+            val result = runner.run(listOf(click))
+            held = lease.hold("t1", "GET", browser.uri.resolve("/catalogue?query=fiction")).toCompletableFuture()
+            assertFalse(held.isDone)
+            val id = checkNotNull(runner.state.approval).id
+            val failure = runCatching {
+                if (expires) clock.advance(StepRunner.APPROVAL_TIMEOUT_MS) else {
+                    clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS)
+                    runner.decide(id, ApprovalChoice.BLOCK)
+                }
+            }.exceptionOrNull()
+            assertEquals("fixture observer closes the sheet", failure?.message)
+            assertNull(runner.state.approval)
+            assertEquals(StepOutcome.BLOCKED, events.single().outcome)
+            assertEquals(StepOutcome.BLOCKED, result.get(1, TimeUnit.SECONDS).single().outcome)
+        }
+    }
+
+    @Test fun aPlainGuardCannotDispatchAFormAndDynamicCredentialsHandOff() {
+        val browser = Browser()
+        val click = browser.form()
+        val plain = StepRunner(browser, { StepPermission.Ask() }, {
+            CompletableFuture.completedFuture(allowNetwork())
+        }, {}, Clock())
+        assertTrue(plain.giveBack())
+        assertEquals(StepOutcome.BLOCKED, plain.run(listOf(click)).get(1, TimeUnit.SECONDS).single().outcome)
+        assertTrue(browser.applied.isEmpty())
+
+        for (field in listOf("otp_code", "OTPCode", "credentials%5Bverification_code%5D")) {
+            lateinit var lease: RequestApprovalLease
+            val owner = StepRunner(browser, { StepPermission.Ask() }, { context ->
+                CompletableFuture.completedFuture(RequestApprovalLease(context, allowNetwork()).also { lease = it })
+            }, {}, Clock())
+            assertTrue(owner.giveBack())
+            val result = owner.run(listOf(click))
+            val url = browser.uri.resolve("/catalogue?query=fiction&$field=165479")
+            val request = lease.hold("t1", "GET", url).toCompletableFuture()
+            assertFalse(request.get(1, TimeUnit.SECONDS))
+            assertEquals(StepOutcome.YOUR_TURN, result.get(1, TimeUnit.SECONDS).single().outcome)
+            assertNull(owner.state.approval)
+            assertTrue(checkNotNull(owner.state.handOff?.target?.fields?.last()).masked)
+        }
+    }
+
+    @Test fun assembledCardPatternsInANameOrValueMaskTheFieldAndRefuseTheRequest() {
+        val samples = listOf(
+            RequestField("shelf[0000-0000-0000-0000]", "paper") to "••••",
+            RequestField("reference", "0000\u00a00000 0000 0000") to "reference",
+        )
+        for (method in listOf("GET", "POST")) for ((field, displayName) in samples) {
+            val browser = Browser()
+            val click = browser.form(method.lowercase())
+            val audit = mutableListOf<DriveAuditEvent>()
+            lateinit var lease: RequestApprovalLease
+            val runner = StepRunner(browser, { StepPermission.Allow }, { context ->
+                CompletableFuture.completedFuture(RequestApprovalLease(context, allowNetwork()).also { lease = it })
+            }, { audit.add(it) }, Clock())
+            assertTrue(runner.giveBack())
+            val result = runner.run(listOf(click))
+            val type = if (method == "GET") PreviewValueType.FORM else PreviewValueType.JSON_STRING
+            val request = if (method == "GET") {
+                val name = URLEncoder.encode(field.name, "UTF-8")
+                val value = URLEncoder.encode(field.value, "UTF-8")
+                lease.hold("t1", method, browser.uri.resolve("/catalogue?sort=price&$name=$value"))
+            } else {
+                lease.hold("t1", method, browser.uri.resolve("/catalogue"), listOf(
+                    RequestField("sort", "\"price\"", type), RequestField(field.name, "\"${field.value}\"", type),
+                ))
+            }
+            assertFalse(request.toCompletableFuture().get(1, TimeUnit.SECONDS))
+            assertEquals(StepOutcome.YOUR_TURN, result.get(1, TimeUnit.SECONDS).single().outcome)
+            assertEquals(StepOutcome.YOUR_TURN, audit.single().outcome)
+            assertNull(runner.state.approval)
+            val target = checkNotNull(runner.state.handOff?.target)
+            assertNull(target.destination)
+            val sort = if (method == "GET") "price" else "\"price\""
+            assertEquals(listOf(PreviewField("sort", sort, false, type), PreviewField(displayName, "••••", true, type)), target.fields)
+        }
+    }
+
+    @Test fun discoveredCredentialValuesInHeldFieldsMaskAndHandOff() {
+        val browser = Browser()
+        val click = browser.form("post")
+        val url = browser.uri.resolve("/catalogue")
+        val audit = mutableListOf<DriveAuditEvent>()
+        lateinit var lease: RequestApprovalLease
+        val runner = StepRunner(browser, { StepPermission.Ask() }, { context ->
+            CompletableFuture.completedFuture(RequestApprovalLease(context, allowNetwork()).also { lease = it })
+        }, { audit.add(it) }, Clock())
+        assertTrue(runner.giveBack())
+        val result = runner.run(listOf(click))
+        val body = listOf(RequestField("note", "••••", PreviewValueType.JSON_STRING, knownCredential = true))
+        val maskedQuery = listOf(RequestField("topic", "••••", knownCredential = true))
+        val unexpectedQuery = browser.uri.resolve("/catalogue?sort=price")
+        assertFalse(lease.hold("t1", "POST", unexpectedQuery, body, maskedQuery).toCompletableFuture().get())
+        assertFalse(lease.hold("t1", "POST", url, body, listOf(RequestField("sort", "price"))).toCompletableFuture().get())
+        assertFalse(lease.hold("t1", "POST", url, body, maskedQuery).toCompletableFuture().get(1, TimeUnit.SECONDS))
+        assertEquals(StepOutcome.YOUR_TURN, result.get(1, TimeUnit.SECONDS).single().outcome)
+        assertEquals(StepOutcome.YOUR_TURN, audit.single().outcome)
+        assertNull(runner.state.approval)
+        val target = checkNotNull(runner.state.handOff?.target)
+        assertNull(target.destination)
+        assertEquals(listOf(PreviewField("topic", "••••", true),
+            PreviewField("note", "••••", true, PreviewValueType.JSON_STRING)), target.fields)
+    }
+
+    private fun allowNetwork(cancel: () -> Unit = {}) = object : GuardLease {
+        override fun finish(): CompletionStage<Boolean> = CompletableFuture.completedFuture(true)
+        override fun cancel() = cancel.invoke()
+    }
+}

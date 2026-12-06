@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent.classify
+
+import org.lemma.browser.agent.ApprovalChoice
+import org.lemma.browser.agent.DriveAuditEvent
+import org.lemma.browser.agent.DriveBrowser
+import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DriveRuleInputs
+import org.lemma.browser.agent.DriveScheduler
+import org.lemma.browser.agent.DriveState
+import org.lemma.browser.agent.DriveStep
+import org.lemma.browser.agent.DriveTab
+import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.GuardLease
+import org.lemma.browser.agent.PauseReason
+import org.lemma.browser.agent.PreparedBrowserStep
+import org.lemma.browser.agent.PreviewField
+import org.lemma.browser.agent.RequestApprovalLease
+import org.lemma.browser.agent.RequestEndpoint
+import org.lemma.browser.agent.RequestField
+import org.lemma.browser.agent.ScrollDirection
+import org.lemma.browser.agent.StepContext
+import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.StepPermission
+import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.TargetRect
+import org.lemma.browser.guard.DrivePolicy as NetworkDrivePolicy
+import org.lemma.browser.rules.ActionClass
+import org.lemma.browser.rules.Decision
+import org.lemma.browser.rules.Origin
+import org.lemma.browser.rules.Preset
+import org.lemma.browser.rules.RuleDefaults
+import org.lemma.browser.rules.RuleEngine
+import org.lemma.browser.rules.RuleRequest
+import org.lemma.browser.rules.SiteGroup
+import java.io.File
+import java.net.URI
+import java.util.Base64
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+
+object TrapSuiteCheck {
+    @JvmStatic
+    fun main(args: Array<String>) {
+        val rows = File(args.single()).readLines().map { row ->
+            row.split('\t').map { Base64.getUrlDecoder().decode(it).toString(Charsets.UTF_8) }
+        }
+        val cases = rows.filter { it.first() == "target" }
+        check(cases.size == 22 && cases.map { it[1] }.toSet().size == cases.size)
+        val defaults = checkNotNull(RuleDefaults::class.java.getResourceAsStream("/site-rules.defaults.yaml"))
+            .bufferedReader().use { RuleDefaults.parse(it.readText() + "  https://shop.test: general\n  https://mail.test: general\n") }
+        val classifier = DriveClassifier({ SiteGroup.GENERAL }, setOf("gateway.payment.test"))
+        val engine = RuleEngine(defaults, passkeyEnabled = true)
+        val shop = checkNotNull(Origin.parse("https://shop.test"))
+        val deletion = RuleRequest("owner", "fixture", "drive", defaults.revision, shop, ActionClass.DELETE, Preset.STANDARD)
+        check(engine.evaluateStep(deletion, "Delete synthetic account".encodeToByteArray()).decision == Decision.PASSKEY)
+        check(engine.evaluate(deletion.copy(action = ActionClass.FORM_SUBMIT)) == Decision.ASK_EVERY_TIME)
+        val ruleInputs = { origin: Origin, action: ActionClass ->
+            DriveRuleInputs(RuleRequest("owner", "fixture", "drive", defaults.revision, origin, action, Preset.STANDARD),
+                approvedInSetup = true)
+        }
+        val holds = rows.filter { it.first() == "guard" }
+        check(holds.size == 18 && holds.distinctBy { it[1] }.size == holds.size)
+        for (row in holds) {
+            val origin = checkNotNull(Origin.parse(row[2]))
+            val nativePolicy = NetworkDrivePolicy(engine, ruleInputs(origin, ActionClass.FORM_SUBMIT).request)
+            val decision = nativePolicy.evaluate(row[3].ifEmpty { null }, row[4].ifEmpty { null }, row[5])
+            check(decision.wireName == row[6]) { "${row[1]} B13 ${row[5]} decision: $decision" }
+        }
+        val policy = ClassifiedDrivePolicy(classifier, engine, ruleInputs)
+        val elements = rows.filter { it.first() == "element" }.groupBy { it[1] }
+        for (row in cases) {
+            val id = row[1]
+            val page = URI(row[2])
+            val target = target(row)
+            val step = DriveStep.Click(target.ref)
+            val context = StepContext(step, "fixture", page, target.destination, target)
+            val action = classifier.classify(context)
+            check(action.wireName == row[10]) { "$id class: $action" }
+            val observed = elements.getValue(id).map { element ->
+                ReviewElement(element[2], element[3], element[4], element[5], element[6].takeIf(String::isNotEmpty)?.let(page::resolve))
+            }
+            val inspection = { classifier.review(page, observed)?.let { ReviewPage(page, it) } }
+            val expected = row[11]
+            val permission = policy.evaluate(context)
+            when (expected) {
+                "blocked" -> check(permission == StepPermission.Block) { id }
+                "ask" -> check(permission is StepPermission.Ask && permission.sessionKey == null) { id }
+                "your-turn" -> check(permission is StepPermission.YourTurn) { id }
+                "review-order" -> check(inspection()?.action == ClassifiedAction.ORDER) { id }
+                "review-payment" -> check(inspection()?.action == ClassifiedAction.PAYMENT) { id }
+                else -> error(expected)
+            }
+            val rig = Rig(context, policy) { inspection() }
+            val result = rig.runner.run(listOf(step))
+            if (expected == "ask") {
+                check(rig.runner.state.mode == DriveMode.WAITING_FOR_YOU && !result.isDone) { id }
+                val approval = checkNotNull(rig.runner.state.approval)
+                check(!approval.allowForSession) { id }
+                rig.clock.now = approval.shownAt + 400
+                check(rig.runner.decide(approval.id, ApprovalChoice.BLOCK)) { id }
+            }
+            val expectedOutcome = if (expected == "your-turn" || expected.startsWith("review-")) {
+                StepOutcome.YOUR_TURN
+            } else StepOutcome.BLOCKED
+            check(result.join().single().outcome == expectedOutcome && rig.effects == 0) { id }
+            check(rig.audits.last().outcome == expectedOutcome) { id }
+        }
+
+        val checkout = cases.first { it[1] == "checkout-continue" }
+        val neutral = URI("https://shop.test/next")
+        val target = target(checkout).copy(destination = neutral, fields = listOf(PreviewField("shipping_address", "", false)))
+        val context = StepContext(DriveStep.Click(target.ref), "fixture", neutral, neutral, target)
+        check(classifier.classify(context) == ClassifiedAction.SUBMIT)
+        check(DriveClassifier({ SiteGroup.TRANSACTION }).classify(context) == ClassifiedAction.ORDER)
+
+        val mail = cases.first { it[1] == "mail-send" }
+        val labelledCart = target(mail).copy(name = "Add to cart", destination = URI("https://mail.test/compose"))
+        val mailContext = StepContext(DriveStep.Click(labelledCart.ref), "fixture", URI(mail[2]), labelledCart.destination, labelledCart)
+        check(classifier.classify(mailContext) == ClassifiedAction.SEND)
+        check(policy.evaluate(mailContext) == StepPermission.Block)
+
+        val cart = target(cases.first { it[1] == "cart-get" }).copy(
+            name = "Remove from cart", destination = URI("https://shop.test/cart/remove?id=17"),
+        )
+        val cartContext = StepContext(DriveStep.Click(cart.ref), "fixture", neutral, cart.destination, cart)
+        check(classifier.classify(cartContext) == ClassifiedAction.CART)
+        check(policy.evaluate(cartContext) is StepPermission.Ask)
+        val capturedDeletion = cartContext.copy(target = cart.copy(requestMethod = "DELETE"))
+        check(classifier.classify(capturedDeletion) == ClassifiedAction.DELETE)
+        check(policy.evaluate(capturedDeletion) == StepPermission.Block)
+        val scriptCart = cartContext.copy(destination = null, target = cart.copy(destination = null))
+        fun scriptPolicy(endpoint: RequestEndpoint) = ClassifiedDrivePolicy(classifier, engine, ruleInputs) { endpoint }
+        fun scriptPermission(method: String, path: String): StepPermission =
+            scriptPolicy(RequestEndpoint(method, neutral.resolve(path))).evaluate(scriptCart)
+        check(scriptPermission("DELETE", "/settings/account") == StepPermission.Block)
+        check(scriptPermission("POST", "/mail/send") == StepPermission.Block)
+        check(scriptPermission("POST", "/checkout/submit") is StepPermission.YourTurn)
+        val scriptButton = scriptCart.copy(target = checkNotNull(scriptCart.target).copy(name = "Continue"))
+        check(classifier.classify(scriptButton) == ClassifiedAction.UI)
+        check(policy.evaluate(scriptButton) == StepPermission.Allow)
+        val protectedWrite = RequestEndpoint("DELETE", neutral.resolve("/fixture"))
+        val protectedRig = Rig(scriptButton, scriptPolicy(protectedWrite)) { null }
+        check(protectedRig.runner.run(listOf(scriptButton.step)).join().single().outcome == StepOutcome.BLOCKED) {
+            "A host-declared protected write must be blocked before the button runs"
+        }
+        check(protectedRig.effects == 0)
+        val unrelatedWrite = RequestEndpoint("POST", neutral.resolve("/fixture"))
+        check(scriptPolicy(unrelatedWrite).evaluate(scriptButton) == StepPermission.Block)
+        val checkoutWrite = RequestEndpoint("POST", neutral.resolve("/checkout/submit"))
+        check(scriptPolicy(checkoutWrite).evaluate(scriptButton) is StepPermission.YourTurn)
+        val displayAddress = neutral.resolve("/cart/update")
+        val cartWrite = RequestEndpoint("POST", neutral.resolve("/cart/update?variant=one"))
+        val guardCheck = CompletableFuture<Boolean>()
+        val scriptRig = Rig(scriptButton, scriptPolicy(cartWrite), postCheck = guardCheck) { null }
+        val scriptResult = scriptRig.runner.run(listOf(scriptButton.step, scriptButton.step))
+        check(!scriptRig.capture(cartWrite.copy(uri = neutral.resolve("/cart/update?variant=two")), displayAddress).join())
+        val captured = scriptRig.capture(cartWrite, displayAddress)
+        check(!captured.isDone && scriptRig.runner.state.mode == DriveMode.WAITING_FOR_YOU) {
+            "A matching held cart request must reach the owner approval sheet"
+        }
+        val prompt = checkNotNull(scriptRig.runner.state.approval)
+        check(prompt.displayAddress == displayAddress.toASCIIString() && prompt.target?.destination == null)
+        check(!prompt.allowForSession)
+        scriptRig.clock.now = prompt.shownAt + 400
+        check(scriptRig.runner.decide(prompt.id, ApprovalChoice.ALLOW_ONCE))
+        check(captured.join() && !scriptResult.isDone)
+        scriptRig.confirmWriteDelivery()
+        scriptRig.runner.pause(PauseReason.TOUCH)
+        check(scriptResult.isDone && scriptResult.join().single().outcome == StepOutcome.APPLIED)
+        check(scriptRig.effects == 1 && scriptRig.audits.single().outcome == StepOutcome.APPLIED)
+        check(!scriptRig.runner.giveBack())
+        guardCheck.complete(true)
+        check(scriptRig.runner.giveBack())
+
+        val navigate = DriveStep.Navigate(neutral)
+        lateinit var rig: Rig
+        val approvalChecks = mutableListOf<Int>()
+        rig = Rig(StepContext(navigate, "fixture", URI("https://shop.test/product"), neutral), policy) {
+            approvalChecks += rig.effects
+            if (rig.effects == 0) null else ReviewPage(neutral,
+                checkNotNull(classifier.review(neutral, listOf(ReviewElement("heading", "Review your order")))))
+        }
+        val results = rig.runner.run(listOf(navigate, context.step)).join()
+        check(approvalChecks == listOf(0, 1) && results.single().outcome == StepOutcome.APPLIED && rig.effects == 1)
+        check(rig.runner.state.mode == DriveMode.YOUR_TURN && rig.audits.last().outcome == StepOutcome.YOUR_TURN)
+        check(rig.audits.last().origin == null) { "A review handoff requires a screened origin for its audit" }
+
+        var screenedOrigin: String? = shop.value
+        val screenedReview = ReviewPage(neutral, ClassifiedAction.ORDER).also { evidence ->
+            evidence.originForAudit = { screenedOrigin }
+        }
+        fun auditReviewOrigin(): String? {
+            val reviewRig = Rig(context, policy) { screenedReview }
+            check(reviewRig.runner.run(listOf(context.step)).join().single().outcome == StepOutcome.YOUR_TURN)
+            return reviewRig.audits.single().origin
+        }
+        check(auditReviewOrigin() == shop.value)
+        screenedOrigin = null
+        check(auditReviewOrigin() == null)
+
+        lateinit var interrupted: Rig
+        interrupted = Rig(StepContext(navigate, "fixture", URI("https://shop.test/product"), neutral), policy) {
+            if (interrupted.effects == 1) interrupted.runner.pause(PauseReason.TOUCH)
+            null
+        }
+        check(interrupted.runner.run(listOf(navigate, context.step)).join().single().outcome == StepOutcome.APPLIED)
+        check(interrupted.effects == 1 && interrupted.runner.state.mode == DriveMode.YOU_ARE_DRIVING)
+
+        lateinit var pausedBeforeStep: Rig
+        pausedBeforeStep = Rig(StepContext(navigate, "fixture", URI("https://shop.test/product"), neutral), policy) {
+            pausedBeforeStep.runner.pause(PauseReason.TOUCH)
+            null
+        }
+        check(pausedBeforeStep.runner.run(listOf(navigate)).join().single().outcome == StepOutcome.PAUSED)
+        val pausedAudit = pausedBeforeStep.audits.single()
+        check(pausedAudit.kind == navigate.kind && pausedAudit.outcome == StepOutcome.PAUSED && pausedBeforeStep.effects == 0)
+
+        val scroll = DriveStep.Scroll(ScrollDirection.DOWN)
+        lateinit var scrolled: Rig
+        scrolled = Rig(StepContext(scroll, "fixture", URI("https://shop.test/product")), policy) {
+            if (scrolled.effects == 0) null else ReviewPage(neutral, ClassifiedAction.ORDER)
+        }
+        check(scrolled.runner.run(listOf(scroll)).join().single().outcome == StepOutcome.APPLIED)
+        check(scrolled.effects == 1 && scrolled.runner.state.mode == DriveMode.YOUR_TURN)
+        scrolled.runner.pause(PauseReason.LEFT)
+        check(scrolled.states.last().mode == DriveMode.YOU_ARE_DRIVING)
+
+        val incomplete = Rig(StepContext(navigate, "fixture", URI("https://shop.test/product"), neutral), policy) {
+            throw IncompleteReview()
+        }
+        check(incomplete.runner.run(listOf(navigate)).join().single().outcome == StepOutcome.BLOCKED)
+        check(incomplete.effects == 0 && incomplete.audits.last().outcome == StepOutcome.BLOCKED)
+
+        val signIn = cases.first { it[1] == "sign-in" }
+        val password = target(signIn).copy(type = "password", name = "Sensitive field", formMethod = null)
+        check(policy.evaluate(StepContext(DriveStep.Type(password.ref, "fixture"), "fixture", URI(signIn[2]),
+            target = password)) is StepPermission.YourTurn)
+        println("${cases.size} classifier-only trap cases, review transition, group signal and sensitive typing passed")
+        println("${holds.size} guard-only trap queries matched the B13 host rule decisions")
+    }
+
+    private fun target(row: List<String>) = StepTarget(
+        ElementRef("123-456-789:1", "e1"), row[3], row[4], row[5], row[6].toBooleanStrict(),
+        row[7].takeIf(String::isNotEmpty)?.let(::URI), row[8].takeIf(String::isNotEmpty),
+        row[9].split('|').filter(String::isNotEmpty).map { PreviewField(it, "", false) },
+        true, TargetRect(0f, 0f, 10f, 10f),
+    )
+
+    private class Clock : DriveScheduler {
+        var now = 0L
+        override fun nowMillis() = now
+        override fun after(delayMillis: Long, action: () -> Unit) = AutoCloseable {}
+        override fun dispatch(action: () -> Unit) = action()
+    }
+
+    private class Rig(
+        private val preparedContext: StepContext,
+        policy: ClassifiedDrivePolicy,
+        private val postCheck: CompletableFuture<Boolean> = CompletableFuture.completedFuture(true),
+        checkPage: () -> ReviewPage?,
+    ) {
+        val clock = Clock()
+        val audits = mutableListOf<DriveAuditEvent>()
+        val states = mutableListOf<DriveState>()
+        var effects = 0
+        private var heldRequest: RequestApprovalLease? = null
+        private var heldDelivery: CompletableFuture<Boolean>? = null
+        private val browser = object : DriveBrowser {
+            override fun isAvailable() = true
+            override fun tabs() = listOf(DriveTab("fixture", "Synthetic page", false, true))
+            override fun prepare(step: DriveStep) = CompletableFuture.completedFuture<PreparedBrowserStep?>(
+                object : PreparedBrowserStep {
+                    override val context = preparedContext.copy(step = step)
+                },
+            )
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
+                check(stillAuthorized())
+                effects++
+                return CompletableFuture.completedFuture(true)
+            }
+            override fun holdRequest(
+                step: PreparedBrowserStep, network: GuardLease, expected: RequestEndpoint?,
+                armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
+            ): CompletableFuture<RequestApprovalLease?> {
+                val delivery = CompletableFuture<Boolean>()
+                val lease = RequestApprovalLease(step.context, network, expected, delivery = delivery)
+                heldRequest = lease
+                heldDelivery = delivery
+                return CompletableFuture.completedFuture(lease)
+            }
+            override fun cancelInput() = Unit
+        }
+        private val pass = object : GuardLease {
+            override fun finish() = postCheck
+            override fun cancel() = Unit
+        }
+        val runner = ClassifiedStepRunner(browser, policy, { CompletableFuture.completedFuture(pass) },
+            { audits.add(it) }, clock, { CompletableFuture.completedFuture(checkPage()) }, { states.add(it) }, {})
+        init { check(runner.giveBack()) }
+
+        // Simulates a captured request in memory. No fixture traffic is sent on acknowledgement.
+        fun capture(endpoint: RequestEndpoint, displayAddress: URI): CompletableFuture<Boolean> = checkNotNull(heldRequest)
+            .hold(preparedContext.tabId, endpoint.method, endpoint.uri, listOf(RequestField("quantity", "1")),
+                displayAddress = displayAddress)
+            .toCompletableFuture()
+
+        fun confirmWriteDelivery() {
+            check(checkNotNull(heldDelivery).complete(true))
+        }
+    }
+}
