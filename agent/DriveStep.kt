@@ -88,6 +88,8 @@ interface PreparedBrowserStep {
     val context: StepContext
     /** The adapter may withdraw a source origin if the document later identifies it as private. */
     val auditOrigin: String? get() = context.displaySourceOrigin
+    /** Screen the prepared document again after the guard finishes, for the imminent audit row. */
+    fun screenAuditOrigin(): CompletionStage<String?> = CompletableFuture.completedFuture(null)
 }
 
 /** Trusted in-process adapter. Tool calls supply only typed DriveStep values. */
@@ -121,6 +123,8 @@ interface GuardLease {
 
 sealed interface StepPermission {
     data object Allow : StepPermission
+    /** No owner prompt is needed, but only the screened, held request may be sent. */
+    data class AllowRequest(val expectedWrite: RequestEndpoint) : StepPermission
     data object Block : StepPermission
     data class Ask(
         val sessionKey: String? = null,

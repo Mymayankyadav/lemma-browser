@@ -45,12 +45,14 @@ class StepRunnerTest {
         var canceled = 0
         var refusesEditor = false
         var auditedOrigin: (StepContext) -> String? = { it.displaySourceOrigin }
+        var screenOrigin: (StepContext) -> CompletionStage<String?> = { CompletableFuture.completedFuture(auditedOrigin(it)) }
         override fun isAvailable() = available
         override fun tabs() = List(tabCount) { DriveTab("t$it", "", it > 0, it == 0) }
         override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> =
             CompletableFuture.completedFuture(object : PreparedBrowserStep {
                 override val context = StepContext(step, "t1", uri, target?.destination, target)
                 override val auditOrigin: String? get() = auditedOrigin(context)
+                override fun screenAuditOrigin(): CompletionStage<String?> = screenOrigin(context)
             })
         override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> {
             if (refusesEditor && step.context.step is DriveStep.Type) {
@@ -203,16 +205,26 @@ class StepRunnerTest {
         assertNull(audit.single().origin)
     }
 
-    @Test fun auditChecksThePreparedSourceAtCompletionForAllowedAndDeniedSteps() {
+    @Test fun auditRescreensTheSourceAfterThePostCheckInsteadOfUsingItsCachedOrigin() {
         val source = URI("https://books.example.test/catalogue")
         val origin = "https://books.example.test"
-        val destination = URI("https://other.example.test/next")
+        val ref = ElementRef("123-456-789:1", "e1")
         for (allowed in listOf(true, false)) for (visible in listOf(true, false)) {
             val browser = Browser(source)
             val guard = CompletableFuture<Boolean>()
             val audit = mutableListOf<DriveAuditEvent>()
+            val screening = CompletableFuture<Unit>()
+            var screens = 0
             var current: String? = origin
-            browser.auditedOrigin = { current }
+            browser.target = StepTarget(ref, "button", "Inspect catalogue", "button", false, null, null,
+                emptyList(), true, TargetRect(0f, 0f, 20f, 20f), displaySourceOrigin = origin)
+            browser.auditedOrigin = { origin }
+            browser.screenOrigin = {
+                require(guard.isDone)
+                screens++
+                val sampled = current
+                screening.thenApply { sampled }
+            }
             val runner = StepRunner(browser, { StepPermission.Allow }, { context ->
                 assertEquals(source, context.page)
                 CompletableFuture.completedFuture(object : GuardLease {
@@ -221,13 +233,54 @@ class StepRunnerTest {
                 })
             }, audit::add, Clock())
             assertTrue(runner.giveBack())
-            val result = runner.run(listOf(DriveStep.Navigate(destination)))
+            val result = runner.run(listOf(DriveStep.Click(ref)))
             assertFalse(result.isDone)
+            assertTrue(audit.isEmpty())
+            assertEquals(0, screens)
             current = origin.takeIf { visible }
-            guard.complete(allowed)
             val outcome = if (allowed) StepOutcome.APPLIED else StepOutcome.BLOCKED
-            assertEquals(outcome, result.get().single().outcome)
-            assertEquals(DriveAuditEvent(StepKind.NAVIGATE, "t1", current, outcome), audit.single())
+            val auditedResult = result.thenApply {
+                assertEquals(DriveAuditEvent(StepKind.CLICK, "t1", current.takeIf { allowed }, outcome), audit.single())
+                it.single().outcome
+            }
+            guard.complete(allowed)
+            assertEquals(if (allowed) 1 else 0, screens)
+            if (allowed) {
+                assertFalse(result.isDone)
+                assertTrue(audit.isEmpty())
+            }
+            screening.complete(Unit)
+            assertEquals(outcome, auditedResult.get(1, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test fun aFailedOrInterruptedAuditScreenKeepsTheCheckedActionAndNeverPublishesTheCachedOrigin() {
+        for (scenario in listOf("exception", "throw", "deadline", "stop")) {
+            val browser = Browser()
+            val clock = Clock()
+            val screening = CompletableFuture<String?>()
+            val audit = mutableListOf<DriveAuditEvent>()
+            browser.screenOrigin = {
+                if (scenario == "throw") throw IllegalStateException("fixture screen unavailable")
+                screening
+            }
+            val runner = StepRunner(browser, { StepPermission.Allow }, {
+                CompletableFuture.completedFuture(allowNetwork())
+            }, audit::add, clock)
+            assertTrue(runner.giveBack())
+            val steps = if (scenario == "stop") listOf(DriveStep.Reload, DriveStep.Back) else listOf(DriveStep.Reload)
+            val result = runner.run(steps)
+            if (scenario != "throw") assertFalse(result.isDone)
+            when (scenario) {
+                "exception" -> screening.completeExceptionally(IllegalStateException("fixture screen unavailable"))
+                "deadline" -> clock.advance(15_000)
+                "stop" -> runner.stop()
+            }
+            assertEquals(StepOutcome.APPLIED, result.get(1, TimeUnit.SECONDS).single().outcome)
+            screening.complete("https://example.test")
+            assertEquals(listOf(StepKind.RELOAD), browser.applied)
+            assertEquals(DriveAuditEvent(StepKind.RELOAD, "t1", null, StepOutcome.APPLIED), audit.single())
+            if (scenario == "stop") assertEquals(DriveMode.STOPPED, runner.state.mode)
         }
     }
 
@@ -525,6 +578,7 @@ class StepRunnerTest {
         for (method in listOf("POST", "GET")) for (passes in listOf(true, false)) {
             val browser = Browser()
             val click = browser.form(method.lowercase())
+            browser.target = browser.target?.copy(displaySourceOrigin = "https://example.test")
             val clock = Clock()
             val receipt = CompletableFuture<Boolean>()
             val checked = CompletableFuture<Boolean>()
@@ -544,11 +598,10 @@ class StepRunnerTest {
             assertTrue(runner.giveBack())
             val result = runner.run(listOf(click, DriveStep.Reload))
             val destination = browser.uri.resolve(if (method == "GET") "/catalogue?query=fiction" else "/catalogue")
-            val held = lease.hold("t1", method, destination, listOf(RequestField("query", "fiction")))
+            val held = lease.hold("t1", method, destination, listOf(RequestField("query", "fiction")), sourceVisible = true)
             clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS)
             assertTrue(runner.decide(checkNotNull(runner.state.approval).id, ApprovalChoice.ALLOW_ONCE))
             assertTrue(held.toCompletableFuture().get(1, TimeUnit.SECONDS))
-            browser.auditedOrigin = { null }
             receipt.complete(true)
             clock.advance(15_000)
             assertEquals(listOf(StepOutcome.APPLIED), result.get(1, TimeUnit.SECONDS).map(StepResult::outcome))

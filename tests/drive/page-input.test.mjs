@@ -56,7 +56,10 @@ test('a tab input lease locks the live frame set and keeps new documents locked 
 });
 
 test('input proofs reject stale and sensitive targets and distinguish actual browser input from script effects', { timeout: 30_000 }, async t => {
-  const browser = await fixtureBrowser(t, { '/': html }, [...scripts, 'const editorEvents = [];']);
+  const browser = await fixtureBrowser(t, { '/': html }, [...scripts, `
+    const editorEvents = [];
+    globalThis.browser = { dom: { openOrClosedShadowRoot: element => element.shadowRoot } };
+  `]);
   await browser.load('/');
   const call = (operation, options) => browser.evaluate(
     `lemmaPageInput.handle(${JSON.stringify(operation)},${JSON.stringify(options)}, e => editorEvents.push(e))`, true,
@@ -82,11 +85,16 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
     await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x, y, clickCount: 1 });
   }
 
-  const sensitive = await prepare('Sensitive field', 'type');
+  const sensitive = await prepare('Sensitive field', 'type', { text: 'Public catalogue search' });
   assert.equal(sensitive.sensitive, true);
   assert.equal(sensitive.eligible, false);
   assert.equal(await call('input-validate', { ticket: sensitive.ticket }), null);
   assert.equal(JSON.stringify(sensitive).includes('OnlyFixtureKnows'), false);
+  const privateText = await prepare('Shelf', 'type', { text: 'Search for OnlyFixtureKnows' });
+  assert.equal(privateText.sensitive, true);
+  assert.equal(privateText.eligible, false);
+  assert.equal(await call('input-validate', { ticket: privateText.ticket }), null);
+  assert.doesNotMatch(JSON.stringify(privateText), /OnlyFixtureKnows/);
   const stale = await prepare('Activate result', 'click');
   await browser.evaluate("document.querySelector('#click').style.marginLeft = '48px'");
   assert.equal(await call('input-validate', { ticket: stale.ticket }), null);
@@ -104,7 +112,7 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
   assert.equal(requestClick.event, 'request-click');
   assert.ok(Math.abs(requestClick.time - Date.now()) < 5_000);
 
-  const type = await prepare('Shelf', 'type');
+  const type = await prepare('Shelf', 'type', { text: 'Science' });
   const typeTicket = { ticket: type.ticket };
   const typeProof = await call('input-validate', typeTicket);
   assert.equal(await call('input-editor', typeTicket), null);
@@ -122,7 +130,7 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
   await browser.evaluate("document.querySelector('#plain').removeAttribute('autocomplete')");
   assert.equal(await call('input-editor', typeTicket), null);
 
-  const editable = await prepare('Shelf', 'type');
+  const editable = await prepare('Shelf', 'type', { text: 'Gecko fixture text' });
   const editableTicket = { ticket: editable.ticket };
   await tap(await call('input-validate', editableTicket));
   await new Promise(resolve => setTimeout(resolve, 425));
@@ -136,7 +144,7 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
   assert.deepEqual(await call('input-effect', edit), { effective: false });
   assert.deepEqual(await browser.evaluate("[document.querySelector('#plain').value, state.input]"), ['', 0]);
 
-  const switched = await prepare('Switch focused editor', 'type');
+  const switched = await prepare('Switch focused editor', 'type', { text: 'Library' });
   const switchedTicket = { ticket: switched.ticket };
   await tap(await call('input-validate', switchedTicket));
   await new Promise(resolve => setTimeout(resolve, 425));

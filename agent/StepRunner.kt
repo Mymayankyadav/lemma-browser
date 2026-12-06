@@ -38,6 +38,7 @@ class StepRunner(
         var reviewedRequest: StepContext? = null
         var requiresHeldSource = false
         var postCheckPending = false
+        var appliedAndChecked = false
     }
 
     private val sessionApprovals = mutableSetOf<String>()
@@ -191,7 +192,7 @@ class StepRunner(
                 } else {
                     batch.prepared = prepared
                     when (val permission = permission(prepared.context)) {
-                        StepPermission.Allow -> execute(batch, permission)
+                        StepPermission.Allow, is StepPermission.AllowRequest -> execute(batch, permission)
                         StepPermission.Block -> finish(batch, StepOutcome.BLOCKED)
                         is StepPermission.Ask -> {
                             if (prepared.context.target?.formMethod != null || permission.awaitRequest ||
@@ -285,7 +286,12 @@ class StepRunner(
     private fun execute(batch: Batch, approved: StepPermission, remember: Boolean = false) {
         val prepared = batch.prepared ?: return
         val form = prepared.context.target?.formMethod != null
-        val requiresRequest = form || approved is StepPermission.Ask && approved.awaitRequest
+        val expected = when (approved) {
+            is StepPermission.AllowRequest -> approved.expectedWrite
+            is StepPermission.Ask -> approved.expectedWrite
+            else -> null
+        }
+        val requiresRequest = form || approved is StepPermission.AllowRequest || approved is StepPermission.Ask && approved.awaitRequest
         batch.requiresHeldSource = requiresRequest
         fun authorized() = canRun(batch) && batch.prepared === prepared && permission(prepared.context) == approved
         if (!authorized()) {
@@ -295,7 +301,6 @@ class StepRunner(
         val target = prepared.context.target?.forDisplay()
         if (state.activeTarget != target) publish(state.copy(activeTarget = target))
         timeout(batch)
-        val expected = (approved as? StepPermission.Ask)?.expectedWrite
         if (requiresRequest && !form && expected == null) {
             finish(batch, StepOutcome.BLOCKED)
             return
@@ -467,7 +472,16 @@ class StepRunner(
                     handOff(context.copy(target = field), SENSITIVE_HANDOFF)
                 } else if (applied) {
                     if (remember && approved is StepPermission.Ask) approved.sessionKey?.let(sessionApprovals::add)
-                    finish(batch, StepOutcome.APPLIED)
+                    batch.appliedAndChecked = true
+                    try {
+                        prepared.screenAuditOrigin().deliver { origin, failure ->
+                            if (active === batch && batch.prepared === prepared) {
+                                finish(batch, StepOutcome.APPLIED, origin.takeIf { failure == null })
+                            }
+                        }
+                    } catch (_: RuntimeException) {
+                        if (active === batch && batch.prepared === prepared) finish(batch, StepOutcome.APPLIED)
+                    }
                 } else {
                     finish(batch, StepOutcome.FAILED)
                 }
@@ -477,14 +491,17 @@ class StepRunner(
         }
     }
 
-    private fun finish(batch: Batch, completion: StepOutcome) {
+    private fun finish(batch: Batch, result: StepOutcome, screenedOrigin: String? = null) {
         if (active !== batch) return
         val step = batch.step
         val prepared = batch.prepared
         val lease = batch.guard
         val request = lease as? RequestApprovalLease
         val sent = request?.submissionDelivered() == true
-        val outcome = if (sent) StepOutcome.APPLIED else completion
+        val appliedAndChecked = batch.appliedAndChecked
+        // The step deadline can expire while only the optional attribution is pending.
+        val completion = if (appliedAndChecked && result == StepOutcome.FAILED) StepOutcome.APPLIED else result
+        val outcome = if (sent || appliedAndChecked) StepOutcome.APPLIED else completion
         val requiresHeldSource = batch.requiresHeldSource
         batch.prepared = null
         batch.offered = null
@@ -492,12 +509,15 @@ class StepRunner(
         batch.reviewedRequest = null
         batch.requiresHeldSource = false
         batch.guard = null
+        batch.appliedAndChecked = false
         val deadline = batch.deadline
         batch.deadline = null
         active = null
         // Delivery is an irreversible result. A missing or denied post-check
         // ends the batch and keeps Drive paused until a pending check passes.
-        if (sent && completion != StepOutcome.APPLIED && state.mode != DriveMode.STOPPED) uncheckedWrite = request
+        if (sent && completion != StepOutcome.APPLIED && !appliedAndChecked && state.mode != DriveMode.STOPPED) {
+            uncheckedWrite = request
+        }
         val cleared = when {
             state.mode != DriveMode.DRIVING -> null
             uncheckedWrite != null -> {
@@ -515,9 +535,12 @@ class StepRunner(
         }
         runCatching { deadline?.close() }
         try {
-            val origin = if (requiresHeldSource) {
-                prepared?.let { heldSourceOrigin(it, request?.hasVisibleSource() == true) }
-            } else prepared?.auditOrigin
+            val origin = screenedOrigin?.takeIf {
+                val current = if (requiresHeldSource) {
+                    prepared?.let { step -> heldSourceOrigin(step, request?.hasVisibleSource() == true) }
+                } else prepared?.auditOrigin
+                it == current
+            }
             audit.record(DriveAuditEvent(step.kind, prepared?.context?.tabId, origin, outcome))
         } catch (failure: RuntimeException) {
             try {

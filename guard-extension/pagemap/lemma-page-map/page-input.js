@@ -335,6 +335,22 @@ const lemmaPageInput = (() => {
       !pagePrivacy.sensitive(node) && !Array.from(formControls(node)).some(pagePrivacy.sensitive);
   }
 
+  function typingSecrets() {
+    try {
+      return pagePrivacy.canInspectShadows() ? map.redactionSecrets() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function validTypeText(text) {
+    return typeof text === 'string' && text.length > 0 && text.length <= 300 && !/[\x00-\x1f\x7f-\x9f]/.test(text);
+  }
+
+  function privateTypeText(text, secrets) {
+    return !validTypeText(text) || !secrets || pagePrivacy.containsCredential(text, secrets);
+  }
+
   function endpoint(value, base) {
     try {
       const url = new URL(value, base);
@@ -435,7 +451,7 @@ const lemmaPageInput = (() => {
     return id;
   }
 
-  function inspect(item, options) {
+  function inspect(item, options, screenTypeText = false) {
     if (!item) return null;
     const { node, frames } = item;
     if (node.matches(':disabled,[aria-disabled="true"]')) return null;
@@ -445,10 +461,10 @@ const lemmaPageInput = (() => {
     const initial = pagePrivacy.sensitive(node);
     const type = node.matches('input,button') ? node.type : node.localName;
     const role = map.roleOf(node);
-    const secrets = map.redactionSecrets();
-    if (!secrets) return null;
-    const nameOf = map.liveNames(secrets);
-    const submit = submission(node, secrets);
+    const secrets = screenTypeText ? typingSecrets() : map.redactionSecrets();
+    if (!secrets && !screenTypeText) return null;
+    const name = secrets ? map.liveNames(secrets)(node, role, initial) : 'Sensitive field';
+    const submit = secrets ? submission(node, secrets) : null;
     const form = submit?.preview ?? null;
     let eligible = false;
     let choice = null;
@@ -491,11 +507,12 @@ const lemmaPageInput = (() => {
     const destination = node.matches('a[href]') ? endpoint(node.href, node.baseURI) : null;
     if (node.matches('a[href]') && !destination || form && (!form.complete || !form.uri)) eligible = false;
     const sensitive = initial || Boolean(form?.sensitive) ||
-      options.action === 'type' && Array.from(formControls(node)).some(pagePrivacy.sensitive);
-    const displayAddress = pagePrivacy.safeUrl(destination ?? form?.uri ?? location.href, node.baseURI, secrets);
+      options.action === 'type' && Array.from(formControls(node)).some(pagePrivacy.sensitive) ||
+      screenTypeText && privateTypeText(options.text, secrets);
+    const displayAddress = secrets && pagePrivacy.safeUrl(destination ?? form?.uri ?? location.href, node.baseURI, secrets);
     const description = {
-      role, name: nameOf(node, role, initial), type, sensitive, eligible: eligible && !sensitive,
-      destination, displayAddress, displaySource: pagePrivacy.safeUrl(location.origin, null, secrets),
+      role, name, type, sensitive, eligible: eligible && !sensitive,
+      destination, displayAddress, displaySource: secrets && pagePrivacy.safeUrl(location.origin, null, secrets),
       form, rect, view, choice, choiceId: selectedId, already, downloadTarget,
     };
     // These values are compared in the isolated world. The text typed by the owner is never sent.
@@ -635,7 +652,7 @@ const lemmaPageInput = (() => {
     if (operation === 'input-prepare') {
       clear();
       const item = map.currentTarget(options.ref, options.snapshot);
-      const result = inspect(item, options);
+      const result = inspect(item, options, options.action === 'type');
       if (!result) return null;
       preparation = { ticket: ++serial, item, options, proof: result.proof };
       return { ticket: preparation.ticket, ...result.description };
@@ -701,16 +718,17 @@ const lemmaPageInput = (() => {
     if (operation === 'input-commit') {
       if (active.options.action !== 'type' || active.committed) return false;
       active.committed = true;
-      if (typeof options.text !== 'string' || !options.text.length ||
-          options.text.length > 300 || /[\x00-\x1f\x7f-\x9f]/.test(options.text)) return false;
+      if (!validTypeText(options.text)) return false;
       const proof = active.editorProof;
       active.editorProof = null;
       const route = editorRoute(active);
       const gate = nativeEditor();
       if (!route || current?.node !== node || !proof || proof.nonce !== options.nonce || proof.documents !== active.documents ||
-          !gate) return 'sensitive';
-      const canEdit = () => performance.now() < proof.expires ? liveEditorStatus(active) : 'sensitive';
-      const ready = canEdit();
+          !gate || options.text !== active.options.text || performance.now() >= proof.expires) return 'sensitive';
+      // Gecko calls this before dispatch and again after the page's pre-edit handlers.
+      const canEdit = () => performance.now() >= proof.expires || privateTypeText(options.text, typingSecrets()) ?
+        'sensitive' : liveEditorStatus(active);
+      const ready = liveEditorStatus(active);
       if (ready !== true) return ready;
       const doc = pagePrivacy.ownerDocument(node);
       const root = node.getRootNode();

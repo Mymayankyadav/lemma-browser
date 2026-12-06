@@ -61,6 +61,17 @@ class GeckoDriveBrowser(
         private val sourceProof = source.mapper.proofFor(context.displaySourceOrigin)
         override val auditOrigin: String? get() = sourceProof?.origin
         fun revokeAuditOrigin() { sourceProof?.revoke() }
+
+        override fun screenAuditOrigin(): CompletableFuture<String?> {
+            fun sourceIsCurrent() = tabs[source.id] === source && source.navigation == revision && source.uri == context.page
+            val origin = auditOrigin?.takeIf { sourceIsCurrent() } ?: return done(null)
+            return source.mapper.input("origins", JSONObject()).handle { reply, failure ->
+                origin.takeIf {
+                    failure == null && sourceIsCurrent() && auditOrigin == origin &&
+                        reply?.optJSONObject("data")?.opt("source") == true
+                }
+            }
+        }
     }
 
     private inner class Opening(val tab: Tab, val previous: Tab)
@@ -216,6 +227,7 @@ class GeckoDriveBrowser(
         }
         val action = step.kind.name.lowercase(java.util.Locale.ROOT)
         val options = JSONObject().put("action", action).put("snapshot", target.snapshotId).put("ref", target.ref)
+        if (step is DriveStep.Type) options.put("text", step.text)
         if (step is DriveStep.Select) options.put("option", step.option.ref)
         if (step is DriveStep.Check) options.put("checked", step.checked)
         return source.mapper.input("prepare", options).thenApply { answer ->

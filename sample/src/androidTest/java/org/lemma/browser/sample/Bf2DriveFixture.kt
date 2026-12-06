@@ -17,7 +17,9 @@ import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.core.DriveRuntimeFixture
 import org.mozilla.geckoview.WebExtension
+import java.net.HttpURLConnection
 import java.net.URI
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
@@ -46,6 +48,9 @@ internal object Bf2DriveFixture {
         val palette = LemmaTokens.warmPaper
         val downloaded = CompletableFuture<String>()
         val audit = mutableListOf<DriveAuditEvent>()
+        val typeApprovals = mutableListOf<String?>()
+        val sourcePostCheckStarted = CompletableFuture<Unit>()
+        val sourcePostCheck = CompletableFuture<Boolean>()
         instrumentation.onUi {
             view = DriveGeckoView(activity)
             lifecycle = DriveLifecycle(activity, view) { runner.pause(it) }
@@ -60,13 +65,20 @@ internal object Bf2DriveFixture {
                 true
             })
             runner = StepRunner(browser, { context ->
-                if (context.target?.name == "Complete fixture handoff") {
-                    StepPermission.YourTurn("Complete the fixture", "The owner finishes this step.")
-                } else StepPermission.Allow
+                when {
+                    context.target?.name == "Complete fixture handoff" ->
+                        StepPermission.YourTurn("Complete the fixture", "The owner finishes this step.")
+                    context.page.rawQuery == "known-text" && context.step is DriveStep.Type -> StepPermission.Ask()
+                    else -> StepPermission.Allow
+                }
             }, { context ->
                 check(context.page.host == "127.0.0.1" && context.destination?.host in setOf(null, "127.0.0.1"))
                 CompletableFuture.completedFuture(object : GuardLease {
-                    override fun finish() = CompletableFuture.completedFuture(true)
+                    override fun finish(): CompletableFuture<Boolean> {
+                        if (context.target?.name != "Hide source during post-check") return CompletableFuture.completedFuture(true)
+                        sourcePostCheckStarted.complete(Unit)
+                        return sourcePostCheck
+                    }
                     override fun cancel() = Unit
                 })
             }, {
@@ -78,6 +90,9 @@ internal object Bf2DriveFixture {
                     }
                 }
             }, scheduler, onState = {
+                it.approval?.takeIf { approval -> approval.kind == StepKind.TYPE }?.let { approval ->
+                    typeApprovals.add(approval.textToEnter)
+                }
                 chrome.update(it, "Claude", "Catalogue fixture", SystemClock.elapsedRealtime() + 600_000)
             })
             chrome = DriveChrome(activity, palette, scheduler, { runner.pause(PauseReason.TAKE_OVER) },
@@ -282,6 +297,70 @@ internal object Bf2DriveFixture {
             instrumentation.onUi { runner.pause(PauseReason.TAKE_OVER) }
             check(runCatching { listedTitle() }.isFailure)
             check(instrumentation.onUi(runner::giveBack))
+
+            val auditRun = UUID.randomUUID()
+            fun auditFixtureRequest(operation: String, method: String = "GET"): String {
+                val connection = URI("$ROOT/bf2-approval/$operation?run=$auditRun").toURL().openConnection() as HttpURLConnection
+                connection.requestMethod = method
+                connection.connectTimeout = 5_000
+                connection.readTimeout = 5_000
+                return try {
+                    connection.inputStream.bufferedReader().use { it.readText() }
+                } finally {
+                    connection.disconnect()
+                }
+            }
+            check(auditFixtureRequest("hold-confirmation", "POST") == "holding")
+            applied(DriveStep.Navigate(URI("$inputPage?audit-post-check=$auditRun")))
+            applied(DriveStep.Click(ref(snapshot(), "Activate result")))
+            check(audit.last() == DriveAuditEvent(StepKind.CLICK, owner.id, ROOT, StepOutcome.APPLIED))
+            val hideSource = ref(snapshot(), "Hide source during post-check")
+            val priorAuditCount = instrumentation.onUi { audit.size }
+            val hideResult = instrumentation.onUi { runner.run(listOf(DriveStep.Click(hideSource))) }
+            sourcePostCheckStarted.get(7, TimeUnit.SECONDS)
+            check(auditFixtureRequest("release-confirmation", "POST") == "released")
+            await("the page's silent source update") {
+                auditFixtureRequest("observed").lineSequence().any { it == "blocked-confirmation" }
+            }
+            check(instrumentation.onUi { audit.size == priorAuditCount && !hideResult.isDone })
+            sourcePostCheck.complete(true)
+            check(hideResult.get(5, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
+            check(audit.last() == DriveAuditEvent(StepKind.CLICK, owner.id, null, StepOutcome.APPLIED))
+
+            applied(DriveStep.Navigate(URI("$inputPage?known-text")))
+            val beforeTypeApprovals = instrumentation.onUi { typeApprovals.size }
+            val knownShelf = ref(snapshot(), "Shelf")
+            val knownText = instrumentation.onUi { runner.run(listOf(DriveStep.Type(knownShelf, "FixtureKnownText"))) }
+            await("the known text handoff or approval") {
+                knownText.isDone || instrumentation.onUi { runner.state.approval != null }
+            }
+            check(knownText.isDone) { "Known text was offered in an approval" }
+            check(knownText.get(1, TimeUnit.SECONDS).single().outcome == StepOutcome.YOUR_TURN)
+            check(instrumentation.onUi { typeApprovals.size == beforeTypeApprovals && runner.state.approval == null })
+            val afterRefusal = snapshot()
+            check(!target(afterRefusal, "Shelf").getJSONObject("states").getBoolean("filled"))
+            target(afterRefusal, "Known text editor · 0 inputs", text = true)
+            check(instrumentation.onUi(runner::giveBack))
+
+            val ordinaryShelf = ref(snapshot(), "Shelf")
+            val ordinaryText = instrumentation.onUi { runner.run(listOf(DriveStep.Type(ordinaryShelf, "Garden books"))) }
+            await("an ordinary text approval") {
+                ordinaryText.isDone || instrumentation.onUi { runner.state.approval != null }
+            }
+            val approval = instrumentation.onUi { checkNotNull(runner.state.approval) }
+            check(approval.textToEnter == "Garden books")
+            val approved = CompletableFuture<Boolean>()
+            instrumentation.onUi {
+                scheduler.after(StepRunner.APPROVAL_TAP_GUARD_MS) {
+                    approved.complete(runner.decide(approval.id, ApprovalChoice.ALLOW_ONCE))
+                }
+            }
+            check(approved.get(5, TimeUnit.SECONDS))
+            check(ordinaryText.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
+            val afterOrdinaryText = snapshot()
+            check(target(afterOrdinaryText, "Shelf").getJSONObject("states").getBoolean("filled"))
+            target(afterOrdinaryText, "Known text editor · 1 inputs · ordinary text present", text = true)
+            check(instrumentation.onUi { typeApprovals.drop(beforeTypeApprovals) == listOf("Garden books") })
 
             for (action in listOf("failed", "navigate", "download")) {
                 applied(DriveStep.Navigate(URI("$ROOT/bf2-origin.html")))

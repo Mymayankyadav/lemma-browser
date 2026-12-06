@@ -307,8 +307,8 @@ class GeckoEditorTest(unittest.TestCase):
         self.assertTrue(prepared["eligible"], prepared)
         return prepared["ticket"]
 
-    def tap_target(self, name, action):
-        ticket = self.prepare_target(name, action)
+    def tap_target(self, name, action, **options):
+        ticket = self.prepare_target(name, action, **options)
         proof = self.call("input-validate", ticket=ticket)
         self.assertIsNotNone(proof, "the browser should arm the verified gesture")
         left, top, right, bottom = proof["rect"]
@@ -320,8 +320,8 @@ class GeckoEditorTest(unittest.TestCase):
         ]})
         return ticket
 
-    def prove_editor(self, name, selection=None):
-        ticket = self.tap_target(name, "type")
+    def prove_editor(self, name, text, selection=None):
+        ticket = self.tap_target(name, "type", text=text)
         if selection:
             self.execute("""
               const active = document.activeElement.shadowRoot?.activeElement ?? document.activeElement;
@@ -365,7 +365,7 @@ class GeckoEditorTest(unittest.TestCase):
         for query in ("", "?shadow-editors", "?origin-editor"):
             with self.subTest(query=query):
                 self.load("/bf2-input.html" + query)
-                ticket = self.prove_editor("Switch focused editor")
+                ticket = self.prove_editor("Switch focused editor", "Change input kind")
                 self.assertTrue(self.origin_visible)
                 result = self.commit(ticket, "Change input kind")
                 self.assertEqual(self.assert_editors_intact("127.0.0.1" if query == "?origin-editor" else "Seed"),
@@ -381,7 +381,7 @@ class GeckoEditorTest(unittest.TestCase):
             with self.subTest(query=query):
                 self.load("/bf2-input.html" + query)
                 selection = [1, 3, "backward"]
-                ticket = self.prove_editor("Switch focused editor", selection)
+                ticket = self.prove_editor("Switch focused editor", "Legacy change", selection)
                 self.assertEqual(self.commit(ticket, "Legacy change"), "sensitive")
                 self.assertEqual(self.assert_editors_intact(selection=selection), "one-time-code")
                 self.assertEqual(self.execute("return document.querySelector('#editor-result').textContent;"),
@@ -397,7 +397,7 @@ class GeckoEditorTest(unittest.TestCase):
 
     def test_reopened_document_cannot_commit_without_its_capture_boundary(self):
         self.load("/ordinary.html")
-        ticket = self.prove_editor("Plain editor")
+        ticket = self.prove_editor("Plain editor", "Synthetic")
         self.execute("""
           const editor = document.activeElement;
           document.open();
@@ -438,12 +438,12 @@ class GeckoEditorTest(unittest.TestCase):
     def test_reopened_child_fails_its_own_capture_attestation(self):
         self.load("/ordinary.html")
         self.reopen_preserving_document_root(framed=True)
-        ticket = self.prepare_target("Framed editor", "type")
+        ticket = self.prepare_target("Framed editor", "type", text="Synthetic")
         self.assertIsNone(self.call("input-validate", ticket=ticket))
 
     def test_disconnection_revokes_even_when_the_document_reinserts_the_guard(self):
         self.load("/ordinary.html")
-        ticket = self.prove_editor("Plain editor")
+        ticket = self.prove_editor("Plain editor", "Synthetic")
         self.assertTrue(self.execute("""
           const root = document.documentElement;
           const guard = root.firstElementChild;
@@ -471,7 +471,7 @@ class GeckoEditorTest(unittest.TestCase):
                       const root = [...document.querySelectorAll('aside div')].find(el => el.shadowRoot)?.shadowRoot ?? document;
                       root.querySelector('#next-editor').autocomplete = 'one-time-code';
                     """)
-                    ticket = self.prove_editor("Switch focused editor")
+                    ticket = self.prove_editor("Switch focused editor", text)
                     self.assertIs(self.commit(ticket, text), False)
                     self.assert_editors_intact()
 
@@ -479,7 +479,7 @@ class GeckoEditorTest(unittest.TestCase):
         for query in ("?password", "?form", "?otp-name", "?password-name", "?reopen-during", "?reopen-during-legacy-shadow"):
             with self.subTest(query=query):
                 self.load("/reclassify.html" + query)
-                ticket = self.prove_editor("Fixture editor")
+                ticket = self.prove_editor("Fixture editor", "Synthetic")
                 self.assertEqual(self.commit(ticket, "Synthetic"), "sensitive")
                 self.assertEqual(self.execute("""
                   return [window.reclassified, document.querySelector('#original').value,
@@ -501,7 +501,7 @@ class GeckoEditorTest(unittest.TestCase):
             with self.subTest(query=query):
                 self.load("/reclassify.html" + query)
                 selection = [1, 3, "backward"]
-                ticket = self.prove_editor("Fixture editor", selection)
+                ticket = self.prove_editor("Fixture editor", "Synthetic", selection)
                 self.assertEqual(self.commit(ticket, "Synthetic"), "sensitive")
                 self.assertEqual(self.execute("""
                   const editor = document.querySelector('#original');
@@ -516,7 +516,7 @@ class GeckoEditorTest(unittest.TestCase):
             with self.subTest(query=query):
                 self.load("/reclassify.html" + query)
                 selection = [1, 3, "backward"]
-                ticket = self.prove_editor("Fixture editor", selection)
+                ticket = self.prove_editor("Fixture editor", "Synthetic", selection)
                 try:
                     self.assertEqual(self.commit(ticket, "Synthetic"), "sensitive")
                     self.assertEqual(self.execute("""
@@ -549,7 +549,7 @@ class GeckoEditorTest(unittest.TestCase):
             with self.subTest(editor=editor):
                 self.load("/reclassify.html?nested-reopen-before-dispatch-" + editor)
                 selection = [1, 3, "backward"]
-                ticket = self.prove_editor("Fixture editor", selection)
+                ticket = self.prove_editor("Fixture editor", "Synthetic", selection)
                 nonce = str(uuid4())
                 self.assertEqual(self.call("input-prove", ticket=ticket, nonce=nonce), {"ticket": ticket, "nonce": nonce})
                 try:
@@ -570,11 +570,90 @@ class GeckoEditorTest(unittest.TestCase):
                 finally:
                     self.call("input-clear", ticket=ticket)
 
+    def test_known_page_credential_text_prepares_a_sensitivity_refusal(self):
+        self.load("/ordinary.html")
+        snapshot = self.call("read", scope="page")
+        editor = next(entry for entry in snapshot["elements"] if entry["name"] == "Plain editor")
+        self.execute("""
+          const credentials = document.createElement('div');
+          credentials.hidden = true;
+          credentials.innerHTML =
+            '<input type="password" value="FixtureKnownPassword"><input autocomplete="one-time-code" value="730561">';
+          document.body.append(credentials);
+        """)
+        options = {"action": "type", "snapshot": snapshot["id"], "ref": editor["ref"]}
+        for secret in ("FixtureKnownPassword", "730561"):
+            with self.subTest(secret=secret):
+                prepared = self.call("input-prepare", text=f"Search {secret}", **options)
+                self.assertTrue(prepared["sensitive"])
+                self.assertFalse(prepared["eligible"])
+                self.assertNotIn(secret, json.dumps(prepared))
+                self.assertIsNone(self.call("input-validate", ticket=prepared["ticket"]))
+        self.assertTrue(self.call("input-prepare", text="Search catalogue", **options)["eligible"])
+        self.execute("""
+          for (let index = 0; index < 129; index++) {
+            const secret = document.createElement('input');
+            secret.type = 'password';
+            secret.hidden = true;
+            secret.value = 'FixtureSecret-' + index;
+            document.body.append(secret);
+          }
+        """)
+        unavailable = self.call("input-prepare", text="Search catalogue", **options)
+        self.assertTrue(unavailable["sensitive"])
+        self.assertFalse(unavailable["eligible"])
+        self.assertEqual(unavailable["name"], "Sensitive field")
+        self.assertIsNone(unavailable["displaySource"])
+        self.assertEqual(self.execute("return [document.querySelector('[name=SKUValue]').value, window.events];"), ["", []])
+
+    def test_a_newly_known_credential_is_refused_before_any_native_edit_event(self):
+        self.load("/ordinary.html")
+        text = "FixtureValueAtDispatch"
+        ticket = self.prove_editor("Plain editor", text)
+        nonce = str(uuid4())
+        self.assertEqual(self.call("input-prove", ticket=ticket, nonce=nonce), {"ticket": ticket, "nonce": nonce})
+        self.execute("""
+          const credential = document.createElement('input');
+          credential.type = 'password';
+          credential.hidden = true;
+          credential.value = arguments[0];
+          document.body.append(credential);
+        """, text)
+        self.assertEqual(self.commit(ticket, text, nonce), "sensitive")
+        self.assertEqual(self.execute("return [document.activeElement.value, window.events];"), ["", []])
+
+    def test_credentials_introduced_by_pre_edit_handlers_cancel_before_input(self):
+        for event_name, name in (("beforeinput", "Plain editor"), ("textInput", "Shadow editor")):
+            with self.subTest(event=event_name):
+                self.load("/ordinary.html")
+                text = "FixtureValueDuringEdit"
+                self.execute("""
+                  const [type, value] = arguments;
+                  const credential = document.createElement('input');
+                  credential.type = 'password';
+                  credential.hidden = true;
+                  document.body.append(credential);
+                  const target = type === 'beforeinput' ? document.querySelector('[name=SKUValue]') :
+                    document.querySelector('#shadow').shadowRoot;
+                  target.addEventListener(type, event => {
+                    if (!event.isTrusted) return;
+                    credential.value = value;
+                    window.fixtureCredentialAdded = true;
+                    event.stopImmediatePropagation();
+                  }, { capture: true });
+                """, event_name, text)
+                ticket = self.prove_editor(name, text)
+                self.assertEqual(self.commit(ticket, text), "sensitive")
+                self.assertEqual(self.execute("""
+                  const node = document.activeElement.shadowRoot?.activeElement ?? document.activeElement;
+                  return [window.fixtureCredentialAdded, node.value, window.events.filter(([type]) => type === 'input')];
+                """), [True, "", []])
+
     def test_verified_plain_search_textarea_frame_and_shadow_edits_stay_trusted(self):
         for name in ("Plain editor", "Search editor", "Multiline editor", "Framed editor", "Shadow editor"):
             with self.subTest(name=name):
                 self.load("/ordinary.html")
-                ticket = self.prove_editor(name)
+                ticket = self.prove_editor(name, "Verified text")
                 self.assertIs(self.commit(ticket, "Verified text"), True)
                 self.assertEqual(self.call("input-effect", ticket=ticket, text="Verified text"), {"effective": True})
                 self.assertEqual(self.execute("""
