@@ -29,6 +29,7 @@ class PasskeyPrompt private constructor(
         private set
     @Volatile private var retired = false
     private var signed: SignedApproval? = null
+    private var signingRequest: CompletableFuture<SignedApproval?>? = null
     private var timeout: AutoCloseable? = scheduler.after(StepRunner.APPROVAL_TIMEOUT_MS, ::cancel)
 
     fun codeTimeLeftMs(): Long? {
@@ -68,33 +69,43 @@ class PasskeyPrompt private constructor(
     private fun requestSignature() {
         signing = true
         try {
-            authority.requestSignature(summary) { !retired && scheduler.nowMillis() < expiresAtMs }.whenComplete { approval, error ->
+            val request = authority.requestSignature(summary) { !retired && scheduler.nowMillis() < expiresAtMs }
+            if (!retired) signingRequest = request
+            request.whenComplete { approval, error ->
                 scheduler.dispatch {
-                    if (reply.isDone || scheduler.nowMillis() >= expiresAtMs || codeTimeLeftMs() == 0L || error != null) {
+                    if (signingRequest !== request || retired) {
+                        approval?.let { authority.discard(it.frame) }
+                        return@dispatch
+                    }
+                    signingRequest = null
+                    if (approval == null || error != null || scheduler.nowMillis() >= expiresAtMs || codeTimeLeftMs() == 0L) {
                         approval?.let { authority.discard(it.frame) }
                         cancel()
-                    } else if (approval == null) {
-                        cancel()
-                    } else {
-                        signed = approval
-                        complete(PasskeyReply.Signed(approval))
+                        return@dispatch
                     }
+                    signed = approval
+                    complete(PasskeyReply.Signed(approval))
                 }
             }
+            if (retired) request.cancel(false)
         } catch (_: RuntimeException) {
             cancel()
         }
     }
 
     private fun complete(outcome: PasskeyReply) {
-        if (outcome !is PasskeyReply.Signed) {
-            retired = true
-            signing = false
-            timeout?.close()
-            timeout = null
+        if (outcome is PasskeyReply.Signed) {
+            reply.complete(outcome)
+            return
         }
-        if (reply.isDone) return
+        retired = true
+        signing = false
+        timeout?.close()
+        timeout = null
+        val request = signingRequest
+        signingRequest = null
         reply.complete(outcome)
+        request?.cancel(false)
     }
 
     companion object {

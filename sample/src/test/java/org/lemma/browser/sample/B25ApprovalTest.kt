@@ -214,8 +214,61 @@ class B25ApprovalTest {
         assertFalse(reply.isDone)
         clock.advance(1)
         assertEquals(PasskeyReply.Blocked, reply.join())
+        assertTrue(signer.pendingCanceled)
         val approval = signer.completePending()
         assertFalse(authority.verifyWithCurrentPolicy(approval, prompt.summary))
+    }
+
+    @Test fun blockAndYourTurnCancelAnOutstandingNativePrompt() {
+        for ((choice, expected) in listOf(PasskeyChoice.BLOCK to PasskeyReply.Blocked,
+            PasskeyChoice.YOUR_TURN to PasskeyReply.YourTurn)) {
+            val clock = ApprovalClock()
+            val signer = TestApprovalSigner().apply { defer = true }
+            val authority = authority(clock, signer)
+            val step = order("₹320.00")
+            val prompt = openPrompt(step, authority, clock)
+            clock.advance(400)
+            assertTrue(prompt.choose(PasskeyChoice.APPROVE))
+            assertTrue(prompt.choose(choice))
+            assertEquals(expected, prompt.result.toCompletableFuture().join())
+            assertTrue(signer.pendingCanceled)
+            assertFalse(authority.verifyWithCurrentPolicy(signer.completePending(), step))
+        }
+    }
+
+    @Test fun retiringTheSheetWhileTheSystemPromptOpensCancelsTheNewAttempt() {
+        val clock = ApprovalClock()
+        val native = CompletableFuture<ApprovalSignature?>()
+        lateinit var prompt: PasskeyPrompt
+        val authority = ApprovalAuthority({
+            prompt.cancel()
+            native
+        }, { null }, clock = clock, monotonicMillis = clock::nowMillis)
+        prompt = openPrompt(order("₹320.00"), authority, clock)
+        clock.advance(400)
+        assertTrue(prompt.choose(PasskeyChoice.APPROVE))
+        assertEquals(PasskeyReply.Blocked, prompt.result.toCompletableFuture().join())
+        assertTrue(native.isCancelled)
+    }
+
+    @Test fun closingTheSheetBeforeQueuedDeliveryRevokesTheSignedReply() {
+        val clock = ApprovalClock()
+        val queued = ArrayDeque<() -> Unit>()
+        val scheduler = object : DriveScheduler by clock {
+            override fun dispatch(action: () -> Unit) { queued.addLast(action) }
+        }
+        val signer = TestApprovalSigner().apply { defer = true }
+        val authority = authority(clock, signer)
+        val step = order("₹320.00")
+        val prompt = openPrompt(step, authority, scheduler)
+        clock.advance(400)
+        assertTrue(prompt.choose(PasskeyChoice.APPROVE))
+        val approval = signer.completePending()
+        assertFalse(prompt.result.toCompletableFuture().isDone)
+        prompt.cancel()
+        queued.removeFirst().invoke()
+        assertEquals(PasskeyReply.Blocked, prompt.result.toCompletableFuture().join())
+        assertFalse(authority.verifyWithCurrentPolicy(approval, step))
     }
 
     @Test fun removingOrTimingOutTheSheetRetiresAnUnusedSignature() {
@@ -343,6 +396,7 @@ internal class TestApprovalSigner : ApprovalSigner {
     val frames = mutableListOf<ApprovalFrame>()
     var defer = false
     private var pending: CompletableFuture<ApprovalSignature?>? = null
+    val pendingCanceled: Boolean get() = pending?.isCancelled == true
 
     override fun sign(frame: ApprovalFrame): CompletableFuture<ApprovalSignature?> {
         frames.add(frame)
@@ -353,7 +407,8 @@ internal class TestApprovalSigner : ApprovalSigner {
     fun completePending(): SignedApproval {
         val frame = frames.last()
         val signed = signature(frame)
-        check(checkNotNull(pending).complete(signed))
+        val native = checkNotNull(pending)
+        check(native.complete(signed) || native.isCancelled)
         pending = null
         return SignedApproval(frame, signed)
     }

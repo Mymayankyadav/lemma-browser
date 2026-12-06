@@ -150,10 +150,15 @@ internal object B25ApprovalFixture {
             check(chrome.dismissSheet())
             check(!signedAuthority.verifyAndConsume(signed.approval, pendingBack.summary) { requirement(pendingBack.summary) })
 
-            val detaching = offer(pending.summary)
+            val native = CompletableFuture<ApprovalSignature?>()
+            val detaching = offer(pending.summary, ApprovalAuthority({ native }, { key.public }))
             chrome.update(waiting, "Claude", task, 1_800_000L, detaching)
+            scheduler.advance(400)
+            chrome.buttonStartingWith("Fill with passkey").performClick()
+            check(detaching.signing && !native.isDone)
             activity.setContentView(View(activity))
             check(detaching.result.toCompletableFuture().getNow(null) == PasskeyReply.Blocked)
+            check(native.isCancelled)
         }
     }
 

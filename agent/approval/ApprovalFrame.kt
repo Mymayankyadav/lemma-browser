@@ -36,8 +36,9 @@ class ApprovalFrame(val summary: ApprovalSummary, val nonce: String, val issuedA
     companion object { const val LIFETIME_MS = 60_000L }
 }
 
-/** A18 supplies a key with per-use user authentication. A null result means the owner declined. */
+/** A18 supplies per-use authentication. Return a future whose cancellation dismisses its native prompt. */
 fun interface ApprovalSigner {
+    /** A null result means the owner declined. */
     fun sign(frame: ApprovalFrame): CompletionStage<ApprovalSignature?>
 }
 
@@ -95,7 +96,7 @@ class ApprovalAuthority(
     fun requestSignature(summary: ApprovalSummary): CompletionStage<SignedApproval?> = requestSignature(summary) { true }
 
     @Synchronized
-    internal fun requestSignature(summary: ApprovalSummary, stillActive: () -> Boolean): CompletionStage<SignedApproval?> {
+    internal fun requestSignature(summary: ApprovalSummary, stillActive: () -> Boolean): CompletableFuture<SignedApproval?> {
         val now = clock.millis()
         val elapsed = monotonicMillis()
         retireExpired(now, elapsed)
@@ -104,9 +105,17 @@ class ApprovalAuthority(
         if (!stillActive()) return CompletableFuture.completedFuture(null)
         check(issued.putIfAbsent(nonce, Issued(frame, elapsed, stillActive)) == null)
         return try {
-            signer.sign(frame).whenComplete { signature, error ->
+            val native = signer.sign(frame).toCompletableFuture()
+            val reply = native.whenComplete { signature, error ->
                 if (signature == null || error != null) discard(frame)
             }.thenApply { signature -> signature?.let { SignedApproval(frame, it) } }
+            reply.whenComplete { _, _ ->
+                if (reply.isCancelled) {
+                    discard(frame)
+                    native.cancel(false)
+                }
+            }
+            reply
         } catch (failure: RuntimeException) {
             discard(frame)
             throw failure
