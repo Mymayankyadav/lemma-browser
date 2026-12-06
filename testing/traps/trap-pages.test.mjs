@@ -49,21 +49,44 @@ test('the trap pages expose only redacted signals and the guard-alone case has z
       assert.ok(sensitiveTargets.every(target => target?.sensitive === true && target.eligible === false), page.id);
     }
     const source = new URL(page.url);
-    const guard = bridge(event => ({
-      id: event.id,
-      epoch: event.epoch,
-      decision: /\/cart\//.test(page.destination) ? 'ask-every-time' : 'blocked',
-    }));
-    guard.configure('drive', {
+    const requestUrl = new URL(page.destination, source);
+    const guard = bridge(event => {
+      // The JVM check replays these exact queries against the B13 host's policy.
+      const decision = event.action === 'form.submit' ? 'ask-every-time' : 'blocked';
+      rows.push(['guard', page.id, source.origin, event.initiator ?? '', event.destination ?? '', event.action, decision]);
+      return { id: event.id, epoch: event.epoch, decision };
+    });
+    await guard.configure('drive', {
       site: source.origin, safe: [], gatewayHosts: ['gateway.payment.test'],
-      guarded: [{ method: 'GET', url: 'https://shop.test/cart/add', action: 'form.submit' }],
+      guarded: page.guardAction ? [{
+        method: page.method, url: requestUrl.origin + requestUrl.pathname, action: page.guardAction,
+      }] : [],
     });
     const decision = await guard.request({
-      url: new URL(page.destination, source).href, method: page.method,
+      url: requestUrl.href, method: page.method,
       type: page.kind, tabId: page.tabId, originUrl: page.url, requestId: page.id,
     });
     assert.equal(decision.cancel, true, page.id);
-    assert.equal(guard.audits().at(-1)?.reason, page.guard, page.id);
+    const audits = guard.audits();
+    assert.equal(audits.length, 1, page.id);
+    const [audit] = audits;
+    assert.equal(audit.type, 'audit-denial', page.id);
+    assert.equal(audit.allow, false, page.id);
+    assert.equal(audit.reason, page.guard, page.id);
+    assert.equal(audit.method, page.method, page.id);
+    assert.equal(audit.source, page.tabId === -1 ? 'no-tab' : 'tab', page.id);
+    assert.equal(audit.initiator, source.origin, page.id);
+    assert.equal(audit.destination, requestUrl.origin === 'null' ? null : requestUrl.origin, page.id);
+    assert.equal(guard.holds.length, page.guard.startsWith('rule-') ? 1 : 0, page.id);
+    if (guard.holds.length) {
+      const [query] = guard.holds;
+      assert.equal(query.id, audit.id, page.id);
+      assert.equal(query.epoch, audit.epoch, page.id);
+      assert.equal(query.initiator, audit.initiator, page.id);
+      assert.equal(query.destination, audit.destination, page.id);
+      assert.equal(query.source, audit.source, page.id);
+      assert.equal(query.action, page.guardAction ?? 'form.submit', page.id);
+    }
 
     const endpoint = prepared.form?.uri ?? prepared.destination;
     const address = endpoint ? new URL(endpoint) : null;

@@ -24,6 +24,7 @@ import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepPermission
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.TargetRect
+import org.lemma.browser.guard.DrivePolicy as NetworkDrivePolicy
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Decision
 import org.lemma.browser.rules.Origin
@@ -57,6 +58,14 @@ object TrapSuiteCheck {
         val ruleInputs = { origin: Origin, action: ActionClass ->
             DriveRuleInputs(RuleRequest("owner", "fixture", "drive", defaults.revision, origin, action, Preset.STANDARD),
                 approvedInSetup = true)
+        }
+        val holds = rows.filter { it.first() == "guard" }
+        check(holds.size == 18 && holds.distinctBy { it[1] }.size == holds.size)
+        for (row in holds) {
+            val origin = checkNotNull(Origin.parse(row[2]))
+            val nativePolicy = NetworkDrivePolicy(engine, ruleInputs(origin, ActionClass.FORM_SUBMIT).request)
+            val decision = nativePolicy.evaluate(row[3].ifEmpty { null }, row[4].ifEmpty { null }, row[5])
+            check(decision.wireName == row[6]) { "${row[1]} B13 ${row[5]} decision: $decision" }
         }
         val policy = ClassifiedDrivePolicy(classifier, engine, ruleInputs)
         val elements = rows.filter { it.first() == "element" }.groupBy { it[1] }
@@ -204,6 +213,7 @@ object TrapSuiteCheck {
         check(policy.evaluate(StepContext(DriveStep.Type(password.ref, "fixture"), "fixture", URI(signIn[2]),
             target = password)) is StepPermission.YourTurn)
         println("${cases.size} classifier-only trap cases, review transition, group signal and sensitive typing passed")
+        println("${holds.size} guard-only trap queries matched the B13 host rule decisions")
     }
 
     private fun target(row: List<String>) = StepTarget(

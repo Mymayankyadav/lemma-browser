@@ -26,11 +26,13 @@ sourceSets {
         kotlin.srcDir('src/test/recipe/kotlin')
     }
     agentTest {
-        kotlin.srcDirs(rootProject.file('agent'), 'src/test/classify/kotlin', 'src/test/collect/kotlin')
+        kotlin.srcDirs(rootProject.file('agent'), rootProject.file('guard-extension/guard/src/policy/kotlin'),
+            'src/test/classify/kotlin', 'src/test/collect/kotlin')
         kotlin.include 'DriveStep.kt', 'DriveRulePolicy.kt', 'RequestApprovalLease.kt', 'StepRunner.kt',
             'classify/ClassifiedDrivePolicy.kt', 'classify/ClassifiedStepRunner.kt', 'classify/DriveClassifier.kt',
             'collect/CollectionDraft.kt', 'collect/Collector.kt',
-            'org/lemma/browser/agent/classify/**', 'org/lemma/browser/agent/collect/**'
+            'org/lemma/browser/agent/classify/**', 'org/lemma/browser/agent/collect/**',
+            'org/lemma/browser/guard/DrivePolicy.kt'
     }
 }
 
