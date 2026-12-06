@@ -22,7 +22,7 @@ internal data class PaymentPrompt(val site: String, val amount: String?) {
     val text: String get() = "Your turn: pay" + (amount?.let { " $it" } ?: "") + " on $site in your UPI app"
 
     companion object {
-        private val currency = Regex("""(?:₹|INR |USD |EUR |GBP |Rs\. |[$€£])(?:[0-9]{1,10}|[0-9]{1,3}(?:,[0-9]{2,3}){1,4})(?:\.[0-9]{2})?""")
+        private val currency = Regex("""(?:₹|INR |USD |EUR |GBP |Rs\. |[$€£])(?:[0-9]{1,10}|[0-9]{1,3}(?:,[0-9]{2,3}){1,4})(?:\.[0-9]{1,2})?""")
         fun visibleAmount(value: String?) = value?.takeIf { it.length <= 24 && currency.matches(it) }
     }
 }

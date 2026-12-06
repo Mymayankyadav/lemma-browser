@@ -33,6 +33,7 @@ object PaymentLinksCheck {
         }
         check(!PaymentLink.refusedByRunner(DriveStep.Navigate(URI("https://payment-handover.invalid/"))))
         check(PaymentPrompt.visibleAmount("₹2,349") != null)
+        check(PaymentPrompt.visibleAmount("₹20.5") == "₹20.5")
         check(PaymentPrompt.visibleAmount("Rs. 1499") != null)
         check(PaymentPrompt.visibleAmount("PrivateApp ₹2,349") == null)
         checkoutProvenance()

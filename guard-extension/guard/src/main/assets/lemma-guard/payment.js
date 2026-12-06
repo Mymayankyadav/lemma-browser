@@ -8,9 +8,12 @@
   const receiptText = /\b(?:payment (?:successful|completed?|received|confirmed)|paid\s+(?:₹|[$€£]|inr|usd|eur|gbp|rs\.?)[\s\d,.]+\s+(?:via|using|with))\b/i;
   const fieldText = /\b(?:card (?:number|no|holder|expiry|expiration|security code)|(?:credit|debit) card|cc (?:number|name|csc|exp)|cvv|cvc|upi (?:id|pin)|vpa)\b/i;
   const paymentPath = /\/(?:checkout\/pay(?:ment)?|pay|payments?)(?:\/|$)/i;
-  const currency = /(?:₹|[$€£]|(?:INR|USD|EUR|GBP|Rs\.?)[ \u00a0]+)[ \u00a0]*(?:[0-9]{1,3}(?:,[0-9]{2,3})+|[0-9]{1,10})(?:\.[0-9]{2})?(?![0-9]|[.,][0-9])/gi;
+  const currency = /(?:₹|[$€£]|(?:INR|USD|EUR|GBP|Rs\.?)[ \u00a0]+)[ \u00a0]*(?:[0-9]{1,3}(?:,[0-9]{2,3})+|[0-9]{1,10})(?:\.[0-9]{1,2})?(?![0-9]|[.,][0-9])/gi;
   const standaloneCurrency = new RegExp('^' + currency.source + '$', 'i');
-  const otherTotals = /\b(?:balance|sub ?total|discount|refund|savings|shipping|tax|fee)\b/i;
+  const leadingCurrency = new RegExp('^' + currency.source, 'i');
+  const totalLabel = /^(?:amount (?:due|payable)|(?:grand |order )?total(?: due| payable)?|to pay)(?=$|[ \t:])[ \t]*:?[ \t]*/i;
+  const otherTotals = /\b(?:balance|sub ?total|discount|refund|savings|shipping|tax(?:es)?|fees?)\b/i;
+  const transparentColor = /^transparent$|^rgba\([^)]*,\s*0(?:\.0+)?\)$|\/\s*0(?:\.0+)?%?\)$/;
   const label = element => (element.getAttribute('aria-label') || element.innerText ||
     element.getAttribute('alt') || (element.matches('input[type=button], input[type=submit]') ? element.value : '') ||
     '').trim().slice(0, 180);
@@ -132,11 +135,23 @@
     return [...new Set(values)];
   }
 
-  function hasTextFill(style) {
+  function hasAmountText(element, style, bounds) {
     const fill = style.webkitTextFillColor;
     const color = fill && fill !== 'currentcolor' ? fill : style.color;
-    // CSSOM serializes transparent sRGB as rgba() and uses slash alpha for newer colors.
-    return !/^transparent$|^rgba\([^)]*,\s*0(?:\.0+)?\)$|\/\s*0(?:\.0+)?%?\)$/.test(color);
+    if (transparentColor.test(color)) return false;
+    if (!color.startsWith('rgb(') || style.textShadow !== 'none' || parseFloat(style.webkitTextStrokeWidth) > 0) return true;
+    // A solid matching fill hides the glyphs only where it covers their bounds.
+    for (let ancestor = element; ancestor; ancestor = parentElement(ancestor)) {
+      const paint = ancestor === element ? style : getComputedStyle(ancestor);
+      if (paint.display === 'contents' || paint.visibility !== 'visible') continue;
+      if (paint.backgroundImage !== 'none' || paint.appearance !== 'none' || paint.mixBlendMode !== 'normal') return true;
+      if (transparentColor.test(paint.backgroundColor)) continue;
+      if (paint.backgroundColor !== color || paint.backgroundClip !== 'border-box' || paint.borderRadius !== '0px' ||
+          ancestor.getClientRects().length !== 1) return true;
+      const box = ancestor.getBoundingClientRect();
+      return bounds.left < box.left || bounds.right > box.right || bounds.top < box.top || bounds.bottom > box.bottom;
+    }
+    return true;
   }
 
   function renderedLines(root) {
@@ -149,10 +164,11 @@
       const parent = node.parentElement;
       if (!parent || !node.data.trim() || !opaque(parent)) continue;
       const style = getComputedStyle(parent);
-      if (['hidden', 'collapse'].includes(style.visibility) || !hasTextFill(style)) continue;
+      if (['hidden', 'collapse'].includes(style.visibility)) continue;
       range.selectNode(node);
       const bounds = range.getBoundingClientRect();
-      if (bounds.width <= 0 || bounds.height <= 0 || !insideAmountClip(bounds, parent)) continue;
+      if (bounds.width <= 0 || bounds.height <= 0 ||
+          !hasAmountText(parent, style, bounds) || !insideAmountClip(bounds, parent)) continue;
       let block = parent;
       while (block.parentElement && getComputedStyle(block).display.startsWith('inline')) block = block.parentElement;
       if (block === previousBlock) lines[lines.length - 1] += node.data;
@@ -246,16 +262,21 @@
         roots.some(root => paymentText.test(root.textContent.slice(0, 24000))));
       return { payment, amount: null, private: receipt || hiddenPayment, receipt };
     }
-    const shown = frameShown ? roots.filter(root => !hiddenRoots.has(root)).map(renderedLines).join('\n') : '';
-    const totals = shown.match(/^(?:amount (?:due|payable)|(?:grand |order )?total(?: due| payable)?|to pay)[ \t]*:?[ \t]*(?:[^\n]+|\n[^\n]+)/gim) ?? [];
+    const shown = frameShown ? roots.filter(root => !hiddenRoots.has(root)).map(renderedLines).join('\n').split('\n') : [];
+    const totals = shown.flatMap((line, index) => {
+      const prefix = line.match(totalLabel)?.[0];
+      if (!prefix) return [];
+      const value = line.slice(prefix.length) || shown[index + 1];
+      return value && leadingCurrency.test(value) ? [value] : [];
+    });
     const paymentLabels = payButtons.map(element => {
       if (element.localName !== 'input') return renderedLines(element);
-      return hasTextFill(getComputedStyle(element)) && insideAmountClip(element.getBoundingClientRect(), element)
-        ? element.value : '';
+      const bounds = element.getBoundingClientRect();
+      return hasAmountText(element, getComputedStyle(element), bounds) && insideAmountClip(bounds, element) ? element.value : '';
     });
     const amounts = frameShown ? visibleAmounts([...totals, ...paymentLabels].join(' ')) : [];
     if ((checkout || gatewayCheckout) && amounts.length === 0) {
-      const standalone = shown.split('\n').filter((line, index, lines) =>
+      const standalone = shown.filter((line, index, lines) =>
         standaloneCurrency.test(line) && !otherTotals.test(lines[index - 1] ?? ''));
       amounts.push(...visibleAmounts(standalone.join(' ')));
     }

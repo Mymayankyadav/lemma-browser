@@ -233,6 +233,37 @@ test('the displayed amount follows rendered totals and drops ambiguous amounts',
   assert.equal((await scan(page, 9)).ambiguous, true);
 });
 
+test('only a visible payable total is reported alongside accounting lines', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-redirect.html');
+  await page.evaluate(`
+    document.body.innerHTML = '<button>Pay Now</button>' +
+      '<div id="surface" style="background:white"><p id="due" style="color:white">Total due: ₹876</p></div>';
+  `);
+  const hidden = await scan(page);
+  assert.equal(hidden.payment, true);
+  assert.equal(hidden.amount, null);
+
+  await page.evaluate(`document.body.insertAdjacentHTML('beforeend',
+    '<p>Total tax: ₹200</p><p>Total fees</p><p>₹300</p>')`);
+  assert.equal((await scan(page, 2)).amount, null);
+
+  await page.evaluate(`
+    const due = document.querySelector('#due');
+    due.style.color = 'black';
+    due.textContent = 'Total due: ₹20.5 (including tax)';
+  `);
+  assert.equal((await scan(page, 3)).amount, '₹20.5');
+
+  await page.evaluate("document.querySelector('#surface').innerHTML = '<p>Order total:</p><p>₹21.01</p>'");
+  assert.equal((await scan(page, 4)).amount, '₹21.01');
+
+  await page.evaluate("document.querySelector('#surface').textContent = 'Order total: ₹21.01 or USD 1.01'");
+  const ambiguous = await scan(page, 5);
+  assert.equal(ambiguous.amount, null);
+  assert.equal(ambiguous.ambiguous, true);
+});
+
 test('read certification sees transient DOM changes and hidden payment affordances', { timeout: 16000 }, async t => {
   const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
   await page.load('/b24-redirect.html');
