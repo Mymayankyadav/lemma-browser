@@ -5,6 +5,8 @@ import android.app.Instrumentation
 import android.graphics.Color
 import android.os.SystemClock
 import android.test.ActivityInstrumentationTestCase2
+import android.view.KeyEvent
+import org.json.JSONObject
 import org.lemma.browser.agent.DriveGeckoView
 import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.GeckoDriveBrowser
@@ -24,7 +26,49 @@ import kotlin.concurrent.thread
 
 @Suppress("DEPRECATION")
 class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(MainActivity::class.java) {
-    fun testNativeKeysFillAndCaptureMasksTheCode() {
+    fun testNativeKeysFillAndCaptureMasksTheCode() = withFixture("/") { browser, page, field ->
+        val device = instrumentation
+        check(device.ui { SecureFillGeckoFixture.typeSyntheticCode(browser, field) }.toCompletableFuture()
+            .get(20, TimeUnit.SECONDS))
+        val capture = device.ui { browser.read(PageRead(PageScope.VIEWPORT, screenshot = true)) }
+            .get(10, TimeUnit.SECONDS)
+        val result = mappedField(capture.data, "autocomplete", "one-time-code") ?: error("Missing code field")
+        check(result.getJSONObject("states").getBoolean("filled") && result.getString("value") == "••••")
+        check(!capture.data.toString().contains("5937"))
+        val bitmap = checkNotNull(capture.screenshot)
+        try {
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            check(pixels.contains(Color.rgb(108, 108, 108)))
+            check(pixels.none { Color.red(it) > 170 && Color.blue(it) > 170 && Color.green(it) < 60 })
+        } finally {
+            bitmap.recycle()
+        }
+        device.ui { checkNotNull(browser.view.session).loadUri(page.resolve("continuation/5937").toString()) }
+        await { device.ui(browser::needsOwnerAfterSecureFill) }
+        check(device.ui { browser.tabs().single().title } == "Private page")
+        check(runCatching { device.ui { browser.read() }.get(4, TimeUnit.SECONDS) }.isFailure)
+    }
+
+    fun testSameDocumentNavigationReturnsTheKeyboardToTheOwner() = withFixture("/fragment-change") { browser, _, field ->
+        val device = instrumentation
+        check(!device.ui { SecureFillGeckoFixture.typeSyntheticCode(browser, field) }.toCompletableFuture()
+            .get(20, TimeUnit.SECONDS))
+        fun state() = runCatching {
+            device.ui { browser.read(PageRead(PageScope.PAGE)) }.get(4, TimeUnit.SECONDS).data
+        }.getOrNull()
+        await {
+            val code = state()?.let { mappedField(it, "autocomplete", "one-time-code") }
+            code?.getJSONObject("states")?.optBoolean("filled") == true
+        }
+        device.sendKeyDownUpSync(KeyEvent.KEYCODE_X)
+        await {
+            val ownerField = state()?.let { mappedField(it, "name", "Darkroom code") }
+            ownerField?.optJSONObject("states")?.optBoolean("filled") == true
+        }
+    }
+
+    private fun withFixture(path: String, verify: (GeckoDriveBrowser, URI, ElementRef) -> Unit) {
         val owner = activity
         val device = instrumentation
         val html = device.context.assets.open("fill.html").use { it.readBytes() }
@@ -47,7 +91,7 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
                 }
             }
             try {
-                val page = URI("http://127.0.0.1:${server.localPort}/")
+                val page = URI("http://127.0.0.1:${server.localPort}$path")
                 val runtime = device.ui { DriveRuntimeFixture.runtime(owner) }
                 val installed = CompletableFuture<WebExtension>()
                 device.ui {
@@ -65,47 +109,18 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
                     }
                 }
                 try {
-                    val deadline = SystemClock.elapsedRealtime() + 20_000
                     var target: ElementRef? = null
-                    while (target == null && SystemClock.elapsedRealtime() < deadline) {
+                    await {
                         val snapshot = runCatching {
                             device.ui { browser.read(PageRead(PageScope.PAGE)) }.get(4, TimeUnit.SECONDS).data
                         }.getOrNull()
                         if (snapshot != null) {
-                            val entries = snapshot.getJSONArray("elements")
-                            val field = (0 until entries.length()).map(entries::getJSONObject)
-                                .firstOrNull { it.optString("autocomplete") == "one-time-code" }
+                            val field = mappedField(snapshot, "autocomplete", "one-time-code")
                             if (field != null) target = ElementRef(snapshot.getString("id"), field.getString("ref"))
                         }
-                        if (target == null) SystemClock.sleep(50)
+                        target != null
                     }
-                    val field = checkNotNull(target)
-                    check(device.ui { SecureFillGeckoFixture.typeSyntheticCode(browser, field) }.toCompletableFuture()
-                        .get(20, TimeUnit.SECONDS))
-                    val capture = device.ui { browser.read(PageRead(PageScope.VIEWPORT, screenshot = true)) }
-                        .get(10, TimeUnit.SECONDS)
-                    val entries = capture.data.getJSONArray("elements")
-                    val result = (0 until entries.length()).map(entries::getJSONObject)
-                        .first { it.optString("autocomplete") == "one-time-code" }
-                    check(result.getJSONObject("states").getBoolean("filled") && result.getString("value") == "••••")
-                    check(!capture.data.toString().contains("5937"))
-                    val bitmap = checkNotNull(capture.screenshot)
-                    try {
-                        val pixels = IntArray(bitmap.width * bitmap.height)
-                        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-                        check(pixels.contains(Color.rgb(108, 108, 108)))
-                        check(pixels.none { Color.red(it) > 170 && Color.blue(it) > 170 && Color.green(it) < 60 })
-                    } finally {
-                        bitmap.recycle()
-                    }
-                    device.ui { checkNotNull(browser.view.session).loadUri(page.resolve("continuation/5937").toString()) }
-                    val changedBy = SystemClock.elapsedRealtime() + 10_000
-                    while (!device.ui(browser::needsOwnerAfterSecureFill) && SystemClock.elapsedRealtime() < changedBy) {
-                        SystemClock.sleep(50)
-                    }
-                    check(device.ui(browser::needsOwnerAfterSecureFill))
-                    check(device.ui { browser.tabs().single().title } == "Private page")
-                    check(runCatching { device.ui { browser.read() }.get(4, TimeUnit.SECONDS) }.isFailure)
+                    verify(browser, page, checkNotNull(target))
                 } finally {
                     device.ui { browser.close() }
                 }
@@ -114,6 +129,20 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
                 responder.join(3_000)
             }
         }
+    }
+
+    private fun mappedField(page: JSONObject, key: String, value: String): JSONObject? {
+        val entries = page.getJSONArray("elements")
+        return (0 until entries.length()).asSequence().map(entries::getJSONObject).firstOrNull { it.optString(key) == value }
+    }
+
+    private fun await(ready: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 20_000
+        do {
+            if (ready()) return
+            SystemClock.sleep(50)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        error("Timed out waiting for the secure fill fixture")
     }
 
     private fun <T> Instrumentation.ui(block: () -> T): T {

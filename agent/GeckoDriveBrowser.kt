@@ -93,9 +93,12 @@ class GeckoDriveBrowser(
 
         override fun isCurrent() = check("current")
 
-        private fun release() {
+        private fun release(complete: Boolean = false) {
             if (editor === tab.session) editor = null
-            command("clear")
+            // A same-document navigation revokes input but leaves its renderer fence installed.
+            if (tab.mapper.documentEpoch == document && tab.mapper.isReady) {
+                tab.mapper.input("secure-clear", JSONObject().put("ticket", ticket).put("complete", complete))
+            }
         }
 
         override fun typeCode(digits: CodeDigits, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
@@ -120,7 +123,9 @@ class GeckoDriveBrowser(
                 else poll(::allowed) { check("keys-ready") }.thenCompose { ready ->
                     if (ready) type(0) else done(false)
                 }
-            }.whenComplete { _, _ -> release() }
+            }.whenComplete { filled, failure ->
+                release(failure == null && filled == true && runCatching { allowed() }.getOrDefault(false))
+            }
         }
 
         override fun fillPassword(

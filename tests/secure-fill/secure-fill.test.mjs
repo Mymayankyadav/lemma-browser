@@ -52,7 +52,7 @@ async function fixture(t, pages = { '/': html }) {
       await key(Number(digit));
       assert.equal(await op('receipt', { ticket, index: box }), true);
     }
-    assert.equal(await op('clear', { ticket }), true);
+    assert.equal(await op('clear', { ticket, complete: true }), true);
   }
   return { browser, isolated, read, ref, op, key, arm, fillCode };
 }
@@ -75,6 +75,24 @@ test('the opted-in map identifies exact and English/Hindi numeric fields, and 4�
   assert.equal((await op('prepare', await ref('#password'))).boxes, 1);
   assert.equal(await op('prepare', await ref('#ordinary')), null);
   assert.equal(await op('prepare', await ref('#postal')), null);
+});
+
+test('labelled split codes fill through field wrappers in document order', async t => {
+  const labelBoxes = type => Array.from({ length: 6 }, (_, index) =>
+    `<label><span>Digit ${index + 1}</span><input maxlength="1" type="${type}"></label>`).join('');
+  const { browser, fillCode, op, ref, read } = await fixture(t, {
+    '/': `<!doctype html><style>input {width:24px}</style>
+      <fieldset id="mobile"><legend>Verification code</legend>${labelBoxes('tel')}</fieldset>
+      <fieldset id="message"><legend>एक बार का कोड</legend>${labelBoxes('text')}</fieldset>
+      <fieldset id="post"><legend>Postal code</legend>${labelBoxes('tel')}</fieldset>`,
+  });
+  const page = await read();
+  assert.equal(page.elements.filter(entry => entry.name === 'One-time code').length, 12);
+  assert.equal(await op('prepare', await ref('#post input')), null);
+  for (const group of ['mobile', 'message']) {
+    await fillCode(`#${group} label:nth-of-type(3) input`, '593718', true);
+    assert.equal(await browser.evaluate(`Array.from(document.querySelectorAll('#${group} input'), input => input.value).join('')`), '593718');
+  }
 });
 
 test('renames, reparenting, movement and cross-origin frames invalidate the exact field', async t => {
@@ -143,6 +161,22 @@ test('a key redirected after editor validation never reaches another editor', as
   await key(9);
   assert.equal(await op('receipt', { ticket, index: 0 }), false);
   assert.equal(await browser.evaluate("window.keySeen || document.querySelector('#ordinary').value !== ''"), false);
+});
+
+test('clearing a revoked ticket after a same-document change frees the owner keyboard', async t => {
+  const { browser, op, key, ref, arm } = await fixture(t, { '/': html, '/fragment-change': html });
+  await browser.load('/fragment-change');
+  const { ticket } = await op('prepare', await ref('#explicit'));
+  await arm(ticket);
+  assert.equal(await op('digit', { ticket, index: 0, count: 0 }), true);
+  await key(5);
+  assert.equal(await browser.evaluate('location.hash'), '#changed-while-filling');
+  assert.equal(await browser.evaluate("document.activeElement.id"), 'ordinary');
+  await key(6);
+  assert.equal(await browser.evaluate("document.querySelector('#ordinary').value"), '');
+  assert.equal(await op('clear', { ticket }), true);
+  await key(7);
+  assert.equal(await browser.evaluate("document.querySelector('#ordinary').value"), '7');
 });
 
 test('an altered or cleared approved field closes every page-data export', async t => {

@@ -30,6 +30,11 @@
 <script>
   const explicit = document.querySelector('#explicit');
   explicit.addEventListener('input', event => {
-    if (event.isTrusted) document.querySelector('#receipt').textContent = 'Entered ' + explicit.value;
+    if (!event.isTrusted) return;
+    document.querySelector('#receipt').textContent = 'Entered ' + explicit.value;
+    if (location.pathname === '/fragment-change' && explicit.value.length === 1) {
+      history.replaceState(null, '', '#changed-while-filling');
+      document.querySelector('#ordinary').focus({ preventScroll: true });
+    }
   });
 </script>

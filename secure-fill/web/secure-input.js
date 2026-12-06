@@ -57,7 +57,7 @@
       if (chain.some(element => element.inert === true)) return null;
       fields.push({ node, rect, form, chain, previous: node.previousElementSibling, count: 0, mark: JSON.stringify([
         node.getAttributeNames().filter(name => name !== 'value').sort().map(name => [name, node.getAttribute(name)]),
-        lemmaFillFields.words(node), formDetails, rect,
+        lemmaFillFields.words(node), field.label, formDetails, rect,
       ]) });
     }
     return { item, fields, owner, view };
@@ -77,13 +77,17 @@
       }) ? found : null;
   }
 
-  function release() {
+  function release(complete = false) {
     if (!active) return;
     const attempt = active;
-    const completeCode = attempt.kind === 'code' && !attempt.revoked && attempt.pending?.received &&
-      attempt.pending.released && attempt.fields.reduce((sum, field) => sum + field.count, 0) === attempt.expectedDigits &&
-      lemmaFillFields.hasProof() && Boolean(live(attempt));
+    let completeCode = false;
+    try {
+      completeCode = complete && attempt.kind === 'code' && !attempt.revoked && attempt.pending?.received &&
+        attempt.pending.released && attempt.fields.reduce((sum, field) => sum + field.count, 0) === attempt.expectedDigits &&
+        lemmaFillFields.hasProof() && Boolean(live(attempt));
+    } catch { /* Tear down the fence even when a final proof is unavailable. */ }
     active = null;
+    clearTimeout(attempt.deadline);
     attempt.stopWatching?.();
     const retireFence = () => {
       attempt.disarm?.();
@@ -193,6 +197,8 @@
     attempt.expectedDigits = count;
     attempt.token = `${attempt.snapshot}/secure/${attempt.ticket}`;
     attempt.restoreFrames = quarantine(attempt);
+    // Release the local fence even if the native cleanup message cannot reach this document.
+    attempt.deadline = setTimeout(() => { if (active === attempt) release(); }, 70_000);
     attempt.disarm = document.lemmaSecureKeyBoundary.arm((event, path, owner) => {
       if (active !== attempt || attempt.revoked) return false;
       const pending = attempt.pending;
@@ -271,7 +277,7 @@
     const attempt = active;
     if (!attempt || attempt.ticket !== options.ticket) return null;
     if (operation === 'input-secure-clear') {
-      release();
+      release(options.complete === true);
       return true;
     }
     if (attempt.revoked || !live(attempt)) return null;

@@ -27,31 +27,67 @@ const lemmaFillFields = (() => {
 
   function splitBox(node) {
     return node?.localName === 'input' && codeTypes.has(node.type) && node.maxLength === 1 &&
-      (numeric(node) || declaresCode(node)) && !otherCode.test(words(node)) &&
+      !otherCode.test(words(node)) &&
       !pagePrivacy.declaredAutocomplete(node).some(token => token.startsWith('cc-') || token.endsWith('-password'));
   }
 
-  function group(node) {
-    if (!splitBox(node)) return null;
-    let first = node;
+  function boxWithin(element) {
+    if (!element || !element.matches('input,label,div,span')) return null;
+    const pending = [element];
+    let box = null;
+    let inspected = 0;
+    while (pending.length) {
+      const child = pending.pop();
+      if (child.matches('input,select,textarea,button,[contenteditable]')) {
+        if (box || !splitBox(child)) return null;
+        box = child;
+      }
+      if (++inspected + pending.length + child.childElementCount > 16) return null;
+      pending.push(...child.children);
+    }
+    return box;
+  }
+
+  function siblingsInForm(node, item) {
+    const inForm = element => {
+      const box = boxWithin(element);
+      return box?.form === node.form ? box : null;
+    };
+    let first = item;
     let inspected = 1;
-    while (splitBox(first.previousElementSibling) && first.previousElementSibling.form === node.form) {
+    while (inForm(first.previousElementSibling)) {
       if (++inspected > 8) return null;
       first = first.previousElementSibling;
     }
     const siblings = [];
-    for (let box = first; splitBox(box) && box.form === node.form; box = box.nextElementSibling) {
+    for (let sibling = first, box; (box = inForm(sibling)); sibling = sibling.nextElementSibling) {
       siblings.push(box);
       if (siblings.length > 8) return null;
     }
-    return siblings.length >= 4 ? siblings : null;
+    if (siblings.length < 4) return null;
+    const container = item.parentElement;
+    const legend = container?.localName === 'fieldset' ? container.querySelector(':scope > legend')?.textContent : '';
+    const label = container ? words(container) + ' ' + pagePrivacy.plain(legend) : '';
+    if (otherCode.test(label)) return null;
+    const hasCodeLabel = codeLabel.test(label) || siblings.some(box => declaresCode(box) || codeLabel.test(words(box)));
+    return hasCodeLabel || siblings.every(numeric) ? { nodes: siblings, label } : null;
+  }
+
+  function group(node) {
+    if (!splitBox(node)) return null;
+    let item = node;
+    for (let depth = 0; depth <= 2 && boxWithin(item) === node; depth++, item = item.parentElement) {
+      const siblings = siblingsInForm(node, item);
+      if (siblings) return siblings;
+    }
+    return null;
   }
 
   function find(node) {
     if (node.localName !== 'input') return null;
     const tokens = pagePrivacy.declaredAutocomplete(node);
     const siblings = group(node);
-    if (siblings) return { kind: 'code', nodes: siblings };
+    if (siblings) return { kind: 'code', ...siblings };
     if (codeTypes.has(node.type) && declaresCode(node)) return { kind: 'code', nodes: [node] };
     if (node.type === 'password' || tokens.includes('current-password') || tokens.includes('new-password')) {
       return { kind: 'password', nodes: [node] };
