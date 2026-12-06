@@ -93,3 +93,21 @@ Locally available verification for this round:
 
 Nothing left in this round's implementation. Device confirmation remains
 with `full-e2e`; the previously recorded Harden gaps retain Control's disposition.
+
+## Native message replies on API 35
+
+On `f972367`, the owner regained focus, then the test timed out waiting for
+the Drive POST. The GET that serves its script first needs a native audit
+receipt. GeckoView 145 passes a one-shot delegate reply directly to its JNI
+callback, which accepts a `GeckoBundle` for a JavaScript object. Returning a
+`JSONObject` loses the reply and the listener cancels the GET at its deadline.
+The B4 spike encountered the same transport behavior on device.
+[Failed instrumentation](https://github.com/Mymayankyadav/lemma-browser/actions/runs/47635466511/job/146037550488) ·
+[B4 repair](https://github.com/Mymayankyadav/lemma-browser/commit/768b89a5da4a0ccf564d6064c54af4ad437d8686)
+
+The host returns bundles for rule decisions, both kinds of audit receipt,
+and the lookup reader's configuration. It also reuses the installed guard
+when private-browsing permission is already granted, so its background page
+keeps its startup port. `testGuardOnlyTrapPagesAndNativeLatency` exercises
+the native replies during takeover, every trap and denial recovery after
+process exit.
