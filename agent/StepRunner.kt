@@ -3,6 +3,7 @@ package org.lemma.browser.agent
 
 import java.net.URI
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 import java.util.concurrent.CompletionStage
 
 /** Serial UI-thread coordinator. Only native owner controls call the decision and lifecycle methods. */
@@ -21,6 +22,8 @@ class StepRunner(
         const val APPROVAL_TAP_GUARD_MS = 400L
         const val APPROVAL_TIMEOUT_MS = 120_000L
         private const val STEP_TIMEOUT_MS = 15_000L
+        private val SENSITIVE_HANDOFF =
+            StepPermission.YourTurn("Enter sensitive information yourself", "Sensitive information stays in the browser.")
     }
 
     private class Batch(val steps: List<DriveStep>) {
@@ -218,7 +221,7 @@ class StepRunner(
     private fun permission(context: StepContext): StepPermission {
         val typed = context.step as? DriveStep.Type
         if (context.target?.sensitive == true || typed?.text?.containsCardNumber() == true) {
-            return StepPermission.YourTurn("Enter sensitive information yourself", "Sensitive information stays in the browser.")
+            return SENSITIVE_HANDOFF
         }
         return try {
             policy.evaluate(context)
@@ -353,7 +356,9 @@ class StepRunner(
             browser.perform(prepared, authorized).deliver effect@{ applied, failure ->
                 if (active !== batch || batch.prepared !== prepared) return@effect
                 val succeeded = applied == true && failure == null
-                if (request == null) completeGuarded(batch, prepared, lease, succeeded, approved, remember)
+                val refusal = (failure as? CompletionException)?.cause ?: failure
+                if (request == null) completeGuarded(batch, prepared, lease, succeeded, approved, remember,
+                    prepared.context.step is DriveStep.Type && refusal is SensitiveEditorRefusal)
                 else if (succeeded) awaitRequest(batch, prepared, request, approved)
                 else finish(batch, StepOutcome.FAILED)
             }
@@ -415,6 +420,7 @@ class StepRunner(
         applied: Boolean,
         approved: StepPermission,
         remember: Boolean,
+        refusedEditor: Boolean = false,
     ) {
         try {
             val checked = lease.finish()
@@ -428,6 +434,11 @@ class StepRunner(
                 if (active !== batch || batch.prepared !== prepared) return@deliver
                 if (error != null || safe != true) {
                     finish(batch, StepOutcome.BLOCKED)
+                } else if (refusedEditor) {
+                    val context = prepared.context
+                    val field = context.target?.copy(name = "Sensitive field", sensitive = true,
+                        fields = emptyList(), displayAddress = null, displaySourceOrigin = null)
+                    handOff(context.copy(target = field), SENSITIVE_HANDOFF)
                 } else if (applied) {
                     if (remember && approved is StepPermission.Ask) approved.sessionKey?.let(sessionApprovals::add)
                     finish(batch, StepOutcome.APPLIED)

@@ -95,6 +95,7 @@ interface DriveBrowser {
     fun isAvailable(): Boolean
     fun tabs(): List<DriveTab>
     fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?>
+    /** Complete with [SensitiveEditorRefusal] if a live editor no longer allows safe typing. */
     fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean>
     fun holdRequest(
         step: PreparedBrowserStep,
@@ -104,6 +105,8 @@ interface DriveBrowser {
     ): CompletionStage<RequestApprovalLease?> = CompletableFuture.completedFuture(network as? RequestApprovalLease)
     fun cancelInput()
 }
+
+class SensitiveEditorRefusal : RuntimeException()
 
 /** Arms the host's request rules around a prepared browser step. */
 fun interface DriveGuard {

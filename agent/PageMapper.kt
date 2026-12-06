@@ -108,7 +108,14 @@ class PageMapper(
 
     internal fun input(operation: String, options: JSONObject): CompletableFuture<JSONObject> {
         val active = port ?: return failed("No active page map")
-        return send(active, "input-$operation", options)
+        val proof = originProof
+        return send(active, "input-$operation", options).whenComplete { _, failure ->
+            if (failure != null) {
+                // An input request can change the origin's privacy before its reply arrives.
+                if (port === active) updateOrigin(null)
+                proof?.revoke()
+            }
+        }
     }
 
     internal fun holdRequest(token: String): CompletableFuture<Boolean> {
@@ -209,8 +216,7 @@ class PageMapper(
 
     private fun detach() {
         documentEpoch++
-        // Navigation starts a new document. A previously public source may still be audited.
-        originProof = null
+        updateOrigin(null)
         port = null
         val invalidations = editorInvalidations.values.toList()
         editorInvalidations.clear()

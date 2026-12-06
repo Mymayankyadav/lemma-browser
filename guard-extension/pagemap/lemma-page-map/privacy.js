@@ -53,8 +53,11 @@ const pagePrivacy = (() => {
     }
     const labels = ['id', 'name', 'aria-label', 'placeholder', 'title'].map(key => element.getAttribute(key));
     for (const label of [...(element.labels ?? []), ...referencedLabels(element)]) labels.push(label.textContent);
-    return labels.some(label => credentialMarker.test(plain(label?.replace(/([a-z\d])([A-Z])/g, '$1 $2')
-      .replace(/[_-]/g, ' '))));
+    return labels.some(label => {
+      const normalized = plain(label).replace(/[_-]/g, ' ');
+      const words = normalized.replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').replace(/([a-z\d])([A-Z])/g, '$1 $2');
+      return credentialMarker.test(normalized) || credentialMarker.test(words);
+    });
   }
 
   function sensitive(element) {

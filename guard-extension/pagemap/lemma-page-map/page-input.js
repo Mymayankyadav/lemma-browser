@@ -5,11 +5,21 @@ const lemmaPageInput = (() => {
   const map = lemmaPageMap;
   const EDITOR_SETTLE_MS = 400;
   const EMBEDDED_SURFACE = 'iframe,frame,object,embed';
+  const lifecycleElements = new WeakMap();
+  const disconnectActions = new WeakMap();
   let preparation;
   let serial = 0;
 
+  function cancelNativeEdit(active) {
+    if (!active || active.effect) return;
+    active.beforeInput?.preventDefault();
+    active.textInput?.preventDefault();
+  }
+
   function clear() {
+    cancelNativeEdit(preparation);
     preparation?.disarm?.();
+    preparation?.stopWatchingDocuments?.();
     preparation?.events?.abort();
     preparation?.editorObserver?.disconnect();
     preparation = null;
@@ -82,8 +92,142 @@ const lemmaPageInput = (() => {
 
   function cancelOnEditorFocusOut(active, path) {
     if (active.effect || !path.includes(active.item.node) && !active.item.frames.some(frame => path.includes(frame))) return;
-    active.beforeInput?.preventDefault();
+    cancelNativeEdit(active);
     active.editorRevoked = true;
+  }
+
+  function rejectEditor(active) {
+    try {
+      active.sensitivityRefused ||= !plainEditor(active.item.node);
+    } catch {
+      active.sensitivityRefused = true;
+    }
+    active.editorRevoked = true;
+    return false;
+  }
+
+  function restoreEditor(active) {
+    const { value, start, end, direction } = active.initialEditor;
+    const { node } = active.item;
+    const editor = node.localName === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(editor, 'value').set.call(node, value);
+    if (node.selectionStart !== null) editor.setSelectionRange.call(node, start, end, direction);
+  }
+
+  function watchDocument(doc, disconnect) {
+    const win = doc.defaultView;
+    const root = doc.documentElement;
+    if (!win || !root) throw new Error('No live document root');
+    let name = lifecycleElements.get(doc);
+    if (!name) {
+      const suffix = Array.from(crypto.getRandomValues(new Uint32Array(4)), part => part.toString(16)).join('-');
+      name = 'lemma-editor-lifecycle-' + suffix;
+      win.customElements.define(name, class extends win.HTMLElement {
+        disconnectedCallback() { disconnectActions.get(this)?.(); }
+      });
+      lifecycleElements.set(doc, name);
+    }
+    const guard = doc.createElement(name);
+    guard.style.setProperty('display', 'none', 'important');
+    const remove = () => {
+      disconnectActions.delete(guard);
+      try { guard.remove(); } catch { /* A discarded frame has no live guard. */ }
+    };
+    disconnectActions.set(guard, disconnect);
+    try {
+      root.prepend(guard);
+      if (!guard.isConnected || guard.parentNode !== doc.documentElement) throw new Error('Document changed');
+      return remove;
+    } catch (error) {
+      remove();
+      throw error;
+    }
+  }
+
+  function captureAvailable(item) {
+    const boundary = document.lemmaInputBoundary;
+    if (!boundary) return false;
+    try {
+      // An initial blank or srcdoc frame can run its parent's code before
+      // document-start. Child listeners attest for themselves via the port.
+      return boundary.captures() && [item.node, ...item.frames].every(node => {
+        const doc = pagePrivacy.ownerDocument(node);
+        return /^https?:$/.test(doc.location.protocol);
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  function embeddedCaptureReady(active) {
+    return !active.item.frames.length || typeof browser === 'undefined' || active.embeddedReady;
+  }
+
+  function protectPendingEditor(active, doc) {
+    if (!active.editListeners) return;
+    if ([active.beforeInput, active.textInput].some(event => event?.eventPhase && event.defaultPrevented)) return;
+    const win = doc.defaultView;
+    // Gecko exposes the current dispatch while a page's legacy listener is
+    // running, even when its event cannot leave an open shadow root.
+    const pending = win?.event;
+    if (pending?.isTrusted && pending.type === 'textInput' && pending.cancelable &&
+        pending.data === active.commitText && pending.composedPath()[0] === active.item.node) {
+      pending.preventDefault();
+      if (pending.defaultPrevented) return;
+    }
+    // A passive or nested handler can prevent cancellation. Hold the native
+    // editor read-only until Gecko returns. The control retains the attribute
+    // across reinsertion, even if another open clears the Window listeners.
+    const { node } = active.item;
+    if (!active.releaseEditorLock) {
+      const marker = `${lifecycleElements.get(doc)}/${active.ticket}`;
+      const previous = node.getAttribute('readonly');
+      active.releaseEditorLock = () => {
+        if (node.getAttribute('readonly') !== marker) return;
+        if (previous === null) node.removeAttribute('readonly');
+        else node.setAttribute('readonly', previous);
+      };
+      node.setAttribute('readonly', marker);
+    }
+    win?.addEventListener('input', event => {
+      if (!event.isTrusted || event.inputType !== 'insertText' || event.composedPath()[0] !== active.item.node) return;
+      event.stopImmediatePropagation();
+      restoreEditor(active);
+    }, { capture: true, signal: active.editListeners.signal });
+  }
+
+  function checkEdit(active, event, path, owner, doc) {
+    if (!active.commitText) return true;
+    if (event.type === 'focusout') {
+      cancelOnEditorFocusOut(active, path);
+      return true;
+    }
+    const verified = doc === owner && path[0] === active.item.node;
+    if (event.type === 'input') {
+      if (!verified || event.inputType !== 'insertText') return true;
+      // A legacy textInput listener may change the editor too. Roll back here,
+      // in document-start capture, before any page input listener can run.
+      if (active.editorRevoked || active.gestureRevoked || !editorFocused(active)) {
+        rejectEditor(active);
+        restoreEditor(active);
+        return false;
+      }
+      active.effect = event.data === active.commitText;
+      return true;
+    }
+    if (event.type === 'textInput') {
+      // Gecko dispatches this separate cancelable event after beforeinput and
+      // before touching the editor, even when beforeinput propagation stopped.
+      if (verified && event.data === active.commitText && event.cancelable && editorUnchanged(active)) {
+        active.textInput = event;
+        return true;
+      }
+      return rejectEditor(active);
+    }
+    if (active.beforeInput || !verified || event.inputType !== 'insertText' ||
+        event.data !== active.commitText || !event.cancelable || !editorUnchanged(active)) return rejectEditor(active);
+    active.beforeInput = event;
+    return true;
   }
 
   function fence(active, proof) {
@@ -91,10 +235,34 @@ const lemmaPageInput = (() => {
     const docs = [document];
     for (const frame of active.item.frames) docs.push(frame.contentDocument);
     if (!document.lemmaInputBoundary || docs.some(doc => !doc)) return false;
-    const reject = () => { active.gestureRevoked = true; };
+    const reject = () => {
+      cancelNativeEdit(active);
+      active.gestureRevoked = true;
+    };
     // Embedded documents get their own event path. Only the verified route may
     // receive input while the gesture is armed, including during frame creation.
-    const restoreFrames = isolateEmbeddedInput(active.item.frames, docs, reject);
+    const removeGuards = [];
+    const stopWatchingDocuments = () => {
+      for (const remove of removeGuards.splice(0)) remove();
+    };
+    let restoreFrames;
+    try {
+      if (typeof exportFunction === 'function') {
+        // Gecko's document.open() removes listeners before it disconnects the
+        // tree. Custom-element reactions run synchronously during that removal.
+        for (const doc of docs) removeGuards.push(watchDocument(doc, () => {
+          if (active.effect) return;
+          if (active.options.action === 'type') active.sensitivityRefused = true;
+          reject();
+          if (doc === owner) protectPendingEditor(active, doc);
+        }));
+      }
+      restoreFrames = isolateEmbeddedInput(active.item.frames, docs, reject);
+    } catch {
+      stopWatchingDocuments();
+      return false;
+    }
+    active.stopWatchingDocuments = stopWatchingDocuments;
     const clearBoundary = document.lemmaInputBoundary.arm((path, doc) => {
       if (active.gestureRevoked || doc !== owner) return false;
       const item = map.currentTarget(active.options.ref, active.options.snapshot);
@@ -109,26 +277,7 @@ const lemmaPageInput = (() => {
           '[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"]')) return false;
       }
       return false;
-    }, reject, active.options.action === 'type' ? (event, path, doc) => {
-      if (!active.commitText) return true;
-      if (event.type === 'input') {
-        if (doc === owner && path[0] === active.item.node && event.inputType === 'insertText' && event.data === active.commitText) {
-          if (!plainEditor(active.item.node)) active.editorRevoked = true;
-          active.effect = !active.editorRevoked;
-        }
-        return true;
-      }
-      if (event.type === 'focusout') {
-        // A page can move focus inside beforeinput, even from a listener which
-        // stops propagation. Cancel that very edit before Gecko mutates anything.
-        cancelOnEditorFocusOut(active, path);
-        return true;
-      }
-      if (active.beforeInput || path[0] !== active.item.node || doc !== owner ||
-          event.inputType !== 'insertText' || event.data !== active.commitText || !event.cancelable || !editorUnchanged(active)) return false;
-      active.beforeInput = event;
-      return true;
-    } : null);
+    }, reject, active.options.action === 'type' ? (event, path, doc) => checkEdit(active, event, path, owner, doc) : null);
     const deadline = setTimeout(() => {
       reject();
       active.disarm();
@@ -145,13 +294,15 @@ const lemmaPageInput = (() => {
     return true;
   }
 
-  function fenceEmbeddedInput(ticket) {
+  async function fenceEmbeddedInput(ticket) {
     const active = preparation;
     if (!active || active.ticket !== ticket || active.gestureRevoked) return false;
     if (active.item.frames.length && !document.lemmaInputBoundary.canRelay) return false;
     const frames = active.item.frames.map(frame => browser.runtime.getFrameId(frame));
     active.lease = `${active.item.snapshotId}/${ticket}`;
-    return browser.runtime.sendMessage({ type: 'lemma-input-fence', token: active.lease, frames });
+    const locked = await browser.runtime.sendMessage({ type: 'lemma-input-fence', token: active.lease, frames });
+    active.embeddedReady = locked === true;
+    return active.embeddedReady && preparation === active && !active.gestureRevoked;
   }
 
   function formControls(node) {
@@ -160,7 +311,7 @@ const lemmaPageInput = (() => {
 
   function plainEditor(node) {
     return (node.localName === 'textarea' || node.localName === 'input' && ['text', 'search'].includes(node.type)) &&
-      ['', 'text', 'search'].includes(node.inputMode) && !node.matches('[readonly],:disabled') &&
+      ['', 'text', 'search'].includes(node.inputMode) && !node.matches('[readonly],:disabled,[aria-disabled="true"]') &&
       !pagePrivacy.sensitive(node) && !Array.from(formControls(node)).some(pagePrivacy.sensitive);
   }
 
@@ -385,25 +536,30 @@ const lemmaPageInput = (() => {
   }
 
   function editorFocused(active) {
-    const { node, frames } = active.item;
-    const doc = pagePrivacy.ownerDocument(node);
-    return doc.hasFocus() && doc.designMode !== 'on' && map.currentTarget(active.options.ref, active.options.snapshot)?.node === node &&
-      plainEditor(node) && hasComposedFocus(node) && frames.every(hasComposedFocus) &&
-      node.selectionStart !== null && node.selectionEnd !== null;
+    try {
+      const { node, frames } = active.item;
+      const doc = pagePrivacy.ownerDocument(node);
+      return doc.hasFocus() && doc.designMode !== 'on' && map.currentTarget(active.options.ref, active.options.snapshot)?.node === node &&
+        plainEditor(node) && hasComposedFocus(node) && frames.every(hasComposedFocus) &&
+        node.selectionStart !== null && node.selectionEnd !== null;
+    } catch {
+      return false;
+    }
   }
 
   function editorUnchanged(active) {
     const { node } = active.item;
     const initial = active.initialEditor;
     return Boolean(initial && !active.editorRevoked && !active.gestureRevoked && editorFocused(active) &&
-      node.value === initial.value && node.selectionStart === initial.start && node.selectionEnd === initial.end);
+      node.value === initial.value && node.selectionStart === initial.start && node.selectionEnd === initial.end &&
+      node.selectionDirection === initial.direction);
   }
 
   function watchEditor(active, notify) {
     if (active.editorObserver) return;
     const invalidate = () => {
       if (preparation !== active || active.editorRevoked || active.effect || editorFocused(active)) return;
-      active.beforeInput?.preventDefault();
+      cancelNativeEdit(active);
       active.editorRevoked = true;
       active.editorObserver.disconnect();
       notify?.({ event: 'editor-invalidated', ticket: active.ticket });
@@ -463,15 +619,23 @@ const lemmaPageInput = (() => {
     if (operation === 'input-validate' || operation === 'input-hit') {
       const fresh = inspect(current, active.options);
       if (active.committed || active.gestureRevoked || !fresh?.description.eligible || fresh.proof !== active.proof) return null;
+      if (!fresh.description.already && (!captureAvailable(current) || operation === 'input-hit' && !embeddedCaptureReady(active))) {
+        active.gestureRevoked = true;
+        return null;
+      }
       if (operation === 'input-validate' && !fresh.description.already) {
         active.disarm?.();
+        active.stopWatchingDocuments?.();
+        active.events?.abort();
+        active.embeddedReady = false;
         if (!fence(active, fresh.description)) return null;
         observe(active, node, options.requestClick === true, notify);
       }
       return fresh.description;
     }
     if (operation === 'input-confirm-choice') {
-      if (active.gestureRevoked || active.options.action !== 'select' || active.pointer === null) return null;
+      if (active.gestureRevoked || active.options.action !== 'select' || active.pointer === null ||
+          !captureAvailable(current) || !embeddedCaptureReady(active)) return null;
       const fresh = inspect(current, active.options);
       return fresh?.description.eligible && fresh.proof === active.proof ? fresh.description : null;
     }
@@ -480,29 +644,46 @@ const lemmaPageInput = (() => {
           active.gestureRevoked || performance.now() - active.releasedAt < EDITOR_SETTLE_MS ||
           active.editorRevoked || !editorFocused(active)) return null;
       watchEditor(active, notify);
-      active.initialEditor ??= { value: node.value, start: node.selectionStart, end: node.selectionEnd };
+      active.initialEditor ??= {
+        value: node.value, start: node.selectionStart, end: node.selectionEnd, direction: node.selectionDirection,
+      };
       return { focused: true };
     }
     if (operation === 'input-commit') {
       if (active.options.action !== 'type' || active.committed) return false;
       active.committed = true;
-      if (!editorUnchanged(active) || typeof options.text !== 'string' || !options.text.length ||
+      if (typeof options.text !== 'string' || !options.text.length ||
           options.text.length > 300 || /[\x00-\x1f\x7f-\x9f]/.test(options.text)) return false;
+      if (active.sensitivityRefused || !captureAvailable(current) || !embeddedCaptureReady(active)) return 'sensitive';
+      if (!editorUnchanged(active)) return false;
       const doc = pagePrivacy.ownerDocument(node);
-      const win = doc.defaultView;
-      const checkAfterPage = event => {
-        if (event === active.beforeInput && !editorUnchanged(active)) event.preventDefault();
+      const root = node.getRootNode();
+      const checkShadowEdit = event => {
+        // Gecko's textInput stays inside its shadow root. The later composed
+        // input still reaches the document-start boundary if this check is stopped.
+        if (!event.isTrusted || event.composed || checkEdit(active, event, event.composedPath(), doc, doc)) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
       };
-      win.addEventListener('beforeinput', checkAfterPage);
-      active.commitText = options.text;
+      const editListeners = new AbortController();
+      active.editListeners = editListeners;
       try {
+        if (root.host) root.addEventListener('textInput', checkShadowEdit, { capture: true, signal: editListeners.signal });
+        active.commitText = options.text;
         // Gecko resolves and retains this document's editor before calling its native
         // insert-text action. Text never travels on an asynchronous, focus-routed key.
-        return Document.prototype.execCommand.call(doc, 'insertText', false, options.text) && active.effect;
+        const applied = Document.prototype.execCommand.call(doc, 'insertText', false, options.text) && active.effect;
+        // A canceled edit may have no later native event on which to recheck.
+        if (!applied && active.beforeInput && !editorFocused(active)) rejectEditor(active);
+        return active.sensitivityRefused ? 'sensitive' : applied;
       } finally {
         active.commitText = null;
         active.beforeInput = null;
-        win.removeEventListener('beforeinput', checkAfterPage);
+        active.textInput = null;
+        active.editListeners = null;
+        editListeners.abort();
+        active.releaseEditorLock?.();
+        active.releaseEditorLock = null;
       }
     }
     if (operation === 'input-effect') {

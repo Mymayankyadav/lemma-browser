@@ -60,12 +60,14 @@ class GeckoDriveBrowser(
     ) : PreparedBrowserStep {
         private val sourceProof = source.mapper.proofFor(context.displaySourceOrigin)
         override val auditOrigin: String? get() = sourceProof?.origin
+        fun revokeAuditOrigin() { sourceProof?.revoke() }
     }
 
     private inner class Opening(val tab: Tab, val previous: Tab)
 
     private data class FormCrop(val tabId: String, val target: ElementRef, val bitmap: Bitmap)
     private data class StagedRequest(val step: Prepared, val lease: RequestApprovalLease)
+    private class ElementOperation(val cancel: () -> Unit)
 
     private data class Touch(val point: PointF, val downAt: Long)
     private data class Download(
@@ -85,7 +87,7 @@ class GeckoDriveBrowser(
     private var touch: Touch? = null
     private var choiceCleanup: (() -> Unit)? = null
     private var download: Download? = null
-    private var elementOperation: Any? = null
+    private var elementOperation: ElementOperation? = null
     private var agentLoad: GeckoSession? = null
     private var opening: Opening? = null
     private var formCrop: FormCrop? = null
@@ -327,9 +329,15 @@ class GeckoDriveBrowser(
         val args = JSONObject().put("ticket", data.getInt("ticket")).put("requestClick", request != null)
         val step = prepared.context.step
         if (elementOperation != null) return done(false)
-        val operation = Any()
-        elementOperation = operation
         val documentEpoch = tab.mapper.documentEpoch
+        fun clearFence() {
+            if (tab.mapper.isReady && tab.mapper.documentEpoch == documentEpoch) tab.mapper.input("clear", args)
+        }
+        val operation = ElementOperation {
+            prepared.revokeAuditOrigin()
+            clearFence()
+        }
+        elementOperation = operation
         val validationStarted = SystemClock.uptimeMillis()
         fun current() = elementOperation === operation && before() && tab.mapper.documentEpoch == documentEpoch
         fun gestureCurrent() = current() && SystemClock.uptimeMillis() - validationStarted < 2_500
@@ -375,9 +383,17 @@ class GeckoDriveBrowser(
                     }
                 }
             }
-        }.whenComplete { _, _ ->
-            if (elementOperation === operation) clearNativeInput()
-            if (request == null && tab.mapper.isReady && tab.mapper.documentEpoch == documentEpoch) tab.mapper.input("clear", args)
+        }.whenComplete { applied, failure ->
+            // A failed gesture, download, or navigation can finish without an
+            // effect reply from the source document. Its old display proof is
+            // insufficient after page handlers have run.
+            if (applied != true || failure != null || step is DriveStep.Download || tab.navigation != prepared.revision) {
+                prepared.revokeAuditOrigin()
+            }
+            if (elementOperation === operation) {
+                if (request == null) clearFence()
+                clearNativeInput()
+            }
         }
     }
 
@@ -399,7 +415,10 @@ class GeckoDriveBrowser(
             // Gecko binds its native editing transaction to the live editor in one
             // content task. Never route the payload through the view-wide IME.
             tab.mapper.input("commit", JSONObject().put("ticket", args.getInt("ticket")).put("text", text))
-                .thenApply { it.optBoolean("data") }
+                .thenApply {
+                    if (it.opt("data") == "sensitive") throw SensitiveEditorRefusal()
+                    it.optBoolean("data")
+                }
         }.whenComplete { _, _ -> revocation.close() }
     }
 
@@ -632,6 +651,7 @@ class GeckoDriveBrowser(
         agentLoad = null
         val pending = opening
         opening = null
+        elementOperation?.cancel?.invoke()
         clearNativeInput()
         load?.takeIf { it.isOpen }?.stop()
         if (pending != null) discardOpening(pending)

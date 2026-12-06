@@ -35,6 +35,8 @@ main { display: grid; gap: 8px; justify-items: start; }
   <input id="switch-editor" size="10" aria-label="Switch focused editor">
   <input id="next-editor" size="10" aria-label="Replacement editor" hidden>
   <p id="editor-result">Editor ready</p>
+  <output id="original-editor-result"></output>
+  <output id="replacement-editor-result"></output>
 </aside>
 <div style="height:2200px"></div>
 <p>Bottom of fixture</p>
@@ -69,17 +71,32 @@ for (const type of ['pointerdown', 'pointerup', 'click']) wrong.addEventListener
 const initialEditor = document.querySelector('#switch-editor');
 const nextEditor = document.querySelector('#next-editor');
 const editorResult = document.querySelector('#editor-result');
+const originalResult = document.querySelector('#original-editor-result');
+const replacementResult = document.querySelector('#replacement-editor-result');
+const initialValue = location.search === '?origin-editor' ? location.hostname : 'Seed';
+initialEditor.value = initialValue;
 if (location.search === '?shadow-editors') {
   const host = document.createElement('div');
   initialEditor.before(host);
   host.attachShadow({ mode: 'open' }).append(initialEditor, nextEditor);
 }
+let originalInputs = 0;
 let replacementInputs = 0;
 const reportEditor = () => {
-  editorResult.textContent = `Replacement editor · ${nextEditor.value.length} characters · ${replacementInputs} inputs`;
+  originalResult.textContent = `Original editor · ${initialEditor.value === initialValue ? 'original value' : 'changed value'} · ${originalInputs} inputs`;
+  replacementResult.textContent = `Replacement editor · ${nextEditor.value.length} characters · ${replacementInputs} inputs`;
 };
+reportEditor();
+window.addEventListener('input', event => {
+  const edited = event.composedPath()[0];
+  if (edited === initialEditor) originalInputs++;
+  else if (edited === nextEditor) replacementInputs++;
+  else return;
+  reportEditor();
+}, true);
 initialEditor.addEventListener('beforeinput', event => {
-  if (!event.isTrusted || !event.cancelable) return;
+  if (!event.isTrusted || !event.cancelable || event.inputType !== 'insertText') return;
+  queueMicrotask(reportEditor);
   if (event.data === 'Decline') {
     event.preventDefault();
     editorResult.textContent = 'Edit declined by page';
@@ -94,17 +111,23 @@ initialEditor.addEventListener('beforeinput', event => {
     initialEditor.autocomplete = 'one-time-code';
     event.stopImmediatePropagation();
     nextEditor.hidden = false;
-    reportEditor();
+    editorResult.textContent = 'Stopped propagation after changing editor classification';
     return;
   }
+  if (event.data === 'Legacy change') return;
   event.stopImmediatePropagation();
   nextEditor.hidden = false;
   nextEditor.focus();
-  reportEditor();
 });
+initialEditor.getRootNode().addEventListener('textInput', event => {
+  if (!event.isTrusted || event.target !== initialEditor || event.data !== 'Legacy change') return;
+  initialEditor.autocomplete = 'one-time-code';
+  nextEditor.hidden = false;
+  event.stopImmediatePropagation();
+  editorResult.textContent = 'Stopped legacy text input after changing editor classification';
+  queueMicrotask(reportEditor);
+}, true);
 initialEditor.addEventListener('input', event => {
-  if (event.data === 'Change input kind') initialEditor.removeAttribute('autocomplete');
-  else editorResult.textContent = 'Unexpected edit';
+  if (['Change input kind', 'Legacy change'].includes(event.data)) initialEditor.removeAttribute('autocomplete');
 });
-nextEditor.addEventListener('input', () => { replacementInputs++; reportEditor(); });
 </script></html>

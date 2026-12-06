@@ -10,11 +10,23 @@ function forgetRequestHold() {
   requestHold = null;
 }
 
+function reportOrigin(port, visible) {
+  if (port && shown && lemmaNativePort === port) {
+    port.postMessage({ event: 'origin-visibility', visible, document: location.href });
+  }
+}
+
 function collectRequestSecrets(hold) {
-  const secrets = pagePrivacy.canInspectShadows() && lemmaPageMap.redactionSecrets();
-  if (!secrets) return false;
-  for (const value of secrets) hold.secrets.add(value);
-  return true;
+  try {
+    const secrets = pagePrivacy.canInspectShadows() && lemmaPageMap.redactionSecrets();
+    if (secrets) {
+      for (const value of secrets) hold.secrets.add(value);
+      reportOrigin(lemmaNativePort, Boolean(pagePrivacy.safeUrl(location.origin, null, hold.secrets)));
+      return true;
+    }
+  } catch { /* The request and its origin require redaction evidence. */ }
+  reportOrigin(lemmaNativePort, false);
+  return false;
 }
 
 browser.runtime.onMessage.addListener((message, sender) => {
@@ -34,17 +46,12 @@ function connectLemmaPage() {
   if (!shown || lemmaNativePort) return;
   const port = browser.runtime.connectNative('lemma.page_map');
   lemmaNativePort = port;
-  function reportOrigin(visible) {
-    if (shown && lemmaNativePort === port) {
-      port.postMessage({ event: 'origin-visibility', visible, document: location.href });
-    }
-  }
   const refreshOrigin = () => {
     if (!shown || lemmaNativePort !== port) return;
     try {
       const secrets = lemmaPageMap.redactionSecrets();
-      reportOrigin(Boolean(secrets && pagePrivacy.safeUrl(location.origin, null, secrets)));
-    } catch { reportOrigin(false); }
+      reportOrigin(port, Boolean(secrets && pagePrivacy.safeUrl(location.origin, null, secrets)));
+    } catch { reportOrigin(port, false); }
   };
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', refreshOrigin, { once: true });
@@ -77,14 +84,16 @@ function connectLemmaPage() {
               .catch(() => {});
           } else port.postMessage({ ...event, document: location.href });
         });
-        if (operation === 'input-origins') reportOrigin(data?.source === true);
-        else if (operation === 'input-prepare' || operation === 'input-hit' || operation === 'input-validate') {
-          reportOrigin(Boolean(data?.displaySource));
-        } else if (operation === 'input-effect' && data?.effective) refreshOrigin();
         if (operation === 'input-validate' && data && !data.already) {
           // Give Gecko a paint after the embedded hit-test surfaces were disabled.
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
           data = await lemmaPageInput.fenceEmbeddedInput(options.ticket) ? lemmaPageInput.handle('input-hit', options) : null;
+        }
+        if (operation === 'input-origins') reportOrigin(port, data?.source === true);
+        else if (operation === 'input-prepare' || operation === 'input-hit' || operation === 'input-validate') {
+          reportOrigin(port, Boolean(data?.displaySource));
+        } else if (operation === 'input-effect' || operation === 'input-commit') {
+          refreshOrigin();
         }
       }
       else return;

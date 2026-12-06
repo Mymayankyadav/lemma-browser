@@ -114,6 +114,17 @@ public final class FixtureServer {
                 case "/bf2-origin.html" -> send(exchange, HTML, """
                         <!doctype html><input type="password" id="secret" value="bf2-origin">
                         <button onclick="document.getElementById('secret').value=location.hostname">Hide fixture host</button>
+                        <button data-private-source="failed">Fail with private source</button>
+                        <a data-private-source="navigate" href="/book.html">Navigate with private source</a>
+                        <a data-private-source="download" download href="/bf2-download.txt">Download with private source</a>
+                        <script>
+                        window.addEventListener('click', event => {
+                          const operation = event.target.dataset.privateSource;
+                          if (!event.isTrusted || !operation) return;
+                          document.getElementById('secret').value = location.hostname;
+                          if (operation === 'failed') event.stopImmediatePropagation();
+                        }, true);
+                        </script>
                         """.getBytes(StandardCharsets.UTF_8));
                 case "/bf2-hold.html" -> {
                     try {

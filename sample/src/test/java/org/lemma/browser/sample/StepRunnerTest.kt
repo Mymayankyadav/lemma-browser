@@ -7,6 +7,7 @@ import org.lemma.browser.agent.*
 import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.TimeUnit
 
@@ -42,6 +43,7 @@ class StepRunnerTest {
         var target: StepTarget? = null
         var tabCount = 1
         var canceled = 0
+        var refusesEditor = false
         var auditedOrigin: (StepContext) -> String? = { it.displaySourceOrigin }
         override fun isAvailable() = available
         override fun tabs() = List(tabCount) { DriveTab("t$it", "", it > 0, it == 0) }
@@ -50,8 +52,12 @@ class StepRunnerTest {
                 override val context = StepContext(step, "t1", uri, target?.destination, target)
                 override val auditOrigin: String? get() = auditedOrigin(context)
             })
-        override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> =
-            CompletableFuture.completedFuture(stillAuthorized().also { if (it) applied.add(step.context.step.kind) })
+        override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> {
+            if (refusesEditor && step.context.step is DriveStep.Type) {
+                return CompletableFuture.failedFuture(CompletionException(SensitiveEditorRefusal()))
+            }
+            return CompletableFuture.completedFuture(stillAuthorized().also { if (it) applied.add(step.context.step.kind) })
+        }
         override fun cancelInput() { canceled++ }
     }
 
@@ -137,6 +143,36 @@ class StepRunnerTest {
         fixture.time.advance(StepRunner.APPROVAL_TAP_GUARD_MS)
         assertTrue(fixture.runner.decide(approval.id, ApprovalChoice.ALLOW_ONCE))
         assertEquals(StepOutcome.APPLIED, ordinary.get(1, TimeUnit.SECONDS).single().outcome)
+    }
+
+    @Test fun liveSensitiveRefusalWaitsForTheGuardAndHandsOffWithoutTheOldLabel() {
+        val browser = Browser()
+        val time = Clock()
+        val audit = mutableListOf<DriveAuditEvent>()
+        val postCheck = CompletableFuture<Boolean>()
+        val ref = ElementRef("123-456-789:1", "e1")
+        browser.target = StepTarget(ref, "textbox", "Previously public fixture label", "text", false, null, null,
+            emptyList(), true, TargetRect(0f, 0f, 20f, 20f), displaySourceOrigin = "https://example.test")
+        browser.refusesEditor = true
+        val runner = StepRunner(browser, { StepPermission.Allow }, {
+            CompletableFuture.completedFuture(object : GuardLease {
+                override fun finish() = postCheck
+                override fun cancel() = Unit
+            })
+        }, { audit.add(it) }, time)
+        assertTrue(runner.giveBack())
+        val result = runner.run(listOf(DriveStep.Type(ref, "Synthetic text"), DriveStep.Reload))
+        assertFalse(result.isDone)
+        assertTrue(audit.isEmpty())
+        postCheck.complete(true)
+        time.advance(0)
+        assertEquals(StepOutcome.YOUR_TURN, result.get(1, TimeUnit.SECONDS).single().outcome)
+        assertEquals(StepOutcome.YOUR_TURN, audit.single().outcome)
+        assertEquals(DriveMode.YOUR_TURN, runner.state.mode)
+        assertEquals(ref, runner.state.handOff?.target?.ref)
+        assertEquals("Sensitive field", runner.state.handOff?.target?.name)
+        assertNull(runner.state.handOff?.target?.displaySourceOrigin)
+        assertTrue(browser.applied.isEmpty())
     }
 
     @Test fun cardBearingOriginStaysOutOfNavigationApprovalSessionConsentAndAudit() {

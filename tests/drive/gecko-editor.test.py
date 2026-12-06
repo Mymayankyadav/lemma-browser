@@ -1,0 +1,535 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Drive the shipped content scripts over WebDriver in Firefox 145.0.2."""
+
+from contextlib import ExitStack
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import tempfile
+from threading import Thread
+import time
+import unittest
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import ProxyHandler, Request, build_opener
+from zipfile import ZipFile
+
+
+REPO = Path(__file__).resolve().parents[2]
+EXTENSION = REPO / "guard-extension/pagemap/lemma-page-map"
+FIXTURES = REPO / "testing/fixtures"
+LOOPBACK = build_opener(ProxyHandler({}))
+TRANSPORT = """
+// Replace the Android native port for the loopback fixture only.
+const fixtureHandlers = [];
+let fixtureOriginVisible = null;
+Object.defineProperty(browser.runtime, 'connectNative', {
+  value() {
+    const disconnectHandlers = [];
+    return {
+      onMessage: { addListener: listener => fixtureHandlers.push(listener) },
+      onDisconnect: { addListener: listener => disconnectHandlers.push(listener) },
+      disconnect() { for (const listener of disconnectHandlers) listener(); },
+      postMessage(message) {
+        if (message.event === 'origin-visibility') {
+          fixtureOriginVisible = message.visible;
+          document.documentElement.dataset.fixtureReady = 'true';
+        }
+        if (message.request) {
+          document.documentElement.dataset.fixtureReply = JSON.stringify({ ...message, fixtureOriginVisible });
+        }
+      },
+    };
+  },
+});
+// The test transport must survive document.open() to exercise a removed fence.
+setInterval(() => {
+  const root = document.documentElement;
+  const request = root?.dataset.fixtureRequest;
+  if (!request) return;
+  delete root.dataset.fixtureRequest;
+  for (const listener of fixtureHandlers) void listener(JSON.parse(request));
+}, 10);
+"""
+ORDINARY = """
+<!doctype html><style>input,textarea { width: 125px; height: 30px } iframe { width: 350px; height: 125px }</style>
+<label>Plain editor <input name="SKUValue"></label>
+<label>Search editor <input type="search"></label>
+<label>Multiline editor <textarea></textarea></label>
+<div id="shadow"></div>
+<iframe src="/frame.html"></iframe>
+<button>Plain button</button>
+<label>Plain check <input type="checkbox"></label>
+<label>Plain choice <select><option>Red</option><option>Green</option></select></label>
+<script>
+document.querySelector('#shadow').attachShadow({mode: 'open'}).innerHTML =
+  '<input aria-label="Shadow editor" style="width:125px;height:30px">';
+window.events = [];
+for (const type of ['beforeinput', 'input']) window.addEventListener(type, event => {
+  events.push([type, event.isTrusted, event.data]);
+}, true);
+</script>
+"""
+FRAME = """
+<!doctype html><input aria-label="Framed editor" style="width:125px;height:30px">
+<script>
+window.events = [];
+for (const type of ['beforeinput', 'input']) window.addEventListener(type, event => {
+  events.push([type, event.isTrusted, event.data]);
+}, true);
+</script>
+"""
+RECLASSIFY = """
+<!doctype html><form><input id="original" aria-label="Fixture editor" value="Original">
+<input id="associated" aria-label="Other editor"></form><input id="replacement" hidden>
+<script>
+window.events = [];
+window.reclassified = false;
+let original = document.querySelector('#original');
+const replacement = document.querySelector('#replacement');
+const mode = location.search;
+const nested = mode.startsWith('?nested-reopen');
+const enableAfterReopen = mode.startsWith('?nested-reopen-editable');
+const legacyShadow = nested || mode.startsWith('?reopen-during-legacy-shadow');
+if (mode.endsWith('-textarea-passive')) {
+  const textarea = document.createElement('textarea');
+  textarea.id = original.id;
+  textarea.setAttribute('aria-label', original.getAttribute('aria-label'));
+  textarea.value = original.value;
+  original.replaceWith(textarea);
+  original = textarea;
+}
+let listenerTarget = original;
+if (legacyShadow) {
+  const host = document.createElement('div');
+  document.body.append(host);
+  listenerTarget = host.attachShadow({ mode: 'open' });
+  listenerTarget.append(original);
+}
+listenerTarget.addEventListener(legacyShadow ? 'textInput' : 'beforeinput', event => {
+  if (!event.isTrusted) return;
+  if (location.search === '?password') original.type = 'password';
+  else if (location.search === '?form') document.querySelector('#associated').type = 'password';
+  else if (location.search === '?otp-name') original.name = 'OTPValue';
+  else if (location.search === '?password-name') original.name = 'passWord';
+  else if (mode === '?reopen-during' || legacyShadow) {
+    const reopen = () => {
+      for (let index = 0; index < (nested ? 2 : 1); index++) {
+        document.open();
+        document.write('<!doctype html><body></body>');
+        document.close();
+        window.fixtureReopens = index + 1;
+        if (enableAfterReopen) {
+          original.readOnly = false;
+          original.disabled = false;
+        }
+      }
+      document.body.append(original, replacement);
+      window.addEventListener('input', input => events.push(input.target.id), true);
+      original.autocomplete = 'one-time-code';
+      original.focus();
+      window.readOnlyDuringReopen = original.readOnly;
+    };
+    if (nested) {
+      window.addEventListener('refresh-fixture-editor', reopen, { once: true });
+      window.dispatchEvent(new Event('refresh-fixture-editor'));
+    } else reopen();
+    window.canceledDuringOpen = event.defaultPrevented;
+  }
+  else throw new Error('Unknown fixture');
+  window.reclassified = true;
+  event.stopImmediatePropagation();
+}, { capture: true, passive: mode.endsWith('-passive') });
+window.addEventListener('input', event => events.push(event.target.id), true);
+</script>
+"""
+FAILED_CLICK = """
+<!doctype html><button>Fixture click</button><input type="password" hidden>
+<script>
+window.addEventListener('click', event => {
+  if (!event.isTrusted || event.target.localName !== 'button') return;
+  document.querySelector('input').value = location.hostname;
+  event.stopImmediatePropagation();
+}, true);
+</script>
+"""
+
+
+class FixtureServer(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = {
+            "/bf2-input.html": (FIXTURES / "bf2-input.html").read_text(),
+            "/bf2-input-frame.html": (FIXTURES / "bf2-input-frame.html").read_text(),
+            "/ordinary.html": ORDINARY,
+            "/frame.html": FRAME,
+            "/reclassify.html": RECLASSIFY,
+            "/failed-click.html": FAILED_CLICK,
+        }.get(urlsplit(self.path).path)
+        self.send_response(200 if body else 404)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write((body or "").encode())
+
+    def log_message(self, *_args):
+        pass
+
+
+class GeckoEditorTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cleanup = ExitStack()
+        cls.addClassCleanup(cleanup.close)
+        scratch = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="lemma-gecko-")))
+        binaries = [os.environ.get(env) or shutil.which(command) for env, command in
+                    [("FIREFOX_BIN", "firefox"), ("GECKODRIVER_BIN", "geckodriver")]]
+        if not all(binaries):
+            raise RuntimeError("Set FIREFOX_BIN to Firefox 145.0.2 and GECKODRIVER_BIN to a local geckodriver")
+        manifest = json.loads((EXTENSION / "manifest.json").read_text())
+        idle_scripts = next(script["js"] for script in manifest["content_scripts"] if "bridge.js" in script["js"])
+        idle_scripts.insert(idle_scripts.index("bridge.js"), "fixture-transport.js")
+        addon = scratch / "editor-test.xpi"
+        with ZipFile(addon, "w") as package:
+            for script in EXTENSION.glob("*.js"):
+                package.write(script, script.name)
+            package.writestr("manifest.json", json.dumps(manifest))
+            package.writestr("fixture-transport.js", TRANSPORT)
+        server = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), FixtureServer))
+        Thread(target=server.serve_forever, daemon=True).start()
+        cleanup.callback(server.shutdown)
+        cls.origin = f"http://127.0.0.1:{server.server_port}"
+        with socket.socket() as port_probe:
+            port_probe.bind(("127.0.0.1", 0))
+            port = port_probe.getsockname()[1]
+        cls.driver = f"http://127.0.0.1:{port}"
+        cls.log = cleanup.enter_context((scratch / "geckodriver.log").open("w+"))
+        driver = subprocess.Popen([binaries[1], "--port", str(port)], stdout=cls.log, stderr=cls.log)
+
+        def stop_driver():
+            driver.terminate()
+            driver.wait(timeout=10)
+
+        cleanup.callback(stop_driver)
+        for _ in range(80):
+            try:
+                cls.request("GET", "/status")
+                break
+            except URLError:
+                time.sleep(.05)
+        else:
+            raise RuntimeError("geckodriver failed to start")
+        session = cls.request("POST", "/session", {"capabilities": {"alwaysMatch": {
+            "browserName": "firefox", "moz:firefoxOptions": {
+                "binary": binaries[0], "args": ["-headless"],
+                "prefs": {"network.proxy.type": 1, "network.proxy.http": "127.0.0.1",
+                          "network.proxy.http_port": 1, "network.proxy.ssl": "127.0.0.1",
+                          "network.proxy.ssl_port": 1, "network.proxy.no_proxies_on": "127.0.0.1"},
+            },
+        }}})
+        cls.session = "/session/" + session["sessionId"]
+        cleanup.callback(cls.request, "DELETE", cls.session)
+        print("Firefox", session["capabilities"]["browserVersion"])
+        cls.request("POST", cls.session + "/timeouts", {"script": 15_000, "pageLoad": 20_000})
+        cls.request("POST", cls.session + "/moz/addon/install", {"path": str(addon), "temporary": True})
+
+    @classmethod
+    def request(cls, method, path, arguments=None):
+        body = None if arguments is None else json.dumps(arguments).encode()
+        request = Request(cls.driver + path, body, {"Content-Type": "application/json"}, method=method)
+        try:
+            with LOOPBACK.open(request, timeout=30) as response:
+                return json.load(response)["value"]
+        except HTTPError as error:
+            raise RuntimeError(f"{method} {path}: {json.load(error)['value']['message']}") from error
+
+    def execute(self, script, *args, asynchronous=False):
+        operation = "/execute/async" if asynchronous else "/execute/sync"
+        return self.request("POST", self.session + operation, {"script": script, "args": args})
+
+    def load(self, path):
+        self.request("POST", self.session + "/url", {"url": self.origin + path})
+        for _ in range(80):
+            if self.execute("return document.documentElement.dataset.fixtureReady === 'true';"):
+                return
+            time.sleep(.05)
+        self.log.seek(0)
+        self.fail("The content script could not load\n" + self.log.read()[-4000:])
+
+    def call(self, operation, **options):
+        reply = self.execute("""
+          const [operation, options, finish] = arguments;
+          const root = document.documentElement;
+          const request = (Number(JSON.parse(root.dataset.fixtureReply || '{}').request) || 0) + 1;
+          const observer = new MutationObserver(() => {
+            const reply = JSON.parse(document.documentElement?.dataset.fixtureReply || '{}');
+            if (reply.request !== request) return;
+            observer.disconnect();
+            finish(reply);
+          });
+          observer.observe(document, { attributes: true, subtree: true, attributeFilter: ['data-fixture-reply'] });
+          root.dataset.fixtureRequest = JSON.stringify({ request, operation, options });
+        """, operation, options, asynchronous=True)
+        self.assertTrue(reply["ok"], reply)
+        self.origin_visible = reply["fixtureOriginVisible"]
+        return reply["data"]
+
+    def prepare_target(self, name, action, option=None, **options):
+        snapshot = self.call("read", scope="page")
+        entry = next(target for target in snapshot["elements"] if target["name"] == name and target["role"] != "text")
+        if option:
+            options["option"] = next(choice["ref"] for choice in entry["options"] if choice["name"] == option)
+        prepared = self.call("input-prepare", ref=entry["ref"], snapshot=snapshot["id"], action=action, **options)
+        self.assertTrue(prepared["eligible"], prepared)
+        return prepared["ticket"]
+
+    def tap_target(self, name, action):
+        ticket = self.prepare_target(name, action)
+        proof = self.call("input-validate", ticket=ticket)
+        self.assertIsNotNone(proof, "the browser should arm the verified gesture")
+        left, top, right, bottom = proof["rect"]
+        self.request("POST", self.session + "/actions", {"actions": [
+            {"type": "pointer", "id": "fixture", "parameters": {"pointerType": "mouse"}, "actions": [
+                {"type": "pointerMove", "x": int((left + right) / 2), "y": int((top + bottom) / 2)},
+                {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0},
+            ]},
+        ]})
+        return ticket
+
+    def prove_editor(self, name, selection=None):
+        ticket = self.tap_target(name, "type")
+        if selection:
+            self.execute("""
+              const active = document.activeElement.shadowRoot?.activeElement ?? document.activeElement;
+              active.setSelectionRange(...arguments);
+            """, *selection)
+        time.sleep(.425)
+        self.assertEqual(self.call("input-editor", ticket=ticket), {"focused": True})
+        return ticket
+
+    def commit(self, ticket, text):
+        result = self.call("input-commit", ticket=ticket, text=text)
+        self.assertIs(self.call("input-commit", ticket=ticket, text=text), False)
+        return result
+
+    def assert_editors_intact(self, value="Seed", selection=None):
+        report = self.execute("""
+          const root = [...document.querySelectorAll('aside div')].find(el => el.shadowRoot)?.shadowRoot ?? document;
+          const original = root.querySelector('#switch-editor');
+          const replacement = root.querySelector('#next-editor');
+          return { value: original.value, replacement: replacement.value,
+            kind: original.getAttribute('autocomplete'),
+            selection: [original.selectionStart, original.selectionEnd, original.selectionDirection],
+            originalReport: document.querySelector('#original-editor-result').textContent,
+            replacementReport: document.querySelector('#replacement-editor-result').textContent };
+        """)
+        self.assertEqual(report["value"], value)
+        self.assertEqual(report["replacement"], "")
+        self.assertEqual(report["originalReport"], "Original editor · original value · 0 inputs")
+        self.assertEqual(report["replacementReport"], "Replacement editor · 0 characters · 0 inputs")
+        if selection:
+            self.assertEqual(report["selection"], selection)
+        return report["kind"]
+
+    def test_stopped_beforeinput_refuses_without_delivering_to_either_editor(self):
+        for query in ("", "?shadow-editors", "?origin-editor"):
+            with self.subTest(query=query):
+                self.load("/bf2-input.html" + query)
+                ticket = self.prove_editor("Switch focused editor")
+                self.assertTrue(self.origin_visible)
+                result = self.commit(ticket, "Change input kind")
+                self.assertEqual(self.assert_editors_intact("127.0.0.1" if query == "?origin-editor" else "Seed"),
+                                 "one-time-code")
+                self.assertEqual(result, "sensitive")
+                self.assertEqual(self.execute("return document.querySelector('#editor-result').textContent;"),
+                                 "Stopped propagation after changing editor classification")
+                if query == "?origin-editor":
+                    self.assertFalse(self.origin_visible)
+
+    def test_legacy_textinput_reclassification_rolls_back_before_page_capture(self):
+        for query in ("", "?shadow-editors"):
+            with self.subTest(query=query):
+                self.load("/bf2-input.html" + query)
+                selection = [1, 3, "backward"]
+                ticket = self.prove_editor("Switch focused editor", selection)
+                self.assertEqual(self.commit(ticket, "Legacy change"), "sensitive")
+                self.assertEqual(self.assert_editors_intact(selection=selection), "one-time-code")
+                self.assertEqual(self.execute("return document.querySelector('#editor-result').textContent;"),
+                                 "Stopped legacy text input after changing editor classification")
+                self.assertEqual(self.execute("""
+                  const original = document.activeElement.shadowRoot?.activeElement ?? document.activeElement;
+                  original.removeAttribute('autocomplete');
+                  document.execCommand('undo');
+                  const afterUndo = original.value;
+                  document.execCommand('redo');
+                  return [afterUndo, original.value];
+                """), ["Seed", "Seed"])
+
+    def test_reopened_document_cannot_commit_without_its_capture_boundary(self):
+        self.load("/ordinary.html")
+        ticket = self.prove_editor("Plain editor")
+        self.execute("""
+          const editor = document.activeElement;
+          document.open();
+          document.write('<!doctype html><title>Replacement document</title><body></body>');
+          document.close();
+          document.body.append(editor);
+          editor.focus();
+          window.events = [];
+          window.addEventListener('input', event => events.push(event.data), true);
+        """)
+        self.assertEqual(self.commit(ticket, "Synthetic"), "sensitive")
+        self.assertEqual(self.execute("return [document.activeElement.value, window.events];"), ["", []])
+        self.call("input-clear", ticket=ticket)
+
+    def reopen_preserving_document_root(self, framed=False):
+        self.execute("""
+          const doc = arguments[0] ? document.querySelector('iframe').contentDocument : document;
+          const existing = doc.documentElement;
+          doc.open();
+          doc.write('<!doctype html><body></body>');
+          doc.close();
+          doc.replaceChild(existing, doc.documentElement);
+        """, framed)
+
+    def test_reopened_document_does_not_arm_or_release_a_gesture(self):
+        for name, action, options in (("Plain button", "click", {}),
+                                      ("Plain check", "check", {"checked": True}),
+                                      ("Plain choice", "select", {"option": "Green"})):
+            with self.subTest(action=action):
+                self.load("/ordinary.html")
+                ticket = self.prepare_target(name, action, **options)
+                self.assertIsNotNone(self.call("input-validate", ticket=ticket))
+                self.reopen_preserving_document_root()
+                self.assertIsNone(self.call("input-hit", ticket=ticket))
+                ticket = self.prepare_target(name, action, **options)
+                self.assertIsNone(self.call("input-validate", ticket=ticket))
+
+    def test_reopened_child_fails_its_own_capture_attestation(self):
+        self.load("/ordinary.html")
+        self.reopen_preserving_document_root(framed=True)
+        ticket = self.prepare_target("Framed editor", "type")
+        self.assertIsNone(self.call("input-validate", ticket=ticket))
+
+    def test_disconnection_revokes_even_when_the_document_reinserts_the_guard(self):
+        self.load("/ordinary.html")
+        ticket = self.prove_editor("Plain editor")
+        self.assertTrue(self.execute("""
+          const root = document.documentElement;
+          const guard = root.firstElementChild;
+          root.removeChild(guard);
+          root.prepend(guard);
+          return root.firstElementChild === guard;
+        """))
+        self.assertEqual(self.commit(ticket, "Synthetic"), "sensitive")
+        self.assertEqual(self.execute("return [document.activeElement.value, window.events];"), ["", []])
+
+    def test_failed_effect_withdraws_newly_private_origin(self):
+        self.load("/failed-click.html")
+        ticket = self.tap_target("Fixture click", "click")
+        self.assertTrue(self.origin_visible)
+        self.assertTrue(self.execute("return document.querySelector('input').value === location.hostname;"))
+        self.assertEqual(self.call("input-effect", ticket=ticket), {"effective": False})
+        self.assertFalse(self.origin_visible)
+
+    def test_site_veto_and_focus_switch_remain_generic_failures(self):
+        for query in ("", "?shadow-editors"):
+            for text in ("Decline", "Science"):
+                with self.subTest(query=query, text=text):
+                    self.load("/bf2-input.html" + query)
+                    self.execute("""
+                      const root = [...document.querySelectorAll('aside div')].find(el => el.shadowRoot)?.shadowRoot ?? document;
+                      root.querySelector('#next-editor').autocomplete = 'one-time-code';
+                    """)
+                    ticket = self.prove_editor("Switch focused editor")
+                    self.assertIs(self.commit(ticket, text), False)
+                    self.assert_editors_intact()
+
+    def test_password_otp_name_and_associated_form_reclassifications_are_refused(self):
+        for query in ("?password", "?form", "?otp-name", "?password-name", "?reopen-during", "?reopen-during-legacy-shadow"):
+            with self.subTest(query=query):
+                self.load("/reclassify.html" + query)
+                ticket = self.prove_editor("Fixture editor")
+                self.assertEqual(self.commit(ticket, "Synthetic"), "sensitive")
+                self.assertEqual(self.execute("""
+                  return [window.reclassified, document.querySelector('#original').value,
+                    document.querySelector('#replacement').value, window.events];
+                """), [True, "Original", "", []])
+                if query in ("?reopen-during", "?reopen-during-legacy-shadow"):
+                    self.assertTrue(self.execute("return window.canceledDuringOpen;"))
+                if query == "?otp-name":
+                    self.execute("""
+                      document.querySelector('#original').value = 'OnlyFixtureKnowsSensitive';
+                      document.body.append(document.createElement('p'));
+                      document.body.lastChild.textContent = 'Echo OnlyFixtureKnowsSensitive';
+                    """)
+                    self.assertNotIn("OnlyFixtureKnowsSensitive", json.dumps(self.call("read", scope="page")))
+                self.call("input-clear", ticket=ticket)
+
+    def test_unobservable_legacy_event_keeps_the_editor_read_only_through_reopens(self):
+        for query in ("?reopen-during-legacy-shadow-passive", "?nested-reopen-input", "?nested-reopen-textarea-passive"):
+            with self.subTest(query=query):
+                self.load("/reclassify.html" + query)
+                selection = [1, 3, "backward"]
+                ticket = self.prove_editor("Fixture editor", selection)
+                self.assertEqual(self.commit(ticket, "Synthetic"), "sensitive")
+                self.assertEqual(self.execute("""
+                  const editor = document.querySelector('#original');
+                  return [window.reclassified, window.canceledDuringOpen, window.readOnlyDuringReopen,
+                    editor.readOnly, editor.value, [editor.selectionStart, editor.selectionEnd, editor.selectionDirection],
+                    document.querySelector('#replacement').value, window.events];
+                """), [True, False, True, False, "Original", selection, "", []])
+                self.call("input-clear", ticket=ticket)
+
+    def test_reenabled_editor_after_nested_reopens_receives_no_native_input(self):
+        for query in ("?nested-reopen-editable-input", "?nested-reopen-editable-textarea-passive"):
+            with self.subTest(query=query):
+                self.load("/reclassify.html" + query)
+                selection = [1, 3, "backward"]
+                ticket = self.prove_editor("Fixture editor", selection)
+                try:
+                    self.assertEqual(self.commit(ticket, "Synthetic"), "sensitive")
+                    self.assertEqual(self.execute("""
+                      const original = document.querySelector('#original');
+                      return {
+                        reopens: window.fixtureReopens,
+                        reclassified: window.reclassified,
+                        autocomplete: original.getAttribute('autocomplete'),
+                        editable: !original.readOnly && !original.disabled,
+                        original: original.value,
+                        selection: [original.selectionStart, original.selectionEnd, original.selectionDirection],
+                        replacement: document.querySelector('#replacement').value,
+                        inputEvents: window.events,
+                      };
+                    """), {
+                        "reopens": 2,
+                        "reclassified": True,
+                        "autocomplete": "one-time-code",
+                        "editable": True,
+                        "original": "Original",
+                        "selection": selection,
+                        "replacement": "",
+                        "inputEvents": [],
+                    })
+                finally:
+                    self.call("input-clear", ticket=ticket)
+
+    def test_verified_plain_search_textarea_frame_and_shadow_edits_stay_trusted(self):
+        for name in ("Plain editor", "Search editor", "Multiline editor", "Framed editor", "Shadow editor"):
+            with self.subTest(name=name):
+                self.load("/ordinary.html")
+                ticket = self.prove_editor(name)
+                self.assertIs(self.commit(ticket, "Verified text"), True)
+                self.assertEqual(self.call("input-effect", ticket=ticket, text="Verified text"), {"effective": True})
+                self.assertEqual(self.execute("""
+                  const active = document.activeElement;
+                  const frame = active.contentDocument;
+                  return [frame?.activeElement.value ?? active.shadowRoot?.activeElement.value ?? active.value,
+                    frame?.defaultView.events ?? window.events];
+                """), ["Verified text", [["beforeinput", True, "Verified text"], ["input", True, "Verified text"]]])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

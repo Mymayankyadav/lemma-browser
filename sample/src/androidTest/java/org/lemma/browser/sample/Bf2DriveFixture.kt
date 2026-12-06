@@ -150,13 +150,16 @@ internal object Bf2DriveFixture {
             applied(DriveStep.Type(ref(snapshot(), "Shelf"), "Science"))
             check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Decline")) == listOf(StepOutcome.FAILED))
             check(target(snapshot(), "Edit declined by page", text = true).getString("role") == "text")
+            check(target(snapshot(), "Original editor · original value · 0 inputs", text = true).getString("role") == "text")
             // The page transfers focus inside Gecko’s trusted beforeinput, after the editor proof.
             check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Science")) == listOf(StepOutcome.FAILED))
             val afterFocusChange = snapshot()
+            check(target(afterFocusChange, "Original editor · original value · 0 inputs", text = true).getString("role") == "text")
             check(target(afterFocusChange, "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
             check(target(afterFocusChange, "Replacement editor").optString("value").isEmpty())
-            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Reclassify")) == listOf(StepOutcome.FAILED))
+            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Reclassify")) == listOf(StepOutcome.YOUR_TURN))
             check(target(snapshot(), "Editor classification changed", text = true).getString("role") == "text")
+            check(instrumentation.onUi(runner::giveBack))
 
             val choiceMap = snapshot()
             val choice = target(choiceMap, "Section").getJSONArray("options").getJSONObject(1)
@@ -204,11 +207,15 @@ internal object Bf2DriveFixture {
             applied(DriveStep.OpenTab(URI("$inputPage?shadow-editors")))
             // The page stops beforeinput and switches between two controls inside one open shadow root.
             check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Science")) == listOf(StepOutcome.FAILED))
-            // An input on the original field would replace this status with "Unexpected edit".
-            check(target(snapshot(), "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
-            // Restoring the original field's type in input cannot turn a revoked edit into success.
-            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Change input kind")) == listOf(StepOutcome.FAILED))
-            check(target(snapshot(), "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
+            val afterShadowFocus = snapshot()
+            check(target(afterShadowFocus, "Original editor · original value · 0 inputs", text = true).getString("role") == "text")
+            check(target(afterShadowFocus, "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
+            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Change input kind")) == listOf(StepOutcome.YOUR_TURN))
+            val afterShadowReclassification = snapshot()
+            check(target(afterShadowReclassification, "Stopped propagation after changing editor classification", text = true).getString("role") == "text")
+            check(target(afterShadowReclassification, "Original editor · original value · 0 inputs", text = true).getString("role") == "text")
+            check(target(afterShadowReclassification, "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
+            check(instrumentation.onUi(runner::giveBack))
             applied(DriveStep.Type(ref(snapshot(), "Replacement editor"), "Shelf A"))
             check(target(snapshot(), "Replacement editor · 7 characters · 1 inputs", text = true).getString("role") == "text")
             val tabs = instrumentation.onUi(runner::tabs)
@@ -218,6 +225,14 @@ internal object Bf2DriveFixture {
             applied(DriveStep.SwitchTab(owner.id))
             applied(DriveStep.CloseTab(chat.id))
             check(instrumentation.onUi(runner::tabs).single().id == owner.id)
+
+            applied(DriveStep.Navigate(URI("$inputPage?origin-editor")))
+            val duringType = ref(snapshot(), "Switch focused editor")
+            check(perform(DriveStep.Type(duringType, "Change input kind")) == listOf(StepOutcome.YOUR_TURN))
+            check(audit.last() == DriveAuditEvent(StepKind.TYPE, owner.id, null, StepOutcome.YOUR_TURN))
+            check(target(snapshot(), "Original editor · original value · 0 inputs", text = true).getString("role") == "text")
+            check(target(snapshot(), "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
+            check(instrumentation.onUi(runner::giveBack))
 
             applied(DriveStep.Navigate(URI("$ROOT/bf2-origin.html")))
             fun auditedRead(): JSONObject = instrumentation.onUi {
@@ -244,6 +259,22 @@ internal object Bf2DriveFixture {
             instrumentation.onUi { runner.pause(PauseReason.TAKE_OVER) }
             check(runCatching { listedTitle() }.isFailure)
             check(instrumentation.onUi(runner::giveBack))
+
+            for (action in listOf("failed", "navigate", "download")) {
+                applied(DriveStep.Navigate(URI("$ROOT/bf2-origin.html")))
+                val source = snapshot()
+                check(source.getBoolean("originVisible"))
+                val label = when (action) {
+                    "failed" -> "Fail with private source"
+                    "navigate" -> "Navigate with private source"
+                    else -> "Download with private source"
+                }
+                val step = if (action == "download") DriveStep.Download(ref(source, label)) else DriveStep.Click(ref(source, label))
+                val outcome = if (action == "failed") StepOutcome.FAILED else StepOutcome.APPLIED
+                check(perform(step) == listOf(outcome))
+                check(audit.last() == DriveAuditEvent(step.kind, owner.id, null, outcome))
+                if (action == "navigate") check(snapshot().getString("title") == nextTitle)
+            }
 
             // The same View.dispatch path used by a real pointer pauses an unfinished batch.
             val pending = instrumentation.onUi {
