@@ -44,7 +44,21 @@ class StepRunner(
     var state = DriveState(DriveMode.YOU_ARE_DRIVING)
         private set
 
-    fun tabs(): List<DriveTab> = browser.tabs()
+    fun tabs(): List<DriveTab> = browser.tabs().map { it.copy(title = "") }
+
+    internal fun readTabs(
+        context: StepContext, bound: () -> Boolean, readLabel: () -> CompletableFuture<String>,
+    ): CompletableFuture<List<DriveTab>> {
+        val current = state
+        fun permitted() = state === current && bound() && canRead(context)
+        if (!permitted()) return CompletableFuture<List<DriveTab>>().apply {
+            completeExceptionally(IllegalStateException("Drive cannot read the tab list"))
+        }
+        return readLabel().thenApply { label ->
+            check(permitted()) { "The tab read is no longer authorized" }
+            browser.tabs().map { tab -> tab.copy(title = if (tab.selected && tab.id == context.tabId) label else "") }
+        }
+    }
 
     internal fun canRead(context: StepContext): Boolean {
         if (active != null || state.mode != DriveMode.DRIVING || !browser.isAvailable()) return false
@@ -202,9 +216,10 @@ class StepRunner(
     }
 
     private fun permission(context: StepContext): StepPermission {
-        if (context.target?.sensitive == true) return StepPermission.YourTurn(
-            "Enter sensitive information yourself", "Sensitive information stays in the browser.",
-        )
+        val typed = context.step as? DriveStep.Type
+        if (context.target?.sensitive == true || typed?.text?.containsCardNumber() == true) {
+            return StepPermission.YourTurn("Enter sensitive information yourself", "Sensitive information stays in the browser.")
+        }
         return try {
             policy.evaluate(context)
         } catch (_: RuntimeException) {
@@ -217,11 +232,15 @@ class StepRunner(
         val now = scheduler.nowMillis()
         batch.offered = permission
         val target = context.target
-        val address = if (target == null) (context.destination ?: context.page).driveOrigin()
-            else target.displayAddress?.toASCIIString()
+        val address = when {
+            target != null -> target.displayAddress?.toASCIIString()
+            context.destination != null -> context.displayDestinationOrigin
+            else -> context.displaySourceOrigin
+        }
         val origins = permission.sessionOrigins.ifEmpty { listOf(context.page.driveOrigin()) }
-        val screenedOrigins = listOfNotNull(target?.displaySourceOrigin, target?.displayAddress?.driveOrigin())
-        val canRemember = permission.sessionKey != null && (target == null || origins.all { it in screenedOrigins })
+        val screenedOrigins = if (target == null) listOfNotNull(context.displaySourceOrigin, context.displayDestinationOrigin)
+            else listOfNotNull(context.displaySourceOrigin, target.displayAddress?.screenedDriveOrigin())
+        val canRemember = permission.sessionKey != null && origins.all { it in screenedOrigins }
         val approval = DriveApproval(++approvalSequence, context.step.kind, target?.forDisplay(), address, canRemember,
             now, now + APPROVAL_TIMEOUT_MS, origins.takeIf { canRemember }.orEmpty(),
             (context.step as? DriveStep.Type)?.text, (context.step as? DriveStep.Check)?.checked)
@@ -424,7 +443,7 @@ class StepRunner(
     private fun finish(batch: Batch, completion: StepOutcome) {
         if (active !== batch) return
         val step = batch.step
-        val context = batch.prepared?.context
+        val prepared = batch.prepared
         val lease = batch.guard
         val request = lease as? RequestApprovalLease
         val sent = request?.writeDelivered() == true
@@ -457,9 +476,7 @@ class StepRunner(
         }
         runCatching { deadline?.close() }
         try {
-            val uri = context?.page
-            val origin = uri?.driveOrigin()
-            audit.record(DriveAuditEvent(step.kind, context?.tabId, origin, outcome))
+            audit.record(DriveAuditEvent(step.kind, prepared?.context?.tabId, prepared?.auditOrigin, outcome))
         } catch (failure: RuntimeException) {
             try {
                 stop()

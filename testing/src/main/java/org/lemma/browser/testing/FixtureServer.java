@@ -114,6 +114,10 @@ public final class FixtureServer {
                 case "/bf2-input.html" -> send(exchange, HTML, drive);
                 case "/bf2-input-frame.html" -> send(exchange, HTML, driveFrame);
                 case "/bf2-approval.html" -> send(exchange, HTML, approval);
+                case "/bf2-origin.html" -> send(exchange, HTML, """
+                        <!doctype html><input type="password" id="secret" value="bf2-origin">
+                        <button onclick="document.getElementById('secret').value=location.hostname">Hide fixture host</button>
+                        """.getBytes(StandardCharsets.UTF_8));
                 case "/bf4-review.html", "/bf4-checkout.html" -> send(exchange, HTML, readFixture("/bf4-review.html"));
                 case "/bf2-hold.html" -> {
                     try {
