@@ -1,35 +1,24 @@
 # BF2 · Page maps, step runner and driving
 
-BF2 ships B12, B14 and B15 together. The branch started on B3 and merged
-`origin/main` after B3 (#6) merged. PR #11 incorporates Rework on `651e3b9`,
-`8ec9425`, `3657b2d`, `7e746d8`, `62ef9fd` and `38d4aa5`. The latest
-continuation hides same-color text when the backdrop is uncertain, audits
-confirmed writes independently of the guard deadline, and screens link
-approval addresses before displaying them.
+PR #11 delivers B12, B14 and B15 on top of the merged B3, B6, B7 and B22 work. It keeps the existing profile and tracking routes, browser shell fixtures and passkey classifications. The latest continuation addresses both Rework verdicts on `799f7df`.
 
-The merge of `43d3133` retains B6's profile and tracking fixture routes beside
-the BF2 drive and approval routes. The Drive and held-request device fixtures
-reuse B6's running Gecko runtime through a debug-only test adapter and open
-their own private sessions with the existing per-seat context ID.
-The merge of `a735ffc` brings in B22. The BF2 policy adapter preserves the
-passkey action class and blocks execution when it requires a passkey.
-The merge of `b24d258` brings in B7's browser shell and keeps both sets of
-synthetic routes and fixture checks.
-
-| Member | Done-line evidence |
+| Member | Implementation and verification |
 | --- | --- |
-| [B12](B12.md) | Chromium covers scoped redaction, equivalent foreground and background colors, a scaled card's shadow, clipped and escaping paint, visible text in transparent frames and over a proved contrasting layer, closed disclosures, masked selects, split credentials, shadow DOM and the size budget. The frame proof covers overflowing private paint in editable regions. |
-| [B14](B14.md) | The runner checks policy and the network guard around trusted Gecko input, audits outcomes and bounds the session to eight tabs. The local fixtures check live layout changes, pending frames, the tab-wide input lease and returning embedded input to the owner. The compiled Gecko fixture covers a verified same-origin frame target, retargeted release, duplicate option refs and pause on Gecko, toolbar and band input. |
-| [B15](B15.md) | Native LemmaTokens chrome includes the four band states, labelled outlines, an accessible handoff, consent origins, a guarded countdown sheet and editable setup. Browser and native fixtures cover exact JSON scalar types, masked credentials, a screened link preview, original delivery before a response body completes, and independent guard checks for redirect reads. A JVM test records an Applied audit at the deadline while the check still gates further input. The theme fixtures check screenshots and TalkBack labels. |
+| [B12 · Page maps and redaction](B12.md) | The map exposes stable references, roles, names, states, autocomplete, input type and form actions for viewport, page, element and delta reads. Chromium and Firefox fixtures check hidden glyphs, referenced names and visible contrasting cases. The tests cover ordinary borders and outlines, sibling surfaces, partial clipping, shadow DOM, transparent frames and masked editors. The 2,000-button fixture checks the serialized budget. Pixel checks verify privacy covers before returning a blurred screenshot. |
+| [B14 · Step runner, tabs and pause](B14.md) | The runner drives navigation, history, reload, tabs and the trusted element steps. JVM fixtures check the eight-tab limit and pause before the next step on owner input and lifecycle changes. A trusted tap identifies the actual editor. The one-use edit rechecks the node, frame, focus, selection, value and sensitivity at dispatch. Firefox tests cover editable text, search and textarea, a site veto, reclassification and focus moving inside a trusted event. Same-origin iframe and open shadow fixtures exercise scope-local focus changes. The API 35 fixture requires the replacement editor to receive zero characters and zero input events. |
+| [B15 · Driving, approval and Your turn](B15.md) | Two theme fixtures render the four driving states, setup, consent, handoff and tab badges and inspect their TalkBack labels. The native sheet shows the verified element crop and assembled fields. JVM tests exercise the 400 ms tap guard and two-minute Block timeout. Card patterns and known credentials in GET, POST and JSON names and values are masked and prevent release. The guard receives exact destinations. Separate assertions cover screened origins in audit and tab displays and confirmed writes that are still awaiting their guard post-check at the deadline. |
 
 ## Verification
 
-- All 53 local tests passed across the Chromium page-map and input fixtures, the frame registration and owned request listeners, the B4 guard spike and the gate and merge scripts.
-- Strict `./gradlew test lint`, sample and browser-shell JVM tests, the merged rule-engine and fixture server checks, the browser AAR, sample APK and instrumentation APK builds passed.
-- The loopback fixture server confirmed that the original 200 and 201 statuses arrive before the body completes or is interrupted. The B6 profile and tracking routes and the BF2 drive, download and approval request routes were checked in the merge continuation.
-- The strict arm64 release train and APK size budget passed.
+- All 64 Node tests passed across the Chromium fixtures, held requests, guard behavior, and gate and merge rules. The compositor regression also delayed real visibility reports to verify that a stale frame cannot disclose a caption.
+- Strict Gradle tests, lint, the rule engine and fixture-server checks, the browser AAR, and both sample APK builds passed. The sample ran 38 debug JVM tests and 37 release JVM tests. The tab-read regression uses the debug runtime fixture. The browser shell passed ten JVM tests per variant.
+- The signed Firefox 145.0.2 build passed 17 trusted-editor scenarios across ordinary, framed and open shadow editors and the map fixtures. Pixel comparisons covered the sibling, border, outline, border image and gradient. The fixed handoff was readable and eligible at seven viewport sizes and on the separate 320 × 160 fixture.
+- The built Java server returned the expected drive, frame, untitled, approval and download fixtures. It reported the original 200 and 201 write statuses before their delayed or interrupted bodies completed.
+- The arm64 release train passed. The APK measured 216,968,890 bytes against a budget of 238,261,788 bytes.
+- The repository scope gate passed all 52 changed paths.
 
-Device tests not runnable here (no KVM). The regular API 35 CI job runs the
-compiled GeckoView request, input, screenshot and accessibility fixtures.
+Device tests not runnable here (no KVM). The API 35 instrumentation APK includes the native driving, held-request, screenshot and TalkBack fixtures. The repository's `full-e2e` job runs them after the required reviews.
 
-Nothing left.
+Firefox may omit a visible caption beside unbounded paint. A page can also reclassify the original field after it receives a permitted `beforeinput` and stop event propagation. On Firefox 145 the page can then receive a native edit on that same field. The runner reports failure, even if the page restores its classification, and the replacement stays empty.
+
+Nothing left in the bundle implementation.
