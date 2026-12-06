@@ -302,8 +302,19 @@ are corrected with regressions:
 | --- | --- |
 | A PAN followed by numeric metadata is omitted or only partly masked | Union overlapping complete candidates at contiguous digit-run boundaries in the shared helper and native fallback. `card screening covers overlapping candidates beside numeric metadata`, the actual bridge/listener field test and the browser card pixel/map/Type/form case retain the 20-contiguous-digit public control. Existing native generic-card and signed-Allow fixtures cover the same values. |
 | Ordinary text can partly lie before the reachable scroll origin | Require the full text range within the root's directional scroll extent. The existing root-clipping browser fixture now checks default LTR negative-scroll clamping, unchanged unseen-prefix pixels, changed visible-tail pixels, both scopes and referenced names, while retaining positive scroll and fixed cases. |
-| CSS masks reproduce private glyphs outside screenshot covers | Full and crop proof refuse standard/prefixed image masks and mask-border/generated sources. `CSS mask sources cannot reproduce private silhouettes in full or cropped captures` compares the private SVG source and destination pixels, refusal, unchanged mask paint and successful ordinary captures after mask removal. |
+| CSS masks reproduce private glyphs outside screenshot covers | Full and crop proof refuse standard/prefixed image masks and mask-border/generated sources. `CSS mask and clip sources cannot reproduce private silhouettes in full or cropped captures` compares separate SVG source and destination pixels, refusal, unchanged source paint and successful ordinary captures after source removal. |
 | A read republishes a known value after its credential editor disappears | Keep bounded same-document history separate from the live-change revision. `known credentials remain private after removal, clearing and reclassification in one document` checks full/delta/name/capture/Type/origin/held consumers, live-seal withdrawal and new-document reset. `credential history overflow keeps the same document unavailable after the controls are gone` checks sticky failure. The legacy origin case now retains same-document privacy and the new document supplies the public control. |
+
+Related integration checks before round 10 extended the same paint-source
+proof to referenced clipping paths and SVG URL filters. Referenced clips can
+imprint a separate glyph silhouette and are refused without changing the
+author's clipping. The expanded mask/clip fixture retains ordinary inline
+inset/circle controls. URL filters can import private pixels through `feImage`;
+full capture refuses them, while a crop may suppress and reprove the filter.
+`SVG filter images cannot reproduce private pixels in full or cropped captures`
+checks destination pixels, suppression and restoration, author-override
+refusal and an ordinary `brightness()` control. These two related integration
+extensions are separate from round 9's four fresh-review findings.
 
 A tenth fresh reviewer will review the complete corrected diff before Ready.
 

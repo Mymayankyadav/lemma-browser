@@ -375,7 +375,7 @@ const lemmaPageMap = (() => {
       const style = win.getComputedStyle(element);
       if (pagePrivacy.masksText(style) || hasReplacementContent(style) || style.opacity !== '1' || style.filter !== 'none' ||
           style.mixBlendMode !== 'normal' || Number(style.zIndex) < 0 ||
-          hasMaskImage(style) || parseFloat(style.webkitTextStrokeWidth) > 0) return true;
+          hasMaskOrClipSource(style) || parseFloat(style.webkitTextStrokeWidth) > 0) return true;
       // A range can include glyphs drawn by a formatting pseudo of an
       // ancestor. CSSOM provides its paint, but not its exact glyph range.
       for (const kind of formattingPseudos) {
@@ -583,7 +583,7 @@ const lemmaPageMap = (() => {
   function uncertainPaint(style, includeOpacity = true) {
     return ['transform', 'translate', 'rotate', 'scale', 'perspective', 'offsetPath', 'filter', 'boxShadow',
       'textShadow', 'clipPath'].some(key => style[key] && style[key] !== 'none') ||
-      hasBackdropFilter(style) || hasMaskImage(style) || style.clip !== 'auto' ||
+      hasBackdropFilter(style) || hasMaskOrClipSource(style) || style.clip !== 'auto' ||
       includeOpacity && style.opacity !== '1' || style.mixBlendMode !== 'normal' ||
       Number.parseFloat(style.webkitTextStrokeWidth) > 0 ||
       Boolean(style.zoom && !['normal', '1'].includes(style.zoom)) || style.willChange !== 'auto';
@@ -601,9 +601,16 @@ const lemmaPageMap = (() => {
     return [style.backdropFilter, style.webkitBackdropFilter].some(value => value && value !== 'none');
   }
 
-  function hasMaskImage(style) {
-    return [style.maskImage, style.webkitMaskImage, style.maskBorderSource, style.webkitMaskBoxImageSource]
-      .some(value => value && !/^none(?:,\s*none)*$/.test(value));
+  function hasMaskOrClipSource(style) {
+    const masks = [style.maskImage, style.webkitMaskImage, style.maskBorderSource, style.webkitMaskBoxImageSource];
+    const clips = [style.clipPath, style.webkitClipPath];
+    return masks.some(value => value && !/^none(?:,\s*none)*$/.test(value)) ||
+      clips.some(value => value?.startsWith('url('));
+  }
+
+  function usesSeparatePaintSource(style) {
+    return hasBackdropFilter(style) || hasMaskOrClipSource(style) ||
+      [style.filter, style.webkitFilter].some(value => value?.includes('url('));
   }
 
   function isHtmlBodyChild(element, root) {
@@ -1524,7 +1531,7 @@ const lemmaPageMap = (() => {
       if (isListItem(style)) yield { kind: '::marker', style };
       else if (style.visibility !== 'hidden' &&
           (includingEmptyBoxes || !emptyGeneratedContent(style) || hasBackgroundImage(style) ||
-           hasBorderImage(style) || hasBackdropFilter(style) || hasMaskImage(style))) yield { kind, style };
+           hasBorderImage(style) || usesSeparatePaintSource(style))) yield { kind, style };
     }
     if (isListItem(box)) {
       const style = owner.getComputedStyle(node, '::marker');
@@ -1532,7 +1539,7 @@ const lemmaPageMap = (() => {
     }
     for (const kind of formattingPseudos) {
       const style = owner.getComputedStyle(node, kind);
-      if (hasBackgroundImage(style) || hasBackdropFilter(style) || hasMaskImage(style)) yield { kind, style };
+      if (hasBackgroundImage(style) || usesSeparatePaintSource(style)) yield { kind, style };
     }
   }
 
@@ -1645,14 +1652,14 @@ const lemmaPageMap = (() => {
     for (const { node, frames, role, sensitive, privateInk } of nodes) {
       const text = node.nodeType === Node.TEXT_NODE;
       const paint = !text && pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node);
-      // Filters can duplicate private backdrop pixels, and masks can imprint
-      // a separate resource's silhouette. Removing a mask could expose hidden ink.
-      if (paint && (hasBackdropFilter(paint) || hasMaskImage(paint))) return null;
+      // Backdrop filters and SVG filter references can import private pixels.
+      // Image masks and referenced clips can imprint a separate silhouette.
+      if (paint && usesSeparatePaintSource(paint)) return null;
       // The outer SVG client rectangle is its viewport, even when descendants escape it.
       if (paint && isSvgViewport(node) && !node.ownerSVGElement && !clipsSvgViewport(paint)) return null;
       if (paint && paint.contentVisibility !== 'hidden') {
         const generated = [...generatedInkStyles(node, paint)];
-        if (generated.some(({ style }) => hasBackdropFilter(style) || hasMaskImage(style)) || generated.length &&
+        if (generated.some(({ style }) => usesSeparatePaintSource(style)) || generated.length &&
             (unboundedInk(node) || !paintContainedOutsideCrop(node, frames, clip, view))) return null;
       }
       // Raw text runs cannot prove the string that casing and other transforms
