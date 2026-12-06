@@ -9,7 +9,10 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -101,6 +104,15 @@ public final class FixtureServer {
                 case "/b3-probe-regressions.html" -> send(exchange, HTML, probeRegressions);
                 case "/b7-opener.html", "/b7-sign-in.html", "/b7-tools.html" ->
                     send(exchange, HTML, readFixture(path));
+                case "/b9-files.html", "/b9-date.html", "/b9-color.html", "/b9-permissions.html",
+                    "/b9-media.html", "/b9-links.html", "/b10-login.html" -> send(exchange, HTML, readFixture(path));
+                case "/b9/tone.wav" -> send(exchange, "audio/wav", tone());
+                case "/b9/download" -> {
+                    exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=lemma-fixture.txt");
+                    send(exchange, "application/octet-stream", "Synthetic fixture file\n".getBytes(StandardCharsets.UTF_8));
+                    System.out.println("Served the B9 download attachment");
+                }
+                case "/b9/auth" -> auth(exchange);
                 case "/b6/seed-personal" -> seedCookie(exchange, "personal");
                 case "/b6/seed-private" -> seedCookie(exchange, "private");
                 case "/b6/seed-alpha" -> seedCookie(exchange, "alpha");
@@ -144,6 +156,31 @@ public final class FixtureServer {
                 default -> exchange.sendResponseHeaders(404, -1);
             }
         }
+    }
+
+    private static void auth(HttpExchange exchange) throws IOException {
+        String fixture = "Basic " + Base64.getEncoder().encodeToString("fixture:fixture".getBytes(StandardCharsets.UTF_8));
+        if (fixture.equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
+            send(exchange, HTML, "<!doctype html><title>Fixture authentication succeeded</title>".getBytes(StandardCharsets.UTF_8));
+        } else {
+            exchange.getResponseHeaders().set("WWW-Authenticate", "Basic realm=\"Synthetic fixture\"");
+            exchange.sendResponseHeaders(401, -1);
+        }
+    }
+
+    private static byte[] tone() {
+        int rate = 8000;
+        int samples = rate * 4; // Long enough to activate Gecko media controls.
+        int size = samples * Short.BYTES;
+        ByteBuffer wav = ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN);
+        wav.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(36 + size);
+        wav.put("WAVEfmt ".getBytes(StandardCharsets.US_ASCII)).putInt(16).putShort((short) 1).putShort((short) 1);
+        wav.putInt(rate).putInt(rate * Short.BYTES).putShort((short) Short.BYTES).putShort((short) 16);
+        wav.put("data".getBytes(StandardCharsets.US_ASCII)).putInt(size);
+        for (int i = 0; i < samples; i++) {
+            wav.putShort((short) (1800 * Math.sin(2 * Math.PI * 440 * i / rate)));
+        }
+        return wav.array();
     }
 
     private static final byte[] SOCIAL_PAGE = """

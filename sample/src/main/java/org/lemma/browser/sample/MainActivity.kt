@@ -4,6 +4,7 @@
 package org.lemma.browser.sample
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
@@ -45,6 +46,11 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         aiFixture?.stop()
         super.onPause()
+    }
+
+    override fun onPictureInPictureModeChanged(inPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(inPictureInPictureMode, newConfig)
+        if (::tray.isInitialized) tray.onPictureInPictureModeChanged(inPictureInPictureMode)
     }
 
     override fun onDestroy() {
