@@ -147,6 +147,58 @@ test('an Allow rechecks the exact held request and cancels a newly known credent
   assert.deepEqual(sent, []);
 });
 
+test('approval redisplay needs a new proof of the held crop and exact fields', async t => {
+  let privateField = false;
+  const { request, arm, dispatch, click, preview, events, screeningMessages, sent } = fixture(t,
+    fields => ({ masks: fields.map(([name]) => [false, privateField && name === 'item']), sourceVisible: true }));
+  await arm();
+  dispatch();
+  click();
+  const details = request();
+  assert.equal(events.before(details), undefined);
+  const held = events.headers(details);
+  assert.equal((await preview()).cropProof, cropProof);
+
+  events.reply({ type: 'approval-refresh', requestId: 'another-request', check: 1 });
+  assert.equal(await preview(), undefined);
+  events.reply({ type: 'approval-refresh', requestId: details.requestId, check: 1 });
+  assert.deepEqual(await preview(), { type: 'approval-refreshed', requestId: details.requestId, check: 1, cropProof });
+  privateField = true;
+  events.reply({ type: 'approval-refresh', requestId: details.requestId, check: 1 });
+  assert.equal(await preview(), undefined);
+  events.reply({ type: 'approval-refresh', requestId: details.requestId, check: 2 });
+  assert.deepEqual(await preview(), { type: 'approval-refreshed', requestId: details.requestId, check: 2 });
+  assert.deepEqual(screeningMessages.slice(1), Array(2).fill({ ...screeningMessages[0], phase: 'redisplay' }));
+  events.reply({ type: 'decision', requestId: details.requestId, allow: false });
+  assert.deepEqual(await held, { cancel: true });
+  assert.deepEqual(sent, []);
+});
+
+test('a newer approval rebuild cannot consume a superseded positive proof', async t => {
+  let finishOld;
+  const oldProof = new Promise(resolve => { finishOld = resolve; });
+  let redisplays = 0;
+  const { request, arm, dispatch, click, preview, events, screeningMessages } = fixture(t, (fields, message) => {
+    if (message.phase === 'redisplay' && ++redisplays === 1) return oldProof;
+    return { masks: fields.map(() => [false, redisplays === 2]), sourceVisible: true };
+  });
+  await arm();
+  events.reply({ type: 'approval-refresh' });
+  dispatch();
+  click();
+  const details = request();
+  assert.equal(events.before(details), undefined);
+  const held = events.headers(details);
+  assert.equal((await preview()).cropProof, cropProof);
+  events.reply({ type: 'approval-refresh', requestId: details.requestId, check: 1 });
+  events.reply({ type: 'approval-refresh', requestId: details.requestId, check: 2 });
+  assert.deepEqual(await preview(), { type: 'approval-refreshed', requestId: details.requestId, check: 2 });
+  finishOld({ masks: screeningMessages[0].fields.map(() => [false, false]), sourceVisible: true });
+  assert.equal(await preview(), undefined);
+  events.reply({ type: 'decision', requestId: details.requestId, allow: false });
+  assert.deepEqual(await held, { cancel: true });
+});
+
 test('release source visibility is reported before the same request can receive a delivery receipt', async t => {
   const { request, arm, dispatch, click, preview, events, sent, screeningMessages, releaseReports, cleared } = fixture(t,
     (fields, message) => ({ masks: fields.map(() => [false, false]), sourceVisible: message.phase === 'preview' }));

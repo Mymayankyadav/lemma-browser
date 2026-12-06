@@ -85,8 +85,19 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
             var checking = false
         }
 
+        private class PreviewCheck(val id: Int, val expiresAt: Long) {
+            val result = CompletableFuture<Boolean>()
+            var deadline: AutoCloseable? = null
+
+            fun complete(safe: Boolean) {
+                deadline?.close()
+                result.complete(safe)
+            }
+        }
+
         private val delivered = CompletableFuture<Boolean>()
-        val lease = RequestApprovalLease(context, this, expected, ::dispatch, delivered, settleCancellation = true)
+        val lease = RequestApprovalLease(context, this, expected, ::dispatch, delivered, settleCancellation = true,
+            previewScreen = ::screenPreview)
         private val originalChecked = delivered.thenCompose { sent ->
             if (sent) network.finish() else CompletableFuture.completedFuture(false)
         }
@@ -95,6 +106,8 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         var port: WebExtension.Port? = null
             private set
         private var requestId: String? = null
+        private var previewSequence = 0
+        private var previewCheck: PreviewCheck? = null
         private var releaseScreened = false
         private var lastHop = 0
         private var redirect: Redirect? = null
@@ -144,6 +157,13 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                             post(JSONObject().put("type", "decision").put("requestId", id).put("allow", allow == true))
                             if (allow != true) lease.cancel()
                         }
+                }
+                "approval-refreshed" -> {
+                    val check = previewCheck ?: return
+                    if (id != requestId || message.optInt("check", -1) != check.id) return
+                    val proof = message.opt("cropProof") as? String
+                    finishPreview(scheduler.nowMillis() < check.expiresAt && proof != null &&
+                        lease.matchesPreviewCrop(proof) && lease.hasPendingPreview())
                 }
                 "release-screened" -> {
                     if (requestId == null || id != requestId) return
@@ -281,11 +301,34 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
             return dispatched
         }
 
+        private fun screenPreview(): CompletionStage<Boolean> {
+            val id = requestId ?: return CompletableFuture.completedFuture(false)
+            if (canceled || port == null || !lease.hasPendingPreview()) return CompletableFuture.completedFuture(false)
+            val previous = previewCheck
+            val timeout = StepRunner.APPROVAL_PREVIEW_TIMEOUT_MS
+            val check = PreviewCheck(++previewSequence, scheduler.nowMillis() + timeout)
+            previewCheck = check
+            previous?.complete(false)
+            if (previewCheck !== check) return check.result
+            check.deadline = scheduler.after(timeout) {
+                if (previewCheck === check) finishPreview(false)
+            }
+            post(JSONObject().put("type", "approval-refresh").put("requestId", id).put("check", check.id))
+            return check.result
+        }
+
+        private fun finishPreview(safe: Boolean) {
+            val check = previewCheck ?: return
+            previewCheck = null
+            check.complete(safe)
+        }
+
         private fun closePort() {
             waiting.remove(token)
             val previous = port
             port = null
             runCatching { previous?.disconnect() }
+            finishPreview(false)
             if (redirect?.checking == false) cancelRedirect()
             retireTransport()
         }

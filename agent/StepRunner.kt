@@ -21,6 +21,7 @@ class StepRunner(
         const val MAX_BATCH = 5
         const val APPROVAL_TAP_GUARD_MS = 400L
         const val APPROVAL_TIMEOUT_MS = 120_000L
+        internal const val APPROVAL_PREVIEW_TIMEOUT_MS = 4_000L
         private const val STEP_TIMEOUT_MS = 15_000L
         private val SENSITIVE_HANDOFF =
             StepPermission.YourTurn("Enter sensitive information yourself", "Sensitive information stays in the browser.")
@@ -34,6 +35,7 @@ class StepRunner(
         var guard: GuardLease? = null
         var deadline: AutoCloseable? = null
         var offered: StepPermission.Ask? = null
+        var approvalRefresh = 0L
         var heldRequest: HeldRequest? = null
         var reviewedRequest: StepContext? = null
         var requiresHeldSource = false
@@ -155,6 +157,50 @@ class StepRunner(
             execute(batch, current, remember = remember)
         }
         return true
+    }
+
+    /** Revalidate the displayed approval before native chrome rebuilds its contents. */
+    fun refreshApproval(approval: DriveApproval): CompletableFuture<Boolean> =
+        refreshApproval(approval, RequestApprovalLease::screenPreview)
+
+    internal fun refreshApproval(
+        approval: DriveApproval,
+        screenHeld: (RequestApprovalLease) -> CompletionStage<Boolean>,
+    ): CompletableFuture<Boolean> {
+        val result = CompletableFuture<Boolean>()
+        val batch = active
+        val prepared = batch?.prepared
+        if (state.approval !== approval || batch == null || prepared == null) {
+            result.complete(false)
+            return result
+        }
+        val generation = ++batch.approvalRefresh
+        val expiresAt = minOf(approval.expiresAt, scheduler.nowMillis() + APPROVAL_PREVIEW_TIMEOUT_MS)
+        fun complete(safe: Boolean) {
+            if (active !== batch || state.approval !== approval || batch.approvalRefresh != generation) {
+                result.complete(false)
+                return
+            }
+            val offered = batch.offered
+            val reviewed = batch.reviewedRequest
+            val approved = safe && browser.isAvailable() && offered != null &&
+                scheduler.nowMillis() < expiresAt && permission(prepared.context) == offered &&
+                (reviewed == null || permission(reviewed) == offered)
+            try {
+                if (!approved) expire(batch, approval)
+            } finally {
+                result.complete(approved)
+            }
+        }
+        try {
+            val proof = if (batch.heldRequest != null) (batch.guard as? RequestApprovalLease)?.let(screenHeld)
+                else prepared.screenPresentation()
+            if (proof == null) complete(false)
+            else proof.deliver { safe, error -> complete(safe == true && error == null) }
+        } catch (_: RuntimeException) {
+            complete(false)
+        }
+        return result
     }
 
     fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> {

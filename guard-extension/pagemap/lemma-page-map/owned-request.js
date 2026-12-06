@@ -174,6 +174,20 @@ function installOwnedRequestHold(api) {
     }
   }
 
+  async function refreshApproval(request, check) {
+    const { session } = request;
+    let cropProof;
+    try {
+      const screening = await screen(request, 'redisplay');
+      if (screening && screening.cropProof === request.cropProof && Date.now() < screening.expiresAt &&
+          stillHeld(request) && !request.releaseChecking && screening.sourceVisible === request.sourceVisible &&
+          !screening.masks.some(([name, value]) => name || value)) cropProof = screening.cropProof;
+    } catch { /* A suspended approval needs a fresh preview proof. */ }
+    if (!session.retiring && request.approvalCheck === check) {
+      post(session, { type: 'approval-refreshed', requestId: request.id, check, ...(cropProof && { cropProof }) });
+    }
+  }
+
   api.runtime.onMessage.addListener((message, sender) => {
     const tab = sender.tab?.id;
     if (message?.type === 'lemma-request-click') {
@@ -212,6 +226,12 @@ function installOwnedRequestHold(api) {
         } else if (reply?.type === 'dispatch' && session.endpoint && !session.dispatchedAt) {
           session.dispatchedAt = Date.now();
           post(session, { type: 'dispatch' });
+        } else if (reply?.type === 'approval-refresh' && session.request && session.request.id === reply.requestId) {
+          const request = session.request;
+          if (!request.cropProof || request.releaseChecking || !stillHeld(request) ||
+              !Number.isSafeInteger(reply.check) || reply.check <= (request.approvalCheck ?? 0)) return;
+          request.approvalCheck = reply.check;
+          void refreshApproval(request, reply.check);
         } else if (reply?.type === 'decision' && session.request?.decide && reply.requestId === session.request.id) {
           const request = session.request;
           if (reply.allow !== true || request.containsCredentials !== false) close(session);

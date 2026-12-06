@@ -29,6 +29,9 @@ import java.util.concurrent.CompletionStage
 import java.util.concurrent.Executor
 import kotlin.math.abs
 
+/** A refreshed approval, with the verified crop included for a held request. */
+class ApprovalPreview(val bitmap: Bitmap?)
+
 /** The activity owns a private Gecko seat and supplies its foreground and origin checks. */
 class GeckoDriveBrowser(
     val view: DriveGeckoView,
@@ -67,8 +70,17 @@ class GeckoDriveBrowser(
         override fun screenPresentation(): CompletableFuture<Boolean> {
             fun current() = isAvailable() && activeId == originalActive && tabs[source.id] === source &&
                 source.navigation == revision && source.uri == context.page && source.mapper.documentEpoch == documentEpoch
-            val ticket = input?.optInt("ticket")?.takeIf { it > 0 } ?: return done(false)
             if (!current()) return done(false)
+            if (input == null) {
+                val options = JSONObject().put("destination", context.destination?.driveOrigin())
+                return source.mapper.input("origins", options).handle { reply, failure ->
+                    val proof = reply?.optJSONObject("data")
+                    failure == null && current() && proof != null &&
+                        (context.displaySourceOrigin == null || proof.opt("source") == true) &&
+                        (context.displayDestinationOrigin == null || proof.opt("destination") == true)
+                }
+            }
+            val ticket = input.optInt("ticket").takeIf { it > 0 } ?: return done(false)
             return source.mapper.input("screen", JSONObject().put("ticket", ticket)).handle { reply, failure ->
                 failure == null && current() && reply?.opt("data") == true
             }
@@ -181,15 +193,41 @@ class GeckoDriveBrowser(
     fun crop(target: StepTarget): CompletableFuture<Bitmap?> {
         val tab = tabs[activeId] ?: return done(null)
         if (!isAvailable()) return done(null)
-        if (target.requestMethod != null) {
-            val crop = formCrop?.takeIf { it.tabId == tab.id && it.target == target.ref && it.request.canDisplayPreviewCrop() }
-            return done(crop?.bitmap?.copy(Bitmap.Config.ARGB_8888, false))
-        }
+        if (target.requestMethod != null) return cropHeld(tab, target)
         return findTarget(tab, target.ref).thenCompose { geometry ->
             val rect = geometry?.let(::readRect)
             if (rect != target.rect || view.session !== tab.session) done(null)
             else tab.mapper.crop(view, target.ref, rect)
         }
+    }
+
+    fun refreshApproval(runner: StepRunner, approval: DriveApproval): CompletableFuture<ApprovalPreview?> {
+        var bitmap: Bitmap? = null
+        return runner.refreshApproval(approval) screen@{ request ->
+            val tab = tabs[activeId] ?: return@screen done(false)
+            val target = approval.target ?: return@screen done(false)
+            cropHeld(tab, target, request).thenApply { image ->
+                bitmap = image
+                image != null
+            }
+        }.handle { safe, error ->
+            if (safe == true && error == null) ApprovalPreview(bitmap)
+            else {
+                bitmap?.recycle()
+                null
+            }
+        }
+    }
+
+    private fun cropHeld(tab: Tab, target: StepTarget, expected: RequestApprovalLease? = null): CompletableFuture<Bitmap?> {
+        val crop = formCrop?.takeIf { it.tabId == tab.id && it.target == target.ref &&
+            (expected == null || it.request === expected) } ?: return done(null)
+        if (!isAvailable()) return done(null)
+        return crop.request.screenPreview().handle { safe, failure ->
+            if (safe == true && failure == null && formCrop === crop && tabs[activeId] === tab && isAvailable()) {
+                crop.bitmap.copy(Bitmap.Config.ARGB_8888, false)
+            } else null
+        }.toCompletableFuture()
     }
 
     fun locate(target: StepTarget): CompletableFuture<RectF?> {

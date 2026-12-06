@@ -38,6 +38,7 @@ class RequestApprovalLease(
     private val dispatch: (() -> CompletionStage<Boolean>)? = null,
     private val delivery: CompletableFuture<Boolean> = CompletableFuture(),
     private val settleCancellation: Boolean = false,
+    private val previewScreen: (() -> CompletionStage<Boolean>)? = null,
 ) : GuardLease {
     private val lock = Any()
     private var begun = false
@@ -59,7 +60,16 @@ class RequestApprovalLease(
 
     internal fun matchesPreviewCrop(proof: String): Boolean = synchronized(lock) { !retired && previewCrop == proof }
 
-    internal fun canDisplayPreviewCrop(): Boolean = synchronized(lock) { !retired && previewCrop != null && request != null }
+    internal fun hasPendingPreview(): Boolean = synchronized(lock) {
+        val held = request
+        !retired && previewCrop != null && held != null && !held.containsCredentials && !held.decision.isDone
+    }
+
+    internal fun screenPreview(): CompletionStage<Boolean> {
+        if (!hasPendingPreview()) return blocked()
+        return previewScreen?.invoke()?.handle { safe, error -> safe == true && error == null && hasPendingPreview() }
+            ?: blocked()
+    }
 
     /** Report the original document's source visibility before sending the permitted request. */
     fun recordReleaseSource(visible: Boolean): Boolean = synchronized(lock) {

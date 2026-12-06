@@ -2074,7 +2074,7 @@ test('every selected credential value is masked in map echoes and refused in hel
   assert.equal((await native('read', { scope: 'page' })).ok, false);
 });
 
-test('held preview and release reject reclassified captions, crop pixels and fields', { timeout: 30_000 }, async t => {
+test('held preview, palette redisplay and release reject reclassified captions, crop pixels and fields', { timeout: 45_000 }, async t => {
   const value = 'FixtureCatalogueReference';
   const body = JSON.stringify({ note: value });
   const browser = await fixtureBrowser(t, {
@@ -2096,6 +2096,8 @@ test('held preview and release reject reclassified captions, crop pixels and fie
   const scenarios = [
     { atClick: 'caption' },
     { atClick: 'pixels' },
+    { afterPreview: "document.getElementById('earlier').value = document.querySelector('button').getAttribute('aria-label')" },
+    { afterPreview: "document.getElementById('earlier').value = document.querySelector('button span').textContent" },
     { afterPreview: `document.getElementById('earlier').value = ${JSON.stringify(value)}` },
     { afterPreview: "document.getElementById('reference').autocomplete = 'one-time-code'" },
     { reset: true, afterPreview: `(() => {
@@ -2114,7 +2116,7 @@ test('held preview and release reject reclassified captions, crop pixels and fie
     const page = await browser.evaluate('location.href');
     const endpoint = new URL('/submit', page).href;
     await browser.command('Fetch.enable', { patterns: [{ urlPattern: endpoint, requestStage: 'Request' }] });
-    const { events, preview, messages } = await ownedRequestFixture(t, browser);
+    const { events, preview, messages, refresh } = await ownedRequestFixture(t, browser);
     const token = `44444444-4444-4444-8444-44444444444${index}`;
     const sender = { tab: { id: 17 }, frameId: 0, url: page };
     const armed = events.arm({ type: 'lemma-hold-request', page, token }, sender);
@@ -2148,10 +2150,15 @@ test('held preview and release reject reclassified captions, crop pixels and fie
       const shown = await preview;
       assert.deepEqual(shown.fields, [['note', JSON.stringify(value), 'string']]);
       assert.equal(shown.cropProof, cropProof);
+      const refreshProof = { type: 'approval-refreshed', requestId: details.requestId, check: 1, cropProof };
+      assert.deepEqual(await refresh(details.requestId, 1), refreshProof);
       if (afterPreview) {
         const changed = await browser.evaluate(afterPreview);
         if (reset) assert.equal(changed, true);
       }
+      assert.deepEqual(await refresh(details.requestId, 2), afterPreview
+        ? { type: 'approval-refreshed', requestId: details.requestId, check: 2 }
+        : { ...refreshProof, check: 2 });
       events.reply({ type: 'decision', requestId: details.requestId, allow: true });
     }
     const refused = Boolean(atClick || afterPreview);

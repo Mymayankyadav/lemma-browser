@@ -83,14 +83,23 @@ browser.runtime.onMessage.addListener((message, sender) => {
     const binding = JSON.stringify([requestId, url, fields]);
     if (phase === 'preview' && !hold.binding) hold.binding = binding;
     else if (phase === 'release' && hold.binding === binding && !hold.releaseChecked) hold.releaseChecked = true;
-    else return undefined;
+    else if (phase !== 'redisplay' || hold.binding !== binding || hold.releaseChecked) return undefined;
     // A new credential can be present in the previously captured pixels even
     // when the outgoing fields are public. The capture used this read snapshot.
-    if (!hold.crop?.verified || !collectRequestSecrets(hold) ||
-        !lemmaPageMap.matchesReadSnapshot(hold.target.snapshot, [...hold.secrets]) ||
+    if (!hold.crop?.verified || !collectRequestSecrets(hold)) return undefined;
+    const secrets = [...hold.secrets];
+    if (!lemmaPageMap.matchesReadSnapshot(hold.target.snapshot, secrets) ||
         !pagePrivacy.safeUrl(url, null, hold.secrets) || !ownsRequestHold(hold)) return undefined;
     const matchesSecret = value => pagePrivacy.containsCredential(value, hold.secrets);
     if (matchesSecret(hold.target.name)) return undefined;
+    if (phase === 'redisplay') {
+      const item = lemmaPageMap.currentTarget(hold.target.ref, hold.target.snapshot);
+      if (!item || pagePrivacy.sensitive(item.node) || !lemmaPageMap.redactionSecrets('map')) return undefined;
+      const role = lemmaPageMap.roleOf(item.node);
+      if (lemmaPageMap.liveNames(secrets)(item.node, role, false) !== hold.target.name || !ownsRequestHold(hold)) {
+        return undefined;
+      }
+    }
     const masks = fields.map(([name, value, type]) => [
       matchesSecret(name), matchesSecret(value) || type === 'string' && matchesSecret(JSON.parse(value)),
     ]);
