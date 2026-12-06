@@ -352,6 +352,7 @@ class GeckoDriveSeat(
 
     fun tabBadges(): List<Pair<String, View>> = runner.tabs().map { it.id to view.tabBadge(it) }
     fun listTabs(): CompletableFuture<List<DriveTab>> {
+        if (payment?.prompt != null) return failed(PaymentStatus.YOUR_TURN.wireValue)
         val binding = browser.readBinding() ?: return failed("Drive cannot read the tab list")
         return runner.readTabs(binding.context, { browser.readBinding() == binding }) {
             read().thenApply { page -> page.tabLabel(binding.context.page) }

@@ -95,6 +95,8 @@ internal object B24PaymentFixture {
             check(launches.poll(400, TimeUnit.MILLISECONDS) == null)
             val blockedRead = runCatching { instrumentation.onUi { seat.read() }.get(5, TimeUnit.SECONDS) }
             check(blockedRead.exceptionOrNull()?.cause?.message == "your_turn_payment")
+            val blockedTabs = runCatching { instrumentation.onUi { seat.listTabs() }.get(5, TimeUnit.SECONDS) }
+            check(blockedTabs.exceptionOrNull()?.cause?.message == "your_turn_payment")
 
             for (y in listOf(75f, 145f, 215f, 285f)) {
                 tapCheckout(instrumentation, seat.view, y)
@@ -111,6 +113,7 @@ internal object B24PaymentFixture {
             }
             check(statuses.poll(5, TimeUnit.SECONDS)?.wireValue == "you finished")
             check(runCatching { instrumentation.onUi { seat.read() }.get(5, TimeUnit.SECONDS) }.isFailure)
+            check(runCatching { instrumentation.onUi { seat.listTabs() }.get(5, TimeUnit.SECONDS) }.isFailure)
 
             val direct = DriveStep.Navigate(URI("upi://pay?pa=demo%40fixture.invalid"))
             check(instrumentation.onUi { seat.run(listOf(direct)) }.get(5, TimeUnit.SECONDS)
