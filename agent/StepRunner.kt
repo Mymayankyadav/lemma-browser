@@ -36,6 +36,7 @@ class StepRunner(
         var offered: StepPermission.Ask? = null
         var heldRequest: HeldRequest? = null
         var reviewedRequest: StepContext? = null
+        var requiresHeldSource = false
         var postCheckPending = false
     }
 
@@ -118,21 +119,31 @@ class StepRunner(
             return false
         }
         if (now - approval.shownAt < APPROVAL_TAP_GUARD_MS) return false
-        if (choice == ApprovalChoice.ALLOW_FOR_SESSION && !approval.allowForSession) return false
+        val remember = choice == ApprovalChoice.ALLOW_FOR_SESSION
+        if (remember && !approval.allowForSession) return false
         if (choice == ApprovalChoice.BLOCK) {
             interrupt(DriveState(DriveMode.DRIVING), StepOutcome.BLOCKED)
             return true
         }
+        val prepared = batch.prepared ?: return false
+        val reviewed = batch.reviewedRequest
+        val held = batch.heldRequest
+        val reviewedSource = held?.let { heldSourceOrigin(prepared, it.sourceVisible) }
+        if (remember && held != null && reviewedSource == null && prepared.context.page.driveOrigin() in approval.sessionOrigins) {
+            return false
+        }
+        val target = if (reviewed != null) reviewed.target?.let { target ->
+            target.copy(displaySourceOrigin = reviewedSource,
+                displayAddress = heldDisplayAddress(reviewed, target.displayAddress, reviewedSource))
+        } else prepared.context.target
         try {
-            publish(DriveState(DriveMode.DRIVING, activeTarget = batch.prepared?.context?.target?.forDisplay()))
+            publish(DriveState(DriveMode.DRIVING, activeTarget = target?.forDisplay()))
         } catch (failure: RuntimeException) {
             if (active === batch) runCatching { interrupt(DriveState(DriveMode.YOU_ARE_DRIVING), StepOutcome.BLOCKED) }
             throw failure
         }
-        val prepared = batch.prepared ?: return false
+        if (active !== batch || batch.prepared !== prepared) return false
         val current = permission(prepared.context)
-        val reviewed = batch.reviewedRequest
-        val held = batch.heldRequest
         if (current !is StepPermission.Ask || current != batch.offered ||
             reviewed != null && permission(reviewed) != current
         ) {
@@ -140,9 +151,9 @@ class StepRunner(
         } else if (held != null) {
             val lease = batch.guard as? RequestApprovalLease
             if (lease == null) finish(batch, StepOutcome.BLOCKED)
-            else releaseRequest(batch, prepared, lease, held, current, remember = choice == ApprovalChoice.ALLOW_FOR_SESSION)
+            else releaseRequest(batch, prepared, lease, held, current, remember = remember)
         } else {
-            execute(batch, current, remember = choice == ApprovalChoice.ALLOW_FOR_SESSION)
+            execute(batch, current, remember = remember)
         }
         return true
     }
@@ -243,7 +254,11 @@ class StepRunner(
         val origins = permission.sessionOrigins.ifEmpty { listOf(context.page.driveOrigin()) }
         val screenedOrigins = if (target == null) listOfNotNull(context.displaySourceOrigin, context.displayDestinationOrigin)
             else listOfNotNull(context.displaySourceOrigin, target.displayAddress?.screenedDriveOrigin())
-        val canRemember = permission.sessionKey != null && origins.all { it in screenedOrigins }
+        val sourceOrigin = context.page.driveOrigin()
+        val sourceConfirmed = !batch.requiresHeldSource || context.displaySourceOrigin != null
+        val canRemember = permission.sessionKey != null && origins.all { origin ->
+            origin in screenedOrigins && (sourceConfirmed || origin != sourceOrigin)
+        }
         val approval = DriveApproval(++approvalSequence, context.step.kind, target?.forDisplay(), address, canRemember,
             now, now + APPROVAL_TIMEOUT_MS, origins.takeIf { canRemember }.orEmpty(),
             (context.step as? DriveStep.Type)?.text, (context.step as? DriveStep.Check)?.checked)
@@ -269,6 +284,9 @@ class StepRunner(
 
     private fun execute(batch: Batch, approved: StepPermission, remember: Boolean = false) {
         val prepared = batch.prepared ?: return
+        val form = prepared.context.target?.formMethod != null
+        val requiresRequest = form || approved is StepPermission.Ask && approved.awaitRequest
+        batch.requiresHeldSource = requiresRequest
         fun authorized() = canRun(batch) && batch.prepared === prepared && permission(prepared.context) == approved
         if (!authorized()) {
             finish(batch, StepOutcome.BLOCKED)
@@ -277,8 +295,6 @@ class StepRunner(
         val target = prepared.context.target?.forDisplay()
         if (state.activeTarget != target) publish(state.copy(activeTarget = target))
         timeout(batch)
-        val form = prepared.context.target?.formMethod != null
-        val requiresRequest = form || approved is StepPermission.Ask && approved.awaitRequest
         val expected = (approved as? StepPermission.Ask)?.expectedWrite
         if (requiresRequest && !form && expected == null) {
             finish(batch, StepOutcome.BLOCKED)
@@ -379,9 +395,13 @@ class StepRunner(
                 finish(batch, StepOutcome.BLOCKED)
                 return@deliver
             }
-            val captured = prepared.context.copy(destination = held.destination, target = prepared.context.target?.copy(
+            val sourceOrigin = heldSourceOrigin(prepared, held.sourceVisible)
+            val displayAddress = heldDisplayAddress(prepared.context, held.displayAddress, sourceOrigin)
+            val captured = prepared.context.copy(destination = held.destination, displaySourceOrigin = sourceOrigin,
+                displayDestinationOrigin = displayAddress?.screenedDriveOrigin(), target = prepared.context.target?.copy(
                 destination = held.destination, requestMethod = held.method,
-                fields = held.fields, sensitive = held.containsCredentials, displayAddress = held.displayAddress,
+                fields = held.fields, sensitive = held.containsCredentials, displayAddress = displayAddress,
+                displaySourceOrigin = sourceOrigin,
             ))
             val current = permission(captured)
             when {
@@ -396,6 +416,12 @@ class StepRunner(
             }
         }
     }
+
+    private fun heldSourceOrigin(step: PreparedBrowserStep, sourceVisible: Boolean): String? =
+        step.auditOrigin?.takeIf { sourceVisible && it == step.context.displaySourceOrigin }
+
+    private fun heldDisplayAddress(context: StepContext, address: URI?, sourceOrigin: String?): URI? =
+        address?.takeUnless { sourceOrigin == null && it.screenedDriveOrigin() == context.page.screenedDriveOrigin() }
 
     private fun releaseRequest(
         batch: Batch,
@@ -457,12 +483,14 @@ class StepRunner(
         val prepared = batch.prepared
         val lease = batch.guard
         val request = lease as? RequestApprovalLease
-        val sent = request?.writeDelivered() == true
+        val sent = request?.submissionDelivered() == true
         val outcome = if (sent) StepOutcome.APPLIED else completion
+        val requiresHeldSource = batch.requiresHeldSource
         batch.prepared = null
         batch.offered = null
         batch.heldRequest = null
         batch.reviewedRequest = null
+        batch.requiresHeldSource = false
         batch.guard = null
         val deadline = batch.deadline
         batch.deadline = null
@@ -487,7 +515,10 @@ class StepRunner(
         }
         runCatching { deadline?.close() }
         try {
-            audit.record(DriveAuditEvent(step.kind, prepared?.context?.tabId, prepared?.auditOrigin, outcome))
+            val origin = if (requiresHeldSource) {
+                prepared?.let { heldSourceOrigin(it, request?.hasVisibleSource() == true) }
+            } else prepared?.auditOrigin
+            audit.record(DriveAuditEvent(step.kind, prepared?.context?.tabId, origin, outcome))
         } catch (failure: RuntimeException) {
             try {
                 stop()

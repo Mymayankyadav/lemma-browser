@@ -20,6 +20,7 @@ internal class HeldRequest(
     val method: String,
     val fields: List<PreviewField>,
     val containsCredentials: Boolean,
+    val sourceVisible: Boolean,
 ) {
     val decision = CompletableFuture<Boolean>()
 }
@@ -42,9 +43,13 @@ class RequestApprovalLease(
     internal val submission = CompletableFuture<HeldRequest?>()
     internal val transportClosed = CompletableFuture<Unit>()
 
-    internal fun writeDelivered(): Boolean = synchronized(lock) {
+    internal fun hasVisibleSource(): Boolean = synchronized(lock) { request?.sourceVisible == true }
+
+    internal fun submissionDelivered(): Boolean = synchronized(lock) {
         val held = request ?: return@synchronized false
-        held.method in writes && held.decision.getNow(false) && runCatching { delivery.getNow(false) == true }.getOrDefault(false)
+        // A policy-approved form can change server state through GET too. This
+        // lease represents its exact held submission, never an ordinary read.
+        held.decision.getNow(false) && runCatching { delivery.getNow(false) == true }.getOrDefault(false)
     }
 
     internal fun openDispatch(): CompletionStage<Boolean> = dispatch?.invoke() ?: CompletableFuture.completedFuture(true)
@@ -59,6 +64,7 @@ class RequestApprovalLease(
      * Call at the blocking network boundary, using the owned session and request destination.
      * GET fields come from the actual query. Writes require all body fields, including repeats.
      * For a credential-bearing query, pass only its masked fields and omit the query from the URI.
+     * Set sourceVisible only when the final field screening also confirms the source origin is public.
      * Incomplete or unsupported bodies must be passed as null. Await the result before sending.
      */
     fun hold(
@@ -68,6 +74,7 @@ class RequestApprovalLease(
         body: List<RequestField>? = null,
         maskedQuery: List<RequestField>? = null,
         displayAddress: URI? = null,
+        sourceVisible: Boolean = false,
     ): CompletionStage<Boolean> {
         val target = context.target ?: return blocked()
         val planned = endpoint?.uri ?: context.destination ?: return blocked()
@@ -103,7 +110,7 @@ class RequestApprovalLease(
             val masked = credential || field.name in alreadyMasked || privateField.containsMatchIn(words)
             PreviewField(if (privateName) MASK else field.name, if (masked) MASK else field.value, masked, field.type)
         }
-        val candidate = HeldRequest(destination, displayAddress, method, preview, containsCredentials)
+        val candidate = HeldRequest(destination, displayAddress, method, preview, containsCredentials, sourceVisible)
         synchronized(lock) {
             if (!begun || retired || request != null) return blocked()
             request = candidate
@@ -157,7 +164,6 @@ class RequestApprovalLease(
 
     private companion object {
         const val MASK = "••••"
-        val writes = setOf("POST", "PUT", "PATCH", "DELETE")
         val acronymBoundary = Regex("([A-Z])([A-Z][a-z])")
         val camelBoundary = Regex("([a-z0-9])([A-Z])")
         val fieldSeparator = Regex("[^A-Za-z0-9]+")

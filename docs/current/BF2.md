@@ -1,34 +1,97 @@
 # BF2 · Page maps, step runner and driving
 
-## Current continuation
+Agent: `chat-858885#6hb8`. This continuation keeps PR #11 and branch
+`task/BF2-page-maps-step-runner-driving`. It addresses Rework
+`R-BF2-78d13e5-1` on `78d13e58e6400aa35fc889573c69e64c2d8ba8ae` and
+Control's 6 December 2026 06:15 UTC note.
 
-Agent: `chat-858885#6hb8`. This continuation addresses `R-BF2-78d13e5-1`
-and Control's 6 December 2026 06:15 UTC note. The remaining work is to
-prevent AI edits when a field becomes sensitive during `beforeinput`,
-exclude unreachable fixed text from map entries and derived names, and
-verify related paths across the complete B12, B14 and B15 bundle.
-The verification below records the previous head until this continuation
-finishes its regression tests and fresh-subagent self-review.
+## Status: not Ready
 
-PR #11 delivers B12, B14 and B15 on top of the merged B3, B6, B7 and B22 work. It keeps the existing profile and tracking routes, browser shell fixtures and passkey classifications. The latest continuation addresses both Rework verdicts on `799f7df`.
+B12 and B15 have no remaining implementation finding from the independent
+full-PR self-review. B14 fixes the reported stopped-`beforeinput` OTP case,
+but a broader Firefox regression still violates the same sensitive-input
+requirement. The bundle is incomplete. No Ready is appropriate while this
+regression fails.
 
-| Member | Implementation and verification |
+| Member | Implementation and evidence |
 | --- | --- |
-| [B12 · Page maps and redaction](B12.md) | The map exposes stable references, roles, names, states, autocomplete, input type and form actions for viewport, page, element and delta reads. Chromium and Firefox fixtures check hidden glyphs, referenced names and visible contrasting cases. The tests cover ordinary borders and outlines, sibling surfaces, partial clipping, shadow DOM, transparent frames and masked editors. The 2,000-button fixture checks the serialized budget. Pixel checks verify privacy covers before returning a blurred screenshot. |
-| [B14 · Step runner, tabs and pause](B14.md) | The runner drives navigation, history, reload, tabs and the trusted element steps. JVM fixtures check the eight-tab limit and pause before the next step on owner input and lifecycle changes. A trusted tap identifies the actual editor. The one-use edit rechecks the node, frame, focus, selection, value and sensitivity at dispatch. Firefox tests cover editable text, search and textarea, a site veto, reclassification and focus moving inside a trusted event. Same-origin iframe and open shadow fixtures exercise scope-local focus changes. The API 35 fixture requires the replacement editor to receive zero characters and zero input events. |
-| [B15 · Driving, approval and Your turn](B15.md) | Two theme fixtures render the four driving states, setup, consent, handoff and tab badges and inspect their TalkBack labels. The native sheet shows the verified element crop and assembled fields. JVM tests exercise the 400 ms tap guard and two-minute Block timeout. Card patterns and known credentials in GET, POST and JSON names and values are masked and prevent release. The guard receives exact destinations. Separate assertions cover screened origins in audit and tab displays and confirmed writes that are still awaiting their guard post-check at the deadline. |
+| [B12 · Page maps and redaction](B12.md) | Viewport, page, element and delta reads expose references, roles, names, states, autocomplete, input type and form actions within the serialized budget. Entries and names now share a reachability proof for fixed boxes, document scroll extent, nested scrollers, frames and shadow slots. Native captions must fit their painted face. A customizable select withholds unproved option labels and stale option references. Map, privacy, capture and ordinary below-fold controls pass in the Chromium suite. |
+| [B14 · Step runner, tabs and pause](B14.md) | Navigation, history, reload, eight-tab ownership, click, type, select, check, scroll, download and owner/lifecycle pause remain implemented. The edit path checks Gecko's native `textInput` after `beforeinput`, rolls back at early `input` capture, and sends live sensitivity refusals through the guard post-check to a sanitized Your turn. The original zero-change/zero-input OTP case passes. The document-reset case below remains blocking. The compiled Android fixture covers native steps, owner pause, both editors and newly private audit origins. |
+| [B15 · Driving, approval and Your turn](B15.md) | The four native states, target highlight, crop and exact-field sheet, 400 ms tap guard, two-minute Block timeout, blocked toast, C badges and LemmaTokens controls remain covered by JVM and API 35 fixtures. Held-request approval and audit now require both final source screening and a current native proof. Failed/canceled input, detachment, navigation and download paths revoke stale origins. A confirmed approved native GET submission keeps its delivery receipt, including across delayed bodies and pending/denied post-checks, while ordinary navigation is not enrolled as an approved submission. |
 
-## Verification
+## Remaining B14 blocker
 
-- All 64 Node tests passed across the Chromium fixtures, held requests, guard behavior, and gate and merge rules. The compositor regression also delayed real visibility reports to verify that a stale frame cannot disclose a caption.
-- Strict Gradle tests, lint, the rule engine and fixture-server checks, the browser AAR, and both sample APK builds passed. The sample ran 38 debug JVM tests and 37 release JVM tests. The tab-read regression uses the debug runtime fixture. The browser shell passed ten JVM tests per variant.
-- The signed Firefox 145.0.2 build passed 17 trusted-editor scenarios across ordinary, framed and open shadow editors and the map fixtures. Pixel comparisons covered the sibling, border, outline, border image and gradient. The fixed handoff was readable and eligible at seven viewport sizes and on the separate 320 × 160 fixture.
-- The built Java server returned the expected drive, frame, untitled, approval and download fixtures. It reported the original 200 and 201 write statuses before their delayed or interrupted bodies completed.
-- The arm64 release train passed. The APK measured 216,968,890 bytes against a budget of 238,261,788 bytes.
-- The repository scope gate passed all 52 changed paths.
+`GeckoEditorTest.test_reenabled_editor_after_nested_reopens_receives_no_native_input`
+uses the shipped extension on stock Firefox 145.0.2. During a native legacy
+edit event, the fixture replaces the document twice from nested event
+handling, removes the temporary read-only state, and reclassifies the same
+editor as `autocomplete="one-time-code"`. Both an input and a passive
+textarea listener reproduce the failure.
 
-Device tests not runnable here (no KVM). The API 35 instrumentation APK includes the native driving, held-request, screenshot and TalkBack fixtures. The repository's `full-e2e` job runs them after the required reviews.
+The operation returns a sensitivity refusal, but Gecko still changes
+`Original` to `OSyntheticginal`, collapses the backward selection, and sends
+one page `input` event. The required result remains `Original`, selection
+`[1, 3, "backward"]`, an empty replacement and zero input events on either
+editor. The regression preserves those assertions and is intentionally red.
 
-Firefox may omit a visible caption beside unbounded paint. A page can also reclassify the original field after it receives a permitted `beforeinput` and stop event propagation. On Firefox 145 the page can then receive a native edit on that same field. The runner reports failure, even if the page restores its classification, and the replacement stays empty.
+The current capture and temporary read-only fallback does not provide an
+editing boundary independent of page-controlled document replacement.
+A replacement boundary must be implemented and tested before Ready; reporting
+the refusal after the page has observed the edit is insufficient. No privileged
+browser hook is claimed or shipped in this continuation.
 
-Nothing left in the bundle implementation.
+## Verification on this continuation
+
+- The complete Node command below passed **74/74**, including the Chromium
+  map/input fixtures, held-request transport, B4 guard and gate/merge rules.
+- Stock Firefox 145.0.2 ran **12 test groups**: **11 passed**, and the named
+  document-reset regression failed for **both controls**. Passing groups
+  include the original stopped-`beforeinput` OTP case, a legacy event,
+  backward selection and undo history, ordinary text/search/textarea,
+  same-origin frame and open-shadow typing, site veto, focus transfer,
+  missing capture, removed/reinserted guards and failed-effect origin screening.
+- Strict Gradle `test lint :testing:check :testing:jar
+  :browser-core:assembleDebug :sample:compileDebugAndroidTestKotlin
+  :sample:compileDebugAndroidTestJavaWithJavac` passed. Sample JVM tests:
+  **42 debug and 41 release**. Browser-shell JVM tests: **10 per variant**.
+  Rule-engine checks, the fixture-server check, lint, the browser AAR and
+  Android instrumentation compilation passed.
+- Debug and instrumentation APK packaging is being checked separately; no
+  current release APK budget result is claimed here yet.
+- `git diff --check` passes. No dependency or protected-path change was made.
+
+```sh
+node --test --test-concurrency=1 \
+  tests/pagemap/page-map.test.mjs tests/drive/page-input.test.mjs \
+  tests/drive/owned-request.test.mjs scripts/ci/test/gate-rules.mjs \
+  scripts/ci/test/merge-rules.mjs spikes/b4/test/guard.test.mjs
+
+FIREFOX_BIN=/path/to/firefox-145.0.2 \
+GECKODRIVER_BIN=/path/to/geckodriver \
+python3 tests/drive/gecko-editor.test.py
+
+FIREFOX_BIN=/path/to/firefox-145.0.2 \
+GECKODRIVER_BIN=/path/to/geckodriver \
+python3 tests/drive/gecko-editor.test.py \
+  GeckoEditorTest.test_reenabled_editor_after_nested_reopens_receives_no_native_input
+```
+
+Device tests not runnable here (no KVM). The API 35 fixture remains the CI
+evidence for actual Android input, theme screenshots and TalkBack behavior.
+That environment exception does not excuse the reproduced B14 failure.
+
+Self-review: two independent full-diff passes in this continuation, by
+`bf2_fresh_review` and `bf2_final_review`. The final reviewer wrote no code,
+reviewed the complete `origin/main` diff against all member specs, Control's
+notes and mockups 03–06, and held BF2 for the B14 failure above. It reported
+no other blocking finding. Related hidden-label, stale-origin, held-source,
+GET-receipt and editor-lifecycle defects were fixed with regression coverage.
+
+Conservative behavior for Harden: unproved text/crops can be omitted, and a
+detached source proof can suppress session consent and source attribution
+while a screened Allow once remains available. These are not used to waive
+the remaining sensitive-edit misfire.
+
+Exact gap: B14's sensitive-input Done criterion remains unmet for the named
+document-reset regression. Resolve it, rerun the affected suites and fresh
+self-review, and obtain the API 35 CI results before treating BF2 as complete.

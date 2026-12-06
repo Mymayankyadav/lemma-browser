@@ -37,9 +37,11 @@ browser.runtime.onMessage.addListener((message, sender) => {
   // Compare here so discovered credential values never have to leave the content script.
   if (!collectRequestSecrets(hold) || !pagePrivacy.safeUrl(message.url, null, hold.secrets)) return undefined;
   const matchesSecret = value => pagePrivacy.containsCredential(value, hold.secrets);
-  return Promise.resolve(message.fields.map(([name, value, type]) => [
+  const masks = message.fields.map(([name, value, type]) => [
     matchesSecret(name), matchesSecret(value) || type === 'string' && matchesSecret(JSON.parse(value)),
-  ]));
+  ]);
+  const sourceVisible = Boolean(pagePrivacy.safeUrl(location.origin, null, hold.secrets));
+  return Promise.resolve({ masks, sourceVisible });
 });
 
 function connectLemmaPage() {

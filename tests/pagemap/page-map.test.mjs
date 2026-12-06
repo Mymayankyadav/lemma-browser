@@ -1025,18 +1025,21 @@ test('autocomplete sections retain ordinary names and omit card-pattern identifi
   assert.deepEqual(page.elements.map(entry => entry.autocomplete), ['section-shelf7 shipping street-address', 'shipping street-address']);
 });
 
-test('the trusted request bridge screens assembled names and values for credentials and card patterns', { timeout: 30_000 }, async t => {
+test('held screening returns the source status with credential masks after mapper disconnect', { timeout: 30_000 }, async t => {
   const secret = 'Fixture "quoted" value';
   const browser = await fixtureBrowser(t, {
-    '/': `<!doctype html><input type="password" value='${secret}' hidden><button>Submit fixture</button>
+    '/': `<!doctype html><input id="source" type="password" value='${secret}' hidden>
+      <input id="changed" type="password" value="Unused fixture value" hidden><button>Submit fixture</button>
       <script>
         document.querySelector('button').addEventListener('click', () => {
-          document.querySelector('input').value = 'Updated fixture value';
+          document.getElementById('source').value = location.hostname;
+          document.getElementById('changed').value = 'Updated fixture value';
         });
       </script>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
   const { data: map } = await browser.evaluate("callAsync('read', {scope:'page'})", true);
+  assert.equal(map.originVisible, true);
   const { ref } = map.elements.find(entry => entry.name === 'Submit fixture');
   const token = 'held-request-fixture';
   const native = (operation, options) => browser.evaluate(`callAsync(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true);
@@ -1048,9 +1051,9 @@ test('the trusted request bridge screens assembled names and values for credenti
   const fields = [['note', JSON.stringify(secret), 'string'], ['topic', 'Updated fixture value', 'form'],
     [secret, 'ordinary value', 'form'], ['quantity', '2', 'number'],
     ['fixture[0000-0000-0000-0000]', 'paper', 'form'], ['copy', '"0000 0000 0000 0000"', 'string'],
-    ['shelf-123456', 'fiction', 'form']];
+    ['shelf-123456', 'fiction', 'form'], ['location', await browser.evaluate('location.hostname'), 'form']];
   const inspect = (key, sender = { id: 'fixture-extension' }) => browser.evaluate(
-    `inspectHeld({type:'lemma-mask-held', token:${JSON.stringify(key)}, url:location.origin+'/submit',
+    `inspectHeld({type:'lemma-mask-held', token:${JSON.stringify(key)}, url:'http://127.0.0.2:9876/submit',
       fields:${JSON.stringify(fields)}}, ${JSON.stringify(sender)})`, true,
   );
   assert.equal(await inspect(token), undefined);
@@ -1060,8 +1063,8 @@ test('the trusted request bridge screens assembled names and values for credenti
   await browser.evaluate('disconnectMapper()', true);
   assert.equal(await inspect('stale-token'), undefined);
   assert.equal(await inspect(token, { id: 'fixture-extension', tab: { id: 17 } }), undefined);
-  assert.deepEqual(await inspect(token), [[false, true], [false, true], [true, false], [false, false],
-    [true, false], [false, true], [false, false]]);
+  assert.deepEqual(await inspect(token), { sourceVisible: false, masks: [[false, true], [false, true], [true, false],
+    [false, false], [true, false], [false, true], [false, false], [false, true]] });
   assert.equal(await inspect(token), undefined);
 });
 

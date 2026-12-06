@@ -59,11 +59,12 @@ function installOwnedRequestHold(api) {
         close(session);
         return;
       }
-      const masks = await api.tabs.sendMessage(session.tab, { type: 'lemma-mask-held', token: session.token, url: request.url,
+      const screening = await api.tabs.sendMessage(session.tab, { type: 'lemma-mask-held', token: session.token, url: request.url,
         fields }, { frameId: 0 });
       if (session.closed || request.retired || !session.pending.has(request)) return;
-      if (!Array.isArray(masks) || masks.length !== fields.length || masks.some(pair => !Array.isArray(pair) ||
-        pair.length !== 2 || pair.some(value => typeof value !== 'boolean'))) {
+      const { masks, sourceVisible } = screening ?? {};
+      if (typeof sourceVisible !== 'boolean' || !Array.isArray(masks) || masks.length !== fields.length ||
+          masks.some(pair => !Array.isArray(pair) || pair.length !== 2 || pair.some(value => typeof value !== 'boolean'))) {
         close(session);
         return;
       }
@@ -76,7 +77,7 @@ function installOwnedRequestHold(api) {
       const queryRedacted = queryFields.some(field => field[3] === true);
       if (queryRedacted) url.search = '';
       post(session, { type: 'held', requestId: request.id, url: queryRedacted ? url.href : request.url,
-        method: request.method, fields: masked.slice(query.length), ...(queryRedacted && { queryFields }) });
+        method: request.method, fields: masked.slice(query.length), sourceVisible, ...(queryRedacted && { queryFields }) });
     } catch {
       close(session);
     }
@@ -224,7 +225,7 @@ function installOwnedRequestHold(api) {
 
   function responseHeaders(details) {
     const request = candidates.get(details.requestId);
-    if (request && !request.retired && isOriginal(request, details) && methods.has(request.method) && hasHttpResponse(details)) {
+    if (request && !request.retired && isOriginal(request, details) && hasHttpResponse(details)) {
       recordDelivery(request);
     }
   }
@@ -238,7 +239,7 @@ function installOwnedRequestHold(api) {
     if (!Number.isInteger(details.statusCode) || details.statusCode < 300 || details.statusCode >= 400) return;
     const session = request.session;
     if (original) {
-      if (!hasHttpResponse(details) && methods.has(request.method)) return;
+      if (!hasHttpResponse(details)) return;
       request.originalRedirected = true;
       recordDelivery(request);
     } else settleRead(request, true);
@@ -294,7 +295,7 @@ function installOwnedRequestHold(api) {
       freeTab(request.session);
       const read = request.followUp;
       settleRead(request, completed && read?.headersSeen && details.url === read.url);
-      const sent = completed && isOriginal(request, details) && (!methods.has(request.method) || hasHttpResponse(details));
+      const sent = completed && isOriginal(request, details) && hasHttpResponse(details);
       post(request.session, { type: 'settled', requestId: request.id,
         ...(request.originalDelivered ? {} : { sent }) });
     }

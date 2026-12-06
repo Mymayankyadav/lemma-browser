@@ -7,7 +7,7 @@ const source = await readFile(new URL('../../guard-extension/pagemap/lemma-page-
 const page = 'http://127.0.0.1:8765/bf2-approval.html';
 const token = '11111111-1111-4111-8111-111111111111';
 
-function fixture(t, maskFields = fields => fields.map(() => [false, false])) {
+function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, false]), sourceVisible: true })) {
   let now = 10_000;
   const events = {};
   const event = name => ({ addListener(callback) { events[name] = callback; } });
@@ -24,7 +24,7 @@ function fixture(t, maskFields = fields => fields.map(() => [false, false])) {
       assert.deepEqual(options, { frameId: 0 });
       assert.equal(message.type, 'lemma-mask-held');
       assert.equal(message.token, token);
-      return Promise.resolve(maskFields(message.fields));
+      return Promise.resolve(screenFields(message.fields));
     } },
     webRequest: { onBeforeRequest: event('before'), onBeforeSendHeaders: event('headers'), onBeforeRedirect: event('redirect'),
       onHeadersReceived: event('response'), onCompleted: event('completed'), onErrorOccurred: event('error') },
@@ -83,7 +83,7 @@ test('the owned listener passes assembled write fields to one approval and settl
   click(clickedAt + 0.5);
   assert.deepEqual(await pending, { cancel: true });
   assert.deepEqual(await preview(), { type: 'held', requestId: details.requestId, url: details.url, method: 'POST',
-    fields: [['item', '"lab=book"', 'string'], ['quantity', '2', 'number']] });
+    fields: [['item', '"lab=book"', 'string'], ['quantity', '2', 'number']], sourceVisible: true });
   events.reply({ type: 'decision', requestId: 'another-request', allow: true });
   await Promise.resolve();
   assert.equal(released, false);
@@ -119,6 +119,84 @@ test('a write receipt is posted for the actual final status before a delayed or 
     assert.deepEqual(sent, []);
     events[terminal]({ ...details, statusCode });
     assert.deepEqual(sent.shift(), { type: 'settled', requestId: details.requestId });
+  }
+});
+
+test('an approved GET form records final headers before a delayed or interrupted body', async t => {
+  for (const [statusCode, terminal] of [[200, 'completed'], [201, 'error']]) {
+    const { request, arm, dispatch, click, preview, events, sent } = fixture(t);
+    const endpoint = 'http://127.0.0.1:8765/cart/add';
+    await arm('GET', endpoint, true);
+    dispatch();
+    click();
+    const details = request({ url: `${endpoint}?item=sample`, method: 'GET', type: 'main_frame' });
+    assert.equal(events.before(details), undefined);
+    const held = events.headers(details);
+    assert.deepEqual(await preview(), { type: 'held', requestId: details.requestId,
+      url: details.url, method: 'GET', fields: [], sourceVisible: true });
+    events.response({ ...details, statusCode });
+    assert.deepEqual(sent, []);
+    events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+    assert.deepEqual(await held, { cancel: false });
+    for (const patch of [{ statusCode: 100 }, { fromCache: true }, { method: 'POST' },
+      { requestId: 'ordinary-read' }, { frameId: 3 }, { url: `${endpoint}?item=other` }]) {
+      events.response({ ...details, statusCode, ...patch });
+      assert.deepEqual(sent, []);
+    }
+    events.response({ ...details, statusCode });
+    assert.deepEqual(sent.shift(), { type: 'delivered', requestId: details.requestId });
+    events.response({ ...details, statusCode });
+    assert.deepEqual(sent, []);
+    events[terminal]({ ...details, statusCode });
+    assert.deepEqual(sent.shift(), { type: 'settled', requestId: details.requestId });
+  }
+});
+
+test('GET form completion requires an actual response and its redirects keep a separate read gate', async t => {
+  for (const response of [{}, { statusCode: 200, fromCache: true }, { statusCode: 200 }]) {
+    const { request, arm, dispatch, click, preview, events, sent } = fixture(t);
+    const endpoint = 'http://127.0.0.1:8765/cart/add';
+    await arm('GET', endpoint, true);
+    dispatch();
+    click();
+    const details = request({ url: `${endpoint}?item=sample`, method: 'GET', type: 'main_frame' });
+    events.before(details);
+    const held = events.headers(details);
+    await preview();
+    events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+    assert.deepEqual(await held, { cancel: false });
+    events.completed({ ...details, ...response });
+    assert.deepEqual(sent.shift(), { type: 'settled', requestId: details.requestId,
+      sent: response.statusCode === 200 && !response.fromCache });
+  }
+  for (const cached of [true, false]) {
+    const { request, arm, dispatch, click, preview, events, sent } = fixture(t);
+    const endpoint = 'http://127.0.0.1:8765/cart/add';
+    await arm('GET', endpoint, true);
+    dispatch();
+    click();
+    const details = request({ url: `${endpoint}?item=sample`, method: 'GET', type: 'main_frame' });
+    events.before(details);
+    const held = events.headers(details);
+    await preview();
+    events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+    assert.deepEqual(await held, { cancel: false });
+    const destination = 'http://127.0.0.1:8765/cart/confirmation';
+    events.redirect({ ...details, statusCode: 302, fromCache: cached, redirectUrl: destination });
+    assert.deepEqual(sent.shift(), cached ? undefined : { type: 'delivered', requestId: details.requestId });
+    const followed = { ...details, url: destination };
+    const decision = events.before(followed);
+    if (cached) {
+      assert.deepEqual(decision, { cancel: true });
+      assert.deepEqual(sent, []);
+    } else {
+      assert.deepEqual(sent.shift(), { type: 'redirect', requestId: details.requestId, hop: 1,
+        from: details.url, url: destination, method: 'GET' });
+      events.reply({ type: 'redirect-decision', requestId: details.requestId, hop: 1, allow: false });
+      assert.deepEqual(await decision, { cancel: true });
+      events.error(followed);
+      assert.deepEqual(sent.shift(), { type: 'settled', requestId: details.requestId });
+    }
   }
 });
 
@@ -280,7 +358,7 @@ test('known credentials in an assembled body and query are masked and cannot be 
   const secret = 'Fixture "secret"';
   const { request, arm, dispatch, click, preview, events } = fixture(t, fields => {
     assert.deepEqual(fields, [['item', secret, 'form'], ['note', JSON.stringify(secret), 'string']]);
-    return [[false, true], [false, true]];
+    return { masks: [[false, true], [false, true]], sourceVisible: true };
   });
   const endpoint = 'http://127.0.0.1:8765/bf2-approval/allow';
   const url = `${endpoint}?item=${encodeURIComponent(secret)}`;
@@ -291,7 +369,7 @@ test('known credentials in an assembled body and query are masked and cannot be 
   assert.equal(events.before(details), undefined);
   const held = events.headers(details);
   assert.deepEqual(await preview(), { type: 'held', requestId: details.requestId, url: endpoint, method: 'POST',
-    queryFields: [['item', '••••', 'form', true]], fields: [['note', '••••', 'string', true]] });
+    queryFields: [['item', '••••', 'form', true]], fields: [['note', '••••', 'string', true]], sourceVisible: true });
   events.reply({ type: 'decision', requestId: details.requestId, allow: true });
   assert.deepEqual(await held, { cancel: true });
 });
@@ -300,7 +378,7 @@ test('a private GET parameter name stays out of the native URL and denies releas
   const name = 'shelf[0000-0000-0000-0000]';
   const { request, arm, dispatch, click, preview, events } = fixture(t, fields => {
     assert.deepEqual(fields, [[name, 'paper', 'form'], ['sort', 'price', 'form']]);
-    return [[true, false], [false, false]];
+    return { masks: [[true, false], [false, false]], sourceVisible: true };
   });
   const endpoint = 'http://127.0.0.1:8765/bf2-approval/form';
   await arm('GET', endpoint, true);
@@ -311,18 +389,40 @@ test('a private GET parameter name stays out of the native URL and denies releas
   assert.equal(events.before(details), undefined);
   const held = events.headers(details);
   assert.deepEqual(await preview(), { type: 'held', requestId: details.requestId, url: endpoint, method: 'GET', fields: [],
-    queryFields: [['••••', '••••', 'form', true], ['sort', 'price', 'form']] });
+    queryFields: [['••••', '••••', 'form', true], ['sort', 'price', 'form']], sourceVisible: true });
   events.reply({ type: 'decision', requestId: details.requestId, allow: true });
   assert.deepEqual(await held, { cancel: true });
 });
 
-test('a missing mask proof cancels the request before the native preview', async t => {
-  const { request, arm, dispatch, click, events, sent } = fixture(t, () => undefined);
-  await arm();
+test('a private source travels with the screened fields of a public destination', async t => {
+  const { request, arm, dispatch, click, preview, events, sent } = fixture(t, fields => ({
+    masks: fields.map(() => [false, false]), sourceVisible: false,
+  }));
+  const endpoint = 'http://127.0.0.2:8765/write';
+  await arm('POST', endpoint);
   dispatch();
   click();
-  const details = request();
+  const details = request({ url: endpoint });
   assert.equal(events.before(details), undefined);
-  assert.deepEqual(await events.headers(details), { cancel: true });
-  assert.deepEqual(sent, []);
+  const held = events.headers(details);
+  assert.deepEqual(await preview(), { type: 'held', requestId: details.requestId, url: endpoint, method: 'POST',
+    fields: [['item', '"lab=book"', 'string'], ['quantity', '2', 'number']], sourceVisible: false });
+  events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+  assert.deepEqual(await held, { cancel: false });
+  events.completed({ ...details, statusCode: 200 });
+  assert.deepEqual(sent.shift(), { type: 'settled', requestId: details.requestId, sent: true });
+});
+
+test('an incomplete held screening response cancels before the native preview', async t => {
+  const masks = [[false, false], [false, false]];
+  for (const screening of [undefined, masks, { masks }, { masks, sourceVisible: 'true' }]) {
+    const { request, arm, dispatch, click, events, sent } = fixture(t, () => screening);
+    await arm();
+    dispatch();
+    click();
+    const details = request();
+    assert.equal(events.before(details), undefined);
+    assert.deepEqual(await events.headers(details), { cancel: true });
+    assert.deepEqual(sent, []);
+  }
 });

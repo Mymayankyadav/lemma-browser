@@ -114,7 +114,8 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                     val url = uri(message.optString("url"))
                     val fields = fields(message, "fields")
                     val maskedQuery = fields(message, "queryFields")
-                    if (id.length !in 1..128 || requestId != null || url == null || fields == null ||
+                    val sourceVisible = message.opt("sourceVisible") as? Boolean
+                    if (id.length !in 1..128 || requestId != null || url == null || fields == null || sourceVisible == null ||
                         (message.has("queryFields") && maskedQuery == null) ||
                         !runCatching { allowsUri(url) }.getOrDefault(false)
                     ) {
@@ -124,10 +125,11 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                     requestId = id
                     // The held message follows the content script's safeUrl check of the actual locator.
                     val displayAddress = uri(url.toASCIIString().substringBefore('?').substringBefore('#').take(240))
-                    lease.hold(context.tabId, message.optString("method"), url, fields, maskedQuery, displayAddress).whenComplete { allow, _ ->
-                        post(JSONObject().put("type", "decision").put("requestId", id).put("allow", allow == true))
-                        if (allow != true) lease.cancel()
-                    }
+                    lease.hold(context.tabId, message.optString("method"), url, fields, maskedQuery, displayAddress, sourceVisible)
+                        .whenComplete { allow, _ ->
+                            post(JSONObject().put("type", "decision").put("requestId", id).put("allow", allow == true))
+                            if (allow != true) lease.cancel()
+                        }
                 }
                 "delivered" -> {
                     if (requestId != null && id == requestId) delivered.complete(true)
