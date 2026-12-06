@@ -468,10 +468,14 @@ class GeckoDriveBrowser(
                     }
                 }
             }
-            val gesture = if (step is DriveStep.Type && proof.optBoolean("focusedEditor")) {
-                done(view.isFocused && gestureCurrent())
-            } else tap(point, ::gestureCurrent, checkRelease) {
-                toSurface(tab, proof)?.contains(point.x, point.y) == true
+            val gesture = when {
+                step is DriveStep.Type && proof.optBoolean("focusedEditor") -> done(view.isFocused && gestureCurrent())
+                step is DriveStep.Type && proof.optBoolean("switchingEditor") -> checkRelease().thenApply { checked ->
+                    checked && gestureCurrent() && view.focusEditorAt(point)
+                }
+                else -> tap(point, ::gestureCurrent, checkRelease) {
+                    toSurface(tab, proof)?.contains(point.x, point.y) == true
+                }
             }
             gesture.thenCompose { ready ->
                 if (!ready) return@thenCompose done(false)
@@ -515,10 +519,11 @@ class GeckoDriveBrowser(
         val ticket = args.getInt("ticket")
         val documentEpoch = tab.mapper.documentEpoch
         val revocation = tab.mapper.onEditorInvalidated(ticket) { revoked = true }
+        val editorArgs = JSONObject().put("ticket", ticket).put("traceEditor", tab.mapper.onProofResult != null)
         fun canInspect() = authorized() && view.isFocused && view.session === tab.session
         fun canCommit() = !revoked && !sensitivityRefused && canInspect()
         return poll(::canCommit, 4_000L) {
-            tab.mapper.input("editor", args).thenApply {
+            tab.mapper.input("editor", editorArgs).thenApply {
                 if (it.opt("data") == "sensitive") sensitivityRefused = true
                 it.optJSONObject("data")?.optBoolean("focused") == true && hasPlainNativeEditor()
             }

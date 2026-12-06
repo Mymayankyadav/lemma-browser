@@ -630,6 +630,28 @@ class GeckoEditorTest(unittest.TestCase):
         self.assertEqual(self.call("input-effect", ticket=ticket), {"effective": False})
         self.assertFalse(self.origin_visible)
 
+    def test_pointer_switch_from_reclassified_shadow_editor_requires_exact_focus(self):
+        self.load("/bf2-input.html?shadow-editors")
+        for text, outcome in (("Science", False), ("Change input kind", "sensitive")):
+            ticket = self.prove_editor("Switch focused editor", text)
+            self.assertEqual(self.commit(ticket, text), outcome)
+            self.call("input-clear", ticket=ticket)
+        ticket = self.prepare_target("Replacement editor", "type", text="Shelf A")
+        proof = self.call("input-validate", ticket=ticket)
+        self.assertTrue(proof["switchingEditor"])
+        self.assertEqual(self.call("input-editor", ticket=ticket, traceEditor=True), {"focused": False, "waiting": "pointer"})
+        hit = self.call("input-hit", ticket=ticket)
+        self.assertEqual(hit["rect"], proof["rect"])
+        left, top, right, bottom = hit["rect"]
+        self.tap_at((left + right) / 2, (top + bottom) / 2)
+        time.sleep(.425)
+        self.assertEqual(self.call("input-editor", ticket=ticket), {"focused": True})
+        self.assertIs(self.commit(ticket, "Shelf A"), True)
+        self.assertEqual(self.execute("return document.querySelector('#replacement-editor-result').textContent;"),
+                         "Replacement editor · 7 characters · 1 inputs")
+        self.assertEqual(self.execute("return document.querySelector('#original-editor-result').textContent;"),
+                         "Original editor · original value · 0 inputs")
+
     def test_focused_editor_is_reproved_without_a_second_tap(self):
         self.load("/bf2-input.html")
         original = self.prove_editor("Switch focused editor", "Decline")

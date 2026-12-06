@@ -323,6 +323,8 @@ class PageMapper(
                     is JSONObject -> when {
                         data.opt("eligible") == false -> "ineligible"
                         data.optBoolean("focusedEditor") -> "focused"
+                        data.optBoolean("switchingEditor") -> "switching"
+                        data.optString("waiting") in setOf("pointer", "release", "settling", "revoked", "focus") -> data.getString("waiting")
                         else -> "proved"
                     }
                     true -> "yes"

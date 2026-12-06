@@ -719,6 +719,10 @@ const lemmaPageInput = (() => {
         if (active.editorRevoked || !editorFocused(active)) return null;
         return { ...fresh.description, focusedEditor: true };
       }
+      const previous = node.getRootNode().activeElement;
+      if (active.options.action === 'type' && previous !== node && previous?.matches('input,textarea')) {
+        return { ...fresh.description, switchingEditor: true };
+      }
       return fresh.description;
     }
     if (operation === 'input-confirm-choice') {
@@ -730,9 +734,12 @@ const lemmaPageInput = (() => {
     if (operation === 'input-editor') {
       if (active.sensitivityRefused) return 'sensitive';
       const settledFrom = active.releasedAt ?? active.focusedAt;
-      if (active.options.action !== 'type' || active.committed || !Number.isFinite(settledFrom) ||
-          active.gestureRevoked || performance.now() - settledFrom < EDITOR_SETTLE_MS ||
-          active.editorRevoked || !editorFocused(active)) return null;
+      if (active.options.action !== 'type' || active.committed) return null;
+      const pending = waiting => options.traceEditor ? { focused: false, waiting } : null;
+      if (active.gestureRevoked || active.editorRevoked) return pending('revoked');
+      if (!Number.isFinite(settledFrom)) return pending(active.pointer === null ? 'pointer' : 'release');
+      if (performance.now() - settledFrom < EDITOR_SETTLE_MS) return pending('settling');
+      if (!editorFocused(active)) return pending('focus');
       watchEditor(active, notify);
       active.initialEditor ??= editorSelection(node);
       return { focused: true };

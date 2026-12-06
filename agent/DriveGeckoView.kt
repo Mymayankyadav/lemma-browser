@@ -89,6 +89,26 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
         }
     }
 
+    internal fun focusEditorAt(point: PointF): Boolean {
+        // Touch targeting can reach the previous editor's caret handle over a neighboring
+        // field. Gecko routes a native mouse button to the proved point without touch adjustment.
+        val pointer = MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_MOUSE
+        }
+        val coords = MotionEvent.PointerCoords().apply {
+            x = point.x
+            y = point.y
+        }
+        val down = SystemClock.uptimeMillis()
+        fun dispatch(action: Int, buttons: Int): Boolean {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1, arrayOf(pointer),
+                arrayOf(coords), 0, buttons, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0)
+            return try { super.onTouchEvent(event) } finally { event.recycle() }
+        }
+        return dispatch(MotionEvent.ACTION_DOWN, MotionEvent.BUTTON_PRIMARY) && dispatch(MotionEvent.ACTION_UP, 0)
+    }
+
     internal fun keyboardVisible(): Boolean {
         val insets = rootWindowInsets ?: return false
         if (Build.VERSION.SDK_INT >= 30) return insets.isVisible(WindowInsets.Type.ime())
