@@ -49,9 +49,17 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         }
         port.setDelegate(object : WebExtension.PortDelegate {
             private var binding: Binding? = null
+            private var refused = false
+
+            private fun refuse() {
+                refused = true
+                binding?.disconnected(port)
+                port.requestPeerClose()
+            }
 
             override fun onPortMessage(message: Any, port: WebExtension.Port) {
-                val reply = decodeGeckoPortMessage(message) ?: return port.disconnect()
+                if (refused) return
+                val reply = decodeGeckoPortMessage(message) ?: return refuse()
                 val owner = binding
                 if (owner == null) {
                     val pending = waiting.remove(reply.optString("token"))
@@ -59,7 +67,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                         reply.optInt("tab", -1) < 0 || uri(reply.optString("page")) != pending.context.page
                     ) {
                         pending?.lease?.cancel()
-                        port.disconnect()
+                        refuse()
                         return
                     }
                     binding = pending
@@ -327,7 +335,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
             waiting.remove(token)
             val previous = port
             port = null
-            runCatching { previous?.disconnect() }
+            previous?.requestPeerClose()
             finishPreview(false)
             if (redirect?.checking == false) cancelRedirect()
             retireTransport()

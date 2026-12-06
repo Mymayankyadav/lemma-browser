@@ -9,7 +9,7 @@ const scripts = await Promise.all(['input-boundary.js', 'privacy.js', 'page-map.
   file => readFile(new URL(file, assetRoot), 'utf8'),
 ));
 const mockPort = `
-  let listener, response, inspectHeld, requestClick, disconnectMapper;
+  let listener, response, inspectHeld, requestClick, disconnectMapper, closedPorts = 0;
   const closedRoots = new WeakMap();
   const browser = { dom: { openOrClosedShadowRoot: node => closedRoots.get(node) }, runtime: {
     id: 'fixture-extension', onMessage: { addListener(callback) { inspectHeld = callback; } },
@@ -21,7 +21,7 @@ const mockPort = `
       if (app !== 'lemma.page_map') throw new Error('Bad channel');
       return { onMessage: { addListener(callback) { listener = callback; } },
         onDisconnect: { addListener(callback) { disconnectMapper = callback; } },
-        postMessage(wire) { response = JSON.parse(wire); }, disconnect() {} };
+        postMessage(wire) { response = JSON.parse(wire); }, disconnect() { closedPorts++; } };
     },
   } };
   function call(operation, options) {
@@ -39,6 +39,21 @@ const mockPort = `
   }
 `;
 const fixture = await readFile(new URL('./fixture.html', import.meta.url), 'utf8');
+
+test('closing a mapper port revokes its messages before a queued disconnect', async t => {
+  const browser = await fixtureBrowser(t, { '/': '<!doctype html><title>Original document</title>' }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const state = await browser.evaluate(`(async () => {
+    const previous = listener, disconnected = disconnectMapper;
+    await previous({ type:'close-port' });
+    await previous({ type:'close-port' });
+    disconnected();
+    response = undefined;
+    await previous({ request:1, operation:'read', options:{scope:'page'} });
+    return { closes:closedPorts, published:response !== undefined };
+  })()`, true);
+  assert.deepEqual(state, { closes: 1, published: false });
+});
 
 test('origin visibility screens the hostname independently of private paths and destinations', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {

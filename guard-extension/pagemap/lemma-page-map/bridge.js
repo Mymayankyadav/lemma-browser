@@ -134,8 +134,28 @@ function connectLemmaPage() {
     document.addEventListener('DOMContentLoaded', refreshOrigin, { once: true });
   } else refreshOrigin();
   document.addEventListener('input', refreshOrigin, true);
+  const detached = () => {
+    document.removeEventListener('input', refreshOrigin, true);
+    if (lemmaNativePort !== port) return;
+    lemmaPageCapture.clear();
+    lemmaPageInput.retire();
+    // A verified sender can still screen an assembled form request until its document leaves.
+    if (!requestHold?.clicked) forgetRequestHold();
+    lemmaNativePort = null;
+    if (shown && canRetry) {
+      canRetry = false;
+      setTimeout(connectLemmaPage, 75);
+    }
+  };
+  port.onDisconnect.addListener(detached);
   port.onMessage.addListener(async message => {
-    if (!shown || lemmaNativePort !== port || !Number.isSafeInteger(message?.request) || message.request < 1) return;
+    if (!shown || lemmaNativePort !== port) return;
+    if (message?.type === 'close-port') {
+      detached();
+      port.disconnect();
+      return;
+    }
+    if (!Number.isSafeInteger(message?.request) || message.request < 1) return;
     const { request, operation, options } = message;
     try {
       let data;
@@ -190,20 +210,6 @@ function connectLemmaPage() {
       if (shown && lemmaNativePort === port) postPageMessage(port, { request, ok: true, data, captureReason, document: location.href });
     } catch {
       if (shown && lemmaNativePort === port) postPageMessage(port, { request, ok: false, document: location.href });
-    }
-  });
-  port.onDisconnect.addListener(() => {
-    document.removeEventListener('input', refreshOrigin, true);
-    if (lemmaNativePort !== port) return;
-    lemmaPageCapture.clear();
-    lemmaPageInput.retire();
-    // Gecko detaches the mapper at navigation start. The verified document can
-    // still screen its assembled form request until it actually leaves.
-    if (!requestHold?.clicked) forgetRequestHold();
-    lemmaNativePort = null;
-    if (shown && canRetry) {
-      canRetry = false;
-      setTimeout(connectLemmaPage, 75);
     }
   });
 }

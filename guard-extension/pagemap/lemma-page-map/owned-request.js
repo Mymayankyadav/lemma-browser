@@ -14,7 +14,7 @@ function installOwnedRequestHold(api) {
     if (sessions.get(session.tab) === session) sessions.delete(session.tab);
   }
 
-  function close(session) {
+  function close(session, disconnect = true) {
     if (session.closed) return;
     session.closed = true;
     freeTab(session);
@@ -22,7 +22,7 @@ function installOwnedRequestHold(api) {
     session.arm(false);
     for (const request of session.pending) reject(request);
     clearScreening(session);
-    session.port.disconnect();
+    if (disconnect) session.port.disconnect();
   }
 
   function clearScreening(session) {
@@ -69,7 +69,7 @@ function installOwnedRequestHold(api) {
     const { session } = request;
     clearTimeout(session.timer);
     reject(request);
-    // The native owner disconnects after consuming the acknowledgment.
+    // The native owner asks us to close after consuming the acknowledgment.
     post(session, { type: 'retired', requestId: request.id, sent });
   }
 
@@ -214,8 +214,12 @@ function installOwnedRequestHold(api) {
         source: new URL(sender.url).origin, request: null, pending: new Set(), expiresAt: Date.now() + holdTimeout };
       sessions.set(tab, session);
       session.timer = setTimeout(() => close(session), holdTimeout);
-      port.onDisconnect.addListener(() => close(session));
+      port.onDisconnect.addListener(() => close(session, false));
       port.onMessage.addListener(reply => {
+        if (reply?.type === 'close-port') {
+          close(session);
+          return;
+        }
         if (session.closed || session.retiring) return;
         if (reply?.type === 'retire' && session.request && reply.requestId === session.request.id) {
           retire(session.request);

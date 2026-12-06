@@ -612,6 +612,27 @@ test('a request in the trusted click millisecond needs observable event ordering
   assert.deepEqual(await decision, { cancel: true });
 });
 
+test('close commands and crossing disconnects cancel a held write once', { timeout: 5_000 }, async t => {
+  for (const first of ['host', 'block', 'disconnected']) {
+    const { request, arm, dispatch, click, preview, events, port, cleared } = fixture(t);
+    await arm();
+    dispatch();
+    click();
+    const details = request();
+    events.before(details);
+    const held = events.headers(details);
+    await preview();
+    if (first === 'block') events.reply({ type: 'decision', requestId: details.requestId, allow: false });
+    if (first === 'disconnected') events.disconnect();
+    events.reply({ type: 'close-port' });
+    events.reply({ type: 'close-port' });
+    events.disconnect();
+    assert.deepEqual(await held, { cancel: true });
+    assert.equal(cleared.length, 1);
+    assert.equal(port.disconnects, first === 'disconnected' ? 0 : 1);
+  }
+});
+
 test('the original form navigation is denied when the owner blocks or the host disconnects', async t => {
   for (const decision of ['block', 'expire']) {
     const { request, arm, dispatch, click, preview, events, port } = fixture(t);

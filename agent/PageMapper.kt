@@ -21,6 +21,11 @@ internal fun decodeGeckoPortMessage(message: Any): JSONObject? {
     return try { JSONObject(message) } catch (_: JSONException) { null }
 }
 
+/** GeckoView 145 also shuts down the dispatcher when a peer disconnect is already queued. */
+internal fun WebExtension.Port.requestPeerClose() {
+    runCatching { postMessage(JSONObject().put("type", "close-port")) }
+}
+
 enum class PageScope(val wireName: String) { VIEWPORT("viewport"), PAGE("page"), ELEMENT("element") }
 
 data class PageRead(
@@ -279,7 +284,7 @@ class PageMapper(
     fun invalidateDocument() {
         val previous = port
         detach()
-        previous?.disconnect()
+        previous?.requestPeerClose()
     }
 
     override fun close() {
