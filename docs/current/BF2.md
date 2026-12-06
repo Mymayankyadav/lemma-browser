@@ -3,9 +3,9 @@
 Task: BF2 · Agent: chat-731482#q9mv
 
 This continues PR #11 on `task/BF2-page-maps-step-runner-driving`. The bundle
-contains B12, B14 and B15 in that order; there is no member PR. The inherited
-B12 and B15 implementation remains intact except for the B12 self-review correction below. This round implements Control's
-6 December 2026 09:35 UTC direction and closes the B14 document-lifecycle gap.
+contains B12, B14 and B15 in that order; there is no member PR. This continuation
+implements Control's 6 December 2026 09:35 UTC direction, closes the B14
+document-lifecycle gap and fixes the blocking findings from fresh self-review.
 
 ## Status
 
@@ -45,6 +45,15 @@ fixture exercises both in-flight replacement cases through the actual native
 runner. JVM tests cover nonce/ticket/epoch validation and single-use consumption.
 Ordinary Gecko input, textarea, frame and shadow editing stays covered by the
 real platform fixture; Chromium asserts refusal when its platform guard is absent.
+
+The second fresh review's six privacy findings are also fixed. Backdrop proof
+rejects invisible canvas pseudos and preserves the outer paint of skipped
+content. Screenshot proof covers formatting-pseudo ink and sanitizes target
+crops. Credential discovery includes every selected sensitive option. Type
+screens the exact proposed text before approval and at the final edit boundary.
+Audits rescreen the prepared source after the asynchronous guard post-check.
+Signed-allowed script submissions retain their exact endpoint and owned request
+hold. Each has a regression described in the member notes and review table below.
 
 ## Every member's Done and evidence
 
@@ -128,7 +137,20 @@ regressions described above. The two evidence notes were clarified: no earlier
 Gradle pass is attributed to this head, and API 35 covers replacement during the
 callback while the separate pre-dispatch case is covered in Firefox.
 
-A new fresh reviewer will review the complete corrected diff before Ready.
+Round 2: a new fresh GPT-6.2 Sol Max reviewer and independent read-only helpers
+reviewed the full diff at `4b8cf38362b15ed14c9ba39daf903e9b0af97e1b`. The builder
+team fixed all six H3 findings with regressions:
+
+| Finding | Correction and regression |
+| --- | --- |
+| Invisible generated contrast and omitted outer paint | Visible-only canvas proof; skipped-content outer paint remains uncertain. `nonpainting and skipped-content backdrops cannot expose hidden captions` compares rendered pixels and names in both scopes. |
+| Private formatting-pseudo shadow outside screenshot covers | Ancestor `::first-line` / `::first-letter` ink checks plus crop sanitization. `formatting pseudo shadows cannot carry credentials beyond screenshot covers` checks the actual shadow pixels before, during and after capture. |
+| Missing secondary selected credential | Bounded enumeration of every selected value. `every selected credential value is masked in map echoes and refused in held fields` exercises maps, form preparation, bridge and denied release. |
+| Source becomes private during asynchronous post-check | Fresh source screening before audit, with no cached fallback. JVM delayed-screen/error/deadline/Stop tests and a deterministic API 35 silent-value-update case. |
+| Known credential previewed or typed into an ordinary editor | Early proposed-text screening, exact text binding and final native re-screening. Three Firefox regression groups and an API 35 Ask-policy case with an ordinary approved-text control. |
+| Signed Allow bypasses script-request binding | `AllowRequest` retains its exact endpoint and uses the owned hold. Three real signed-rule JVM regressions cover exact endpoint, credential refusal, receipt audit and missing-endpoint rejection. |
+
+A third fresh reviewer will review the complete corrected diff before Ready.
 
 ## Known gaps (Harden)
 
@@ -136,6 +158,12 @@ Conservative omission of unproved text or crops, and suppression of source
 attribution or session consent after proof withdrawal, remain the previously
 recorded nonblocking Harden cases under Control's rule. They do not waive the
 sensitive-input requirement.
+
+Round 2 also recorded two nonblocking Harden cases: Gecko's URL-encoded
+`formData` groups repeated values by name and loses their interleaving with
+other names; a form control named `form` can cause a native property-getter
+failure, which the bridge turns into a refused map. Neither permits a leak or
+write, and neither is changed in this continuation.
 
 Nothing left in the bundle's implementation. Fresh-review completion and final
 local test accounting are required before posting Ready on this branch.
