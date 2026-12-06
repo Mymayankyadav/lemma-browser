@@ -40,6 +40,8 @@ const lemmaPageMap = (() => {
   const paintColors = new Map();
   const documentId = crypto.getRandomValues(new Uint32Array(3)).join('-');
   let colorContext;
+  const inkContexts = new WeakMap();
+  const glyphInk = new Map();
   let backdropProbes;
   let visibleFaces;
   const knownSecrets = new Set();
@@ -276,7 +278,79 @@ const lemmaPageMap = (() => {
     if (style.fontSize === '0px') return true;
     const color = glyphColor(parent, style);
     if (color?.alpha !== 255 || foregroundEffect(parent, win)) return true;
+    const glyphs = text ? text.data : isNativeButtonInput(parent) ? parent.value : '';
+    if (inkHidden(doc, style, glyphs)) return true;
     return hiddenAgainstBackdrop(parent, bounds, color, text);
+  }
+
+  function glyphInkHidden(context, face, glyph, tolerance, originX, originY) {
+    const canvas = context.canvas;
+    context.font = face;
+    const metrics = context.measureText(glyph);
+    const width = Math.ceil(metrics.width + 2 * originX);
+    if (!(metrics.width >= 0) || width > 1024) return true;
+    if (canvas.width !== Math.max(128, width)) canvas.width = Math.max(128, width);
+    if (canvas.height !== 160) canvas.height = 160;
+    context.font = face;
+    context.direction = 'ltr';
+    context.textAlign = 'left';
+    context.textBaseline = 'alphabetic';
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = '#000';
+    context.fillText(glyph, originX, originY);
+    const ascent = Math.min(originY, metrics.fontBoundingBoxAscent ?? originX);
+    const descent = Math.min(canvas.height - originY, metrics.fontBoundingBoxDescent ?? originX / 2);
+    const left = originX - tolerance, right = originX + metrics.width + tolerance;
+    const top = originY - ascent - tolerance, bottom = originY + descent + tolerance;
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    let inked = false;
+    for (let index = 3; index < pixels.length; index += 4) {
+      if (!pixels[index]) continue;
+      const x = ((index - 3) / 4) % canvas.width, y = Math.floor((index - 3) / 4 / canvas.width);
+      if (x < left || x > right || y < top || y > bottom) return true;
+      inked = true;
+    }
+    return !inked;
+  }
+
+  function inkHidden(doc, style, text) {
+    // Layout boxes come from advances, not from the glyphs a font draws. A
+    // font can draw nothing, or draw its outlines far from the text's box.
+    // Every distinct glyph must paint ink inside its own advance box; a face
+    // the canvas cannot resolve counts as unproven.
+    const shown = pagePrivacy.plain(text).replace(/\s/gu, '');
+    if (!shown) return false;
+    // Feature and variation settings can substitute glyphs the canvas cannot reproduce.
+    if (style.fontFeatureSettings && style.fontFeatureSettings !== 'normal' ||
+        style.fontVariationSettings && style.fontVariationSettings !== 'normal') return true;
+    const characters = new Set(style.textTransform === 'none' ? shown
+      : shown + shown.toUpperCase() + shown.toLowerCase());
+    let context = inkContexts.get(doc);
+    if (!context) {
+      context = doc.createElement('canvas').getContext('2d', { willReadFrequently: true });
+      if (!context) return true;
+      inkContexts.set(doc, context);
+    }
+    if (!(parseFloat(style.fontSize) > 0)) return true;
+    // Draw each glyph at a fixed size and require ink, all of it inside the
+    // glyph's own advance box. Measured bounds alone can disagree with paint.
+    const probe = '32px';
+    context.font = '1px sans-serif';
+    context.font = `${style.fontStyle} ${style.fontWeight} ${probe} ${style.fontFamily}`;
+    if (context.font === '1px sans-serif') return true;
+    const face = context.font;
+    const tolerance = 11, originX = 32, originY = 96;
+    for (const glyph of characters) {
+      const key = face + '\0' + glyph;
+      let hidden = glyphInk.get(key);
+      if (hidden === undefined) {
+        hidden = glyphInkHidden(context, face, glyph, tolerance, originX, originY);
+        if (glyphInk.size >= 4096) glyphInk.clear();
+        glyphInk.set(key, hidden);
+      }
+      if (hidden) return true;
+    }
+    return false;
   }
 
   function glyphColor(element, style) {
@@ -873,6 +947,11 @@ const lemmaPageMap = (() => {
       const box = ancestor.getBoundingClientRect();
       const left = box.left + ancestor.clientLeft;
       const top = box.top + ancestor.clientTop;
+      // Text must lie wholly inside the range a person can scroll this box
+      // through; negative overflow and offset content cannot be reached.
+      if (fullText && !scrollFootprint([horizontal ? rect[0] - left : 0, vertical ? rect[1] - top : 0,
+        horizontal ? rect[2] - left : 0, vertical ? rect[3] - top : 0], ancestor, style,
+      horizontal ? ancestor.scrollLeft : null, vertical ? ancestor.scrollTop : null, true)) return null;
       rect = scrollFootprint(rect, ancestor, style, horizontal ? ancestor.scrollLeft : null, vertical ? ancestor.scrollTop : null);
       rect = intersect(rect, [horizontal ? left : -Infinity, vertical ? top : -Infinity,
         horizontal ? left + ancestor.clientWidth : Infinity, vertical ? top + ancestor.clientHeight : Infinity]);
@@ -892,9 +971,8 @@ const lemmaPageMap = (() => {
     return rect && intersect(rect, [0, 0, width, height]);
   }
 
-  function visiblePageRect(node, frames, rect = nodeRect(node, false)) {
+  function visiblePageRect(node, frames, rect = nodeRect(node, false), fullText = node.nodeType === Node.TEXT_NODE) {
     if (!rect) return null;
-    const fullText = node.nodeType === Node.TEXT_NODE;
     let footprint = rect;
     for (let depth = frames.length; depth >= 0; depth--) {
       footprint = documentFootprint(node, footprint, fullText);
@@ -983,8 +1061,38 @@ const lemmaPageMap = (() => {
     positioned.sort((a, b) => a.rect[1] - b.rect[1] || a.rect[0] - b.rect[0]);
     let row = [];
     let anchor;
+    const joinedRedacts = items => {
+      // A fragment that redacts on its own is masked by its own run. Judge
+      // the rest both with that fragment masked and with it left out, so it
+      // neither implicates its neighbours nor separates a split value.
+      const masked = items.map(item => item.alone ? pagePrivacy.clean(item.node.data, secrets, 8192) : item.node.data);
+      const omitted = items.filter(item => !item.alone).map(item => item.node.data);
+      return [masked, omitted].some(fragments => fragments.length > 1 &&
+        (redacts(fragments.join(''), secrets) || redacts(fragments.join(' '), secrets) ||
+          redacts(fragments.reverse().join(''), secrets)));
+    };
+    const maskSpans = group => {
+      // Spaced flex items, grid cells and letter boxes still read as one
+      // value. Check neighbouring fragments regardless of the gaps between them.
+      if (group.length < 2) return;
+      if (group.length > 64 || group.reduce((sum, item) => sum + item.node.data.length, 0) > 8192) {
+        group.forEach(item => mask(item.run));
+        return;
+      }
+      if (!joinedRedacts(group)) return;
+      for (let first = 0; first < group.length - 1; first++) {
+        for (let last = first + 1; last < group.length; last++) {
+          const span = group.slice(first, last + 1);
+          if (!joinedRedacts(span)) continue;
+          span.forEach(item => mask(item.run));
+          break;
+        }
+      }
+    };
     const finishRow = () => {
       row.sort((a, b) => a.rect[0] - b.rect[0]);
+      for (const item of row) item.alone = redacts(item.node.data, secrets);
+      maskSpans(row);
       let segment = [];
       let previous;
       const finishSegment = () => {
@@ -1182,7 +1290,7 @@ const lemmaPageMap = (() => {
       const right = box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
       const bottom = box.bottom - parseFloat(style.borderBottomWidth) - parseFloat(style.paddingBottom);
       const frames = embeddingFrames(node);
-      if (right <= left || bottom <= top || !frames || !visiblePageRect(node, frames, [left, top, right, bottom]) ||
+      if (right <= left || bottom <= top || !frames || !visiblePageRect(node, frames, [left, top, right, bottom], true) ||
           hiddenTextPaint(node, { left, top, right, bottom }) || !captionFits(node.value, style, right - left, bottom - top)) return '';
     }
     return node.value;
@@ -1303,6 +1411,8 @@ const lemmaPageMap = (() => {
   }
 
   function read(options) {
+    // Font faces can change between reads; glyph ink proofs are per read.
+    glyphInk.clear();
     // Gecko versions without compositor visibility tracking use only the
     // synchronous paint-order proofs. Geometric intersection alone cannot
     // establish that a native face is unobscured.

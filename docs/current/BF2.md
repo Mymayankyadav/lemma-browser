@@ -1,6 +1,6 @@
 # BF2 · Page maps, step runner and driving
 
-Task: BF2 · Agent: chat-731482#q9mv
+Task: BF2 · Agent: chat-731482#q9mv (earlier rounds); final round chat-482917#k3m9
 
 This continues PR #11 on `task/BF2-page-maps-step-runner-driving`. The bundle
 contains B12, B14 and B15 in that order; there is no member PR. This continuation
@@ -9,9 +9,11 @@ document-lifecycle gap and fixes the blocking findings from fresh self-review.
 
 ## Status
 
-All three members are implemented. The continuation is undergoing independent
-fresh-subagent self-review before Ready. Browser and Android execution is
-unavailable in this workspace and is accounted for explicitly below.
+All three members are implemented. The final round follows Control's
+6 December 2026 15:21 UTC note: `origin/main` (BF1, BF3) is merged with both
+sides' fixture-server fixtures kept, one fresh whole-diff self-review ran, its
+five fail-open findings are fixed with regressions, and every other finding is
+recorded under "Known gaps (Harden)". Nothing left for Ready.
 
 ## What changed in this continuation
 
@@ -154,7 +156,18 @@ Workspace screens remain outside scope. [Member evidence](B15.md).
 
 ## Tests run
 
-Local baseline and implementation checks:
+Final round (head after the 15:21 UTC corrections; Chromium is the Playwright
+build `/opt/pw-browsers/chromium-1243`, Chrome for Testing 158.0.8127.88,
+passed as `CHROME_BIN`):
+
+- `node --test --test-concurrency=1 tests/pagemap/*.test.mjs tests/drive/*.test.mjs`: 106 tests, 101 pass, 5 fail. The same five fail identically on the pre-round head `5a47d52` (the merge does not touch these files) and are listed under Known gaps: they are fixture premises or stricter-than-needed refusals in this Chromium build, none a leak.
+- The four new regressions (below) fail on the pre-round code and pass after the fixes.
+- `node --test --test-concurrency=1 scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs spikes/b4/test/guard.test.mjs testing/guard/*.test.mjs testing/lookup/*.test.mjs`: 77 passed.
+- `./gradlew :testing:fixtureServerTest`: passed after the merge (both sides' fixtures). `./gradlew :testing:check --continue`: `fixtureServerTest`, `lookupGuardTest`, `networkGuardTest` and `guardLoopbackFixtureTest` ran; `:rules:compileKotlin` cannot resolve `kotlin-build-tools-impl:2.2.21` here, so the Kotlin parts did not run.
+- `python3 -m py_compile tests/drive/gecko-editor.test.py`: passes (Firefox and geckodriver are absent, so the suite itself cannot run).
+- Not runnable here: Gradle JVM unit tests, lint and assembles for `:sample`/`:browser-core` (no Android SDK, Kotlin build-tools dependency unresolved), the Firefox editor suite, API 35 instrumentation, both-theme screenshots and TalkBack checks (no KVM), and the arm64 APK budget. `pr-gate` and `full-e2e` run them on this head.
+
+Earlier rounds' local checks:
 
 - `node --test --test-concurrency=1 tests/drive/owned-request.test.mjs tests/drive/privacy.test.mjs scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs spikes/b4/test/guard.test.mjs`: 62 passed after the round-9 corrections.
 - `node --test --test-name-pattern='a tab input lease' tests/drive/page-input.test.mjs`: 1 passed.
@@ -316,7 +329,22 @@ checks destination pixels, suppression and restoration, author-override
 refusal and an ordinary `brightness()` control. These two related integration
 extensions are separate from round 9's four fresh-review findings.
 
-A tenth fresh reviewer will review the complete corrected diff before Ready.
+Round 10 (pre-merge head `5a47d52`) reported five findings that the previous
+chat did not get to fix.
+
+Final round (Control, 15:21 UTC, one review): a fresh subagent that wrote none
+of the code reviewed the whole diff of the merge head `40d392d` against
+`origin/main` under the fail-open bar, with Chromium probes. It confirmed all
+five round-10 items as fail-open and found no other fail-open path; all five
+are fixed, each with a regression in `tests/pagemap/page-map.test.mjs`:
+
+| Finding (fail-open) | Correction and regression |
+| --- | --- |
+| A card number or known code split into spaced flex items (`gap`) reaches the map as separate unmasked groups | `paintedLineMasks` also checks each visual row regardless of gaps and masks the smallest spans whose joined text redacts; a fragment that redacts alone is judged both masked and left out, so it neither implicates its neighbours nor separates a split value. Rows over 64 fragments or 8,192 characters are masked whole. `spaced flex groups of a card number or known code are masked across the gap` (4×4 card groups, 3+3 and per-digit OTP, a known password between the halves, and a visible `Qty 2 / Price 15` control). |
+| The visible label of a sensitive `<select>`'s chosen option is not credential history, so it appears unmasked in other text and other selects | `secretValues` yields the selected option's label and text as well as its value. `the visible labels of a sensitive select are credential history`. |
+| A native button caption counts when only part of its face is reachable | The caption's content box must lie wholly in the reachable range (`visiblePageRect(..., true)`). Covered by the scroll-edge test below (root off-left button, placed control). |
+| Text partly beyond a nested scroller's reachable edge (negative overflow) is published whole | `documentFootprint` applies the full-text reachability rule to each nested scroll container in its own content coordinates. `text and native captions beyond a reachable scroll edge stay out of the map` (offset paragraph, nested and root captions; below-the-fold text inside a scroller stays in the page map). |
+| Glyph ink is assumed to match the layout box: a font with empty or displaced outlines publishes text nobody sees | `inkHidden` draws every distinct glyph of the text (and native captions) in its computed face on a canvas of the text's own document and requires ink, all inside the glyph's advance box (11 px tolerance at 32 px). Faces the canvas cannot resolve, and non-default `font-feature-settings`/`font-variation-settings`, count as unproven. `text drawn with empty or displaced glyphs stays out of the map` (blank font, outlines moved 20,000 units left, a native caption; a real web font and ordinary text stay). |
 
 ## Known gaps (Harden)
 
@@ -357,5 +385,41 @@ cannot obtain display proof. Raw navigation destinations remain private and
 unchanged; held writes requiring destination proof are refused. The public
 ASCII controls in the URL helper and real consumer fixtures remain available.
 
-Remaining before Ready: complete the tenth fresh review and record final
-local test results.
+Final round (Control 15:21 UTC) non-blocking findings and environment results,
+each with its reproduction:
+
+- Over-masking of short secrets: `pagePrivacy.clean` masks every occurrence
+  of a short known value page-wide. Repro: a sensitive `<select>` whose
+  selected value is `a`; every `a` in the page text becomes `••••`.
+  Stricter than needed.
+- Static native buttons in Chromium: `<input type=button value="Ordinary">`
+  in normal flow can get an empty name in Chromium while a positioned one is
+  named (Gecko's visible-face path is expected to accept it; unverified here).
+  Stricter than needed.
+- Per-digit CVC or code boxes with no known value and no sensitivity marker
+  (`<span>1</span><span>2</span><span>3</span>`) are ordinary digits to the
+  map; recognising them is classification (B16).
+- The glyph-ink proof refuses text it cannot reproduce: non-default
+  `font-feature-settings`/`font-variation-settings`, and glyphs whose ink
+  overhangs their advance by more than about a third of an em (some swash
+  italics, isolated combining marks). Repro: `<p style="font-feature-settings:'tnum'">Total</p>`
+  is left out of the map. Stricter than needed.
+- The row check can mask visible neighbours whose joined text happens to form
+  a Luhn-valid number or a known value. Repro: two adjacent flex cells
+  `4111 1111` and `1111 1111`. Stricter than needed.
+- Chromium 158 (Chrome for Testing 158.0.8127.88) results for existing
+  fixtures, identical on `5a47d52` and on the final head:
+  `backdrop filters cannot reproduce private pixels outside their screenshot covers`
+  (the fixture's premise that a `backdrop-filter` changes the disjoint sample
+  does not hold in headless `--disable-gpu`), `a top-layer cover prevents covered
+  captions and derived names from being published` (after the 20 s overlay
+  transition is removed the caption is still covered, so the final
+  "caption painted" premise fails), `selected text and custom highlights cannot
+  carry private paint into an approval crop` (`::selection`/`::highlight`
+  `text-shadow` does not paint in this build, so the premise fails), `a screenshot
+  proof retires when the painted document changes` (the ordinary crop proof is
+  refused, `null`, after the generated-ink step: fail-closed), and `same-color
+  text stays out of viewport and page entries and referenced labels` (the hidden
+  headings stay out; the `Content-box fallback` button on `/incomplete-backdrop`
+  gets an empty name: stricter than needed). None publishes hidden or private
+  content. Repro: `CHROME_BIN=<chromium 158> node --test --test-name-pattern='<name>' tests/pagemap/page-map.test.mjs`.

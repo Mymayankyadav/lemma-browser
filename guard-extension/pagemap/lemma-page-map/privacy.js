@@ -86,7 +86,12 @@ const pagePrivacy = (() => {
       yield secretValue(element);
       return;
     }
-    for (const option of element.selectedOptions) yield plain(option.value);
+    // The chosen option's visible label is as private as its submitted value.
+    for (const option of element.selectedOptions) {
+      yield plain(option.value);
+      yield plain(option.label);
+      yield plain(option.text);
+    }
   }
 
   function* occurrences(text, value) {

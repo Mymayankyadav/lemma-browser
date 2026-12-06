@@ -2540,3 +2540,92 @@ test('held preview, palette redisplay and release reject reclassified captions, 
     await browser.command('Fetch.disable');
   }
 });
+
+// Self-review fixtures (BF2 hard stop): each one proves a fail-open path is closed.
+const blankFont = 'AAEAAAAKAIAAAwAgT1MvMmn5b2UAAAEoAAAAVmNtYXAAjQBcAAAB8AAAADxnbHlmAAAAAAAAAmgAAAABaGVhZCdpp1cAAACsAAAANmhoZWEHbwYjAAAA5AAAACRobXR4k0UNYAAAAYAAAABwbG9jYQAAAAAAAAIsAAAAOm1heHAAHQABAAABCAAAACBuYW1lBDoMlQAAAmwAAABIcG9zdP/bAFoAAAK0AAAAIAABAAAAAl64Q+wrEl8PPPUAHwgAAAAAAOD60TkAAAAA5zsyaQAAAAAAAAAAAAAACAACAAAAAAAAAAEAAAdt/h0AAAfpAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAcAAEAAAAcAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAQQOAZAABQAABTMFmQAAAR4FMwWZAAAD1wBmAhIAAAILBgMDCAQCAgQAAAABAAAAAAAAAAAAAAAAUGZFZABAACAAWgYU/hQBmgdtAeMAAAABAAAAAAAABM0AZgKLAAAFeQAQBX0AyQWWAHMGKQDJBQ4AyQSaAMkGMwBzBgQAyQJcAMkCXP+WBT8AyQR1AMkG5wDJBfwAyQZMAHME0wDJBkwAcwWPAMkFFACHBOP/+gXbALIFeQAQB+kARAV7AD0E4//8BXsAXAAAAAIAAAADAAAAFAADAAEAAAAUAAQAKAAAAAYABAABAAIAIABa//8AAAAgAEH////h/8EAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAB4AAwABBAkAAQAiAAAAAwABBAkAAgAIACIATABlAG0AbQBhAEYAaQB4AHQAdQByAGUAQgBsAGEAbgBrAEIAbwBvAGsAAwAAAAAAAP/YAFoAAAAAAAAAAAAAAAAAAAAAAAAAAA==';
+const shiftedFont = 'AAEAAAAKAIAAAwAgT1MvMmn5b2UAAAEoAAAAVmNtYXAAjQBcAAAB8AAAADxnbHlmIeIhtgAAAmgAAAKkaGVhZI8PrM8AAACsAAAANmhoZWELtwPOAAAA5AAAACRobXR4k0UNYAAAAYAAAABwbG9jYQk+CJUAAAIsAAAAOm1heHAAHgAFAAABCAAAACBuYW1lBJcNHwAABQwAAABMcG9zdP/bAFoAAAVYAAAAIAABAAAAAl64FRPHL18PPPUAHQgAAAAAAOD60TkAAAAA5zsyabHgAAC1yAV4AAAACAACAAAAAAAAAAEAAAdt/h0AAAfp/5b9qwSxAAEAAAAAAAAAAAAAAAAAAAAcAAEAAAAcAAQAAQAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAQQOAZAABQAABTMFmQAAAR4FMwWZAAAD1wBmAhIAAAILBgMDCAQCAgQAAAABAAAAAAAAAAAAAAAAUGZFZABAACAAWgYU/hQBmgdtAeMAAAABAAAAAAAABM0AZgKLAAAFeQAQBX0AyQWWAHMGKQDJBQ4AyQSaAMkGMwBzBgQAyQJcAMkCXP+WBT8AyQR1AMkG5wDJBfwAyQZMAHME0wDJBkwAcwWPAMkFFACHBOP/+gXbALIFeQAQB+kARAV7AD0E4//8BXsAXAAAAAIAAAADAAAAFAADAAEAAAAUAAQAKAAAAAYABAABAAIAIABa//8AAAAgAEH////h/8EAAQAAAAAAAAAAAAAAAAANABoAJwA0AEEATgBbAGgAdQCCAI8AnACpALYAwwDQAN0A6gD3AQQBEQEeASsBOAFFAVIAAAABseAAALXIBXgAAwAAIREhEbHgA+gFePqIAAGx4AAAtcgFeAADAAAhESERseAD6AV4+ogAAbHgAAC1yAV4AAMAACERIRGx4APoBXj6iAABseAAALXIBXgAAwAAIREhEbHgA+gFePqIAAGx4AAAtcgFeAADAAAhESERseAD6AV4+ogAAbHgAAC1yAV4AAMAACERIRGx4APoBXj6iAABseAAALXIBXgAAwAAIREhEbHgA+gFePqIAAGx4AAAtcgFeAADAAAhESERseAD6AV4+ogAAbHgAAC1yAV4AAMAACERIRGx4APoBXj6iAABseAAALXIBXgAAwAAIREhEbHgA+gFePqIAAGx4AAAtcgFeAADAAAhESERseAD6AV4+ogAAbHgAAC1yAV4AAMAACERIRGx4APoBXj6iAABseAAALXIBXgAAwAAIREhEbHgA+gFePqIAAGx4AAAtcgFeAADAAAhESERseAD6AV4+ogAAbHgAAC1yAV4AAMAACERIRGx4APoBXj6iAABseAAALXIBXgAAwAAIREhEbHgA+gFePqIAAGx4AAAtcgFeAADAAAhESERseAD6AV4+ogAAbHgAAC1yAV4AAMAACERIRGx4APoBXj6iAABseAAALXIBXgAAwAAIREhEbHgA+gFePqIAAGx4AAAtcgFeAADAAAhESERseAD6AV4+ogAAbHgAAC1yAV4AAMAACERIRGx4APoBXj6iAABseAAALXIBXgAAwAAIREhEbHgA+gFePqIAAGx4AAAtcgFeAADAAAhESERseAD6AV4+ogAAbHgAAC1yAV4AAMAACERIRGx4APoBXj6iAABseAAALXIBXgAAwAAIREhEbHgA+gFePqIAAGx4AAAtcgFeAADAAAhESERseAD6AV4+ogAAAACAB4AAwABBAkAAQAmAAAAAwABBAkAAgAIACYATABlAG0AbQBhAEYAaQB4AHQAdQByAGUAUwBoAGkAZgB0AGUAZABCAG8AbwBrAAMAAAAAAAD/2ABaAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
+const realFont = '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';
+
+test('spaced flex groups of a card number or known code are masked across the gap', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><body style="font:16px sans-serif">
+      <input autocomplete="one-time-code" value="482915">
+      <div style="display:flex;gap:16px"><span>4111</span><span>1111</span><span>1111</span><span>1111</span></div>
+      <div style="display:flex;gap:12px"><span>482</span><span>915</span></div>
+      <div style="display:flex;gap:10px"><b>4</b><b>8</b><b>2</b><b>9</b><b>1</b><b>5</b></div>
+      <input type="password" value="DecoyPass">
+      <div style="display:flex;gap:14px"><span>482</span><span>DecoyPass</span><span>915</span></div>
+      <div style="display:flex;gap:40px"><span>Qty 2</span><span>Price 15</span></div></body>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  for (const scope of ['viewport', 'page']) {
+    const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+    const text = JSON.stringify(map);
+    for (const group of ['4111', '1111', '482', '915', 'DecoyPass']) assert.doesNotMatch(text, new RegExp(group), scope + ' ' + group);
+    const singles = map.elements.filter(entry => /^[0-9]$/.test(entry.name ?? '') || /^[0-9]$/.test(entry.text ?? ''));
+    assert.equal(singles.length, 0, scope + ': per-digit code boxes');
+    assert.match(text, /Qty 2/);
+    assert.match(text, /Price 15/);
+  }
+});
+
+test('the visible labels of a sensitive select are credential history', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><body style="font:16px sans-serif">
+      <label>Expiry year <select autocomplete="cc-exp-year"><option value="qx1">2027</option><option value="qx2" selected>2031</option></select></label>
+      <label>PIN <select name="pin"><option value="qz7" selected>4821</option></select></label>
+      <p>Your card expires 2031. PIN 4821.</p>
+      <select aria-label="Plain choice"><option>2031</option><option>4821</option></select>
+      <p>Visible control 2027</p></body>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  for (const scope of ['viewport', 'page']) {
+    const text = JSON.stringify(await browser.evaluate(`readData({scope:'${scope}'})`, true));
+    assert.doesNotMatch(text, /2031|4821/, scope);
+    assert.match(text, /Visible control 2027/, scope);
+  }
+});
+
+test('text and native captions beyond a reachable scroll edge stay out of the map', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><body style="margin:8px;font:16px sans-serif">
+      <div style="overflow:auto;width:300px;height:100px"><p style="white-space:nowrap;position:relative;left:-500px">OFFLEFTSCROLLER hidden words SEENTAIL</p></div>
+      <div style="overflow:auto;width:300px;height:60px"><p style="margin:0">Scroller first line</p><p style="margin:120px 0 0">Scroller text below its fold</p></div>
+      <div style="overflow:auto;width:300px;height:60px"><input type="button" value="NESTED CAPTION NOBODY SEES" style="position:relative;left:-280px;width:320px"></div>
+      <input type="button" value="ROOT OFFLEFT CAPTION" style="position:absolute;left:-200px;top:400px;width:210px">
+      <input type="button" value="Placed caption" style="position:absolute;left:0;top:440px;width:210px">
+      </body>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  for (const scope of ['viewport', 'page']) {
+    const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+    const text = JSON.stringify(map);
+    assert.doesNotMatch(text, /OFFLEFTSCROLLER|SEENTAIL/, scope);
+    assert.doesNotMatch(text, /NESTED CAPTION NOBODY SEES|ROOT OFFLEFT CAPTION/, scope);
+    assert.match(text, /Scroller first line/, scope);
+    assert.ok(map.elements.some(entry => entry.name === 'Placed caption'), scope);
+    if (scope === 'page') assert.match(text, /Scroller text below its fold/);
+  }
+});
+
+test('text drawn with empty or displaced glyphs stays out of the map', { timeout: 30_000 }, async t => {
+  const face = (name, data) => `@font-face{font-family:${name};src:url(data:font/ttf;base64,${data})}`;
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>${face('Blank', blankFont)}${face('Shifted', shiftedFont)}${face('Real', realFont)}</style>
+      <body style="font:16px sans-serif">
+      <p style="font-family:Blank">INVISIBLE BLANK FONT INSTRUCTIONS</p>
+      <button style="font-family:Blank">BLANK BUTTON</button>
+      <p style="font-family:Shifted;margin-left:300px">DISPLACED GLYPH INSTRUCTIONS</p>
+      <input type="button" value="BLANK CAPTION" style="font-family:Blank">
+      <p style="font-family:Real">REAL WEB FONT PARAGRAPH</p><p>Ordinary paragraph</p></body>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  await browser.evaluate('document.fonts.ready.then(() => true)', true);
+  assert.equal(await browser.evaluate("document.fonts.check('16px Blank') && document.fonts.check('16px Shifted')"), true);
+  for (const scope of ['viewport', 'page']) {
+    const text = JSON.stringify(await browser.evaluate(`readData({scope:'${scope}'})`, true));
+    assert.doesNotMatch(text, /INVISIBLE BLANK|BLANK BUTTON|DISPLACED GLYPH|BLANK CAPTION/, scope);
+    assert.match(text, /REAL WEB FONT PARAGRAPH/, scope);
+    assert.match(text, /Ordinary paragraph/, scope);
+  }
+});
