@@ -272,12 +272,18 @@ class DriveChrome(
         val passkey = this.passkey
         when {
             passkey != null -> {
-                fun stillVisible() = this.passkey === passkey && rev == version && isAttachedToWindow
+                fun stillVisible() = this.passkey === passkey && rev == version && isAttachedToWindow &&
+                    isShown && windowVisibility == VISIBLE
                 val built = createPasskeySheet(passkey, client, task, { if (stillVisible()) stop() }) { choice ->
                     if (stillVisible()) passkey.choose(choice)
                 }
                 passkeySheet = built
-                modal(built.content, built.title)
+                modal(built.content, built.title) {
+                    if (stillVisible() && passkey.markPresented()) {
+                        ticker?.close()
+                        tick(version)
+                    }
+                }
             }
             approval != null -> showApproval(approval, version)
             setup != null -> {
@@ -526,7 +532,7 @@ class DriveChrome(
             listOf(task, "$remaining min left").filter(String::isNotBlank).joinToString(" · ")
         } else listOf("$client is paused", task).filter(String::isNotBlank).joinToString(" · ")
         val approval = state.approval
-        passkeySheet?.tick(now)
+        passkeySheet?.tick()
         if (approval != null) {
             val seconds = ((approval.expiresAt - now + 999L) / 1_000L).coerceAtLeast(0)
             approvalClock?.text = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
@@ -544,13 +550,23 @@ class DriveChrome(
         }
     }
 
-    private fun modal(content: LinearLayout, title: String) {
+    private fun modal(content: LinearLayout, title: String, onPresented: (() -> Unit)? = null) {
         val overlay = FrameLayout(context).apply {
             setBackgroundColor((LemmaTokens.warmGraphite.surfaceSunken.toInt() and 0x00ffffff) or 0x66000000)
             isClickable = true
             if (Build.VERSION.SDK_INT >= 28) accessibilityPaneTitle = title
         }
         val scroll = object : ScrollView(context) {
+            private var onFirstDraw = onPresented
+
+            override fun dispatchDraw(canvas: Canvas) {
+                super.dispatchDraw(canvas)
+                if (!isAttachedToWindow || !isShown || windowVisibility != VISIBLE || width == 0 || height == 0) return
+                val notify = onFirstDraw ?: return
+                onFirstDraw = null
+                notify()
+            }
+
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val height = MeasureSpec.getSize(heightMeasureSpec)
                 super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec((height * 0.88f).toInt(), MeasureSpec.AT_MOST))

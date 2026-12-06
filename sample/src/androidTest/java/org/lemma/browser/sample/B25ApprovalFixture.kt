@@ -82,6 +82,7 @@ internal object B25ApprovalFixture {
                     } else null)
                 val prompt = offer(summary)
                 val result = prompt.result.toCompletableFuture()
+                if (details is ApprovalDetails.Order) scheduler.advance(120_500)
                 chrome.update(waiting, "Claude", task, 1_800_000L, prompt)
                 val fill = details is ApprovalDetails.Code || details is ApprovalDetails.Password
                 val approvalLabel = if (fill) "Fill with passkey" else "Approve with passkey"
@@ -91,6 +92,11 @@ internal object B25ApprovalFixture {
                 check(!approve.isEnabled && !manual.isEnabled && !block.isEnabled)
                 val before = frames.size
                 approve.performClick()
+                if (details is ApprovalDetails.Order) {
+                    scheduler.advance(450)
+                    check(!approve.isEnabled && !result.isDone)
+                }
+                screenshotHas(chrome)
                 scheduler.advance(399)
                 check(!approve.isEnabled && frames.size == before)
                 scheduler.advance(1)
@@ -122,13 +128,17 @@ internal object B25ApprovalFixture {
             val pending = offer(ApprovalSummary("session-1", "step-2", "t1", origin,
                 ElementRef("123-456-789:1", "e2"), ApprovalDetails.Password))
             chrome.update(waiting, "Claude", task, 1_800_000L, pending)
+            screenshotHas(chrome)
             scheduler.advance(400)
             val stale = chrome.buttonStartingWith("Fill with passkey")
             check(stale.isEnabled)
             val before = frames.size
+            val remaining = pending.approvalTimeLeftMs()
             chrome.setPalette(palette)
             stale.performClick()
             check(frames.size == before && !pending.result.toCompletableFuture().isDone)
+            screenshotHas(chrome)
+            check(pending.approvalTimeLeftMs() == remaining && chrome.buttonStartingWith("Fill with passkey").isEnabled)
 
             val key = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
             val signedAuthority = ApprovalAuthority({ frame ->
@@ -143,6 +153,7 @@ internal object B25ApprovalFixture {
             chrome.update(waiting, "Claude", task, 1_800_000L, pendingBack)
             check(pending.result.toCompletableFuture().getNow(null) == PasskeyReply.Blocked)
             check(chrome.dismissSheet() && !pendingBack.result.toCompletableFuture().isDone)
+            screenshotHas(chrome)
             scheduler.advance(400)
             chrome.buttonStartingWith("Fill with passkey").performClick()
             val signed = pendingBack.result.toCompletableFuture().getNow(null) as PasskeyReply.Signed
@@ -153,6 +164,7 @@ internal object B25ApprovalFixture {
             val native = CompletableFuture<ApprovalSignature?>()
             val detaching = offer(pending.summary, ApprovalAuthority({ native }, { key.public }))
             chrome.update(waiting, "Claude", task, 1_800_000L, detaching)
+            screenshotHas(chrome)
             scheduler.advance(400)
             chrome.buttonStartingWith("Fill with passkey").performClick()
             check(detaching.signing && !native.isDone)
@@ -172,6 +184,7 @@ internal object B25ApprovalFixture {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
             root.draw(Canvas(bitmap))
+            if (colors.isEmpty()) return
             val pixels = IntArray(width * height)
             bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
             for (color in colors) check(pixels.count { it == color.toInt() } >= 12) { "Missing theme color ${color.toString(16)}" }

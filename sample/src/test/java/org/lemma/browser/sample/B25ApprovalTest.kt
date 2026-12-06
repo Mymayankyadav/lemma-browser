@@ -197,6 +197,30 @@ class B25ApprovalTest {
         assertFalse(approval.frame.canonicalJson.contains("address=one"))
     }
 
+    @Test fun theReviewClockStartsOnPresentationAndSurvivesRedraws() {
+        val clock = ApprovalClock()
+        val signer = TestApprovalSigner()
+        val step = order("₹320.00")
+        val prompt = checkNotNull(PasskeyPrompt.open(step, policy(step).passkey, authority(clock, signer), clock))
+        val reply = prompt.result.toCompletableFuture()
+        clock.advance(120_500)
+        for (choice in PasskeyChoice.entries) assertFalse(prompt.choose(choice))
+        assertFalse(reply.isDone)
+        assertTrue(signer.frames.isEmpty())
+
+        assertTrue(prompt.markPresented())
+        assertEquals(120_000L, prompt.approvalTimeLeftMs())
+        clock.advance(399)
+        for (choice in PasskeyChoice.entries) assertFalse(prompt.canChoose(choice))
+        assertFalse(prompt.markPresented())
+        clock.advance(1)
+        assertTrue(prompt.canChoose(PasskeyChoice.APPROVE))
+        clock.advance(119_599)
+        assertFalse(reply.isDone)
+        clock.advance(1)
+        assertEquals(PasskeyReply.Blocked, reply.join())
+    }
+
     @Test fun onlyAProtectedTapCallsTheSignerAndTheTimeoutBlocksALateSignature() {
         val clock = ApprovalClock()
         val signer = TestApprovalSigner().apply { defer = true }
@@ -376,7 +400,9 @@ class B25ApprovalTest {
         engine.evaluateStep(request(step).copy(action = action, origin = origin), step.bytes())
 
     private fun openPrompt(step: ApprovalSummary, authority: ApprovalAuthority, scheduler: DriveScheduler) =
-        checkNotNull(PasskeyPrompt.open(step, policy(step).passkey, authority, scheduler))
+        checkNotNull(PasskeyPrompt.open(step, policy(step).passkey, authority, scheduler)).apply {
+            check(markPresented())
+        }
 
     private fun ApprovalAuthority.verifyWithCurrentPolicy(approval: SignedApproval, step: ApprovalSummary) =
         verifyAndConsume(approval, step) { policy(step).passkey }

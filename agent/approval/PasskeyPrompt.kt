@@ -21,8 +21,7 @@ class PasskeyPrompt private constructor(
     private val authority: ApprovalAuthority,
     private val scheduler: DriveScheduler,
 ) {
-    val shownAtMs = scheduler.nowMillis()
-    val expiresAtMs = shownAtMs + StepRunner.APPROVAL_TIMEOUT_MS
+    @Volatile private var shownAtMs: Long? = null
     private val reply = CompletableFuture<PasskeyReply>()
     val result: CompletionStage<PasskeyReply> get() = reply.thenApply { it }
     var signing = false
@@ -30,7 +29,20 @@ class PasskeyPrompt private constructor(
     @Volatile private var retired = false
     private var signed: SignedApproval? = null
     private var signingRequest: CompletableFuture<SignedApproval?>? = null
-    private var timeout: AutoCloseable? = scheduler.after(StepRunner.APPROVAL_TIMEOUT_MS, ::cancel)
+    private var timeout: AutoCloseable? = null
+
+    /** Start the tap guard and timeout when the attached sheet is first drawn. */
+    fun markPresented(): Boolean {
+        if (retired || shownAtMs != null) return false
+        val now = scheduler.nowMillis()
+        timeout = scheduler.after(StepRunner.APPROVAL_TIMEOUT_MS, ::cancel)
+        shownAtMs = now
+        return true
+    }
+
+    fun approvalTimeLeftMs(): Long = shownAtMs?.let {
+        (it + StepRunner.APPROVAL_TIMEOUT_MS - scheduler.nowMillis()).coerceAtLeast(0)
+    } ?: StepRunner.APPROVAL_TIMEOUT_MS
 
     fun codeTimeLeftMs(): Long? {
         val code = summary.details as? ApprovalDetails.Code ?: return null
@@ -39,8 +51,9 @@ class PasskeyPrompt private constructor(
     }
 
     fun canChoose(choice: PasskeyChoice): Boolean {
+        val shown = shownAtMs ?: return false
         val now = scheduler.nowMillis()
-        if (retired || now !in shownAtMs + StepRunner.APPROVAL_TAP_GUARD_MS until expiresAtMs) return false
+        if (retired || now - shown !in StepRunner.APPROVAL_TAP_GUARD_MS until StepRunner.APPROVAL_TIMEOUT_MS) return false
         return when (choice) {
             PasskeyChoice.APPROVE -> !reply.isDone && !signing && codeTimeLeftMs() != 0L
             PasskeyChoice.YOUR_TURN -> !reply.isDone
@@ -49,7 +62,7 @@ class PasskeyPrompt private constructor(
     }
 
     fun choose(choice: PasskeyChoice): Boolean {
-        if (scheduler.nowMillis() >= expiresAtMs) cancel()
+        if (approvalTimeLeftMs() == 0L) cancel()
         if (!canChoose(choice)) return false
         when (choice) {
             PasskeyChoice.BLOCK -> cancel()
@@ -69,7 +82,7 @@ class PasskeyPrompt private constructor(
     private fun requestSignature() {
         signing = true
         try {
-            val request = authority.requestSignature(summary) { !retired && scheduler.nowMillis() < expiresAtMs }
+            val request = authority.requestSignature(summary) { !retired && approvalTimeLeftMs() > 0 }
             if (!retired) signingRequest = request
             request.whenComplete { approval, error ->
                 scheduler.dispatch {
@@ -78,7 +91,7 @@ class PasskeyPrompt private constructor(
                         return@dispatch
                     }
                     signingRequest = null
-                    if (approval == null || error != null || scheduler.nowMillis() >= expiresAtMs || codeTimeLeftMs() == 0L) {
+                    if (approval == null || error != null || approvalTimeLeftMs() == 0L || codeTimeLeftMs() == 0L) {
                         approval?.let { authority.discard(it.frame) }
                         cancel()
                         return@dispatch

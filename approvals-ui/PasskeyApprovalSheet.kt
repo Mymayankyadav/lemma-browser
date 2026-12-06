@@ -20,11 +20,11 @@ internal class PasskeySheet(
     private val codeClock: TextView?,
     private val status: TextView,
 ) {
-    fun tick(now: Long) {
+    fun tick() {
         approve.isEnabled = prompt.canChoose(PasskeyChoice.APPROVE)
         yourTurn.isEnabled = prompt.canChoose(PasskeyChoice.YOUR_TURN)
         block.isEnabled = prompt.canChoose(PasskeyChoice.BLOCK)
-        approvalClock.countdown("Approval time left", prompt.expiresAtMs - now)
+        approvalClock.countdown("Approval time left", prompt.approvalTimeLeftMs())
         if (codeClock != null) codeClock.countdown("Code expires in", checkNotNull(prompt.codeTimeLeftMs()))
         val message = if (prompt.signing) "Waiting for passkey confirmation" else ""
         if (status.text.toString() != message) status.text = message
