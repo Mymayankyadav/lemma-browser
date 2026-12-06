@@ -24,6 +24,9 @@ import java.util.concurrent.CompletionStage
 
 data class ReviewPage(val url: URI, val action: ClassifiedAction) {
     init { require(action.handoff() != null) }
+
+    // A native page read supplies a revocable B12 origin proof.
+    internal var originForAudit: (() -> String?)? = null
 }
 
 internal class IncompleteReview : IllegalStateException("The page map is too limited to finish the review check")
@@ -139,7 +142,7 @@ class ClassifiedStepRunner internal constructor(
             else {
                 val handoff = checkNotNull(evidence.action.handoff())
                 val outcome = StepOutcome.YOUR_TURN
-                if (recordCheck(job, evidence.url, outcome)) {
+                if (recordCheck(job, evidence, outcome)) {
                     try {
                         if (state.mode == DriveMode.DRIVING) {
                             reviewState = DriveState(DriveMode.YOUR_TURN,
@@ -164,12 +167,12 @@ class ClassifiedStepRunner internal constructor(
         }
     }
 
-    private fun recordCheck(job: Batch, page: URI?, outcome: StepOutcome): Boolean {
+    private fun recordCheck(job: Batch, evidence: ReviewPage?, outcome: StepOutcome): Boolean {
         job.checking = false
         return try {
             val kind = if (job.alreadyApplied) StepKind.READ_MAP else job.current.kind
             audit.record(DriveAuditEvent(kind, browser.tabs().singleOrNull { it.selected }?.id,
-                page?.ruleOrigin()?.value, outcome))
+                evidence?.originForAudit?.invoke(), outcome))
             true
         } catch (failure: RuntimeException) {
             try {

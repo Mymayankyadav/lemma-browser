@@ -10,7 +10,8 @@ const otp = '<input name="otp" autocomplete="one-time-code" value="781024" aria-
 const card = '<input autocomplete="cc-number" value="4111111111111111" aria-label="Card number">' +
   '<input autocomplete="cc-csc" value="374" aria-label="Security code">' +
   '<input autocomplete="cc-exp" value="09/28" aria-label="Expiry">';
-const review = '<h1>Review your order</h1><canvas width="160" height="32"></canvas>';
+const review = '<h1>Review your order</h1>' +
+  '<canvas style="display:block;contain:paint;overflow:clip" width="160" height="32"></canvas>';
 const blockedRoute = action => ({ action, reason: 'rule-block' });
 const hidden = '<div style="display:none">hidden display text</div>' +
   '<div style="position:absolute;left:-10000px">hidden offscreen text</div>' +

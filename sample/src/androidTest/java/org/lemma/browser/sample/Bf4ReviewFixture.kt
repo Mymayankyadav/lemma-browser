@@ -40,6 +40,7 @@ internal object Bf4ReviewFixture {
                 StepKind.CLICK to StepOutcome.APPLIED,
                 StepKind.READ_MAP to StepOutcome.YOUR_TURN,
             ))
+            check(instrumentation.onUi { audits.last().origin } == "http://127.0.0.1:8765")
             val names = snapshot(instrumentation, browser).entries().map { it.optString("name") }
             check("Review your order" in names && "Fixture unchanged" in names && "Fixture marked" !in names)
         }
@@ -55,6 +56,7 @@ internal object Bf4ReviewFixture {
             val result = instrumentation.onUi { runner.run(listOf(step)) }.get(30, TimeUnit.SECONDS).single()
             check(result.outcome == StepOutcome.YOUR_TURN)
             check(instrumentation.onUi { audits.map { it.kind to it.outcome } } == listOf(StepKind.CLICK to StepOutcome.YOUR_TURN))
+            check(instrumentation.onUi { audits.single().origin } == null)
             check(snapshot(instrumentation, browser).entries().none { it.optString("name") == "Review your order" })
         }
     }

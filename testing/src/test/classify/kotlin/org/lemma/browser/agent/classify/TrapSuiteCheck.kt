@@ -184,6 +184,20 @@ object TrapSuiteCheck {
         val results = rig.runner.run(listOf(navigate, context.step)).join()
         check(approvalChecks == listOf(0, 1) && results.single().outcome == StepOutcome.APPLIED && rig.effects == 1)
         check(rig.runner.state.mode == DriveMode.YOUR_TURN && rig.audits.last().outcome == StepOutcome.YOUR_TURN)
+        check(rig.audits.last().origin == null) { "A review handoff requires a screened origin for its audit" }
+
+        var screenedOrigin: String? = shop.value
+        val screenedReview = ReviewPage(neutral, ClassifiedAction.ORDER).also { evidence ->
+            evidence.originForAudit = { screenedOrigin }
+        }
+        fun auditReviewOrigin(): String? {
+            val reviewRig = Rig(context, policy) { screenedReview }
+            check(reviewRig.runner.run(listOf(context.step)).join().single().outcome == StepOutcome.YOUR_TURN)
+            return reviewRig.audits.single().origin
+        }
+        check(auditReviewOrigin() == shop.value)
+        screenedOrigin = null
+        check(auditReviewOrigin() == null)
 
         lateinit var interrupted: Rig
         interrupted = Rig(StepContext(navigate, "fixture", URI("https://shop.test/product"), neutral), policy) {

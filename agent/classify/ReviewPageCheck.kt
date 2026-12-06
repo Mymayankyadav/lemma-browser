@@ -6,6 +6,7 @@ import org.lemma.browser.agent.DriveGuard
 import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.GeckoDriveBrowser
+import org.lemma.browser.agent.MappedPage
 import org.lemma.browser.agent.PageRead
 import org.lemma.browser.agent.PageScope
 import org.lemma.browser.agent.StepContext
@@ -36,28 +37,30 @@ class ReviewPageCheck(private val classifier: DriveClassifier) {
         val url = binding.context.page
         // The bound URL can require handoff before B11 grants any DOM read.
         classifier.review(url, emptyList())?.let { return CompletableFuture.completedFuture(ReviewPage(url, it)) }
-        fun read(scope: PageScope): CompletionStage<JSONObject> {
+        fun read(scope: PageScope): CompletionStage<MappedPage> {
             if (!canRead(binding.context)) throw IncompleteReview()
             return browser.read(binding, PageRead(scope = scope)).thenApply { page ->
                 if (!canRead(binding.context)) throw IncompleteReview()
-                page.data
+                page
             }
         }
+        fun inspectRead(page: MappedPage) = inspect(page.data, url)?.also { evidence ->
+            evidence.originForAudit = { if (browser.readBinding() == binding) page.displayOrigin(url) else null }
+        }
         return read(PageScope.PAGE).thenCompose { full ->
-            val observed = inspect(full)
-            if (observed != null || full.opt("truncated") == false) CompletableFuture.completedFuture(observed)
-            else read(PageScope.VIEWPORT).thenApply { visible -> inspect(visible) ?: throw IncompleteReview() }
+            val observed = inspectRead(full)
+            if (observed != null || full.data.opt("truncated") == false) CompletableFuture.completedFuture(observed)
+            else read(PageScope.VIEWPORT).thenApply { visible -> inspectRead(visible) ?: throw IncompleteReview() }
         }
     }
 
-    fun examine(page: JSONObject): ReviewPage? = inspect(page) ?: when {
+    fun examine(page: JSONObject): ReviewPage? = inspect(page, URI(page.getString("url"))) ?: when {
         page.opt("truncated") == false && page.optString("scope") == "page" -> null
         else -> throw IncompleteReview()
     }
 
-    private fun inspect(page: JSONObject): ReviewPage? {
+    private fun inspect(page: JSONObject, url: URI): ReviewPage? {
         require(page.opt("untrusted") == true && page.opt("sinceLast") == JSONObject.NULL)
-        val url = URI(page.getString("url"))
         val list = page.getJSONArray("elements")
         val elements = List(list.length()) { index ->
             val element = list.getJSONObject(index)

@@ -2,7 +2,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
 <title>Classified Drive review fixture</title>
-<style>body { margin: 12px; font: 16px system-ui; } button { min-height: 36px; }</style>
+<style>
+  body { margin: 12px; font: 16px system-ui; }
+  button { min-height: 36px; }
+  canvas { display: block; contain: paint; overflow: clip; }
+</style>
 <main>
   <button id="summary">Open summary</button>
   <button id="marker">Mark fixture</button>
