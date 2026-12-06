@@ -263,7 +263,9 @@ if (nestedEditor === 'input' || nestedEditor === 'textarea') {
     event.stopImmediatePropagation();
     // Report after Gecko has returned from the edit transaction.
     setTimeout(() => {
-      const resumed = editor.isConnected && !editor.readOnly && !editor.disabled && editor.autocomplete === 'one-time-code';
+      // Gecko 145 omits one-time-code from its autofill getter, including on a live editable control.
+      const resumed = editor.isConnected && document.activeElement === editor && !editor.readOnly && !editor.disabled &&
+        editor.matches(':enabled:read-write[autocomplete="one-time-code"]');
       for (const message of [
         `Nested reset ${reopens} · ${resumed ? 'editable OTP' : 'unexpected editor state'}`,
         `Nested reset value ${editor.value === seed ? 'preserved' : 'changed'} · ${originalInputs} inputs`,

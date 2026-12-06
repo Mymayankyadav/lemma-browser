@@ -273,6 +273,8 @@ internal object Bf2DriveFixture {
                 await("the $editor nested reset report") {
                     val reset = snapshot()
                     check(reset.optString("title") == "Drive editor reset") { "$editor reset did not run" }
+                    val classified = target(reset, "Sensitive field")
+                    check(classified.getString("autocomplete") == "one-time-code" && classified.getString("value") == "••••")
                     val elements = reset.getJSONArray("elements")
                     report = (0 until elements.length()).map(elements::getJSONObject)
                         .filter { it.optString("role") == "text" }
