@@ -32,6 +32,7 @@ import org.lemma.browser.shell.ask.AskChatTransport
 import org.lemma.browser.shell.ask.AskControls
 import org.lemma.browser.shell.ask.AttachedAskPanel
 import org.lemma.browser.shell.ask.addressBarInput
+import org.lemma.browser.shell.ask.addressBarSubmission
 import org.lemma.browser.shell.autofill.AndroidPasswordFilling
 import org.lemma.browser.shell.features.BrowserFullscreen
 import org.lemma.browser.shell.features.ManualPageFeatures
@@ -294,7 +295,7 @@ class ManualTabView private constructor(
     }
 
     private fun submitAddress() {
-        when (val input = addressBarInput(address.text.toString())) {
+        when (val input = addressBarSubmission(address.text.toString())) {
             is AddressBarInput.Web -> navigate(input.address)
             is AddressBarInput.Ask -> {
                 updateAddressActions()

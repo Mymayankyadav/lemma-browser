@@ -19,8 +19,18 @@ class AskRoutingTest {
             assertEquals(AddressBarInput.Web("https://$location"), route)
             assertNull(ownerMessage("fixture-chat", route))
         }
-        assertEquals(AddressBarInput.Ask("intranet"), addressBarInput("intranet"))
-        assertEquals(AddressBarInput.Ask("Orchids?"), addressBarInput("Orchids?"))
+    }
+
+    @Test fun goNavigatesSingleLabelHostsWhileExplicitAskCanSendTheSameText() {
+        for (text in listOf("intranet", "Orchids?")) {
+            val submission = addressBarSubmission(text)
+            assertEquals(AddressBarInput.Web("https://$text"), submission)
+            assertNull(ownerMessage("fixture-chat", submission))
+
+            val explicitAsk = addressBarInput(text)
+            assertEquals(AddressBarInput.Ask(text), explicitAsk)
+            assertEquals(OwnerMessagePayload(text), ownerMessage("fixture-chat", explicitAsk)?.payload)
+        }
     }
 
     @Test fun questionsAreOfferedForWordsAndSentences() {
@@ -49,6 +59,7 @@ class AskRoutingTest {
         for (input in inputs) {
             val route = addressBarInput(input)
             assertEquals(AddressBarInput.Invalid, route)
+            assertEquals(AddressBarInput.Invalid, addressBarSubmission(input))
             assertNull(ownerMessage("fixture-chat", route))
         }
     }
@@ -68,10 +79,13 @@ class AskRoutingTest {
     }
 
     @Test fun attachedQuestionsBecomeOwnerMessageRows() {
-        val event = ownerMessage("fixture-chat", addressBarInput("Which orchid is blue?"))!!
+        val question = "Which orchid is blue?"
+        val submission = addressBarSubmission(question)
+        assertEquals(AddressBarInput.Ask(question), submission)
+        val event = ownerMessage("fixture-chat", submission)!!
         assertEquals("fixture-chat", event.sessionId)
         assertEquals("owner_message", event.kind)
-        assertEquals(OwnerMessagePayload("Which orchid is blue?"), event.payload)
+        assertEquals(OwnerMessagePayload(question), event.payload)
         assertNull(ownerMessage("fixture-chat", addressBarInput("https://example.invalid")))
     }
 

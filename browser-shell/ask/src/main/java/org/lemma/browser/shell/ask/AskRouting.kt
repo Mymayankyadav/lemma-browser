@@ -34,6 +34,14 @@ internal fun addressBarInput(raw: String): AddressBarInput {
     return AddressBarInput.Ask(text)
 }
 
+internal fun addressBarSubmission(raw: String): AddressBarInput {
+    val input = addressBarInput(raw)
+    if (input !is AddressBarInput.Ask) return input
+    // Go also accepts single-label hosts that can be offered as explicit Ask questions.
+    val address = addressFromInput(raw) ?: return input
+    return AddressBarInput.Web(address)
+}
+
 private fun containsCredentialAddress(text: String): Boolean {
     if (userInfoInUrl.containsMatchIn(text)) return true
     return text.splitToSequence(wordSeparator).any { word ->
