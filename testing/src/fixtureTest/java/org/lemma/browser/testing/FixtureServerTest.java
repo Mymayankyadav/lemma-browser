@@ -11,6 +11,8 @@ import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -62,8 +64,14 @@ public final class FixtureServerTest {
             var download = get(client, port, "/b9/download");
             require(download.statusCode() == 200 && download.body().equals("Synthetic fixture file\n")
                 && download.headers().firstValue("Content-Disposition").orElse("").contains("attachment;"), "B9 download");
-            var tone = get(client, port, "/b9/tone.wav");
-            require(tone.statusCode() == 200 && tone.body().startsWith("RIFF"), "B9 media fixture tone");
+            var tone = client.send(request(port, "/b9/tone.wav").GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+            byte[] wave = tone.body();
+            require(tone.statusCode() == 200 && wave.length > 44
+                && new String(wave, 0, 4, StandardCharsets.US_ASCII).equals("RIFF"), "B9 media fixture tone");
+            var header = ByteBuffer.wrap(wave).order(ByteOrder.LITTLE_ENDIAN);
+            int bytesPerSecond = header.getInt(28);
+            require(bytesPerSecond > 0 && header.getInt(40) == wave.length - 44
+                && wave.length - 44 > 3L * bytesPerSecond, "B9 media fixture can activate Gecko media controls");
             requirePackagedFixture(client, port, "/b10-login.html");
             require(get(client, port, "/missing.html").statusCode() == 404, "missing route status");
             require(get(client, port, "/ready/more").statusCode() == 404, "readiness route matches exactly");

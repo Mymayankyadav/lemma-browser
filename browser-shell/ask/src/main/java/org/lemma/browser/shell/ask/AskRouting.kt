@@ -18,7 +18,7 @@ internal fun addressBarInput(raw: String): AddressBarInput {
     if (text.isEmpty()) return AddressBarInput.Empty
     val explicit = text.startsWith("https://", ignoreCase = true) || text.startsWith("http://", ignoreCase = true)
     val address = addressFromInput(text)?.let(::webAddress)
-    val host = address?.host?.trimEnd('.').orEmpty()
+    val host = address?.host.orEmpty()
     if (address != null && (explicit || '.' in host || ':' in host || host.equals("localhost", true) ||
             address.port != -1 || !address.rawPath.isNullOrEmpty() || !address.rawQuery.isNullOrEmpty() ||
             !address.rawFragment.isNullOrEmpty())

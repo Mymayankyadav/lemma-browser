@@ -91,10 +91,9 @@ class MediaPlaybackService : Service() {
     )
 
     private fun stopPlayback() {
-        val playback = current
-        current = null
-        playback?.engine?.stop()
-        stopNotification()
+        val playback = current ?: return stopNotification()
+        clear(playback.engine)
+        playback.engine.stop()
     }
 
     private fun stopNotification() {
@@ -111,19 +110,18 @@ class MediaPlaybackService : Service() {
         super.onDestroy()
     }
 
-    internal data class Playback(val engine: MediaSession, val title: String, val playing: Boolean)
-
     companion object {
         private const val CHANNEL = "lemma_browser_media"
         private const val NOTIFICATION = 0x4c42
         private const val PLAY = "org.lemma.browser.media.PLAY"
         private const val PAUSE = "org.lemma.browser.media.PAUSE"
         private const val STOP = "org.lemma.browser.media.STOP"
-        private var current: Playback? = null
+        private val sessions = MediaPlaybackSessions<MediaSession>()
+        private val current get() = sessions.current
         private var instance: MediaPlaybackService? = null
 
-        internal fun publish(context: Context, playback: Playback) {
-            current = playback
+        internal fun publish(context: Context, playback: Playback<MediaSession>) {
+            sessions.play(playback)
             val service = instance
             if (service != null) {
                 service.refresh()
@@ -132,23 +130,47 @@ class MediaPlaybackService : Service() {
             try {
                 context.startForegroundService(Intent(context, MediaPlaybackService::class.java))
             } catch (_: IllegalStateException) {
-                current = null
+                sessions.remove(playback.engine)
             } catch (_: SecurityException) {
-                current = null
+                sessions.remove(playback.engine)
             }
         }
 
-        internal fun update(playback: Playback) {
-            if (current?.engine !== playback.engine) return
-            current = playback
-            instance?.refresh()
+        internal fun update(playback: Playback<MediaSession>) {
+            val previous = current
+            sessions.update(playback)
+            if (previous != current) instance?.refresh()
         }
 
         internal fun clear(engine: MediaSession) {
-            if (current?.engine !== engine) return
-            current = null
-            instance?.stopNotification()
+            val previous = current
+            sessions.remove(engine)
+            if (previous == current) return
+            if (current == null) instance?.stopNotification() else instance?.refresh()
         }
+    }
+}
+
+internal data class Playback<Engine : Any>(val engine: Engine, val title: String, val playing: Boolean)
+
+/** Prefer the most recently started playing tab. Paused tabs remain available for resume. */
+internal class MediaPlaybackSessions<Engine : Any> {
+    private val sessions = LinkedHashMap<Engine, Playback<Engine>>()
+
+    val current: Playback<Engine>?
+        get() = sessions.values.lastOrNull { it.playing } ?: sessions.values.lastOrNull()
+
+    fun play(playback: Playback<Engine>) {
+        sessions.remove(playback.engine)
+        sessions[playback.engine] = playback
+    }
+
+    fun update(playback: Playback<Engine>) {
+        sessions.replace(playback.engine, playback)
+    }
+
+    fun remove(engine: Engine) {
+        sessions.remove(engine)
     }
 }
 
@@ -164,17 +186,17 @@ internal class BrowserMedia(private val context: Context) : MediaSession.Delegat
     override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
         active = mediaSession
         playing = true
-        MediaPlaybackService.publish(context, MediaPlaybackService.Playback(mediaSession, title, true))
+        MediaPlaybackService.publish(context, Playback(mediaSession, title, true))
     }
 
     override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
         playing = false
-        MediaPlaybackService.update(MediaPlaybackService.Playback(mediaSession, title, false))
+        MediaPlaybackService.update(Playback(mediaSession, title, false))
     }
 
     override fun onMetadata(session: GeckoSession, mediaSession: MediaSession, meta: MediaSession.Metadata) {
         title = meta.title.orEmpty().take(200)
-        MediaPlaybackService.update(MediaPlaybackService.Playback(mediaSession, title, playing))
+        MediaPlaybackService.update(Playback(mediaSession, title, playing))
     }
 
     override fun onStop(session: GeckoSession, mediaSession: MediaSession) = close()

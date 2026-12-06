@@ -9,6 +9,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.lemma.browser.shell.features.MediaPlaybackSessions
+import org.lemma.browser.shell.features.Playback
 import org.lemma.browser.shell.features.browserOrigin
 import org.lemma.browser.shell.features.contentPermissionOrigin
 import org.lemma.browser.shell.features.permissionsGranted
@@ -47,6 +49,28 @@ class BrowserFeaturesTest {
         assertEquals("download", safeFileName(".."))
         assertEquals("field_notes.txt", safeFileName("field/notes.txt"))
         assertEquals("clip_.mp4", safeFileName("clip\u202e.mp4"))
+    }
+
+    @Test fun playbackFallsBackToTheTabThatIsStillPlaying() {
+        val sessions = MediaPlaybackSessions<String>()
+        val audio = Playback("audio", "Fixture audio", true)
+        val video = Playback("video", "Fixture video", true)
+        sessions.play(audio)
+        sessions.play(video)
+        assertEquals(video, sessions.current)
+
+        sessions.update(video.copy(playing = false))
+        assertEquals(audio, sessions.current)
+        sessions.play(video)
+        sessions.remove(video.engine)
+        assertEquals(audio, sessions.current)
+
+        val paused = audio.copy(playing = false)
+        sessions.update(paused)
+        assertEquals(paused, sessions.current)
+        sessions.remove(audio.engine)
+        sessions.update(audio)
+        assertNull(sessions.current)
     }
 
     @Test fun permissionPromptShowsTheOriginWithoutThePageAddress() {

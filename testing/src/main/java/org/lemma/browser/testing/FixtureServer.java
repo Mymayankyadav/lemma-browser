@@ -118,13 +118,14 @@ public final class FixtureServer {
 
     private static byte[] tone() {
         int rate = 8000;
-        int size = rate * Short.BYTES;
+        int samples = rate * 4; // Long enough to activate Gecko media controls.
+        int size = samples * Short.BYTES;
         ByteBuffer wav = ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN);
         wav.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(36 + size);
         wav.put("WAVEfmt ".getBytes(StandardCharsets.US_ASCII)).putInt(16).putShort((short) 1).putShort((short) 1);
         wav.putInt(rate).putInt(rate * Short.BYTES).putShort((short) Short.BYTES).putShort((short) 16);
         wav.put("data".getBytes(StandardCharsets.US_ASCII)).putInt(size);
-        for (int i = 0; i < rate; i++) {
+        for (int i = 0; i < samples; i++) {
             wav.putShort((short) (1800 * Math.sin(2 * Math.PI * 440 * i / rate)));
         }
         return wav.array();

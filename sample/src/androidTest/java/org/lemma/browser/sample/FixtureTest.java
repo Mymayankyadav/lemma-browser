@@ -7,12 +7,17 @@ import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Instrumentation;
+import android.app.Notification;
+import android.app.NotificationManager;
 import android.content.ComponentName;
 import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Rect;
+import android.media.session.MediaController;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Debug;
@@ -302,6 +307,40 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     public void testB9DatePickerCommitsIsoDateBeforeTheCalendarCutover() throws Exception {
         verifyB9DateInLocale(Locale.US, "Open fixture date before 1582", "25", "1500-02-25");
+    }
+
+    public void testB9BackgroundAudioKeepsThePlayingNotification() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9-media.html");
+            awaitManualTitle(activity, "Fixture browser media");
+            clickTabControl("Play fixture audio");
+            awaitManualTitle(activity, "Fixture audio playing");
+            awaitB9PlayingNotification(activity, context, true);
+
+            var moved = new AtomicBoolean();
+            getInstrumentation().runOnMainSync(() -> moved.set(activity.moveTaskToBack(true)));
+            assertTrue("Could not put the browser in the background", moved.get());
+            awaitB9PlayingNotification(activity, context, false);
+        });
+    }
+
+    private void awaitB9PlayingNotification(MainActivity activity, Context context, boolean focused) {
+        var notifications = context.getSystemService(NotificationManager.class);
+        long deadline = SystemClock.elapsedRealtime() + 10_000;
+        do {
+            if (activityHasFocus(activity) == focused) {
+                for (var posted : notifications.getActiveNotifications()) {
+                    var notification = posted.getNotification();
+                    if (!"lemma_browser_media".equals(notification.getChannelId())) continue;
+                    MediaSession.Token token = notification.extras.getParcelable(Notification.EXTRA_MEDIA_SESSION);
+                    if (token == null) continue;
+                    var state = new MediaController(context, token).getPlaybackState();
+                    if (state != null && state.getState() == PlaybackState.STATE_PLAYING) return;
+                }
+            }
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        fail("No playing media notification while the browser was " + (focused ? "visible" : "in the background"));
     }
 
     private void verifyB9DateInLocale(Locale locale, String openLabel, String day, String expected) throws Exception {

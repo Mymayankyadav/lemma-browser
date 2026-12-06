@@ -14,7 +14,7 @@ class AskRoutingTest {
     }
 
     @Test fun bareIntranetAddressesNavigateWithoutSendingAnOwnerMessage() {
-        for (location in listOf("intranet/manual", "intranet?view=mobile", "intranet#top")) {
+        for (location in listOf("intranet.", "intranet/manual", "intranet?view=mobile", "intranet#top")) {
             val route = addressBarInput(location)
             assertEquals(AddressBarInput.Web("https://$location"), route)
             assertNull(ownerMessage("fixture-chat", route))
