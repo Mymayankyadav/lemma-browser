@@ -187,7 +187,14 @@ const lemmaPageMap = (() => {
     const range = pagePrivacy.ownerDocument(node).createRange();
     range.selectNodeContents(node);
     const bounds = range.getBoundingClientRect();
-    return !pixels && hiddenTextPaint(parent, bounds) ? null : bounds;
+    if (pixels) return bounds;
+    // Collapsible spaces next to a control can touch its focus ring without
+    // putting any glyphs on the ring.
+    const start = node.data.search(/\S/u);
+    if (start < 0) return bounds;
+    range.setStart(node, start);
+    range.setEnd(node, node.data.trimEnd().length);
+    return hiddenTextPaint(parent, range.getBoundingClientRect()) ? null : bounds;
   }
 
   function hiddenTextPaint(parent, bounds) {
@@ -196,8 +203,7 @@ const lemmaPageMap = (() => {
     const style = win.getComputedStyle(parent);
     if (style.fontSize === '0px') return true;
     const color = paintColor(style.webkitTextFillColor || style.color);
-    if (color?.alpha === 0) return true;
-    if (!color) return false;
+    if (color?.alpha !== 255 || foregroundEffect(parent, win)) return true;
     return hiddenAgainstBackdrop(parent, bounds, color);
   }
 
@@ -205,33 +211,64 @@ const lemmaPageMap = (() => {
     const doc = pagePrivacy.ownerDocument(parent);
     const win = doc.defaultView;
     const area = [bounds.left, bounds.top, bounds.right, bounds.bottom];
-    const candidates = [];
-    let matching = null;
+    // Find the nearest surface that could paint under these glyphs. A nearer
+    // partial fill or image cannot be skipped in favor of a more distant color.
+    let surface = null;
+    let baseColor = null;
     for (let element = parent; element; element = parentOf(element)) {
       const style = win.getComputedStyle(element);
       const background = paintColor(style.backgroundColor);
-      if (background?.alpha === 0) continue;
-      if (background?.rgb === color.rgb) {
-        matching = element;
-        break;
-      }
-      if (solidFill(style, background)) candidates.push(element);
-    }
-    const frame = matching ? null : win.frameElement;
-    if (!matching && !frame) {
-      const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
-      if (color.rgb !== '255,255,255' || !['normal', 'light', 'only light'].includes(scheme)) return false;
+      if (background?.alpha === 0 && style.backgroundImage === 'none') continue;
+      surface = element;
+      if (opaqueInterior(element, style, background, area)) baseColor = background;
+      break;
     }
     const layers = paintNear(parent, area, doc);
-    if (layers?.length === 0 && candidates.some(element => {
-      const rect = element.getBoundingClientRect();
-      return element.getClientRects().length === 1 && inside(area, [rect.left, rect.top, rect.right, rect.bottom]) &&
-        plainBackdropAncestors(element, win);
-    })) return false;
-    // A transparent frame can show its parent's backdrop. Prove coverage of
-    // the whole frame so this check needs no cross-document coordinate math.
-    if (frame && layers?.length === 0 && !hiddenAgainstBackdrop(frame, frame.getBoundingClientRect(), color)) return false;
-    return !contrastingBackdrop(parent, area, matching ?? doc.documentElement, color, win, layers);
+    if (layers?.length === 0) {
+      if (surface) return !baseColor || baseColor.rgb === color.rgb || !plainBackdropAncestors(surface, win);
+      // A transparent frame shows the embedding page through its content box.
+      const frame = win.frameElement;
+      if (frame) return hiddenAgainstBackdrop(frame, frame.getBoundingClientRect(), color);
+      const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
+      return !['normal', 'light', 'only light'].includes(scheme) || win.matchMedia('(forced-colors: active)').matches ||
+        (scheme === 'normal' && win.matchMedia('(prefers-color-scheme: dark)').matches) || color.rgb === '255,255,255';
+    }
+    // The native button paints its opaque face and direct caption together.
+    // External effects cannot be interposed between the two. Still reject
+    // overlapping boxes, paint from the button itself, and foreground effects.
+    if (surface === parent && parent.matches('button,input[type="button" i],input[type="reset" i],input[type="submit" i]') &&
+        baseColor && baseColor.rgb !== color.rgb &&
+        win.getComputedStyle(parent).appearance === 'auto' && layers?.every(layer =>
+          layer.unknown && !parent.contains(layer.node) &&
+          (!layer.generated && layer.node.contains(parent) || !intersect(area, layer.bounds)))) return false;
+    return !contrastingBackdrop(parent, area, surface ?? doc.documentElement, color, win, layers);
+  }
+
+  function opaqueInterior(element, style, background, area) {
+    if (background?.alpha !== 255 || style.visibility !== 'visible' || style.backgroundImage !== 'none' ||
+        !['border-box', 'padding-box'].includes(style.backgroundClip) ||
+        element.getClientRects().length !== 1) return false;
+    const box = element.getBoundingClientRect();
+    const interior = innerBorderBox(style, [box.left, box.top, box.right, box.bottom]);
+    return interior && inside(area, interior);
+  }
+
+  function innerBorderBox(style, [left, top, right, bottom]) {
+    const radii = [style.borderTopLeftRadius, style.borderTopRightRadius,
+      style.borderBottomRightRadius, style.borderBottomLeftRadius].join(' ').split(' ');
+    if (radii.some(value => !/^\d+(?:\.\d+)?px$/.test(value))) return null;
+    const radius = Math.max(...radii.map(parseFloat));
+    return [left + Math.max(radius, parseFloat(style.borderLeftWidth)), top + Math.max(radius, parseFloat(style.borderTopWidth)),
+      right - Math.max(radius, parseFloat(style.borderRightWidth)), bottom - Math.max(radius, parseFloat(style.borderBottomWidth))];
+  }
+
+  function foregroundEffect(node, win) {
+    for (let element = node; element; element = parentOf(element)) {
+      const style = win.getComputedStyle(element);
+      if (style.opacity !== '1' || style.filter !== 'none' || style.mixBlendMode !== 'normal' || Number(style.zIndex) < 0 ||
+          style.maskImage && style.maskImage !== 'none' || parseFloat(style.webkitTextStrokeWidth) > 0) return true;
+    }
+    return false;
   }
 
   function paintNear(parent, area, doc) {
@@ -245,8 +282,8 @@ const lemmaPageMap = (() => {
     if (!boxes) return null;
     const ancestors = new Set();
     for (let element = parent; element; element = parentOf(element)) ancestors.add(element);
-    return boxes.filter(layer => (layer.generated || layer.unknown || !ancestors.has(layer.node)) &&
-      (!layer.rect || intersect(area, layer.rect)));
+    return boxes.filter(layer => (layer.decoration || layer.generated || layer.unknown || !ancestors.has(layer.node)) &&
+      (!layer.rect || intersect(area, layer.rect)) && (!layer.hole || !inside(area, layer.hole)));
   }
 
   function contrastingBackdrop(parent, area, background, color, win, layers) {
@@ -260,7 +297,8 @@ const lemmaPageMap = (() => {
     while (foreground && win.getComputedStyle(foreground).position === 'static') foreground = parentOf(foreground);
     if (!foreground || foreground === background || !['relative', 'absolute'].includes(win.getComputedStyle(foreground).position) ||
         !plainPaintPath(foreground, background, win)) return false;
-    if (layer.generated) return layer.node.contains(foreground) && layer.node !== foreground;
+    if (layer.generated) return (layer.node === background || background === win.document.documentElement) &&
+      layer.node.contains(foreground) && layer.node !== foreground;
     return layer.node.getRootNode() === foreground.getRootNode() && plainPaintPath(layer.node, background, win) &&
       Boolean(layer.node.compareDocumentPosition(foreground) & Node.DOCUMENT_POSITION_FOLLOWING);
   }
@@ -277,7 +315,8 @@ const lemmaPageMap = (() => {
   function plainBackdropAncestors(element, win) {
     for (let current = element; current; current = parentOf(current)) {
       const style = win.getComputedStyle(current);
-      if (uncertainPaint(style) || style.overflowX !== 'visible' || style.overflowY !== 'visible') return false;
+      const clipsFace = current === element && current.localName === 'input' && clipsOverflow(style);
+      if (uncertainPaint(style) || !clipsFace && (style.overflowX !== 'visible' || style.overflowY !== 'visible')) return false;
     }
     return true;
   }
@@ -308,9 +347,15 @@ const lemmaPageMap = (() => {
       }
       const node = next.value;
       if (node.nodeType !== Node.ELEMENT_NODE) continue;
-      if (++inspected > MAX_INSPECTED) return null;
+      if (++inspected > MAX_CREDENTIAL_NODES) return null;
       if (isHidden(node, true)) continue;
       const style = win.getComputedStyle(node);
+      if (['absolute', 'fixed'].includes(style.position) && style.clip === 'rect(0px, 0px, 0px, 0px)') {
+        const empty = [0, 0, 0, 0];
+        if (node.localName !== 'iframe') stack.push({ nodes: children(node, true)[Symbol.iterator](),
+          flow: empty, absolute: empty, fixed: empty });
+        continue;
+      }
       const { left, top, right, bottom, width, height } = node.getBoundingClientRect();
       const rect = [left, top, right, bottom];
       const topLayer = node.matches(':modal, :popover-open, :fullscreen') || style.overlay === 'auto';
@@ -319,10 +364,27 @@ const lemmaPageMap = (() => {
       const overflow = node.localName !== 'iframe' && node !== doc.body && node !== doc.documentElement &&
         (style.overflowX !== 'visible' || style.overflowY !== 'visible');
       const knownOverflow = overflow && clipsOverflow(style);
-      const unknown = topLayer || uncertainPaint(style) || overflow && !knownOverflow;
-      if (unknown) boxes.push({ node, rect: clip, unknown });
+      const unknown = topLayer || uncertainPaint(style, false) || overflow && !knownOverflow;
+      if (unknown) boxes.push({ node, rect: clip, bounds: rect, unknown });
       const painted = restrictPaint(rect, clip);
+      // Opacity changes compositing but does not expand ink. Descendant boxes,
+      // including positioned overflow, are inspected separately.
+      if (!unknown && style.opacity !== '1') boxes.push({ node, rect: painted, bounds: rect, unknown: true });
       const background = paintColor(style.backgroundColor);
+      // Borders and outlines paint even on transparent boxes. Keep the bands
+      // separate so an ancestor's ordinary edge does not hide its own content.
+      const edges = [style.borderLeftWidth, style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth].map(parseFloat);
+      if (style.borderImageSource !== 'none' || style.columnRuleStyle && style.columnRuleStyle !== 'none') {
+        const outset = style.borderImageSource !== 'none' && !/^0(?:px)?(?: 0(?:px)?)*$/.test(style.borderImageOutset);
+        boxes.push({ node, rect: outset ? clip : painted, decoration: true });
+      } else if (edges.some(Boolean)) {
+        const hole = !unknown && node.getClientRects().length === 1 && innerBorderBox(style, rect);
+        boxes.push({ node, rect: painted, hole, decoration: true });
+      }
+      if (style.outlineStyle !== 'none') {
+        const outset = Math.max(0, parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset));
+        boxes.push({ node, rect: restrictPaint([left - outset, top - outset, right + outset, bottom + outset], clip), decoration: true });
+      }
       if (!unknown && width && height && (background?.alpha || style.backgroundImage !== 'none' ||
           node.matches('canvas, img, iframe, svg, video, object, embed'))) {
         const solid = !clip && solidFill(style, background);
@@ -341,7 +403,7 @@ const lemmaPageMap = (() => {
         const pseudoClip = kind === '::marker' || pseudo.position === 'fixed' ? fixed :
           pseudo.position === 'absolute' ? absolute : flow;
         const layer = canvasBackdrop(node, style, kind, pseudo, doc);
-        boxes.push(layer ?? { node, rect: pseudoClip, unknown: true, generated: true });
+        boxes.push(layer ?? { node, rect: pseudoClip, bounds: rect, unknown: true, generated: true });
       }
       if (node.localName !== 'iframe') {
         stack.push({ nodes: children(node, true)[Symbol.iterator](), flow, absolute, fixed });
@@ -354,10 +416,10 @@ const lemmaPageMap = (() => {
     return clip ? intersect(rect, clip) ?? [0, 0, 0, 0] : rect;
   }
 
-  function uncertainPaint(style) {
+  function uncertainPaint(style, includeOpacity = true) {
     return ['transform', 'translate', 'rotate', 'scale', 'perspective', 'filter', 'backdropFilter', 'boxShadow',
       'textShadow', 'clipPath', 'maskImage'].some(key => style[key] && style[key] !== 'none') ||
-      style.clip !== 'auto' || style.opacity !== '1' || style.mixBlendMode !== 'normal' ||
+      style.clip !== 'auto' || includeOpacity && style.opacity !== '1' || style.mixBlendMode !== 'normal' ||
       Number.parseFloat(style.webkitTextStrokeWidth) > 0 ||
       Boolean(style.zoom && !['normal', '1'].includes(style.zoom)) || style.willChange !== 'auto';
   }
@@ -679,8 +741,18 @@ const lemmaPageMap = (() => {
       ? pagePrivacy.MASK : parts.join(' ');
   }
 
-  function inputButtonLabel(node) {
-    return node.localName === 'input' && ['button', 'submit', 'reset'].includes(node.type) ? node.value : '';
+  function inputButtonLabel(node, pixels = false) {
+    if (node.localName !== 'input' || !['button', 'submit', 'reset'].includes(node.type)) return '';
+    if (!pixels) {
+      const style = pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node);
+      const box = node.getBoundingClientRect();
+      const left = box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
+      const top = box.top + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
+      const right = box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
+      const bottom = box.bottom - parseFloat(style.borderBottomWidth) - parseFloat(style.paddingBottom);
+      if (right <= left || bottom <= top || hiddenTextPaint(node, { left, top, right, bottom })) return '';
+    }
+    return node.value;
   }
 
   function nameOf(node, role, sensitive, secrets, runs) {
@@ -729,7 +801,7 @@ const lemmaPageMap = (() => {
     if (pagePrivacy.editable(node)) states.filled = Boolean(pagePrivacy.secretValue(node));
     if (Object.keys(states).length) entry.states = states;
     const autocomplete = pagePrivacy.declaredAutocomplete(node).filter(token => !token.startsWith('section-') ||
-      !secrets.some(secret => token.includes(secret.toLowerCase()))).join(' ');
+      pagePrivacy.clean(token, [], 80) === token && !secrets.some(secret => token.includes(secret.toLowerCase()))).join(' ');
     if (autocomplete) entry.autocomplete = autocomplete;
     if (node.localName === 'input' || node.localName === 'button') entry.type = node.type;
     if (sensitive) entry.value = pagePrivacy.MASK;
@@ -834,7 +906,7 @@ const lemmaPageMap = (() => {
   }
 
   function labelRedacts(node, role, secrets, runs) {
-    if (redacts(inputButtonLabel(node), secrets)) return true;
+    if (redacts(inputButtonLabel(node, true), secrets)) return true;
     if (!titleAttrRoles.has(role)) return false;
     if (runs.maskedElements.has(node)) return true;
     const label = visibleLabel(node, runs, true);
@@ -888,7 +960,7 @@ const lemmaPageMap = (() => {
 
   function hasClipBox(style) {
     return ['block', 'inline-block', 'flow-root', 'flex', 'grid', 'inline-flex', 'inline-grid'].includes(style.display) &&
-      (style.overflowClipMargin || '0px') === '0px';
+      /^(?:(?:content|padding|border)-box(?: 0px)?|0px)$/.test(style.overflowClipMargin || '0px');
   }
 
   function screenshotMask(crop) {

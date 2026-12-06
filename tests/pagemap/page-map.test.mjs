@@ -531,6 +531,75 @@ test('map destinations with URL-encoded credentials are suppressed', { timeout: 
   }
 });
 
+test('the painted surface determines whether themed text and its referencing control have a visible name',
+  { timeout: 30_000 }, async t => {
+    const browser = await fixtureBrowser(t, {
+      '/': `<!doctype html><style>
+        body { margin:0 }
+        #surface, #edge { position:absolute; top:0; left:0; width:100%; height:64px; pointer-events:none }
+        #surface { background:#0000ff }
+        h1 { position:relative; margin:0; height:64px; color:#0000ff; font:24px/56px sans-serif }
+        button { margin-top:96px }
+      </style><div id="surface"></div><div id="edge"></div>
+      <h1><span id="caption">Catalogue heading</span></h1>
+      <button aria-labelledby="caption">Browse catalogue</button>`,
+    }, [mockPort, ...scripts]);
+    await browser.load('/');
+    const clip = { x: 0, y: 0, width: 300, height: 64, scale: 1 };
+    const picture = async () => (await browser.command('Page.captureScreenshot', { format: 'png', clip })).data;
+    async function verify(visible) {
+      const displayed = await picture();
+      await browser.evaluate("document.querySelector('#caption').style.visibility = 'hidden'");
+      assert.equal(displayed !== await picture(), visible, 'Chromium rendered glyphs on the chosen backdrop');
+      await browser.evaluate("document.querySelector('#caption').style.visibility = ''");
+      for (const scope of ['page', 'viewport']) {
+        const map = await browser.evaluate(`call('read', {scope:'${scope}'}).data`, true);
+        assert.equal(map.elements.find(e => e.role === 'heading').name, visible ? 'Catalogue heading' : '');
+        assert.equal(map.elements.find(e => e.role === 'button').name, visible ? 'Catalogue heading' : 'Browse catalogue');
+      }
+    }
+    await verify(false);
+    await browser.evaluate("document.querySelector('#surface').style.background = 'white'");
+    await verify(true);
+    for (const ink of ['border-top:64px solid #0000ff', 'outline:64px solid #0000ff;outline-offset:-64px',
+      'border:64px solid transparent;border-image:linear-gradient(#0000ff,#0000ff) 1']) {
+      await browser.evaluate(`document.querySelector('#edge').style.cssText = ${JSON.stringify(ink + ';box-sizing:border-box')}`);
+      await verify(false);
+    }
+    await browser.evaluate("document.querySelector('#edge').style.cssText = ''; document.querySelector('#surface').remove()");
+    await browser.evaluate("document.body.style.backgroundImage = 'linear-gradient(#0000ff,#0000ff)'");
+    await verify(false);
+  });
+
+test('native input captions and generated backdrops respect the foreground surface', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body::before { content:''; position:absolute; inset:0; background:#18354a; pointer-events:none }
+      main { background:white; position:relative }
+      h1 { position:relative; color:white }
+      input { position:relative; background:white; border:0; padding:8px }
+    </style><main><h1>Heading on its own white surface</h1></main>
+    <input type="button" style="color:white" value="Caption on a matching face">
+    <input type="button" style="color:black" aria-label="Browse" value="Browse">`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  for (const scope of ['viewport', 'page']) {
+    const { data } = await browser.evaluate(`call('read', {scope:'${scope}'})`, true);
+    assert.equal(data.elements.find(e => e.role === 'heading').name, '');
+    assert.deepEqual(data.elements.filter(e => e.role === 'button').map(e => e.name), ['', 'Browse']);
+  }
+});
+
+test('autocomplete sections retain ordinary names and omit card-pattern identifiers', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': '<!doctype html><input autocomplete="section-shelf7 shipping street-address">' +
+      '<input autocomplete="section-4111111111111111 shipping street-address">',
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const page = await browser.evaluate("call('read', {scope:'page'}).data", true);
+  assert.deepEqual(page.elements.map(entry => entry.autocomplete), ['section-shelf7 shipping street-address', 'shipping street-address']);
+});
+
 test('the trusted request bridge marks known credential values in the assembled fields', { timeout: 30_000 }, async t => {
   const secret = 'Fixture "quoted" value';
   const browser = await fixtureBrowser(t, {
