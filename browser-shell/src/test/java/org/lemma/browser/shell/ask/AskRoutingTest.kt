@@ -4,6 +4,8 @@ package org.lemma.browser.shell.ask
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.lemma.browser.shell.features.geckoWebAddress
+import java.net.URI
 
 class AskRoutingTest {
     @Test fun webAddressesAndLocalDevHostsNavigate() {
@@ -19,6 +21,21 @@ class AskRoutingTest {
             assertEquals(AddressBarInput.Web("https://$location"), route)
             assertNull(ownerMessage("fixture-chat", route))
         }
+    }
+
+    @Test fun internationalizedAddressesNavigateWithoutSendingAnOwnerMessage() {
+        val canonicalize: (String) -> URI? = { address ->
+            geckoWebAddress(address) { host ->
+                assertEquals("bücher.example.invalid", host)
+                "xn--bcher-kva.example.invalid"
+            }
+        }
+        val raw = "bücher.example.invalid:8443/books%20for%20spring"
+        val expected = AddressBarInput.Web("https://xn--bcher-kva.example.invalid:8443/books%20for%20spring")
+        val go = addressBarInput(raw, navigateSingleLabel = true, canonicalize = canonicalize)
+        assertEquals(expected, go)
+        assertNull(ownerMessage("fixture-chat", go))
+        assertEquals(expected, addressBarInput("https://$raw", canonicalize = canonicalize))
     }
 
     @Test fun goNavigatesSingleLabelHostsWhileExplicitAskCanSendTheSameText() {

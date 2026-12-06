@@ -5,7 +5,7 @@ import android.app.Dialog
 import android.view.WindowManager
 
 /** A manual page can have one foreground interaction. Switching pages resolves it as cancelled. */
-internal class OwnerInteraction(private val canPresent: () -> Boolean) {
+internal class OwnerInteraction(private val secureDialogs: Boolean, private val canPresent: () -> Boolean) {
     private var current: Request? = null
 
     fun begin(cancelled: () -> Unit): Request? {
@@ -27,6 +27,8 @@ internal class OwnerInteraction(private val canPresent: () -> Boolean) {
             hide()
             dialog = next
             next.setOnDismissListener { if (dialog === next) cancel() }
+            // Dialogs have separate windows with their own screen-capture flags.
+            if (secureDialogs) next.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             try {
                 next.show()
             } catch (_: WindowManager.BadTokenException) {

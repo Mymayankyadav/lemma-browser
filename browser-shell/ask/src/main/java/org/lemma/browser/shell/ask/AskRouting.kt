@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.ask
 
-import org.lemma.browser.shell.addressFromInput
-import org.lemma.browser.shell.webAddress
+import org.lemma.browser.shell.features.geckoWebAddress
+import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
@@ -13,11 +13,16 @@ internal sealed interface AddressBarInput {
     data class Ask(val question: String) : AddressBarInput
 }
 
-internal fun addressBarInput(raw: String): AddressBarInput {
+internal fun addressBarInput(
+    raw: String,
+    navigateSingleLabel: Boolean = false,
+    canonicalize: (String) -> URI? = { geckoWebAddress(it) },
+): AddressBarInput {
     val text = raw.trim()
     if (text.isEmpty()) return AddressBarInput.Empty
     val explicit = text.startsWith("https://", ignoreCase = true) || text.startsWith("http://", ignoreCase = true)
-    val address = addressFromInput(text)?.let(::webAddress)
+    val hasScheme = schemePrefix.containsMatchIn(text)
+    val address = canonicalize(if (hasScheme) text else "https://$text")
     val host = address?.host.orEmpty()
     if (address != null && (explicit || '.' in host || ':' in host || host.equals("localhost", true) ||
             address.port != -1 || !address.rawPath.isNullOrEmpty() || !address.rawQuery.isNullOrEmpty() ||
@@ -25,22 +30,18 @@ internal fun addressBarInput(raw: String): AddressBarInput {
     ) {
         return AddressBarInput.Web(address.toASCIIString())
     }
-    val addressLike = text.none(Char::isWhitespace) && schemePrefix.containsMatchIn(text)
+    val addressLike = hasScheme && text.none(Char::isWhitespace)
     if (addressLike || forbiddenScheme.containsMatchIn(text) ||
         text.any { it.isISOControl() && it !in "\r\n\t" } || text.length > 2000 || containsCredentialAddress(text)
     ) {
         return AddressBarInput.Invalid
     }
+    if (navigateSingleLabel && address != null) return AddressBarInput.Web(address.toASCIIString())
     return AddressBarInput.Ask(text)
 }
 
-internal fun addressBarSubmission(raw: String): AddressBarInput {
-    val input = addressBarInput(raw)
-    if (input !is AddressBarInput.Ask) return input
-    // Go also accepts single-label hosts that can be offered as explicit Ask questions.
-    val address = addressFromInput(raw) ?: return input
-    return AddressBarInput.Web(address)
-}
+// Go also accepts single-label hosts that can be offered as explicit Ask questions.
+internal fun addressBarSubmission(raw: String): AddressBarInput = addressBarInput(raw, navigateSingleLabel = true)
 
 private fun containsCredentialAddress(text: String): Boolean {
     if (userInfoInUrl.containsMatchIn(text)) return true
