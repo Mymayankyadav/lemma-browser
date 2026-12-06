@@ -29,6 +29,9 @@ const mockPort = `
     listener({ request: 1, operation, options });
     return response;
   }
+  async function readData(options) {
+    return (await callAsync('read', options)).data;
+  }
   async function callAsync(operation, options) {
     response = undefined;
     await listener({ request: 1, operation, options });
@@ -45,7 +48,7 @@ test('page maps redact fields and hidden text, traverse frames and shadows, and 
   }, [mockPort, ...scripts]);
   await browser.load('/');
   const read = async opts => {
-    const { ok, data } = await browser.evaluate(`call('read', ${JSON.stringify(opts)})`, true);
+    const { ok, data } = await browser.evaluate(`callAsync('read', ${JSON.stringify(opts)})`, true);
     assert.equal(ok, true);
     return data;
   };
@@ -87,7 +90,7 @@ test('page maps redact fields and hidden text, traverse frames and shadows, and 
   assert.equal(delta.sinceLast, map.id);
   assert.deepEqual(delta.elements.map(entry => entry.name), ['After mutation']);
   assert.deepEqual(delta.removed, [reviewed.ref]);
-  const lost = await browser.evaluate(`call('read',{scope:'element', element:${JSON.stringify(reviewed.ref)}})`, true);
+  const lost = await browser.evaluate(`callAsync('read', {scope:'element', element:${JSON.stringify(reviewed.ref)}})`, true);
   assert.equal(lost.ok, false);
   assert.equal((await read({ scope: 'viewport', sinceLast: map.id })).sinceLast, null);
   const mask = await browser.evaluate("call('screenshot-mask', {}).data", true);
@@ -106,14 +109,14 @@ test('large pages and large deltas stay within the serialized map budget', { tim
     '/': '<!doctype html>' + '<button>Catalogue result with a deliberately long accessible title.</button>'.repeat(2000),
   }, [mockPort, ...scripts]);
   await browser.load('/');
-  const map = await browser.evaluate("call('read', {scope:'page'}).data", true);
+  const map = await browser.evaluate("readData({scope:'page'})", true);
   const estimate = data => (JSON.stringify(data).match(/[A-Za-z0-9 ]+|[^A-Za-z0-9 ]/gu) ?? [])
     .reduce((count, piece) => count + (/^[A-Za-z0-9 ]/.test(piece)
       ? Math.ceil(piece.length / 3) : Buffer.byteLength(piece)), 0);
   assert.equal(map.truncated, true);
   assert.ok(estimate(map) <= 6000 && estimate(map) > 5800);
   await browser.evaluate("for (const button of document.querySelectorAll('button')) button.textContent = 'Replaced title.'");
-  const delta = await browser.evaluate(`call('read',{scope:'page',sinceLast:${JSON.stringify(map.id)}}).data`, true);
+  const delta = await browser.evaluate(`readData({scope:'page',sinceLast:${JSON.stringify(map.id)}})`, true);
   assert.ok(estimate(delta) <= 6000);
   assert.ok(delta.elements.every(entry => entry.name === 'Replaced title.'));
 });
@@ -131,7 +134,7 @@ test('collapsed content and credential choices stay private while address sectio
         <label>Expiry <select id="month"><option>April</option><option selected>November</option></select></label>`,
     }, [mockPort, ...scripts]);
     await browser.load('/');
-    const read = (scope = 'page') => browser.evaluate(`call('read', {scope:${JSON.stringify(scope)}}).data`, true);
+    const read = (scope = 'page') => browser.evaluate(`readData({scope:${JSON.stringify(scope)}})`, true);
     const closed = await read('viewport');
     const names = closed.elements.map(entry => entry.name);
     assert.ok(names.includes('More results') && names.includes('Fallback button'));
@@ -148,8 +151,7 @@ test('collapsed content and credential choices stay private while address sectio
     assert.equal(privateMonth.value, '••••');
     assert.equal(privateMonth.options, undefined);
     assert.doesNotMatch(JSON.stringify(privateMap.elements), /April|November/);
-    const scoped = async (ref, snapshot) => browser.evaluate(`call('read',
-      {scope:'element',element:${JSON.stringify(ref)},snapshot:${JSON.stringify(snapshot)}})`, true);
+    const scoped = async (ref, snapshot) => browser.evaluate(`callAsync('read', {scope:'element',element:${JSON.stringify(ref)},snapshot:${JSON.stringify(snapshot)}})`, true);
     assert.equal((await scoped(oldOption.ref, closed.id)).ok, false);
 
     await browser.evaluate("document.querySelector('#extra').open = true");
@@ -167,12 +169,12 @@ test('credential discovery includes hidden subtrees and outlasts the visible tra
       '<div></div>'.repeat(12_001) + '<input type="password" value="LateCredential">',
   }, [mockPort, ...scripts]);
   await browser.load('/');
-  const result = await browser.evaluate("call('read', {scope:'page'})", true);
+  const result = await browser.evaluate("callAsync('read', {scope:'page'})", true);
   assert.ok(result.ok && result.data.truncated);
   assert.equal(result.data.elements.filter(entry => entry.role === 'button' && entry.name === '••••').length, 2);
   assert.doesNotMatch(JSON.stringify(result), /HiddenCredential|LateCredential/);
   await browser.evaluate("document.body.insertAdjacentHTML('beforeend', '<div></div>'.repeat(20000))");
-  const exhausted = await browser.evaluate("call('read', {scope:'page'})", true);
+  const exhausted = await browser.evaluate("callAsync('read', {scope:'page'})", true);
   assert.equal(exhausted.ok, false);
 });
 
@@ -410,7 +412,7 @@ test('same-color text stays out of viewport and page entries and referenced labe
   }, [mockPort, ...scripts]);
   await browser.load('/');
   for (const scope of ['viewport', 'page']) {
-    const map = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+    const map = await browser.evaluate(`readData({scope:${JSON.stringify(scope)}})`, true);
     const names = map.elements.map(entry => entry.name);
     assert.ok(!names.includes('Hidden white heading'));
     assert.ok(!names.includes('Hidden sRGB heading'));
@@ -425,7 +427,7 @@ test('same-color text stays out of viewport and page entries and referenced labe
   }
   await browser.load('/light-frame');
   for (const scope of ['viewport', 'page']) {
-    const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+    const data = await browser.evaluate(`readData({scope:${JSON.stringify(scope)}})`, true);
     assert.ok(!data.elements.some(entry => entry.name === 'Visible framed heading'));
     assert.ok(data.elements.some(entry => entry.name === 'Framed button'));
   }
@@ -433,7 +435,7 @@ test('same-color text stays out of viewport and page entries and referenced labe
   await browser.load('/forced-color');
   assert.equal(await browser.evaluate("matchMedia('(forced-colors: active)').matches"), true);
   for (const scope of ['viewport', 'page']) {
-    const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+    const data = await browser.evaluate(`readData({scope:${JSON.stringify(scope)}})`, true);
     assert.ok(!data.elements.some(entry => entry.name === 'Hidden heading under forced colors'));
     assert.ok(data.elements.some(entry => entry.name === 'Forced colors fallback'));
   }
@@ -449,7 +451,7 @@ test('same-color text stays out of viewport and page entries and referenced labe
   ]) {
     await browser.load(path);
     for (const scope of ['viewport', 'page']) {
-      const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+      const data = await browser.evaluate(`readData({scope:${JSON.stringify(scope)}})`, true);
       const names = data.elements.map(entry => entry.name);
       assert.ok(!names.includes(hidden));
       assert.ok(names.includes(fallback));
@@ -463,14 +465,14 @@ test('same-color text stays out of viewport and page entries and referenced labe
   // With the containing block outside the clip, the same backdrop is painted.
   await browser.evaluate("document.querySelector('aside').style.position='static'; document.querySelector('aside > div').style.top='0px'");
   for (const scope of ['viewport', 'page']) {
-    const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+    const data = await browser.evaluate(`readData({scope:${JSON.stringify(scope)}})`, true);
     for (const role of ['heading', 'button']) {
       assert.ok(data.elements.some(entry => entry.role === role && entry.name === 'White heading near clipped paint'));
     }
   }
   await browser.load('/outside-shadow');
   for (const scope of ['viewport', 'page']) {
-    const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+    const data = await browser.evaluate(`readData({scope:${JSON.stringify(scope)}})`, true);
     assert.ok(!data.elements.some(entry => entry.name === 'Heading inside the outer shadow'));
     assert.ok(data.elements.some(entry => entry.name === 'Outer shadow fallback'));
   }
@@ -479,7 +481,7 @@ test('same-color text stays out of viewport and page entries and referenced labe
     for (const background of ['transparent', 'white']) {
       await browser.evaluate(`document.body.style.background = ${JSON.stringify(background)}`);
       for (const scope of ['viewport', 'page']) {
-        const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+        const data = await browser.evaluate(`readData({scope:${JSON.stringify(scope)}})`, true);
         for (const role of ['heading', 'button']) {
           assert.ok(data.elements.some(entry => entry.role === role && entry.name === 'Visible layered heading'));
         }
@@ -493,7 +495,7 @@ test('same-color text stays out of viewport and page entries and referenced labe
   ]) {
     await browser.load(path);
     for (const scope of ['viewport', 'page']) {
-      const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+      const data = await browser.evaluate(`readData({scope:${JSON.stringify(scope)}})`, true);
       for (const [hidden, fallback] of entries) {
         assert.ok(!data.elements.some(entry => entry.name === hidden));
         assert.ok(data.elements.some(entry => entry.name === fallback));
@@ -513,7 +515,7 @@ test('map destinations with URL-encoded credentials are suppressed', { timeout: 
       <a href="/caf%C3%A9">Public link</a>`,
   }, [mockPort, ...scripts]);
   await browser.load(document);
-  const { data } = await browser.evaluate("call('read', {scope:'page'})", true);
+  const { data } = await browser.evaluate("callAsync('read', {scope:'page'})", true);
   assert.equal(data.url, null);
   assert.equal(data.elements.find(entry => entry.name === 'Sensitive link').href, null);
   assert.equal(data.elements.find(entry => entry.name === 'Submit fixture').form.action, null);
@@ -553,7 +555,7 @@ test('the painted surface determines whether themed text and its referencing con
       assert.equal(displayed !== await picture(), visible, 'Chromium rendered glyphs on the chosen backdrop');
       await browser.evaluate("document.querySelector('#caption').style.visibility = ''");
       for (const scope of ['page', 'viewport']) {
-        const map = await browser.evaluate(`call('read', {scope:'${scope}'}).data`, true);
+        const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
         assert.equal(map.elements.find(e => e.role === 'heading').name, visible ? 'Catalogue heading' : '');
         assert.equal(map.elements.find(e => e.role === 'button').name, visible ? 'Catalogue heading' : 'Browse catalogue');
       }
@@ -584,11 +586,73 @@ test('native input captions and generated backdrops respect the foreground surfa
   }, [mockPort, ...scripts]);
   await browser.load('/');
   for (const scope of ['viewport', 'page']) {
-    const { data } = await browser.evaluate(`call('read', {scope:'${scope}'})`, true);
+    const { data } = await browser.evaluate(`callAsync('read', {scope:'${scope}'})`, true);
     assert.equal(data.elements.find(e => e.role === 'heading').name, '');
     assert.deepEqual(data.elements.filter(e => e.role === 'button').map(e => e.name), ['', 'Browse']);
   }
 });
+
+test('external decoration can cover a native caption without changing its hit target', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      button, aside { box-sizing:border-box;position:absolute;left:20px;width:160px;height:42px }
+      #caption { top:20px } #reference { left:220px;top:90px } aside { top:220px;pointer-events:none }
+      .shadow { box-shadow:0 -200px 0 #444 }
+      .generated::before { content:'';position:absolute;inset:0;top:-200px;bottom:200px;background:#444 }
+      .disjoint { box-shadow:0 12px 3px #444 }
+    </style><button id="caption">Catalogue caption</button>
+    <button id="reference" aria-labelledby="caption">Reference fallback</button><aside class="disjoint"></aside>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  for (const painting of ['disjoint', 'shadow', 'generated', 'disjoint']) {
+    await browser.evaluate(`document.querySelector('aside').className=${JSON.stringify(painting)}`);
+    assert.equal(await browser.evaluate("document.elementFromPoint(75,40).id"), 'caption');
+    for (const scope of ['viewport', 'page']) {
+      const map = await browser.evaluate(`readData({ scope:'${scope}' })`, true);
+      const names = map.elements.filter(e => e.role === 'button').map(e => e.name);
+      assert.deepEqual(names, painting === 'disjoint' ? ['Catalogue caption', 'Catalogue caption'] : ['', 'Reference fallback']);
+    }
+  }
+  // A document change while the observer is pending invalidates that read.
+  const changed = await browser.evaluate(`(() => {
+    const map = lemmaPageMap.read({scope:'page'});
+    document.querySelector('#caption').firstChild.data = 'Changed caption';
+    return map;
+  })()`, true);
+  assert.ok(changed.elements.every(e => e.name !== 'Changed caption'));
+});
+
+test('a fixed handoff stays legible above ordinary iframe and swatch paint on a compact viewport',
+  { timeout: 30_000 }, async t => {
+    const browser = await fixtureBrowser(t, {
+      '/': `<!doctype html><style>
+        body { margin:0 } main { display:grid } .swatch { width:280px;height:48px;background:#13982f }
+        iframe { border:0;width:280px;height:64px } button { position:fixed;left:24px;top:28px;height:40px }
+      </style><main><div class="swatch"></div><iframe src="/frame"></iframe></main>
+      <button>Complete fixture handoff</button>`,
+      '/frame': '<!doctype html><body style="background:#dbe9f2">Sample frame</body>',
+    }, [mockPort, ...scripts]);
+    await browser.command('Emulation.setDeviceMetricsOverride', {
+      width: 320, height: 160, deviceScaleFactor: 1, mobile: false,
+    });
+    await browser.load('/');
+    assert.equal(await browser.evaluate(`(() => {
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector('button'));
+      const glyphs = range.getBoundingClientRect(), edge = document.querySelector('iframe').getBoundingClientRect().top;
+      return glyphs.top < edge && edge < glyphs.bottom;
+    })()`), true);
+    for (const scope of ['viewport', 'page']) {
+      const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+      const target = map.elements.find(e => e.role === 'button' && e.name === 'Complete fixture handoff');
+      assert.ok(target);
+      const proof = await browser.evaluate(
+        `call('input-prepare', ${JSON.stringify({ action: 'click', ref: target.ref, snapshot: map.id })}).data`, true,
+      );
+      assert.equal(proof.name, target.name);
+      assert.equal(proof.eligible, true);
+    }
+  });
 
 test('autocomplete sections retain ordinary names and omit card-pattern identifiers', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
@@ -596,7 +660,7 @@ test('autocomplete sections retain ordinary names and omit card-pattern identifi
       '<input autocomplete="section-4111111111111111 shipping street-address">',
   }, [mockPort, ...scripts]);
   await browser.load('/');
-  const page = await browser.evaluate("call('read', {scope:'page'}).data", true);
+  const page = await browser.evaluate("readData({scope:'page'})", true);
   assert.deepEqual(page.elements.map(entry => entry.autocomplete), ['section-shelf7 shipping street-address', 'shipping street-address']);
 });
 
@@ -611,7 +675,7 @@ test('the trusted request bridge marks known credential values in the assembled 
       </script>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
-  const { data: map } = await browser.evaluate("call('read', {scope:'page'})", true);
+  const { data: map } = await browser.evaluate("callAsync('read', {scope:'page'})", true);
   const { ref } = map.elements.find(entry => entry.name === 'Submit fixture');
   const token = 'held-request-fixture';
   const native = (operation, options) => browser.evaluate(`callAsync(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true);
@@ -660,7 +724,7 @@ test('map labels and ordinary inline text share the correct privacy boundaries',
       <p>Browse <span>this</span> <strong>catalogue</strong></p>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
-  const { data: page } = await browser.evaluate("call('read', {scope:'page'})", true);
+  const { data: page } = await browser.evaluate("callAsync('read', {scope:'page'})", true);
   const buttons = page.elements.filter(entry => entry.role === 'button');
   assert.deepEqual(buttons.map(entry => entry.name), ['Public label', '••••', 'Safe action', '••••']);
   assert.deepEqual(page.elements.filter(entry => entry.role === 'searchbox').map(entry => entry.name),
@@ -673,8 +737,8 @@ test('map labels and ordinary inline text share the correct privacy boundaries',
   assert.ok(text.includes('••••'));
   assert.doesNotMatch(JSON.stringify(page.elements), /FixtureRun|\bPass\b|629(?:471)?|\b471\b|Private label|Private query/);
   const fragment = page.elements.find(entry => entry.role === 'region');
-  const scoped = await browser.evaluate(`call('read', {scope:'element', element:${JSON.stringify(fragment.ref)},
-    snapshot:${JSON.stringify(page.id)}}).data`, true);
+  const scoped = await browser.evaluate(`readData({scope:'element', element:${JSON.stringify(fragment.ref)},
+    snapshot:${JSON.stringify(page.id)}})`, true);
   assert.ok(scoped.elements.some(entry => entry.role === 'text' && entry.name === '••••'));
   const mask = await browser.evaluate("call('screenshot-mask', {}).data", true);
   const points = await browser.evaluate(`['fragment', 'suffix', 'flex-prefix', 'flex-suffix', 'private-submit'].map(id => {
@@ -700,7 +764,7 @@ test('partially clipped text and formatting-pseudo ink stay out of names and tex
   }, [mockPort, ...scripts]);
   await browser.load('/');
   for (const scope of ['viewport', 'page']) {
-    const page = await browser.evaluate(`call('read', {scope:'${scope}'}).data`, true);
+    const page = await browser.evaluate(`readData({scope:'${scope}'})`, true);
     assert.deepEqual(page.elements.filter(e => e.role === 'heading').map(e => e.name), ['', '']);
     assert.deepEqual(page.elements.filter(e => e.role === 'button').map(e => e.name),
       ['Open catalogue', 'Open index', 'Show results']);
@@ -708,7 +772,7 @@ test('partially clipped text and formatting-pseudo ink stay out of names and tex
     assert.doesNotMatch(JSON.stringify(page.elements), /Catalogue title|hidden suffix/);
   }
   await browser.evaluate("document.querySelector('.clipped').style.width = '40ch'");
-  const page = await browser.evaluate("call('read', {scope:'page'}).data", true);
+  const page = await browser.evaluate("readData({scope:'page'})", true);
   assert.ok(page.elements.some(e => e.role === 'text' && e.name === 'Short hidden suffix'));
   assert.ok(page.elements.some(e => e.role === 'button' && e.name === 'Short hidden suffix'));
 });
@@ -716,22 +780,42 @@ test('partially clipped text and formatting-pseudo ink stay out of names and tex
 test('CSS-masked editors are private in maps, typing and form preparation', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><style>.concealed { -webkit-text-security:disc }</style>
+      <template><input name="shelf"><input type="password" value="Template entry"></template>
       <form action="/shelf"><label class="concealed">Code <input name="entry" value="Synthetic catalogue value"></label>
       <button>Save shelf</button></form>
       <p>Copy Synthetic catalogue value</p><p class="concealed" id="hint">Formatted sample</p>
-      <button aria-labelledby="hint">Browse</button>`,
+      <button aria-labelledby="hint">Browse</button><p>Echo Template entry</p>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
-  const page = await browser.evaluate("call('read', {scope:'page'}).data", true);
+  const page = await browser.evaluate("readData({scope:'page'})", true);
   const field = page.elements.find(e => e.role === 'textbox');
   assert.equal(field.name, 'Sensitive field');
   assert.equal(field.value, '••••');
-  assert.doesNotMatch(JSON.stringify(page), /Formatted sample|Synthetic catalogue value/);
+  assert.doesNotMatch(JSON.stringify(page), /Formatted sample|Synthetic catalogue value|Template entry/);
   const prepare = (action, ref) => browser.evaluate(`call('input-prepare',
     ${JSON.stringify({ action, ref, snapshot: page.id })}).data`, true);
+  assert.equal((await prepare('click', page.elements.find(e => e.name === 'Browse').ref)).eligible, true);
   const editor = await prepare('type', field.ref);
   assert.ok(editor.sensitive && !editor.eligible);
   const submit = await prepare('click', page.elements.find(e => e.name === 'Save shelf').ref);
   assert.ok(submit.sensitive && !submit.eligible);
   assert.deepEqual(submit.form.fields, [{ name: 'entry', value: '••••', masked: true }]);
+});
+
+test('a solid HTML body paints the canvas only when the root propagates it', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body { margin:0;height:1px;background:#234 }
+      h2 { position:absolute;top:46px;color:white }
+    </style><h2 id="label">Catalogue heading</h2><button aria-labelledby="label">Browse catalogue</button>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  for (const propagates of [true, false]) {
+    if (!propagates) await browser.evaluate("document.documentElement.style.backgroundColor='white'");
+    for (const scope of ['page', 'viewport']) {
+      const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+      assert.equal(map.elements.find(e => e.role === 'heading').name, propagates ? 'Catalogue heading' : '');
+      assert.equal(map.elements.find(e => e.role === 'button').name, propagates ? 'Catalogue heading' : 'Browse catalogue');
+    }
+  }
 });

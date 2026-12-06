@@ -43,7 +43,7 @@ function connectLemmaPage() {
     const { request, operation, options } = message;
     try {
       let data;
-      if (operation === 'read') data = lemmaPageMap.read(options);
+      if (operation === 'read') data = await lemmaPageMap.read(options);
       else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
       else if (operation === 'capture-begin') data = await lemmaPageCapture.begin(options.crop);
       else if (operation === 'capture-end') data = lemmaPageCapture.end(options.id);

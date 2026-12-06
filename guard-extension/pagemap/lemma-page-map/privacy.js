@@ -59,11 +59,11 @@ const pagePrivacy = (() => {
 
   function sensitive(element) {
     if (!editable(element)) return false;
-    return sensitiveMarker(element) || masksText(ownerDocument(element).defaultView.getComputedStyle(element));
+    return sensitiveMarker(element) || masksText(ownerDocument(element).defaultView?.getComputedStyle(element));
   }
 
   function masksText(style) {
-    return Boolean(style.webkitTextSecurity && style.webkitTextSecurity !== 'none');
+    return Boolean(style?.webkitTextSecurity && style.webkitTextSecurity !== 'none');
   }
 
   function secretValue(element) {
