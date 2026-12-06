@@ -19,11 +19,14 @@ individual denial replay after a listener restart, with stable destinations
 and an independent writer for a denial in flight. The recipe fixture streams
 readiness markup under the production response policy and exercises the
 maximum link extraction. The Android test suite covers the Drive touch
-handoff, native navigation refusals, the audit journal, receipt
-acknowledgement, and paged recipe results.
+handoff, native navigation refusals, the audit journal, audit phases across
+Binder, receipt acknowledgement, and paged recipe results.
 The existing `:sample:assembleDebugAndroidTest` and
 `:sample:connectedDebugAndroidTest` entry points include the separate
 GeckoView guard test APK.
 
-Nothing left in the implementation. The GeckoView device suite is assembled
-and runs in `full-e2e`. Device tests not runnable here (no KVM).
+Nothing left for beta acceptance. B13 and B20 record the Harden follow-ups and
+their reproductions under “Known gaps (Harden)”. [Control triage](https://github.com/Mymayankyadav/lemma-control/blob/89bb5068ae94f4a3c7027b35246facfc66073e76/specs/BF3.md#L61)
+
+The GeckoView device suite is assembled and runs in `full-e2e`. Device tests
+not runnable here (no KVM).

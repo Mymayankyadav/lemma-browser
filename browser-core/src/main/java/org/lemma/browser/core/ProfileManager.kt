@@ -13,9 +13,15 @@ class ProfileManager @JvmOverloads constructor(
     fun openPersonal(context: Context, uri: String, onTitle: (String) -> Unit): BrowserPage =
         BrowserPage(context, BrowserProfile.Personal, uri, onTitle)
 
+    fun openPersonal(context: Context, uri: String, events: BrowserPage.Events): BrowserPage =
+        BrowserPage(context, BrowserProfile.Personal, uri, events)
+
     /** Open an embeddable page inside an existing Strict host. Other hosts must use [StrictPrivateEntry]. */
     fun openPrivate(context: Context, uri: String, onTitle: (String) -> Unit): BrowserPage =
         BrowserPage(context, BrowserProfile.Private, uri, onTitle)
+
+    fun openPrivate(context: Context, uri: String, events: BrowserPage.Events): BrowserPage =
+        BrowserPage(context, BrowserProfile.Private, uri, events)
 
     val lookupSessions: LookupSessions = LookupSessions(prototype::open)
 

@@ -45,6 +45,13 @@ public final class FixtureServerTest {
             require(book.body().contains("href=\"index.html\""), "relative catalogue link");
             requirePackagedFixture(client, port, "/b3-input.html");
             requirePackagedFixture(client, port, "/b3-probe-regressions.html");
+            var opener = get(client, port, "/b7-opener.html");
+            require(opener.statusCode() == 200 && opener.body().contains("window.open(\"b7-sign-in.html\""), "B7 opener route");
+            var signIn = get(client, port, "/b7-sign-in.html");
+            require(signIn.statusCode() == 200 && signIn.body().contains("window.opener.postMessage("), "B7 sign-in route");
+            var tools = get(client, port, "/b7-tools.html");
+            require(tools.statusCode() == 200 && tools.body().contains("Orchid flower"), "B7 toolbar route");
+
             requirePackagedFixture(client, port, "/bf2-input.html");
             requirePackagedFixture(client, port, "/bf2-input-frame.html");
             requirePackagedFixture(client, port, "/bf2-approval.html");

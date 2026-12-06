@@ -10,6 +10,8 @@ const events = () => {
   };
 };
 
+const isAudit = message => message.type === 'audit-before-release' || message.type === 'audit-denial';
+
 export function auditStorage() {
   const records = new Map();
   return {
@@ -97,7 +99,7 @@ export function bridge(decide, {
       },
       sendNativeMessage: (name, message) => {
         assert.equal(name, NATIVE_APP);
-        if (message.type === 'audit-before-release' || message.type === 'audit-denial') {
+        if (isAudit(message)) {
           if (!connected && !stageWhileDisconnected) return Promise.reject(new Error('Native delegate unavailable'));
           const record = reply => {
             if (!reply) return reply;
@@ -105,7 +107,7 @@ export function bridge(decide, {
               ...reply, auditRoute: reply.auditRoute ?? message.auditRoute,
               stored: reply.stored ?? (!message.allow && reply.audited === true),
             };
-            if (wire.audited || wire.stored) eventsToHost.push({ ...message, type: 'audit' });
+            if (wire.audited || wire.stored) eventsToHost.push(message);
             return wire;
           };
           const result = audit(message);
@@ -120,7 +122,7 @@ export function bridge(decide, {
   let epoch = 0;
   return {
     eventsToHost, holds,
-    audits: () => eventsToHost.filter(event => event.type === 'audit'),
+    audits: () => eventsToHost.filter(isAudit),
     request: requests.emit,
     headers: headers.emit,
     disconnect: () => {
