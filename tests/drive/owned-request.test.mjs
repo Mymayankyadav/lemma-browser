@@ -21,7 +21,8 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
   const port = {
     onMessage: event('reply'), onDisconnect: event('disconnect'),
     disconnects: 0,
-    postMessage(message) {
+    postMessage(wire) {
+      const message = JSON.parse(wire);
       if (message.type === 'release-screened') releaseReports.push(message);
       else sent.push(message);
     },

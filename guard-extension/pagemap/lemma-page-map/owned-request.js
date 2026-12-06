@@ -37,7 +37,8 @@ function installOwnedRequestHold(api) {
   function post(session, message) {
     if (session.closed) return;
     try {
-      session.port.postMessage(message);
+      // A held preview contains nested field tuples, which GeckoBundle cannot marshal.
+      session.port.postMessage(JSON.stringify(message));
     } catch {
       close(session);
     }

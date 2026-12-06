@@ -51,12 +51,12 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
             private var binding: Binding? = null
 
             override fun onPortMessage(message: Any, port: WebExtension.Port) {
-                if (message !is JSONObject) return port.disconnect()
+                val reply = decodeGeckoPortMessage(message) ?: return port.disconnect()
                 val owner = binding
                 if (owner == null) {
-                    val pending = waiting.remove(message.optString("token"))
-                    if (message.optString("type") != "bind" || pending == null ||
-                        message.optInt("tab", -1) < 0 || uri(message.optString("page")) != pending.context.page
+                    val pending = waiting.remove(reply.optString("token"))
+                    if (reply.optString("type") != "bind" || pending == null ||
+                        reply.optInt("tab", -1) < 0 || uri(reply.optString("page")) != pending.context.page
                     ) {
                         pending?.lease?.cancel()
                         port.disconnect()
@@ -64,7 +64,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                     }
                     binding = pending
                     pending.bind(port)
-                } else owner.receive(message)
+                } else owner.receive(reply)
             }
 
             override fun onDisconnect(port: WebExtension.Port) {

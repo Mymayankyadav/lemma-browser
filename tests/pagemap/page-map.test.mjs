@@ -2326,7 +2326,8 @@ async function ownedRequestFixture(t, browser) {
   const preview = new Promise(resolve => { resolvePreview = resolve; });
   const port = {
     onMessage: hook('reply'), onDisconnect: hook('disconnect'),
-    postMessage(message) {
+    postMessage(wire) {
+      const message = JSON.parse(wire);
       messages.push(message);
       if (message.type === 'held') resolvePreview(message);
       if (message.type === 'approval-refreshed' && refreshes.has(message.check)) {
