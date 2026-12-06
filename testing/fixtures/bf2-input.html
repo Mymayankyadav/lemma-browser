@@ -2,7 +2,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Drive input fixture</title>
 <style>
-body { margin: 12px; font: 16px system-ui; }
+body { margin: 12px; font: 16px system-ui; --retarget-width: 136px; --retarget-inset: 14px; }
 button, input, select, a { min-height: 32px; }
 main { display: grid; gap: 6px; justify-items: start; }
 main p { margin: 0; }
@@ -10,7 +10,8 @@ main p { margin: 0; }
 #secret { background: #ff00ff; }
 #public-swatch { width: 128px; height: 64px; background: #13982f; }
 #owned-frame { width: 250px; height: 56px; border: 0; }
-#retarget { position:fixed; right:14px; top:12px; width:136px; }
+#retarget { position:fixed; right:var(--retarget-inset); top:12px; width:var(--retarget-width); }
+#shadow-control-report { margin-inline-end: calc(var(--retarget-width) + var(--retarget-inset)); }
 #retarget p { margin: 4px 0; }
 #retarget output { display: block; }
 #moving-action, #wrong-action { width:126px; }
