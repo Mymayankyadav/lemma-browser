@@ -458,7 +458,7 @@ const lemmaPageMap = (() => {
   }
 
   function uncertainPaint(style, includeOpacity = true) {
-    return ['transform', 'translate', 'rotate', 'scale', 'perspective', 'filter', 'backdropFilter', 'boxShadow',
+    return ['transform', 'translate', 'rotate', 'scale', 'perspective', 'offsetPath', 'filter', 'backdropFilter', 'boxShadow',
       'textShadow', 'clipPath', 'maskImage'].some(key => style[key] && style[key] !== 'none') ||
       style.clip !== 'auto' || includeOpacity && style.opacity !== '1' || style.mixBlendMode !== 'normal' ||
       Number.parseFloat(style.webkitTextStrokeWidth) > 0 ||

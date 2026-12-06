@@ -4,7 +4,7 @@ Task: BF2 · Agent: chat-731482#q9mv
 
 This continues PR #11 on `task/BF2-page-maps-step-runner-driving`. The bundle
 contains B12, B14 and B15 in that order; there is no member PR. The inherited
-B12 and B15 implementation remains intact. This round implements Control's
+B12 and B15 implementation remains intact except for the B12 self-review correction below. This round implements Control's
 6 December 2026 09:35 UTC direction and closes the B14 document-lifecycle gap.
 
 ## Status
@@ -14,6 +14,14 @@ fresh-subagent self-review before Ready. Browser and Android execution is
 unavailable in this workspace and is accounted for explicitly below.
 
 ## What changed in this continuation
+
+Fresh self-review also found a B12 hidden-text leak through CSS motion-path
+rotation. The shared backdrop proof now treats `offset-path` as uncertain paint,
+including positioned surfaces, ancestor paths and generated canvas backdrops.
+A regression checks actual rendered pixels for an element and `body::before`,
+omits the hidden caption and its `aria-labelledby` name from viewport and page
+maps, and requires ordinary visible contrast to return when the motion path is
+removed. The existing layered-heading positive fixtures remain unchanged.
 
 `GeckoDriveBrowser` now requires a fresh native nonce echo, the exact editor
 ticket and an unchanged page-map connection epoch before sending a typing
@@ -111,10 +119,16 @@ remain explicit local commands; they are not claimed to be present in `pr-gate`.
 
 ## Self-review
 
-A fresh GPT-6.2 Sol Max reviewer, who wrote none of the code, is reviewing the
-complete diff against `origin/main`, every member spec, the latest Control notes,
-REVIEW.md and mockups 03–06. Results and any fixed findings will be recorded here
-before Ready. Blocking findings require a regression and another fresh round.
+Round 1: a fresh GPT-6.2 Sol Max reviewer, who wrote none of the code, reviewed
+all 58 changed files at `ed0f1c97f89ced4e243dd0b3c609a6b23f511e9b` against
+`origin/main`, every member spec, the latest Control notes, REVIEW.md and mockups
+03–06. It reported one H3: motion-path rotation was absent from B12's fail-closed
+backdrop predicate. The builder fixed it with the element and generated-canvas
+regressions described above. The two evidence notes were clarified: no earlier
+Gradle pass is attributed to this head, and API 35 covers replacement during the
+callback while the separate pre-dispatch case is covered in Firefox.
+
+A new fresh reviewer will review the complete corrected diff before Ready.
 
 ## Known gaps (Harden)
 

@@ -841,6 +841,56 @@ test('same-color text stays out of viewport and page entries and referenced labe
   }
 });
 
+test('motion-path backdrops cannot expose hidden text or its referenced name', { timeout: 30_000 }, async t => {
+  const common = `body { margin:0; min-height:100vh; background:white }
+    h1 { position:absolute; margin:0; color:white; font:10px/14px monospace }
+    button { position:absolute; left:500px; top:40px }`;
+  const content = '<h1 id="caption">Path secret</h1><button aria-labelledby="caption">Motion path fallback</button>';
+  const browser = await fixtureBrowser(t, {
+    '/element': `<!doctype html><style>${common}
+      #surface { position:absolute; left:0; top:0; width:300px; height:300px; background:#172839;
+        offset-path:path('M 240 240 L 340 340'); offset-distance:0%; offset-rotate:auto }
+      h1 { left:40px; top:40px }
+      </style><div id="surface"></div>${content}`,
+    '/generated': `<!doctype html><style>${common}
+      body::before { content:''; position:absolute; inset:0; background:#172839;
+        offset-path:path('M 320 240 L 420 340'); offset-distance:0%; offset-rotate:auto }
+      h1 { left:8px; top:8px }
+      </style>${content}`,
+  }, [mockPort, ...scripts]);
+  await browser.command('Emulation.setDeviceMetricsOverride', {
+    width:640, height:480, deviceScaleFactor:1, mobile:false,
+  });
+  const picture = async () => (await browser.command('Page.captureScreenshot', {
+    format:'png', clip:{ x:0, y:0, width:160, height:80, scale:1 },
+  })).data;
+  for (const kind of ['element', 'generated']) {
+    await browser.load('/' + kind);
+    assert.deepEqual(await browser.evaluate(`(() => {
+      const style = ${kind === 'element' ? "getComputedStyle(document.querySelector('#surface'))" : "getComputedStyle(document.body, '::before')"};
+      return { motion:style.offsetPath !== 'none', transform:style.transform, rotate:style.rotate };
+    })()`), { motion:true, transform:'none', rotate:'none' });
+    for (const visible of [false, true]) {
+      if (visible) await browser.evaluate(`{
+        const style = document.createElement('style');
+        style.textContent = '${kind === 'element' ? '#surface' : 'body::before'} { offset-path:none }';
+        document.head.append(style);
+      }`);
+      const shown = await picture();
+      await browser.evaluate("document.querySelector('#caption').style.visibility = 'hidden'");
+      assert.equal(shown !== await picture(), visible, kind + ': actual painted glyphs');
+      await browser.evaluate("document.querySelector('#caption').style.visibility = ''");
+      for (const scope of ['viewport', 'page']) {
+        const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+        assert.equal(map.elements.find(entry => entry.role === 'heading').name, visible ? 'Path secret' : '');
+        assert.equal(map.elements.find(entry => entry.role === 'button').name,
+          visible ? 'Path secret' : 'Motion path fallback');
+        if (!visible) assert.equal(JSON.stringify(map).includes('Path secret'), false, kind + ': hidden content');
+      }
+    }
+  }
+});
+
 test('map destinations with URL-encoded credentials are suppressed', { timeout: 30_000 }, async t => {
   const secret = 'Only Fixture / Example';
   const encoded = encodeURIComponent(secret);
