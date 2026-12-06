@@ -54,6 +54,8 @@ class AskRoutingTest {
         assertEquals(AddressBarInput.Ask("Orchids"), addressBarInput("Orchids"))
         assertEquals(AddressBarInput.Ask("When do orchids bloom?"), addressBarInput("When do orchids bloom?"))
         assertEquals(AddressBarInput.Ask("What is on https://example.invalid?"), addressBarInput("What is on https://example.invalid?"))
+        val leadingUrl = "https://example.invalid What flowers are shown here?"
+        assertEquals(AddressBarInput.Ask(leadingUrl), addressBarInput(leadingUrl))
         val urlWithAtInPath = "What is on https://example.invalid/people//owner@example.invalid?"
         assertEquals(AddressBarInput.Ask(urlWithAtInPath), addressBarInput(urlWithAtInPath))
         assertEquals(AddressBarInput.Ask("What is an alias for owner@example.invalid?"),
@@ -65,12 +67,16 @@ class AskRoutingTest {
         val inputs = listOf(
             "sample-user:sample-pass@example.invalid",
             "sample-user%3Asample-pass@example.invalid",
+            "sample-user:sample pass@example.invalid",
             "//sample-user:sample-pass@example.invalid",
+            "//sample-user:sample pass@example.invalid",
             "https://sample-user:sample-pass@example.invalid/",
+            "https://sample-user:sample pass@example.invalid/",
             "What about (https://sample-user:sample-pass@example.invalid/)?",
             "What about https://sample-user@example.invalid/?",
             "What about **https://sample-user:sample-pass@example.invalid/**?",
             "What about [this site](https://sample-user:sample-pass@example.invalid/)?",
+            "What about [this site](https://sample-user:sample pass@example.invalid/)?",
             "What about [this site](//sample-user:sample-pass@example.invalid/)?",
         )
         for (input in inputs) {
@@ -86,6 +92,14 @@ class AskRoutingTest {
         assertEquals(AddressBarInput.Invalid, addressBarInput("https://me:sample@example.invalid/"))
         assertEquals(AddressBarInput.Invalid, addressBarInput("javascript:alert(1)"))
         assertEquals(AddressBarInput.Invalid, addressBarInput("intent://fixture"))
+    }
+
+    @Test fun goDoesNotSendAddressesWithUnescapedSpacesToChat() {
+        for (location in listOf("https://example.invalid/Team Notes", "example.invalid/Team Notes")) {
+            val submission = addressBarSubmission(location)
+            assertEquals(AddressBarInput.Invalid, submission)
+            assertNull(ownerMessage("fixture-chat", submission))
+        }
     }
 
     @Test fun providerDraftsPercentEncodeAQuestionAsAQueryValue() {

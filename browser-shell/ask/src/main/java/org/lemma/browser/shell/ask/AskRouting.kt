@@ -30,7 +30,7 @@ internal fun addressBarInput(
     ) {
         return AddressBarInput.Web(address.toASCIIString())
     }
-    val addressLike = hasScheme && text.none(Char::isWhitespace)
+    val addressLike = hasScheme && (navigateSingleLabel || text.none(Char::isWhitespace))
     if (addressLike || forbiddenScheme.containsMatchIn(text) ||
         text.any { it.isISOControl() && it !in "\r\n\t" } || text.length > 2000 || containsCredentialAddress(text)
     ) {
@@ -40,11 +40,20 @@ internal fun addressBarInput(
     return AddressBarInput.Ask(text)
 }
 
-// Go also accepts single-label hosts that can be offered as explicit Ask questions.
-internal fun addressBarSubmission(raw: String): AddressBarInput = addressBarInput(raw, navigateSingleLabel = true)
+// Go accepts single-label hosts and keeps malformed addresses out of chat.
+internal fun addressBarSubmission(raw: String): AddressBarInput {
+    val input = addressBarInput(raw, navigateSingleLabel = true)
+    if (input is AddressBarInput.Ask) {
+        val prefix = input.question.takeWhile { !it.isWhitespace() }
+        if (prefix.length < input.question.length && addressBarInput(prefix) is AddressBarInput.Web) {
+            return AddressBarInput.Invalid
+        }
+    }
+    return input
+}
 
 private fun containsCredentialAddress(text: String): Boolean {
-    if (userInfoInUrl.containsMatchIn(text)) return true
+    if (userInfoInUrl.containsMatchIn(text) || bareSpacedUserInfo.containsMatchIn(text)) return true
     return text.splitToSequence(wordSeparator).any { word ->
         val authority = word.takeWhile { it !in "/?#" }
         val userInfo = authority.substringBefore('@', missingDelimiterValue = "")
@@ -63,7 +72,12 @@ internal enum class AskProvider(private val entryPoint: String) {
 private val forbiddenScheme = Regex("^(about|blob|content|data|file|intent|javascript|mailto|sms|tel):", RegexOption.IGNORE_CASE)
 private val schemePrefix = Regex("^[a-z][a-z0-9+.-]*://", RegexOption.IGNORE_CASE)
 private val wordSeparator = Regex("[\\s\\p{Z}]+")
+// Pasted passwords can contain a space before the authority's @ separator.
 private val userInfoInUrl = Regex(
-    """(?<![a-z0-9+./-])(?:[a-z][a-z0-9+.-]*:)?//[^\s\p{Z}/?#@]+@""",
+    """(?<![a-z0-9+./-])(?:[a-z][a-z0-9+.-]*:)?//(?:[^\s\p{Z}/?#@]+|[^/?#@\r\n]*(?::|%3a)[^/?#@\r\n]*)@""",
+    RegexOption.IGNORE_CASE,
+)
+private val bareSpacedUserInfo = Regex(
+    """^[^\s\p{Z}/?#@:]+(?::|%3a)[^\s\p{Z}/?#@][^/?#@\r\n]*@""",
     RegexOption.IGNORE_CASE,
 )
