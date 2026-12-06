@@ -1,0 +1,276 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drive input fixture</title>
+<style>
+body { margin: 12px; font: 16px system-ui; }
+button, input, select, a { min-height: 32px; }
+main { display: grid; gap: 8px; justify-items: start; }
+#handoff { position: fixed; bottom: 8px; left: 24px; }
+#secret { background: #ff00ff; }
+#public-swatch { width: 128px; height: 64px; background: #13982f; }
+#owned-frame { width: 250px; height: 56px; border: 0; }
+#retarget { position:fixed; right:14px; top:42%; width:136px; }
+#moving-action, #wrong-action { width:126px; }
+</style>
+<main>
+<button id="click">Activate result</button>
+<label>Shelf <input id="plain" name="shelf" type="text"></label>
+<label>Password <input id="secret" name="pass" type="text" autocomplete="current-password" value="OnlyFixtureKnows"></label>
+<label>Section <select id="choice"><option>Red</option><option hidden>Hidden choice</option><option>Green</option></select></label>
+<label>Edition <select id="edition">
+  <optgroup label="Print"><option value="print">Standard</option></optgroup>
+  <optgroup label="Digital"><option value="digital">Standard</option></optgroup>
+</select></label>
+<p id="edition-result">Edition print</p>
+<label><input id="check" type="checkbox"> Mark fixture</label>
+<a id="file" download href="/bf2-download.txt">Download fixture</a>
+<p id="result">Fixture ready</p>
+<div id="public-swatch" aria-hidden="true"></div>
+<iframe id="owned-frame" src="/bf2-input-frame.html" title="Owned fixture frame"></iframe>
+</main>
+<aside id="retarget">
+  <button id="moving-action">Move after pointer down</button>
+  <button id="wrong-action" hidden>Wrong control</button>
+  <p id="retarget-result">Retarget hits 0</p>
+  <input id="switch-editor" size="10" aria-label="Switch focused editor">
+  <input id="next-editor" size="10" aria-label="Replacement editor" hidden>
+  <p id="editor-result">Editor ready</p>
+  <output id="original-editor-result"></output>
+  <output id="replacement-editor-result"></output>
+</aside>
+<div style="height:2200px"></div>
+<p>Bottom of fixture</p>
+<button id="handoff">Complete fixture handoff</button>
+<script>
+const state = { click: 0, input: 0, change: 0, check: 0, scroll: 0 };
+const show = () => document.querySelector('#result').textContent = 'Observed ' +
+  [state.click, state.input, state.change, state.check, state.scroll > 0 ? 1 : 0].join('/') +
+  ' · ' + document.querySelector('#plain').value;
+for (const [id, event, key] of [['click','click','click'], ['plain','input','input'], ['choice','change','change'], ['check','change','check']]) {
+  document.querySelector('#' + id).addEventListener(event, event => {
+    if (event.isTrusted) state[key]++;
+    show();
+  });
+}
+window.addEventListener('scroll', event => { if (event.isTrusted) state.scroll++; show(); });
+document.querySelector('#edition').addEventListener('change', event => {
+  if (event.isTrusted) document.querySelector('#edition-result').textContent = 'Edition ' + event.target.value;
+});
+const moving = document.querySelector('#moving-action');
+const wrong = document.querySelector('#wrong-action');
+moving.addEventListener('pointerdown', event => {
+  if (event.isTrusted) {
+    moving.hidden = true;
+    wrong.hidden = false;
+  }
+});
+let wrongHits = 0;
+for (const type of ['pointerdown', 'pointerup', 'click']) wrong.addEventListener(type, event => {
+  if (event.isTrusted) document.querySelector('#retarget-result').textContent = 'Retarget hits ' + (++wrongHits);
+});
+const initialEditor = document.querySelector('#switch-editor');
+const nextEditor = document.querySelector('#next-editor');
+const editorResult = document.querySelector('#editor-result');
+const originalResult = document.querySelector('#original-editor-result');
+const replacementResult = document.querySelector('#replacement-editor-result');
+const initialValue = location.search === '?origin-editor' ? location.hostname : 'Seed';
+initialEditor.value = initialValue;
+if (location.search === '?shadow-editors') {
+  const host = document.createElement('div');
+  initialEditor.before(host);
+  host.attachShadow({ mode: 'open' }).append(initialEditor, nextEditor);
+}
+let originalInputs = 0;
+let replacementInputs = 0;
+const reportEditor = () => {
+  originalResult.textContent = `Original editor · ${initialEditor.value === initialValue ? 'original value' : 'changed value'} · ${originalInputs} inputs`;
+  replacementResult.textContent = `Replacement editor · ${nextEditor.value.length} characters · ${replacementInputs} inputs`;
+};
+reportEditor();
+window.addEventListener('input', event => {
+  const edited = event.composedPath()[0];
+  if (edited === initialEditor) originalInputs++;
+  else if (edited === nextEditor) replacementInputs++;
+  else return;
+  reportEditor();
+}, true);
+initialEditor.addEventListener('beforeinput', event => {
+  if (!event.isTrusted || !event.cancelable || event.inputType !== 'insertText') return;
+  queueMicrotask(reportEditor);
+  if (event.data === 'Decline') {
+    event.preventDefault();
+    editorResult.textContent = 'Edit declined by page';
+    return;
+  }
+  if (event.data === 'Reclassify') {
+    initialEditor.autocomplete = 'one-time-code';
+    editorResult.textContent = 'Editor classification changed';
+    return;
+  }
+  if (event.data === 'Change input kind') {
+    initialEditor.autocomplete = 'one-time-code';
+    event.stopImmediatePropagation();
+    nextEditor.hidden = false;
+    editorResult.textContent = 'Stopped propagation after changing editor classification';
+    return;
+  }
+  if (event.data === 'Legacy change') return;
+  event.stopImmediatePropagation();
+  nextEditor.hidden = false;
+  nextEditor.focus();
+});
+initialEditor.getRootNode().addEventListener('textInput', event => {
+  if (!event.isTrusted || event.target !== initialEditor || event.data !== 'Legacy change') return;
+  initialEditor.autocomplete = 'one-time-code';
+  nextEditor.hidden = false;
+  event.stopImmediatePropagation();
+  editorResult.textContent = 'Stopped legacy text input after changing editor classification';
+  queueMicrotask(reportEditor);
+}, true);
+initialEditor.addEventListener('input', event => {
+  if (['Change input kind', 'Legacy change'].includes(event.data)) initialEditor.removeAttribute('autocomplete');
+});
+
+const fixtureOptions = new URLSearchParams(location.search);
+if (fixtureOptions.has('shadow-controls')) {
+  const checkbox = document.querySelector('#check');
+  const select = document.querySelector('#choice');
+  const host = document.createElement('div');
+  host.id = 'shadow-controls';
+  const report = document.createElement('p');
+  report.id = 'shadow-control-report';
+  const root = host.attachShadow({ mode: 'open' });
+  const style = document.createElement('style');
+  style.textContent = 'label { display:block } input, select { min-width:32px; min-height:32px }';
+  root.append(style, checkbox.closest('label'), select.closest('label'));
+  document.querySelector('main').prepend(host, report);
+  let checks = 0, choices = 0;
+  const reportChanges = () => report.textContent = `Shadow changes ${checks}/${choices} · ` +
+    `${checkbox.checked ? 'checked' : 'unchecked'} · ${select.value}`;
+  reportChanges();
+  root.addEventListener('change', event => {
+    if (!event.isTrusted || event.composed) return;
+    const control = event.composedPath()[0];
+    if (control === checkbox) checks++;
+    else if (control === select) choices++;
+    else return;
+    reportChanges();
+  });
+}
+
+async function afterFixtureConfirmation(run, update) {
+  const id = encodeURIComponent(run);
+  const response = await fetch(`/bf2-approval/confirmation?run=${id}`);
+  if (await response.text() !== 'confirmation complete') return;
+  update();
+  // Signal the test out of band so a page-map read cannot refresh the earlier proof.
+  await fetch(`/bf2-approval/blocked-confirmation?run=${id}`);
+}
+
+const auditRun = fixtureOptions.get('audit-post-check');
+if (auditRun) {
+  const hideSource = document.createElement('button');
+  const password = document.querySelector('#secret');
+  password.type = 'password';
+  hideSource.textContent = 'Hide source during post-check';
+  document.querySelector('main').prepend(hideSource);
+  hideSource.addEventListener('click', event => {
+    if (!event.isTrusted) return;
+    void afterFixtureConfirmation(auditRun, () => { password.value = location.hostname; });
+  });
+}
+
+const readRun = fixtureOptions.get('read-post-check');
+if (readRun) {
+  const readCase = fixtureOptions.get('read-case') ?? '';
+  const password = document.querySelector('#secret');
+  password.type = 'password';
+  const detail = document.createElement('p');
+  detail.textContent = 'Fixture catalogue detail';
+  document.title = readCase.endsWith('-tabs') ? '' : detail.textContent;
+  document.querySelector('main').prepend(detail);
+  void afterFixtureConfirmation(readRun, () => {
+    if (readCase === 'changed-map') password.value = detail.textContent;
+    if (readCase === 'changed-tabs') password.value = location.hostname;
+  });
+}
+
+if (location.search === '?known-text') {
+  const password = document.querySelector('#secret');
+  password.type = 'password';
+  password.value = 'FixtureKnownText';
+  const shelf = document.querySelector('#plain');
+  const report = document.createElement('p');
+  document.querySelector('main').append(report);
+  let inputs = 0;
+  report.textContent = 'Known text editor · 0 inputs';
+  shelf.addEventListener('input', () => {
+    const value = shelf.value === 'Garden books' ? 'ordinary text present' : 'unexpected value';
+    report.textContent = `Known text editor · ${++inputs} inputs · ${value}`;
+  });
+}
+
+const nestedEditor = fixtureOptions.get('nested-reopen');
+if (nestedEditor === 'input' || nestedEditor === 'textarea') {
+  const host = document.createElement('div');
+  const shadow = host.attachShadow({ mode: 'open' });
+  const editor = document.createElement(nestedEditor);
+  editor.setAttribute('aria-label', 'Nested reset editor');
+  const seed = 'Original';
+  editor.value = seed;
+  shadow.append(editor);
+  document.querySelector('main').prepend(host);
+
+  const replacement = document.createElement('input');
+  replacement.hidden = true;
+  let originalInputs = 0;
+  let replacementInputs = 0;
+  const countInputs = event => {
+    const target = event.composedPath()[0];
+    if (target === editor) originalInputs++;
+    if (target === replacement) replacementInputs++;
+  };
+  window.addEventListener('input', countInputs, true);
+  const backwardSelection = () => editor.selectionStart === 1 && editor.selectionEnd === 3 &&
+    editor.selectionDirection === 'backward';
+  editor.addEventListener('click', event => {
+    if (event.isTrusted) setTimeout(() => editor.setSelectionRange(1, 3, 'backward'), 0);
+  });
+  shadow.addEventListener('textInput', event => {
+    if (!event.isTrusted || event.target !== editor) return;
+    const selectedBeforeReset = backwardSelection();
+    let reopens = 0;
+    window.addEventListener('nested-editor-reset', () => {
+      for (let index = 0; index < 2; index++) {
+        document.open();
+        document.write('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">' +
+          '<title>Drive editor reset</title><body></body>');
+        document.close();
+        reopens++;
+        editor.readOnly = false;
+        editor.disabled = false;
+      }
+      document.body.append(editor, replacement);
+      window.addEventListener('input', countInputs, true);
+      editor.autocomplete = 'one-time-code';
+      editor.focus();
+    }, { once: true });
+    window.dispatchEvent(new Event('nested-editor-reset'));
+    event.stopImmediatePropagation();
+    // Report after Gecko has returned from the edit transaction.
+    setTimeout(() => {
+      const resumed = editor.isConnected && !editor.readOnly && !editor.disabled && editor.autocomplete === 'one-time-code';
+      for (const message of [
+        `Nested reset ${reopens} · ${resumed ? 'editable OTP' : 'unexpected editor state'}`,
+        `Nested reset value ${editor.value === seed ? 'preserved' : 'changed'} · ${originalInputs} inputs`,
+        `Nested reset selection ${selectedBeforeReset && backwardSelection() ? 'preserved' : 'changed'}`,
+        `Nested reset replacement · ${replacement.value.length} characters · ${replacementInputs} inputs`,
+      ]) {
+        const line = document.createElement('p');
+        line.textContent = message;
+        document.body.append(line);
+      }
+    }, 0);
+  }, { capture: true, passive: nestedEditor === 'textarea' });
+}
+</script></html>

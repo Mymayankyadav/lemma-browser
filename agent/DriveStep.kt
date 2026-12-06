@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent
+
+import java.net.URI
+import java.text.Normalizer
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+
+enum class StepKind { NAVIGATE, BACK, FORWARD, RELOAD, TAB_OPEN, TAB_SWITCH, TAB_CLOSE, CLICK, TYPE, SELECT, CHECK, SCROLL, DOWNLOAD, READ_MAP }
+
+data class ElementRef(val snapshotId: String, val ref: String) {
+    init {
+        require(snapshotId.matches(Regex("[0-9-]{5,40}:[1-9][0-9]{0,10}")))
+        require(ref.matches(Regex("e[1-9][0-9]{0,10}")))
+    }
+}
+
+enum class ScrollDirection { UP, DOWN }
+
+sealed class DriveStep(val kind: StepKind) {
+    internal data object ReadMap : DriveStep(StepKind.READ_MAP)
+    data class Navigate(val uri: URI) : DriveStep(StepKind.NAVIGATE)
+    data object Back : DriveStep(StepKind.BACK)
+    data object Forward : DriveStep(StepKind.FORWARD)
+    data object Reload : DriveStep(StepKind.RELOAD)
+    data class OpenTab(val uri: URI) : DriveStep(StepKind.TAB_OPEN)
+    data class SwitchTab(val tabId: String) : DriveStep(StepKind.TAB_SWITCH)
+    data class CloseTab(val tabId: String) : DriveStep(StepKind.TAB_CLOSE)
+    data class Click(val target: ElementRef) : DriveStep(StepKind.CLICK)
+    data class Type(val target: ElementRef, val text: String) : DriveStep(StepKind.TYPE)
+    data class Select(val target: ElementRef, val option: ElementRef) : DriveStep(StepKind.SELECT)
+    data class Check(val target: ElementRef, val checked: Boolean = true) : DriveStep(StepKind.CHECK)
+    data class Scroll(val direction: ScrollDirection, val viewports: Int = 1) : DriveStep(StepKind.SCROLL)
+    data class Download(val target: ElementRef) : DriveStep(StepKind.DOWNLOAD)
+}
+
+data class DriveTab(val id: String, val title: String, val openedByChat: Boolean, val selected: Boolean)
+
+data class TargetRect(val left: Float, val top: Float, val right: Float, val bottom: Float)
+
+enum class PreviewValueType(val wireName: String, val announcement: String?) {
+    FORM("form", null), JSON_STRING("string", "JSON string"), JSON_NUMBER("number", "JSON number"),
+    JSON_BOOLEAN("boolean", "JSON boolean"), JSON_NULL("null", "JSON null"),
+}
+
+data class PreviewField(
+    val name: String,
+    val value: String,
+    val masked: Boolean,
+    val type: PreviewValueType = PreviewValueType.FORM,
+)
+
+/** Exact HTTP endpoint supplied by trusted policy for a script-backed write. */
+data class RequestEndpoint(val method: String, val uri: URI) {
+    init {
+        require(method in setOf("POST", "PUT", "PATCH", "DELETE") && uri.isWebUri() && uri.rawFragment == null)
+    }
+}
+
+data class StepTarget(
+    val ref: ElementRef,
+    val role: String,
+    val name: String,
+    val type: String,
+    val sensitive: Boolean,
+    val destination: URI?,
+    val formMethod: String?,
+    val fields: List<PreviewField>,
+    val previewComplete: Boolean,
+    val rect: TargetRect,
+    val choiceLabel: String? = null,
+    val downloadTarget: Boolean = false,
+    val requestMethod: String? = null,
+    val displayAddress: URI? = null,
+    val displaySourceOrigin: String? = null,
+)
+
+data class StepContext(
+    val step: DriveStep,
+    val tabId: String,
+    val page: URI,
+    val destination: URI? = null,
+    val target: StepTarget? = null,
+    val displaySourceOrigin: String? = page.screenedDriveOrigin()?.takeIf { target == null || target.displaySourceOrigin == it },
+    val displayDestinationOrigin: String? = destination?.screenedDriveOrigin(),
+)
+
+interface PreparedBrowserStep {
+    val context: StepContext
+    /** Verify that the prepared target and its preview still match the current document. */
+    fun screenPresentation(): CompletionStage<Boolean> = CompletableFuture.completedFuture(false)
+    /** The adapter may withdraw a source origin if the document later identifies it as private. */
+    val auditOrigin: String? get() = context.displaySourceOrigin
+    /** Screen the prepared document again after the guard finishes, for the imminent audit row. */
+    fun screenAuditOrigin(): CompletionStage<String?> = CompletableFuture.completedFuture(null)
+}
+
+/** Trusted in-process adapter. Tool calls supply only typed DriveStep values. */
+interface DriveBrowser {
+    fun isAvailable(): Boolean
+    fun tabs(): List<DriveTab>
+    fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?>
+    /** Complete with [SensitiveEditorRefusal] if a live editor no longer allows safe typing. */
+    fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean>
+    fun holdRequest(
+        step: PreparedBrowserStep,
+        network: GuardLease,
+        expected: RequestEndpoint?,
+        armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
+    ): CompletionStage<RequestApprovalLease?> = CompletableFuture.completedFuture(network as? RequestApprovalLease)
+    fun cancelInput()
+}
+
+class SensitiveEditorRefusal : RuntimeException()
+
+/** Arms the host's request rules around a prepared browser step. */
+fun interface DriveGuard {
+    fun arm(context: StepContext): CompletionStage<GuardLease?>
+}
+
+/** finish checks the requests produced by the step. cancel revokes its outstanding approvals. */
+interface GuardLease {
+    fun finish(): CompletionStage<Boolean>
+    fun cancel()
+}
+
+sealed interface StepPermission {
+    data object Allow : StepPermission
+    /** No owner prompt is needed, but only the screened, held request may be sent. */
+    data class AllowRequest(val expectedWrite: RequestEndpoint) : StepPermission
+    data object Block : StepPermission
+    data class Ask(
+        val sessionKey: String? = null,
+        val sessionOrigins: List<String> = emptyList(),
+        val awaitRequest: Boolean = false,
+        val expectedWrite: RequestEndpoint? = null,
+    ) : StepPermission
+    data class YourTurn(val prompt: String, val explanation: String) : StepPermission
+}
+
+fun interface DrivePolicy {
+    fun evaluate(context: StepContext): StepPermission
+}
+
+enum class StepOutcome { APPLIED, BLOCKED, PAUSED, YOUR_TURN, FAILED }
+
+data class StepResult(val kind: StepKind, val outcome: StepOutcome)
+
+data class DriveAuditEvent(val kind: StepKind, val tabId: String?, val origin: String?, val outcome: StepOutcome)
+
+/** Record synchronously before the corresponding result can leave the runner. */
+fun interface DriveAudit {
+    fun record(event: DriveAuditEvent)
+}
+
+interface DriveScheduler {
+    fun nowMillis(): Long
+    fun after(delayMillis: Long, action: () -> Unit): AutoCloseable
+    fun dispatch(action: () -> Unit)
+}
+
+enum class DriveMode { DRIVING, WAITING_FOR_YOU, YOUR_TURN, YOU_ARE_DRIVING, STOPPED }
+enum class PauseReason { TOUCH, KEY, KEYBOARD, LEFT, LOCKED, PICTURE_IN_PICTURE, TAKE_OVER }
+enum class ApprovalChoice { ALLOW_ONCE, ALLOW_FOR_SESSION, BLOCK }
+
+data class DriveApproval(
+    val id: Long,
+    val kind: StepKind,
+    val target: StepTarget?,
+    val displayAddress: String?,
+    val allowForSession: Boolean,
+    val shownAt: Long,
+    val expiresAt: Long,
+    val sessionOrigins: List<String> = emptyList(),
+    val textToEnter: String? = null,
+    val checked: Boolean? = null,
+)
+
+data class DriveHandOff(val prompt: String, val explanation: String, val target: StepTarget?)
+
+data class DriveState(
+    val mode: DriveMode,
+    val pauseReason: PauseReason? = null,
+    val approval: DriveApproval? = null,
+    val handOff: DriveHandOff? = null,
+    val activeTarget: StepTarget? = null,
+)
+
+internal fun URI.driveOrigin(): String = URI(scheme, null, host, port, null, null, null).toASCIIString()
+
+/** Guard and rule inputs retain the URI. Only an origin cleared for display may enter native output. */
+internal fun URI.screenedDriveOrigin(visible: Boolean = true): String? =
+    if (visible) driveOrigin().takeUnless(String::containsCardNumber) else null
+
+// Match the page map's card screening without changing the original display text.
+private val invisibleMarks = Regex("[\\p{Cf}\\p{Cc}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u2800\u3164\ufe00-\ufe0f\uffa0]")
+private val spaces = Regex("\\p{Z}+")
+private val groupingDash = Regex("[\\p{Pd}\u2053\u207B\u208B\u2212]")
+private val numericGlyph = Regex("\\p{N}")
+private val decimalDigits = Regex("\\p{Nd}+")
+private val cardNumber = Regex("(?<![0-9])(?:[0-9][ -]*){12,18}[0-9](?![0-9])")
+
+internal fun String.containsCardNumber(): Boolean {
+    val text = take(8192).replace('\t', ' ').replace('\r', ' ').replace('\n', ' ')
+        .replace(invisibleMarks, "").replace(spaces, " ").replace(groupingDash, "-")
+    val folded = numericGlyph.replace(text) { glyph ->
+        val normalized = Normalizer.normalize(glyph.value, Normalizer.Form.NFKC)
+        // Use one ASCII digit for each Unicode decimal, including supplementary glyphs.
+        if (decimalDigits.matches(normalized)) {
+            "0".repeat(Character.codePointCount(normalized, 0, normalized.length))
+        } else "\u0000"
+    }
+    return cardNumber.containsMatchIn(folded)
+}
