@@ -24,10 +24,12 @@
   const visible = element => element.getClientRects().length && opaque(element) &&
     !['hidden', 'collapse'].includes(getComputedStyle(element).visibility);
   const mutationOptions = { subtree: true, childList: true, attributes: true, characterData: true };
+  const inputEvents = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'click', 'beforeinput', 'submit'];
   const getShadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, 'openOrClosedShadowRoot')?.get;
   const shadowTree = element => getShadowRoot ? getShadowRoot.call(element) :
     (browser.dom?.openOrClosedShadowRoot?.(element) ?? element.shadowRoot);
   let observedRoots = new WeakSet();
+  const watchedShadows = new WeakSet();
   const maskCovers = new WeakSet();
   const maskStyle = {
     position: 'absolute', left: '0px', top: '0px', width: '0px', height: '0px',
@@ -67,8 +69,9 @@
   }
 
   function paymentLink(raw) {
-    if (!raw) return false;
-    const scheme = raw.split(':', 1)[0].toLowerCase();
+    const schemeEnd = raw?.indexOf(':') ?? -1;
+    if (schemeEnd < 1) return false;
+    const scheme = raw.slice(0, schemeEnd).toLowerCase();
     if (schemes.has(scheme)) return true;
     if (scheme !== 'intent' || !raw.endsWith(';end')) return false;
     const fields = raw.split('#Intent;')[1]?.split(';').filter(field => field.startsWith('scheme='));
@@ -154,7 +157,14 @@
       for (const element of root.querySelectorAll('*')) {
         const hidden = hiddenRoots.has(root);
         const shadow = shadowTree(element);
-        if (shadow) addRoot(shadow, shadow, hidden || !visible(element));
+        if (shadow) {
+          addRoot(shadow, shadow, hidden || !visible(element));
+          if (shadow.mode === 'closed' && shadow.ownerDocument === document && !watchedShadows.has(shadow)) {
+            // The window's composed path cannot see controls inside a closed root.
+            watchedShadows.add(shadow);
+            watchInput(shadow);
+          }
+        }
         if (element.matches('iframe, frame')) {
           const embedded = element.contentDocument;
           if (embedded?.body) addRoot(embedded.body, embedded, hidden || !visible(element));
@@ -185,7 +195,7 @@
           return false;
         }
       });
-    const payment = force || checkout;
+    const payment = force || checkout || gatewayCheckout;
     if (!payment) {
       // A hidden payment control can become visible during a screenshot through CSS alone.
       const hiddenPayment = reader && (within(controls, true)
@@ -201,7 +211,7 @@
       return insideOverflow(element.getBoundingClientRect(), parentElement(element)) ? element.value : '';
     });
     const amounts = frameShown ? visibleAmounts([...totals, ...paymentLabels].join(' ')) : [];
-    if (checkout && amounts.length === 0) {
+    if ((checkout || gatewayCheckout) && amounts.length === 0) {
       const standalone = shown.split('\n').filter((line, index, lines) =>
         standaloneCurrency.test(line) && !otherTotals.test(lines[index - 1] ?? ''));
       amounts.push(...visibleAmounts(standalone.join(' ')));
@@ -213,10 +223,11 @@
   let mode;
   let reportTimer;
   let lastReport;
-  let pressed;
+  let pressed = new WeakMap();
   let retry;
   let revision = 0;
   let gatewayHosts = [];
+  let gatewayCheckout = false;
   let frameShown = window === top;
   let frameVisibility;
 
@@ -249,14 +260,15 @@
         if (!mode) scheduleStartup();
         gatewayHosts = Array.isArray(message.gatewayHosts) ? message.gatewayHosts : [];
         if (mode !== message.mode) {
-          pressed = undefined;
+          pressed = new WeakMap();
           lastReport = undefined;
         }
         mode = message.mode;
+        gatewayCheckout = mode === 'owner' && message.gatewayCheckout === true;
         scheduleReport();
       } else if (message.type === 'scan' && Number.isSafeInteger(message.id)) {
         recordMutations(observer.takeRecords());
-        const info = scan(message.amountOnly === true, message.reader === true);
+        const info = scan(false, message.reader === true);
         port.postMessage({ type: 'scan', id: message.id, revision, ...info });
       }
     });
@@ -264,7 +276,8 @@
       if (port !== owner) return;
       port = undefined;
       mode = undefined;
-      pressed = undefined;
+      pressed = new WeakMap();
+      gatewayCheckout = false;
       lastReport = undefined;
       observer.disconnect();
       frameVisibility?.disconnect();
@@ -313,12 +326,15 @@
     // A handover can begin on a checkout whose scripted payment control is labeled Continue.
     const checkedOwnerControl = () => ownerOption || Boolean(control && (window === top || scan().payment));
     if (event.type === 'pointerdown') {
-      pressed = mode === 'owner' && event.isTrusted && event.isPrimary && event.button === 0 && checkedOwnerControl()
-        ? { control, href } : undefined;
+      if (event.currentTarget === window) pressed = new WeakMap();
+      if (control && mode === 'owner' && event.isTrusted && event.isPrimary && event.button === 0 && checkedOwnerControl()) {
+        pressed.set(control, href);
+      }
     }
     const clicked = event.type === 'click';
-    if (clicked && event.isTrusted && event.button === 0 && mode === 'owner' &&
-        pressed?.control === control && pressed.href === href && checkedOwnerControl()) {
+    const matched = clicked && control && pressed.get(control) === href;
+    if (clicked && control) pressed.delete(control);
+    if (matched && event.isTrusted && event.button === 0 && mode === 'owner' && checkedOwnerControl()) {
       // Screen coordinates are relative to the native window even inside a cross-origin frame.
       const scale = window.devicePixelRatio;
       port.postMessage({
@@ -330,7 +346,6 @@
       });
     }
     if (clicked) {
-      pressed = undefined;
       if (external) {
         // A literal link is relayed only by the authenticated native gesture path.
         event.preventDefault();
@@ -346,10 +361,12 @@
     }
   }
 
-  for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'click', 'beforeinput', 'submit']) {
-    window.addEventListener(type, guardInput, { capture: true, passive: false });
+  function watchInput(target) {
+    for (const type of inputEvents) target.addEventListener(type, guardInput, { capture: true, passive: false });
+    target.addEventListener('pointercancel', () => { pressed = new WeakMap(); }, true);
   }
-  window.addEventListener('pointercancel', () => { pressed = undefined; }, true);
+
+  watchInput(window);
   window.addEventListener('pageshow', event => {
     if (event.isTrusted && event.persisted) {
       observeFrame();
@@ -362,7 +379,8 @@
     port?.disconnect();
     port = undefined;
     mode = undefined;
-    pressed = undefined;
+    pressed = new WeakMap();
+    gatewayCheckout = false;
     lastReport = undefined;
     observer.disconnect();
     frameVisibility?.disconnect();

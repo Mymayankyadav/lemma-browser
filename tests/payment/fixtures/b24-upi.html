@@ -32,4 +32,13 @@
     siteActivations++;
     if (parameters.has('launch')) location.href = 'upi://pay?pa=scripted%40fixture.invalid';
   });
+  if (parameters.has('shadow')) {
+    const host = checkout.appendChild(document.createElement('div'));
+    host.style.cssText = 'position:fixed;top:264px;left:20px;width:180px;height:52px';
+    const root = host.attachShadow({ mode: 'closed' });
+    const option = root.appendChild(document.createElement('a'));
+    option.href = 'upi://pay?pa=shadow%40fixture.invalid';
+    option.textContent = 'Use a UPI app';
+    option.style.cssText = 'display:block;height:100%';
+  }
 </script>

@@ -43,6 +43,11 @@ async function scan(page, id = 1, reader = false) {
     " }); events.find(event => event.id === " + id + ")", true);
 }
 
+async function clickAt(page, x, y) {
+  await page.command('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+  await page.command('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+}
+
 test('classifies QR, collect, and card checkout without reading hidden amounts or field values', { timeout: 16000 }, async t => {
   const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
   for (const [name, amount] of [['qr', 'INR 32.50'], ['collect', null], ['card', null], ['transaction', null]]) {
@@ -69,6 +74,25 @@ test('a parent certifies the reachable inline checkout frame even without its ow
   assert.equal(checkout.private, true);
 });
 
+test('a relative UPI help link remains a normal web link', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-redirect.html');
+  await page.evaluate("respond({ type: 'mode', mode: 'driving' })", true);
+  await page.evaluate(`
+    const link = document.querySelector('a');
+    link.href = 'upi';
+    link.textContent = 'UPI help';
+    globalThis.helpClicks = 0;
+    link.addEventListener('click', event => {
+      event.preventDefault();
+      helpClicks++;
+    });
+  `);
+  assert.equal((await scan(page)).payment, false);
+  await page.evaluate("document.querySelector('a').click()");
+  assert.equal(await page.evaluate('helpClicks'), 1);
+});
+
 test('refuses the checkout click in Drive and accepts only a trusted click in owner mode', { timeout: 16000 }, async t => {
   const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
   await page.load('/b24-upi.html');
@@ -76,10 +100,7 @@ test('refuses the checkout click in Drive and accepts only a trusted click in ow
   assert.equal((await scan(page)).payment, false);
   await page.evaluate("document.querySelector('#continue').click()");
   assert.equal((await scan(page, 2)).amount, '₹2,349');
-  const click = async y => {
-    await page.command('Input.dispatchMouseEvent', { type: 'mousePressed', x: 75, y, button: 'left', clickCount: 1 });
-    await page.command('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 75, y, button: 'left', clickCount: 1 });
-  };
+  const click = y => clickAt(page, 75, y);
   const taps = () => page.evaluate("events.filter(event => event.type === 'owner-tap')", true);
   await click(70);
   await click(210);
@@ -101,6 +122,56 @@ test('refuses the checkout click in Drive and accepts only a trusted click in ow
   assert.equal(activation.href, null);
   assert.equal(await page.evaluate('siteActivations'), 1);
   assert.equal(await page.evaluate('sitePayClicks'), 0);
+});
+
+test('only a trusted owner click relays a payment link in a closed shadow root', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-redirect.html');
+  await page.evaluate(`
+    respond({ type: 'mode', mode: 'driving' });
+    const host = document.body.appendChild(document.createElement('div'));
+    host.style.height = '20px';
+    const root = host.attachShadow({ mode: 'closed' });
+    globalThis.closedPay = root.appendChild(document.createElement('a'));
+    closedPay.href = 'upi://pay?pa=shadow%40fixture.invalid';
+    closedPay.textContent = 'Use another UPI app';
+    closedPay.style.cssText = 'position:fixed;left:20px;top:54px;width:180px;height:52px';
+    globalThis.siteClicks = 0;
+    closedPay.addEventListener('click', event => {
+      event.preventDefault();
+      siteClicks++;
+    });
+  `, true);
+  const taps = () => page.evaluate("events.filter(event => event.type === 'owner-tap')", true);
+  assert.equal((await scan(page)).payment, true);
+  await clickAt(page, 75, 70);
+  assert.equal(await page.evaluate('siteClicks', true), 0);
+  assert.deepEqual(await taps(), []);
+
+  await page.evaluate("respond({ type: 'mode', mode: 'owner' }); closedPay.click()", true);
+  assert.deepEqual(await taps(), []);
+  await clickAt(page, 75, 70);
+  assert.deepEqual((await taps()).map(event => event.href), ['upi://pay?pa=shadow%40fixture.invalid']);
+  assert.equal(await page.evaluate('siteClicks', true), 0);
+});
+
+test('the owner keeps receiving updates to a gateway-only checkout total', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-redirect.html');
+  await page.evaluate("respond({ type: 'mode', mode: 'driving' })", true);
+  await page.evaluate("document.body.insertAdjacentHTML('beforeend', '<p>Total due: ₹57</p>')");
+  assert.equal((await scan(page)).payment, false);
+  await page.evaluate("respond({ type: 'mode', mode: 'owner', gatewayCheckout: true })", true);
+  const report = () => page.evaluate(`new Promise(resolve => setTimeout(() => {
+    resolve(events.filter(event => event.type === 'page').at(-1));
+  }, 100))`, true);
+  assert.equal((await report()).amount, '₹57');
+  await page.evaluate("document.querySelector('p').textContent = 'Total due: ₹63'");
+  assert.equal((await report()).amount, '₹63');
+  await page.evaluate("respond({ type: 'mode', mode: 'driving' })", true);
+  const handedBack = await report();
+  assert.equal(handedBack.payment, false);
+  assert.equal(handedBack.amount, null);
 });
 
 test('the displayed amount follows rendered totals and drops ambiguous amounts', { timeout: 16000 }, async t => {

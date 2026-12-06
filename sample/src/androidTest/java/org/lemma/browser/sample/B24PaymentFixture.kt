@@ -36,7 +36,7 @@ import org.mozilla.geckoview.WebExtension
 internal object B24PaymentFixture {
     @JvmStatic
     fun run(activity: MainActivity, instrumentation: Instrumentation) {
-        val initial = URI("http://127.0.0.1:8765/b24-upi.html?show&launch")
+        val initial = URI("http://127.0.0.1:8765/b24-upi.html?show&launch&shadow")
         val statuses = LinkedBlockingQueue<PaymentStatus>()
         val launches = LinkedBlockingQueue<Intent>()
         val installed = CompletableFuture<WebExtension>()
@@ -96,7 +96,7 @@ internal object B24PaymentFixture {
             val blockedRead = runCatching { instrumentation.onUi { seat.read() }.get(5, TimeUnit.SECONDS) }
             check(blockedRead.exceptionOrNull()?.cause?.message == "your_turn_payment")
 
-            for (y in listOf(75f, 145f, 215f)) {
+            for (y in listOf(75f, 145f, 215f, 285f)) {
                 tapCheckout(instrumentation, seat.view, y)
                 val chooser = checkNotNull(launches.poll(8, TimeUnit.SECONDS)) { "Owner tap did not reach Android's chooser" }
                 @Suppress("DEPRECATION")

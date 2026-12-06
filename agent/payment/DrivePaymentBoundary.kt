@@ -230,7 +230,7 @@ internal class DrivePaymentBoundary(
                                 document.protected = true
                                 provenance.protect(tab.provenance, tab.page)
                             }
-                            if (document.ports.values.none(Probe::payment)) document.handedBack = false
+                            if (!document.gateway && document.ports.values.none(Probe::payment)) document.handedBack = false
                             refreshAmount(tab)
                         }
                         if (scan) {
@@ -268,8 +268,11 @@ internal class DrivePaymentBoundary(
             isDriving() -> "driving"
             else -> "observing"
         }
+        val gatewayCheckout = mode == "owner" && port.sender.isTopLevel &&
+            tab.document.gateway && tab.document.gatewayAmountTrusted
         runCatching {
             port.postMessage(JSONObject().put("type", "mode").put("mode", mode)
+                .put("gatewayCheckout", gatewayCheckout)
                 .put("gatewayHosts", JSONArray(network.gatewayHosts().toList())))
         }
     }
@@ -327,10 +330,8 @@ internal class DrivePaymentBoundary(
             return
         }
         offer(tab, explicitAttempt = true)
-        if (ownerTab === tab && tab.document.gatewayAmountTrusted) {
-            tab.document.ports.entries.firstOrNull { it.value.top }?.let { (port, probe) ->
-                scan(port, probe, amountOnly = true)
-            }
+        if (ownerTab === tab) {
+            tab.document.ports.keys.firstOrNull { it.sender.isTopLevel }?.let { sendMode(tab, it) }
         }
     }
 
@@ -523,8 +524,7 @@ internal class DrivePaymentBoundary(
     }
 
     private fun scan(
-        port: WebExtension.Port, probe: Probe, amountOnly: Boolean = false, reader: Boolean = false,
-        stepAttempt: Boolean = false,
+        port: WebExtension.Port, probe: Probe, reader: Boolean, stepAttempt: Boolean,
     ): CompletableFuture<Long?> {
         probe.complete()
         val reply = CompletableFuture<Long?>()
@@ -534,7 +534,7 @@ internal class DrivePaymentBoundary(
         probe.reply = reply
         probe.deadline = scheduler.after(2_000) { probe.complete() }
         try {
-            port.postMessage(JSONObject().put("type", "scan").put("id", id).put("amountOnly", amountOnly).put("reader", reader))
+            port.postMessage(JSONObject().put("type", "scan").put("id", id).put("reader", reader))
         } catch (_: RuntimeException) {
             probe.complete()
         }

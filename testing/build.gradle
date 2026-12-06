@@ -84,7 +84,7 @@ def paymentFixtureTest = tasks.register('paymentFixtureTest', Exec) {
     description = 'Exercises payment checkout fixtures and the guarded gateway redirect.'
     workingDir rootProject.projectDir
     commandLine 'node', '--test', 'tests/payment/payment.test.mjs'
-    timeout.set(Duration.ofSeconds(25))
+    timeout.set(browserFixtureTimeout)
 }
 
 def paymentLinksTest = tasks.register('paymentLinksTest', JavaExec) {
