@@ -351,6 +351,20 @@ test('same-color text stays out of viewport and page entries and referenced labe
       <div class="generated"><span></span></div><div class="positioned"></div><aside class="badge"></aside>
       <h1 id="concealed">White heading beside decorations</h1>
       <button aria-labelledby="concealed">Decoration fallback</button>`,
+    '/scaled-shadow': `<!doctype html><style>
+      body { background:white }
+      aside { position:absolute;top:240px;left:20px;width:160px;height:80px;transform:scale(1.4);
+        box-shadow:0 125px 3px #222 }
+      h1 { position:relative;color:white }
+      </style><aside></aside><h1 id="concealed">White heading above scaled shadow</h1>
+      <button aria-labelledby="concealed">Scaled shadow fallback</button>`,
+    '/overflow-clip': `<!doctype html><style>
+      body { background:white }
+      aside { position:relative;top:320px;width:160px;height:60px;margin-bottom:-60px;overflow:clip }
+      aside > div { position:absolute;left:0;top:-320px;width:100vw;height:120px;background:#172839;pointer-events:none }
+      h1 { position:relative;color:white }
+      </style><aside><div></div></aside><h1 id="concealed">White heading near clipped paint</h1>
+      <button aria-labelledby="concealed">Clipped paint fallback</button>`,
     '/outside-shadow': `<!doctype html><style>
       body { background:white }
       main { padding:40px;background:white;box-shadow:0 2px 3px #222 }
@@ -377,6 +391,8 @@ test('same-color text stays out of viewport and page entries and referenced labe
   for (const [path, hidden, fallback] of [
     ['/default-canvas', 'Hidden on default canvas', 'Visible canvas fallback'],
     ['/disjoint-decoration', 'White heading beside decorations', 'Decoration fallback'],
+    ['/scaled-shadow', 'White heading above scaled shadow', 'Scaled shadow fallback'],
+    ['/overflow-clip', 'White heading near clipped paint', 'Clipped paint fallback'],
   ]) {
     await browser.load(path);
     for (const scope of ['viewport', 'page']) {
@@ -386,16 +402,17 @@ test('same-color text stays out of viewport and page entries and referenced labe
       assert.ok(names.includes(fallback));
     }
   }
-  for (const change of [
-    "document.querySelector('.card').style.boxShadow = '0 -190px #172839'",
-    "document.querySelector('.card').style.boxShadow = ''; document.querySelector('.positioned').classList.add('overlap')",
-  ]) {
-    await browser.evaluate(change);
-    for (const scope of ['viewport', 'page']) {
-      const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
-      for (const role of ['heading', 'button']) {
-        assert.ok(data.elements.some(entry => entry.role === role && entry.name === 'White heading beside decorations'));
-      }
+  assert.equal(await browser.evaluate(`(() => {
+    const paint = document.querySelector('aside > div').getBoundingClientRect();
+    const heading = document.querySelector('h1').getBoundingClientRect();
+    return paint.top < heading.bottom && heading.top < paint.bottom;
+  })()`), true);
+  // With the containing block outside the clip, the same backdrop is painted.
+  await browser.evaluate("document.querySelector('aside').style.position='static'; document.querySelector('aside > div').style.top='0px'");
+  for (const scope of ['viewport', 'page']) {
+    const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+    for (const role of ['heading', 'button']) {
+      assert.ok(data.elements.some(entry => entry.role === role && entry.name === 'White heading near clipped paint'));
     }
   }
   await browser.load('/outside-shadow');
