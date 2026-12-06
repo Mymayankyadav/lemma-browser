@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Secure fill fixture</title>
+<style>
+  input { font: 18px sans-serif; }
+  input:focus { outline: none; }
+  #explicit { background: #ff00ff; }
+  #boxes input, #eight input { width: 24px; }
+</style>
+<p><label>Confirmation <input id="explicit" autocomplete="one-time-code"></label></p>
+<p><label>Code <input id="english" type="number"></label></p>
+<p><label lang="hi">एक बार का कोड <input id="hindi" inputmode="numeric"></label></p>
+<p><label>Password <input id="password" type="password"></label></p>
+<p><label>Darkroom code <input id="ordinary" type="text"></label></p>
+<p><label>Postal code <input id="postal" inputmode="numeric"></label></p>
+<div id="boxes" role="group" aria-label="Verification">
+  <input id="first" inputmode="numeric" maxlength="1" aria-label="Digit 1">
+  <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+  <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+  <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+</div>
+<div id="eight" role="group" aria-label="One-time code">
+  <input inputmode="numeric" maxlength="1"><input inputmode="numeric" maxlength="1">
+  <input inputmode="numeric" maxlength="1"><input inputmode="numeric" maxlength="1">
+  <input inputmode="numeric" maxlength="1"><input inputmode="numeric" maxlength="1">
+  <input inputmode="numeric" maxlength="1"><input inputmode="numeric" maxlength="1">
+</div>
+<p id="receipt"></p>
+<script>
+  const explicit = document.querySelector('#explicit');
+  explicit.addEventListener('input', event => {
+    if (event.isTrusted) document.querySelector('#receipt').textContent = 'Entered ' + explicit.value;
+  });
+</script>

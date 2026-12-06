@@ -56,6 +56,7 @@ class PageMapper(
     private var closed = false
 
     val isReady: Boolean get() = port != null
+    internal var secureFillEnabled = false
     internal var documentEpoch = 0L
         private set
 
@@ -68,6 +69,7 @@ class PageMapper(
         val active = port ?: return failed("No active page map")
         val options = JSONObject().put("scope", request.scope.wireName)
             .put("element", request.element).put("snapshot", request.snapshot).put("sinceLast", request.sinceLast)
+            .put("secureFill", secureFillEnabled)
         return send(active, "read", options).thenCompose { reply ->
             val data = reply.getJSONObject("data")
             if (!request.screenshot || view == null) CompletableFuture.completedFuture(MappedPage(data))

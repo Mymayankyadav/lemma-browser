@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.agent
 
+import org.lemma.browser.securefill.PreparedSecureFill
+import org.lemma.browser.securefill.SecureFillRun
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
@@ -33,14 +35,21 @@ class StepRunner(
         var offered: StepPermission.Ask? = null
         var heldRequest: HeldRequest? = null
         var reviewedRequest: StepContext? = null
+        var secureFill: SecureFillRun? = null
+        var secureEvidence: SecureFillEvidence? = null
     }
 
     private val sessionApprovals = mutableSetOf<String>()
+    private val securePolicy = (policy as? DriveRulePolicy)?.takeIf { it.secureFill != null }
     private var active: Batch? = null
     private var approvalSequence = 0L
     private var redirectEpoch = 0L
     var state = DriveState(DriveMode.YOU_ARE_DRIVING)
         private set
+
+    init {
+        if (securePolicy != null) browser.enableSecureFill()
+    }
 
     fun tabs(): List<DriveTab> = browser.tabs()
 
@@ -55,7 +64,7 @@ class StepRunner(
 
     /** Begin or resume only from the owner's native Give back / Start control. */
     fun giveBack(): Boolean {
-        if (!browser.isAvailable() || active != null ||
+        if (!browser.isAvailable() || active != null || browser.needsOwnerAfterSecureFill() ||
             state.mode !in setOf(DriveMode.YOU_ARE_DRIVING, DriveMode.YOUR_TURN)
         ) return false
         publish(DriveState(DriveMode.DRIVING))
@@ -64,6 +73,9 @@ class StepRunner(
 
     fun pause(reason: PauseReason) {
         if (state.mode == DriveMode.STOPPED || state.mode == DriveMode.YOU_ARE_DRIVING) return
+        // An SMS, passkey or password-manager prompt can obscure the activity. No input can
+        // resume until the owned browser is foreground again. Stop, lock and PiP still cancel.
+        if (reason == PauseReason.LEFT && active?.secureFill?.waitingForHost == true) return
         if (state.mode == DriveMode.YOUR_TURN && reason in setOf(PauseReason.TOUCH, PauseReason.KEY, PauseReason.KEYBOARD)) return
         val outcome = if (state.mode == DriveMode.WAITING_FOR_YOU) StepOutcome.BLOCKED else StepOutcome.PAUSED
         interrupt(DriveState(DriveMode.YOU_ARE_DRIVING, pauseReason = reason), outcome)
@@ -139,11 +151,21 @@ class StepRunner(
             finish(batch, StepOutcome.PAUSED)
             return
         }
+        if (browser.needsOwnerAfterSecureFill()) {
+            interrupt(DriveState(DriveMode.YOUR_TURN, handOff = DriveHandOff(
+                "Continue on this page yourself", "The browser opened a new page after a secure fill.", null,
+            )), StepOutcome.YOUR_TURN)
+            return
+        }
         if (!valid(batch.step) || batch.step is DriveStep.OpenTab && browser.tabs().size >= MAX_TABS) {
             finish(batch, StepOutcome.BLOCKED)
             return
         }
         val step = batch.step
+        if (step is DriveStep.SecureFill && securePolicy == null) {
+            finish(batch, StepOutcome.YOUR_TURN)
+            return
+        }
         timeout(batch)
         try {
             browser.prepare(step).deliver { prepared, error ->
@@ -154,6 +176,12 @@ class StepRunner(
                     finish(batch, StepOutcome.BLOCKED)
                 } else {
                     batch.prepared = prepared
+                    if (step is DriveStep.SecureFill) {
+                        if (prepared is PreparedSecureFill && securePolicy != null) {
+                            executeSecureFill(batch, prepared, securePolicy)
+                        } else finish(batch, StepOutcome.YOUR_TURN)
+                        return@deliver
+                    }
                     when (val permission = permission(prepared.context)) {
                         StepPermission.Allow -> execute(batch, permission)
                         StepPermission.Block -> finish(batch, StepOutcome.BLOCKED)
@@ -175,6 +203,21 @@ class StepRunner(
         } catch (_: RuntimeException) {
             if (active === batch) finish(batch, StepOutcome.FAILED)
         }
+    }
+
+    private fun executeSecureFill(batch: Batch, prepared: PreparedSecureFill, securePolicy: DriveRulePolicy) {
+        batch.deadline?.close()
+        batch.deadline = null
+        val operation = SecureFillRun(checkNotNull(securePolicy.secureFill), securePolicy, prepared, guard, scheduler,
+            { canRun(batch) && batch.prepared === prepared }) result@{ outcome, evidence ->
+            if (active !== batch || batch.prepared !== prepared) return@result
+            batch.secureEvidence = evidence
+            if (outcome == StepOutcome.YOUR_TURN) handOff(prepared.context, StepPermission.YourTurn(
+                "Enter sensitive information yourself", "Sensitive information stays in the browser.",
+            )) else finish(batch, outcome)
+        }
+        batch.secureFill = operation
+        operation.start()
     }
 
     private fun handOff(context: StepContext, permission: StepPermission.YourTurn) {
@@ -411,7 +454,16 @@ class StepRunner(
         val deadline = batch.deadline
         batch.deadline = null
         active = null
-        if (outcome != StepOutcome.APPLIED) {
+        val secureRun = batch.secureFill
+        val secureEvidence = batch.secureEvidence ?: secureRun?.evidence
+        batch.secureFill = null
+        secureRun?.cancel()
+        val reported = if (step is DriveStep.SecureFill) when (outcome) {
+            StepOutcome.FILLED, StepOutcome.DECLINED, StepOutcome.EXPIRED -> outcome
+            else -> StepOutcome.YOUR_TURN
+        } else outcome
+        val applied = reported == StepOutcome.APPLIED || reported == StepOutcome.FILLED
+        if (!applied) {
             runCatching { lease?.cancel() }
             runCatching { browser.cancelInput() }
         }
@@ -421,7 +473,7 @@ class StepRunner(
         try {
             val uri = context?.page
             val origin = uri?.let { URI(it.scheme, null, it.host, it.port, null, null, null).toString() }
-            audit.record(DriveAuditEvent(step.kind, context?.tabId, origin, outcome))
+            audit.record(DriveAuditEvent(step.kind, context?.tabId, origin, reported, step.action, secureEvidence))
         } catch (failure: RuntimeException) {
             try {
                 stop()
@@ -430,8 +482,9 @@ class StepRunner(
             }
             return
         }
-        batch.outcomes.add(StepResult(step.kind, outcome))
-        val hasNext = outcome == StepOutcome.APPLIED && batch.outcomes.size < batch.steps.size
+        batch.secureEvidence = null
+        batch.outcomes.add(StepResult(step.kind, reported, step.action))
+        val hasNext = applied && batch.outcomes.size < batch.steps.size
         if (hasNext) {
             active = batch
         } else {

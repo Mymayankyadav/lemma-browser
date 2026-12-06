@@ -16,13 +16,19 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.SparseArray
 import android.view.InputDevice
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.ViewStructure
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
+import android.view.autofill.AutofillValue
 import android.widget.FrameLayout
+import org.mozilla.geckoview.Autofill
 import org.mozilla.geckoview.GeckoView
+import java.lang.ref.WeakReference
 
 class AndroidDriveScheduler : DriveScheduler {
     private val handler = Handler(Looper.getMainLooper())
@@ -43,6 +49,54 @@ class AndroidDriveScheduler : DriveScheduler {
 class DriveGeckoView(context: Context) : GeckoView(context) {
     internal var ownerAction: ((PauseReason) -> Unit)? = null
     internal var lifecycleAction: ((PauseReason) -> Unit)? = null
+    internal var secureAutofillOnly = false
+    private var secureAutofill: AutofillGate? = null
+    private var autofillStructure = WeakReference<Autofill.Session>(null)
+
+    private class AutofillGate(
+        val session: Autofill.Session,
+        val id: Int,
+        val submit: (() -> Boolean) -> Unit,
+        var received: Boolean = false,
+    )
+
+    internal fun armSecureAutofill(
+        session: Autofill.Session,
+        id: Int,
+        submit: (() -> Boolean) -> Unit,
+    ): AutoCloseable {
+        check(secureAutofillOnly && secureAutofill == null)
+        val gate = AutofillGate(session, id, submit)
+        secureAutofill = gate
+        return AutoCloseable { if (secureAutofill === gate) secureAutofill = null }
+    }
+
+    override fun onProvideAutofillVirtualStructure(structure: ViewStructure, flags: Int) {
+        if (secureAutofillOnly) autofillStructure = WeakReference(session?.autofillSession)
+        super.onProvideAutofillVirtualStructure(structure, flags)
+    }
+
+    override fun autofill(values: SparseArray<AutofillValue>) {
+        if (!secureAutofillOnly) {
+            super.autofill(values)
+            return
+        }
+        val gate = secureAutofill ?: return
+        if (gate.received || autofillStructure.get() !== gate.session) return
+        val approved = values[gate.id] ?: return
+        gate.received = true
+        // Keep the Android value opaque and forward only the approved virtual field.
+        gate.submit {
+            if (secureAutofill !== gate || autofillStructure.get() !== gate.session || session?.autofillSession !== gate.session) {
+                false
+            } else {
+                val scoped = SparseArray<AutofillValue>(1)
+                scoped.put(gate.id, approved)
+                super.autofill(scoped)
+                true
+            }
+        }
+    }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         ownerAction?.invoke(PauseReason.TOUCH)
@@ -87,6 +141,18 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
         } finally {
             event.recycle()
         }
+    }
+
+    /** The secure editor has already armed its isolated key fence. */
+    internal fun secureDigit(digit: Int): Boolean {
+        if (!isFocused || digit !in 0..9) return false
+        val now = SystemClock.uptimeMillis()
+        val key = KeyEvent.KEYCODE_0 + digit
+        fun event(action: Int) = KeyEvent(now, now, action, key, 0, 0,
+            KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
+        val accepted = super.onKeyDown(key, event(KeyEvent.ACTION_DOWN))
+        super.onKeyUp(key, event(KeyEvent.ACTION_UP))
+        return accepted
     }
 
     internal fun keyboardVisible(): Boolean {
