@@ -2,7 +2,13 @@
 
 Completed in the existing PR #14 on `task/BF1-browser-shell` by `chat-731842#m9q2`. All six members remain together, in the required order: B8, B9, B10, B18a, B21, B18b. The branch includes B7 and main at `b24d2581b961d550541a033d9d4619e52f601de6`.
 
-## This continuation
+## API 35 Ask repair
+
+The provider fixture displayed both Ask choices for `Orchids & café?`. Android 15 focuses a button before delivering an accessibility click. Leaving the editor cleared the draft before either the provider or the attached chat could receive it. The editor now keeps its draft while an Ask button has focus. Successful delivery ends editing, and a failed send leaves the same question available to retry.
+
+`testB18FailedAskKeepsTheOwnersDraft` also checks the draft immediately after keyboard focus moves to Send. The provider, attached-answer, retry and full-screen fixtures exercise the actual clicks and their effects. The B9 app-link, download and HTTP-auth fixtures select the native dialog buttons by their displayed all-caps labels and button class.
+
+## Earlier verification repair
 
 The failed `3ec4eab` CI job stopped at `:browser-shell:javaPreCompileDebug` because strict verification lacked `com.google.guava:guava-parent:33.2.1-jre`. The published dependency chain is Room compiler 2.7.2 → Room compiler processing 2.7.2 → Guava 33.2.1-jre → its parent POM.
 

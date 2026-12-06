@@ -465,6 +465,9 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             getInstrumentation().runOnMainSync(() -> {
                 Bf1AskFixtures.attach(activity, chat);
                 Bf1AskFixtures.edit(activity, question);
+                View send = activity.findViewById(org.lemma.browser.shell.R.id.ask_attached);
+                assertTrue("The attached Ask button must accept keyboard focus", send.requestFocusFromTouch());
+                Bf1AskFixtures.assertDraft(activity, question);
             });
             clickTabControl("Ask attached chat");
             assertEquals(question, chat.takeMessage().getPayload().getText());

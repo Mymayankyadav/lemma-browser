@@ -14,6 +14,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -123,13 +124,6 @@ class ManualTabView private constructor(
         setSingleLine()
         setSelectAllOnFocus(true)
         importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
-        setOnFocusChangeListener { _, focused ->
-            if (focused) updateAddressActions() else {
-                historyControls?.hideSuggestions()
-                ask.hide()
-                refreshAddress()
-            }
-        }
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = updateAddressActions()
@@ -150,6 +144,19 @@ class ManualTabView private constructor(
     private var attached: Page? = null
     private var closed = false
     private var trayWasVisible = true
+
+    private val addressFocusChanged = ViewTreeObserver.OnGlobalFocusChangeListener { old, new ->
+        if (new === address) {
+            updateAddressActions()
+        } else if (old === address || old?.parent === ask.actions) {
+            historyControls?.hideSuggestions()
+            // A keyboard or accessibility click can focus the Ask button before its listener runs.
+            if (new?.parent !== ask.actions) {
+                ask.hide()
+                refreshAddress()
+            }
+        }
+    }
 
     data class SelectedTab(val id: String, val address: String)
 
@@ -181,6 +188,7 @@ class ManualTabView private constructor(
 
     init {
         orientation = VERTICAL
+        viewTreeObserver.addOnGlobalFocusChangeListener(addressFocusChanged)
         isSaveFromParentEnabled = false
         isFocusableInTouchMode = true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -334,12 +342,14 @@ class ManualTabView private constructor(
         attached?.browser?.navigate(target)
     }
 
+    private fun editingAddress() = address.hasFocus() || ask.actions.hasFocus()
+
     private fun refreshAddress() {
-        if (!address.hasFocus()) address.setText(attached?.location.orEmpty())
+        if (!editingAddress()) address.setText(attached?.location.orEmpty())
     }
 
     private fun clearAddressFocus() {
-        if (address.hasFocus()) {
+        if (editingAddress()) {
             activity.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(address.windowToken, 0)
             requestFocus()
         }
@@ -517,6 +527,7 @@ class ManualTabView private constructor(
     override fun close() {
         if (closed) return
         closed = true
+        viewTreeObserver.removeOnGlobalFocusChangeListener(addressFocusChanged)
         historyControls?.close()
         memories?.close()
         answers?.close()
