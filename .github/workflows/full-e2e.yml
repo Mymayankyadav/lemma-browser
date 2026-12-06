@@ -6,6 +6,9 @@ name: full-e2e
 # automatic retry after an infrastructure failure (emulator boot timeout), never more. The two Gradle builds retry a
 # failed dependency fetch up to twice within the run (scripts/ci/gradle-retry.sh; B6's intermittent Kotlin plugin
 # resolution, 5 Dec 2026); a verification or build failure is never retried.
+# Early check (rules v4.1, Mayank, 6 Dec 2026): a builder's `e2e-check` label dispatches this before review
+# (e2e-check-label.yml). With `tests` set, only those instrumentation tests run, the APK budget is skipped, the status is
+# `e2e-check` (never `full-e2e`) and the merge bot is not woken. Without `tests` it is the full run above.
 on:
   workflow_dispatch:
     inputs:
@@ -19,12 +22,16 @@ on:
         description: 1, or 2 for the single infrastructure retry
         required: false
         default: '1'
+      tests:
+        description: Early check only. Fully qualified class or class#method names, comma-separated; empty runs everything
+        required: false
+        default: ''
 permissions:
   contents: read
   statuses: write
   actions: write
 concurrency:
-  group: full-e2e-${{ inputs.pr }}
+  group: full-e2e-${{ inputs.pr }}${{ inputs.tests != '' && '-check' || '' }}
   cancel-in-progress: true
 defaults:
   run:
@@ -40,16 +47,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ inputs.sha }}
           ATTEMPT: ${{ inputs.attempt }}
+          CONTEXT: ${{ inputs.tests != '' && 'e2e-check' || 'full-e2e' }}
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
-          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=pending -f context=full-e2e \
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=pending -f context="$CONTEXT" \
             -f description="running (attempt $ATTEMPT)" -f target_url="$URL"
 
   instrumentation:
     needs: start
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    permissions:
+      contents: read
     outputs:
       infra: ${{ steps.classify.outputs.infra }}
     steps:
@@ -79,7 +89,10 @@ jobs:
           scripts/ci/gradle-retry.sh --dependency-verification strict :testing:jar :browser-core:assembleDebug :sample:assembleDebug :sample:assembleDebugAndroidTest
       - name: Run fixture instrumentation on API 35
         timeout-minutes: 15
+        env:
+          TESTS: ${{ inputs.tests }}
         run: |
+          [[ -z $TESTS || $TESTS =~ ^[A-Za-z0-9_.#,]{1,500}$ ]]
           mkdir -p evidence
           java -cp testing/build/libs/testing.jar org.lemma.browser.testing.FixtureServer >evidence/fixture.log 2>&1 &
           server=$!
@@ -107,13 +120,18 @@ jobs:
           adb reverse tcp:8765 tcp:8765
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
-          ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest
+          ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest \
+            ${TESTS:+"-Pandroid.testInstrumentationRunnerArguments.class=$TESTS"}
           python3 - <<'PYTEST'
+          import os
           from pathlib import Path
           from xml.etree import ElementTree
           reports = Path('sample/build/outputs/androidTest-results/connected').rglob('TEST-*.xml')
           tests = [t for path in reports for t in ElementTree.parse(path).iter('testcase')]
-          assert any(t.get('name') == 'testGuestReachesReadyFixtureAndGeckoLoadsTitle' and all(t.find(k) is None for k in ('failure', 'error', 'skipped')) for t in tests), 'Fixture instrumentation result missing'
+          if os.environ.get('TESTS'):
+              assert tests, 'No instrumentation test matched the Emulator tests line'
+          else:
+              assert any(t.get('name') == 'testGuestReachesReadyFixtureAndGeckoLoadsTitle' and all(t.find(k) is None for k in ('failure', 'error', 'skipped')) for t in tests), 'Fixture instrumentation result missing'
           PYTEST
           git rev-parse HEAD >evidence/source.txt
           sha256sum sample/build/outputs/apk/debug/*.apk browser-core/build/outputs/aar/*-debug.aar >evidence/checksums.sha256
@@ -125,7 +143,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: b5-${{ inputs.sha }}-${{ inputs.attempt }}
+          name: b5-${{ inputs.sha }}-${{ inputs.attempt }}${{ inputs.tests != '' && '-check' || '' }}
           path: |
             evidence/fixture.log
             evidence/emulator.log
@@ -137,8 +155,11 @@ jobs:
 
   apk-size:
     needs: start
+    if: inputs.tests == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -184,28 +205,33 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - name: Post the full-e2e status and wake the merge bot
+      - name: Post the full-e2e (or e2e-check) status and wake the merge bot
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ inputs.sha }}
           PR: ${{ inputs.pr }}
           ATTEMPT: ${{ inputs.attempt }}
+          TESTS: ${{ inputs.tests }}
+          CONTEXT: ${{ inputs.tests != '' && 'e2e-check' || 'full-e2e' }}
           INSTRUMENTATION: ${{ needs.instrumentation.result }}
           APK_SIZE: ${{ needs.apk-size.result }}
           INFRA: ${{ needs.instrumentation.outputs.infra }}
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
-          status() { gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$1" -f context=full-e2e -f description="$2" -f target_url="$URL"; }
-          if [[ $INSTRUMENTATION == success && $APK_SIZE == success ]]; then
+          status() { gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$1" -f context="$CONTEXT" -f description="$2" -f target_url="$URL"; }
+          if [[ -n $TESTS && $INSTRUMENTATION == success ]]; then
+            status success "selected instrumentation tests passed (attempt $ATTEMPT)"
+          elif [[ $INSTRUMENTATION == success && $APK_SIZE == success ]]; then
             status success "instrumentation and APK size passed (attempt $ATTEMPT)"
           elif [[ -n $INFRA && $ATTEMPT == 1 && $APK_SIZE != failure ]]; then
             status pending "infrastructure failure ($INFRA): retrying, attempt 2"
             gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/full-e2e.yml/dispatches" \
-              -f ref="$GITHUB_REF_NAME" -f "inputs[pr]=$PR" -f "inputs[sha]=$SHA" -f "inputs[attempt]=2"
+              -f ref="$GITHUB_REF_NAME" -f "inputs[pr]=$PR" -f "inputs[sha]=$SHA" -f "inputs[attempt]=2" -f "inputs[tests]=$TESTS"
             exit 0
           else
             status failure "instrumentation $INSTRUMENTATION, APK size $APK_SIZE${INFRA:+ ($INFRA)} (attempt $ATTEMPT)"
           fi
+          [[ -z $TESTS ]] || exit 0
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/review-merge.yml/dispatches" \
             -f ref="$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)" -f "inputs[pr]=$PR"
