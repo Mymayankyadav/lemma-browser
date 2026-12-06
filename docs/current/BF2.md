@@ -12,6 +12,12 @@ caret. The Firefox fixture checks both directions of focus transfer and the
 Chromium fixture checks that a withdrawn witness cannot authorize a held crop.
 [Focused instrumentation report](https://github.com/Mymayankyadav/lemma-browser/actions/runs/47704771181/job/146256731892)
 
+The next API 35 run passed the complete held-request fixture. The focus transfer
+also produced the required refusal and zero input events. Gecko then requested
+the software keyboard during the next step. Keyboard requests now follow
+ownership of the page throughout the drive.
+[Instrumentation report on 65dc233](https://github.com/Mymayankyadav/lemma-browser/actions/runs/47706246471/job/146261394417)
+
 ## API 35 follow-up after `00a3b19`
 
 The emulator reached the native Stop check in the held-request fixture and the

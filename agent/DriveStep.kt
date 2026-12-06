@@ -98,6 +98,8 @@ interface PreparedBrowserStep {
 /** Trusted in-process adapter. Tool calls supply only typed DriveStep values. */
 interface DriveBrowser {
     fun isAvailable(): Boolean
+    /** The owner can use the page keyboard after a handoff, takeover or stop. */
+    fun onDriveModeChanged(mode: DriveMode) = Unit
     fun tabs(): List<DriveTab>
     fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?>
     /** Complete with [SensitiveEditorRefusal] if a live editor no longer allows safe typing. */

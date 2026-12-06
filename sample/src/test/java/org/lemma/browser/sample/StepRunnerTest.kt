@@ -39,6 +39,7 @@ class StepRunnerTest {
 
     private class Browser(val uri: URI = URI("https://example.test")) : DriveBrowser {
         val applied = mutableListOf<StepKind>()
+        var mode = DriveMode.YOU_ARE_DRIVING
         var available = true
         var target: StepTarget? = null
         var tabCount = 1
@@ -48,6 +49,7 @@ class StepRunnerTest {
         var auditedOrigin: (StepContext) -> String? = { it.displaySourceOrigin }
         var screenOrigin: (StepContext) -> CompletionStage<String?> = { CompletableFuture.completedFuture(auditedOrigin(it)) }
         override fun isAvailable() = available
+        override fun onDriveModeChanged(mode: DriveMode) { this.mode = mode }
         override fun tabs() = List(tabCount) { DriveTab("t$it", "", it > 0, it == 0) }
         override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> =
             CompletableFuture.completedFuture(object : PreparedBrowserStep {
@@ -109,6 +111,26 @@ class StepRunnerTest {
             assertEquals(reason, fixture.runner.state.pauseReason)
             assertEquals(1, fixture.browser.applied.size)
         }
+    }
+
+    @Test fun pageKeyboardOwnershipFollowsTheSeatBetweenStepsAndThroughHandoff() {
+        val fixture = Fixture()
+        val edit = DriveStep.Type(ElementRef("123-456-789:1", "e1"), "Science")
+        assertEquals(StepOutcome.APPLIED, fixture.runner.run(listOf(edit)).get().single().outcome)
+        assertEquals(DriveMode.DRIVING, fixture.browser.mode)
+        fixture.runner.pause(PauseReason.TOUCH)
+        assertEquals(DriveMode.YOU_ARE_DRIVING, fixture.browser.mode)
+        assertTrue(fixture.runner.giveBack())
+        fixture.browser.refusesEditor = true
+        assertEquals(StepOutcome.YOUR_TURN, fixture.runner.run(listOf(edit)).get().single().outcome)
+        assertEquals(DriveMode.YOUR_TURN, fixture.browser.mode)
+        assertTrue(fixture.runner.giveBack())
+        fixture.permission = StepPermission.Ask()
+        val pending = fixture.runner.run(listOf(DriveStep.Reload))
+        assertEquals(DriveMode.WAITING_FOR_YOU, fixture.browser.mode)
+        fixture.runner.stop()
+        assertEquals(DriveMode.STOPPED, fixture.browser.mode)
+        assertEquals(StepOutcome.BLOCKED, pending.get().single().outcome)
     }
 
     @Test fun sensitiveTypingHandsOffBeforeGuardOrNativeInput() {

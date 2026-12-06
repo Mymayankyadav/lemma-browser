@@ -544,7 +544,8 @@ internal object Bf2DriveFixture {
             check(snapshot().getString("title") == beforeStop)
         } catch (failure: Exception) {
             val detail = instrumentation.onUi { "${runner.state.mode}/${runner.state.pauseReason}, $proofs" }
-            throw AssertionError("Driving fixture after $lastOutcomes ($detail)", failure)
+            val location = failure.stackTrace.firstOrNull { it.fileName == "Bf2DriveFixture.kt" }
+            throw AssertionError("Driving fixture at ${location?.lineNumber} after $lastOutcomes ($detail)", failure)
         } finally {
             instrumentation.onUi {
                 runner.stop()

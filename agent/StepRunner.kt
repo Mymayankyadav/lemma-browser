@@ -51,7 +51,11 @@ class StepRunner(
     private var approvalSequence = 0L
     private var redirectEpoch = 0L
     var state = DriveState(DriveMode.YOU_ARE_DRIVING)
-        private set
+        private set(next) {
+            val previous = field.mode
+            field = next
+            if (next.mode != previous) browser.onDriveModeChanged(next.mode)
+        }
 
     fun tabs(): List<DriveTab> = browser.tabs().map { it.copy(title = "") }
 
