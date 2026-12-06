@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fixture colour picker</title>
+<h1>Fixture colour picker</h1>
+<label>Choose fixture colour <input type="color" value="#336699" list="colours"></label>
+<datalist id="colours"><option value="#ff8800">Orange</option></datalist>
+<script>
+  document.querySelector('input').addEventListener('change', event => {
+    document.title = event.target.value;
+  });
+</script>
