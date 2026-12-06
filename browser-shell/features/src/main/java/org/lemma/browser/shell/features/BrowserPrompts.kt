@@ -31,6 +31,7 @@ import org.mozilla.geckoview.GeckoSession.PromptDelegate.FilePrompt
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse
 import java.io.File
 import java.io.IOException
+import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -119,7 +120,9 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
                     parseTime(prompt.minValue.orEmpty().replace(' ', 'T').substringAfter('T')),
                     parseTime(prompt.maxValue.orEmpty().replace(' ', 'T').substringAfter('T')))
                 val datePrefix = date?.let { "${it}T" }.orEmpty()
-                showTime(request, initial, precision, bounds) { confirm(datePrefix + it) }
+                showTime(request, initial, precision, bounds, { chosen ->
+                    pickerTimeStepMatches(date, prompt.minValue, prompt.stepValue, chosen)
+                }) { confirm(datePrefix + it) }
             }
 
             if (prompt.type == DateTimePrompt.Type.TIME) {
@@ -203,6 +206,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
         initial: LocalTime,
         precision: PickerTimePrecision,
         bounds: PickerTimeBounds,
+        matchesStep: (LocalTime) -> Boolean,
         confirm: (String) -> Unit,
     ) {
         val picker = TimePicker(activity).apply {
@@ -213,7 +217,6 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
         val seconds = if (precision == PickerTimePrecision.MINUTES) null else timeField(R.string.browser_seconds, initial.second)
         val millis = if (precision == PickerTimePrecision.MILLIS) timeField(R.string.browser_milliseconds, initial.nano / 1_000_000) else null
         val rangeError = TextView(activity).apply {
-            setText(R.string.browser_time_out_of_range)
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             visibility = View.GONE
         }
@@ -249,7 +252,17 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
                 subSecond == null -> millis?.error = activity.getString(R.string.browser_milliseconds_invalid)
                 else -> {
                     val chosen = LocalTime.of(picker.hour, picker.minute, second, subSecond * 1_000_000)
-                    if (chosen in bounds) confirm(precision.format(chosen)) else rangeError.visibility = View.VISIBLE
+                    val error = when {
+                        chosen !in bounds -> R.string.browser_time_out_of_range
+                        !matchesStep(chosen) -> R.string.browser_time_off_step
+                        else -> null
+                    }
+                    if (error == null) {
+                        confirm(precision.format(chosen))
+                    } else {
+                        rangeError.setText(error)
+                        rangeError.visibility = View.VISIBLE
+                    }
                 }
             }
         }
@@ -371,10 +384,25 @@ internal fun pickerTimeBounds(date: LocalDate?, minimum: String?, maximum: Strin
     fun limit(value: String?): LocalTime? {
         if (value == null) return null
         if (date == null) return parseTime(value)
-        val dateTime = try { LocalDateTime.parse(value.replace(' ', 'T')) } catch (_: DateTimeParseException) { return null }
-        return dateTime.takeIf { it.toLocalDate() == date }?.toLocalTime()
+        return parseDateTime(value)?.takeIf { it.toLocalDate() == date }?.toLocalTime()
     }
     return PickerTimeBounds(limit(minimum), limit(maximum), allowOvernight = date == null)
+}
+
+internal fun pickerTimeStepMatches(date: LocalDate?, minimum: String?, step: String?, time: LocalTime): Boolean {
+    if (step == "any" || minimum == null) return true
+    // GeckoView sends the live field value. Only a valid min identifies the HTML step base.
+    val offsetMillis = if (date == null) {
+        val anchor = parseTime(minimum) ?: return true
+        (time.toNanoOfDay() - anchor.toNanoOfDay()) / 1_000_000
+    } else {
+        val anchor = parseDateTime(minimum) ?: return true
+        val days = date.toEpochDay() - anchor.toLocalDate().toEpochDay()
+        days * 86_400_000 + (time.toNanoOfDay() - anchor.toLocalTime().toNanoOfDay()) / 1_000_000
+    }
+    val stepSeconds = step?.takeIf { it.length <= 32 }?.toBigDecimalOrNull()
+        ?.takeIf { it.signum() > 0 && it.scale() in -100..100 } ?: BigDecimal.valueOf(60)
+    return BigDecimal.valueOf(offsetMillis).remainder(stepSeconds.movePointRight(3)).signum() == 0
 }
 
 private fun pickerMime(raw: String): String? {
@@ -384,6 +412,9 @@ private fun pickerMime(raw: String): String? {
 }
 
 private fun parseTime(value: String) = try { LocalTime.parse(value) } catch (_: DateTimeParseException) { null }
+
+private fun parseDateTime(value: String) =
+    try { LocalDateTime.parse(value.replace(' ', 'T')) } catch (_: DateTimeParseException) { null }
 
 private fun pickerDate(value: String, type: Int): LocalDate? = try {
     when (type) {

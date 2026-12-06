@@ -14,6 +14,7 @@ import org.lemma.browser.shell.features.permissionsGranted
 import org.lemma.browser.shell.features.pickerDateBounds
 import org.lemma.browser.shell.features.pickerTimeBounds
 import org.lemma.browser.shell.features.pickerTimePrecision
+import org.lemma.browser.shell.features.pickerTimeStepMatches
 import org.lemma.browser.shell.features.safeFileName
 import org.w3c.dom.Element
 import java.io.File
@@ -97,5 +98,20 @@ class BrowserFeaturesTest {
         assertTrue(beforeHours in pickerTimeBounds(LocalDate.parse("2026-12-02"), min, max))
         assertTrue(afterHours in pickerTimeBounds(LocalDate.parse("2026-12-02"), min, max))
         assertFalse(afterHours in pickerTimeBounds(LocalDate.parse("2026-12-03"), min, max))
+    }
+
+    @Test fun timePickersCheckTheStepFromThePagesMinimum() {
+        assertTrue(pickerTimeStepMatches(null, "09:02", "900", LocalTime.parse("09:17")))
+        assertFalse(pickerTimeStepMatches(null, "09:02", "900", LocalTime.parse("09:07")))
+        assertTrue(pickerTimeStepMatches(null, "09:02", "any", LocalTime.parse("09:07")))
+        assertTrue(pickerTimeStepMatches(null, "09:00:00.125", "0.25", LocalTime.parse("09:00:00.375")))
+        assertFalse(pickerTimeStepMatches(null, "09:00:00.125", "0.25", LocalTime.parse("09:00:00.400")))
+    }
+
+    @Test fun datetimePickerStepsStayAnchoredAcrossMidnight() {
+        val day = LocalDate.parse("2026-12-02")
+        val minimum = "2026-12-01T21:00"
+        assertTrue(pickerTimeStepMatches(day, minimum, "18000", LocalTime.parse("02:00")))
+        assertFalse(pickerTimeStepMatches(day, minimum, "18000", LocalTime.parse("01:00")))
     }
 }

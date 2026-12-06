@@ -171,14 +171,21 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             enterAddress(activity, CATALOGUE + "b9-links.html");
             awaitManualTitle(activity, "Fixture downloads and app links");
 
+            var mailFilter = new IntentFilter(Intent.ACTION_VIEW);
+            mailFilter.addCategory(Intent.CATEGORY_BROWSABLE);
+            mailFilter.addDataScheme("mailto");
             Instrumentation.ActivityMonitor mail = getInstrumentation().addMonitor(
-                    new IntentFilter(Intent.ACTION_VIEW), new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null), true);
+                    mailFilter, new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null), true);
             try {
                 clickTabControl("Open fixture mail app link");
                 assertTrue(tabControl("Open another app?", false, 10_000));
                 assertEquals(0, mail.getHits());
                 clickTabControl("Cancel");
                 assertEquals(0, mail.getHits());
+                clickTabControl("Open fixture mail app link");
+                assertTrue(tabControl("Open another app?", false, 10_000));
+                clickTabControl("Open");
+                assertEquals(1, mail.getHits());
             } finally {
                 getInstrumentation().removeMonitor(mail);
             }
