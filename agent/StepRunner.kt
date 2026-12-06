@@ -133,11 +133,9 @@ class StepRunner(
         if (remember && held != null && reviewedSource == null && prepared.context.page.driveOrigin() in approval.sessionOrigins) {
             return false
         }
-        val target = if (reviewed != null) reviewed.target?.let { target ->
-            target.copy(displaySourceOrigin = reviewedSource,
-                displayAddress = heldDisplayAddress(reviewed, target.displayAddress, reviewedSource))
-        } else prepared.context.target
         try {
+            // The held presentation may have become private since the sheet opened.
+            val target = prepared.context.target.takeIf { held == null }
             publish(DriveState(DriveMode.DRIVING, activeTarget = target?.forDisplay()))
         } catch (failure: RuntimeException) {
             if (active === batch) runCatching { interrupt(DriveState(DriveMode.YOU_ARE_DRIVING), StepOutcome.BLOCKED) }

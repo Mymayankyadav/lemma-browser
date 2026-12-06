@@ -552,7 +552,8 @@ const lemmaPageInput = (() => {
     if (active.options.action !== 'type') root.addEventListener(eventType, event => {
       if (active.pointer === null || !event.isTrusted || !event.composedPath().includes(node)) return;
       if (requestClick && eventType === 'click' && !active.effect && active.releasedAt !== null) {
-        notify?.({ event: 'request-click', time: root.defaultView.performance.timeOrigin + event.timeStamp });
+        notify?.({ event: 'request-click', time: root.defaultView.performance.timeOrigin + event.timeStamp,
+          ref: active.options.ref, snapshot: active.options.snapshot });
       }
       active.effect = true;
     }, listen);

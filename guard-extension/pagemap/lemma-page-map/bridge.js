@@ -17,6 +17,31 @@ function ownsRequestHold(hold) {
     hold.document === document && hold.root === document.documentElement && document.lemmaInputBoundary?.captures() === true;
 }
 
+function matchesHeldTarget(hold, target) {
+  return target?.ref === hold.target.ref && target.snapshot === hold.target.snapshot;
+}
+
+async function beginRequestCrop(crop) {
+  const hold = requestHold;
+  if (!hold || hold.crop || hold.clicked || !matchesHeldTarget(hold, crop) || !ownsRequestHold(hold)) return null;
+  const plan = await lemmaPageCapture.begin(crop, hold.target.snapshot);
+  if (!plan) return null;
+  if (!ownsRequestHold(hold)) {
+    lemmaPageCapture.end(plan.id);
+    return null;
+  }
+  hold.crop = { id: plan.id, verified: false };
+  return plan;
+}
+
+function endCapture(id) {
+  const verified = lemmaPageCapture.end(id);
+  const hold = requestHold;
+  if (!hold?.crop || hold.crop.id !== id) return verified;
+  hold.crop.verified = verified && ownsRequestHold(hold);
+  return hold.crop.verified;
+}
+
 function reportOrigin(port, visible) {
   if (port && shown && lemmaNativePort === port) {
     port.postMessage({ event: 'origin-visibility', visible, document: location.href });
@@ -59,15 +84,18 @@ browser.runtime.onMessage.addListener((message, sender) => {
     if (phase === 'preview' && !hold.binding) hold.binding = binding;
     else if (phase === 'release' && hold.binding === binding && !hold.releaseChecked) hold.releaseChecked = true;
     else return undefined;
-    // Merge live values with those seen at arm, click and preview. Only the
-    // masks and source visibility can cross the content-script boundary.
-    if (!collectRequestSecrets(hold) || !pagePrivacy.safeUrl(url, null, hold.secrets) || !ownsRequestHold(hold)) return undefined;
+    // A new credential can be present in the previously captured pixels even
+    // when the outgoing fields are public. The capture used this read snapshot.
+    if (!hold.crop?.verified || !collectRequestSecrets(hold) ||
+        !lemmaPageMap.matchesReadSnapshot(hold.target.snapshot, [...hold.secrets]) ||
+        !pagePrivacy.safeUrl(url, null, hold.secrets) || !ownsRequestHold(hold)) return undefined;
     const matchesSecret = value => pagePrivacy.containsCredential(value, hold.secrets);
+    if (matchesSecret(hold.target.name)) return undefined;
     const masks = fields.map(([name, value, type]) => [
       matchesSecret(name), matchesSecret(value) || type === 'string' && matchesSecret(JSON.parse(value)),
     ]);
     const sourceVisible = Boolean(pagePrivacy.safeUrl(location.origin, null, hold.secrets));
-    return Promise.resolve({ requestId, phase, masks, sourceVisible });
+    return Promise.resolve({ requestId, phase, masks, sourceVisible, cropProof: hold.crop.id });
   } catch { return undefined; }
 });
 
@@ -94,14 +122,17 @@ function connectLemmaPage() {
       if (operation === 'read') data = await lemmaPageMap.read(options);
       else if (operation === 'read-validate') data = lemmaPageMap.validateRead(options.snapshot);
       else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
-      else if (operation === 'capture-begin') data = await lemmaPageCapture.begin(options.crop, options.readSnapshot);
-      else if (operation === 'capture-end') data = lemmaPageCapture.end(options.id);
+      else if (operation === 'capture-begin') data = options.requestCrop === true ? await beginRequestCrop(options.crop) :
+        await lemmaPageCapture.begin(options.crop, options.readSnapshot);
+      else if (operation === 'capture-end') data = endCapture(options.id);
       else if (operation === 'hold-request') {
-        const hold = { token: options.token, page: location.href, document, root: document.documentElement,
+        const target = options.target;
+        const hold = { token: options.token, target, page: location.href, document, root: document.documentElement,
           secrets: new Set(), clicked: false, expiresAt: Date.now() + requestHoldTimeout };
         forgetRequestHold();
         requestHold = hold;
-        data = ownsRequestHold(hold) && collectRequestSecrets(hold);
+        data = typeof target?.name === 'string' && target.name.length <= 160 &&
+          Boolean(lemmaPageMap.currentTarget(target.ref, target.snapshot)) && ownsRequestHold(hold) && collectRequestSecrets(hold);
         if (data) {
           hold.timer = setTimeout(() => forgetRequestHold(hold), requestHoldTimeout);
           data = await browser.runtime.sendMessage({ type: 'lemma-hold-request', token: hold.token, page: hold.page });
@@ -115,7 +146,8 @@ function connectLemmaPage() {
         } else data = lemmaPageInput.handle(operation, options, event => {
           if (!shown || lemmaNativePort !== port) return;
           if (event.event === 'request-click') {
-            if (!hold || hold.clicked || !ownsRequestHold(hold) || !collectRequestSecrets(hold)) return;
+            if (!hold?.crop?.verified || hold.clicked || !matchesHeldTarget(hold, event) ||
+                !ownsRequestHold(hold) || !collectRequestSecrets(hold)) return;
             hold.clicked = true;
             void browser.runtime.sendMessage({ type: 'lemma-request-click', token: hold.token, page: hold.page, time: event.time })
               .catch(() => {});

@@ -25,10 +25,11 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         expected: RequestEndpoint?,
         armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
     ): CompletionStage<RequestApprovalLease?> {
+        val target = context.target ?: return CompletableFuture.completedFuture(null)
         extension.setMessageDelegate(this, APP)
         val binding = Binding(UUID.randomUUID().toString(), context, network, allowsUri, expected, armRedirect)
         waiting[binding.token] = binding
-        return mapper.holdRequest(binding.token).handle { ready, _ ->
+        return mapper.holdRequest(binding.token, target).handle { ready, _ ->
             if (ready == true && binding.port != null) binding.lease
             else {
                 binding.lease.cancel()
@@ -116,7 +117,9 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                     val fields = fields(message, "fields")
                     val maskedQuery = fields(message, "queryFields")
                     val sourceVisible = message.opt("sourceVisible") as? Boolean
+                    val cropProof = message.opt("cropProof") as? String
                     if (id.length !in 1..128 || requestId != null || url == null || fields == null || sourceVisible == null ||
+                        cropProof == null || !lease.matchesPreviewCrop(cropProof) ||
                         (message.has("queryFields") && maskedQuery == null) ||
                         !runCatching { allowsUri(url) }.getOrDefault(false)
                     ) {
@@ -126,7 +129,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                     requestId = id
                     // The held message follows the content script's safeUrl check of the actual locator.
                     val displayAddress = uri(url.toASCIIString().substringBefore('?').substringBefore('#').take(240))
-                    lease.hold(context.tabId, message.optString("method"), url, fields, maskedQuery, displayAddress, sourceVisible)
+                    lease.hold(context.tabId, message.optString("method"), url, fields, maskedQuery, displayAddress, sourceVisible, cropProof)
                         .whenComplete { allow, _ ->
                             post(JSONObject().put("type", "decision").put("requestId", id).put("allow", allow == true))
                             if (allow != true) lease.cancel()
@@ -135,7 +138,10 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                 "release-screened" -> {
                     if (requestId == null || id != requestId) return
                     val sourceVisible = message.opt("sourceVisible") as? Boolean
-                    if (sourceVisible != null && lease.recordReleaseSource(sourceVisible)) releaseScreened = true
+                    val cropProof = message.opt("cropProof") as? String
+                    if (sourceVisible != null && cropProof != null && lease.matchesPreviewCrop(cropProof) &&
+                        lease.recordReleaseSource(sourceVisible)
+                    ) releaseScreened = true
                 }
                 "delivered" -> {
                     if (requestId != null && id == requestId) receiveReceipt(true)

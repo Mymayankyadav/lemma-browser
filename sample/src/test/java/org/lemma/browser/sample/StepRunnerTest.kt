@@ -509,6 +509,7 @@ class StepRunnerTest {
 
                 clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS)
                 live = liveAtDecision
+                val statesBeforeDecision = states.size
                 if (consentVisible && liveAtDecision) {
                     assertTrue(runner.decide(approval.id, ApprovalChoice.ALLOW_FOR_SESSION))
                 } else {
@@ -519,12 +520,53 @@ class StepRunnerTest {
                 assertEquals(destination, reviewed.last().destination)
                 assertEquals(StepOutcome.APPLIED, result.get(1, TimeUnit.SECONDS).single().outcome)
                 val publicAtDecision = publicSource.takeIf { liveAtDecision }
-                val active = states.last { it.activeTarget != null }.activeTarget
-                assertEquals(publicAtDecision, active?.displaySourceOrigin)
-                assertEquals(destination.takeIf { publicAtDecision != null || destination == crossOrigin }, active?.displayAddress)
+                assertTrue(states.drop(statesBeforeDecision).all { it.activeTarget == null })
                 assertEquals(publicAtDecision, audit.single().origin)
             }
         }
+    }
+
+    @Test fun onlyTheBoundCropCanOpenAHeldApprovalAndTheCaptionIsNotRepublishedOnAllow() {
+        val browser = Browser()
+        val click = browser.form("post")
+        val destination = checkNotNull(browser.target?.destination)
+        val clock = Clock()
+        val audit = mutableListOf<DriveAuditEvent>()
+        val states = mutableListOf<DriveState>()
+        val receipt = CompletableFuture<Boolean>()
+        val network = object : GuardLease {
+            override fun finish() = receipt
+            override fun cancel() = Unit
+        }
+        lateinit var lease: RequestApprovalLease
+        val runner = StepRunner(browser, { StepPermission.Ask() }, { context ->
+            lease = RequestApprovalLease(context, network, delivery = receipt)
+            CompletableFuture.completedFuture(lease)
+        }, audit::add, clock, onState = { states.add(it) })
+        assertTrue(runner.giveBack())
+        val result = runner.run(listOf(click))
+        val proof = "111-222-333-444"
+        assertTrue(lease.bindPreviewCrop(proof))
+        assertFalse(lease.bindPreviewCrop("555-666-777-888"))
+        val fields = listOf(RequestField("query", "fiction"))
+        for (wrong in listOf(null, "555-666-777-888")) {
+            assertFalse(lease.hold("t1", "POST", destination, fields, cropProof = wrong).toCompletableFuture()
+                .get(1, TimeUnit.SECONDS))
+            assertTrue(states.none { it.approval != null })
+        }
+        val held = lease.hold("t1", "POST", destination, fields, cropProof = proof).toCompletableFuture()
+        val approval = checkNotNull(runner.state.approval)
+        assertEquals("Search catalogue", approval.target?.name)
+        assertEquals(listOf(PreviewField("query", "fiction", false)), approval.target?.fields)
+        val statesBeforeDecision = states.size
+        clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS)
+        assertTrue(runner.decide(approval.id, ApprovalChoice.ALLOW_ONCE))
+        assertTrue(held.get(1, TimeUnit.SECONDS))
+        assertTrue(states.drop(statesBeforeDecision).all { it.activeTarget == null })
+        assertFalse(result.isDone)
+        receipt.complete(true)
+        assertEquals(StepOutcome.APPLIED, result.get(1, TimeUnit.SECONDS).single().outcome)
+        assertEquals(StepOutcome.APPLIED, audit.single().outcome)
     }
 
     @Test fun releaseSourceVisibilityControlsAuditAndRememberedConsent() {

@@ -41,10 +41,22 @@ class RequestApprovalLease(
     private var retired = false
     private var request: HeldRequest? = null
     private var releaseHidesSource = false
+    private var previewCrop: String? = null
     internal val submission = CompletableFuture<HeldRequest?>()
     internal val transportClosed = CompletableFuture<Unit>()
 
     internal fun hasVisibleSource(): Boolean = synchronized(lock) { request?.sourceVisible == true && !releaseHidesSource }
+
+    /** Bind the image after the browser adapter has verified its capture. */
+    fun bindPreviewCrop(proof: String): Boolean = synchronized(lock) {
+        if (!begun || retired || request != null || previewCrop != null || proof.isBlank()) return@synchronized false
+        previewCrop = proof
+        true
+    }
+
+    internal fun matchesPreviewCrop(proof: String): Boolean = synchronized(lock) { !retired && previewCrop == proof }
+
+    internal fun canDisplayPreviewCrop(): Boolean = synchronized(lock) { !retired && previewCrop != null && request != null }
 
     /** Report the original document's source visibility before sending the permitted request. */
     fun recordReleaseSource(visible: Boolean): Boolean = synchronized(lock) {
@@ -83,6 +95,7 @@ class RequestApprovalLease(
         maskedQuery: List<RequestField>? = null,
         displayAddress: URI? = null,
         sourceVisible: Boolean = false,
+        cropProof: String? = null,
     ): CompletionStage<Boolean> {
         val target = context.target ?: return blocked()
         val planned = endpoint?.uri ?: context.destination ?: return blocked()
@@ -120,7 +133,7 @@ class RequestApprovalLease(
         }
         val candidate = HeldRequest(destination, displayAddress, method, preview, containsCredentials, sourceVisible)
         synchronized(lock) {
-            if (!begun || retired || request != null) return blocked()
+            if (!begun || retired || request != null || previewCrop != cropProof) return blocked()
             request = candidate
         }
         submission.complete(candidate)

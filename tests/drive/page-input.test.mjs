@@ -7,9 +7,13 @@ import { runInNewContext } from 'node:vm';
 import { fixtureBrowser } from '../browser-fixture.mjs';
 
 const root = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
-const scripts = await Promise.all(['input-boundary.js', 'privacy.js', 'page-map.js', 'page-input.js'].map(
-  file => readFile(new URL(file, root), 'utf8'),
-));
+const scripts = [
+  // The CDP fixture does not have Gecko's add-on DOM accessor.
+  `Object.defineProperty(Element.prototype, 'openOrClosedShadowRoot', { get() { return this.shadowRoot; } });`,
+  ...await Promise.all(['input-boundary.js', 'privacy.js', 'page-map.js', 'page-input.js'].map(
+    file => readFile(new URL(file, root), 'utf8'),
+  )),
+];
 const html = await readFile(new URL('../../testing/fixtures/bf2-input.html', import.meta.url), 'utf8');
 
 test('a tab input lease locks the live frame set and keeps new documents locked until release', async () => {
@@ -56,10 +60,7 @@ test('a tab input lease locks the live frame set and keeps new documents locked 
 });
 
 test('input proofs reject stale and sensitive targets and distinguish actual browser input from script effects', { timeout: 30_000 }, async t => {
-  const browser = await fixtureBrowser(t, { '/': html }, [...scripts, `
-    const editorEvents = [];
-    globalThis.browser = { dom: { openOrClosedShadowRoot: element => element.shadowRoot } };
-  `]);
+  const browser = await fixtureBrowser(t, { '/': html }, [...scripts, 'const editorEvents = [];']);
   await browser.load('/');
   const call = (operation, options) => browser.evaluate(
     `lemmaPageInput.handle(${JSON.stringify(operation)},${JSON.stringify(options)}, e => editorEvents.push(e))`, true,
@@ -410,6 +411,62 @@ test('form preparation masks an entire card-pattern field and hands it to the ow
     { name: 'shelf-123456', value: 'fiction', masked: false },
     { name: '••••', value: '••••', masked: true },
     { name: 'reference', value: '••••', masked: true },
+  ]);
+});
+
+test('known grouped codes are masked in maps, capture, typing and form previews', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><title>Catalogue 381-642</title>
+      <input id="code" autocomplete="one-time-code" value="381642" hidden>
+      <p id="hint">Catalogue code 381&#8239;642</p><p id="ordinary">Shelf number 381-643</p>
+      <button aria-labelledby="hint">Details</button>
+      <input aria-label="Shelf search" autocomplete="section-381-642 off">
+      <input aria-label="Public reference" autocomplete="section-381-643 off">
+      <form action="/submit" method="post">
+        <input type="hidden" name="note" value="381-642">
+        <input type="hidden" name="381–642" value="catalogue">
+        <input type="hidden" name="order" value="381-643">
+        <button>Review fields</button>
+      </form>`,
+  }, [...scripts, 'globalThis.browser = { dom: { openOrClosedShadowRoot: element => element.shadowRoot } };']);
+  await browser.load('/');
+  const read = scope => browser.evaluate(`lemmaPageMap.read({scope:${JSON.stringify(scope)}})`, true);
+  const map = await read('page');
+  for (const snapshot of [map, await read('viewport')]) {
+    assert.equal(snapshot.title, 'Catalogue ••••');
+    assert.doesNotMatch(JSON.stringify(snapshot.elements), /381[ \u202f–-]642/);
+    assert.ok(snapshot.elements.some(entry => entry.role === 'button' && entry.name === '••••'));
+    assert.ok(snapshot.elements.some(entry => entry.role === 'text' && entry.name === 'Shelf number 381-643'));
+    assert.equal(snapshot.elements.find(entry => entry.name === 'Shelf search').autocomplete, 'off');
+    assert.equal(snapshot.elements.find(entry => entry.name === 'Public reference').autocomplete, 'section-381-643 off');
+  }
+  const covered = await browser.evaluate(`(() => {
+    const plan = lemmaPageMap.screenshotMask();
+    if (!plan) return null;
+    const covers = id => {
+      const range = document.createRange();
+      range.selectNodeContents(document.getElementById(id));
+      const rect = range.getBoundingClientRect();
+      return plan.rectangles.some(([left, top, right, bottom]) =>
+        left <= rect.left && top <= rect.top && right >= rect.right && bottom >= rect.bottom);
+    };
+    return [covers('hint'), covers('ordinary')];
+  })()`, true);
+  assert.deepEqual(covered, [true, false]);
+
+  const prepare = (name, action, options = {}) => browser.evaluate(`lemmaPageInput.handle('input-prepare',
+    ${JSON.stringify({ action, snapshot: map.id, ref: map.elements.find(entry => entry.name === name).ref, ...options })})`, true);
+  const privateText = await prepare('Shelf search', 'type', { text: '381\u202f642' });
+  assert.equal(privateText.sensitive, true);
+  assert.equal(privateText.eligible, false);
+  assert.equal((await prepare('Shelf search', 'type', { text: '381-643' })).eligible, true);
+  const form = await prepare('Review fields', 'click');
+  assert.equal(form.sensitive, true);
+  assert.equal(form.eligible, false);
+  assert.deepEqual(form.form.fields, [
+    { name: 'note', value: '••••', masked: true },
+    { name: '••••', value: '••••', masked: true },
+    { name: 'order', value: '381-643', masked: false },
   ]);
 });
 

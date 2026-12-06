@@ -77,7 +77,7 @@ class GeckoDriveBrowser(
 
     private inner class Opening(val tab: Tab, val previous: Tab)
 
-    private data class FormCrop(val tabId: String, val target: ElementRef, val bitmap: Bitmap)
+    private data class FormCrop(val tabId: String, val target: ElementRef, val request: RequestApprovalLease, val bitmap: Bitmap)
     private data class StagedRequest(val step: Prepared, val lease: RequestApprovalLease)
     private class ElementOperation(val cancel: () -> Unit)
 
@@ -170,8 +170,9 @@ class GeckoDriveBrowser(
     fun crop(target: StepTarget): CompletableFuture<Bitmap?> {
         val tab = tabs[activeId] ?: return done(null)
         if (!isAvailable()) return done(null)
-        formCrop?.takeIf { it.tabId == tab.id && it.target == target.ref }?.let {
-            return done(it.bitmap.copy(Bitmap.Config.ARGB_8888, false))
+        if (target.requestMethod != null) {
+            val crop = formCrop?.takeIf { it.tabId == tab.id && it.target == target.ref && it.request.canDisplayPreviewCrop() }
+            return done(crop?.bitmap?.copy(Bitmap.Config.ARGB_8888, false))
         }
         return findTarget(tab, target.ref).thenCompose { geometry ->
             val rect = geometry?.let(::readRect)
@@ -327,14 +328,15 @@ class GeckoDriveBrowser(
             }
             else -> {
                 val target = prepared.context.target
-                if (stagedRequest?.step !== prepared || target == null) elementInput(prepared, ::beforeDispatch, stillAuthorized)
-                else crop(target).thenCompose { bitmap ->
+                val request = stagedRequest?.takeIf { it.step === prepared }?.lease
+                if (request == null || target == null) elementInput(prepared, ::beforeDispatch, stillAuthorized)
+                else tab.mapper.crop(view, target.ref, target.rect, request).thenCompose { bitmap ->
                     if (bitmap == null || !beforeDispatch()) {
                         bitmap?.recycle()
                         done(false)
                     } else {
                         // The old document can become unavailable as soon as Gecko stages the request.
-                        formCrop = FormCrop(tab.id, target.ref, bitmap)
+                        formCrop = FormCrop(tab.id, target.ref, request, bitmap)
                         elementInput(prepared, ::beforeDispatch, stillAuthorized)
                     }
                 }

@@ -79,13 +79,14 @@ function installOwnedRequestHold(api) {
           page: session.page, requestId: request.id, url: request.url, fields: request.screenFields }, { frameId: 0 }),
         new Promise(resolve => { timer = setTimeout(resolve, screenTimeout); }),
       ]);
-      const { requestId, masks, sourceVisible } = screening ?? {};
+      const { requestId, masks, sourceVisible, cropProof } = screening ?? {};
       if (!stillHeld(request) || Date.now() >= expiresAt || requestId !== request.id || screening?.phase !== phase ||
+          typeof cropProof !== 'string' || !/^[0-9-]{7,43}$/.test(cropProof) ||
           typeof sourceVisible !== 'boolean' || !Array.isArray(masks) || masks.length !== request.screenFields.length ||
           masks.some(pair => !Array.isArray(pair) || pair.length !== 2 || pair.some(value => typeof value !== 'boolean'))) {
         return null;
       }
-      return { masks, sourceVisible, expiresAt };
+      return { masks, sourceVisible, cropProof, expiresAt };
     } finally {
       clearTimeout(timer);
     }
@@ -107,18 +108,19 @@ function installOwnedRequestHold(api) {
         close(session);
         return;
       }
-      const { masks, sourceVisible } = screening;
+      const { masks, sourceVisible, cropProof } = screening;
       const masked = fields.map(([name, value, type], index) => {
         const [maskName, maskValue] = masks[index];
         return maskName || maskValue ? [maskName ? mask : name, mask, type, true] : [name, value, type];
       });
       request.containsCredentials = masked.some(field => field[3] === true);
       request.sourceVisible = sourceVisible;
+      request.cropProof = cropProof;
       const queryFields = masked.slice(0, query.length);
       const queryRedacted = queryFields.some(field => field[3] === true);
       if (queryRedacted) url.search = '';
       post(session, { type: 'held', requestId: request.id, url: queryRedacted ? url.href : request.url,
-        method: request.method, fields: masked.slice(query.length), sourceVisible, ...(queryRedacted && { queryFields }) });
+        method: request.method, fields: masked.slice(query.length), sourceVisible, cropProof, ...(queryRedacted && { queryFields }) });
     } catch {
       close(session);
     }
@@ -129,13 +131,13 @@ function installOwnedRequestHold(api) {
     request.releaseChecking = true;
     try {
       const screening = await screen(request, 'release');
-      if (!screening || Date.now() >= screening.expiresAt || !stillHeld(request) ||
+      if (!screening || screening.cropProof !== request.cropProof || Date.now() >= screening.expiresAt || !stillHeld(request) ||
           screening.masks.some(([name, value]) => name || value)) {
         close(session);
         return;
       }
       post(session, { type: 'release-screened', requestId: request.id,
-        sourceVisible: request.sourceVisible && screening.sourceVisible });
+        sourceVisible: request.sourceVisible && screening.sourceVisible, cropProof: screening.cropProof });
       if (!stillHeld(request) || Date.now() >= screening.expiresAt) {
         close(session);
         return;

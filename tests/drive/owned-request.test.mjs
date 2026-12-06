@@ -6,6 +6,7 @@ import test from 'node:test';
 const source = await readFile(new URL('../../guard-extension/pagemap/lemma-page-map/owned-request.js', import.meta.url), 'utf8');
 const page = 'http://127.0.0.1:8765/bf2-approval.html';
 const token = '11111111-1111-4111-8111-111111111111';
+const cropProof = '111-222-333-444';
 
 function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, false]), sourceVisible: true })) {
   let now = 10_000;
@@ -38,7 +39,7 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
       assert.equal(message.type, 'lemma-mask-held');
       screeningMessages.push(message);
       const proof = await screenFields(message.fields, message);
-      return proof && { requestId: message.requestId, phase: message.phase, ...proof };
+      return proof && { requestId: message.requestId, phase: message.phase, cropProof, ...proof };
     } },
     webRequest: { onBeforeRequest: event('before'), onBeforeSendHeaders: event('headers'), onBeforeRedirect: event('redirect'),
       onHeadersReceived: event('response'), onCompleted: event('completed'), onErrorOccurred: event('error') },
@@ -110,7 +111,7 @@ test('the owned listener passes assembled write fields to one approval and settl
   click(clickedAt + 0.5);
   assert.deepEqual(await pending, { cancel: true });
   assert.deepEqual(await preview(), { type: 'held', requestId: details.requestId, url: details.url, method: 'POST',
-    fields: [['item', '"lab=book"', 'string'], ['quantity', '2', 'number']], sourceVisible: true });
+    fields: [['item', '"lab=book"', 'string'], ['quantity', '2', 'number']], sourceVisible: true, cropProof });
   events.reply({ type: 'decision', requestId: 'another-request', allow: true });
   await Promise.resolve();
   assert.equal(released, false);
@@ -163,7 +164,7 @@ test('release source visibility is reported before the same request can receive 
   assert.equal(screeningMessages.length, 2);
   assert.deepEqual(latest, { ...original, phase: 'release' });
   assert.deepEqual(latest.fields[0], ['sort', 'price', 'form']);
-  assert.deepEqual(releaseReports, [{ type: 'release-screened', requestId: details.requestId, sourceVisible: false }]);
+  assert.deepEqual(releaseReports, [{ type: 'release-screened', requestId: details.requestId, sourceVisible: false, cropProof }]);
   assert.equal(cleared.length, 1);
   events.response({ ...details, statusCode: 200 });
   assert.deepEqual(sent, [{ type: 'delivered', requestId: details.requestId }]);
@@ -197,6 +198,27 @@ test('missing, mismatched, expired or canceled release screening cannot send a h
     events.response({ ...details, statusCode: 200 });
     assert.deepEqual(releaseReports, [], failure);
     assert.deepEqual(sent, [], failure);
+  }
+});
+
+test('held previews require a crop proof and release requires the same proof', async t => {
+  for (const previewProof of [false, true]) {
+    const { request, arm, dispatch, click, preview, events, sent, releaseReports } = fixture(t,
+      (fields, message) => ({ masks: fields.map(() => [false, false]), sourceVisible: true,
+        cropProof: message.phase === 'preview' ? (previewProof ? cropProof : undefined) : '999-888-777-666' }));
+    await arm();
+    dispatch();
+    click();
+    const details = request();
+    assert.equal(events.before(details), undefined);
+    const held = events.headers(details);
+    if (previewProof) {
+      assert.equal((await preview()).cropProof, cropProof);
+      events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+    }
+    assert.deepEqual(await held, { cancel: true });
+    assert.deepEqual(sent, []);
+    assert.deepEqual(releaseReports, []);
   }
 });
 
@@ -239,7 +261,7 @@ test('an approved GET form records final headers before a delayed or interrupted
     assert.equal(events.before(details), undefined);
     const held = events.headers(details);
     assert.deepEqual(await preview(), { type: 'held', requestId: details.requestId,
-      url: details.url, method: 'GET', fields: [], sourceVisible: true });
+      url: details.url, method: 'GET', fields: [], sourceVisible: true, cropProof });
     events.response({ ...details, statusCode });
     assert.deepEqual(sent, []);
     events.reply({ type: 'decision', requestId: details.requestId, allow: true });
@@ -475,7 +497,7 @@ test('known credentials in an assembled body and query are masked and cannot be 
   assert.equal(events.before(details), undefined);
   const held = events.headers(details);
   assert.deepEqual(await preview(), { type: 'held', requestId: details.requestId, url: endpoint, method: 'POST',
-    queryFields: [['item', '••••', 'form', true]], fields: [['note', '••••', 'string', true]], sourceVisible: true });
+    queryFields: [['item', '••••', 'form', true]], fields: [['note', '••••', 'string', true]], sourceVisible: true, cropProof });
   events.reply({ type: 'decision', requestId: details.requestId, allow: true });
   assert.deepEqual(await held, { cancel: true });
 });
@@ -495,7 +517,7 @@ test('a private GET parameter name stays out of the native URL and denies releas
   assert.equal(events.before(details), undefined);
   const held = events.headers(details);
   assert.deepEqual(await preview(), { type: 'held', requestId: details.requestId, url: endpoint, method: 'GET', fields: [],
-    queryFields: [['••••', '••••', 'form', true], ['sort', 'price', 'form']], sourceVisible: true });
+    queryFields: [['••••', '••••', 'form', true], ['sort', 'price', 'form']], sourceVisible: true, cropProof });
   events.reply({ type: 'decision', requestId: details.requestId, allow: true });
   assert.deepEqual(await held, { cancel: true });
 });
@@ -512,7 +534,7 @@ test('a private source travels with the screened fields of a public destination'
   assert.equal(events.before(details), undefined);
   const held = events.headers(details);
   assert.deepEqual(await preview(), { type: 'held', requestId: details.requestId, url: endpoint, method: 'POST',
-    fields: [['item', '"lab=book"', 'string'], ['quantity', '2', 'number']], sourceVisible: false });
+    fields: [['item', '"lab=book"', 'string'], ['quantity', '2', 'number']], sourceVisible: false, cropProof });
   events.reply({ type: 'decision', requestId: details.requestId, allow: true });
   assert.deepEqual(await held, { cancel: false });
   events.completed({ ...details, statusCode: 200 });
