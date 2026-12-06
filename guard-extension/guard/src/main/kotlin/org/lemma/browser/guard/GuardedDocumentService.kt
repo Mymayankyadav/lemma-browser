@@ -18,8 +18,9 @@ import java.io.File
 import org.json.JSONObject
 import org.lemma.browser.core.BrowserProfile
 import org.lemma.browser.core.strictTrackingSettings
-import org.lemma.browser.lookups.isDedicatedRecipeProcess
 import org.lemma.browser.lookups.MAX_RECIPE_RESULT_CHARS
+import org.lemma.browser.lookups.isDedicatedRecipeProcess
+import org.lemma.browser.lookups.isRecipeDocumentUrl
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -55,7 +56,7 @@ class GuardedDocumentService : Service() {
         try {
             val profile = BrowserProfile.lookup(data.getString("profile").orEmpty())
             val uri = data.getString("document").orEmpty()
-            require(networkOrigin(uri, setOf("https")) != null)
+            require(isRecipeDocumentUrl(uri))
             val extraction = data.getString("extraction").orEmpty()
             require(extraction.length in 2..4096)
             val config = JSONObject(extraction).put("type", "read")

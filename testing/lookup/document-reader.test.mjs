@@ -53,6 +53,10 @@ async function readFixtures() {
     { first: article, config: { publicReadability: true, readySelector: '#never-present', timeoutMs: 50 } },
     { repeatedRow: fullRow,
       config: { rowSelector: 'article', fields: linkFields, maxRows: 20, timeoutMs: 1000 } },
+    {
+      first: article.replace('<main>', '<article hidden>Print preview</article><main>'),
+      config: { publicReadability: true, timeoutMs: 1000 },
+    },
   ];
   // Feed HTML to the same parser in two chunks. Only the fixture harness can deliver
   // the second chunk; the page's inline script remains subject to the guard's CSP.
@@ -137,4 +141,12 @@ test('the reader returns eight full-length links per row at the 20-row recipe li
     const expectedFields = Object.fromEntries(Array.from({ length: 8 }, (_, index) => ['link_' + index, true]));
     for (const row of result.rows) assert.deepEqual(row, expectedFields);
     assert.ok(result.serializedLength > 65_536);
+  });
+
+test('public readability finds the visible article after a hidden landmark',
+  { skip: !browserAvailable && 'Chromium is unavailable' }, async () => {
+    const [, , , , result] = await fixtures();
+    assert.deepEqual(result, {
+      type: 'result', rows: [], publicText: 'Reading room The catalogue is available on weekdays.',
+    });
   });
