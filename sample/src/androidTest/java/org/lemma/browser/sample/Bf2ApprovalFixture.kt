@@ -10,6 +10,7 @@ import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
@@ -67,11 +68,11 @@ internal object Bf2ApprovalFixture {
             check(chrome.control("Take over browsing").createAccessibilityNodeInfo().isClickable)
             check(chrome.control("Stop Claude's drive session").createAccessibilityNodeInfo().isClickable)
             val badge = chrome.tabBadge(DriveTab("t2", "Fixture tab", openedByChat = true, selected = false))
-            check((badge as TextView).text.toString() == "C")
-            check(badge.createAccessibilityNodeInfo().contentDescription.toString() == "Claude’s tab")
-            check(chrome.tabBadge(DriveTab("t1", "Owner tab", false, false)).visibility == View.GONE)
-            chrome.setTabTray(View(activity))
+            chrome.setTabTray(LinearLayout(activity).apply { addView(badge) })
             screenshotHas(chrome, palette.trustAiSubtle, palette.trustAi)
+            check((badge as TextView).text.toString() == "C")
+            check(badge.createAccessibilityNodeInfo().contentDescription?.toString() == "Claude’s tab")
+            check(chrome.tabBadge(DriveTab("t1", "Owner tab", false, false)).visibility == View.GONE)
             check(chrome.accessible("Drive session, Claude is driving") != null)
             chrome.setTabTray(null)
 
@@ -309,8 +310,10 @@ internal object Bf2ApprovalFixture {
 
     private fun screenshotHas(root: View, vararg colors: Long, widthDp: Int = 390, heightDp: Int = 844): IntArray {
         val density = root.resources.displayMetrics.density
-        val width = (widthDp * density).roundToInt()
-        val height = (heightDp * density).roundToInt()
+        // Accessibility clips to the attached window even when drawing to a larger bitmap.
+        val windowContent = root.parent as View
+        val width = minOf((widthDp * density).roundToInt(), windowContent.width)
+        val height = minOf((heightDp * density).roundToInt(), windowContent.height)
         root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
         root.layout(0, 0, width, height)
@@ -340,7 +343,7 @@ internal object Bf2ApprovalFixture {
         descendants().filterIsInstance<TextView>().firstOrNull { it.text.toString() == value }
 
     private fun View.control(label: String): Button =
-        descendants().filterIsInstance<Button>().first { it.contentDescription.toString() == label }
+        descendants().filterIsInstance<Button>().first { it.contentDescription?.toString() == label }
 
     internal fun approvalStop(chrome: DriveChrome): Button = chrome.descendants().filterIsInstance<Button>().single { button ->
         button.contentDescription == "Stop Claude's drive session" && button.isImportantForAccessibility &&
@@ -350,7 +353,7 @@ internal object Bf2ApprovalFixture {
     }
 
     private fun View.accessible(label: String): View? =
-        descendants().firstOrNull { it.createAccessibilityNodeInfo().contentDescription.toString() == label }
+        descendants().firstOrNull { it.createAccessibilityNodeInfo().contentDescription?.toString() == label }
 
     private class Clock : DriveScheduler {
         private data class Task(val at: Long, val action: () -> Unit)

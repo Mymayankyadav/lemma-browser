@@ -1,11 +1,34 @@
 # BF2 · Page maps, step runner and driving
 
-Task: BF2 · Agent: chat-731482#q9mv (earlier rounds); final round chat-482917#k3m9
+Task: BF2 · Agent: chat-683147#v8qk (6 December CI repair)
+
+## CI repair after `32a88cc`
+
+The failing emulator run found “Send approved fixture” in the page map and
+reached the first click. Both that click and the Drive viewport read need a
+redacted capture. Even an otherwise empty capture sends a witness rectangle.
+GeckoView 145's native dispatcher rejects arrays of arrays, so it could not
+deliver the rectangles or the held request's field tuples to Android. Both
+extension ports now send JSON text. Android decodes it before checking the
+document, witness pixels, field types and request identity.
+[CI run](https://github.com/Mymayankyadav/lemma-browser/actions/runs/47689701803/job/146209198856)
+· [GeckoView array conversion](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_145_0_2_RELEASE/widget/android/jni/GeckoBundleUtils.cpp#L189-L203).
+
+On the Drive fixture, Gecko also generates option-group captions with
+`::before`. Capture temporarily suppresses these labels and verifies the
+resulting paint. Firefox 145.0.2 mapped and prepared both named click targets
+with the original glyph checks.
+
+The CI report traced both theme crashes to a null accessibility description on
+a layout container. The fixture now looks up exact labels through unlabeled
+ancestors, attaches the tab badge before inspecting its node and keeps the
+normal and compact layouts inside the activity window so Stop is visible to
+accessibility.
 
 This continues PR #11 on `task/BF2-page-maps-step-runner-driving`. The bundle
-contains B12, B14 and B15 in that order; there is no member PR. This continuation
-implements Control's 6 December 2026 09:35 UTC direction, closes the B14
-document-lifecycle gap and fixes the blocking findings from fresh self-review.
+contains B12, B14 and B15 in that order. Earlier rounds implemented Control's
+6 December 2026 09:35 UTC direction, closed the B14 document-lifecycle gap
+and fixed the blocking findings from fresh self-review.
 
 ## Status
 
@@ -156,6 +179,22 @@ Workspace screens remain outside scope. [Member evidence](B15.md).
 
 ## Tests run
 
+### 6 December, 19:47 UTC CI repair
+
+| Check | Result |
+| --- | --- |
+| API 35 `:sample:connectedDebugAndroidTest` | Device tests not runnable here (no KVM). The four instrumented cases await CI. The failed head's archived XML identifies the first held click, the null screenshot and both accessibility stack traces. |
+| Exact Warm Paper and Warm Graphite screenshot and TalkBack fixture bodies | Both passed in an isolated API 35 Robolectric activity with native graphics, including the compact Stop, palette pixels, tab badge, spoken labels and actions. |
+| Native port decoder and pixel witness | An API 35 Robolectric check round-tripped the JSON text through GeckoBundle and the production decoder. The mask rejected a bitmap with one incorrect covered pixel. The held-field type and masking flag survived the round trip. |
+| Firefox 145.0.2 on the two CI fixture pages | The full capture painted the password and grouped select in the witness color, preserved the public green swatch and restored the original pixels. The approval crop passed its witness check. A trusted click held the original POST until Allow and delivered the exact typed JSON fields through the test port. |
+| Gradle 8.13 with strict verification | `:testing:check`, debug library, sample and instrumentation assembly, `:sample:testDebugUnitTest` (62 tests) and both debug lint tasks passed. |
+| `node --test --test-concurrency=1 tests/pagemap/*.test.mjs tests/drive/*.test.mjs` | Chromium 156 passed 102 of 107 on both the starting head and the repair. The same five failures are recorded under Known gaps. |
+| `python3 tests/drive/gecko-editor.test.py` | Firefox passed 19 of 20, including the new select-label capture regression. The known-credential case selects the “Plain editor” text entry and reports the same three errors on both heads. |
+| Gate, merge, B4 guard, network guard and lookup Node suites | 77 passed. |
+| Arm64 release and APK budget | Passed. The APK measured 217,237,069 bytes against a budget of 238,261,788 bytes. |
+
+### Earlier final review round
+
 Final round (head after the 15:21 UTC corrections; Chromium is the Playwright
 build `/opt/pw-browsers/chromium-1243`, Chrome for Testing 158.0.8127.88,
 passed as `CHROME_BIN`):
@@ -196,6 +235,9 @@ repository workflows are unchanged. The standalone Firefox and Chromium suites
 remain explicit local commands; they are not claimed to be present in `pr-gate`.
 
 ## Self-review
+
+The 19:47 UTC CI repair received one fresh independent review under H1–H4.
+It reported zero blocking findings.
 
 Round 1: a fresh GPT-6.2 Sol Max reviewer, who wrote none of the code, reviewed
 all 58 changed files at `ed0f1c97f89ced4e243dd0b3c609a6b23f511e9b` against
