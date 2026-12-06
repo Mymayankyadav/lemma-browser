@@ -194,7 +194,8 @@ const lemmaPageMap = (() => {
     if (start < 0) return bounds;
     range.setStart(node, start);
     range.setEnd(node, node.data.trimEnd().length);
-    return hiddenTextPaint(parent, range.getBoundingClientRect()) ? null : bounds;
+    const glyphs = range.getBoundingClientRect();
+    return hiddenTextPaint(parent, glyphs) ? null : glyphs;
   }
 
   function hiddenTextPaint(parent, bounds) {
@@ -265,8 +266,16 @@ const lemmaPageMap = (() => {
   function foregroundEffect(node, win) {
     for (let element = node; element; element = parentOf(element)) {
       const style = win.getComputedStyle(element);
-      if (style.opacity !== '1' || style.filter !== 'none' || style.mixBlendMode !== 'normal' || Number(style.zIndex) < 0 ||
+      if (pagePrivacy.masksText(style) || style.opacity !== '1' || style.filter !== 'none' || style.mixBlendMode !== 'normal' || Number(style.zIndex) < 0 ||
           style.maskImage && style.maskImage !== 'none' || parseFloat(style.webkitTextStrokeWidth) > 0) return true;
+      // A range can include glyphs drawn by a formatting pseudo of an
+      // ancestor. CSSOM provides its paint, but not its exact glyph range.
+      for (const kind of ['::first-line', '::first-letter']) {
+        const pseudo = win.getComputedStyle(element, kind);
+        if (pseudo.color !== style.color || pseudo.webkitTextFillColor !== style.webkitTextFillColor ||
+            pseudo.fontSize === '0px' || pagePrivacy.masksText(pseudo) || pseudo.backgroundImage !== 'none' ||
+            paintColor(pseudo.backgroundColor)?.alpha !== 0) return true;
+      }
     }
     return false;
   }
@@ -485,6 +494,23 @@ const lemmaPageMap = (() => {
         const clips = axis => axis === 'hidden' || axis === 'clip' || viewOnly && axis !== 'visible';
         if (!clips(style.overflowX) && !clips(style.overflowY)) continue;
         const clip = ancestor.getBoundingClientRect();
+        if (node.nodeType === Node.TEXT_NODE) {
+          const hardX = ['clip', 'hidden'].includes(style.overflowX);
+          const hardY = ['clip', 'hidden'].includes(style.overflowY);
+          if (hardX || hardY) {
+            const inner = innerBorderBox(style, [clip.left, clip.top, clip.right, clip.bottom]);
+            if (!inner) return null;
+            if (style.overflowClipMargin?.startsWith('content-box')) {
+              inner[0] += parseFloat(style.paddingLeft);
+              inner[1] += parseFloat(style.paddingTop);
+              inner[2] -= parseFloat(style.paddingRight);
+              inner[3] -= parseFloat(style.paddingBottom);
+            }
+            // Exporting node.data would include the clipped prefix or suffix.
+            if (hardX && (rect[0] < inner[0] || rect[2] > inner[2]) ||
+                hardY && (rect[1] < inner[1] || rect[3] > inner[3])) return null;
+          }
+        }
         rect = intersect(rect, [
           clips(style.overflowX) ? clip.left : -Infinity, clips(style.overflowY) ? clip.top : -Infinity,
           clips(style.overflowX) ? clip.right : Infinity, clips(style.overflowY) ? clip.bottom : Infinity,

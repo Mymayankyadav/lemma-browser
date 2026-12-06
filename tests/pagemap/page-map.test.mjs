@@ -684,3 +684,54 @@ test('map labels and ordinary inline text share the correct privacy boundaries',
   for (const [x, y] of points) assert.ok(mask.rectangles.some(([left, top, right, bottom]) =>
     left <= x && top <= y && right >= x && bottom >= y));
 });
+
+test('partially clipped text and formatting-pseudo ink stay out of names and text runs', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body { background:white; color:black }
+      .line::first-line { color:white }
+      .letter::first-letter { background:black; color:black }
+      .clipped { overflow:hidden; white-space:nowrap; width:6ch; font-family:monospace }
+    </style><h1 class="line"><span id="line">Catalogue title</span></h1>
+    <button aria-labelledby="line">Open catalogue</button>
+    <h2 class="letter" id="letter">Q</h2><button aria-labelledby="letter">Open index</button>
+    <p class="clipped" id="clipped">Short hidden suffix</p><button aria-labelledby="clipped">Show results</button>
+    <p>Public results</p>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  for (const scope of ['viewport', 'page']) {
+    const page = await browser.evaluate(`call('read', {scope:'${scope}'}).data`, true);
+    assert.deepEqual(page.elements.filter(e => e.role === 'heading').map(e => e.name), ['', '']);
+    assert.deepEqual(page.elements.filter(e => e.role === 'button').map(e => e.name),
+      ['Open catalogue', 'Open index', 'Show results']);
+    assert.ok(page.elements.some(e => e.role === 'text' && e.name === 'Public results'));
+    assert.doesNotMatch(JSON.stringify(page.elements), /Catalogue title|hidden suffix/);
+  }
+  await browser.evaluate("document.querySelector('.clipped').style.width = '40ch'");
+  const page = await browser.evaluate("call('read', {scope:'page'}).data", true);
+  assert.ok(page.elements.some(e => e.role === 'text' && e.name === 'Short hidden suffix'));
+  assert.ok(page.elements.some(e => e.role === 'button' && e.name === 'Short hidden suffix'));
+});
+
+test('CSS-masked editors are private in maps, typing and form preparation', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>.concealed { -webkit-text-security:disc }</style>
+      <form action="/shelf"><label class="concealed">Code <input name="entry" value="Synthetic catalogue value"></label>
+      <button>Save shelf</button></form>
+      <p>Copy Synthetic catalogue value</p><p class="concealed" id="hint">Formatted sample</p>
+      <button aria-labelledby="hint">Browse</button>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const page = await browser.evaluate("call('read', {scope:'page'}).data", true);
+  const field = page.elements.find(e => e.role === 'textbox');
+  assert.equal(field.name, 'Sensitive field');
+  assert.equal(field.value, '••••');
+  assert.doesNotMatch(JSON.stringify(page), /Formatted sample|Synthetic catalogue value/);
+  const prepare = (action, ref) => browser.evaluate(`call('input-prepare',
+    ${JSON.stringify({ action, ref, snapshot: page.id })}).data`, true);
+  const editor = await prepare('type', field.ref);
+  assert.ok(editor.sensitive && !editor.eligible);
+  const submit = await prepare('click', page.elements.find(e => e.name === 'Save shelf').ref);
+  assert.ok(submit.sensitive && !submit.eligible);
+  assert.deepEqual(submit.form.fields, [{ name: 'entry', value: '••••', masked: true }]);
+});

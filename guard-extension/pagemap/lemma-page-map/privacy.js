@@ -58,7 +58,12 @@ const pagePrivacy = (() => {
   }
 
   function sensitive(element) {
-    return editable(element) && sensitiveMarker(element);
+    if (!editable(element)) return false;
+    return sensitiveMarker(element) || masksText(ownerDocument(element).defaultView.getComputedStyle(element));
+  }
+
+  function masksText(style) {
+    return Boolean(style.webkitTextSecurity && style.webkitTextSecurity !== 'none');
   }
 
   function secretValue(element) {
@@ -104,6 +109,6 @@ const pagePrivacy = (() => {
     }
   }
 
-  return { MASK, clean, plain, declaredAutocomplete, editable, referencedLabels, sensitive, sensitiveMarker, ownerDocument,
+  return { MASK, clean, plain, declaredAutocomplete, editable, referencedLabels, sensitive, sensitiveMarker, masksText, ownerDocument,
     shadowTree, canInspectShadows, formProperty, formDetails, safeUrl, secretValue };
 })();
