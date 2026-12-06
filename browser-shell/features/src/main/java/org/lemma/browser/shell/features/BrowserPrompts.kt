@@ -39,6 +39,7 @@ import java.time.LocalTime
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
+import java.time.temporal.ChronoUnit
 import java.time.temporal.WeekFields
 import java.util.Locale
 
@@ -138,7 +139,15 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
                 }
                 val bounds = pickerDateBounds(minimum, lastDay)
                 val initial = (pickerDate(value, prompt.type) ?: LocalDate.now()).coerceIn(bounds)
-                showDate(request, initial, bounds) { date ->
+                val stepUnit = when (prompt.type) {
+                    DateTimePrompt.Type.DATETIME_LOCAL -> null
+                    DateTimePrompt.Type.MONTH -> ChronoUnit.MONTHS
+                    DateTimePrompt.Type.WEEK -> ChronoUnit.WEEKS
+                    else -> ChronoUnit.DAYS
+                }
+                showDate(request, initial, bounds, { date ->
+                    stepUnit == null || pickerDateStepMatches(date, minimum, prompt.stepValue, stepUnit)
+                }) { date ->
                     when (prompt.type) {
                         DateTimePrompt.Type.DATETIME_LOCAL -> time(date)
                         DateTimePrompt.Type.MONTH -> confirm(date.format(yearMonth))
@@ -196,6 +205,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
         request: OwnerInteraction.Request,
         initial: LocalDate,
         bounds: ClosedRange<LocalDate>,
+        matchesStep: (LocalDate) -> Boolean,
         confirm: (LocalDate) -> Unit,
     ) {
         // HTML dates use the ISO calendar across all locales and historical years.
@@ -242,14 +252,28 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
                 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             }
         }
-        request.show(AlertDialog.Builder(activity)
+        val stepError = TextView(activity).apply {
+            setText(R.string.browser_date_off_step)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+        }
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(stepError)
+            addView(fields)
+        }
+        val dialog = AlertDialog.Builder(activity)
             .setTitle(R.string.browser_date)
-            .setView(fields)
+            .setView(content)
             .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                fields.clearFocus()
-                confirm(LocalDate.of(year.value, month.value, day.value))
-            }.create())
+            .setPositiveButton(android.R.string.ok, null)
+            .create()
+        request.show(dialog)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            fields.clearFocus()
+            val date = LocalDate.of(year.value, month.value, day.value)
+            if (matchesStep(date)) confirm(date) else stepError.visibility = View.VISIBLE
+        }
     }
 
     private fun dateNumber() = NumberPicker(activity).apply {
@@ -463,9 +487,23 @@ internal fun pickerTimeStepMatches(date: LocalDate?, minimum: String?, step: Str
         val days = date.toEpochDay() - anchor.toLocalDate().toEpochDay()
         days * 86_400_000 + (time.toNanoOfDay() - anchor.toLocalTime().toNanoOfDay()) / 1_000_000
     }
-    val stepSeconds = step?.takeIf { it.length <= 32 }?.toBigDecimalOrNull()
-        ?.takeIf { it.signum() > 0 && it.scale() in -100..100 } ?: BigDecimal.valueOf(60)
-    return BigDecimal.valueOf(offsetMillis).remainder(stepSeconds.movePointRight(3)).signum() == 0
+    return pickerStepMatches(BigDecimal.valueOf(offsetMillis, 3), step, defaultStep = 60)
+}
+
+internal fun pickerDateStepMatches(date: LocalDate, minimum: LocalDate?, step: String?, unit: ChronoUnit): Boolean {
+    if (minimum == null || step == "any") return true
+    val offset = when (unit) {
+        ChronoUnit.MONTHS -> unit.between(YearMonth.from(minimum), YearMonth.from(date))
+        ChronoUnit.WEEKS -> unit.between(minimum, date.with(WeekFields.ISO.dayOfWeek(), 1))
+        else -> ChronoUnit.DAYS.between(minimum, date)
+    }
+    return pickerStepMatches(BigDecimal.valueOf(offset), step, defaultStep = 1)
+}
+
+private fun pickerStepMatches(offset: BigDecimal, rawStep: String?, defaultStep: Long): Boolean {
+    val step = rawStep?.takeIf { it.length <= 32 }?.toBigDecimalOrNull()
+        ?.takeIf { it.signum() > 0 && it.scale() in -100..100 } ?: BigDecimal.valueOf(defaultStep)
+    return offset.remainder(step).signum() == 0
 }
 
 private fun pickerMime(raw: String): String? {
