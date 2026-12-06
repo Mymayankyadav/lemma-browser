@@ -2629,3 +2629,25 @@ test('text drawn with empty or displaced glyphs stays out of the map', { timeout
     assert.match(text, /Ordinary paragraph/, scope);
   }
 });
+
+test('glyph visibility is specific to the document that loads the font', { timeout: 30_000 }, async t => {
+  const face = data => `<style>@font-face{font-family:Shared;src:url(data:font/ttf;base64,${data})}</style>`;
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html>${face(realFont)}
+      <p style="font:16px Shared">PEAR</p>
+      <iframe src="/frame" style="display:block;border:0;width:240px;height:120px"></iframe>`,
+    '/frame': `<!doctype html>${face(blankFont)}
+      <p id="caption" style="font:16px Shared">AREA</p>
+      <button aria-labelledby="caption">Open basket</button>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  await browser.evaluate(`Promise.all([document.fonts.ready,
+    document.querySelector('iframe').contentDocument.fonts.ready]).then(() => true)`);
+  for (const scope of ['viewport', 'page']) {
+    const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+    const names = map.elements.map(entry => entry.name);
+    assert.ok(names.includes('PEAR'), scope);
+    assert.equal(names.includes('AREA'), false, `${scope} exposed an unpainted caption`);
+    assert.ok(names.includes('Open basket'), scope);
+  }
+});

@@ -42,6 +42,7 @@ const lemmaPageMap = (() => {
   let colorContext;
   const inkContexts = new WeakMap();
   const glyphInk = new Map();
+  let inkContextSequence = 0;
   let backdropProbes;
   let visibleFaces;
   const knownSecrets = new Set();
@@ -325,12 +326,14 @@ const lemmaPageMap = (() => {
         style.fontVariationSettings && style.fontVariationSettings !== 'normal') return true;
     const characters = new Set(style.textTransform === 'none' ? shown
       : shown + shown.toUpperCase() + shown.toLowerCase());
-    let context = inkContexts.get(doc);
-    if (!context) {
-      context = doc.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    let ink = inkContexts.get(doc);
+    if (!ink) {
+      const context = doc.createElement('canvas').getContext('2d', { willReadFrequently: true });
       if (!context) return true;
-      inkContexts.set(doc, context);
+      ink = { context, id: ++inkContextSequence };
+      inkContexts.set(doc, ink);
     }
+    const { context, id } = ink;
     if (!(parseFloat(style.fontSize) > 0)) return true;
     // Draw each glyph at a fixed size and require ink, all of it inside the
     // glyph's own advance box. Measured bounds alone can disagree with paint.
@@ -341,7 +344,8 @@ const lemmaPageMap = (() => {
     const face = context.font;
     const tolerance = 11, originX = 32, originY = 96;
     for (const glyph of characters) {
-      const key = face + '\0' + glyph;
+      // A family name can resolve to different faces in different documents.
+      const key = id + '\0' + face + '\0' + glyph;
       let hidden = glyphInk.get(key);
       if (hidden === undefined) {
         hidden = glyphInkHidden(context, face, glyph, tolerance, originX, originY);
@@ -1411,8 +1415,6 @@ const lemmaPageMap = (() => {
   }
 
   function read(options) {
-    // Font faces can change between reads; glyph ink proofs are per read.
-    glyphInk.clear();
     // Gecko versions without compositor visibility tracking use only the
     // synchronous paint-order proofs. Geometric intersection alone cannot
     // establish that a native face is unobscured.
@@ -1520,6 +1522,8 @@ const lemmaPageMap = (() => {
   }
 
   function readMap({ scope = 'viewport', element, sinceLast, snapshot } = {}) {
+    // Capture fresh glyph evidence even after an asynchronous visibility probe.
+    glyphInk.clear();
     if (!['viewport', 'page', 'element'].includes(scope)) throw new Error('invalid-scope');
     const anchor = scope === 'element' ? currentTarget(element, snapshot) : null;
     if (scope === 'element' && !anchor) throw new Error('missing-element');
@@ -1601,6 +1605,7 @@ const lemmaPageMap = (() => {
   }
 
   function liveNames(secrets) {
+    glyphInk.clear();
     if (!redactionSecrets('map')) return (_, __, sensitive) => sensitive ? 'Sensitive field' : '';
     const { nodes, limited } = scan(document.documentElement, []);
     const runs = renderedRuns(nodes, secrets, false, limited);
