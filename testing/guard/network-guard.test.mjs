@@ -144,6 +144,26 @@ test('a receipt after the request deadline remains a pre-release audit', async (
   assert.equal(preRelease.reason, 'get');
 });
 
+test('a receipt for a retired scope records why the request was canceled', async () => {
+  let acknowledgeRelease;
+  const guard = bridge(() => assert.fail('GET has no held rule phase'), {
+    audit(event) {
+      const reply = { id: event.id, epoch: event.epoch, audited: true };
+      if (!event.allow) return reply;
+      return new Promise(resolve => { acknowledgeRelease = () => resolve(reply); });
+    },
+  });
+  await drive(guard);
+  const result = guard.request(request('GET', '/catalogue'));
+  await guard.configure('stopped');
+  acknowledgeRelease();
+
+  assert.deepEqual(await result, { cancel: true });
+  assert.deepEqual(guard.audits().map(({ type, reason }) => [type, reason]), [
+    ['audit-before-release', 'get'], ['audit-denial', 'scope-ended'],
+  ]);
+});
+
 test('a slow denial audit shares the rule hold deadline', async () => {
   let releaseAudit;
   let attempts = 0;

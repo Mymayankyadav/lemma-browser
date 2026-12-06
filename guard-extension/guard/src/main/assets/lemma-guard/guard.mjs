@@ -252,8 +252,8 @@ export function installGuard(api, {
       };
       if (allow) {
         const acknowledged = await acknowledgedAudit(message, started);
-        return acknowledged && scope === active?.scope && !scope.abort.signal.aborted
-          ? ALLOW : finish(false, 'audit-unavailable');
+        if (scope !== active?.scope || scope.abort.signal.aborted) return finish(false, 'scope-ended');
+        return acknowledged ? ALLOW : finish(false, 'audit-unavailable');
       }
       const reporting = reportDenial(message);
       const remaining = HOLD_MS - (now() - started);
