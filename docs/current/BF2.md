@@ -16,8 +16,8 @@ regression fails.
 | Member | Implementation and evidence |
 | --- | --- |
 | [B12 · Page maps and redaction](B12.md) | Viewport, page, element and delta reads expose references, roles, names, states, autocomplete, input type and form actions within the serialized budget. Entries and names now share a reachability proof for fixed boxes, document scroll extent, nested scrollers, frames and shadow slots. Native captions must fit their painted face. A customizable select withholds unproved option labels and stale option references. Map, privacy, capture and ordinary below-fold controls pass in the Chromium suite. |
-| [B14 · Step runner, tabs and pause](B14.md) | Navigation, history, reload, eight-tab ownership, click, type, select, check, scroll, download and owner/lifecycle pause remain implemented. The edit path checks Gecko's native `textInput` after `beforeinput`, rolls back at early `input` capture, and sends live sensitivity refusals through the guard post-check to a sanitized Your turn. The original zero-change/zero-input OTP case passes. The document-reset case below remains blocking. The compiled Android fixture covers native steps, owner pause, both editors and newly private audit origins. |
-| [B15 · Driving, approval and Your turn](B15.md) | The four native states, target highlight, crop and exact-field sheet, 400 ms tap guard, two-minute Block timeout, blocked toast, C badges and LemmaTokens controls remain covered by JVM and API 35 fixtures. Held-request approval and audit now require both final source screening and a current native proof. Failed/canceled input, detachment, navigation and download paths revoke stale origins. A confirmed approved native GET submission keeps its delivery receipt, including across delayed bodies and pending/denied post-checks, while ordinary navigation is not enrolled as an approved submission. |
+| [B14 · Step runner, tabs and pause](B14.md) | Navigation, history, reload, eight-tab ownership, click, type, select, check, scroll, download and owner/lifecycle pause remain implemented. The edit path checks Gecko's native `textInput` after `beforeinput`, rolls back when early `input` capture remains installed, and sends live sensitivity refusals through the guard post-check to a sanitized Your turn. The original zero-change/zero-input OTP case passes. The document-reset case below remains blocking. The compiled Android fixture covers native steps, owner pause, both editors and newly private audit origins. |
+| [B15 · Driving, approval and Your turn](B15.md) | The four native states, target highlight, crop and exact-field sheet, 400 ms tap guard, two-minute Block timeout, blocked toast, C badges and LemmaTokens controls remain covered by JVM and API 35 fixtures. Held-request source attribution, same-origin display and session consent now require both final source screening and a current native proof. A screened Allow once and its outcome audit can still complete with the origin omitted. Failed/canceled input, detachment, navigation and download paths revoke stale origins. A confirmed approved native GET submission keeps its delivery receipt, including across delayed bodies and pending/denied post-checks, while ordinary navigation is not enrolled as an approved submission. |
 
 ## Remaining B14 blocker
 
@@ -42,6 +42,13 @@ browser hook is claimed or shipped in this continuation.
 
 ## Verification on this continuation
 
+The implementation tested is the source in
+`502cd7e442a035cb4939813435cdc0dac18cd81d`; subsequent note-only changes do not
+change that source. Gradle tasks ran through the pinned Gradle 8.13 executable
+`../tool-cache/gradle-8.13/bin/gradle` with strict dependency verification,
+JDK 21 and the installed Android SDK. The distribution checksum matches the
+repository wrapper.
+
 - The complete Node command below passed **74/74**, including the Chromium
   map/input fixtures, held-request transport, B4 guard and gate/merge rules.
 - Stock Firefox 145.0.2 ran **12 test groups**: **11 passed**, and the named
@@ -56,9 +63,16 @@ browser hook is claimed or shipped in this continuation.
   **42 debug and 41 release**. Browser-shell JVM tests: **10 per variant**.
   Rule-engine checks, the fixture-server check, lint, the browser AAR and
   Android instrumentation compilation passed.
-- Debug and instrumentation APK packaging is being checked separately; no
-  current release APK budget result is claimed here yet.
-- `git diff --check` passes. No dependency or protected-path change was made.
+- Strict `:sample:assembleDebug :sample:assembleDebugAndroidTest` passed.
+  The debug APK contains the exact extension scripts used by the browser tests.
+  An initial packaging attempt exhausted scratch disk; the retry passed after
+  disposable files and duplicate generated storage were removed.
+- Strict `-Pb2Shell :sample:assembleRelease :sample:checkB2ReleaseTrain`
+  was attempted and stopped at `:sample:stripReleaseDebugSymbols` with
+  `No space left on device`. The current release APK and size-budget result
+  remain unverified; no previous head's result is claimed.
+- The repository scope gate passes all **53 changed paths**, without warnings.
+  `git diff --check` passes. No dependency or protected-path change was made.
 
 ```sh
 node --test --test-concurrency=1 \
@@ -80,8 +94,9 @@ Device tests not runnable here (no KVM). The API 35 fixture remains the CI
 evidence for actual Android input, theme screenshots and TalkBack behavior.
 That environment exception does not excuse the reproduced B14 failure.
 
-Self-review: two independent full-diff passes in this continuation, by
-`bf2_fresh_review` and `bf2_final_review`. The final reviewer wrote no code,
+Self-review: two independent review rounds were started in this continuation.
+The initial `bf2_fresh_review` pass was interrupted. The completed full-PR
+review was by `bf2_final_review`, which wrote no code,
 reviewed the complete `origin/main` diff against all member specs, Control's
 notes and mockups 03–06, and held BF2 for the B14 failure above. It reported
 no other blocking finding. Related hidden-label, stale-origin, held-source,
@@ -93,5 +108,6 @@ while a screened Allow once remains available. These are not used to waive
 the remaining sensitive-edit misfire.
 
 Exact gap: B14's sensitive-input Done criterion remains unmet for the named
-document-reset regression. Resolve it, rerun the affected suites and fresh
-self-review, and obtain the API 35 CI results before treating BF2 as complete.
+document-reset regression. Resolve it and rerun the affected suites and fresh
+self-review. Repeat the arm64 release/budget check with sufficient disk space,
+and obtain the API 35 CI results before treating BF2 as fully verified.
