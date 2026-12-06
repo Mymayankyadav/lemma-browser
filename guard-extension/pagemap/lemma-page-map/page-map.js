@@ -195,20 +195,19 @@ const lemmaPageMap = (() => {
     const win = doc.defaultView;
     const style = win.getComputedStyle(parent);
     if (style.fontSize === '0px') return true;
-    if (style.textShadow !== 'none' || Number.parseFloat(style.webkitTextStrokeWidth) > 0) return false;
     const color = paintColor(style.webkitTextFillColor || style.color);
     if (color?.alpha === 0) return true;
-    if (color?.alpha !== 255 || win.matchMedia('(forced-colors: active)').matches) return false;
+    if (!color || win.matchMedia('(forced-colors: active)').matches) return false;
 
     for (let element = parent; element; element = parentOf(element)) {
       const background = paintColor(win.getComputedStyle(element).backgroundColor);
       if (background?.alpha === 0) continue;
-      return background?.rgba === color.rgba && !contrastingBackdrop(parent, bounds, element, color, doc);
+      return background?.rgb === color.rgb && !contrastingBackdrop(parent, bounds, element, color, doc);
     }
     // A transparent same-origin frame can show its parent's backdrop.
     if (doc !== document) return false;
     const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
-    return color.rgba === '255,255,255,255' && ['normal', 'light', 'only light'].includes(scheme) &&
+    return color.rgb === '255,255,255' && ['normal', 'light', 'only light'].includes(scheme) &&
       !contrastingBackdrop(parent, bounds, doc.documentElement, color, doc);
   }
 
@@ -228,7 +227,7 @@ const lemmaPageMap = (() => {
       (!layer.rect || intersect(area, layer.rect)));
     if (layers.length !== 1) return false;
     const [layer] = layers;
-    if (!layer.color || layer.color.rgba === color.rgba || !inside(area, layer.rect)) return false;
+    if (!layer.color || layer.color.rgb === color.rgb || !inside(area, layer.rect)) return false;
 
     // A simple positioned layer can be proved to paint behind the text. Treat
     // other overlaps as uncertain and keep the same-color text out of the map.
@@ -249,6 +248,8 @@ const lemmaPageMap = (() => {
     for (let current = node; current; current = parentOf(current)) {
       const style = win.getComputedStyle(current);
       if (uncertainPaint(style) || style.zIndex !== 'auto' || style.isolation !== 'auto' ||
+          !['block', 'flow-root', 'inline', 'inline-block', 'list-item'].includes(style.display) ||
+          style.order !== '0' || style.contain !== 'none' || style.columnCount !== 'auto' || style.columnWidth !== 'auto' ||
           current !== node && current !== boundary && style.position !== 'static') return false;
       if (current === boundary) return true;
     }
@@ -318,8 +319,9 @@ const lemmaPageMap = (() => {
 
   function uncertainPaint(style) {
     return ['transform', 'translate', 'rotate', 'scale', 'perspective', 'filter', 'backdropFilter', 'boxShadow',
-      'clipPath', 'maskImage'].some(key => style[key] && style[key] !== 'none') ||
+      'textShadow', 'clipPath', 'maskImage'].some(key => style[key] && style[key] !== 'none') ||
       style.clip !== 'auto' || style.opacity !== '1' || style.mixBlendMode !== 'normal' ||
+      Number.parseFloat(style.webkitTextStrokeWidth) > 0 ||
       Boolean(style.zoom && !['normal', '1'].includes(style.zoom)) || style.willChange !== 'auto';
   }
 
@@ -360,7 +362,7 @@ const lemmaPageMap = (() => {
     colorContext.fillStyle = value;
     colorContext.fillRect(0, 0, 1, 1);
     const pixel = colorContext.getImageData(0, 0, 1, 1).data;
-    const color = { rgba: pixel.join(','), alpha: pixel[3] };
+    const color = { rgb: pixel.subarray(0, 3).join(','), alpha: pixel[3] };
     if (paintColors.size >= 256) paintColors.clear();
     paintColors.set(value, color);
     return color;

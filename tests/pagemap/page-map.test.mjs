@@ -310,7 +310,12 @@ test('same-color text stays out of viewport and page entries and referenced labe
       <h2 id="same-paint" style="color:color(srgb 1 1 1)">Hidden sRGB heading</h2>
       <button aria-labelledby="same-paint">Visible sRGB fallback</button>
       <h2 class="concealed" style="background:#172839">Visible dark-background heading</h2>
-      <h2 class="concealed" style="text-shadow:0 0 1px #000">Visible shadowed heading</h2>
+      <h2 id="shadowed" class="concealed" style="text-shadow:0 0 1px transparent">Hidden shadowed heading</h2>
+      <button aria-labelledby="shadowed">Shadow fallback</button>
+      <h2 id="outlined" class="concealed" style="-webkit-text-stroke:1px white">Hidden outlined heading</h2>
+      <button aria-labelledby="outlined">Outline fallback</button>
+      <h2 id="translucent" style="color:rgba(255,255,255,.5)">Hidden translucent heading</h2>
+      <button aria-labelledby="translucent">Translucency fallback</button>
       <div style="background:#172839"><iframe src="/transparent" style="width:450px;height:185px;border:0"></iframe></div>`,
     '/transparent': `<!doctype html><style>body { color:white;color-scheme:light;margin:8px }</style>
       <h2 id="on-parent">Visible framed heading</h2>
@@ -358,6 +363,14 @@ test('same-color text stays out of viewport and page entries and referenced labe
       h1 { position:relative;color:white }
       </style><aside></aside><h1 id="concealed">White heading above scaled shadow</h1>
       <button aria-labelledby="concealed">Scaled shadow fallback</button>`,
+    '/reordered-layer': `<!doctype html><style>
+      body { background:white }
+      section { display:grid }
+      section > * { position:relative;grid-area:1/1 }
+      .shade { order:2;background:#172839 }
+      h1 { order:1;color:white }
+      </style><section><div class="shade"></div><h1 id="concealed">Covered heading under grid shade</h1></section>
+      <button aria-labelledby="concealed">Covered heading fallback</button>`,
     '/overflow-clip': `<!doctype html><style>
       body { background:white }
       aside { position:relative;top:320px;width:160px;height:60px;margin-bottom:-60px;overflow:clip }
@@ -381,7 +394,12 @@ test('same-color text stays out of viewport and page entries and referenced labe
     assert.ok(names.includes('Visible fallback'));
     assert.ok(names.includes('Visible sRGB fallback'));
     assert.ok(names.includes('Visible dark-background heading'));
-    assert.ok(names.includes('Visible shadowed heading'));
+    assert.ok(!names.includes('Hidden shadowed heading'));
+    assert.ok(names.includes('Shadow fallback'));
+    assert.ok(!names.includes('Hidden outlined heading'));
+    assert.ok(names.includes('Outline fallback'));
+    assert.ok(!names.includes('Hidden translucent heading'));
+    assert.ok(names.includes('Translucency fallback'));
     for (const role of ['heading', 'button']) {
       assert.ok(map.elements.some(entry => entry.role === role && entry.name === 'Visible framed heading'));
     }
@@ -392,6 +410,7 @@ test('same-color text stays out of viewport and page entries and referenced labe
     ['/default-canvas', 'Hidden on default canvas', 'Visible canvas fallback'],
     ['/disjoint-decoration', 'White heading beside decorations', 'Decoration fallback'],
     ['/scaled-shadow', 'White heading above scaled shadow', 'Scaled shadow fallback'],
+    ['/reordered-layer', 'Covered heading under grid shade', 'Covered heading fallback'],
     ['/overflow-clip', 'White heading near clipped paint', 'Clipped paint fallback'],
   ]) {
     await browser.load(path);
