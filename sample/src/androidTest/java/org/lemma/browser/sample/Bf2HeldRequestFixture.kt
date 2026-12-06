@@ -44,12 +44,13 @@ internal object Bf2HeldRequestFixture {
         val armedReads = arrayListOf<String>()
         val checkedReads = arrayListOf<String>()
         val checkedWrites = arrayListOf<String>()
+        val proofs = DriveRuntimeFixture.ProofTrace()
         instrumentation.onUi {
             val gecko = DriveGeckoView(activity)
             lifetime = DriveLifecycle(activity, gecko) { runner.pause(it) }
             browser = GeckoDriveBrowser(gecko, runtime, extension, lifetime::isAvailable, { url ->
                 url.scheme == root.scheme && url.host == root.host && url.port == root.port
-            }, { false })
+            }, { false }, onTabSession = { _, session -> proofs.attach(session, extension) })
             runner = StepRunner(browser, { context ->
                 val operation = when (context.target?.name) {
                     "Send approved fixture" -> "allow"
@@ -355,6 +356,9 @@ internal object Bf2HeldRequestFixture {
             canceledGuard.get(5, TimeUnit.SECONDS)
             check(instrumentation.onUi { runner.state.mode == DriveMode.STOPPED && !runner.giveBack() })
             check(observe() == "$beforeStop\n" + """late-receipt {"item":"lab book","quantity":3}""")
+        } catch (failure: Exception) {
+            val detail = instrumentation.onUi { "${runner.state.mode}/${runner.state.pauseReason}, $proofs" }
+            throw AssertionError("Held request fixture ($detail)", failure)
         } finally {
             instrumentation.onUi {
                 runner.stop()

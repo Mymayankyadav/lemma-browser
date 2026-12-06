@@ -52,6 +52,8 @@ internal object Bf2DriveFixture {
         val typeApprovals = mutableListOf<String?>()
         val sourcePostCheckStarted = CompletableFuture<Unit>()
         val sourcePostCheck = CompletableFuture<Boolean>()
+        val proofs = DriveRuntimeFixture.ProofTrace()
+        var lastOutcomes = emptyList<StepOutcome>()
         instrumentation.onUi {
             view = DriveGeckoView(activity)
             lifecycle = DriveLifecycle(activity, view) { runner.pause(it) }
@@ -64,7 +66,7 @@ internal object Bf2DriveFixture {
                         .onSuccess(downloaded::complete).onFailure(downloaded::completeExceptionally)
                 }.start()
                 true
-            })
+            }, onTabSession = { _, session -> proofs.attach(session, extension) })
             runner = StepRunner(browser, { context ->
                 when {
                     context.target?.name == "Complete fixture handoff" ->
@@ -118,6 +120,7 @@ internal object Bf2DriveFixture {
             instrumentation.waitForIdleSync()
             fun perform(vararg steps: DriveStep): List<StepOutcome> =
                 instrumentation.onUi { runner.run(steps.toList()) }.get(35, TimeUnit.SECONDS).map { it.outcome }
+                    .also { lastOutcomes = it }
 
             fun applied(step: DriveStep) {
                 val result = perform(step)
@@ -539,6 +542,9 @@ internal object Bf2DriveFixture {
             check(instrumentation.onUi { runner.state.mode } == DriveMode.STOPPED)
             SystemClock.sleep(2_750)
             check(snapshot().getString("title") == beforeStop)
+        } catch (failure: Exception) {
+            val detail = instrumentation.onUi { "${runner.state.mode}/${runner.state.pauseReason}, $proofs" }
+            throw AssertionError("Driving fixture after $lastOutcomes ($detail)", failure)
         } finally {
             instrumentation.onUi {
                 runner.stop()

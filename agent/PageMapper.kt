@@ -82,6 +82,8 @@ class PageMapper(
     private var sequence = 0
     private var port: WebExtension.Port? = null
     private var closed = false
+    // The debug fixture observes proof stages without retaining page data, pixels or input.
+    internal var onProofResult: ((String, String) -> Unit)? = null
 
     val isReady: Boolean get() = port != null
     private var originProof: DisplayOriginProof? = null
@@ -187,16 +189,41 @@ class PageMapper(
             ) {
                 return@thenCompose CompletableFuture.completedFuture(null)
             }
-            val raw = CompletableFuture<Bitmap?>()
-            view.capturePixels().accept({ raw.complete(it) }, { raw.complete(null) })
-            raw.thenCompose { bitmap ->
+            paintedFrame(active, view, mask).thenCompose { bitmap ->
                 send(active, "capture-end", JSONObject().put("id", id)).thenApply { after ->
-                    if (bitmap != null && view.session === session && view.isShown && after.optBoolean("data") &&
-                        mask.isPaintedIn(bitmap)
+                    if (bitmap != null && port === active && view.session === session && view.isShown && after.optBoolean("data")
                     ) transform(mask, bitmap, id) else null
                 }.whenComplete { _, _ -> bitmap?.recycle() }
             }
         }.exceptionally { null }
+
+    private fun paintedFrame(active: WebExtension.Port, view: GeckoView, mask: ScreenshotMask): CompletableFuture<Bitmap?> {
+        val result = CompletableFuture<Bitmap?>()
+        fun capture(attemptsLeft: Int) {
+            if (port !== active || view.session !== session || !view.isShown) {
+                result.complete(null)
+                return
+            }
+            try {
+                view.capturePixels().accept({ frame ->
+                    val painted = frame != null && runCatching { mask.isPaintedIn(frame) }.getOrDefault(false)
+                    onProofResult?.invoke("capture-pixels", if (painted) "painted" else "missing")
+                    if (painted) result.complete(frame)
+                    else {
+                        frame?.recycle()
+                        // Gecko's compositor can still return the previous frame after content's
+                        // animation callback. Keep the same live mask and one-use witness.
+                        if (frame != null && attemptsLeft > 1) handler.postDelayed({ capture(attemptsLeft - 1) }, 32)
+                        else result.complete(null)
+                    }
+                }, { result.complete(null) })
+            } catch (_: RuntimeException) {
+                result.complete(null)
+            }
+        }
+        capture(4)
+        return result
+    }
 
     override fun onConnect(port: WebExtension.Port) {
         val sender = port.sender
@@ -280,6 +307,18 @@ class PageMapper(
         if (port !== active || pending.size >= 8) return failed("Page map unavailable")
         val id = ++sequence
         val future = CompletableFuture<JSONObject>()
+        onProofResult?.let { observe ->
+            future.whenComplete { reply, failure ->
+                val status = when (val data = reply?.opt("data")) {
+                    is JSONObject -> if (data.opt("eligible") == false) "ineligible" else "proved"
+                    true -> "yes"
+                    false -> "no"
+                    "sensitive" -> "sensitive"
+                    else -> if (failure == null) "absent" else "unavailable"
+                }
+                observe(operation, status)
+            }
+        }
         val deadline = Runnable {
             pending.remove(id)?.result?.completeExceptionally(IllegalStateException("Page map timed out"))
         }

@@ -18,6 +18,8 @@ import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.approvals.completeMapRead
 import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.WebExtension
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
@@ -25,6 +27,25 @@ import java.util.concurrent.Executor
 /** Gives Drive instrumentation the runtime already owned by the debug browser activity. */
 object DriveRuntimeFixture {
     fun runtime(context: Context): GeckoRuntime = BrowserRuntime.personalFixtureRuntime(context)
+
+    class ProofTrace {
+        private val stages = ArrayDeque<String>()
+
+        fun attach(session: GeckoSession, extension: WebExtension) {
+            val mapper = session.webExtensionController.getMessageDelegate(extension, "lemma.page_map") as PageMapper
+            mapper.onProofResult = { operation, status ->
+                if (operation != "input-locate" && operation != "read") {
+                    val stage = "$operation=$status"
+                    if (stages.lastOrNull() != stage) {
+                        if (stages.size == 32) stages.removeFirst()
+                        stages.addLast(stage)
+                    }
+                }
+            }
+        }
+
+        override fun toString(): String = stages.joinToString(", ")
+    }
 
     private val allowRead = DriveGuard {
         CompletableFuture.completedFuture(object : GuardLease {
