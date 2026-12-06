@@ -2,6 +2,7 @@
 package org.lemma.browser.agent
 
 import java.net.URI
+import java.text.Normalizer
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 
@@ -189,9 +190,23 @@ internal fun URI.driveOrigin(): String = URI(scheme, null, host, port, null, nul
 internal fun URI.screenedDriveOrigin(visible: Boolean = true): String? =
     if (visible) driveOrigin().takeUnless(String::containsCardNumber) else null
 
-// Match the page map's card screening after removing invisible marks and normalizing whitespace.
+// Match the page map's card screening without changing the original display text.
 private val invisibleMarks = Regex("[\\p{Cf}\\p{Cc}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u2800\u3164\ufe00-\ufe0f\uffa0]")
 private val spaces = Regex("\\p{Z}+")
-private val cardNumber = Regex("(?<![0-9])(?:[0-9][ -]?){12,18}[0-9](?![ -]?[0-9])")
+private val groupingDash = Regex("[\\p{Pd}\u2053\u207B\u208B\u2212]")
+private val numericGlyph = Regex("\\p{N}")
+private val decimalDigits = Regex("\\p{Nd}+")
+private val cardNumber = Regex("(?<![0-9])(?:[0-9][ -]*){12,18}[0-9](?![ -]*[0-9])")
 
-internal fun String.containsCardNumber(): Boolean = cardNumber.containsMatchIn(replace(invisibleMarks, "").replace(spaces, " "))
+internal fun String.containsCardNumber(): Boolean {
+    val text = take(8192).replace('\t', ' ').replace('\r', ' ').replace('\n', ' ')
+        .replace(invisibleMarks, "").replace(spaces, " ").replace(groupingDash, "-")
+    val folded = numericGlyph.replace(text) { glyph ->
+        val normalized = Normalizer.normalize(glyph.value, Normalizer.Form.NFKC)
+        // Use one ASCII digit for each Unicode decimal, including supplementary glyphs.
+        if (decimalDigits.matches(normalized)) {
+            "0".repeat(Character.codePointCount(normalized, 0, normalized.length))
+        } else "\u0000"
+    }
+    return cardNumber.containsMatchIn(folded)
+}

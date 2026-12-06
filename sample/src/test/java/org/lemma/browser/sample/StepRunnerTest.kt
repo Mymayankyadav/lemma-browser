@@ -147,6 +147,39 @@ class StepRunnerTest {
         assertEquals(StepOutcome.APPLIED, ordinary.get(1, TimeUnit.SECONDS).single().outcome)
     }
 
+    @Test fun genericUnicodeCardTextHandsOffBeforeTheApprovalAndKeepsOrdinaryLengths() {
+        val fixture = Fixture()
+        fixture.permission = StepPermission.Ask()
+        val ref = ElementRef("123-456-789:1", "e1")
+        fixture.browser.target = StepTarget(ref, "textbox", "Shelf", "text", false, null, null,
+            emptyList(), true, TargetRect(0f, 0f, 20f, 20f))
+
+        val supplementaryZero = String(Character.toChars(0x1e950))
+        for (card in listOf("0000\u20110000\u20110000\u20110000", "００００－００００－００００－００００",
+            "0000\u202F0000\u22120000\u20090000", "𝟘".repeat(16), "０".repeat(19), "0".repeat(13),
+            "0000 \u2011 0000 \u2011 0000 \u2011 0000", supplementaryZero.repeat(16))) {
+            val result = fixture.runner.run(listOf(DriveStep.Type(ref, "Fixture $card")))
+            assertTrue("A card must reach Your turn without waiting for approval", result.isDone)
+            assertEquals(StepOutcome.YOUR_TURN, result.get(1, TimeUnit.SECONDS).single().outcome)
+            assertEquals(DriveMode.YOUR_TURN, fixture.runner.state.mode)
+            assertNull(fixture.runner.state.approval)
+            assertFalse(fixture.runner.state.toString().contains(card))
+            assertEquals(0, fixture.guardCalls)
+            assertTrue(fixture.browser.applied.isEmpty())
+            assertTrue(fixture.runner.giveBack())
+        }
+
+        for (digits in listOf("１".repeat(12), "１".repeat(20), supplementaryZero.repeat(20))) {
+            val text = "Shelf $digits"
+            val result = fixture.runner.run(listOf(DriveStep.Type(ref, text)))
+            val approval = checkNotNull(fixture.runner.state.approval)
+            assertEquals(text, approval.textToEnter)
+            fixture.time.advance(StepRunner.APPROVAL_TAP_GUARD_MS)
+            assertTrue(fixture.runner.decide(approval.id, ApprovalChoice.ALLOW_ONCE))
+            assertEquals(StepOutcome.APPLIED, result.get(1, TimeUnit.SECONDS).single().outcome)
+        }
+    }
+
     @Test fun liveSensitiveRefusalWaitsForTheGuardAndHandsOffWithoutTheOldLabel() {
         val browser = Browser()
         val time = Clock()
