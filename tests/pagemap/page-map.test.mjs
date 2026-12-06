@@ -635,6 +635,51 @@ test('an image propagated to the canvas cannot escape screenshot or approval cro
   }
 });
 
+test('private SVG descendants outside the viewport are excluded from full capture and crops', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body { margin:0; background:white }
+      svg { position:fixed; left:24px; top:24px; z-index:1; overflow:hidden }
+      button { position:fixed; left:220px; top:80px; width:400px; height:100px; background:white; color:black }
+      </style><svg width="80" height="48">
+        <rect x="8" y="8" width="30" height="24" fill="red"/>
+        <g transform="translate(250 72)"><rect width="96" height="36" fill="red"/></g>
+      </svg><button aria-label="Review graphic">Review graphic</button>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const map = await browser.evaluate("readData({scope:'viewport'})", true);
+  const target = map.elements.find(element => element.name === 'Review graphic');
+  assert.ok(target);
+  const crop = { ref: target.ref, snapshot: map.id, rect: [220, 80, 620, 180] };
+  const clip = { x: 220, y: 80, width: 400, height: 100, scale: 1 };
+  const begin = options => browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(options)})`, true);
+  const end = proof => browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(proof.id)})`, true);
+  assert.equal(await screenshotHasRed(browser), true, 'the clipped SVG still paints within its own viewport');
+  assert.equal(await screenshotHasRed(browser, clip), false);
+  const ordinary = await begin();
+  assert.ok(ordinary);
+  assert.ok(ordinary.rectangles.some(rect => rect.join(',') === '24,24,104,72'));
+  assert.equal(await screenshotHasRed(browser), false);
+  assert.equal(await end(ordinary), true);
+
+  const overflow = priority => browser.evaluate(
+    `document.querySelector('svg').style.setProperty('overflow', 'visible', ${JSON.stringify(priority)})`);
+  await overflow('');
+  assert.equal(await browser.evaluate("document.querySelector('svg').getBoundingClientRect().right"), 104);
+  assert.equal(await screenshotHasRed(browser, clip), true, 'the descendant paints beyond the SVG viewport into the crop');
+  assert.equal(await begin(), null);
+  const cropped = await begin(crop);
+  assert.ok(cropped);
+  assert.equal(await browser.evaluate("getComputedStyle(document.querySelector('svg')).overflow"), 'hidden');
+  assert.equal(await screenshotHasRed(browser, clip), false);
+  assert.equal(await end(cropped), true);
+  assert.equal(await screenshotHasRed(browser, clip), true, 'ending capture restores the page viewport behavior');
+
+  await overflow('important');
+  assert.equal(await begin(crop), null, 'the crop refuses if the live SVG viewport still allows overflow');
+  assert.equal(await screenshotHasRed(browser, clip), true);
+});
+
 test('private top-layer paint through pruned ancestors refuses screenshots and crops', { timeout: 30_000 }, async t => {
   const target = '<button style="position:fixed;left:40px;top:50px;width:160px;height:60px">Review crop</button>';
   const privateInput = '<input type="password" value="FixtureLayer" style="appearance:none;background:#f00;width:90px;height:32px">';

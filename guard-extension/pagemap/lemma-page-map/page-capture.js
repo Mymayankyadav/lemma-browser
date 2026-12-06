@@ -24,6 +24,7 @@ const lemmaPageCapture = (() => {
     // content's layout. The frame check rejects any remaining uncontrolled ink.
     const rules = `*::before, *::after, *::marker { visibility:hidden!important }
       :root, :root > body, *::first-line, *::first-letter {background-image:none!important}
+      svg {overflow:hidden!important}
       *, *::first-line, *::first-letter {text-shadow:none!important;filter:none!important;box-shadow:none!important;
          outline-style:none!important;-webkit-text-stroke-width:0!important;-webkit-box-reflect:none!important;
          border-image-source:none!important;border-image-outset:0!important}`;

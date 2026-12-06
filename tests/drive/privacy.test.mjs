@@ -19,6 +19,29 @@ test('known numeric credentials match display spaces, dashes and compatibility d
   }
 });
 
+test('known codes match decimal values across scripts and mask the original display span', () => {
+  const adlamCode = '\u{1e951}\u{1e952}–\u{1e953}\u{1e954}–\u{1e955}\u{1e956}';
+  const nearby = '١٢–٣٤–٥٧';
+  for (const discovered of ['123456', '١٢ ٣٤–٥٦', adlamCode]) {
+    const secrets = new Set(privacy.secretValues({ localName: 'input', type: 'text', value: discovered }));
+    for (const display of ['123456', '١٢–٣٤–٥٦', '۱۲‑۳۴‑۵۶', '१२ ३४ ५६', '১২—৩৪—৫৬', adlamCode,
+      '١2\u202f३４‑𝟝6', '⑫–٣٤–٥٦']) {
+      const text = `Café ${display} · Shelf ${nearby}`;
+      assert.equal(privacy.clean(text, secrets), `Café •••• · Shelf ${nearby}`, `${discovered} → ${display}`);
+      assert.equal(privacy.containsCredential(text, secrets), true, `${discovered} → ${display}`);
+    }
+    for (const ordinary of [nearby, '١٢٣', '١٢/٣٤/٥٦']) {
+      assert.equal(privacy.clean(ordinary, secrets), ordinary);
+      assert.equal(privacy.containsCredential(ordinary, secrets), false);
+    }
+  }
+  assert.equal(privacy.clean(`Shelf \u{1e959}${adlamCode}\u{1e958}`, ['123456']), 'Shelf \u{1e959}••••\u{1e958}');
+  assert.equal(privacy.clean('Shelf ١٢–٣٤–٥٦'), 'Shelf ١٢–٣٤–٥٦');
+  assert.equal(privacy.containsCredential('١٢–٣٤–٥٦', []), false);
+  assert.equal(privacy.clean('Forest-١٢٣٤٥٦', ['Forest-123456']), 'Forest-١٢٣٤٥٦');
+  assert.equal(privacy.containsCredential('Forest-١٢٣٤٥٦', ['Forest-123456']), false);
+});
+
 test('a grouped discovered PIN matches compact digits while unrelated short numbers stay visible', () => {
   const pins = new Set(privacy.secretValues({ localName: 'input', type: 'text', value: '38\u202f1642' }));
   assert.equal(privacy.clean('Order 12 381642 uses 42', pins), 'Order 12 •••• uses 42');
@@ -45,6 +68,7 @@ test('grouped numeric masks preserve exact password matching and cover overlaps'
 
 test('credential URL screening refuses display grouping after percent decoding', () => {
   assert.equal(privacy.safeUrl('https://fixture.test/items/381%E2%80%91642', null, knownCode), null);
+  assert.equal(privacy.safeUrl(`https://fixture.test/items/${encodeURIComponent('٣٨١–٦٤٢')}`, null, knownCode), null);
   assert.equal(privacy.safeUrl('https://fixture.test/items/381-643', null, knownCode), 'https://fixture.test/items/381-643');
 });
 

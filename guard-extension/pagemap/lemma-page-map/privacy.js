@@ -24,6 +24,7 @@ const pagePrivacy = (() => {
   const invisible = /[\p{Cf}\p{Cc}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u2800\u3164\ufe00-\ufe0f\uffa0]/gu;
   const numberGlyph = /\p{N}/u;
   const decimalDigits = /^\p{Nd}+$/u;
+  const decimalGlyphs = /\p{Nd}/gu;
   const numericGrouping = /[ \p{Dash}]/gu;
   const numberGroups = /\p{N}[\p{N} \p{Dash}]*/gu;
   const numericSecret = /^\p{N}(?:[\p{N} \p{Dash}]*\p{N})?$/u;
@@ -91,7 +92,18 @@ const pagePrivacy = (() => {
     for (let index = text.indexOf(value); index !== -1; index = text.indexOf(value, index + 1)) yield index;
   }
 
+  function asciiDecimal(glyph) {
+    const point = glyph.codePointAt(0);
+    if (point >= 0x30 && point <= 0x39) return glyph;
+    // A contiguous run of Unicode decimal digits consists of one or more ordered zero-to-nine sets.
+    let first = point;
+    while (decimalDigits.test(String.fromCodePoint(first - 1))) first--;
+    return String((point - first) % 10);
+  }
+
   function* foldedNumberGroups(text, keepGrouping) {
+    // A generic card match counts digits regardless of their script or value.
+    const digitReplacement = keepGrouping ? '0' : asciiDecimal;
     for (const group of text.matchAll(numberGroups)) {
       let folded = '';
       const spans = [];
@@ -102,9 +114,7 @@ const pagePrivacy = (() => {
         if (numberGlyph.test(glyph)) {
           const normalized = glyph.normalize('NFKC');
           // A numeric glyph that does not fold to decimals breaks a match.
-          part = decimalDigits.test(normalized) ? normalized : '\0';
-          // A generic card match counts digits regardless of their script.
-          if (keepGrouping) part = part.replace(/\p{Nd}/gu, '0');
+          part = decimalDigits.test(normalized) ? normalized.replace(decimalGlyphs, digitReplacement) : '\0';
         } else if (keepGrouping) {
           part = glyph === ' ' ? ' ' : '-';
         }
@@ -123,7 +133,7 @@ const pagePrivacy = (() => {
     for (const secret of secrets) {
       if (!numericSecret.test(secret)) continue;
       const digits = secret.normalize('NFKC').replace(numericGrouping, '');
-      if (decimalDigits.test(digits)) known.add(digits);
+      if (decimalDigits.test(digits)) known.add(digits.replace(decimalGlyphs, asciiDecimal));
     }
     if (!known.size) return;
     for (const { folded, spans } of foldedNumberGroups(text, false)) {

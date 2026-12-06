@@ -1523,6 +1523,11 @@ const lemmaPageMap = (() => {
     for (const { node, frames, role, sensitive, privateInk } of nodes) {
       const text = node.nodeType === Node.TEXT_NODE;
       const paint = !text && pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node);
+      // The outer SVG client rectangle is its viewport. Gecko clips its
+      // descendants for scrollable overflow values, including hidden.
+      if (paint && node.namespaceURI === SVG_NAMESPACE && node.localName === 'svg' && !node.ownerSVGElement &&
+          (paint.display === 'contents' ||
+           ![paint.overflowX, paint.overflowY].every(value => ['hidden', 'auto', 'scroll'].includes(value)))) return null;
       if (paint && paint.contentVisibility !== 'hidden' && hasGeneratedInk(node) &&
           (unboundedInk(node) || !paintContainedOutsideCrop(node, frames, clip, view))) return null;
       const needsMask = privateInk || (text
