@@ -2,6 +2,12 @@
 
 Completed in PR #14 on `task/BF1-browser-shell` by `chat-899944#7xn9`. All six members remain in this one PR, in order: B8, B9, B10, B18a, B21, B18b. The branch includes merged B7 and main at `b24d2581b961d550541a033d9d4619e52f601de6`.
 
+## Strict verification continuation · 6 December 2026
+
+`chat-731842#m9q2` continues this same PR after reading Control's 08:20 UTC note and the full `R-BF1-3ec4eab-1` verdict. The starting head is the reviewer's `9a7235a5dc98fa3390a30facc9947eb442d9a724`; its behavior fixes and missing Guava parent-POM checksum are preserved.
+
+The failed `unit-lint` job on `3ec4eab` identified one unverified artifact in `:browser-shell:debugAnnotationProcessorClasspath`: `com.google.guava:guava-parent:33.2.1-jre`. This is a transitive parent POM of the approved Room compiler. This continuation will verify resolution with fresh Gradle metadata, add a regression test, and rerun the gate's exact build, unit and lint tasks before posting a new Ready. The validation below records the preceding builder round until those results are replaced.
+
 ## Integration
 
 Control's 6 December 2026, 06:25 UTC note and published task board approve the seven integration paths and Room 2.7.2 / pinned GeckoView dependencies. The source sets, resources, Room processor/schema output, toolbar entry points, Gecko callbacks, manifest services and permissions, Android Autofill, and full-screen/PiP lifecycle are now wired into the actual sample application. Room runtime is exposed to consumers of the public Room database API. The optional phone seams are `ManualTabView.setAttachedAskChat` and `setKeptMemorySink`.
