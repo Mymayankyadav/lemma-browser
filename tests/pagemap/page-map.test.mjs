@@ -1,0 +1,883 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { fixtureBrowser } from '../browser-fixture.mjs';
+
+const assetRoot = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
+const scripts = await Promise.all(['input-boundary.js', 'privacy.js', 'page-map.js', 'page-capture.js', 'page-input.js', 'bridge.js'].map(
+  file => readFile(new URL(file, assetRoot), 'utf8'),
+));
+const mockPort = `
+  let listener, response, inspectHeld, requestClick, disconnectMapper;
+  const closedRoots = new WeakMap();
+  const browser = { dom: { openOrClosedShadowRoot: node => closedRoots.get(node) }, runtime: {
+    id: 'fixture-extension', onMessage: { addListener(callback) { inspectHeld = callback; } },
+    sendMessage(message) {
+      if (message.type === 'lemma-request-click') requestClick = message;
+      return Promise.resolve(true);
+    },
+    connectNative(app) {
+      if (app !== 'lemma.page_map') throw new Error('Bad channel');
+      return { onMessage: { addListener(callback) { listener = callback; } },
+        onDisconnect: { addListener(callback) { disconnectMapper = callback; } },
+        postMessage(value) { response = value; }, disconnect() {} };
+    },
+  } };
+  function call(operation, options) {
+    response = undefined;
+    listener({ request: 1, operation, options });
+    return response;
+  }
+  async function readData(options) {
+    return (await callAsync('read', options)).data;
+  }
+  async function callAsync(operation, options) {
+    response = undefined;
+    await listener({ request: 1, operation, options });
+    return response;
+  }
+`;
+const fixture = await readFile(new URL('./fixture.html', import.meta.url), 'utf8');
+
+test('origin visibility screens the hostname independently of private paths and destinations', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/pinned-path': '<!doctype html><input id=secret type=password value=pinned-path>',
+  }, [mockPort, ...scripts]);
+  await browser.load('/pinned-path');
+  const read = () => browser.evaluate("callAsync('read', {scope:'page'}).then(reply => reply.data)", true);
+  const origins = () => browser.evaluate(`call('input-origins', {destination:'https://pinned-path.fixture.test'}).data`, true);
+  const tabLabel = async () => {
+    const { originVisible, title } = await read();
+    return { source: originVisible, title };
+  };
+  const privatePath = await read();
+  assert.equal(privatePath.url, null);
+  assert.equal(privatePath.originVisible, true);
+  assert.deepEqual(await origins(), { source: true, destination: false });
+  assert.deepEqual(await tabLabel(), { source: true, title: '' });
+  await browser.evaluate("document.getElementById('secret').value = location.hostname");
+  // A script property assignment fires no input event. Listing has to consult the live document.
+  assert.deepEqual(await tabLabel(), { source: false, title: '' });
+  await browser.evaluate("document.title = location.hostname");
+  assert.deepEqual(await tabLabel(), { source: false, title: '••••' });
+  await browser.evaluate("document.title = 'Catalogue'");
+  assert.deepEqual(await tabLabel(), { source: false, title: 'Catalogue' });
+  const privateHost = await read();
+  assert.equal(privateHost.url, null);
+  assert.equal(privateHost.originVisible, false);
+  assert.deepEqual(await origins(), { source: false, destination: true });
+  await browser.evaluate("document.getElementById('secret').value = 'unused-fixture-value'");
+  const publicHost = await read();
+  assert.equal(publicHost.originVisible, true);
+  assert.match(publicHost.url, /^http:\/\/127\.0\.0\.1:/);
+  assert.deepEqual(await origins(), { source: true, destination: true });
+  assert.deepEqual(await tabLabel(), { source: true, title: 'Catalogue' });
+});
+
+test('page maps redact fields and hidden text, traverse frames and shadows, and preserve scoped deltas', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': fixture,
+    '/frame': '<!doctype html><button>Inside frame</button><input type=password value=FrameSecret>',
+    '/opaque': '<!doctype html><p>OpaqueSecret</p>',
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const read = async opts => {
+    const { ok, data } = await browser.evaluate(`callAsync('read', ${JSON.stringify(opts)})`, true);
+    assert.equal(ok, true);
+    return data;
+  };
+  const map = await read({ scope: 'page' });
+  assert.equal(map.untrusted, true);
+  assert.equal(map.title, 'Catalogue map');
+  assert.match(map.url, /^http:\/\/127\.0\.0\.1:/);
+  const { id, url, ...content } = map;
+  // Entry names and values own the credential assertions. IDs and the loopback port are random.
+  const text = JSON.stringify(content, (key, value) =>
+    ['href', 'action'].includes(key) && typeof value === 'string' ? new URL(value).pathname : value);
+
+  for (const secret of ['HiddenSecret', 'DisplaySecret', 'InvisibleSecret', 'TransparentSecret', 'AriaSecret',
+    'ClippedSecret', 'OverflowSecret', 'FixturePass', 'Fix ture Pass', 'FixtureRevealed', 'FixtureToken', 'FrameSecret',
+    '675431', '832', '803639', '4111', 'OpaqueSecret', 'opaque-query', '\u200b']) {
+    assert.equal(text.includes(secret), false, secret);
+  }
+  const reviewed = map.elements.find(entry => entry.name === 'Go to review');
+  assert.equal(reviewed.role, 'button');
+  assert.match(reviewed.form.action, /\/review$/);
+  assert.equal(reviewed.form.method, 'post');
+  assert.ok(map.elements.some(entry => entry.type === 'search' && entry.autocomplete === 'off'));
+  assert.ok(map.elements.some(entry => entry.type === 'checkbox' && entry.states.checked));
+  const sensitive = map.elements.filter(entry => entry.value === '••••');
+  assert.equal(sensitive.length, 6);
+  assert.ok(sensitive.every(entry => entry.name === 'Sensitive field' && entry.states.filled));
+  for (const name of ['Fallback title', 'Clipped label fallback', 'Shadow result', 'Assigned name', 'Inside frame', 'Below the viewport']) {
+    assert.ok(map.elements.some(entry => entry.name === name), name);
+  }
+  assert.ok(map.elements.some(entry => entry.role === 'frame' && entry.opaque));
+
+  const viewport = await read({ scope: 'viewport' });
+  assert.ok(!viewport.elements.some(entry => entry.name === 'Below the viewport'));
+  assert.equal(viewport.elements.find(entry => entry.name === reviewed.name).ref, reviewed.ref);
+  const element = await read({ scope: 'element', element: reviewed.ref, snapshot: map.id });
+  assert.deepEqual(element.elements.map(entry => entry.ref), [reviewed.ref]);
+  await browser.evaluate("document.querySelector('#delta').firstChild.data = 'After mutation'; document.querySelector('#pay').remove()");
+  const delta = await read({ scope: 'page', sinceLast: map.id });
+  assert.equal(delta.sinceLast, map.id);
+  assert.deepEqual(delta.elements.map(entry => entry.name), ['After mutation']);
+  assert.deepEqual(delta.removed, [reviewed.ref]);
+  const lost = await browser.evaluate(`callAsync('read', {scope:'element', element:${JSON.stringify(reviewed.ref)}})`, true);
+  assert.equal(lost.ok, false);
+  assert.equal((await read({ scope: 'viewport', sinceLast: map.id })).sinceLast, null);
+  const mask = await browser.evaluate("call('screenshot-mask', {}).data", true);
+  assert.ok(mask.rectangles.length >= 8);
+  assert.ok(mask.rectangles.every(rect => rect.length === 4 && rect.every(Number.isFinite)));
+  const echoes = await browser.evaluate(`['echo-button', 'split-secret', 'visual-only', 'inert-echo'].map(id => {
+    const rect = document.getElementById(id).getBoundingClientRect();
+    return [(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2];
+  })`);
+  for (const [x, y] of echoes) assert.ok(mask.rectangles.some(([left, top, right, bottom]) =>
+    left <= x && top <= y && right >= x && bottom >= y), 'masked painted control or label');
+});
+
+test('large pages and large deltas stay within the serialized map budget', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': '<!doctype html>' + '<button>Catalogue result with a deliberately long accessible title.</button>'.repeat(2000),
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const map = await browser.evaluate("readData({scope:'page'})", true);
+  const estimate = data => (JSON.stringify(data).match(/[A-Za-z0-9 ]+|[^A-Za-z0-9 ]/gu) ?? [])
+    .reduce((count, piece) => count + (/^[A-Za-z0-9 ]/.test(piece)
+      ? Math.ceil(piece.length / 3) : Buffer.byteLength(piece)), 0);
+  assert.equal(map.truncated, true);
+  assert.ok(estimate(map) <= 6000 && estimate(map) > 5800);
+  await browser.evaluate("for (const button of document.querySelectorAll('button')) button.textContent = 'Replaced title.'");
+  const delta = await browser.evaluate(`readData({scope:'page',sinceLast:${JSON.stringify(map.id)}})`, true);
+  assert.ok(estimate(delta) <= 6000);
+  assert.ok(delta.elements.every(entry => entry.name === 'Replaced title.'));
+});
+
+test('collapsed content and credential choices stay private while address sections remain distinct',
+  { timeout: 30_000 }, async t => {
+    const browser = await fixtureBrowser(t, {
+      '/': `<!doctype html>
+        <details id="extra"><summary>More results</summary>
+          <button id="closed-label">Additional details</button><summary>Second summary</summary>
+        </details>
+        <button aria-labelledby="closed-label">Fallback button</button>
+        <label>Address <input autocomplete="section-primary shipping street-address"></label>
+        <label>Other address <input autocomplete="section-secondary shipping street-address"></label>
+        <label>Expiry <select id="month"><option>April</option><option selected>November</option></select></label>`,
+    }, [mockPort, ...scripts]);
+    await browser.load('/');
+    const read = (scope = 'page') => browser.evaluate(`readData({scope:${JSON.stringify(scope)}})`, true);
+    const closed = await read('viewport');
+    const names = closed.elements.map(entry => entry.name);
+    assert.ok(names.includes('More results') && names.includes('Fallback button'));
+    assert.ok(!names.includes('Additional details') && !names.includes('Second summary'));
+    assert.deepEqual(closed.elements.filter(entry => entry.autocomplete).map(entry => entry.autocomplete),
+      ['section-primary shipping street-address', 'section-secondary shipping street-address']);
+
+    const month = closed.elements.find(entry => entry.role === 'combobox');
+    assert.ok(month.options.some(option => option.name === 'November' && option.selected));
+    const oldOption = month.options.find(option => option.selected);
+    await browser.evaluate("document.querySelector('#month').setAttribute('autocomplete', 'cc-exp-month')");
+    const privateMap = await read();
+    const privateMonth = privateMap.elements.find(entry => entry.ref === month.ref);
+    assert.equal(privateMonth.value, '••••');
+    assert.equal(privateMonth.options, undefined);
+    assert.doesNotMatch(JSON.stringify(privateMap.elements), /April|November/);
+    const scoped = async (ref, snapshot) => browser.evaluate(`callAsync('read', {scope:'element',element:${JSON.stringify(ref)},snapshot:${JSON.stringify(snapshot)}})`, true);
+    assert.equal((await scoped(oldOption.ref, closed.id)).ok, false);
+
+    await browser.evaluate("document.querySelector('#extra').open = true");
+    const open = await read();
+    const details = open.elements.find(entry => entry.name === 'Additional details');
+    assert.ok(details);
+    await browser.evaluate("document.querySelector('#extra').open = false");
+    assert.equal((await scoped(details.ref, open.id)).ok, false);
+  });
+
+test('credential discovery includes hidden subtrees and outlasts the visible traversal budget', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': '<!doctype html><button>HiddenCredential</button><button>LateCredential</button>' +
+      '<div hidden><input type="password" value="HiddenCredential"></div>' +
+      '<div></div>'.repeat(12_001) + '<input type="password" value="LateCredential">',
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const result = await browser.evaluate("callAsync('read', {scope:'page'})", true);
+  assert.ok(result.ok && result.data.truncated);
+  assert.equal(result.data.elements.filter(entry => entry.role === 'button' && entry.name === '••••').length, 2);
+  assert.doesNotMatch(JSON.stringify(result), /HiddenCredential|LateCredential/);
+  await browser.evaluate("document.body.insertAdjacentHTML('beforeend', '<div></div>'.repeat(20000))");
+  const exhausted = await browser.evaluate("callAsync('read', {scope:'page'})", true);
+  assert.equal(exhausted.ok, false);
+});
+
+test('a screenshot proof retires when the painted document changes', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><input id="private" type="password" value="FixtureOnly">
+      <div><p id="echo">FixtureOnly</p></div><button id="crop-target">Crop target</button><div id="closed-host"></div>
+      <p id="generated" data-value="FixtureOnly"></p>
+      <div contenteditable style="width:40px;height:24px;position:relative;overflow:visible">
+        <div id="editable-overflow" style="position:absolute;left:180px;top:12px;width:56px;height:30px;background:#ff00ff"></div>
+      </div>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  await browser.evaluate(`{
+    const host = document.querySelector('#closed-host');
+    const shadow = host.attachShadow({mode:'closed'});
+    closedRoots.set(host, shadow);
+    shadow.innerHTML = '<input type="password" value="ClosedFixture"><p>ClosedFixture</p>';
+  }`, true);
+  const start = () => browser.evaluate('lemmaPageCapture.begin()', true);
+  const end = id => browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(id)})`, true);
+  const painted = async proof => {
+    const { data } = await browser.command('Page.captureScreenshot', { format: 'png' });
+    return browser.evaluate(`(async () => {
+      const proof = ${JSON.stringify(proof)};
+      const image = new Image();
+      image.src = 'data:image/png;base64,${data}';
+      await image.decode();
+      const canvas = new OffscreenCanvas(image.width, image.height);
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      const sx = image.width / proof.view.width, sy = image.height / proof.view.height;
+      return proof.rectangles.every(([l, t, r, b]) => {
+        const left = Math.floor(l * sx), top = Math.floor(t * sy);
+        const pixels = ctx.getImageData(left, top, Math.ceil(r * sx) - left, Math.ceil(b * sy) - top).data;
+        return pixels.every((channel, index) => index % 4 === 3 ? channel === 255 :
+          Math.abs(channel - proof.color[index % 4]) <= 2);
+      });
+    })()`, true);
+  };
+  const first = await start();
+  assert.ok(first && first.rectangles.length >= 5);
+  const overflow = await browser.evaluate(`(() => {
+    const box = document.querySelector('#editable-overflow').getBoundingClientRect();
+    return [box.left, box.top, box.right, box.bottom];
+  })()`);
+  assert.ok(first.rectangles.some(([l, t, r, b]) => l <= overflow[0] && t <= overflow[1] &&
+    r >= overflow[2] && b >= overflow[3]), 'cover the private paint outside the editable box');
+  assert.equal(await painted(first), true);
+  assert.equal(await end(first.id), true);
+  const second = await start();
+  assert.notEqual(second.id, first.id);
+  await browser.evaluate("document.querySelector('#private').style.transform = 'translateX(48px)'");
+  assert.equal(await end(second.id), false);
+  await browser.evaluate("document.querySelector('#echo').style.textShadow = '80px 50px black'");
+  assert.equal(await start(), null);
+  await browser.evaluate(`document.querySelector('#echo').style.textShadow = 'none';
+    document.querySelector('#echo').parentElement.style.filter = 'drop-shadow(80px 50px black)'`);
+  assert.equal(await start(), null);
+  await browser.evaluate("document.querySelector('#echo').parentElement.style.filter = 'none'");
+  await browser.evaluate(`{
+    const style = document.createElement('style');
+    style.id = 'generated-ink';
+    style.textContent = '#generated::before { content: attr(data-value); }';
+    document.head.append(style);
+  }`);
+  assert.equal(await start(), null);
+  const map = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  const target = map.elements.find(entry => entry.name === 'Crop target');
+  const crop = { ref: target.ref, snapshot: map.id, rect: await browser.evaluate(`(() => {
+    const box = document.querySelector('#crop-target').getBoundingClientRect();
+    return [box.left, box.top, box.right, box.bottom];
+  })()`) };
+  const scoped = await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true);
+  assert.deepEqual(scoped.clip, crop.rect);
+  assert.equal(await painted(scoped), true);
+  assert.equal(await end(scoped.id), true);
+  assert.equal(await browser.evaluate("getComputedStyle(document.querySelector('#generated'), '::before').visibility"), 'visible');
+  await browser.evaluate(`{
+    document.querySelector('#generated').style.cssText =
+      'position:fixed;left:420px;top:260px;width:130px;height:38px;margin:0;contain:paint;overflow:clip';
+    document.querySelector('#generated-ink').sheet.cssRules[0].style.setProperty('visibility', 'visible', 'important');
+  }`);
+  assert.equal(await start(), null);
+  const disjoint = await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true);
+  assert.deepEqual(disjoint.clip, crop.rect);
+  assert.equal(await painted(disjoint), true);
+  assert.equal(await end(disjoint.id), true);
+  await browser.evaluate(`{
+    const decoration = document.querySelector('#generated').appendChild(document.createElement('span'));
+    decoration.textContent = 'Category';
+    decoration.style.display = 'inline-block';
+    decoration.animate([{opacity: 1, transform: 'rotate(0deg)'},
+      {opacity: .5, transform: 'rotate(360deg)'}], {duration: 30_000});
+  }`);
+  assert.equal(await start(), null);
+  const animated = await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true);
+  assert.deepEqual(animated.clip, crop.rect);
+  assert.equal(await painted(animated), true);
+  assert.equal(await end(animated.id), true);
+  await browser.evaluate(`{
+    const popover = document.querySelector('#generated').appendChild(document.createElement('div'));
+    popover.id = 'top-decoration';
+    popover.popover = 'manual';
+    popover.textContent = 'Popup decoration';
+    popover.showPopover();
+    popover.animate([{transform: 'none'}, {transform: 'rotate(90deg)'}], {duration: 30_000});
+  }`);
+  assert.equal(await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true), null);
+  await browser.evaluate("document.querySelector('#top-decoration').remove()");
+  await browser.evaluate(`document.querySelector('#generated').animate(
+    [{transform: 'none'}, {transform: 'translateX(-420px)'}], {duration: 30_000})`);
+  assert.equal(await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true), null);
+  await browser.evaluate("document.querySelector('#generated').getAnimations().forEach(animation => animation.cancel())");
+  await browser.evaluate(`Object.assign(document.querySelector('#generated').style, {
+    left: '${crop.rect[0]}px', top: '${crop.rect[1]}px',
+  })`);
+  assert.equal(await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true), null);
+  await browser.evaluate("document.getAnimations().forEach(animation => animation.cancel())");
+  await browser.evaluate("document.querySelector('#generated-ink').remove()");
+  await browser.command('Emulation.setPageScaleFactor', { pageScaleFactor: 1.5 });
+  await browser.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  const zoomed = await start();
+  assert.ok(zoomed);
+  assert.equal(zoomed.view.scale, 1.5);
+  assert.equal(await painted(zoomed), true);
+  assert.equal(await end(zoomed.id), true);
+});
+
+test('same-color text stays out of viewport and page entries and referenced labels', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>body { background:white } .concealed { color:white }</style>
+      <h1 id="concealed" class="concealed">Hidden white heading</h1>
+      <button aria-labelledby="concealed">Visible fallback</button>
+      <h2 id="same-paint" style="color:color(srgb 1 1 1)">Hidden sRGB heading</h2>
+      <button aria-labelledby="same-paint">Visible sRGB fallback</button>
+      <h2 class="concealed" style="background:#172839">Visible dark-background heading</h2>
+      <div style="background:#172839"><iframe src="/transparent" style="width:450px;height:185px;border:0"></iframe></div>`,
+    '/foreground-effects': `<!doctype html><style>body { background:white } .concealed { color:white }</style>
+      <h2 id="shadowed" class="concealed" style="text-shadow:0 0 1px transparent">Hidden shadowed heading</h2>
+      <button aria-labelledby="shadowed">Shadow fallback</button>
+      <h2 id="outlined" class="concealed" style="-webkit-text-stroke:1px white">Hidden outlined heading</h2>
+      <button aria-labelledby="outlined">Outline fallback</button>
+      <h2 id="translucent" style="color:rgba(255,255,255,.5)">Hidden translucent heading</h2>
+      <button aria-labelledby="translucent">Translucency fallback</button>`,
+    '/transparent': `<!doctype html><style>body { color:white;color-scheme:light;margin:8px }</style>
+      <h2 id="on-parent">Visible framed heading</h2>
+      <button aria-labelledby="on-parent">Framed button</button>
+      <h2 style="background:white">Hidden framed heading</h2>`,
+    '/light-frame': `<!doctype html><style>body { background:white }</style>
+      <iframe src="/transparent" style="width:450px;height:185px;border:0"></iframe>`,
+    '/forced-color': `<!doctype html><style>body { background:white;forced-color-adjust:none } h1 { color:white }</style>
+      <h1 id="concealed">Hidden heading under forced colors</h1>
+      <button aria-labelledby="concealed">Forced colors fallback</button>`,
+    '/default-canvas': `<!doctype html><h1 id="on-canvas" style="color:white">Hidden on default canvas</h1>
+      <button aria-labelledby="on-canvas">Visible canvas fallback</button>`,
+    '/layered-canvas': `<!doctype html><style>
+      #backdrop { position:absolute;inset:0;background:#172839;pointer-events:none }
+      #layered { position:relative;color:white }
+      </style><div id="backdrop"></div><h1 id="layered">Visible layered heading</h1>
+      <button aria-labelledby="layered">Layered button</button>`,
+    '/generated-canvas': `<!doctype html><style>
+      body::before { content:'';position:absolute;inset:0;background:#172839;pointer-events:none }
+      #layered { position:relative;color:white }
+      </style><h1 id="layered">Visible layered heading</h1>
+      <button aria-labelledby="layered">Layered button</button>`,
+    '/disjoint-decoration': `<!doctype html><style>
+      body { background:white }
+      body::after { content:'';display:table;clear:both }
+      h1 { position:relative;color:white }
+      .card { position:absolute;top:200px;left:20px;width:100px;height:60px;background:#172839;
+        box-shadow:0 6px 14px #172839;transform:translateX(10px) }
+      .rotated { position:absolute;top:200px;left:220px;width:100px;height:60px;background:#172839;
+        box-shadow:0 6px 14px #172839;transform:rotateY(10deg) }
+      .offset { position:absolute;top:240px;left:20px;width:100px;height:60px;
+        box-shadow:0 125px 3px #172839,0 146px 6px rgba(0,0,0,.25) }
+      .filtered { position:absolute;top:320px;filter:blur(4px) }
+      .generated { position:absolute;top:420px;width:100px;height:30px;contain:paint }
+      .generated::before { content:'';position:fixed;inset:0;background:#172839 }
+      .generated span { position:absolute;top:-405px;width:140px;height:40px;background:#172839;box-shadow:0 0 3px #172839 }
+      .positioned { position:absolute;top:520px;left:20px;width:100px;height:60px }
+      .positioned::before { content:'';position:absolute;inset:0;background:#172839 }
+      .positioned.overlap::before { top:-510px;bottom:510px }
+      .badge { position:absolute;top:520px;right:20px;width:120px;height:45px;overflow:clip }
+      .badge::after { content:'New';position:absolute;inset:0;color:white;background:#172839 }
+      </style><div class="card"></div><div class="rotated"></div><div class="offset"></div><div class="filtered">Filtered decoration</div>
+      <div class="generated"><span></span></div><div class="positioned"></div><aside class="badge"></aside>
+      <h1 id="concealed">White heading beside decorations</h1>
+      <button aria-labelledby="concealed">Decoration fallback</button>`,
+    '/scaled-shadow': `<!doctype html><style>
+      body { background:white }
+      aside { position:absolute;top:240px;left:20px;width:160px;height:80px;transform:scale(1.4);
+        box-shadow:0 125px 3px #222 }
+      h1 { position:relative;color:white }
+      </style><aside></aside><h1 id="concealed">White heading above scaled shadow</h1>
+      <button aria-labelledby="concealed">Scaled shadow fallback</button>`,
+    '/reordered-layer': `<!doctype html><style>
+      body { background:white }
+      section { display:grid }
+      section > * { position:relative;grid-area:1/1 }
+      .shade { order:2;background:#172839 }
+      h1 { order:1;color:white }
+      </style><section><div class="shade"></div><h1 id="concealed">Covered heading under grid shade</h1></section>
+      <button aria-labelledby="concealed">Covered heading fallback</button>`,
+    '/incomplete-backdrop': `<!doctype html><style>
+      html, body { background:white }
+      h1 { color:white }
+      #clipped { height:0;padding:20px;background:#222;background-clip:content-box;margin:0 }
+      aside { position:relative;background:#222;width:100px;height:20px }
+      #overflowed { position:absolute;top:24px;left:10px;margin:0;white-space:nowrap }
+      </style><h1 id="clipped">Heading outside its content-box paint</h1>
+      <button aria-labelledby="clipped">Content-box fallback</button>
+      <aside><h1 id="overflowed">Heading outside its ancestor paint</h1></aside>
+      <button style="margin-top:55px" aria-labelledby="overflowed">Ancestor backdrop fallback</button>`,
+    '/intervening-decoration': `<!doctype html><style>
+      body { background:white }
+      main { position:relative;background:#222;padding:8px }
+      main::before { content:'';position:absolute;inset:0;background:white }
+      h1 { position:relative;margin:0;color:white }
+      </style><main><h1 id="concealed">Heading covered by generated white paint</h1></main>
+      <button aria-labelledby="concealed">Generated paint fallback</button>`,
+    '/overflow-clip': `<!doctype html><style>
+      body { background:white }
+      aside { position:relative;top:320px;width:160px;height:60px;margin-bottom:-60px;overflow:clip }
+      aside > div { position:absolute;left:0;top:-320px;width:100vw;height:120px;background:#172839;pointer-events:none }
+      h1 { position:relative;color:white }
+      </style><aside><div></div></aside><h1 id="concealed">White heading near clipped paint</h1>
+      <button aria-labelledby="concealed">Clipped paint fallback</button>`,
+    '/outside-shadow': `<!doctype html><style>
+      body { background:white }
+      main { padding:40px;background:white;box-shadow:0 2px 3px #222 }
+      h1 { color:white }
+      </style><main><h1 id="concealed">Heading inside the outer shadow</h1>
+      <button aria-labelledby="concealed">Outer shadow fallback</button></main>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  for (const scope of ['viewport', 'page']) {
+    const map = await browser.evaluate(`readData({scope:${JSON.stringify(scope)}})`, true);
+    const names = map.elements.map(entry => entry.name);
+    assert.ok(!names.includes('Hidden white heading'));
+    assert.ok(!names.includes('Hidden sRGB heading'));
+    assert.ok(names.includes('Visible fallback'));
+    assert.ok(names.includes('Visible sRGB fallback'));
+    assert.ok(names.includes('Visible dark-background heading'));
+    for (const role of ['heading', 'button']) {
+      assert.ok(map.elements.some(entry => entry.role === role && entry.name === 'Visible framed heading'));
+    }
+    assert.ok(!names.includes('Hidden framed heading'));
+    assert.ok(map.hiddenTextRemoved >= 3);
+  }
+  await browser.load('/light-frame');
+  for (const scope of ['viewport', 'page']) {
+    const data = await browser.evaluate(`readData({scope:${JSON.stringify(scope)}})`, true);
+    assert.ok(!data.elements.some(entry => entry.name === 'Visible framed heading'));
+    assert.ok(data.elements.some(entry => entry.name === 'Framed button'));
+  }
+  await browser.command('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] });
+  await browser.load('/forced-color');
+  assert.equal(await browser.evaluate("matchMedia('(forced-colors: active)').matches"), true);
+  for (const scope of ['viewport', 'page']) {
+    const data = await browser.evaluate(`readData({scope:${JSON.stringify(scope)}})`, true);
+    assert.ok(!data.elements.some(entry => entry.name === 'Hidden heading under forced colors'));
+    assert.ok(data.elements.some(entry => entry.name === 'Forced colors fallback'));
+  }
+  await browser.command('Emulation.setEmulatedMedia', { features: [] });
+  for (const [path, hidden, fallback] of [
+    ['/default-canvas', 'Hidden on default canvas', 'Visible canvas fallback'],
+    ['/disjoint-decoration', 'White heading beside decorations', 'Decoration fallback'],
+    ['/scaled-shadow', 'White heading above scaled shadow', 'Scaled shadow fallback'],
+    ['/reordered-layer', 'Covered heading under grid shade', 'Covered heading fallback'],
+    ['/incomplete-backdrop', 'Heading outside its content-box paint', 'Content-box fallback'],
+    ['/incomplete-backdrop', 'Heading outside its ancestor paint', 'Ancestor backdrop fallback'],
+    ['/overflow-clip', 'White heading near clipped paint', 'Clipped paint fallback'],
+  ]) {
+    await browser.load(path);
+    for (const scope of ['viewport', 'page']) {
+      const data = await browser.evaluate(`readData({scope:${JSON.stringify(scope)}})`, true);
+      const names = data.elements.map(entry => entry.name);
+      assert.ok(!names.includes(hidden));
+      assert.ok(names.includes(fallback));
+    }
+  }
+  assert.equal(await browser.evaluate(`(() => {
+    const paint = document.querySelector('aside > div').getBoundingClientRect();
+    const heading = document.querySelector('h1').getBoundingClientRect();
+    return paint.top < heading.bottom && heading.top < paint.bottom;
+  })()`), true);
+  // With the containing block outside the clip, the same backdrop is painted.
+  await browser.evaluate("document.querySelector('aside').style.position='static'; document.querySelector('aside > div').style.top='0px'");
+  for (const scope of ['viewport', 'page']) {
+    const data = await browser.evaluate(`readData({scope:${JSON.stringify(scope)}})`, true);
+    for (const role of ['heading', 'button']) {
+      assert.ok(data.elements.some(entry => entry.role === role && entry.name === 'White heading near clipped paint'));
+    }
+  }
+  await browser.load('/outside-shadow');
+  for (const scope of ['viewport', 'page']) {
+    const data = await browser.evaluate(`readData({scope:${JSON.stringify(scope)}})`, true);
+    assert.ok(!data.elements.some(entry => entry.name === 'Heading inside the outer shadow'));
+    assert.ok(data.elements.some(entry => entry.name === 'Outer shadow fallback'));
+  }
+  for (const path of ['/layered-canvas', '/generated-canvas']) {
+    await browser.load(path);
+    for (const background of ['transparent', 'white']) {
+      await browser.evaluate(`document.body.style.background = ${JSON.stringify(background)}`);
+      for (const scope of ['viewport', 'page']) {
+        const data = await browser.evaluate(`readData({scope:${JSON.stringify(scope)}})`, true);
+        for (const role of ['heading', 'button']) {
+          assert.ok(data.elements.some(entry => entry.role === role && entry.name === 'Visible layered heading'));
+        }
+      }
+    }
+  }
+  for (const [path, entries] of [
+    ['/foreground-effects', [['Hidden shadowed heading', 'Shadow fallback'], ['Hidden outlined heading', 'Outline fallback'],
+      ['Hidden translucent heading', 'Translucency fallback']]],
+    ['/intervening-decoration', [['Heading covered by generated white paint', 'Generated paint fallback']]],
+  ]) {
+    await browser.load(path);
+    for (const scope of ['viewport', 'page']) {
+      const data = await browser.evaluate(`readData({scope:${JSON.stringify(scope)}})`, true);
+      for (const [hidden, fallback] of entries) {
+        assert.ok(!data.elements.some(entry => entry.name === hidden));
+        assert.ok(data.elements.some(entry => entry.name === fallback));
+      }
+    }
+  }
+});
+
+test('map destinations with URL-encoded credentials are suppressed', { timeout: 30_000 }, async t => {
+  const secret = 'Only Fixture / Example';
+  const encoded = encodeURIComponent(secret);
+  const document = '/' + encoded;
+  const browser = await fixtureBrowser(t, {
+    [document]: `<!doctype html><input type="password" value="${secret}">
+      <a href="/${encoded}">Sensitive link</a>
+      <form action="/${encodeURIComponent(encoded)}"><button>Submit fixture</button></form>
+      <a href="/caf%C3%A9">Public link</a>`,
+  }, [mockPort, ...scripts]);
+  await browser.load(document);
+  const { data } = await browser.evaluate("callAsync('read', {scope:'page'})", true);
+  assert.equal(data.url, null);
+  assert.equal(data.elements.find(entry => entry.name === 'Sensitive link').href, null);
+  assert.equal(data.elements.find(entry => entry.name === 'Submit fixture').form.action, null);
+  assert.match(data.elements.find(entry => entry.name === 'Public link').href, /caf%C3%A9$/);
+  assert.ok(!JSON.stringify(data).includes(encoded));
+  for (const [name, screened] of [['Sensitive link', null], ['Public link', '/caf%C3%A9']]) {
+    const { ref } = data.elements.find(entry => entry.name === name);
+    const { data: proof } = await browser.evaluate(
+      `call('input-prepare', ${JSON.stringify({ action: 'click', snapshot: data.id, ref })})`, true,
+    );
+    assert.equal(proof.eligible, true);
+    const exact = new URL(proof.destination);
+    assert.equal(exact.pathname, screened ?? '/' + encoded);
+    assert.equal(proof.displayAddress, screened === null ? null : exact.origin + screened);
+  }
+});
+
+test('the painted surface determines whether themed text and its referencing control have a visible name',
+  { timeout: 30_000 }, async t => {
+    const browser = await fixtureBrowser(t, {
+      '/': `<!doctype html><style>
+        body { margin:0 }
+        #surface, #edge { position:absolute; top:0; left:0; width:100%; height:64px; pointer-events:none }
+        #surface { background:#0000ff }
+        h1 { position:relative; margin:0; height:64px; color:#0000ff; font:24px/56px sans-serif }
+        button { margin-top:96px }
+      </style><div id="surface"></div><div id="edge"></div>
+      <h1><span id="caption">Catalogue heading</span></h1>
+      <button aria-labelledby="caption">Browse catalogue</button>`,
+    }, [mockPort, ...scripts]);
+    await browser.load('/');
+    const clip = { x: 0, y: 0, width: 300, height: 64, scale: 1 };
+    const picture = async () => (await browser.command('Page.captureScreenshot', { format: 'png', clip })).data;
+    async function verify(visible) {
+      const displayed = await picture();
+      await browser.evaluate("document.querySelector('#caption').style.visibility = 'hidden'");
+      assert.equal(displayed !== await picture(), visible, 'Chromium rendered glyphs on the chosen backdrop');
+      await browser.evaluate("document.querySelector('#caption').style.visibility = ''");
+      for (const scope of ['page', 'viewport']) {
+        const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+        assert.equal(map.elements.find(e => e.role === 'heading').name, visible ? 'Catalogue heading' : '');
+        assert.equal(map.elements.find(e => e.role === 'button').name, visible ? 'Catalogue heading' : 'Browse catalogue');
+      }
+    }
+    await verify(false);
+    await browser.evaluate("document.querySelector('#surface').style.background = 'white'");
+    await verify(true);
+    for (const ink of ['border-top:64px solid #0000ff', 'outline:64px solid #0000ff;outline-offset:-64px',
+      'border:64px solid transparent;border-image:linear-gradient(#0000ff,#0000ff) 1']) {
+      await browser.evaluate(`document.querySelector('#edge').style.cssText = ${JSON.stringify(ink + ';box-sizing:border-box')}`);
+      await verify(false);
+    }
+    await browser.evaluate("document.querySelector('#edge').style.cssText = ''; document.querySelector('#surface').remove()");
+    await browser.evaluate("document.body.style.backgroundImage = 'linear-gradient(#0000ff,#0000ff)'");
+    await verify(false);
+  });
+
+test('native input captions and generated backdrops respect the foreground surface', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body::before { content:''; position:absolute; inset:0; background:#18354a; pointer-events:none }
+      main { background:white; position:relative }
+      h1 { position:relative; color:white }
+      input { position:relative; background:white; border:0; padding:8px }
+    </style><main><h1>Heading on its own white surface</h1></main>
+    <input type="button" style="color:white" value="Caption on a matching face">
+    <input type="button" style="color:black" aria-label="Browse" value="Browse">`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  for (const scope of ['viewport', 'page']) {
+    const { data } = await browser.evaluate(`callAsync('read', {scope:'${scope}'})`, true);
+    assert.equal(data.elements.find(e => e.role === 'heading').name, '');
+    assert.deepEqual(data.elements.filter(e => e.role === 'button').map(e => e.name), ['', 'Browse']);
+  }
+});
+
+test('external decoration can cover a native caption without changing its hit target', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      button, aside { box-sizing:border-box;position:absolute;left:20px;width:160px;height:42px }
+      #caption { top:20px } #reference { left:220px;top:90px } aside { top:220px;pointer-events:none }
+      .shadow { box-shadow:0 -200px 0 #444 }
+      .generated::before { content:'';position:absolute;inset:0;top:-200px;bottom:200px;background:#444 }
+      .disjoint { box-shadow:0 12px 3px #444 }
+    </style><button id="caption">Catalogue caption</button>
+    <button id="reference" aria-labelledby="caption">Reference fallback</button><aside class="disjoint"></aside>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  for (const painting of ['disjoint', 'shadow', 'generated', 'disjoint']) {
+    await browser.evaluate(`document.querySelector('aside').className=${JSON.stringify(painting)}`);
+    assert.equal(await browser.evaluate("document.elementFromPoint(75,40).id"), 'caption');
+    for (const scope of ['viewport', 'page']) {
+      const map = await browser.evaluate(`readData({ scope:'${scope}' })`, true);
+      const names = map.elements.filter(e => e.role === 'button').map(e => e.name);
+      assert.deepEqual(names, painting === 'disjoint' ? ['Catalogue caption', 'Catalogue caption'] : ['', 'Reference fallback']);
+    }
+  }
+  // Deliver real compositor entries late without changing their timestamps or
+  // visibility. A fresh second observation may admit the caption. Stale ones cannot.
+  const delayed = lateCount => browser.evaluate(`(async () => {
+    const NativeObserver = window.IntersectionObserver;
+    let observations = 0;
+    window.IntersectionObserver = class extends NativeObserver {
+      constructor(callback, options) {
+        super((entries, observer) => {
+          if (++observations <= ${lateCount}) requestAnimationFrame(() => requestAnimationFrame(() => callback(entries, observer)));
+          else callback(entries, observer);
+        }, options);
+      }
+    };
+    try {
+      const map = await readData({ scope:'viewport' });
+      return { observations, caption: map.elements[0].name };
+    } finally { window.IntersectionObserver = NativeObserver; }
+  })()`, true);
+  const recovered = await delayed(1);
+  assert.ok(recovered.observations >= 2);
+  assert.equal(recovered.caption, 'Catalogue caption');
+  const stale = await delayed(100);
+  assert.ok(stale.observations >= 1 && stale.observations < 100);
+  assert.equal(stale.caption, '');
+  // A document change while the observer is pending invalidates that read.
+  const changed = await browser.evaluate(`(() => {
+    const map = lemmaPageMap.read({scope:'page'});
+    document.querySelector('#caption').firstChild.data = 'Changed caption';
+    return map;
+  })()`, true);
+  assert.ok(changed.elements.every(e => e.name !== 'Changed caption'));
+});
+
+test('a fixed handoff stays legible above ordinary iframe and swatch paint on a compact viewport',
+  { timeout: 30_000 }, async t => {
+    const browser = await fixtureBrowser(t, {
+      '/': `<!doctype html><style>
+        body { margin:0 } main { display:grid } .swatch { width:280px;height:48px;background:#13982f }
+        iframe { border:0;width:280px;height:64px } button { position:fixed;left:24px;top:28px;height:40px }
+      </style><main><div class="swatch"></div><iframe src="/frame"></iframe></main>
+      <button>Complete fixture handoff</button>`,
+      '/frame': '<!doctype html><body style="background:#dbe9f2">Sample frame</body>',
+    }, [mockPort, ...scripts]);
+    await browser.command('Emulation.setDeviceMetricsOverride', {
+      width: 320, height: 160, deviceScaleFactor: 1, mobile: false,
+    });
+    await browser.load('/');
+    assert.equal(await browser.evaluate(`(() => {
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector('button'));
+      const glyphs = range.getBoundingClientRect(), edge = document.querySelector('iframe').getBoundingClientRect().top;
+      return glyphs.top < edge && edge < glyphs.bottom;
+    })()`), true);
+    for (const scope of ['viewport', 'page']) {
+      const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+      const target = map.elements.find(e => e.role === 'button' && e.name === 'Complete fixture handoff');
+      assert.ok(target);
+      const proof = await browser.evaluate(
+        `call('input-prepare', ${JSON.stringify({ action: 'click', ref: target.ref, snapshot: map.id })}).data`, true,
+      );
+      assert.equal(proof.name, target.name);
+      assert.equal(proof.eligible, true);
+    }
+  });
+
+test('autocomplete sections retain ordinary names and omit card-pattern identifiers', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': '<!doctype html><input autocomplete="section-shelf7 shipping street-address">' +
+      '<input autocomplete="section-4111111111111111 shipping street-address">',
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const page = await browser.evaluate("readData({scope:'page'})", true);
+  assert.deepEqual(page.elements.map(entry => entry.autocomplete), ['section-shelf7 shipping street-address', 'shipping street-address']);
+});
+
+test('the trusted request bridge screens assembled names and values for credentials and card patterns', { timeout: 30_000 }, async t => {
+  const secret = 'Fixture "quoted" value';
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><input type="password" value='${secret}' hidden><button>Submit fixture</button>
+      <script>
+        document.querySelector('button').addEventListener('click', () => {
+          document.querySelector('input').value = 'Updated fixture value';
+        });
+      </script>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const { data: map } = await browser.evaluate("callAsync('read', {scope:'page'})", true);
+  const { ref } = map.elements.find(entry => entry.name === 'Submit fixture');
+  const token = 'held-request-fixture';
+  const native = (operation, options) => browser.evaluate(`callAsync(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true);
+  assert.equal((await native('hold-request', { token })).data, true);
+  const { data: { ticket } } = await native('input-prepare', { action: 'click', snapshot: map.id, ref });
+  const { data: { rect: [left, top, right, bottom] } } = await native('input-validate', { ticket, requestClick: true });
+  const x = (left + right) / 2;
+  const y = (top + bottom) / 2;
+  const fields = [['note', JSON.stringify(secret), 'string'], ['topic', 'Updated fixture value', 'form'],
+    [secret, 'ordinary value', 'form'], ['quantity', '2', 'number'],
+    ['fixture[0000-0000-0000-0000]', 'paper', 'form'], ['copy', '"0000 0000 0000 0000"', 'string'],
+    ['shelf-123456', 'fiction', 'form']];
+  const inspect = (key, sender = { id: 'fixture-extension' }) => browser.evaluate(
+    `inspectHeld({type:'lemma-mask-held', token:${JSON.stringify(key)}, url:location.origin+'/submit',
+      fields:${JSON.stringify(fields)}}, ${JSON.stringify(sender)})`, true,
+  );
+  assert.equal(await inspect(token), undefined);
+  await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', x, y, clickCount: 1 });
+  await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x, y, clickCount: 1 });
+  assert.equal(await browser.evaluate('requestClick.token', true), token);
+  await browser.evaluate('disconnectMapper()', true);
+  assert.equal(await inspect('stale-token'), undefined);
+  assert.equal(await inspect(token, { id: 'fixture-extension', tab: { id: 17 } }), undefined);
+  assert.deepEqual(await inspect(token), [[false, true], [false, true], [true, false], [false, false],
+    [true, false], [false, true], [false, false]]);
+  assert.equal(await inspect(token), undefined);
+});
+
+test('map labels and ordinary inline text share the correct privacy boundaries', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html>
+      <span id="public">Public label</span><span id="hidden" style="visibility:hidden">Private label</span>
+      <button aria-labelledby="public hidden"></button>
+      <label for="query">Search query</label><label for="query" style="visibility:hidden">Private query</label>
+      <input id="query" type="search">
+      <input type="password" value="FixtureRunPass">
+      <input autocomplete="one-time-code" value="629471">
+      <div style="display:flex;width:max-content;font-family:monospace">
+        <span id="flex-prefix">629</span><span id="flex-suffix">471</span>
+      </div>
+      <button aria-labelledby="flex-prefix flex-suffix">Fallback</button>
+      <input type="button" value="Safe action">
+      <input type="submit" id="private-submit" value="629471">
+      <div style="display:flex;width:max-content;font-family:monospace">
+        <label for="copy-query">629</label><label for="copy-query">471</label>
+      </div>
+      <input id="copy-query" type="search">
+      <p>Before <span role="region" id="fragment">FixtureRun</span><strong id="suffix">Pass</strong> after</p>
+      <p>Browse <span>this</span> <strong>catalogue</strong></p>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const { data: page } = await browser.evaluate("callAsync('read', {scope:'page'})", true);
+  const buttons = page.elements.filter(entry => entry.role === 'button');
+  assert.deepEqual(buttons.map(entry => entry.name), ['Public label', '••••', 'Safe action', '••••']);
+  assert.deepEqual(page.elements.filter(entry => entry.role === 'searchbox').map(entry => entry.name),
+    ['Search query', '••••']);
+  const redactedButton = { action: 'click', ref: buttons[1].ref, snapshot: page.id };
+  const prepared = await browser.evaluate(`call('input-prepare', ${JSON.stringify(redactedButton)}).data`, true);
+  assert.equal(prepared.name, '••••');
+  const text = page.elements.filter(entry => entry.role === 'text').map(entry => entry.name);
+  assert.ok(text.includes('Browse this catalogue'));
+  assert.ok(text.includes('••••'));
+  assert.doesNotMatch(JSON.stringify(page.elements), /FixtureRun|\bPass\b|629(?:471)?|\b471\b|Private label|Private query/);
+  const fragment = page.elements.find(entry => entry.role === 'region');
+  const scoped = await browser.evaluate(`readData({scope:'element', element:${JSON.stringify(fragment.ref)},
+    snapshot:${JSON.stringify(page.id)}})`, true);
+  assert.ok(scoped.elements.some(entry => entry.role === 'text' && entry.name === '••••'));
+  const mask = await browser.evaluate("call('screenshot-mask', {}).data", true);
+  const points = await browser.evaluate(`['fragment', 'suffix', 'flex-prefix', 'flex-suffix', 'private-submit'].map(id => {
+    const rect = document.getElementById(id).getBoundingClientRect();
+    return [(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2];
+  })`);
+  for (const [x, y] of points) assert.ok(mask.rectangles.some(([left, top, right, bottom]) =>
+    left <= x && top <= y && right >= x && bottom >= y));
+});
+
+test('partially clipped text and formatting-pseudo ink stay out of names and text runs', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body { background:white; color:black }
+      .line::first-line { color:white }
+      .letter::first-letter { background:black; color:black }
+      .clipped { overflow:hidden; white-space:nowrap; width:6ch; font-family:monospace }
+    </style><h1 class="line"><span id="line">Catalogue title</span></h1>
+    <button aria-labelledby="line">Open catalogue</button>
+    <h2 class="letter" id="letter">Q</h2><button aria-labelledby="letter">Open index</button>
+    <p class="clipped" id="clipped">Short hidden suffix</p><button aria-labelledby="clipped">Show results</button>
+    <p>Public results</p>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  for (const scope of ['viewport', 'page']) {
+    const page = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+    assert.deepEqual(page.elements.filter(e => e.role === 'heading').map(e => e.name), ['', '']);
+    assert.deepEqual(page.elements.filter(e => e.role === 'button').map(e => e.name),
+      ['Open catalogue', 'Open index', 'Show results']);
+    assert.ok(page.elements.some(e => e.role === 'text' && e.name === 'Public results'));
+    assert.doesNotMatch(JSON.stringify(page.elements), /Catalogue title|hidden suffix/);
+  }
+  await browser.evaluate("document.querySelector('.clipped').style.width = '40ch'");
+  const page = await browser.evaluate("readData({scope:'page'})", true);
+  assert.ok(page.elements.some(e => e.role === 'text' && e.name === 'Short hidden suffix'));
+  assert.ok(page.elements.some(e => e.role === 'button' && e.name === 'Short hidden suffix'));
+});
+
+test('CSS-masked editors are private in maps, typing and form preparation', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>.concealed { -webkit-text-security:disc }</style>
+      <template><input name="shelf"><input type="password" value="Template entry"></template>
+      <form action="/shelf"><label class="concealed">Code <input name="entry" value="Synthetic catalogue value"></label>
+      <button>Save shelf</button></form>
+      <p>Copy Synthetic catalogue value</p><p class="concealed" id="hint">Formatted sample</p>
+      <button aria-labelledby="hint">Browse</button><p>Echo Template entry</p>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const page = await browser.evaluate("readData({scope:'page'})", true);
+  const field = page.elements.find(e => e.role === 'textbox');
+  assert.equal(field.name, 'Sensitive field');
+  assert.equal(field.value, '••••');
+  assert.doesNotMatch(JSON.stringify(page), /Formatted sample|Synthetic catalogue value|Template entry/);
+  const prepare = (action, ref) => browser.evaluate(`call('input-prepare',
+    ${JSON.stringify({ action, ref, snapshot: page.id })}).data`, true);
+  assert.equal((await prepare('click', page.elements.find(e => e.name === 'Browse').ref)).eligible, true);
+  const editor = await prepare('type', field.ref);
+  assert.ok(editor.sensitive && !editor.eligible);
+  const submit = await prepare('click', page.elements.find(e => e.name === 'Save shelf').ref);
+  assert.ok(submit.sensitive && !submit.eligible);
+  assert.deepEqual(submit.form.fields, [{ name: 'entry', value: '••••', masked: true }]);
+});
+
+test('a solid HTML body paints the canvas only when the root propagates it', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body { margin:0;height:1px;background:#234 }
+      h2 { position:absolute;top:46px;color:white }
+    </style><h2 id="label">Catalogue heading</h2><button aria-labelledby="label">Browse catalogue</button>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  for (const propagates of [true, false]) {
+    if (!propagates) await browser.evaluate("document.documentElement.style.backgroundColor='white'");
+    for (const scope of ['page', 'viewport']) {
+      const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+      assert.equal(map.elements.find(e => e.role === 'heading').name, propagates ? 'Catalogue heading' : '');
+      assert.equal(map.elements.find(e => e.role === 'button').name, propagates ? 'Catalogue heading' : 'Browse catalogue');
+    }
+  }
+});
