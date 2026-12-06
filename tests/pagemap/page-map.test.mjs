@@ -310,12 +310,23 @@ test('same-color text stays out of viewport and page entries and referenced labe
       <h2 id="same-paint" style="color:color(srgb 1 1 1)">Hidden sRGB heading</h2>
       <button aria-labelledby="same-paint">Visible sRGB fallback</button>
       <h2 class="concealed" style="background:#172839">Visible dark-background heading</h2>
-      <h2 class="concealed" style="text-shadow:0 0 1px #000">Visible shadowed heading</h2>
       <div style="background:#172839"><iframe src="/transparent" style="width:450px;height:185px;border:0"></iframe></div>`,
+    '/foreground-effects': `<!doctype html><style>body { background:white } .concealed { color:white }</style>
+      <h2 id="shadowed" class="concealed" style="text-shadow:0 0 1px transparent">Hidden shadowed heading</h2>
+      <button aria-labelledby="shadowed">Shadow fallback</button>
+      <h2 id="outlined" class="concealed" style="-webkit-text-stroke:1px white">Hidden outlined heading</h2>
+      <button aria-labelledby="outlined">Outline fallback</button>
+      <h2 id="translucent" style="color:rgba(255,255,255,.5)">Hidden translucent heading</h2>
+      <button aria-labelledby="translucent">Translucency fallback</button>`,
     '/transparent': `<!doctype html><style>body { color:white;color-scheme:light;margin:8px }</style>
       <h2 id="on-parent">Visible framed heading</h2>
       <button aria-labelledby="on-parent">Framed button</button>
       <h2 style="background:white">Hidden framed heading</h2>`,
+    '/light-frame': `<!doctype html><style>body { background:white }</style>
+      <iframe src="/transparent" style="width:450px;height:185px;border:0"></iframe>`,
+    '/forced-color': `<!doctype html><style>body { background:white;forced-color-adjust:none } h1 { color:white }</style>
+      <h1 id="concealed">Hidden heading under forced colors</h1>
+      <button aria-labelledby="concealed">Forced colors fallback</button>`,
     '/default-canvas': `<!doctype html><h1 id="on-canvas" style="color:white">Hidden on default canvas</h1>
       <button aria-labelledby="on-canvas">Visible canvas fallback</button>`,
     '/layered-canvas': `<!doctype html><style>
@@ -351,6 +362,45 @@ test('same-color text stays out of viewport and page entries and referenced labe
       <div class="generated"><span></span></div><div class="positioned"></div><aside class="badge"></aside>
       <h1 id="concealed">White heading beside decorations</h1>
       <button aria-labelledby="concealed">Decoration fallback</button>`,
+    '/scaled-shadow': `<!doctype html><style>
+      body { background:white }
+      aside { position:absolute;top:240px;left:20px;width:160px;height:80px;transform:scale(1.4);
+        box-shadow:0 125px 3px #222 }
+      h1 { position:relative;color:white }
+      </style><aside></aside><h1 id="concealed">White heading above scaled shadow</h1>
+      <button aria-labelledby="concealed">Scaled shadow fallback</button>`,
+    '/reordered-layer': `<!doctype html><style>
+      body { background:white }
+      section { display:grid }
+      section > * { position:relative;grid-area:1/1 }
+      .shade { order:2;background:#172839 }
+      h1 { order:1;color:white }
+      </style><section><div class="shade"></div><h1 id="concealed">Covered heading under grid shade</h1></section>
+      <button aria-labelledby="concealed">Covered heading fallback</button>`,
+    '/incomplete-backdrop': `<!doctype html><style>
+      html, body { background:white }
+      h1 { color:white }
+      #clipped { height:0;padding:20px;background:#222;background-clip:content-box;margin:0 }
+      aside { position:relative;background:#222;width:100px;height:20px }
+      #overflowed { position:absolute;top:24px;left:10px;margin:0;white-space:nowrap }
+      </style><h1 id="clipped">Heading outside its content-box paint</h1>
+      <button aria-labelledby="clipped">Content-box fallback</button>
+      <aside><h1 id="overflowed">Heading outside its ancestor paint</h1></aside>
+      <button style="margin-top:55px" aria-labelledby="overflowed">Ancestor backdrop fallback</button>`,
+    '/intervening-decoration': `<!doctype html><style>
+      body { background:white }
+      main { position:relative;background:#222;padding:8px }
+      main::before { content:'';position:absolute;inset:0;background:white }
+      h1 { position:relative;margin:0;color:white }
+      </style><main><h1 id="concealed">Heading covered by generated white paint</h1></main>
+      <button aria-labelledby="concealed">Generated paint fallback</button>`,
+    '/overflow-clip': `<!doctype html><style>
+      body { background:white }
+      aside { position:relative;top:320px;width:160px;height:60px;margin-bottom:-60px;overflow:clip }
+      aside > div { position:absolute;left:0;top:-320px;width:100vw;height:120px;background:#172839;pointer-events:none }
+      h1 { position:relative;color:white }
+      </style><aside><div></div></aside><h1 id="concealed">White heading near clipped paint</h1>
+      <button aria-labelledby="concealed">Clipped paint fallback</button>`,
     '/outside-shadow': `<!doctype html><style>
       body { background:white }
       main { padding:40px;background:white;box-shadow:0 2px 3px #222 }
@@ -367,16 +417,35 @@ test('same-color text stays out of viewport and page entries and referenced labe
     assert.ok(names.includes('Visible fallback'));
     assert.ok(names.includes('Visible sRGB fallback'));
     assert.ok(names.includes('Visible dark-background heading'));
-    assert.ok(names.includes('Visible shadowed heading'));
     for (const role of ['heading', 'button']) {
       assert.ok(map.elements.some(entry => entry.role === role && entry.name === 'Visible framed heading'));
     }
     assert.ok(!names.includes('Hidden framed heading'));
     assert.ok(map.hiddenTextRemoved >= 3);
   }
+  await browser.load('/light-frame');
+  for (const scope of ['viewport', 'page']) {
+    const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+    assert.ok(!data.elements.some(entry => entry.name === 'Visible framed heading'));
+    assert.ok(data.elements.some(entry => entry.name === 'Framed button'));
+  }
+  await browser.command('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] });
+  await browser.load('/forced-color');
+  assert.equal(await browser.evaluate("matchMedia('(forced-colors: active)').matches"), true);
+  for (const scope of ['viewport', 'page']) {
+    const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+    assert.ok(!data.elements.some(entry => entry.name === 'Hidden heading under forced colors'));
+    assert.ok(data.elements.some(entry => entry.name === 'Forced colors fallback'));
+  }
+  await browser.command('Emulation.setEmulatedMedia', { features: [] });
   for (const [path, hidden, fallback] of [
     ['/default-canvas', 'Hidden on default canvas', 'Visible canvas fallback'],
     ['/disjoint-decoration', 'White heading beside decorations', 'Decoration fallback'],
+    ['/scaled-shadow', 'White heading above scaled shadow', 'Scaled shadow fallback'],
+    ['/reordered-layer', 'Covered heading under grid shade', 'Covered heading fallback'],
+    ['/incomplete-backdrop', 'Heading outside its content-box paint', 'Content-box fallback'],
+    ['/incomplete-backdrop', 'Heading outside its ancestor paint', 'Ancestor backdrop fallback'],
+    ['/overflow-clip', 'White heading near clipped paint', 'Clipped paint fallback'],
   ]) {
     await browser.load(path);
     for (const scope of ['viewport', 'page']) {
@@ -386,16 +455,17 @@ test('same-color text stays out of viewport and page entries and referenced labe
       assert.ok(names.includes(fallback));
     }
   }
-  for (const change of [
-    "document.querySelector('.card').style.boxShadow = '0 -190px #172839'",
-    "document.querySelector('.card').style.boxShadow = ''; document.querySelector('.positioned').classList.add('overlap')",
-  ]) {
-    await browser.evaluate(change);
-    for (const scope of ['viewport', 'page']) {
-      const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
-      for (const role of ['heading', 'button']) {
-        assert.ok(data.elements.some(entry => entry.role === role && entry.name === 'White heading beside decorations'));
-      }
+  assert.equal(await browser.evaluate(`(() => {
+    const paint = document.querySelector('aside > div').getBoundingClientRect();
+    const heading = document.querySelector('h1').getBoundingClientRect();
+    return paint.top < heading.bottom && heading.top < paint.bottom;
+  })()`), true);
+  // With the containing block outside the clip, the same backdrop is painted.
+  await browser.evaluate("document.querySelector('aside').style.position='static'; document.querySelector('aside > div').style.top='0px'");
+  for (const scope of ['viewport', 'page']) {
+    const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+    for (const role of ['heading', 'button']) {
+      assert.ok(data.elements.some(entry => entry.role === role && entry.name === 'White heading near clipped paint'));
     }
   }
   await browser.load('/outside-shadow');
@@ -413,6 +483,20 @@ test('same-color text stays out of viewport and page entries and referenced labe
         for (const role of ['heading', 'button']) {
           assert.ok(data.elements.some(entry => entry.role === role && entry.name === 'Visible layered heading'));
         }
+      }
+    }
+  }
+  for (const [path, entries] of [
+    ['/foreground-effects', [['Hidden shadowed heading', 'Shadow fallback'], ['Hidden outlined heading', 'Outline fallback'],
+      ['Hidden translucent heading', 'Translucency fallback']]],
+    ['/intervening-decoration', [['Heading covered by generated white paint', 'Generated paint fallback']]],
+  ]) {
+    await browser.load(path);
+    for (const scope of ['viewport', 'page']) {
+      const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+      for (const [hidden, fallback] of entries) {
+        assert.ok(!data.elements.some(entry => entry.name === hidden));
+        assert.ok(data.elements.some(entry => entry.name === fallback));
       }
     }
   }
@@ -435,6 +519,16 @@ test('map destinations with URL-encoded credentials are suppressed', { timeout: 
   assert.equal(data.elements.find(entry => entry.name === 'Submit fixture').form.action, null);
   assert.match(data.elements.find(entry => entry.name === 'Public link').href, /caf%C3%A9$/);
   assert.ok(!JSON.stringify(data).includes(encoded));
+  for (const [name, screened] of [['Sensitive link', null], ['Public link', '/caf%C3%A9']]) {
+    const { ref } = data.elements.find(entry => entry.name === name);
+    const { data: proof } = await browser.evaluate(
+      `call('input-prepare', ${JSON.stringify({ action: 'click', snapshot: data.id, ref })})`, true,
+    );
+    assert.equal(proof.eligible, true);
+    const exact = new URL(proof.destination);
+    assert.equal(exact.pathname, screened ?? '/' + encoded);
+    assert.equal(proof.displayAddress, screened === null ? null : exact.origin + screened);
+  }
 });
 
 test('the trusted request bridge marks known credential values in the assembled fields', { timeout: 30_000 }, async t => {

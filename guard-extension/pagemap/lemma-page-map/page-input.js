@@ -292,9 +292,11 @@ const lemmaPageInput = (() => {
     if (node.matches('a[href]') && !destination || form && (!form.complete || !form.uri)) eligible = false;
     const sensitive = initial || Boolean(form?.sensitive) ||
       options.action === 'type' && Array.from(formControls(node)).some(pagePrivacy.sensitive);
+    const displayAddress = pagePrivacy.safeUrl(destination ?? form?.uri ?? location.href, node.baseURI, secrets);
     const description = {
       role, name: nameOf(node, role, initial), type, sensitive, eligible: eligible && !sensitive,
-      destination, form, rect, view, choice, choiceId: selectedId, already, downloadTarget,
+      destination, displayAddress, displaySource: pagePrivacy.safeUrl(location.origin, null, secrets),
+      form, rect, view, choice, choiceId: selectedId, already, downloadTarget,
     };
     // These values are compared in the isolated world. The text typed by the owner is never sent.
     const proof = JSON.stringify([

@@ -16,6 +16,7 @@ data class RequestField(
 
 internal class HeldRequest(
     val destination: URI,
+    val displayAddress: URI?,
     val method: String,
     val fields: List<PreviewField>,
     val containsCredentials: Boolean,
@@ -32,6 +33,7 @@ class RequestApprovalLease(
     private val network: GuardLease,
     private val endpoint: RequestEndpoint? = null,
     private val dispatch: (() -> CompletionStage<Boolean>)? = null,
+    private val delivery: CompletableFuture<Boolean> = CompletableFuture(),
 ) : GuardLease {
     private val lock = Any()
     private var begun = false
@@ -39,6 +41,11 @@ class RequestApprovalLease(
     private var request: HeldRequest? = null
     internal val submission = CompletableFuture<HeldRequest?>()
     internal val transportClosed = CompletableFuture<Unit>()
+
+    internal fun writeDelivered(): Boolean = synchronized(lock) {
+        val held = request ?: return@synchronized false
+        held.method in writes && held.decision.getNow(false) && runCatching { delivery.getNow(false) == true }.getOrDefault(false)
+    }
 
     internal fun openDispatch(): CompletionStage<Boolean> = dispatch?.invoke() ?: CompletableFuture.completedFuture(true)
 
@@ -60,6 +67,7 @@ class RequestApprovalLease(
         destination: URI,
         body: List<RequestField>? = null,
         maskedQuery: List<RequestField>? = null,
+        displayAddress: URI? = null,
     ): CompletionStage<Boolean> {
         val target = context.target ?: return blocked()
         val planned = endpoint?.uri ?: context.destination ?: return blocked()
@@ -93,7 +101,7 @@ class RequestApprovalLease(
             val masked = credential || field.name in alreadyMasked || privateField.containsMatchIn(words)
             PreviewField(field.name, if (masked) "••••" else field.value, masked, field.type)
         }
-        val candidate = HeldRequest(destination, method, preview, containsCredentials)
+        val candidate = HeldRequest(destination, displayAddress, method, preview, containsCredentials)
         synchronized(lock) {
             if (!begun || retired || request != null) return blocked()
             request = candidate
@@ -146,6 +154,7 @@ class RequestApprovalLease(
     private fun blocked() = CompletableFuture.completedFuture(false)
 
     private companion object {
+        val writes = setOf("POST", "PUT", "PATCH", "DELETE")
         val acronymBoundary = Regex("([A-Z])([A-Z][a-z])")
         val camelBoundary = Regex("([a-z0-9])([A-Z])")
         val fieldSeparator = Regex("[^A-Za-z0-9]+")
