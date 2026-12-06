@@ -198,14 +198,27 @@ const lemmaPageMap = (() => {
     const color = paintColor(style.webkitTextFillColor || style.color);
     if (color?.alpha === 0) return true;
     if (!color || win.matchMedia('(forced-colors: active)').matches) return false;
+    return hiddenAgainstBackdrop(parent, bounds, color);
+  }
 
+  function hiddenAgainstBackdrop(parent, bounds, color) {
+    const doc = pagePrivacy.ownerDocument(parent);
+    const win = doc.defaultView;
+    const area = [bounds.left, bounds.top, bounds.right, bounds.bottom];
     for (let element = parent; element; element = parentOf(element)) {
-      const background = paintColor(win.getComputedStyle(element).backgroundColor);
+      const style = win.getComputedStyle(element);
+      const background = paintColor(style.backgroundColor);
       if (background?.alpha === 0) continue;
-      return background?.rgb === color.rgb && !contrastingBackdrop(parent, bounds, element, color, doc);
+      if (background?.rgb === color.rgb) return !contrastingBackdrop(parent, bounds, element, color, doc);
+      if (solidFill(style, background) && element.getClientRects().length === 1) {
+        const rect = element.getBoundingClientRect();
+        if (inside(area, [rect.left, rect.top, rect.right, rect.bottom]) && plainBackdropAncestors(element, win)) return false;
+      }
     }
-    // A transparent same-origin frame can show its parent's backdrop.
-    if (doc !== document) return false;
+    // A transparent frame can show its parent's backdrop. Prove coverage of
+    // the whole frame so this check needs no cross-document coordinate math.
+    const frame = win.frameElement;
+    if (frame) return hiddenAgainstBackdrop(frame, frame.getBoundingClientRect(), color);
     const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
     return color.rgb === '255,255,255' && ['normal', 'light', 'only light'].includes(scheme) &&
       !contrastingBackdrop(parent, bounds, doc.documentElement, color, doc);
@@ -242,6 +255,19 @@ const lemmaPageMap = (() => {
 
   function inside(area, box) {
     return area[0] >= box[0] && area[1] >= box[1] && area[2] <= box[2] && area[3] <= box[3];
+  }
+
+  function solidFill(style, background) {
+    return style.visibility === 'visible' && background?.alpha === 255 && style.backgroundImage === 'none' &&
+      style.backgroundClip === 'border-box' && style.borderRadius === '0px' && style.borderWidth === '0px';
+  }
+
+  function plainBackdropAncestors(element, win) {
+    for (let current = element; current; current = parentOf(current)) {
+      const style = win.getComputedStyle(current);
+      if (uncertainPaint(style) || style.overflowX !== 'visible' || style.overflowY !== 'visible') return false;
+    }
+    return true;
   }
 
   function plainPaintPath(node, boundary, win) {
@@ -287,8 +313,7 @@ const lemmaPageMap = (() => {
       const background = paintColor(style.backgroundColor);
       if (!unknown && width && height && (background?.alpha || style.backgroundImage !== 'none' ||
           node.matches('canvas, img, iframe, svg, video, object, embed'))) {
-        const solid = !clip && style.visibility === 'visible' && background?.alpha === 255 && style.backgroundImage === 'none' &&
-          style.backgroundClip === 'border-box' && style.borderRadius === '0px' && style.borderWidth === '0px';
+        const solid = !clip && solidFill(style, background);
         boxes.push({ node, rect: painted, color: solid && ['relative', 'absolute'].includes(style.position) ? background : null });
       }
 

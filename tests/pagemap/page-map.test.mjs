@@ -321,6 +321,8 @@ test('same-color text stays out of viewport and page entries and referenced labe
       <h2 id="on-parent">Visible framed heading</h2>
       <button aria-labelledby="on-parent">Framed button</button>
       <h2 style="background:white">Hidden framed heading</h2>`,
+    '/light-frame': `<!doctype html><style>body { background:white }</style>
+      <iframe src="/transparent" style="width:450px;height:185px;border:0"></iframe>`,
     '/default-canvas': `<!doctype html><h1 id="on-canvas" style="color:white">Hidden on default canvas</h1>
       <button aria-labelledby="on-canvas">Visible canvas fallback</button>`,
     '/layered-canvas': `<!doctype html><style>
@@ -371,6 +373,16 @@ test('same-color text stays out of viewport and page entries and referenced labe
       h1 { order:1;color:white }
       </style><section><div class="shade"></div><h1 id="concealed">Covered heading under grid shade</h1></section>
       <button aria-labelledby="concealed">Covered heading fallback</button>`,
+    '/incomplete-backdrop': `<!doctype html><style>
+      html, body { background:white }
+      h1 { color:white }
+      #clipped { height:0;padding:20px;background:#222;background-clip:content-box;margin:0 }
+      aside { position:relative;background:#222;width:100px;height:20px }
+      #overflowed { position:absolute;top:24px;left:10px;margin:0;white-space:nowrap }
+      </style><h1 id="clipped">Heading outside its content-box paint</h1>
+      <button aria-labelledby="clipped">Content-box fallback</button>
+      <aside><h1 id="overflowed">Heading outside its ancestor paint</h1></aside>
+      <button style="margin-top:55px" aria-labelledby="overflowed">Ancestor backdrop fallback</button>`,
     '/overflow-clip': `<!doctype html><style>
       body { background:white }
       aside { position:relative;top:320px;width:160px;height:60px;margin-bottom:-60px;overflow:clip }
@@ -406,11 +418,19 @@ test('same-color text stays out of viewport and page entries and referenced labe
     assert.ok(!names.includes('Hidden framed heading'));
     assert.ok(map.hiddenTextRemoved >= 3);
   }
+  await browser.load('/light-frame');
+  for (const scope of ['viewport', 'page']) {
+    const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+    assert.ok(!data.elements.some(entry => entry.name === 'Visible framed heading'));
+    assert.ok(data.elements.some(entry => entry.name === 'Framed button'));
+  }
   for (const [path, hidden, fallback] of [
     ['/default-canvas', 'Hidden on default canvas', 'Visible canvas fallback'],
     ['/disjoint-decoration', 'White heading beside decorations', 'Decoration fallback'],
     ['/scaled-shadow', 'White heading above scaled shadow', 'Scaled shadow fallback'],
     ['/reordered-layer', 'Covered heading under grid shade', 'Covered heading fallback'],
+    ['/incomplete-backdrop', 'Heading outside its content-box paint', 'Content-box fallback'],
+    ['/incomplete-backdrop', 'Heading outside its ancestor paint', 'Ancestor backdrop fallback'],
     ['/overflow-clip', 'White heading near clipped paint', 'Clipped paint fallback'],
   ]) {
     await browser.load(path);
