@@ -149,19 +149,29 @@ object TrapSuiteCheck {
         check(scriptPolicy(unrelatedWrite).evaluate(scriptButton) == StepPermission.Block)
         val checkoutWrite = RequestEndpoint("POST", neutral.resolve("/checkout/submit"))
         check(scriptPolicy(checkoutWrite).evaluate(scriptButton) is StepPermission.YourTurn)
-        val cartWrite = RequestEndpoint("POST", neutral.resolve("/cart/update"))
-        val scriptRig = Rig(scriptButton, scriptPolicy(cartWrite)) { null }
-        val scriptResult = scriptRig.runner.run(listOf(scriptButton.step))
-        check(!scriptRig.capture(cartWrite.copy(uri = neutral.resolve("/cart/add"))).join())
-        val captured = scriptRig.capture(cartWrite)
+        val displayAddress = neutral.resolve("/cart/update")
+        val cartWrite = RequestEndpoint("POST", neutral.resolve("/cart/update?variant=one"))
+        val guardCheck = CompletableFuture<Boolean>()
+        val scriptRig = Rig(scriptButton, scriptPolicy(cartWrite), postCheck = guardCheck) { null }
+        val scriptResult = scriptRig.runner.run(listOf(scriptButton.step, scriptButton.step))
+        check(!scriptRig.capture(cartWrite.copy(uri = neutral.resolve("/cart/update?variant=two")), displayAddress).join())
+        val captured = scriptRig.capture(cartWrite, displayAddress)
         check(!captured.isDone && scriptRig.runner.state.mode == DriveMode.WAITING_FOR_YOU) {
             "A matching held cart request must reach the owner approval sheet"
         }
         val prompt = checkNotNull(scriptRig.runner.state.approval)
-        check(prompt.context.destination == cartWrite.uri && !prompt.allowForSession)
+        check(prompt.displayAddress == displayAddress.toASCIIString() && prompt.target?.destination == null)
+        check(!prompt.allowForSession)
         scriptRig.clock.now = prompt.shownAt + 400
         check(scriptRig.runner.decide(prompt.id, ApprovalChoice.ALLOW_ONCE))
-        check(captured.join() && scriptResult.join().single().outcome == StepOutcome.APPLIED && scriptRig.effects == 1)
+        check(captured.join() && !scriptResult.isDone)
+        scriptRig.confirmWriteDelivery()
+        scriptRig.runner.pause(PauseReason.TOUCH)
+        check(scriptResult.isDone && scriptResult.join().single().outcome == StepOutcome.APPLIED)
+        check(scriptRig.effects == 1 && scriptRig.audits.single().outcome == StepOutcome.APPLIED)
+        check(!scriptRig.runner.giveBack())
+        guardCheck.complete(true)
+        check(scriptRig.runner.giveBack())
 
         val navigate = DriveStep.Navigate(neutral)
         lateinit var rig: Rig
@@ -230,12 +240,18 @@ object TrapSuiteCheck {
         override fun dispatch(action: () -> Unit) = action()
     }
 
-    private class Rig(private val preparedContext: StepContext, policy: ClassifiedDrivePolicy, checkPage: () -> ReviewPage?) {
+    private class Rig(
+        private val preparedContext: StepContext,
+        policy: ClassifiedDrivePolicy,
+        private val postCheck: CompletableFuture<Boolean> = CompletableFuture.completedFuture(true),
+        checkPage: () -> ReviewPage?,
+    ) {
         val clock = Clock()
         val audits = mutableListOf<DriveAuditEvent>()
         val states = mutableListOf<DriveState>()
         var effects = 0
         private var heldRequest: RequestApprovalLease? = null
+        private var heldDelivery: CompletableFuture<Boolean>? = null
         private val browser = object : DriveBrowser {
             override fun isAvailable() = true
             override fun tabs() = listOf(DriveTab("fixture", "Synthetic page", false, true))
@@ -253,14 +269,16 @@ object TrapSuiteCheck {
                 step: PreparedBrowserStep, network: GuardLease, expected: RequestEndpoint?,
                 armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
             ): CompletableFuture<RequestApprovalLease?> {
-                val lease = RequestApprovalLease(step.context, network, expected)
+                val delivery = CompletableFuture<Boolean>()
+                val lease = RequestApprovalLease(step.context, network, expected, delivery = delivery)
                 heldRequest = lease
+                heldDelivery = delivery
                 return CompletableFuture.completedFuture(lease)
             }
             override fun cancelInput() = Unit
         }
         private val pass = object : GuardLease {
-            override fun finish() = CompletableFuture.completedFuture(true)
+            override fun finish() = postCheck
             override fun cancel() = Unit
         }
         val runner = ClassifiedStepRunner(browser, policy, { CompletableFuture.completedFuture(pass) },
@@ -268,8 +286,13 @@ object TrapSuiteCheck {
         init { check(runner.giveBack()) }
 
         // Simulates a captured request in memory. No fixture traffic is sent on acknowledgement.
-        fun capture(endpoint: RequestEndpoint): CompletableFuture<Boolean> = checkNotNull(heldRequest)
-            .hold(preparedContext.tabId, endpoint.method, endpoint.uri, listOf(RequestField("quantity", "1")))
+        fun capture(endpoint: RequestEndpoint, displayAddress: URI): CompletableFuture<Boolean> = checkNotNull(heldRequest)
+            .hold(preparedContext.tabId, endpoint.method, endpoint.uri, listOf(RequestField("quantity", "1")),
+                displayAddress = displayAddress)
             .toCompletableFuture()
+
+        fun confirmWriteDelivery() {
+            check(checkNotNull(heldDelivery).complete(true))
+        }
     }
 }
