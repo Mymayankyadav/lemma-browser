@@ -17,7 +17,10 @@ const mockPort = `
     connectNative() {
       return { onMessage: { addListener(callback) { receive = callback; } },
         onDisconnect: { addListener() {} }, disconnect() {},
-        postMessage(message) { if (message.request === 1) reply = message; } };
+        postMessage(wire) {
+          const message = JSON.parse(wire);
+          if (message.request === 1) reply = message;
+        } };
     },
   } };
   async function request(operation, options) {

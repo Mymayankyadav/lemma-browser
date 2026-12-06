@@ -20,10 +20,10 @@ const lemmaPageCapture = (() => {
   }
 
   function prepareCaptureStyles(crop) {
-    // Counters can generate marker text without a DOM text box. The capture
-    // proof checks whether the CSS content is suppressed after the cascade.
-    const markers = '*::marker {content:none!important}';
-    const rules = crop ? `${markers}
+    // Gecko paints option labels with ::before. Like list markers, they have
+    // no DOM text box. Suppress them and let screenshotMask verify the cascade.
+    const labels = '*::marker, select optgroup::before, select option[label]::before {content:none!important}';
+    const rules = crop ? `${labels}
       *::before, *::after {visibility:hidden!important}
       *, *::before, *::after, *::first-line, *::first-letter, *::marker {
          backdrop-filter:none!important;-webkit-backdrop-filter:none!important;text-transform:none!important}
@@ -31,7 +31,7 @@ const lemmaPageCapture = (() => {
       svg {overflow:hidden!important}
       *, *::first-line, *::first-letter {text-shadow:none!important;filter:none!important;box-shadow:none!important;
          outline-style:none!important;-webkit-text-stroke-width:0!important;-webkit-box-reflect:none!important;
-         border-image-source:none!important;border-image-outset:0!important}` : markers;
+         border-image-source:none!important;border-image-outset:0!important}` : labels;
     const styles = [];
     const roots = [document];
     while (roots.length) {

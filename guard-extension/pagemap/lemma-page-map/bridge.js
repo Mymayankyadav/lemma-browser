@@ -42,9 +42,14 @@ function endCapture(id) {
   return hold.crop.verified;
 }
 
+function postPageMessage(port, message) {
+  // GeckoBundle cannot carry nested arrays such as a capture's mask rectangles.
+  port.postMessage(JSON.stringify(message));
+}
+
 function reportOrigin(port, visible) {
   if (port && shown && lemmaNativePort === port) {
-    port.postMessage({ event: 'origin-visibility', visible, document: location.href });
+    postPageMessage(port, { event: 'origin-visibility', visible, document: location.href });
   }
 }
 
@@ -159,7 +164,7 @@ function connectLemmaPage() {
             hold.clicked = true;
             void browser.runtime.sendMessage({ type: 'lemma-request-click', token: hold.token, page: hold.page, time: event.time })
               .catch(() => {});
-          } else port.postMessage({ ...event, document: location.href });
+          } else postPageMessage(port, { ...event, document: location.href });
         });
         if (operation === 'input-validate' && data && !data.already) {
           // Give Gecko a paint after the embedded hit-test surfaces were disabled.
@@ -174,9 +179,9 @@ function connectLemmaPage() {
         }
       }
       else return;
-      if (shown && lemmaNativePort === port) port.postMessage({ request, ok: true, data, document: location.href });
+      if (shown && lemmaNativePort === port) postPageMessage(port, { request, ok: true, data, document: location.href });
     } catch {
-      if (shown && lemmaNativePort === port) port.postMessage({ request, ok: false, document: location.href });
+      if (shown && lemmaNativePort === port) postPageMessage(port, { request, ok: false, document: location.href });
     }
   });
   port.onDisconnect.addListener(() => {

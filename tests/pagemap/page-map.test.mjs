@@ -21,7 +21,7 @@ const mockPort = `
       if (app !== 'lemma.page_map') throw new Error('Bad channel');
       return { onMessage: { addListener(callback) { listener = callback; } },
         onDisconnect: { addListener(callback) { disconnectMapper = callback; } },
-        postMessage(value) { response = value; }, disconnect() {} };
+        postMessage(wire) { response = JSON.parse(wire); }, disconnect() {} };
     },
   } };
   function call(operation, options) {

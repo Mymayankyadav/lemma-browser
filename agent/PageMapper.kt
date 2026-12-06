@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -13,6 +14,12 @@ import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
 import java.util.concurrent.CompletableFuture
+
+/** The extension sends JSON text so GeckoBundle preserves nested arrays and mixed field types. */
+internal fun decodeGeckoPortMessage(message: Any): JSONObject? {
+    if (message !is String) return null
+    return try { JSONObject(message) } catch (_: JSONException) { null }
+}
 
 enum class PageScope(val wireName: String) { VIEWPORT("viewport"), PAGE("page"), ELEMENT("element") }
 
@@ -212,22 +219,23 @@ class PageMapper(
     }
 
     override fun onPortMessage(message: Any, port: WebExtension.Port) {
-        if (port !== this.port || message !is JSONObject) return
-        val reported = runCatching { URI(message.getString("document")) }.getOrNull()
+        if (port !== this.port) return
+        val reply = decodeGeckoPortMessage(message) ?: return
+        val reported = runCatching { URI(reply.getString("document")) }.getOrNull()
         val matchesDocument = currentDocument == null || reported != null && reported == currentDocument.invoke()
-        if (message.optString("event") == "origin-visibility") {
+        if (reply.optString("event") == "origin-visibility") {
             // This active port may always withdraw its proof, even during a same-document URI change.
-            if (!message.optBoolean("visible")) updateOrigin(null)
+            if (!reply.optBoolean("visible")) updateOrigin(null)
             else if (matchesDocument) updateOrigin(reported?.screenedDriveOrigin())
             return
         }
-        if (message.optString("event") == "editor-invalidated") {
-            editorInvalidations.remove(message.optInt("ticket", -1))?.invoke()
+        if (reply.optString("event") == "editor-invalidated") {
+            editorInvalidations.remove(reply.optInt("ticket", -1))?.invoke()
             return
         }
-        val request = pending.remove(message.optInt("request", -1)) ?: return
+        val request = pending.remove(reply.optInt("request", -1)) ?: return
         handler.removeCallbacks(request.timeout)
-        if (matchesDocument && message.optBoolean("ok")) request.result.complete(message)
+        if (matchesDocument && reply.optBoolean("ok")) request.result.complete(reply)
         else request.result.completeExceptionally(IllegalStateException("Page map request refused"))
     }
 

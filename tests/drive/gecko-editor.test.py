@@ -36,7 +36,8 @@ Object.defineProperty(browser.runtime, 'connectNative', {
       onMessage: { addListener: listener => fixtureHandlers.push(listener) },
       onDisconnect: { addListener: listener => disconnectHandlers.push(listener) },
       disconnect() { for (const listener of disconnectHandlers) listener(); },
-      postMessage(message) {
+      postMessage(wire) {
+        const message = JSON.parse(wire);
         if (message.event === 'origin-visibility') {
           fixtureOriginVisible = message.visible;
           document.documentElement.dataset.fixtureReady = 'true';
@@ -786,6 +787,35 @@ class GeckoEditorTest(unittest.TestCase):
                   return [frame?.activeElement.value ?? active.shadowRoot?.activeElement.value ?? active.value,
                     frame?.defaultView.events ?? window.events];
                 """), ["Verified text", [["beforeinput", True, "Verified text"], ["input", True, "Verified text"]]])
+
+    def test_drive_capture_masks_native_selects_and_restores_their_generated_labels(self):
+        self.load("/bf2-input.html")
+        label = "getComputedStyle(document.querySelector('#edition optgroup'), '::before').content"
+        original = self.execute("return " + label)
+        self.assertNotIn(original, ("", "none", "normal"))
+        page = self.call("read", scope="viewport")
+        full = self.call("capture-begin", readSnapshot=page["id"])
+        self.assertIsNotNone(full)
+        self.assertEqual(self.execute("return " + label), "none")
+        self.assertEqual(self.execute("""
+          const [rectangles] = arguments;
+          return ['#edition', '#secret', '#public-swatch'].map(selector => {
+            const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
+            return rectangles.some(([l, t, r, b]) => l <= x + width/2 && x + width/2 <= r &&
+                t <= y + height/2 && y + height/2 <= b);
+          });
+        """, full["rectangles"]), [True, True, False])
+        self.assertIs(self.call("capture-end", id=full["id"]), True)
+        self.assertEqual(self.execute("return " + label), original)
+
+        # An author rule that keeps generated ink visible still refuses a full capture.
+        self.execute("""
+          const style = document.createElement('style');
+          style.textContent = '#edition optgroup::before { content: attr(label) !important }';
+          document.head.append(style);
+        """)
+        page = self.call("read", scope="viewport")
+        self.assertIsNone(self.call("capture-begin", readSnapshot=page["id"]))
 
     def test_element_background_copy_is_masked_in_full_and_cropped_pixels(self):
         self.load("/background-copy.html")
