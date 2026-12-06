@@ -4,18 +4,19 @@ package org.lemma.browser.shell.features
 import android.Manifest.permission.CAMERA
 import android.app.Activity
 import android.app.AlertDialog
-import android.app.DatePickerDialog
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import android.provider.MediaStore
 import android.text.InputType
 import android.text.format.DateFormat
+import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.webkit.MimeTypeMap
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.NumberPicker
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.TimePicker
@@ -34,7 +35,7 @@ import java.io.IOException
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
-import java.time.ZoneId
+import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.time.temporal.WeekFields
@@ -134,24 +135,14 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
                 }
                 val bounds = pickerDateBounds(minimum, lastDay)
                 val initial = (pickerDate(value, prompt.type) ?: LocalDate.now()).coerceIn(bounds)
-                request.show(DatePickerDialog(activity, { _, year, month, day ->
-                    val date = LocalDate.of(year, month + 1, day)
+                showDate(request, initial, bounds) { date ->
                     when (prompt.type) {
                         DateTimePrompt.Type.DATETIME_LOCAL -> time(date)
                         DateTimePrompt.Type.MONTH -> confirm(date.format(yearMonth))
                         DateTimePrompt.Type.WEEK -> confirm(isoWeek(date))
                         else -> confirm(date.toString())
                     }
-                }, initial.year, initial.monthValue - 1, initial.dayOfMonth).apply {
-                    setTitle(R.string.browser_date)
-                    val zone = ZoneId.systemDefault()
-                    val first = bounds.start.atStartOfDay(zone).toInstant().toEpochMilli()
-                    val last = bounds.endInclusive.atStartOfDay(zone).toInstant().toEpochMilli()
-                    if (first > datePicker.maxDate) datePicker.maxDate = last
-                    datePicker.minDate = first
-                    datePicker.maxDate = last
-                    datePicker.updateDate(initial.year, initial.monthValue - 1, initial.dayOfMonth)
-                })
+                }
             }
         }
 
@@ -198,6 +189,78 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
         }
     }
 
+    private fun showDate(
+        request: OwnerInteraction.Request,
+        initial: LocalDate,
+        bounds: ClosedRange<LocalDate>,
+        confirm: (LocalDate) -> Unit,
+    ) {
+        // HTML dates use the ISO calendar across all locales and historical years.
+        val first = bounds.start
+        val last = bounds.endInclusive
+        val firstMonth = YearMonth.from(first)
+        val lastMonth = YearMonth.from(last)
+        val year = dateNumber()
+        val month = dateNumber()
+        val day = dateNumber()
+
+        fun updateMonths() {
+            val from = if (year.value == first.year) first.monthValue else 1
+            val to = if (year.value == last.year) last.monthValue else 12
+            month.setDateRange(from..to)
+        }
+        fun updateDays() {
+            val selectedMonth = YearMonth.of(year.value, month.value)
+            val from = if (selectedMonth == firstMonth) first.dayOfMonth else 1
+            val to = if (selectedMonth == lastMonth) last.dayOfMonth else selectedMonth.lengthOfMonth()
+            day.setDateRange(from..to)
+        }
+
+        year.setDateRange(first.year..last.year)
+        year.value = initial.year
+        updateMonths()
+        month.value = initial.monthValue
+        updateDays()
+        day.value = initial.dayOfMonth
+        year.setOnValueChangedListener { _, _, _ ->
+            updateMonths()
+            updateDays()
+        }
+        month.setOnValueChangedListener { _, _, _ -> updateDays() }
+
+        val fields = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            for ((label, field) in listOf(R.string.browser_year to year, R.string.browser_month to month, R.string.browser_day to day)) {
+                addView(LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    addView(fieldLabel(label, field))
+                    addView(field)
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            }
+        }
+        request.show(AlertDialog.Builder(activity)
+            .setTitle(R.string.browser_date)
+            .setView(fields)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                fields.clearFocus()
+                confirm(LocalDate.of(year.value, month.value, day.value))
+            }.create())
+    }
+
+    private fun dateNumber() = NumberPicker(activity).apply {
+        id = View.generateViewId()
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+    }
+
+    private fun NumberPicker.setDateRange(range: IntRange) {
+        if (range.first > maxValue) maxValue = range.last
+        minValue = range.first
+        maxValue = range.last
+        wrapSelectorWheel = false
+    }
+
     private fun showTime(
         request: OwnerInteraction.Request,
         initial: LocalTime,
@@ -221,11 +284,11 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
             orientation = LinearLayout.VERTICAL
             addView(picker)
             if (seconds != null) {
-                addView(timeLabel(R.string.browser_seconds, seconds))
+                addView(fieldLabel(R.string.browser_seconds, seconds))
                 addView(seconds)
             }
             if (millis != null) {
-                addView(timeLabel(R.string.browser_milliseconds, millis))
+                addView(fieldLabel(R.string.browser_milliseconds, millis))
                 addView(millis)
             }
         }
@@ -264,7 +327,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
     }
 
-    private fun timeLabel(label: Int, field: EditText) = TextView(activity).apply {
+    private fun fieldLabel(label: Int, field: View) = TextView(activity).apply {
         setText(label)
         labelFor = field.id
     }

@@ -8,6 +8,9 @@
     <string name="browser_color_hex">Colour in hex</string>
     <string name="browser_color_invalid">Enter a colour like #1e88e5</string>
     <string name="browser_date">Choose a date</string>
+    <string name="browser_year">Year</string>
+    <string name="browser_month">Month</string>
+    <string name="browser_day">Day</string>
     <string name="browser_time">Choose a time</string>
     <string name="browser_time_out_of_range">Choose a time within the page’s allowed range.</string>
     <string name="browser_seconds">Seconds</string>
