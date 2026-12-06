@@ -111,6 +111,10 @@ public final class FixtureServer {
                 case "/bf2-input.html" -> send(exchange, HTML, drive);
                 case "/bf2-input-frame.html" -> send(exchange, HTML, driveFrame);
                 case "/bf2-approval.html" -> send(exchange, HTML, approval);
+                case "/bf2-origin.html" -> send(exchange, HTML, """
+                        <!doctype html><input type="password" id="secret" value="bf2-origin">
+                        <button onclick="document.getElementById('secret').value=location.hostname">Hide fixture host</button>
+                        """.getBytes(StandardCharsets.UTF_8));
                 case "/bf2-hold.html" -> {
                     try {
                         Thread.sleep(2500);

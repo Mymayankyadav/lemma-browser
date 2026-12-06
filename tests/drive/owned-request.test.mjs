@@ -296,6 +296,26 @@ test('known credentials in an assembled body and query are masked and cannot be 
   assert.deepEqual(await held, { cancel: true });
 });
 
+test('a private GET parameter name stays out of the native URL and denies release', async t => {
+  const name = 'shelf[0000-0000-0000-0000]';
+  const { request, arm, dispatch, click, preview, events } = fixture(t, fields => {
+    assert.deepEqual(fields, [[name, 'paper', 'form'], ['sort', 'price', 'form']]);
+    return [[true, false], [false, false]];
+  });
+  const endpoint = 'http://127.0.0.1:8765/bf2-approval/form';
+  await arm('GET', endpoint, true);
+  dispatch();
+  click();
+  const details = request({ url: endpoint + '?' + new URLSearchParams([[name, 'paper'], ['sort', 'price']]),
+    method: 'GET', type: 'main_frame' });
+  assert.equal(events.before(details), undefined);
+  const held = events.headers(details);
+  assert.deepEqual(await preview(), { type: 'held', requestId: details.requestId, url: endpoint, method: 'GET', fields: [],
+    queryFields: [['••••', '••••', 'form', true], ['sort', 'price', 'form']] });
+  events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+  assert.deepEqual(await held, { cancel: true });
+});
+
 test('a missing mask proof cancels the request before the native preview', async t => {
   const { request, arm, dispatch, click, events, sent } = fixture(t, () => undefined);
   await arm();

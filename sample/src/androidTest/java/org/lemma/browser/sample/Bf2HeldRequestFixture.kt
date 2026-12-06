@@ -28,7 +28,8 @@ internal object Bf2HeldRequestFixture {
                 { installed.completeExceptionally(checkNotNull(it)) })
         }
         val extension = installed.get(90, TimeUnit.SECONDS)
-        val run = UUID.randomUUID().toString()
+        // Separate numeric runs so the fixture ID itself never resembles a card number.
+        val run = UUID.randomUUID().toString().replace('-', 'a')
         val root = URI("http://127.0.0.1:8765")
         val input = root.resolve("/bf2-approval.html?run=$run")
         lateinit var browser: GeckoDriveBrowser
@@ -232,16 +233,18 @@ internal object Bf2HeldRequestFixture {
             check(privateLink.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.BLOCKED)
             check(observe() == writesObserved)
 
-            val privateWrite = click("Send private fixture")
-            check(privateWrite.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.YOUR_TURN)
-            check(instrumentation.onUi {
-                val state = runner.state
-                state.approval == null && state.handOff?.target?.fields?.contains(
-                    PreviewField("note", "••••", true, PreviewValueType.JSON_STRING),
-                ) == true && "Send private fixture" !in checkedWrites
-            })
-            check(observe() == writesObserved)
-            check(instrumentation.onUi(runner::giveBack))
+            for (maskedName in listOf("note", "••••")) {
+                val privateWrite = click("Send private fixture")
+                check(privateWrite.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.YOUR_TURN)
+                check(instrumentation.onUi {
+                    val state = runner.state
+                    state.approval == null && state.handOff?.target?.fields == listOf(
+                        PreviewField("run", run, false), PreviewField(maskedName, "••••", true, PreviewValueType.JSON_STRING),
+                    ) && "Send private fixture" !in checkedWrites
+                })
+                check(observe() == writesObserved)
+                check(instrumentation.onUi(runner::giveBack))
+            }
 
             val search = click("Search with computed fields")
             check(approval(search).target?.fields?.contains(PreviewField("sort", "price", false)) == true)
@@ -251,7 +254,8 @@ internal object Bf2HeldRequestFixture {
             check(observe() == "$writesObserved\nform &query=fiction&sort=price")
             check(audit.map(DriveAuditEvent::outcome) == listOf(
                 StepOutcome.APPLIED, StepOutcome.APPLIED, StepOutcome.BLOCKED, StepOutcome.BLOCKED,
-                StepOutcome.APPLIED, StepOutcome.APPLIED, StepOutcome.BLOCKED, StepOutcome.YOUR_TURN, StepOutcome.APPLIED,
+                StepOutcome.APPLIED, StepOutcome.APPLIED, StepOutcome.BLOCKED, StepOutcome.YOUR_TURN,
+                StepOutcome.YOUR_TURN, StepOutcome.APPLIED,
             ))
         } finally {
             instrumentation.onUi {

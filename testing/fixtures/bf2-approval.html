@@ -41,7 +41,12 @@
       const operation = button.dataset.operation;
       const quantity = operation === 'allow' ? 2 : operation === 'allow-string' ? '2' : 3;
       const credential = operation === 'known-credential' && document.querySelector('#fixture-password');
-      const body = JSON.stringify(credential ? { note: credential.value } : { item: 'lab book', quantity });
+      let fields = { item: 'lab book', quantity };
+      if (operation === 'known-credential') {
+        // The second click assembles a private key that never existed in a page control.
+        fields = credential ? { note: credential.value } : { 'shelf[0000-0000-0000-0000]': 'paper' };
+      }
+      const body = JSON.stringify(fields);
       if (credential) credential.remove();
       let status;
       const marker = document.querySelector('#write-result');

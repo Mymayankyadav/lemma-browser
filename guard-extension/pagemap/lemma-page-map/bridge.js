@@ -24,11 +24,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
   forgetRequestHold();
   // Compare here so discovered credential values never have to leave the content script.
   if (!collectRequestSecrets(hold) || !pagePrivacy.safeUrl(message.url, null, hold.secrets)) return undefined;
-  const matchesSecret = value => {
-    const text = pagePrivacy.plain(value);
-    for (const secret of hold.secrets) if (text.includes(secret)) return true;
-    return false;
-  };
+  const matchesSecret = value => pagePrivacy.containsCredential(value, hold.secrets);
   return Promise.resolve(message.fields.map(([name, value, type]) => [
     matchesSecret(name), matchesSecret(value) || type === 'string' && matchesSecret(JSON.parse(value)),
   ]));
@@ -38,12 +34,28 @@ function connectLemmaPage() {
   if (!shown || lemmaNativePort) return;
   const port = browser.runtime.connectNative('lemma.page_map');
   lemmaNativePort = port;
+  function reportOrigin(visible) {
+    if (shown && lemmaNativePort === port) {
+      port.postMessage({ event: 'origin-visibility', visible, document: location.href });
+    }
+  }
+  const refreshOrigin = () => {
+    if (!shown || lemmaNativePort !== port) return;
+    try {
+      const secrets = lemmaPageMap.redactionSecrets();
+      reportOrigin(Boolean(secrets && pagePrivacy.safeUrl(location.origin, null, secrets)));
+    } catch { reportOrigin(false); }
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', refreshOrigin, { once: true });
+  } else refreshOrigin();
+  document.addEventListener('input', refreshOrigin, true);
   port.onMessage.addListener(async message => {
     if (!shown || lemmaNativePort !== port || !Number.isSafeInteger(message?.request) || message.request < 1) return;
     const { request, operation, options } = message;
     try {
       let data;
-      if (operation === 'read') data = lemmaPageMap.read(options);
+      if (operation === 'read') data = await lemmaPageMap.read(options);
       else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
       else if (operation === 'capture-begin') data = await lemmaPageCapture.begin(options.crop);
       else if (operation === 'capture-end') data = lemmaPageCapture.end(options.id);
@@ -65,6 +77,10 @@ function connectLemmaPage() {
               .catch(() => {});
           } else port.postMessage({ ...event, document: location.href });
         });
+        if (operation === 'input-origins') reportOrigin(data?.source === true);
+        else if (operation === 'input-prepare' || operation === 'input-hit' || operation === 'input-validate') {
+          reportOrigin(Boolean(data?.displaySource));
+        } else if (operation === 'input-effect' && data?.effective) refreshOrigin();
         if (operation === 'input-validate' && data && !data.already) {
           // Give Gecko a paint after the embedded hit-test surfaces were disabled.
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -78,6 +94,7 @@ function connectLemmaPage() {
     }
   });
   port.onDisconnect.addListener(() => {
+    document.removeEventListener('input', refreshOrigin, true);
     if (lemmaNativePort !== port) return;
     lemmaPageCapture.clear();
     lemmaPageInput.retire();
