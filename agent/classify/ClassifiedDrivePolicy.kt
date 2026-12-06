@@ -20,13 +20,28 @@ class ClassifiedDrivePolicy(
     private val inputs: (Origin, ActionClass) -> DriveRuleInputs?,
     private val expectedScriptWrite: (StepContext) -> RequestEndpoint? = { null },
 ) : DrivePolicy {
-    private val base = DriveRulePolicy(engine, inputs, expectedScriptWrite) { target ->
+    private val base = DriveRulePolicy(engine, inputs) { target ->
         if (target.downloadTarget) ActionClass.DOWNLOAD else ActionClass.READ
     }
 
     override fun evaluate(context: StepContext): StepPermission {
         val action = classifier.classify(context)
         action.restriction()?.let { return it }
+        val target = context.target
+        if (context.step.kind == StepKind.CLICK && target != null && target.formMethod == null &&
+            target.requestMethod == null && target.destination == null && context.destination == null
+        ) {
+            expectedScriptWrite(context)?.let { endpoint ->
+                val planned = context.copy(destination = endpoint.uri,
+                    target = target.copy(destination = endpoint.uri, requestMethod = endpoint.method))
+                val plannedAction = classifier.classify(planned)
+                plannedAction.restriction()?.let { return it }
+                // Only cart writes have a held-approval flow in this policy.
+                return if (action == ClassifiedAction.CART || plannedAction == ClassifiedAction.CART) {
+                    askForCart(context, endpoint)
+                } else StepPermission.Block
+            }
+        }
         return if (action == ClassifiedAction.CART) askForCart(context) else base.evaluate(context)
     }
 
@@ -38,7 +53,7 @@ class ClassifiedDrivePolicy(
         else -> null
     }
 
-    private fun askForCart(context: StepContext): StepPermission {
+    private fun askForCart(context: StepContext, plannedEndpoint: RequestEndpoint? = null): StepPermission {
         val target = context.target
         if (context.step.kind != StepKind.CLICK || target?.previewComplete != true) return StepPermission.Block
         val capturedMethod = target.requestMethod
@@ -53,13 +68,7 @@ class ClassifiedDrivePolicy(
                     return StepPermission.Block
                 }
             }
-            target.destination == null -> expectedScriptWrite(context)
-            else -> null
-        }
-        if (expected != null && capturedMethod == null) {
-            val planned = context.copy(destination = expected.uri,
-                target = target.copy(destination = expected.uri, requestMethod = expected.method))
-            classifier.classify(planned).restriction()?.let { return it }
+            else -> plannedEndpoint
         }
         val source = context.page.ruleOrigin() ?: return StepPermission.Block
         val destination = (expected?.uri ?: context.destination ?: target.destination)?.let {

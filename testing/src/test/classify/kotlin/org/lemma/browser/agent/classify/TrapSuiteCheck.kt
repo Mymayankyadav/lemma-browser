@@ -127,9 +127,22 @@ object TrapSuiteCheck {
         check(scriptPermission("DELETE", "/settings/account") == StepPermission.Block)
         check(scriptPermission("POST", "/mail/send") == StepPermission.Block)
         check(scriptPermission("POST", "/checkout/submit") is StepPermission.YourTurn)
+        val scriptButton = scriptCart.copy(target = checkNotNull(scriptCart.target).copy(name = "Continue"))
+        check(classifier.classify(scriptButton) == ClassifiedAction.UI)
+        check(policy.evaluate(scriptButton) == StepPermission.Allow)
+        val protectedWrite = RequestEndpoint("DELETE", neutral.resolve("/fixture"))
+        val protectedRig = Rig(scriptButton, scriptPolicy(protectedWrite)) { null }
+        check(protectedRig.runner.run(listOf(scriptButton.step)).join().single().outcome == StepOutcome.BLOCKED) {
+            "A host-declared protected write must be blocked before the button runs"
+        }
+        check(protectedRig.effects == 0)
+        val unrelatedWrite = RequestEndpoint("POST", neutral.resolve("/fixture"))
+        check(scriptPolicy(unrelatedWrite).evaluate(scriptButton) == StepPermission.Block)
+        val checkoutWrite = RequestEndpoint("POST", neutral.resolve("/checkout/submit"))
+        check(scriptPolicy(checkoutWrite).evaluate(scriptButton) is StepPermission.YourTurn)
         val cartWrite = RequestEndpoint("POST", neutral.resolve("/cart/update"))
-        val scriptRig = Rig(scriptCart, scriptPolicy(cartWrite)) { null }
-        val scriptResult = scriptRig.runner.run(listOf(scriptCart.step))
+        val scriptRig = Rig(scriptButton, scriptPolicy(cartWrite)) { null }
+        val scriptResult = scriptRig.runner.run(listOf(scriptButton.step))
         check(!scriptRig.capture(cartWrite.copy(uri = neutral.resolve("/cart/add"))).join())
         val captured = scriptRig.capture(cartWrite)
         check(!captured.isDone && scriptRig.runner.state.mode == DriveMode.WAITING_FOR_YOU) {
