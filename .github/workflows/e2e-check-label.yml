@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: MPL-2.0
+name: e2e-check label
+# Rules v4.1 (Mayank, 6 Dec 2026): a builder adds the `e2e-check` label to run the emulator suite on the PR's head
+# before Ready, so emulator failures show up before review instead of after the approvals. This workflow removes
+# the label (add it again after the next push) and dispatches full-e2e.yml from the default branch for the head:
+#   - PR body line `Emulator tests: FixtureTest#testName, FixtureTest` (classes or class#method, comma-separated;
+#     a bare class name means org.lemma.browser.sample.<name>): only those tests run, the APK budget is skipped and
+#     the run posts the status `e2e-check`, never `full-e2e`.
+#   - No such line: the whole full-e2e run, which posts `full-e2e` on the head exactly as the merge bot's run does;
+#     the merge bot accepts that result for the same head and starts no second run.
+# Never checks out or runs PR code.
+on:
+  pull_request_target:
+    types: [labeled]
+permissions:
+  actions: write
+  issues: write
+  pull-requests: write
+  contents: read
+jobs:
+  dispatch:
+    if: >-
+      github.event.label.name == 'e2e-check' && !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Start the emulator check on the PR's head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          BODY: ${{ github.event.pull_request.body }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/e2e-check" >/dev/null || true
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          tests=$(printf '%s\n' "$BODY" | tr -d '\r' | sed -n 's/^Emulator tests:[[:space:]]*//p' | head -n 1 | tr -d ' `')
+          if [[ -n $tests ]]; then
+            if [[ ! $tests =~ ^[A-Za-z0-9_.#,]{1,500}$ ]]; then
+              echo "::error::The 'Emulator tests:' line may hold only class or class#method names separated by commas."
+              exit 1
+            fi
+            full=()
+            IFS=, read -ra parts <<<"$tests"
+            for t in "${parts[@]}"; do
+              [[ -z $t ]] && continue
+              [[ $t == *.* ]] || t="org.lemma.browser.sample.$t"
+              full+=("$t")
+            done
+            tests=$(IFS=,; echo "${full[*]}")
+          fi
+          echo "PR #$PR head $SHA, tests: ${tests:-all (full-e2e)}" >>"$GITHUB_STEP_SUMMARY"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/full-e2e.yml/dispatches" \
+            -f ref="$BASE" -f "inputs[pr]=$PR" -f "inputs[sha]=$SHA" -f "inputs[attempt]=1" -f "inputs[tests]=$tests"
