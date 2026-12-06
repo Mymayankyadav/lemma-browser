@@ -72,6 +72,15 @@ test('a parent certifies the reachable inline checkout frame even without its ow
   assert.equal(checkout.payment, true);
   assert.equal(checkout.amount, '₹77');
   assert.equal(checkout.private, true);
+
+  await page.evaluate(`
+    const frame = document.querySelector('iframe');
+    frame.style.backgroundColor = '#203040';
+    frame.contentDocument.querySelector('button').outerHTML = '<p style="color:white">Total due: ₹77</p>';
+  `);
+  assert.equal((await scan(page, 2, true)).amount, '₹77');
+  await page.evaluate("document.querySelector('iframe').style.backgroundColor = 'white'");
+  assert.equal((await scan(page, 3, true)).amount, null);
 });
 
 test('a relative UPI help link remains a normal web link', { timeout: 16000 }, async t => {
@@ -243,25 +252,35 @@ test('only a visible payable total is reported alongside accounting lines', { ti
   const hidden = await scan(page);
   assert.equal(hidden.payment, true);
   assert.equal(hidden.amount, null);
+  await page.evaluate("document.querySelector('#surface').style.background = ''");
+  assert.equal((await scan(page, 2)).amount, null);
 
   await page.evaluate(`document.body.insertAdjacentHTML('beforeend',
     '<p>Total tax: ₹200</p><p>Total fees</p><p>₹300</p>')`);
-  assert.equal((await scan(page, 2)).amount, null);
+  assert.equal((await scan(page, 3)).amount, null);
 
   await page.evaluate(`
     const due = document.querySelector('#due');
     due.style.color = 'black';
     due.textContent = 'Total due: ₹20.5 (including tax)';
   `);
-  assert.equal((await scan(page, 3)).amount, '₹20.5');
+  assert.equal((await scan(page, 4)).amount, '₹20.5');
 
   await page.evaluate("document.querySelector('#surface').innerHTML = '<p>Order total:</p><p>₹21.01</p>'");
-  assert.equal((await scan(page, 4)).amount, '₹21.01');
+  assert.equal((await scan(page, 5)).amount, '₹21.01');
 
   await page.evaluate("document.querySelector('#surface').textContent = 'Order total: ₹21.01 or USD 1.01'");
-  const ambiguous = await scan(page, 5);
+  const ambiguous = await scan(page, 6);
   assert.equal(ambiguous.amount, null);
   assert.equal(ambiguous.ambiguous, true);
+
+  await page.evaluate(`
+    document.querySelector('#surface').textContent = 'Total due: ₹20.00';
+    document.querySelector('button').textContent = 'Pay INR 20';
+  `);
+  const equivalent = await scan(page, 7);
+  assert.equal(equivalent.amount, '₹20.00');
+  assert.equal(equivalent.ambiguous, false);
 });
 
 test('read certification sees transient DOM changes and hidden payment affordances', { timeout: 16000 }, async t => {
@@ -378,12 +397,14 @@ test('a payment input button is classified and its click handler cannot run in D
   const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
   await page.load('/b24-redirect.html');
   const point = await page.evaluate([
-    "document.body.innerHTML = '<input type=\"button\" value=\"Pay ₹10\" onclick=\"window.handlerRan=true\">'",
+    "document.body.innerHTML = '<input type=\"button\" value=\"Pay Now ₹20.50\" onclick=\"window.handlerRan=true\">'",
     "const box = document.querySelector('input').getBoundingClientRect()",
     "({ x: box.x + box.width / 2, y: box.y + box.height / 2 })",
   ].join(';\n'));
   await page.evaluate("respond({ type: 'mode', mode: 'driving' })", true);
-  assert.equal((await scan(page)).amount, '₹10');
+  const payment = await scan(page);
+  assert.equal(payment.payment, true);
+  assert.equal(payment.amount, '₹20.50');
   for (const type of ['mousePressed', 'mouseReleased']) {
     await page.command('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
   }

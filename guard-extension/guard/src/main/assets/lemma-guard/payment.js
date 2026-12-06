@@ -3,7 +3,7 @@
   const app = 'lemma.payment';
   const schemes = new Set(['upi', 'tez', 'gpay', 'phonepe', 'paytmmp', 'bhim']);
   const controls = 'a, area, button, [role=button], input[type=button], input[type=submit]';
-  const payWords = /^(?:pay(?: now| securely| (?:by|with|using|via)\b.*| [₹$€£].*| (?:inr|usd|eur|gbp|rs\.?)\s+.*)?|make (?:a )?payment|complete payment|submit payment|open (?:your |a )?upi app|भुगतान करें)$/i;
+  const payWords = /^(?:pay(?: now| securely)?(?: (?:by|with|using|via)\b.*| [₹$€£].*| (?:inr|usd|eur|gbp|rs\.?)\s+.*)?|make (?:a )?payment|complete payment|submit payment|open (?:your |a )?upi app|भुगतान करें)$/i;
   const paymentText = /\b(?:payment (?:method|details|information)|pay(?:ment)? (?:by|with|via|using) (?:any )?(?:upi|card|net banking)|pay using a qr code|scan (?:the |this )?(?:upi )?qr(?: code)? to pay|upi (?:payment|collect(?: request)?|qr(?: code)?)|collect request|enter (?:your )?upi (?:id|pin))\b/i;
   const receiptText = /\b(?:payment (?:successful|completed?|received|confirmed)|paid\s+(?:₹|[$€£]|inr|usd|eur|gbp|rs\.?)[\s\d,.]+\s+(?:via|using|with))\b/i;
   const fieldText = /\b(?:card (?:number|no|holder|expiry|expiration|security code)|(?:credit|debit) card|cc (?:number|name|csc|exp)|cvv|cvc|upi (?:id|pin)|vpa)\b/i;
@@ -129,10 +129,18 @@
   }
 
   function visibleAmounts(text) {
-    const values = Array.from(text.matchAll(currency), ([amount]) => amount
-      .replace(/\u00a0/g, ' ').replace(/^(₹|[$€£]) +/, '$1').replace(/ +/g, ' ').toUpperCase()
-      .replace(/^RS\.? /, 'Rs. '));
-    return [...new Set(values)];
+    const values = new Map();
+    for (const [raw] of text.matchAll(currency)) {
+      const amount = raw.replace(/\u00a0/g, ' ').replace(/^(₹|[$€£]) +/, '$1').replace(/ +/g, ' ').toUpperCase()
+        .replace(/^RS\.? /, 'Rs. ');
+      const digits = amount.search(/[0-9]/);
+      const prefix = amount.slice(0, digits).trim();
+      const unit = ['₹', 'INR', 'Rs.'].includes(prefix) ? 'INR' : prefix;
+      const [whole, fraction = ''] = amount.slice(digits).replaceAll(',', '').split('.');
+      const key = unit + whole.replace(/^0+(?=\d)/, '') + '.' + fraction.padEnd(2, '0');
+      if (!values.has(key)) values.set(key, amount);
+    }
+    return [...values.values()];
   }
 
   function hasAmountText(element, style, bounds) {
@@ -140,18 +148,31 @@
     const color = fill && fill !== 'currentcolor' ? fill : style.color;
     if (transparentColor.test(color)) return false;
     if (!color.startsWith('rgb(') || style.textShadow !== 'none' || parseFloat(style.webkitTextStrokeWidth) > 0) return true;
+    return !matchesAmountBackdrop(element, style, bounds, color);
+  }
+
+  function matchesAmountBackdrop(element, style, bounds, color) {
     // A solid matching fill hides the glyphs only where it covers their bounds.
     for (let ancestor = element; ancestor; ancestor = parentElement(ancestor)) {
       const paint = ancestor === element ? style : getComputedStyle(ancestor);
       if (paint.display === 'contents' || paint.visibility !== 'visible') continue;
-      if (paint.backgroundImage !== 'none' || paint.appearance !== 'none' || paint.mixBlendMode !== 'normal') return true;
+      if (paint.backgroundImage !== 'none' || paint.appearance !== 'none' || paint.mixBlendMode !== 'normal') return false;
       if (transparentColor.test(paint.backgroundColor)) continue;
       if (paint.backgroundColor !== color || paint.backgroundClip !== 'border-box' || paint.borderRadius !== '0px' ||
-          ancestor.getClientRects().length !== 1) return true;
+          ancestor.getClientRects().length !== 1) return false;
       const box = ancestor.getBoundingClientRect();
-      return bounds.left < box.left || bounds.right > box.right || bounds.top < box.top || bounds.bottom > box.bottom;
+      return bounds.left >= box.left && bounds.right <= box.right && bounds.top >= box.top && bounds.bottom <= box.bottom;
     }
-    return true;
+    const doc = element.ownerDocument;
+    const win = doc.defaultView;
+    if (!win) return false;
+    // A transparent same-origin frame can show the embedding page through its canvas.
+    const frame = win.frameElement;
+    if (frame) return matchesAmountBackdrop(frame, getComputedStyle(frame), frame.getBoundingClientRect(), color);
+    const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
+    return win === win.top && color === 'rgb(255, 255, 255)' && ['normal', 'light', 'only light'].includes(scheme) &&
+      !win.matchMedia('(forced-colors: active)').matches &&
+      !(scheme === 'normal' && win.matchMedia('(prefers-color-scheme: dark)').matches);
   }
 
   function renderedLines(root) {

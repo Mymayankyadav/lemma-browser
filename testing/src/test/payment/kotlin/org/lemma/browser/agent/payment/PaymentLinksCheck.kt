@@ -36,6 +36,8 @@ object PaymentLinksCheck {
         check(PaymentPrompt.visibleAmount("₹20.5") == "₹20.5")
         check(PaymentPrompt.visibleAmount("Rs. 1499") != null)
         check(PaymentPrompt.visibleAmount("PrivateApp ₹2,349") == null)
+        check(PaymentPrompt.amountKey("₹2,349.00") == PaymentPrompt.amountKey("INR 2349"))
+        check(PaymentPrompt.amountKey("Rs. 2349") != PaymentPrompt.amountKey("USD 2349"))
         checkoutProvenance()
         earlyGatewayDenials()
         println("B24 payment links, display values, checkout provenance and gateway ordering checks passed")

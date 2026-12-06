@@ -355,7 +355,8 @@ internal class DrivePaymentBoundary(
     private fun visibleAmount(tab: Tab): String? {
         if (!tab.document.gatewayAmountTrusted) return null
         val probes = tab.document.ports.values
-        return if (probes.any { it.ambiguous }) null else probes.mapNotNull { it.amount }.distinct().singleOrNull()
+        return if (probes.any { it.ambiguous }) null
+        else probes.mapNotNull { it.amount }.distinctBy { PaymentPrompt.amountKey(it) }.singleOrNull()
     }
 
     private fun refreshAmount(tab: Tab) {
