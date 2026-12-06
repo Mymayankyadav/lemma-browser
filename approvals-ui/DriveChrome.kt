@@ -321,12 +321,14 @@ class DriveChrome(
     }
 
     private fun stopOnBandKey(event: KeyEvent): Boolean {
-        val activate = event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
-            event.keyCode == KeyEvent.KEYCODE_SPACE
-        if (bandStop?.hasFocus() != true || !activate) return false
+        if (bandStop?.hasFocus() != true || !isActivationKey(event)) return false
         stop()
         return true
     }
+
+    private fun isActivationKey(event: KeyEvent): Boolean = event.action == KeyEvent.ACTION_DOWN &&
+        (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+            event.keyCode == KeyEvent.KEYCODE_SPACE)
 
     private fun showHandOff(info: DriveHandOff) {
         handOffOverlay.visibility = if (info.target == null) VISIBLE else INVISIBLE
@@ -406,8 +408,24 @@ class DriveChrome(
 
     private fun showApproval(approval: DriveApproval, version: Long) {
         val target = approval.target
-        val content = panel()
-        content.addView(label("$client wants to", LemmaTokens.Type.caption, palette.trustAi, bold = true))
+        val header = panel().apply {
+            setPadding(paddingLeft, paddingTop, paddingRight, 0)
+            addView(horizontal().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(label("$client wants to", LemmaTokens.Type.caption, palette.trustAi, bold = true),
+                    LinearLayout.LayoutParams(0, WRAP, 1f))
+                addView(button("Stop", "Stop $client's drive session", danger = true) {
+                    if (rev == version) stop()
+                }.apply {
+                    setOnTouchListener { view, event ->
+                        if (event.actionMasked == MotionEvent.ACTION_DOWN) view.performClick()
+                        true
+                    }
+                    setOnKeyListener { view, _, event -> isActivationKey(event) && view.performClick() }
+                })
+            })
+        }
+        val content = stack().apply { setPadding(dp(16), 0, dp(16), dp(20)) }
         content.addView(heading(actionName(approval.kind, target)))
         content.addView(label(approval.displayAddress ?: "Address hidden", LemmaTokens.Type.caption, palette.textSecondary, mono = true))
         val image = ImageView(context).apply {
@@ -483,7 +501,7 @@ class DriveChrome(
         footer.addView(timer, LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginStart = dp(8) })
         content.addView(footer)
         content.addView(label("Orders, payments and passwords come back to you.", LemmaTokens.Type.caption, palette.textSecondary))
-        modal(content, "Approve a step")
+        modal(content, "Approve a step", header)
     }
 
     private fun tick(version: Long) {
@@ -511,25 +529,28 @@ class DriveChrome(
         }
     }
 
-    private fun modal(content: LinearLayout, title: String) {
+    private fun modal(content: LinearLayout, title: String, header: View? = null) {
         val overlay = FrameLayout(context).apply {
             setBackgroundColor((LemmaTokens.warmGraphite.surfaceSunken.toInt() and 0x00ffffff) or 0x66000000)
             isClickable = true
             if (Build.VERSION.SDK_INT >= 28) accessibilityPaneTitle = title
         }
-        val scroll = object : ScrollView(context) {
+        val panel = object : LinearLayout(context) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val height = MeasureSpec.getSize(heightMeasureSpec)
                 super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec((height * 0.88f).toInt(), MeasureSpec.AT_MOST))
             }
         }.apply {
+            orientation = LinearLayout.VERTICAL
             clipToOutline = true
             elevation = dp(8).toFloat()
-            isFillViewport = false
             background = round(palette.surfaceOverlay, LemmaTokens.Shape.radius4)
-            addView(content, LayoutParams(MATCH, WRAP))
+            header?.let { addView(it, LinearLayout.LayoutParams(MATCH, WRAP)) }
+            addView(ScrollView(context).apply {
+                addView(content, LayoutParams(MATCH, WRAP))
+            }, LinearLayout.LayoutParams(MATCH, WRAP))
         }
-        overlay.addView(scroll, LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+        overlay.addView(panel, LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
         column.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         tabTray.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         addView(overlay, LayoutParams(MATCH, MATCH))

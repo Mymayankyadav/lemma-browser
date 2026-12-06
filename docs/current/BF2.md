@@ -73,6 +73,13 @@ the actual fields. The delayed Android read fixture uses the public step kind
 across its module boundary. The original editor value/selection assertions and
 ordinary map, crop and request controls remain in the regression suite.
 
+Round 5 keeps an immediate terminal Stop in the approval modal, visible while
+the preview scrolls and available to touch, keyboard and TalkBack. Pixel proof
+now handles all computed background-image kinds and canvas propagation. SVG
+glyph visibility uses its actual fill. Generic card screening handles Unicode
+digits and grouping without a discovered credential, in both shared browser
+consumers and the native fallback.
+
 ## Every member's Done and evidence
 
 ### B12 · Page maps and redaction
@@ -106,7 +113,7 @@ label and screened origin, and audits before publishing the result.
 
 | Done | Code and verification |
 | --- | --- |
-| Driving, waiting, Your turn and you are driving; C badges and blocked toast | `DriveChrome`, `GeckoDriveSeat` and both theme fixtures check the four states, controls, C badges, announcement and toast expiry. |
+| Driving, waiting, Your turn and you are driving; C badges and blocked toast | `DriveChrome`, `GeckoDriveSeat` and both theme fixtures check the four states, controls, C badges, announcement and toast expiry. The modal keeps terminal Stop visible and accessible; the actual held-request case verifies Stop before the tap guard denies the write and queued step. |
 | Approval sheet with element crop and exact fields | `testBf2HeldGeckoRequestApprovals` checks a visible real crop, assembled form fields and distinct JSON scalar types. Listener and JVM fixtures check exact release, masking, consent and audit provenance. |
 | 400 ms tap guard and two-minute Block timeout | JVM and theme fixtures check 399/400 ms and both buttons. The held-request fixture checks that Block/expiry leave the request unsent and record Block. |
 | Your-turn prompt and highlight | Both themes check the prompt and return controls; the native fixture checks the target outline near the bottom of a Gecko viewport. A full-page target retains a usable card. |
@@ -120,7 +127,7 @@ Workspace screens remain outside scope. [Member evidence](B15.md).
 
 Local baseline and implementation checks:
 
-- `node --test --test-concurrency=1 tests/drive/owned-request.test.mjs tests/drive/privacy.test.mjs scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs spikes/b4/test/guard.test.mjs`: 48 passed.
+- `node --test --test-concurrency=1 tests/drive/owned-request.test.mjs tests/drive/privacy.test.mjs scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs spikes/b4/test/guard.test.mjs`: 50 passed.
 - `node --test --test-name-pattern='a tab input lease' tests/drive/page-input.test.mjs`: 1 passed.
 - `java ../control/RunFixtureHost.java`: the Java 21 source launcher compiled the three existing fixture-server classes and ran `FixtureServerTest` with the same two resource roots as `testing/build.gradle`; the host regression passed. This is a direct Java run, not a Gradle result.
 - JavaScript syntax checks on extension and fixture scripts, Python syntax, and inline HTML-fixture script syntax passed during implementation.
@@ -196,7 +203,18 @@ This round found six blockers. All six are corrected with regressions:
 | H3: grouped representation of a known OTP/PIN escapes screening | Four executable tests in `tests/drive/privacy.test.mjs` cover spaces, Unicode dashes, numeric compatibility glyphs, overlaps, decoded URLs and ordinary controls. `known grouped codes are masked in maps, capture, typing and form previews` covers both map scopes, names, screenshot masks, autocomplete metadata, Type and form fields; the held-field fixture also covers a grouped value. |
 | H3: generated canvas proof ignores border-image fill | `generated border-image fills and outlines cannot substitute the canvas contrast proof` verifies actual glyph visibility, both map scopes and the referenced name, with ordinary generated contrast restored as a control. |
 
-A fifth fresh reviewer will review the complete corrected diff before Ready.
+Round 5: another fresh GPT-6.2 Sol Max reviewer and two fresh read-only helpers
+reviewed all 59 files at `8245c0c2ffb6ff08621b88140e4aa43588edfb3c`. It found
+four H3 blockers. All four are corrected with regressions:
+
+| Finding | Correction and regression |
+| --- | --- |
+| Approval modal hides terminal Stop | A fixed modal header keeps immediate visible and accessible Stop. Both themes check its accessibility action and fixed position while scrolling. The actual held-request fixture presses Stop before the tap guard and verifies no write or queued step. `stopDuringTheTapGuardDeniesTheHeldRequestAndDiscardsTheQueuedStep` verifies lease cancellation, Block audit and terminal mode. |
+| Screenshot coverage misses private CSS background paint | Treat every computed background image kind as image paint and independently check root/body canvas sources. `an image propagated to the canvas cannot escape screenshot or approval crop masks` checks full refusal, sanitized crop pixels and restoration. `GeckoEditorTest.test_element_background_copy_is_masked_in_full_and_cropped_pixels` checks actual Gecko element-copy pixels and ordinary crop success. |
+| HTML color incorrectly proves SVG glyph visibility | Prove actual opaque solid fill without competing stroke; omit unproved paint. `SVG text and referenced names require visible glyph fill` compares pixels, both map scopes and names, preserving a visible SVG and ordinary HTML control. |
+| Generic card screen misses common Unicode forms | Shared and native generic PAN checks normalize decimal code points and common grouping, including mixed space/dash runs, while preserving the 13–19-digit policy. Two executable helper tests, the browser map/form/Type case, `genericUnicodeCardTextHandsOffBeforeTheApprovalAndKeepsOrdinaryLengths` and `signedAllowMasksUnicodeCardFieldsWithoutAnUpstreamCredentialHint` cover empty discovered-secret sets and ordinary length controls. |
+
+A sixth fresh reviewer will review the complete corrected diff before Ready.
 
 ## Known gaps (Harden)
 
@@ -210,6 +228,11 @@ Round 2 also recorded two nonblocking Harden cases: Gecko's URL-encoded
 other names; a form control named `form` can cause a native property-getter
 failure, which the bridge turns into a refused map. Neither permits a leak or
 write, and neither is changed in this continuation.
+
+Round 5 recorded another nonblocking Harden case: loss of the native commit
+reply port can report generic `FAILED` instead of the explicit sensitivity
+result. The native edit still has its guard and no unguarded fallback. This
+exceptional transport-outcome classification remains for Harden.
 
 Nothing left in the bundle's implementation. Fresh-review completion and final
 local test accounting are required before posting Ready on this branch.

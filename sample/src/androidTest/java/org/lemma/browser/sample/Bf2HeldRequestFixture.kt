@@ -3,6 +3,7 @@ package org.lemma.browser.sample
 
 import android.app.Instrumentation
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
 import android.widget.ImageView
@@ -66,7 +67,7 @@ internal object Bf2HeldRequestFixture {
                         expectedWrite = operation?.let { RequestEndpoint("POST", root.resolve("/bf2-approval/$it?run=$run")) })
                     is DriveStep.Navigate -> {
                         redirectChecks.add(action.uri.path)
-                        if (action.uri.path == "/bf2-approval/confirmation") StepPermission.Allow else StepPermission.Block
+                        if (action.uri.path == "/bf2-approval/confirmation" || action.uri == input) StepPermission.Allow else StepPermission.Block
                     }
                     else -> StepPermission.Allow
                 }
@@ -99,12 +100,12 @@ internal object Bf2HeldRequestFixture {
                     .getOrNull() == "Held request fixture"
             }
             check(instrumentation.onUi(runner::giveBack))
-            fun click(label: String): CompletableFuture<List<StepResult>> {
+            fun click(label: String, vararg queued: DriveStep): CompletableFuture<List<StepResult>> {
                 val data = instrumentation.onUi { browser.read(PageRead(PageScope.PAGE)) }.get(8, TimeUnit.SECONDS).data
                 val entries = data.getJSONArray("elements")
                 val ref = (0 until entries.length()).map(entries::getJSONObject)
                     .first { it.optString("name") == label }.getString("ref")
-                return instrumentation.onUi { runner.run(listOf(DriveStep.Click(ElementRef(data.getString("id"), ref)))) }
+                return instrumentation.onUi { runner.run(listOf(DriveStep.Click(ElementRef(data.getString("id"), ref)), *queued)) }
             }
             fun approval(result: CompletableFuture<List<StepResult>>): DriveApproval {
                 await("a sheet for the assembled request") {
@@ -266,10 +267,36 @@ internal object Bf2HeldRequestFixture {
             press("Allow this step once")
             check(search.get(20, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
             check(observe() == "$writesObserved\nform &query=fiction&sort=price")
+            await("the approved form result") { pageShows("Approved fixture result") }
+
+            val returned = instrumentation.onUi { runner.run(listOf(DriveStep.Navigate(input))) }
+            check(returned.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
+            await("the restored approval fixture") { pageShows("Held request fixture") }
+            val beforeStop = observe()
+            val armedBeforeStop = instrumentation.onUi { armedReads.toList() }
+            instrumentation.onUi { clock.freeze() }
+            val queued = DriveStep.Navigate(root.resolve("/bf2-approval/confirmation?run=$run"))
+            val stopped = click("Send blocked fixture", queued)
+            val stopApproval = approval(stopped)
+            check(stopApproval.target?.fields?.contains(PreviewField("quantity", "3", false, PreviewValueType.JSON_NUMBER)) == true)
+            check(observe() == beforeStop)
+            instrumentation.onUi {
+                check(clock.nowMillis() == stopApproval.shownAt)
+                check(!runner.decide(stopApproval.id, ApprovalChoice.BLOCK))
+                val stop = Bf2ApprovalFixture.approvalStop(chrome)
+                check(stop.isEnabled && stop.createAccessibilityNodeInfo().isVisibleToUser)
+                touchStop(chrome, stop) { check(runner.state.mode == DriveMode.STOPPED) }
+                check(runner.state.approval == null && !runner.giveBack())
+                clock.advance(StepRunner.APPROVAL_TIMEOUT_MS)
+                check(!runner.decide(stopApproval.id, ApprovalChoice.ALLOW_ONCE))
+            }
+            check(stopped.get(5, TimeUnit.SECONDS) == listOf(StepResult(StepKind.CLICK, StepOutcome.BLOCKED)))
+            check(observe() == beforeStop)
+            check(instrumentation.onUi { armedReads == armedBeforeStop && runner.state.mode == DriveMode.STOPPED })
             check(audit.map(DriveAuditEvent::outcome) == listOf(
                 StepOutcome.APPLIED, StepOutcome.APPLIED, StepOutcome.BLOCKED, StepOutcome.BLOCKED,
                 StepOutcome.APPLIED, StepOutcome.APPLIED, StepOutcome.BLOCKED, StepOutcome.YOUR_TURN,
-                StepOutcome.YOUR_TURN, StepOutcome.BLOCKED, StepOutcome.APPLIED,
+                StepOutcome.YOUR_TURN, StepOutcome.BLOCKED, StepOutcome.APPLIED, StepOutcome.APPLIED, StepOutcome.BLOCKED,
             ))
         } finally {
             instrumentation.onUi {
@@ -288,11 +315,29 @@ internal object Bf2HeldRequestFixture {
         val marker: String,
     )
 
+    private fun touchStop(chrome: DriveChrome, button: View, stopped: () -> Unit) {
+        val chromeLocation = IntArray(2).also(chrome::getLocationOnScreen)
+        val buttonLocation = IntArray(2).also(button::getLocationOnScreen)
+        val x = buttonLocation[0] - chromeLocation[0] + button.width / 2f
+        val y = buttonLocation[1] - chromeLocation[1] + button.height / 2f
+        val now = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL)) {
+            val event = MotionEvent.obtain(now, now, action, x, y, 0)
+            try {
+                chrome.dispatchTouchEvent(event)
+                if (action == MotionEvent.ACTION_DOWN) stopped()
+            } finally {
+                event.recycle()
+            }
+        }
+    }
+
     private class ApprovalClock : DriveScheduler {
         private val scheduler = AndroidDriveScheduler()
         private var offset = 0L
+        private var frozenAt: Long? = null
         private var expiry: (() -> Unit)? = null
-        override fun nowMillis() = scheduler.nowMillis() + offset
+        override fun nowMillis() = (frozenAt ?: scheduler.nowMillis()) + offset
         override fun dispatch(action: () -> Unit) = scheduler.dispatch(action)
         override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
             if (delayMillis != StepRunner.APPROVAL_TIMEOUT_MS) return scheduler.after(delayMillis, action)
@@ -303,6 +348,7 @@ internal object Bf2HeldRequestFixture {
             offset += millis
             if (millis >= StepRunner.APPROVAL_TIMEOUT_MS) expiry?.invoke()
         }
+        fun freeze() { frozenAt = scheduler.nowMillis() }
     }
 
     private fun await(description: String, ready: () -> Boolean) {

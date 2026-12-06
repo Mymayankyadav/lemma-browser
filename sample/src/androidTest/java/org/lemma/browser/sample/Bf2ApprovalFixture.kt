@@ -7,8 +7,10 @@ import android.graphics.Canvas
 import android.graphics.RectF
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.agent.*
 import org.lemma.browser.approvals.*
@@ -23,8 +25,9 @@ internal object Bf2ApprovalFixture {
         instrumentation.onUi {
             val clock = Clock()
             val decisions = mutableListOf<ApprovalChoice>()
+            var stops = 0
             var targetBounds = RectF(70f, 95f, 260f, 150f)
-            val chrome = DriveChrome(activity, palette, clock, {}, {}, {}, { id, choice ->
+            val chrome = DriveChrome(activity, palette, clock, {}, {}, { stops++ }, { id, choice ->
                 check(id == 17L)
                 decisions.add(choice)
                 true
@@ -65,7 +68,7 @@ internal object Bf2ApprovalFixture {
             chrome.setTabTray(null)
 
             chrome.update(DriveState(DriveMode.WAITING_FOR_YOU, approval = approval), "Claude", task, sessionEnd)
-            screenshotHas(chrome, palette.surfaceOverlay, palette.statusSuccess, palette.actionBg)
+            screenshotHas(chrome, palette.surfaceOverlay, palette.statusSuccess, palette.actionBg, palette.statusDangerMenu)
             check(page.height == drivingPageHeight) { "The approval moved the Gecko viewport" }
             check(chrome.text("Waiting for you") != null)
             val block = chrome.control("Block this step")
@@ -79,6 +82,12 @@ internal object Bf2ApprovalFixture {
             check(chrome.accessible("Approval time left, 2 minutes 0 seconds") != null)
             check(!block.createAccessibilityNodeInfo().isEnabled)
             check(!allow.createAccessibilityNodeInfo().isEnabled && !allowSite.isEnabled)
+            val stop = approvalStop(chrome)
+            val stopNode = stop.createAccessibilityNodeInfo()
+            check(stopNode.isVisibleToUser && stopNode.isEnabled && stopNode.isClickable)
+            check(stopNode.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })
+            check(stop.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+            check(stops == 1 && decisions.isEmpty())
             allow.performClick()
             block.performClick()
             clock.advance(399)
@@ -88,6 +97,20 @@ internal object Bf2ApprovalFixture {
             allow.performClick()
             block.performClick()
             check(decisions == listOf(ApprovalChoice.ALLOW_ONCE, ApprovalChoice.BLOCK))
+
+            val compactApproval = approval.copy(
+                target = checkNotNull(approval.target).copy(fields = List(30) { PreviewField("Item ${it + 1}", "Fixture", false) }),
+                shownAt = clock.nowMillis(), expiresAt = clock.nowMillis() + StepRunner.APPROVAL_TIMEOUT_MS,
+            )
+            chrome.update(DriveState(DriveMode.WAITING_FOR_YOU, approval = compactApproval), "Claude", task, sessionEnd)
+            screenshotHas(chrome, palette.surfaceOverlay, palette.statusDangerMenu, widthDp = 320, heightDp = 420)
+            val compactStop = approvalStop(chrome)
+            val stopPosition = IntArray(2).also(compactStop::getLocationOnScreen)
+            val scroll = chrome.descendants().filterIsInstance<ScrollView>().single()
+            scroll.scrollTo(0, 10_000)
+            check(scroll.scrollY > 0)
+            check(IntArray(2).also(compactStop::getLocationOnScreen).contentEquals(stopPosition))
+            check(compactStop.createAccessibilityNodeInfo().isVisibleToUser && compactStop.isEnabled)
 
             chrome.update(DriveState(DriveMode.YOUR_TURN,
                 handOff = DriveHandOff("Place the order yourself", "Orders come back to you.", target)),
@@ -136,10 +159,10 @@ internal object Bf2ApprovalFixture {
         }
     }
 
-    private fun screenshotHas(root: View, vararg colors: Long) {
+    private fun screenshotHas(root: View, vararg colors: Long, widthDp: Int = 390, heightDp: Int = 844) {
         val density = root.resources.displayMetrics.density
-        val width = (390 * density).roundToInt()
-        val height = (844 * density).roundToInt()
+        val width = (widthDp * density).roundToInt()
+        val height = (heightDp * density).roundToInt()
         root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
         root.layout(0, 0, width, height)
@@ -169,6 +192,13 @@ internal object Bf2ApprovalFixture {
 
     private fun View.control(label: String): Button =
         descendants().filterIsInstance<Button>().first { it.contentDescription.toString() == label }
+
+    internal fun approvalStop(chrome: DriveChrome): Button = chrome.descendants().filterIsInstance<Button>().single { button ->
+        button.contentDescription == "Stop Claude's drive session" && button.isImportantForAccessibility &&
+            generateSequence<View>(button) { it.parent as? View }.none {
+                it.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            }
+    }
 
     private fun View.accessible(label: String): View? =
         descendants().firstOrNull { it.createAccessibilityNodeInfo().contentDescription.toString() == label }

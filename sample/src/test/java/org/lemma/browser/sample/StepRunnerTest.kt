@@ -908,6 +908,38 @@ class StepRunnerTest {
         }
     }
 
+    @Test fun stopDuringTheTapGuardDeniesTheHeldRequestAndDiscardsTheQueuedStep() {
+        val browser = Browser()
+        val click = browser.form()
+        val clock = Clock()
+        val audit = mutableListOf<DriveAuditEvent>()
+        var canceled = 0
+        lateinit var lease: RequestApprovalLease
+        val runner = StepRunner(browser, { StepPermission.Ask() }, { context ->
+            lease = RequestApprovalLease(context, allowNetwork { canceled++ })
+            CompletableFuture.completedFuture(lease)
+        }, audit::add, clock)
+        assertTrue(runner.giveBack())
+        val result = runner.run(listOf(click, DriveStep.Reload))
+        val held = lease.hold("t1", "GET", browser.uri.resolve("/catalogue?query=fiction")).toCompletableFuture()
+        val approval = checkNotNull(runner.state.approval)
+        assertEquals(approval.shownAt, clock.nowMillis())
+        assertFalse(runner.decide(approval.id, ApprovalChoice.BLOCK))
+        assertFalse(held.isDone)
+
+        runner.stop()
+
+        assertEquals(DriveMode.STOPPED, runner.state.mode)
+        assertFalse(runner.giveBack())
+        assertFalse(held.get(1, TimeUnit.SECONDS))
+        assertEquals(1, canceled)
+        clock.advance(StepRunner.APPROVAL_TIMEOUT_MS)
+        assertFalse(runner.decide(approval.id, ApprovalChoice.ALLOW_ONCE))
+        assertEquals(listOf(StepKind.CLICK), browser.applied)
+        assertEquals(listOf(StepResult(StepKind.CLICK, StepOutcome.BLOCKED)), result.get(1, TimeUnit.SECONDS))
+        assertEquals(listOf(StepOutcome.BLOCKED), audit.map { it.outcome })
+    }
+
     @Test fun aPlainGuardCannotDispatchAFormAndDynamicCredentialsHandOff() {
         val browser = Browser()
         val click = browser.form()
