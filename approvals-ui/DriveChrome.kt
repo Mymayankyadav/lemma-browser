@@ -54,6 +54,7 @@ class DriveChrome(
     private val crop: (StepTarget) -> CompletableFuture<Bitmap?>,
     private val locate: (StepTarget) -> CompletableFuture<RectF?>,
     private val ownerInput: (PauseReason) -> Unit = {},
+    private val locateForDisplay: (StepTarget) -> CompletableFuture<RectF?> = { CompletableFuture.completedFuture(null) },
 ) : FrameLayout(context) {
     private val column = stack()
     private val page = FrameLayout(context)
@@ -370,7 +371,8 @@ class DriveChrome(
         val target = if (driving) state.activeTarget else state.handOff?.target
         if (target == null || locating) return
         locating = true
-        locate(target).whenComplete { bounds, _ ->
+        val publication = if (driving) locateForDisplay(target) else locate(target)
+        publication.whenComplete { bounds, _ ->
             scheduler.dispatch {
                 if (rev == version) {
                     locating = false
@@ -390,12 +392,12 @@ class DriveChrome(
 
     private fun paintDrivingTarget(target: StepTarget, bounds: RectF?) {
         highlight.set(palette.trustAi, bounds, palette.trustAi,
-            target.name.ifBlank { target.role.ifBlank { "Selected element" } }, palette.textOnAction)
+            bounds?.let { target.name.ifBlank { target.role.ifBlank { "Selected element" } } }, palette.textOnAction)
     }
 
     internal fun afterReadOutline(target: StepTarget, read: () -> Unit) {
         val version = rev
-        locate(target).whenComplete { bounds, _ ->
+        locateForDisplay(target).whenComplete { bounds, _ ->
             scheduler.dispatch {
                 if (version != rev || bounds == null || !isAttachedToWindow) read()
                 else {

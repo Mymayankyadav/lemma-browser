@@ -89,7 +89,7 @@ internal object Bf2HeldRequestFixture {
             })
             chrome = DriveChrome(activity, LemmaTokens.warmPaper, clock, { runner.pause(PauseReason.TAKE_OVER) },
                 { runner.giveBack() }, { runner.stop() }, { id, choice -> runner.decide(id, choice) },
-                browser::crop, browser::locate, runner::pause)
+                browser::crop, browser::locate, runner::pause, browser::locateForDisplay)
             chrome.setBrowserView(gecko)
             activity.setContentView(chrome)
             browser.openOwnerPage(input)

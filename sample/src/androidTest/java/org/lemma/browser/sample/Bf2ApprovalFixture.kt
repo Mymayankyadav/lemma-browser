@@ -27,6 +27,7 @@ internal object Bf2ApprovalFixture {
             val decisions = mutableListOf<ApprovalChoice>()
             var stops = 0
             var targetBounds = RectF(70f, 95f, 260f, 150f)
+            var captionPublic = true
             val chrome = DriveChrome(activity, palette, clock, {}, {}, { stops++ }, { id, choice ->
                 check(id == 17L)
                 decisions.add(choice)
@@ -36,7 +37,9 @@ internal object Bf2ApprovalFixture {
                 CompletableFuture.completedFuture(Bitmap.createBitmap(128, 48, Bitmap.Config.ARGB_8888).apply {
                     eraseColor(palette.statusSuccess.toInt())
                 })
-            }, { CompletableFuture.completedFuture(targetBounds) })
+            }, { CompletableFuture.completedFuture(targetBounds) }, locateForDisplay = {
+                CompletableFuture.completedFuture(targetBounds.takeIf { captionPublic })
+            })
             val page = View(activity).apply { setBackgroundColor(palette.surfacePage.toInt()) }
             chrome.setBrowserView(page)
             activity.setContentView(chrome)
@@ -66,6 +69,15 @@ internal object Bf2ApprovalFixture {
             screenshotHas(chrome, palette.trustAiSubtle, palette.trustAi)
             check(chrome.accessible("Drive session, Claude is driving") != null)
             chrome.setTabTray(null)
+
+            val publicScreenshot = screenshotHas(chrome, palette.trustAiSubtle, palette.trustAi)
+            captionPublic = false
+            chrome.update(DriveState(DriveMode.DRIVING, activeTarget = target), "Claude", task, sessionEnd)
+            val redactedScreenshot = screenshotHas(chrome, palette.trustAiSubtle, palette.trustAi)
+            check(chrome.accessible("Active drive target, Add to cart") == null)
+            check(redactedScreenshot.count { it == palette.trustAi.toInt() } <
+                publicScreenshot.count { it == palette.trustAi.toInt() })
+            captionPublic = true
 
             chrome.update(DriveState(DriveMode.WAITING_FOR_YOU, approval = approval), "Claude", task, sessionEnd)
             screenshotHas(chrome, palette.surfaceOverlay, palette.statusSuccess, palette.actionBg, palette.statusDangerMenu)
@@ -159,7 +171,7 @@ internal object Bf2ApprovalFixture {
         }
     }
 
-    private fun screenshotHas(root: View, vararg colors: Long, widthDp: Int = 390, heightDp: Int = 844) {
+    private fun screenshotHas(root: View, vararg colors: Long, widthDp: Int = 390, heightDp: Int = 844): IntArray {
         val density = root.resources.displayMetrics.density
         val width = (widthDp * density).roundToInt()
         val height = (heightDp * density).roundToInt()
@@ -174,6 +186,7 @@ internal object Bf2ApprovalFixture {
             for (color in colors) check(pixels.count { it == color.toInt() } >= 12) {
                 "Screenshot missing LemmaTokens color ${color.toString(16)}"
             }
+            return pixels
         } finally {
             bitmap.recycle()
         }

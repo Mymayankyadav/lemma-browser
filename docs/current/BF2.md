@@ -80,6 +80,14 @@ glyph visibility uses its actual fill. Generic card screening handles Unicode
 digits and grouping without a discovered credential, in both shared browser
 consumers and the native fallback.
 
+Round 6 canonicalizes the values of localized decimal glyphs for known numeric
+credentials. Screenshots refuse unbounded outer-SVG overflow and prove crop
+clipping. Check and Select observe the exact trusted change inside shadow
+roots. Ordinary approval captions receive fresh publication and rendering
+checks. Terminal cancellation preserves the bound receipt channel and delays
+only the outcome/audit until an already confirmed write can be accounted for,
+while input and redirect authority are revoked immediately.
+
 ## Every member's Done and evidence
 
 ### B12 · Page maps and redaction
@@ -102,7 +110,7 @@ B12 classification work remains outside scope. [Member evidence](B12.md).
 | Navigate, back, forward, reload, open/switch/close tabs | `GeckoDriveBrowser` dispatches owned Gecko operations. `testBf2TrustedStepsAndOwnerPause` checks navigation/history, selected tab ownership and interrupted-open recovery. |
 | Trusted click, type, select, check, scroll and download | The native fixture checks each step's actual effect, trusted event counts, duplicate-labelled choices, both scroll directions and downloaded bytes. Firefox verifies ordinary text/search/textarea/frame/shadow edits and site veto. |
 | Refuse sensitive input | Native and isolated one-use proofs plus the browser-owned final guard enforce the exact editor boundary. `NativeEditorProofTest`, the original `GeckoEditorTest.test_reenabled_editor_after_nested_reopens_receives_no_native_input`, the new pre-dispatch reset case and the API 35 reset cases check refusal, unchanged values/selections and zero page input events. Earlier OTP, password, focus, form and lifecycle cases remain. |
-| Pause on touch U5, key, keyboard, leaving, locking and picture-in-picture | `DriveGeckoView`, owner chrome dispatch and `StepRunner` revoke the active batch. `ownerTouchPausesBeforeTheNextStepAndIsAudited` checks U5; JVM and API 35 fixtures cover the remaining owner and lifecycle signals. |
+| Pause on touch U5, key, keyboard, leaving, locking and picture-in-picture | `DriveGeckoView`, owner chrome dispatch and `StepRunner` revoke the active batch. `ownerTouchPausesBeforeTheNextStepAndIsAudited` checks U5. JVM cases cover every listed pause reason; API 35 directly exercises touch, key and Stop. |
 | Session state and up to eight tabs | The typed state machine, guard ordering, terminal Stop and eight-tab limit are covered by `StepRunnerTest` and the native fixture. |
 
 The sensitive-input handoff waits for the network post-check, uses a generic
@@ -127,7 +135,7 @@ Workspace screens remain outside scope. [Member evidence](B15.md).
 
 Local baseline and implementation checks:
 
-- `node --test --test-concurrency=1 tests/drive/owned-request.test.mjs tests/drive/privacy.test.mjs scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs spikes/b4/test/guard.test.mjs`: 50 passed.
+- `node --test --test-concurrency=1 tests/drive/owned-request.test.mjs tests/drive/privacy.test.mjs scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs spikes/b4/test/guard.test.mjs`: 55 passed.
 - `node --test --test-name-pattern='a tab input lease' tests/drive/page-input.test.mjs`: 1 passed.
 - `java ../control/RunFixtureHost.java`: the Java 21 source launcher compiled the three existing fixture-server classes and ran `FixtureServerTest` with the same two resource roots as `testing/build.gradle`; the host regression passed. This is a direct Java run, not a Gradle result.
 - JavaScript syntax checks on extension and fixture scripts, Python syntax, and inline HTML-fixture script syntax passed during implementation.
@@ -214,7 +222,23 @@ four H3 blockers. All four are corrected with regressions:
 | HTML color incorrectly proves SVG glyph visibility | Prove actual opaque solid fill without competing stroke; omit unproved paint. `SVG text and referenced names require visible glyph fill` compares pixels, both map scopes and names, preserving a visible SVG and ordinary HTML control. |
 | Generic card screen misses common Unicode forms | Shared and native generic PAN checks normalize decimal code points and common grouping, including mixed space/dash runs, while preserving the 13–19-digit policy. Two executable helper tests, the browser map/form/Type case, `genericUnicodeCardTextHandsOffBeforeTheApprovalAndKeepsOrdinaryLengths` and `signedAllowMasksUnicodeCardFieldsWithoutAnUpstreamCredentialHint` cover empty discovered-secret sets and ordinary length controls. |
 
-A sixth fresh reviewer will review the complete corrected diff before Ready.
+Round 6: a new fresh GPT-6.2 Sol Max lead and two fresh read-only helpers
+reviewed the complete 59-file diff at
+`baf44640ad32ae882089202c1a5547e125fb6ae2`. Both helpers completed their
+reports. An automated safety check rejected the lead's final response with
+"possible cybersecurity risk" after its coverage checkpoint had reported the
+complete blocking list. This is not counted as a clean final review. All five
+reported blockers are corrected with regressions:
+
+| Finding | Correction and regression |
+| --- | --- |
+| H3: localized decimal representation of a known OTP bypasses masking | Canonicalize ordinary decimal values while preserving source spans. `known codes match decimal values across scripts and mask the original display span`, decoded-URL coverage and the real grouped-code consumer fixture check localized codes, exact passwords and public numeric controls. |
+| H3: terminal Stop, pause or deadline discards a confirmed write receipt awaiting its native callback | Retain the exact receipt channel across authority revocation. Four `retirement…` listener tests and `anInterruptedBatchWaitsForTheExactReceiptAndKeepsQueuedInputRevoked` cover exact receipts, all three termination paths and unsent controls. The API 35 held-request fixture confirms a real 201 before Stop while native callbacks are delayed, then checks Applied, terminal mode, queued-step denial and failed-post-check cleanup. |
+| H3: an ordinary Allow republishes a newly private cached target caption | Clear cached presentation, screen after the guard, and require fresh matching names for rendered outlines. `nonHeldApprovalOnlyPublishesTheCaptionAfterTheGuardAndLiveScreening`, `aFailedFreshScreenDoesNotPublishAnOrdinaryApproval`, both theme fixtures and `an approval caption needs a live privacy proof even when its bounds stay fixed` check each boundary and ordinary controls. |
+| H3: overflow-visible SVG paint escapes an outer SVG cover | Check outer SVG clipping before crop intersection; temporarily apply and prove clipping for crops. `private SVG descendants outside the viewport are excluded from full capture and crops` checks actual overflow pixels, full refusal, ordinary clipped output, restoration and author-override refusal. |
+| H4: shadow-root checkbox/select effects are reported as failed | Observe trusted non-composed changes at the exact verified root/node. `GeckoEditorTest.test_shadow_check_and_select_record_trusted_noncomposed_change` checks synthetic refusal and trusted effects. API 35 checks Applied Check/Select audits and the exact `Shadow changes 1/1 · checked · Green` report. |
+
+A seventh fresh reviewer will review the complete corrected diff before Ready.
 
 ## Known gaps (Harden)
 
@@ -234,5 +258,13 @@ reply port can report generic `FAILED` instead of the explicit sensitivity
 result. The native edit still has its guard and no unguarded fallback. This
 exceptional transport-outcome classification remains for Harden.
 
-Nothing left in the bundle's implementation. Fresh-review completion and final
-local test accounting are required before posting Ready on this branch.
+Round 6 recorded a conservative padded-frame refusal: maps include iframe
+padding in their coordinate projection, but hit testing subtracts the border
+alone. A valid target in a padded same-origin frame may therefore be refused.
+The existing padded-frame map fixture and unpadded native frame fixture cover
+the two paths separately; this remains for Harden. The evidence table above now
+distinguishes JVM lifecycle-reason coverage from directly exercised API 35
+touch, key and Stop cases.
+
+Nothing left in the bundle's implementation. The next fresh review and final
+local test accounting are required before Ready.
