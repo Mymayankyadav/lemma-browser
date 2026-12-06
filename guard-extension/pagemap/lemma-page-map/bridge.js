@@ -38,7 +38,14 @@ function endCapture(id) {
   const verified = lemmaPageCapture.end(id);
   const hold = requestHold;
   if (!hold?.crop || hold.crop.id !== id) return verified;
+  if (hold.crop.verified) return false;
   hold.crop.verified = verified && ownsRequestHold(hold);
+  // An invalidated frame never authorized a click. Only a fresh plan for
+  // this same held target can establish a new witness.
+  if (!hold.crop.verified && !hold.clicked) {
+    hold.crop = null;
+    return false;
+  }
   return hold.crop.verified;
 }
 
@@ -179,7 +186,8 @@ function connectLemmaPage() {
         }
       }
       else return;
-      if (shown && lemmaNativePort === port) postPageMessage(port, { request, ok: true, data, document: location.href });
+      const captureReason = operation === 'capture-end' && data === false ? lemmaPageCapture.endReason(options.id) : undefined;
+      if (shown && lemmaNativePort === port) postPageMessage(port, { request, ok: true, data, captureReason, document: location.href });
     } catch {
       if (shown && lemmaNativePort === port) postPageMessage(port, { request, ok: false, document: location.href });
     }

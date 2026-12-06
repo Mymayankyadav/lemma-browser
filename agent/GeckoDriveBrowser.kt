@@ -454,10 +454,13 @@ class GeckoDriveBrowser(
                     }
                 }
             }
-            tap(point, ::gestureCurrent, checkRelease) {
+            val gesture = if (step is DriveStep.Type && proof.optBoolean("focusedEditor")) {
+                done(view.isFocused && gestureCurrent())
+            } else tap(point, ::gestureCurrent, checkRelease) {
                 toSurface(tab, proof)?.contains(point.x, point.y) == true
-            }.thenCompose { tapped ->
-                if (!tapped) return@thenCompose done(false)
+            }
+            gesture.thenCompose { ready ->
+                if (!ready) return@thenCompose done(false)
                 if (request != null) return@thenCompose done(true)
                 if (downloads != null) return@thenCompose poll(::running, 8_000L) { done(downloads.received) }
                 val committed = if (step is DriveStep.Type) type(tab, args, step.text, ::current) else done(true)

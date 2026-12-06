@@ -587,6 +587,25 @@ class GeckoEditorTest(unittest.TestCase):
         self.assertEqual(self.call("input-effect", ticket=ticket), {"effective": False})
         self.assertFalse(self.origin_visible)
 
+    def test_focused_editor_is_reproved_without_a_second_tap(self):
+        self.load("/bf2-input.html")
+        original = self.prove_editor("Switch focused editor", "Decline")
+        self.assertIs(self.commit(original, "Decline"), False)
+        ticket = self.prepare_target("Switch focused editor", "type", text="Science")
+        self.assertTrue(self.call("input-validate", ticket=ticket)["focusedEditor"])
+        time.sleep(.425)
+        self.assertEqual(self.call("input-editor", ticket=ticket), {"focused": True})
+        self.assertIs(self.commit(ticket, "Science"), False)
+        self.assertTrue(self.execute("return document.activeElement.id === 'next-editor'"))
+        self.assert_editors_intact()
+
+        ticket = self.prepare_target("Replacement editor", "type", text="Synthetic")
+        self.assertTrue(self.call("input-validate", ticket=ticket)["focusedEditor"])
+        self.execute("document.querySelector('#switch-editor').focus(); document.querySelector('#next-editor').focus();")
+        self.assertIsNone(self.call("input-editor", ticket=ticket))
+        self.assertIs(self.commit(ticket, "Synthetic"), False)
+        self.assert_editors_intact()
+
     def test_site_veto_and_focus_switch_remain_generic_failures(self):
         for query in ("", "?shadow-editors"):
             for text in ("Decline", "Science"):

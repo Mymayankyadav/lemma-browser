@@ -597,6 +597,10 @@ const lemmaPageInput = (() => {
       node.selectionDirection === initial.direction);
   }
 
+  function editorSelection(node) {
+    return { value: node.value, start: node.selectionStart, end: node.selectionEnd, direction: node.selectionDirection };
+  }
+
   function editorRoute(active) {
     if (preparation !== active || !active.documents || active.sensitivityRefused ||
         active.gestureRevoked || !embeddedCaptureReady(active)) return null;
@@ -625,7 +629,9 @@ const lemmaPageInput = (() => {
       root.addEventListener('focusin', invalidate, listen);
       root.addEventListener('focusout', event => {
         // Focus transfers within one shadow root can be invisible to the window boundary.
-        if (active.beforeInput && event.isTrusted) cancelOnEditorFocusOut(active, event.composedPath());
+        if ((active.beforeInput || Number.isFinite(active.focusedAt)) && event.isTrusted) {
+          cancelOnEditorFocusOut(active, event.composedPath());
+        }
         queueMicrotask(invalidate);
       }, listen);
     };
@@ -697,6 +703,17 @@ const lemmaPageInput = (() => {
         active.embeddedReady = false;
         if (!fence(active, fresh.description)) return null;
         observe(active, node, options.requestClick === true, notify);
+        // A second Android tap can land on the focused editor's native caret handle.
+        // Keep this exact focus under observation while the embedded fence is confirmed.
+        if (active.options.action === 'type' && editorFocused(active)) {
+          active.focusedAt = performance.now();
+          active.initialEditor = editorSelection(node);
+          watchEditor(active, notify);
+        }
+      }
+      if (Number.isFinite(active.focusedAt)) {
+        if (active.editorRevoked || !editorFocused(active)) return null;
+        return { ...fresh.description, focusedEditor: true };
       }
       return fresh.description;
     }
@@ -708,13 +725,12 @@ const lemmaPageInput = (() => {
     }
     if (operation === 'input-editor') {
       if (active.sensitivityRefused) return 'sensitive';
-      if (active.options.action !== 'type' || active.committed || !Number.isFinite(active.releasedAt) ||
-          active.gestureRevoked || performance.now() - active.releasedAt < EDITOR_SETTLE_MS ||
+      const settledFrom = active.releasedAt ?? active.focusedAt;
+      if (active.options.action !== 'type' || active.committed || !Number.isFinite(settledFrom) ||
+          active.gestureRevoked || performance.now() - settledFrom < EDITOR_SETTLE_MS ||
           active.editorRevoked || !editorFocused(active)) return null;
       watchEditor(active, notify);
-      active.initialEditor ??= {
-        value: node.value, start: node.selectionStart, end: node.selectionEnd, direction: node.selectionDirection,
-      };
+      active.initialEditor ??= editorSelection(node);
       return { focused: true };
     }
     if (operation === 'input-prove') {

@@ -2,11 +2,13 @@
 
 const lemmaPageCapture = (() => {
   let active;
+  let retired;
 
-  function clear() {
+  function clear(reason = 'cleared') {
     const previous = active;
     if (!previous) return;
     active = null;
+    retired = { id: previous.id, reason };
     previous.observer.disconnect();
     previous.listeners.abort();
     clearTimeout(previous.deadline);
@@ -86,15 +88,16 @@ const lemmaPageCapture = (() => {
       root.append(box);
     }
     document.documentElement.append(overlay);
-    const observer = new MutationObserver(clear);
+    const observer = new MutationObserver(() => clear('mutation'));
     const listeners = new AbortController();
     const token = { id, overlay, observer, listeners, crop, readSnapshot, styles, plan: JSON.stringify(plan),
-      deadline: setTimeout(clear, 2_000) };
+      deadline: setTimeout(() => clear('deadline'), 2_000) };
     active = token;
     const options = { capture: true, signal: listeners.signal };
+    const invalidate = event => clear(event.type);
     const observe = root => {
       observer.observe(root, { attributes: true, childList: true, characterData: true, subtree: true });
-      for (const event of ['beforetoggle', 'fullscreenchange', 'selectionchange']) root.addEventListener(event, clear, options);
+      for (const event of ['beforetoggle', 'fullscreenchange', 'selectionchange']) root.addEventListener(event, invalidate, options);
       for (const element of root.querySelectorAll('*')) {
         const shadow = pagePrivacy.shadowTree(element);
         if (shadow) observe(shadow);
@@ -103,21 +106,21 @@ const lemmaPageCapture = (() => {
     };
     observe(document);
     for (const event of ['scroll', 'resize', 'input', 'change', 'pointerdown', 'keydown']) {
-      window.addEventListener(event, clear, options);
+      window.addEventListener(event, invalidate, options);
     }
-    const checkMotion = () => { if (!stable(token)) clear(); };
+    const checkMotion = () => { if (!stable(token)) clear('plan'); };
     window.addEventListener('animationstart', checkMotion, options);
     window.addEventListener('transitionrun', checkMotion, options);
-    window.visualViewport.addEventListener('resize', clear, options);
-    window.visualViewport.addEventListener('scroll', clear, options);
+    window.visualViewport.addEventListener('resize', invalidate, options);
+    window.visualViewport.addEventListener('scroll', invalidate, options);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     if (!stable(token)) {
-      if (active === token) clear();
+      if (active === token) clear('plan');
       return null;
     }
     function checkFrame() {
       if (active !== token) return;
-      if (!stable(token)) clear();
+      if (!stable(token)) clear('plan');
       else requestAnimationFrame(checkFrame);
     }
     requestAnimationFrame(checkFrame);
@@ -128,9 +131,10 @@ const lemmaPageCapture = (() => {
     const token = active;
     if (token?.id !== id) return false;
     const matched = stable(token);
-    clear();
+    clear(matched ? 'ended' : 'plan');
     return matched;
   }
 
-  return { begin, end, clear };
+  function endReason(id) { return retired?.id === id ? retired.reason : 'replaced'; }
+  return { begin, end, clear, endReason };
 })();

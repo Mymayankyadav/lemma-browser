@@ -43,6 +43,34 @@ async function read(browser, options = {}) {
   return data;
 }
 
+test('an invalidated held crop requires a new witness for the original target', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': '<!doctype html><style>button { width:120px; height:36px }</style><button>Send fixture</button><button>Other</button>',
+  }, scripts);
+  await browser.load('/');
+  const page = await read(browser);
+  const target = page.elements.find(entry => entry.name === 'Send fixture' && entry.role === 'button');
+  const other = page.elements.find(entry => entry.name === 'Other' && entry.role === 'button');
+  const reference = { ref: target.ref, snapshot: page.id };
+  const { data: click } = await native(browser, 'input-prepare', { ...reference, action: 'click' });
+  assert.equal((await native(browser, 'hold-request', { token: 'capture-retry', target: { ...reference, name: click.name } })).data, true);
+  const crop = { ...reference, rect: click.rect };
+  const begin = args => native(browser, 'capture-begin', { requestCrop: true, crop: args }).then(reply => reply.data);
+  const end = id => native(browser, 'capture-end', { id }).then(reply => reply.data);
+  const first = await begin(crop);
+  assert.ok(first);
+  await browser.evaluate("document.body.append(document.createElement('br'))");
+  assert.equal(await end(first.id), false);
+  assert.equal(await begin({ ...crop, ref: other.ref }), null);
+  const fresh = await begin(crop);
+  assert.ok(fresh);
+  assert.notEqual(fresh.id, first.id);
+  assert.equal(await end(first.id), false);
+  assert.equal(await end(fresh.id), true);
+  assert.equal(await end(fresh.id), false);
+  assert.equal(await begin(crop), null);
+});
+
 test('known credentials remain private after removal, clearing and reclassification in one document', { timeout: 30_000 }, async t => {
   const password = 'FixtureFormerPassword';
   const otp = '731842';

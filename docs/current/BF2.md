@@ -2,6 +2,16 @@
 
 Task: BF2 · Agent: chat-683147#v8qk (6 December CI repair)
 
+## API 35 follow-up after `eb5d9ce`
+
+Both targets passed their visibility checks. The held click obtained a painted
+crop, then the document withdrew the proof. A fresh capture can now bind a
+new witness to the original held target before any click. For a second Type on
+the same focused editor, the driver can reprove focus without tapping the native
+caret. The Firefox fixture checks both directions of focus transfer and the
+Chromium fixture checks that a withdrawn witness cannot authorize a held crop.
+[Focused instrumentation report](https://github.com/Mymayankyadav/lemma-browser/actions/runs/47704771181/job/146256731892)
+
 ## API 35 follow-up after `00a3b19`
 
 The emulator reached the native Stop check in the held-request fixture and the

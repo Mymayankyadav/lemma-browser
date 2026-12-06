@@ -164,7 +164,7 @@ class PageMapper(
         val coordinates = JSONArray(listOf(rect.left, rect.top, rect.right, rect.bottom))
         val crop = JSONObject().put("ref", target.ref).put("snapshot", target.snapshotId).put("rect", coordinates)
         val options = JSONObject().put("crop", crop).put("requestCrop", request != null)
-        return capture(active, view, options) { mask, bitmap, proof ->
+        return capture(active, view, options, retries = if (request != null) 2 else 0) { mask, bitmap, proof ->
             mask.crop(bitmap, rect)?.let { image ->
                 if (request == null || request.bindPreviewCrop(proof)) image else {
                     image.recycle()
@@ -178,24 +178,29 @@ class PageMapper(
         active: WebExtension.Port,
         view: GeckoView,
         options: JSONObject = JSONObject(),
+        retries: Int = 0,
         transform: (ScreenshotMask, Bitmap, String) -> Bitmap? = { mask, bitmap, _ -> mask.blur(bitmap) },
-    ): CompletableFuture<Bitmap?> =
-        send(active, "capture-begin", options).thenCompose { before ->
+    ): CompletableFuture<Bitmap?> {
+        var invalidated = false
+        fun current() = port === active && view.session === session && view.isShown
+        return send(active, "capture-begin", options).thenCompose { before ->
             val plan = before.optJSONObject("data")
             val mask = plan?.let(ScreenshotMask::parse)
             val id = plan?.optString("id").orEmpty()
-            if (mask == null || !id.matches(Regex("[0-9-]{7,43}")) || port !== active ||
-                view.session !== session || !view.isShown
-            ) {
+            if (mask == null || !id.matches(Regex("[0-9-]{7,43}")) || !current()) {
                 return@thenCompose CompletableFuture.completedFuture(null)
             }
             paintedFrame(active, view, mask).thenCompose { bitmap ->
                 send(active, "capture-end", JSONObject().put("id", id)).thenApply { after ->
-                    if (bitmap != null && port === active && view.session === session && view.isShown && after.optBoolean("data")
-                    ) transform(mask, bitmap, id) else null
+                    invalidated = after.opt("data") == false
+                    if (bitmap != null && current() && after.optBoolean("data")) transform(mask, bitmap, id) else null
                 }.whenComplete { _, _ -> bitmap?.recycle() }
             }
-        }.exceptionally { null }
+        }.exceptionally { null }.thenCompose { image ->
+            if (invalidated && retries > 0 && current()) capture(active, view, options, retries - 1, transform)
+            else CompletableFuture.completedFuture(image)
+        }
+    }
 
     private fun paintedFrame(active: WebExtension.Port, view: GeckoView, mask: ScreenshotMask): CompletableFuture<Bitmap?> {
         val result = CompletableFuture<Bitmap?>()
@@ -310,9 +315,17 @@ class PageMapper(
         onProofResult?.let { observe ->
             future.whenComplete { reply, failure ->
                 val status = when (val data = reply?.opt("data")) {
-                    is JSONObject -> if (data.opt("eligible") == false) "ineligible" else "proved"
+                    is JSONObject -> when {
+                        data.opt("eligible") == false -> "ineligible"
+                        data.optBoolean("focusedEditor") -> "focused"
+                        else -> "proved"
+                    }
                     true -> "yes"
-                    false -> "no"
+                    false -> when (val reason = reply.optString("captureReason")) {
+                        "cleared", "mutation", "deadline", "beforetoggle", "fullscreenchange", "selectionchange",
+                        "scroll", "resize", "input", "change", "pointerdown", "keydown", "plan", "ended", "replaced" -> reason
+                        else -> "no"
+                    }
                     "sensitive" -> "sensitive"
                     else -> if (failure == null) "absent" else "unavailable"
                 }
