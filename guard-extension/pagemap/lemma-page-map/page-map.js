@@ -883,7 +883,8 @@ const lemmaPageMap = (() => {
 
   function viewport() {
     const { offsetLeft, offsetTop, width, height, pageLeft, pageTop, scale } = window.visualViewport;
-    return { left: offsetLeft, top: offsetTop, width, height, pageLeft, pageTop, scale };
+    return { left: offsetLeft, top: offsetTop, width, height, pageLeft, pageTop, scale,
+      pixelsPerCssPixel: window.devicePixelRatio * scale };
   }
 
   function viewportRect(node, frames, view = viewport(), pixels = false) {

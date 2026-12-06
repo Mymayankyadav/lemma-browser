@@ -445,7 +445,13 @@ class GeckoDriveBrowser(
         fun current() = elementOperation === operation && before() && tab.mapper.documentEpoch == documentEpoch
         fun gestureCurrent() = current() && SystemClock.uptimeMillis() - validationStarted < 2_500
         fun running() = elementOperation === operation && authorized()
-        return tab.mapper.input("validate", args).thenCompose { response ->
+        // The JS viewport can update before Gecko publishes the compositor transform.
+        val aligned = if (toSurface(tab, data) != null) done(true) else poll(::gestureCurrent, 2_000L) {
+            done(toSurface(tab, data) != null)
+        }
+        return aligned.thenCompose { ready ->
+            if (ready && gestureCurrent()) tab.mapper.input("validate", args) else done(JSONObject())
+        }.thenCompose { response ->
             val proof = response.optJSONObject("data") ?: return@thenCompose done(false)
             val point = toSurface(tab, proof)?.let { PointF(it.centerX(), it.centerY()) }
             if (!gestureCurrent() || point == null) return@thenCompose done(false)
@@ -829,13 +835,19 @@ class GeckoDriveBrowser(
     }
 
     private fun toSurface(tab: Tab, proof: JSONObject): RectF? {
+        fun refuse(reason: String): RectF? {
+            tab.mapper.onProofResult?.invoke("input-surface", reason)
+            return null
+        }
         val expected = proof.optJSONObject("view") ?: return null
         val rect = readRect(proof) ?: return null
         val client = RectF()
         tab.session.getClientBounds(client)
-        if (abs(client.width() - expected.getDouble("width")) > 1 ||
-            abs(client.height() - expected.getDouble("height")) > 1
-        ) return null
+        val width = expected.getDouble("width")
+        val height = expected.getDouble("height")
+        val local = RectF(rect.left, rect.top, rect.right, rect.bottom)
+        if (!width.isFinite() || !height.isFinite() || !client.contains(local) ||
+            !RectF(0f, 0f, width.toFloat(), height.toFloat()).contains(local)) return refuse("outside-viewport")
         val transform = Matrix()
         val clientOrigin = floatArrayOf(0f, 0f)
         val pageOrigin = floatArrayOf(expected.getDouble("pageLeft").toFloat(), expected.getDouble("pageTop").toFloat())
@@ -843,11 +855,22 @@ class GeckoDriveBrowser(
         transform.mapPoints(pageOrigin)
         tab.session.getClientToSurfaceMatrix(transform)
         transform.mapPoints(clientOrigin)
-        if (abs(pageOrigin[0] - clientOrigin[0]) > 1 || abs(pageOrigin[1] - clientOrigin[1]) > 1) return null
-        val local = RectF(rect.left, rect.top, rect.right, rect.bottom)
+        if (abs(pageOrigin[0] - clientOrigin[0]) > 1 || abs(pageOrigin[1] - clientOrigin[1]) > 1) return refuse("scroll")
+        if (abs(client.width() - width) > 1 || abs(client.height() - height) > 1) {
+            // A desktop-layout page can report a different viewport extent. Its CSS
+            // coordinates are usable only if their origin and pixel scale agree with
+            // Gecko throughout the part of the viewport both sides can see.
+            val zoom = expected.optDouble("pixelsPerCssPixel")
+            val scale = floatArrayOf(1f, 1f)
+            transform.mapVectors(scale)
+            if (!zoom.isFinite() || zoom <= 0 || scale.any { !it.isFinite() || it <= 0 } ||
+                abs(scale[0] - zoom) * minOf(client.width().toDouble(), width) > 1 ||
+                abs(scale[1] - zoom) * minOf(client.height().toDouble(), height) > 1) return refuse("scale")
+        }
         transform.mapRect(local)
         val visible = Rect()
-        return local.takeIf { view.getLocalVisibleRect(visible) && RectF(visible).contains(it) }
+        if (!view.getLocalVisibleRect(visible) || !RectF(visible).contains(local)) return refuse("outside-surface")
+        return local
     }
 
     private fun readRect(data: JSONObject): TargetRect? {
