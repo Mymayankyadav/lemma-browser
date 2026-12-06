@@ -42,7 +42,6 @@ import org.lemma.browser.agent.approval.PasskeyChoice
 import org.lemma.browser.agent.approval.PasskeyPrompt
 import org.lemma.browser.core.R
 import java.util.concurrent.CompletableFuture
-import java.net.URI
 import kotlin.math.roundToInt
 
 /** View root for the B15 browser chrome. Mount the Gecko view and the host's toolbar here. */
@@ -439,14 +438,11 @@ class DriveChrome(
     }
 
     private fun showApproval(approval: DriveApproval, version: Long) {
-        val request = approval.context
-        val target = request.target
+        val target = approval.target
         val content = panel()
         content.addView(label("$client wants to", LemmaTokens.Type.caption, palette.trustAi, bold = true))
-        content.addView(heading(actionName(request.step, target)))
-        val destination = request.destination ?: request.page
-        val requestAddress = origin(destination) + destination.rawPath.orEmpty().takeIf { it != "/" }.orEmpty()
-        content.addView(label(requestAddress, LemmaTokens.Type.caption, palette.textSecondary, mono = true))
+        content.addView(heading(actionName(approval.kind, target)))
+        content.addView(label(approval.displayAddress ?: "Address hidden", LemmaTokens.Type.caption, palette.textSecondary, mono = true))
         val image = ImageView(context).apply {
             contentDescription = "Preview of ${target?.name.orEmpty().ifEmpty { "the selected element" }}"
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -478,10 +474,10 @@ class DriveChrome(
             for (field in target.fields) fieldRow(content, field.name, if (field.masked) "••••" else field.value,
                 field.masked, field.type.announcement)
         }
-        when (val step = request.step) {
-            is DriveStep.Type -> fieldRow(content, "Text to enter", step.text)
-            is DriveStep.Select -> fieldRow(content, "Option", target?.choiceLabel.orEmpty())
-            is DriveStep.Check -> fieldRow(content, "Set to", if (step.checked) "Checked" else "Unchecked")
+        when (approval.kind) {
+            StepKind.TYPE -> fieldRow(content, "Text to enter", approval.textToEnter.orEmpty())
+            StepKind.SELECT -> fieldRow(content, "Option", target?.choiceLabel.orEmpty())
+            StepKind.CHECK -> fieldRow(content, "Set to", if (approval.checked == true) "Checked" else "Unchecked")
             else -> Unit
         }
         if (task.isNotBlank()) fieldRow(content, "Your task", task)
@@ -498,7 +494,7 @@ class DriveChrome(
         content.addView(choices, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
         val footer = horizontal().apply { gravity = Gravity.CENTER_VERTICAL }
         val allowSession = if (approval.allowForSession) {
-            val sites = approval.sessionOrigins.ifEmpty { listOf(origin(request.page)) }
+            val sites = approval.sessionOrigins
             val action = if (sites.size == 1) "Allow on this site for this session" else "Allow on these sites for this session"
             val description = "$action, ${sites.joinToString(", ")}"
             button(action, description) {
@@ -506,8 +502,7 @@ class DriveChrome(
             }.apply { isEnabled = false }.also { footer.addView(it, LinearLayout.LayoutParams(0, WRAP, 1f)) }
         } else null
         if (approval.allowForSession) {
-            val sites = approval.sessionOrigins.ifEmpty { listOf(origin(request.page)) }
-            content.addView(label(sites.joinToString(" · "), LemmaTokens.Type.caption, palette.textSecondary, mono = true))
+            content.addView(label(approval.sessionOrigins.joinToString(" · "), LemmaTokens.Type.caption, palette.textSecondary, mono = true))
         }
         approvalButtons = listOfNotNull(allow, allowSession)
         val timer = FrameLayout(context).apply {
@@ -599,8 +594,6 @@ class DriveChrome(
         column.importantForAccessibility = if (tabTray.visibility == VISIBLE) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             else IMPORTANT_FOR_ACCESSIBILITY_AUTO
     }
-
-    private fun origin(uri: URI): String = URI(uri.scheme, null, uri.host, uri.port, null, null, null).toASCIIString()
 
     private class ApprovalRing(context: Context, private val foreground: Int, private val track: Int) : View(context) {
         private val bounds = RectF()
@@ -723,8 +716,8 @@ class DriveChrome(
     internal fun horizontal() = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
     internal fun dp(value: Number) = (value.toFloat() * resources.displayMetrics.density).roundToInt()
 
-    private fun actionName(step: DriveStep, target: StepTarget?): String {
-        val action = when (step.kind) {
+    private fun actionName(kind: StepKind, target: StepTarget?): String {
+        val action = when (kind) {
             StepKind.CLICK -> "Tap"
             StepKind.TYPE -> "Type in"
             StepKind.SELECT -> "Select an option in"

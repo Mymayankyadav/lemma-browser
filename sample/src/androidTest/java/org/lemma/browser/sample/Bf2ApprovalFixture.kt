@@ -45,7 +45,7 @@ internal object Bf2ApprovalFixture {
             val target = StepTarget(ref, "button", "Add to cart", "submit", false, destination, "post",
                 listOf(PreviewField("quantity", "2", false), PreviewField("session", "••••", true)),
                 true, TargetRect(70f, 95f, 260f, 150f))
-            val approval = DriveApproval(17, StepContext(DriveStep.Click(ref), "t1", origin, destination, target),
+            val approval = DriveApproval(17, StepKind.CLICK, target.copy(destination = null), destination.toString(),
                 allowForSession = true, shownAt = 0, expiresAt = 120_000, sessionOrigins = listOf(origin.toString()))
 
             chrome.update(DriveState(DriveMode.DRIVING, activeTarget = target), "Claude", task, sessionEnd)

@@ -70,6 +70,8 @@ data class StepTarget(
     val choiceLabel: String? = null,
     val downloadTarget: Boolean = false,
     val requestMethod: String? = null,
+    val displayAddress: URI? = null,
+    val displaySourceOrigin: String? = null,
 )
 
 data class StepContext(
@@ -149,11 +151,15 @@ enum class ApprovalChoice { ALLOW_ONCE, ALLOW_FOR_SESSION, BLOCK }
 
 data class DriveApproval(
     val id: Long,
-    val context: StepContext,
+    val kind: StepKind,
+    val target: StepTarget?,
+    val displayAddress: String?,
     val allowForSession: Boolean,
     val shownAt: Long,
     val expiresAt: Long,
     val sessionOrigins: List<String> = emptyList(),
+    val textToEnter: String? = null,
+    val checked: Boolean? = null,
 )
 
 data class DriveHandOff(val prompt: String, val explanation: String, val target: StepTarget?)
@@ -165,3 +171,5 @@ data class DriveState(
     val handOff: DriveHandOff? = null,
     val activeTarget: StepTarget? = null,
 )
+
+internal fun URI.driveOrigin(): String = URI(scheme, null, host, port, null, null, null).toASCIIString()

@@ -1,0 +1,24 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fixture sign-in opener</title>
+<main>
+  <h1>Fixture sign-in opener</h1>
+  <button type="button" id="sign-in">Open fixture sign-in</button>
+  <p id="result" role="status">Signed out</p>
+</main>
+<script>
+let popup;
+document.getElementById("sign-in").addEventListener("click", () => {
+  popup = window.open("b7-sign-in.html", "", "popup,width=420,height=560");
+});
+window.addEventListener("message", event => {
+  if (event.source === popup && event.origin === location.origin && event.data === "fixture-signed-in") {
+    document.getElementById("result").textContent = "Fixture sign-in received";
+    document.title = "Fixture sign-in complete";
+  }
+});
+</script>
+</html>

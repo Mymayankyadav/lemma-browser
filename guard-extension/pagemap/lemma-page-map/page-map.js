@@ -195,194 +195,198 @@ const lemmaPageMap = (() => {
     const win = doc.defaultView;
     const style = win.getComputedStyle(parent);
     if (style.fontSize === '0px') return true;
-    if (style.textShadow !== 'none' || Number.parseFloat(style.webkitTextStrokeWidth) > 0) return false;
     const color = paintColor(style.webkitTextFillColor || style.color);
     if (color?.alpha === 0) return true;
-    if (color?.alpha !== 255 || win.matchMedia('(forced-colors: active)').matches) return false;
-
-    for (let element = parent; element; element = parentOf(element)) {
-      const paint = win.getComputedStyle(element);
-      if (paint.backgroundImage !== 'none' || paint.mixBlendMode !== 'normal' || paint.filter !== 'none' ||
-          paint.opacity !== '1' || paint.backgroundClip === 'text') return false;
-      const backgroundColor = paintColor(paint.backgroundColor);
-      if (backgroundColor?.alpha === 0) continue;
-      if (backgroundColor?.rgba !== color.rgba || paint.backgroundClip !== 'border-box' || paint.borderRadius !== '0px') return false;
-      const background = element.getBoundingClientRect();
-      return bounds.left >= background.left && bounds.right <= background.right &&
-        bounds.top >= background.top && bounds.bottom <= background.bottom && unobstructedBackdrop(parent, bounds);
-    }
-    // Only the top-level document has the browser's own light canvas behind it.
-    if (doc !== document) return false;
-    const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
-    return color.rgba === '255,255,255,255' && ['normal', 'light', 'only light'].includes(scheme) &&
-      unobstructedBackdrop(parent, bounds);
+    if (!color) return false;
+    return hiddenAgainstBackdrop(parent, bounds, color);
   }
 
-  function unobstructedBackdrop(parent, bounds) {
+  function hiddenAgainstBackdrop(parent, bounds, color) {
     const doc = pagePrivacy.ownerDocument(parent);
+    const win = doc.defaultView;
+    const area = [bounds.left, bounds.top, bounds.right, bounds.bottom];
+    const candidates = [];
+    let matching = null;
+    for (let element = parent; element; element = parentOf(element)) {
+      const style = win.getComputedStyle(element);
+      const background = paintColor(style.backgroundColor);
+      if (background?.alpha === 0) continue;
+      if (background?.rgb === color.rgb) {
+        matching = element;
+        break;
+      }
+      if (solidFill(style, background)) candidates.push(element);
+    }
+    const frame = matching ? null : win.frameElement;
+    if (!matching && !frame) {
+      const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
+      if (color.rgb !== '255,255,255' || !['normal', 'light', 'only light'].includes(scheme)) return false;
+    }
+    const layers = paintNear(parent, area, doc);
+    if (layers?.length === 0 && candidates.some(element => {
+      const rect = element.getBoundingClientRect();
+      return element.getClientRects().length === 1 && inside(area, [rect.left, rect.top, rect.right, rect.bottom]) &&
+        plainBackdropAncestors(element, win);
+    })) return false;
+    // A transparent frame can show its parent's backdrop. Prove coverage of
+    // the whole frame so this check needs no cross-document coordinate math.
+    if (frame && layers?.length === 0 && !hiddenAgainstBackdrop(frame, frame.getBoundingClientRect(), color)) return false;
+    return !contrastingBackdrop(parent, area, matching ?? doc.documentElement, color, win, layers);
+  }
+
+  function paintNear(parent, area, doc) {
     if (!backdropProbes) {
-      // Reuse the geometry within one synchronous map read, including its labels.
+      // Reuse paint evidence within one synchronous map read, including its labels.
       backdropProbes = new WeakMap();
       queueMicrotask(() => { backdropProbes = null; });
     }
     if (!backdropProbes.has(doc)) backdropProbes.set(doc, backdropBoxes(doc));
     const boxes = backdropProbes.get(doc);
-    if (!boxes) return false;
+    if (!boxes) return null;
     const ancestors = new Set();
     for (let element = parent; element; element = parentOf(element)) ancestors.add(element);
-    const area = [bounds.left, bounds.top, bounds.right, bounds.bottom];
-    // An intersecting box can paint between text and its background, even with pointer events disabled.
-    return boxes.every(([element, rect, shadowInterior]) => ancestors.has(element) || rect &&
-      (!intersect(area, rect) || shadowInterior && strictlyInside(area, shadowInterior)));
+    return boxes.filter(layer => (layer.generated || layer.unknown || !ancestors.has(layer.node)) &&
+      (!layer.rect || intersect(area, layer.rect)));
   }
 
-  function strictlyInside(area, box) {
-    return area[0] > box[0] && area[1] > box[1] && area[2] < box[2] && area[3] < box[3];
+  function contrastingBackdrop(parent, area, background, color, win, layers) {
+    if (layers?.length !== 1) return false;
+    const [layer] = layers;
+    if (!layer.color || layer.color.rgb === color.rgb || !inside(area, layer.rect)) return false;
+
+    // A simple positioned layer can be proved to paint behind the text. Treat
+    // other overlaps as uncertain and keep the same-color text out of the map.
+    let foreground = parent;
+    while (foreground && win.getComputedStyle(foreground).position === 'static') foreground = parentOf(foreground);
+    if (!foreground || foreground === background || !['relative', 'absolute'].includes(win.getComputedStyle(foreground).position) ||
+        !plainPaintPath(foreground, background, win)) return false;
+    if (layer.generated) return layer.node.contains(foreground) && layer.node !== foreground;
+    return layer.node.getRootNode() === foreground.getRootNode() && plainPaintPath(layer.node, background, win) &&
+      Boolean(layer.node.compareDocumentPosition(foreground) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }
+
+  function inside(area, box) {
+    return area[0] >= box[0] && area[1] >= box[1] && area[2] <= box[2] && area[3] <= box[3];
+  }
+
+  function solidFill(style, background) {
+    return style.visibility === 'visible' && background?.alpha === 255 && style.backgroundImage === 'none' &&
+      style.backgroundClip === 'border-box' && style.borderRadius === '0px' && style.borderWidth === '0px';
+  }
+
+  function plainBackdropAncestors(element, win) {
+    for (let current = element; current; current = parentOf(current)) {
+      const style = win.getComputedStyle(current);
+      if (uncertainPaint(style) || style.overflowX !== 'visible' || style.overflowY !== 'visible') return false;
+    }
+    return true;
+  }
+
+  function plainPaintPath(node, boundary, win) {
+    for (let current = node; current; current = parentOf(current)) {
+      const style = win.getComputedStyle(current);
+      if (uncertainPaint(style) || style.zIndex !== 'auto' || style.isolation !== 'auto' ||
+          !['block', 'flow-root', 'inline', 'inline-block', 'list-item'].includes(style.display) ||
+          style.order !== '0' || style.contain !== 'none' || style.columnCount !== 'auto' || style.columnWidth !== 'auto' ||
+          current !== node && current !== boundary && style.position !== 'static') return false;
+      if (current === boundary) return true;
+    }
+    return false;
   }
 
   function backdropBoxes(doc) {
-    const stack = [{ nodes: [doc.documentElement][Symbol.iterator](), clip: null, filter: 0, scale: 1, translationOnly: true }];
+    const stack = [{ nodes: [doc.documentElement][Symbol.iterator](), flow: null, absolute: null, fixed: null }];
     const boxes = [];
     const win = doc.defaultView;
     let inspected = 0;
     while (stack.length) {
-      const branch = stack.at(-1);
-      const next = branch.nodes.next();
+      const scope = stack.at(-1);
+      const next = scope.nodes.next();
       if (next.done) {
         stack.pop();
         continue;
       }
-      const element = next.value;
-      if (element.nodeType !== Node.ELEMENT_NODE) continue;
+      const node = next.value;
+      if (node.nodeType !== Node.ELEMENT_NODE) continue;
       if (++inspected > MAX_INSPECTED) return null;
-      if (isHidden(element, true)) continue;
-      const style = win.getComputedStyle(element);
-      const { left, top, right, bottom, width, height } = element.getBoundingClientRect();
-      const box = [left, top, right, bottom];
-
-      const topLayer = element.matches(':modal, :popover-open, :fullscreen') || style.overlay === 'auto';
-      const clip = topLayer ? null : branch.clip;
-      if (width && height) boxes.push([element, limitPaint(box, 0, clip)]);
-      const transform = paintTransform(style, branch);
-      const filter = (topLayer ? 0 : branch.filter) + effectOutset(style.filter, transform.scale);
-      // A filter also applies to overflowing descendants. Carry its extent down the tree.
-      if (filter && width && height) boxes.push([null, limitPaint(box, filter, clip)]);
-      if (style.boxShadow !== 'none') addBackdropShadows(boxes, element, style, box, transform, filter, clip);
-      const childClip = width && height && containsPaint(style) ? limitPaint(box, filter, clip) : clip;
-      const overflowClip = width && height && element !== doc.body && element !== doc.documentElement && clipsOverflow(style)
-        ? limitPaint(box, filter, clip) : childClip;
-      for (const { kind, style: pseudo } of generatedInkStyles(element, true)) {
-        const empty = emptyGeneratedContent(pseudo);
-        if (empty && !paintsEmptyBox(pseudo)) continue;
-        // Overflow clips in-flow paint and absolute children whose containing
-        // block is this element. Fixed children and list markers need a paint clip.
-        const local = kind !== '::marker' && pseudo.position !== 'fixed' &&
-          (pseudo.position !== 'absolute' || style.position !== 'static');
-        const pseudoClip = local ? overflowClip : childClip;
-        const positioned = kind !== '::marker' && empty && transform.translationOnly
-          ? positionedDecoration(element, style, box, pseudo) : null;
-        const outset = filter + effectOutset(pseudo.boxShadow, transform.scale) + effectOutset(pseudo.filter, transform.scale);
-        boxes.push([null, positioned ? limitPaint(positioned, outset + 2, pseudoClip) : pseudoClip]);
+      if (isHidden(node, true)) continue;
+      const style = win.getComputedStyle(node);
+      const { left, top, right, bottom, width, height } = node.getBoundingClientRect();
+      const rect = [left, top, right, bottom];
+      const topLayer = node.matches(':modal, :popover-open, :fullscreen') || style.overlay === 'auto';
+      const clip = topLayer ? null : style.position === 'absolute' ? scope.absolute :
+        style.position === 'fixed' ? scope.fixed : scope.flow;
+      const overflow = node.localName !== 'iframe' && node !== doc.body && node !== doc.documentElement &&
+        (style.overflowX !== 'visible' || style.overflowY !== 'visible');
+      const knownOverflow = overflow && clipsOverflow(style);
+      const unknown = topLayer || uncertainPaint(style) || overflow && !knownOverflow;
+      if (unknown) boxes.push({ node, rect: clip, unknown });
+      const painted = restrictPaint(rect, clip);
+      const background = paintColor(style.backgroundColor);
+      if (!unknown && width && height && (background?.alpha || style.backgroundImage !== 'none' ||
+          node.matches('canvas, img, iframe, svg, video, object, embed'))) {
+        const solid = !clip && solidFill(style, background);
+        boxes.push({ node, rect: painted, color: solid && ['relative', 'absolute'].includes(style.position) ? background : null });
       }
-      if (element.localName !== 'iframe') {
-        stack.push({ nodes: children(element, true)[Symbol.iterator](), clip: childClip, filter, ...transform });
+
+      const contained = !unknown && width && height && containsPaint(style);
+      const clipped = !unknown && width && height && knownOverflow;
+      const flow = contained || clipped ? painted : clip;
+      // Ordinary overflow clips in-flow descendants and absolutely positioned
+      // descendants anchored here. A fixed child can escape ordinary overflow.
+      const absolute = contained || style.position !== 'static' ? flow : scope.absolute;
+      const fixed = contained ? flow : scope.fixed;
+      for (const { kind, style: pseudo } of generatedInkStyles(node, true)) {
+        if (emptyGeneratedContent(pseudo) && !paintsEmptyBox(pseudo)) continue;
+        const pseudoClip = kind === '::marker' || pseudo.position === 'fixed' ? fixed :
+          pseudo.position === 'absolute' ? absolute : flow;
+        const layer = canvasBackdrop(node, style, kind, pseudo, doc);
+        boxes.push(layer ?? { node, rect: pseudoClip, unknown: true, generated: true });
+      }
+      if (node.localName !== 'iframe') {
+        stack.push({ nodes: children(node, true)[Symbol.iterator](), flow, absolute, fixed });
       }
     }
     return boxes;
   }
 
-  function paintTransform(style, parent) {
-    const matrix = style.transform === 'none' ? null : new DOMMatrixReadOnly(style.transform);
-    const zoom = Number(style.zoom && style.zoom !== 'normal' ? style.zoom : 1);
-    const separateScale = !style.scale || style.scale === 'none' ? [1] : style.scale.split(' ').map(Number);
-    const perspective = matrix && (matrix.m14 !== 0 || matrix.m24 !== 0 || matrix.m34 !== 0 || matrix.m44 !== 1);
-    if (perspective || style.perspective !== 'none' || !Number.isFinite(zoom) || separateScale.some(value => !Number.isFinite(value))) {
-      return { scale: Infinity, translationOnly: false };
-    }
-    // The largest absolute row sum bounds paint outsets under an affine transform.
-    const affine = matrix ? Math.max(
-      Math.abs(matrix.m11) + Math.abs(matrix.m21) + Math.abs(matrix.m31),
-      Math.abs(matrix.m12) + Math.abs(matrix.m22) + Math.abs(matrix.m32),
-      Math.abs(matrix.m13) + Math.abs(matrix.m23) + Math.abs(matrix.m33),
-    ) : 1;
-    const rotates = style.rotate && style.rotate !== 'none';
-    return {
-      scale: parent.scale * Math.max(1, zoom) * Math.max(1, affine) * Math.max(1, ...separateScale.map(Math.abs)) *
-        (rotates ? Math.sqrt(3) : 1),
-      translationOnly: parent.translationOnly && zoom === 1 && !rotates && separateScale.every(value => value === 1) &&
-        (!matrix || matrix.is2D && matrix.a === 1 && matrix.d === 1 && matrix.b === 0 && matrix.c === 0),
-    };
+  function restrictPaint(rect, clip) {
+    return clip ? intersect(rect, clip) ?? [0, 0, 0, 0] : rect;
   }
 
-  function effectOutset(effect, scale) {
-    if (effect === 'none') return 0;
-    if (!Number.isFinite(scale) || effect.includes('url(')) return Infinity;
-    // Offset, spread, and the support of the browser's blur kernel all fit inside this margin.
-    return 2 + scale * [...effect.matchAll(/(-?(?:\d*\.)?\d+)px\b/g)]
-      .reduce((outset, match) => outset + 4 * Math.abs(Number(match[1])), 0);
-  }
-
-  function addBackdropShadows(boxes, element, style, box, transform, filter, clip) {
-    // Computed shadow layers contain a color and lengths. Strip color function
-    // arguments before splitting the layers, so commas in RGB stay local.
-    const geometry = style.boxShadow.replace(/\([^()]*\)/g, '');
-    const layers = geometry.split(',').map(layer => ({
-      inset: /\binset\b/.test(layer),
-      lengths: [...layer.matchAll(/(-?(?:\d*\.)?\d+)px\b/g)].map(match => Number(match[1])),
-    }));
-    if (!transform.translationOnly || /[()]/.test(geometry) || layers.some(({ lengths }) => lengths.length < 2 || lengths.length > 4)) {
-      boxes.push([null, limitPaint(box, filter + effectOutset(style.boxShadow, transform.scale), clip)]);
-      return;
-    }
-    // Outer shadows are clipped out of the border box. A filter can spread
-    // their paint back into it, and rounded corners cut into the interior.
-    const interior = filter === 0 && style.borderRadius === '0px' && element.getClientRects().length === 1 ? box : null;
-    for (const { inset, lengths: [x, y, blur = 0, spread = 0] } of layers) {
-      const extent = inset ? box : [box[0] + x, box[1] + y, box[2] + x, box[3] + y];
-      const outset = inset ? filter : filter + 2 + 4 * blur + Math.max(0, spread);
-      boxes.push([null, limitPaint(extent, outset, clip), inset ? null : interior]);
-    }
+  function uncertainPaint(style) {
+    return ['transform', 'translate', 'rotate', 'scale', 'perspective', 'filter', 'backdropFilter', 'boxShadow',
+      'textShadow', 'clipPath', 'maskImage'].some(key => style[key] && style[key] !== 'none') ||
+      style.clip !== 'auto' || style.opacity !== '1' || style.mixBlendMode !== 'normal' ||
+      Number.parseFloat(style.webkitTextStrokeWidth) > 0 ||
+      Boolean(style.zoom && !['normal', '1'].includes(style.zoom)) || style.willChange !== 'auto';
   }
 
   function paintsEmptyBox(style) {
     return style.display === 'list-item' || style.backgroundImage !== 'none' || paintColor(style.backgroundColor)?.alpha !== 0 ||
-      style.borderImageSource !== 'none' || style.outlineStyle !== 'none' || style.boxShadow !== 'none' || style.filter !== 'none' ||
-      Boolean(style.backdropFilter && style.backdropFilter !== 'none') ||
+      style.borderImageSource !== 'none' || style.outlineStyle !== 'none' || uncertainPaint(style) ||
       [style.borderLeftWidth, style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth].some(value => parseFloat(value) > 0);
   }
 
-  function positionedDecoration(node, origin, box, pseudo) {
-    // CSSOM exposes used offsets and dimensions for simple absolute boxes. Use
-    // both edges when available, including over-constrained inset placement.
-    if (pseudo.position !== 'absolute' || pseudo.display !== 'block' || origin.position === 'static' ||
-        !['block', 'inline-block', 'flow-root'].includes(origin.display) || node.getClientRects().length !== 1 ||
-        !['visible', 'clip'].includes(origin.overflowX) || !['visible', 'clip'].includes(origin.overflowY) ||
-        !paintTransform(pseudo, { scale: 1, translationOnly: true }).translationOnly ||
-        [pseudo.translate, pseudo.positionArea, pseudo.positionTryFallbacks].some(value => value && value !== 'none') ||
-        pseudo.positionAnchor && !['auto', 'normal'].includes(pseudo.positionAnchor) || pseudo.transform !== 'none' ||
-        pseudo.borderImageSource !== 'none' || pseudo.outlineStyle !== 'none' ||
-        pseudo.webkitBoxReflect && pseudo.webkitBoxReflect !== 'none') return null;
-    const px = value => /^-?(?:\d*\.)?\d+px$/.test(value) ? Number.parseFloat(value) : NaN;
-    const axis = (start, end, insetStart, insetEnd, marginStart, marginEnd, size, paddingAndBorder) => {
-      const edge = paddingAndBorder.reduce((sum, value) => sum + px(value), 0);
-      const dimension = pseudo.boxSizing === 'border-box' ? Math.max(px(size), edge) : px(size) + edge;
-      const positions = [start + px(insetStart) + px(marginStart), end - px(insetEnd) - px(marginEnd) - dimension]
-        .filter(Number.isFinite);
-      return Number.isFinite(dimension) && positions.length ? [Math.min(...positions), Math.max(...positions) + dimension] : null;
-    };
-    const horizontal = axis(box[0] + px(origin.borderLeftWidth), box[2] - px(origin.borderRightWidth),
-      pseudo.left, pseudo.right, pseudo.marginLeft, pseudo.marginRight, pseudo.width,
-      [pseudo.paddingLeft, pseudo.paddingRight, pseudo.borderLeftWidth, pseudo.borderRightWidth]);
-    const vertical = axis(box[1] + px(origin.borderTopWidth), box[3] - px(origin.borderBottomWidth),
-      pseudo.top, pseudo.bottom, pseudo.marginTop, pseudo.marginBottom, pseudo.height,
-      [pseudo.paddingTop, pseudo.paddingBottom, pseudo.borderTopWidth, pseudo.borderBottomWidth]);
-    return horizontal && vertical ? [horizontal[0], vertical[0], horizontal[1], vertical[1]] : null;
-  }
-
-  function limitPaint(box, outset, clip) {
-    if (!Number.isFinite(outset)) return clip;
-    const rect = [box[0] - outset, box[1] - outset, box[2] + outset, box[3] + outset];
-    return clip ? intersect(rect, clip) ?? [0, 0, 0, 0] : rect;
+  function canvasBackdrop(node, style, kind, pseudo, doc) {
+    // An empty, untransformed ::before stretched over the initial containing
+    // block has exact canvas coverage. General generated paint is uncertain.
+    if (node !== doc.body || kind !== '::before' || !emptyGeneratedContent(pseudo) || style.position !== 'static' ||
+        style.overflowX !== 'visible' || style.overflowY !== 'visible' ||
+        pseudo.position !== 'absolute' || pseudo.zIndex !== 'auto' || pseudo.backgroundImage !== 'none' ||
+        pseudo.backgroundClip !== 'border-box' || pseudo.borderRadius !== '0px' || pseudo.borderWidth !== '0px' || uncertainPaint(pseudo) ||
+        ![pseudo.left, pseudo.top, pseudo.right, pseudo.bottom, pseudo.marginLeft, pseudo.marginTop,
+          pseudo.marginRight, pseudo.marginBottom].every(value => value === '0px')) return null;
+    const win = doc.defaultView;
+    const root = doc.documentElement;
+    const rootStyle = win.getComputedStyle(root);
+    if (rootStyle.position !== 'static' || uncertainPaint(rootStyle) || style.contain !== 'none' || rootStyle.contain !== 'none' ||
+        [style, rootStyle].some(paint => paint.containerType && paint.containerType !== 'normal') ||
+        !(Number.parseFloat(pseudo.width) >= root.clientWidth && Number.parseFloat(pseudo.height) >= root.clientHeight)) return null;
+    const color = paintColor(pseudo.backgroundColor);
+    if (color?.alpha !== 255) return null;
+    return { node, rect: [-win.scrollX, -win.scrollY, root.clientWidth - win.scrollX, root.clientHeight - win.scrollY],
+      color, generated: true };
   }
 
   function paintColor(value) {
@@ -395,7 +399,7 @@ const lemmaPageMap = (() => {
     colorContext.fillStyle = value;
     colorContext.fillRect(0, 0, 1, 1);
     const pixel = colorContext.getImageData(0, 0, 1, 1).data;
-    const color = { rgba: pixel.join(','), alpha: pixel[3] };
+    const color = { rgb: pixel.subarray(0, 3).join(','), alpha: pixel[3] };
     if (paintColors.size >= 256) paintColors.clear();
     paintColors.set(value, color);
     return color;
