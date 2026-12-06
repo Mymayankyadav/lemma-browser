@@ -41,8 +41,9 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
     }
 
     fun attach(chat: AskChatTransport?) {
-        if (closed || chat === attachment?.chat) return
+        if (closed) return
         val previous = attachment
+        if (chat === previous?.chat && (chat == null || previous?.answers != null)) return
         val current = chat?.let(::Attachment)
         attachment = current
         busy = false
@@ -53,7 +54,7 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
             current.answers = try {
                 current.chat.observeSay { answer ->
                     ui.post {
-                        if (attachment === current) cleanAnswer(answer)?.let(::show)
+                        if (attachment === current && current.answers != null) cleanAnswer(answer)?.let(::show)
                     }
                 }
             } catch (_: RuntimeException) {
@@ -64,9 +65,11 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
     }
 
     fun send(question: String, accepted: () -> Unit) {
-        val current = attachment ?: return
-        if (busy || current.answers == null) return
-        val event = ownerMessage(current.chat.sessionId, addressBarInput(question)) ?: return
+        val chat = attachment?.chat ?: return
+        if (busy) return
+        val event = ownerMessage(chat.sessionId, addressBarInput(question)) ?: return
+        if (attachment?.answers == null) attach(chat)
+        val current = attachment?.takeIf { it.chat === chat && it.answers != null } ?: return
         busy = true
         val request = ++version
         panel.showStatus(R.string.ask_waiting)

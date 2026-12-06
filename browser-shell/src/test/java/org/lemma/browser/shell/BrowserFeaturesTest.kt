@@ -10,15 +10,19 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.lemma.browser.shell.features.browserOrigin
+import org.lemma.browser.shell.features.contentPermissionOrigin
 import org.lemma.browser.shell.features.permissionsGranted
 import org.lemma.browser.shell.features.pickerDateBounds
+import org.lemma.browser.shell.features.pickerDateStepMatches
 import org.lemma.browser.shell.features.pickerTimeBounds
 import org.lemma.browser.shell.features.pickerTimePrecision
+import org.lemma.browser.shell.features.pickerTimeStepMatches
 import org.lemma.browser.shell.features.safeFileName
 import org.w3c.dom.Element
 import java.io.File
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.temporal.ChronoUnit
 import javax.xml.parsers.DocumentBuilderFactory
 
 class BrowserFeaturesTest {
@@ -49,6 +53,19 @@ class BrowserFeaturesTest {
         assertEquals("https://example.invalid:443", browserOrigin("https://example.invalid:443/page?session=sample"))
         assertNull(browserOrigin("https://trusted.invalid@other.invalid/"))
         assertNull(browserOrigin("javascript:alert(1)"))
+    }
+
+    @Test fun contentPermissionsPromptOnlyForTheSameOrigin() {
+        val page = "https://Museum.example.invalid:443/map?route=sample"
+        val origin = "https://Museum.example.invalid:443"
+        assertEquals(origin, contentPermissionOrigin(page, null))
+        assertEquals(origin, contentPermissionOrigin(page, "https://museum.example.invalid^privateBrowsingId=1"))
+        assertEquals(origin, contentPermissionOrigin(page, "https://museum.example.invalid:443"))
+        assertNull(contentPermissionOrigin(page, "https://maps.example.invalid"))
+        assertNull(contentPermissionOrigin(page, "http://museum.example.invalid:443"))
+        assertNull(contentPermissionOrigin(page, "https://museum.example.invalid:8443"))
+        assertNull(contentPermissionOrigin(page, "moz-nullprincipal:{fixture}"))
+        assertNull(contentPermissionOrigin(page, ""))
     }
 
     @Test fun approximateLocationDoesNotGrantUnrelatedPermissions() {
@@ -97,5 +114,33 @@ class BrowserFeaturesTest {
         assertTrue(beforeHours in pickerTimeBounds(LocalDate.parse("2026-12-02"), min, max))
         assertTrue(afterHours in pickerTimeBounds(LocalDate.parse("2026-12-02"), min, max))
         assertFalse(afterHours in pickerTimeBounds(LocalDate.parse("2026-12-03"), min, max))
+    }
+
+    @Test fun timePickersCheckTheStepFromThePagesMinimum() {
+        assertTrue(pickerTimeStepMatches(null, "09:02", "900", LocalTime.parse("09:17")))
+        assertFalse(pickerTimeStepMatches(null, "09:02", "900", LocalTime.parse("09:07")))
+        assertTrue(pickerTimeStepMatches(null, "09:02", "any", LocalTime.parse("09:07")))
+        assertTrue(pickerTimeStepMatches(null, "09:00:00.125", "0.25", LocalTime.parse("09:00:00.375")))
+        assertFalse(pickerTimeStepMatches(null, "09:00:00.125", "0.25", LocalTime.parse("09:00:00.400")))
+    }
+
+    @Test fun datetimePickerStepsStayAnchoredAcrossMidnight() {
+        val day = LocalDate.parse("2026-12-02")
+        val minimum = "2026-12-01T21:00"
+        assertTrue(pickerTimeStepMatches(day, minimum, "18000", LocalTime.parse("02:00")))
+        assertFalse(pickerTimeStepMatches(day, minimum, "18000", LocalTime.parse("01:00")))
+    }
+
+    @Test fun calendarPickerStepsUseDaysMonthsAndIsoWeeks() {
+        val first = LocalDate.parse("2026-12-01")
+        assertTrue(pickerDateStepMatches(first.plusDays(7), first, "7", ChronoUnit.DAYS))
+        assertFalse(pickerDateStepMatches(first.plusDays(1), first, "7", ChronoUnit.DAYS))
+        assertTrue(pickerDateStepMatches(first.plusDays(1), first, "any", ChronoUnit.DAYS))
+        assertTrue(pickerDateStepMatches(first.plusMonths(2).plusDays(5), first, "2", ChronoUnit.MONTHS))
+        assertFalse(pickerDateStepMatches(first.plusMonths(1), first, "2", ChronoUnit.MONTHS))
+
+        val week = LocalDate.parse("2026-12-28")
+        assertTrue(pickerDateStepMatches(week.plusDays(15), week, "2", ChronoUnit.WEEKS))
+        assertFalse(pickerDateStepMatches(week.plusDays(13), week, "2", ChronoUnit.WEEKS))
     }
 }

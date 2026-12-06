@@ -41,6 +41,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.ArrayDeque;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -187,14 +188,21 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             enterAddress(activity, CATALOGUE + "b9-links.html");
             awaitManualTitle(activity, "Fixture downloads and app links");
 
+            var mailFilter = new IntentFilter(Intent.ACTION_VIEW);
+            mailFilter.addCategory(Intent.CATEGORY_BROWSABLE);
+            mailFilter.addDataScheme("mailto");
             Instrumentation.ActivityMonitor mail = getInstrumentation().addMonitor(
-                    new IntentFilter(Intent.ACTION_VIEW), new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null), true);
+                    mailFilter, new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null), true);
             try {
                 clickTabControl("Open fixture mail app link");
                 assertTrue(tabControl("Open another app?", false, 10_000));
                 assertEquals(0, mail.getHits());
                 clickTabControl("Cancel");
                 assertEquals(0, mail.getHits());
+                clickTabControl("Open fixture mail app link");
+                assertTrue(tabControl("Open another app?", false, 10_000));
+                clickTabControl("Open");
+                assertEquals(1, mail.getHits());
             } finally {
                 getInstrumentation().removeMonitor(mail);
             }
@@ -227,6 +235,36 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             }
             assertTrue("The HTTP authentication dialog did not expose a masked field", masked);
             clickTabControl("Cancel");
+        });
+    }
+
+    public void testB9DatePickerCommitsLeapDayInBuddhistLocale() throws Exception {
+        verifyB9DateInLocale(Locale.forLanguageTag("th-TH-u-ca-buddhist-nu-latn"),
+                "Open fixture date picker", "29", "2024-02-29");
+    }
+
+    public void testB9DatePickerCommitsIsoDateBeforeTheCalendarCutover() throws Exception {
+        verifyB9DateInLocale(Locale.US, "Open fixture date before 1582", "25", "1500-02-25");
+    }
+
+    private void verifyB9DateInLocale(Locale locale, String openLabel, String day, String expected) throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9-date.html");
+            awaitManualTitle(activity, "Fixture date picker");
+
+            Locale previous = Locale.getDefault();
+            getInstrumentation().runOnMainSync(() -> Locale.setDefault(locale));
+            try {
+                clickTabControl(openLabel);
+                assertTrue(tabControl("Choose a date", false, 10_000));
+                clickTabControl(day);
+                assertTrue("The date picker did not settle on day " + day,
+                        tabControl(day, false, 10_000, EditText.class));
+                clickTabControl(activity.getString(android.R.string.ok));
+                awaitManualTitle(activity, expected);
+            } finally {
+                getInstrumentation().runOnMainSync(() -> Locale.setDefault(previous));
+            }
         });
     }
 
@@ -303,6 +341,24 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             assertEquals(question, chat.takeMessage().getPayload().getText());
             assertTrue(tabControl("Could not send your question.", false, 5_000));
             getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.assertDraft(activity, question));
+        });
+    }
+
+    public void testB18AskRetriesTheAnswerSubscription() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            var chat = new Bf1AskFixtures.FakeChat();
+            chat.getFailNextSubscription().set(true);
+            String question = "Which orchid is blue?";
+            getInstrumentation().runOnMainSync(() -> {
+                Bf1AskFixtures.attach(activity, chat);
+                Bf1AskFixtures.edit(activity, question);
+            });
+            assertTrue(tabControl("The attached chat is unavailable.", false, 5_000));
+            clickTabControl("Ask attached chat");
+            assertEquals(question, chat.takeMessage().getPayload().getText());
+            String title = "Fixture reply after reconnecting";
+            chat.answer(new org.lemma.browser.shell.ask.AskSayAnswer("Fixture answer", List.of(), title));
+            assertTrue(tabControl(title, false, 10_000));
         });
     }
 
@@ -616,6 +672,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private boolean tabControl(String label, boolean click, long timeoutMs) {
+        return tabControl(label, click, timeoutMs, null);
+    }
+
+    private boolean tabControl(String label, boolean click, long timeoutMs, Class<?> controlType) {
         String samplePackage = getInstrumentation().getTargetContext().getPackageName();
         long deadline = SystemClock.elapsedRealtime() + timeoutMs;
         do {
@@ -626,7 +686,9 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 // Gecko supplies virtual children through its node provider, including the owned page link.
                 for (int visited = 0; visited < 192 && !queue.isEmpty(); visited++) {
                     AccessibilityNodeInfo node = queue.removeFirst();
-                    if (node.isVisibleToUser() && (label.equals(String.valueOf(node.getText()))
+                    if (node.isVisibleToUser()
+                            && (controlType == null || controlType.getName().equals(String.valueOf(node.getClassName())))
+                            && (label.equals(String.valueOf(node.getText()))
                             || label.equals(String.valueOf(node.getContentDescription())))) {
                         if (!click || activateFixtureControl(node, samplePackage)) return true;
                     }
