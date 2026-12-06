@@ -113,12 +113,15 @@ internal class B3OwnerProbe private constructor(
                     Unit.takeIf { fixtureReport?.optString("value") == SAMPLE_TEXT }
                 }
                 restoreFixtureViewport(initialViewHeight)
-                // The owner runs each measurement against a fresh page. Reset the fixture after typing.
+                // Alternate documents after typing. Reloading can restore the focused editor's viewport.
+                verifyTruncatedInput()
                 instrumentation.onUi {
                     fixtureReport = null
-                    session.reload()
+                    session.loadUri(site.url)
                 }
-                val freshPort = await("fresh loopback probe after typing", STARTUP_MS) { port?.takeIf { it !== initialPort } }
+                val freshPort = await("fresh loopback probe after typing", STARTUP_MS) {
+                    port?.takeIf { it !== initialPort && it.sender.url == site.url }
+                }
                 await("fresh fixture with visible disclosure and dropdown, blue selected first") {
                     loopbackFixtureState()?.takeIf { viewReady(freshPort) && it.readyForDisclosure() }
                 }
@@ -409,8 +412,8 @@ internal class B3OwnerProbe private constructor(
         }
     }
 
-    private fun verifyRegressions() {
-        loadRegressionFixture { session.loadUri(REGRESSION_FIXTURE_URL) }
+    private fun verifyTruncatedInput() {
+        loadRegressionFixture()
         val initialViewHeight = instrumentation.onUi { view.height }
         val truncated = measure(Command(Action.TYPE, "#truncated-text"))
         check(truncated.trusted == 1 && truncated.untrusted == 0 && !truncated.effect) { "Truncated input result: $truncated" }
@@ -422,8 +425,10 @@ internal class B3OwnerProbe private constructor(
             "Expected trusted input in the focused editor without a delivered click"
         }
         restoreFixtureViewport(initialViewHeight)
-        // Give the remaining gestures a fresh page after measuring the focused editor.
-        loadRegressionFixture { session.reload() }
+    }
+
+    private fun verifyRegressions() {
+        loadRegressionFixture()
 
         val reverted = measure(Command(Action.DROPDOWN, "#reverted-dropdown", "Dropdown green"))
         check(reverted.trusted == 1 && reverted.untrusted == 0 && !reverted.effect) { "Reverted choice result: $reverted" }
@@ -454,11 +459,11 @@ internal class B3OwnerProbe private constructor(
         }
     }
 
-    private fun loadRegressionFixture(navigate: () -> Unit) {
+    private fun loadRegressionFixture() {
         val previous = instrumentation.onUi {
             val active = checkNotNull(port)
             fixtureReport = null
-            navigate()
+            session.loadUri(REGRESSION_FIXTURE_URL)
             active
         }
         val active = await("fresh regression probe", STARTUP_MS) { port?.takeIf { it !== previous } }
@@ -731,7 +736,10 @@ internal class B3OwnerProbe private constructor(
             instrumentation.onUi(read)?.let { return it }
             SystemClock.sleep(80)
         } while (SystemClock.elapsedRealtime() < deadline)
-        throw TimeoutException("Timed out waiting for $description")
+        val viewport = if (site == Site.FIXTURE) instrumentation.onUi {
+            fixtureReport?.let { " (viewport=${it.fixtureViewport()}, gestureBounds=${it.optJSONArray("gestureBounds")})" }
+        } else null
+        throw TimeoutException("Timed out waiting for $description${viewport.orEmpty()}")
     }
 
     private fun <T> awaitExtension(timeout: Long = WAIT_MS, begin: () -> GeckoResult<T>): T {

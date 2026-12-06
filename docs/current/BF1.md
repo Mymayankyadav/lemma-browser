@@ -8,6 +8,8 @@ The provider fixture displayed both Ask choices for `Orchids & café?`. Android 
 
 `testB18FailedAskKeepsTheOwnersDraft` also checks the draft immediately after keyboard focus moves to Send. The provider, attached-answer, retry and full-screen fixtures exercise the actual clicks and their effects. The B9 app-link, download and HTTP-auth fixtures select the native dialog buttons by their displayed all-caps labels and button class.
 
+On API 35, the B9 download fixture waits for window focus after each dialog before activating the next link. It checks cancellation, confirmation, and the bytes in Downloads. The B3 loopback probe alternates its two documents after typing so subsequent gestures start on a fresh navigation. It still checks the visible target bounds, trusted input, and stale-layout and editor refusals.
+
 ## Earlier verification repair
 
 The failed `3ec4eab` CI job stopped at `:browser-shell:javaPreCompileDebug` because strict verification lacked `com.google.guava:guava-parent:33.2.1-jre`. The published dependency chain is Room compiler 2.7.2 → Room compiler processing 2.7.2 → Guava 33.2.1-jre → its parent POM.
