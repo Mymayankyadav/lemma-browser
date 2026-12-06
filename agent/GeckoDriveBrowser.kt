@@ -51,8 +51,13 @@ class GeckoDriveBrowser(
         var history: GeckoSession.HistoryDelegate.HistoryList? = null
         var scrollY = 0
 
-        fun historyTarget(offset: Int): URI? =
-            history?.let { parseUri(it.getOrNull(it.currentIndex + offset)?.uri) }
+        fun historyTarget(offset: Int): URI? {
+            val entries = history ?: return null
+            val index = entries.currentIndex
+            val current = uri ?: return null
+            if (parseUri(entries.getOrNull(index)?.uri) != current) return null
+            return parseUri(entries.getOrNull(index + offset)?.uri)
+        }
     }
 
     private inner class Prepared(
@@ -359,8 +364,12 @@ class GeckoDriveBrowser(
         val destination = context.destination
         return when (val action = context.step) {
             is DriveStep.Navigate -> load(tab, stillAuthorized, target = action.uri) { tab.session.loadUri(action.uri.toASCIIString()) }
-            DriveStep.Back -> if (tab.historyTarget(-1) == destination) load(tab, stillAuthorized, target = destination) { tab.session.goBack() } else done(false)
-            DriveStep.Forward -> if (tab.historyTarget(1) == destination) load(tab, stillAuthorized, target = destination) { tab.session.goForward() } else done(false)
+            DriveStep.Back -> if (tab.historyTarget(-1) == destination) {
+                load(tab, stillAuthorized, target = destination, historyOffset = -1) { tab.session.goBack() }
+            } else done(false)
+            DriveStep.Forward -> if (tab.historyTarget(1) == destination) {
+                load(tab, stillAuthorized, target = destination, historyOffset = 1) { tab.session.goForward() }
+            } else done(false)
             DriveStep.Reload -> load(tab, stillAuthorized, start = tab.session::reload)
             is DriveStep.OpenTab -> {
                 if (tabs.size >= StepRunner.MAX_TABS || context.tabId != "t${tabSequence + 1}") return done(false)
@@ -631,18 +640,29 @@ class GeckoDriveBrowser(
         tab: Tab,
         authorized: () -> Boolean,
         target: URI? = null,
+        historyOffset: Int? = null,
         start: () -> Unit,
     ): CompletableFuture<Boolean> {
         val revision = tab.navigation
         val location = tab.location
         val historyIndex = tab.history?.currentIndex
+        val expectedIndex = historyOffset?.let { (historyIndex ?: return done(false)) + it }
+        var flushRequested = false
         agentLoad = tab.session
         start()
         return poll(authorized, 10_000L) {
             val movedInDocument = target != null && tab.uri == target &&
                 (tab.location != location || tab.history?.currentIndex != historyIndex)
-            done(!tab.loading && tab.loaded && (tab.navigation != revision ||
-                movedInDocument && tab.historyTarget(0) == target))
+            if (tab.loading || !tab.loaded || tab.navigation == revision && !movedInDocument) return@poll done(false)
+            val current = tab.uri ?: return@poll done(false)
+            val settled = tab.historyTarget(0) == current && (expectedIndex == null || tab.history?.currentIndex == expectedIndex)
+            // Gecko reports page stop before the session-store timer publishes the new history
+            // index. Flush once so the next Back or Forward sees the actual neighboring entry.
+            if (!settled && !flushRequested) {
+                flushRequested = true
+                tab.session.flushSessionState()
+            }
+            done(settled)
         }
     }
 
