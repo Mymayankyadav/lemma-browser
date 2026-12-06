@@ -41,6 +41,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.ArrayDeque;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -111,6 +112,22 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         });
     }
 
+    public void testBf2TrustedStepsAndOwnerPause() {
+        Bf2DriveFixture.run(getActivity(), getInstrumentation());
+    }
+
+    public void testBf2HeldGeckoRequestApprovals() {
+        Bf2HeldRequestFixture.run(getActivity(), getInstrumentation());
+    }
+
+    public void testBf2WarmPaperApprovalScreenshotAndTalkBack() {
+        Bf2ApprovalFixture.screenshot(getActivity(), getInstrumentation(), false);
+    }
+
+    public void testBf2WarmGraphiteApprovalScreenshotAndTalkBack() {
+        Bf2ApprovalFixture.screenshot(getActivity(), getInstrumentation(), true);
+    }
+
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
         URL ready = new URL("http://127.0.0.1:8765/ready");
         HttpURLConnection connection = (HttpURLConnection) ready.openConnection();
@@ -143,6 +160,230 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     public void testB7ManualPersonalTabsKeepSeparateIdsAndRestore() throws Exception {
         withFreshPersonalTabs(this::verifyB7PersonalTray);
+    }
+
+    public void testB8RoomDaoSearchSuggestBookmarkAndClear() {
+        Bf1HistoryFixtures.runDaoTests(getInstrumentation().getTargetContext());
+    }
+
+    public void testB8PrivateTabsNeverReachPersonalHistory() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            long since = System.currentTimeMillis();
+            String personal = CATALOGUE + "book.html?personal-history=" + since;
+            String privatePage = CATALOGUE + "b7-tools.html?private-history=" + since;
+            enterAddress(activity, personal);
+            awaitManualTitle(activity, "Sample book record");
+            getInstrumentation().runOnMainSync(() ->
+                    org.lemma.browser.shell.PrivateTabsActivity.Companion.open(activity, privatePage));
+            assertTrue("Private fixture did not navigate",
+                    tabControl("Mobile fixture load 1", false, 60_000));
+            clickTabControl("Done");
+            awaitActivityFocus(activity, "return to personal tab after private history fixture");
+            Bf1HistoryFixtures.assertPersonalOnly(context, since, personal, privatePage);
+        });
+    }
+
+    public void testB9AppLinkAndDownloadWaitForTheOwner() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9-links.html");
+            awaitManualTitle(activity, "Fixture downloads and app links");
+
+            var mailFilter = new IntentFilter(Intent.ACTION_VIEW);
+            mailFilter.addCategory(Intent.CATEGORY_BROWSABLE);
+            mailFilter.addDataScheme("mailto");
+            Instrumentation.ActivityMonitor mail = getInstrumentation().addMonitor(
+                    mailFilter, new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null), true);
+            try {
+                clickTabControl("Open fixture mail app link");
+                assertTrue(tabControl("Open another app?", false, 10_000));
+                assertEquals(0, mail.getHits());
+                clickTabControl("Cancel");
+                assertEquals(0, mail.getHits());
+                clickTabControl("Open fixture mail app link");
+                assertTrue(tabControl("Open another app?", false, 10_000));
+                clickTabControl("Open");
+                assertEquals(1, mail.getHits());
+            } finally {
+                getInstrumentation().removeMonitor(mail);
+            }
+            clickTabControl("Download fixture text");
+            assertTrue(tabControl("Download file?", false, 10_000));
+            clickTabControl("Cancel");
+            assertTrue(tabControl("Download fixture text", false, 10_000));
+        });
+    }
+
+    public void testB9HttpAuthUsesAPasswordField() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9/auth");
+            assertTrue(tabControl("Sign in to this site", false, 10_000));
+            AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
+            assertNotNull(root);
+            ArrayDeque<AccessibilityNodeInfo> nodes = new ArrayDeque<>();
+            nodes.add(root);
+            boolean masked = false;
+            while (!nodes.isEmpty()) {
+                AccessibilityNodeInfo node = nodes.removeFirst();
+                if (node.isPassword() && "android.widget.EditText".contentEquals(node.getClassName())) {
+                    masked = true;
+                    break;
+                }
+                for (int i = 0; i < node.getChildCount(); i++) {
+                    AccessibilityNodeInfo child = node.getChild(i);
+                    if (child != null) nodes.addLast(child);
+                }
+            }
+            assertTrue("The HTTP authentication dialog did not expose a masked field", masked);
+            clickTabControl("Cancel");
+        });
+    }
+
+    public void testB9DatePickerCommitsLeapDayInBuddhistLocale() throws Exception {
+        verifyB9DateInLocale(Locale.forLanguageTag("th-TH-u-ca-buddhist-nu-latn"),
+                "Open fixture date picker", "29", "2024-02-29");
+    }
+
+    public void testB9DatePickerCommitsIsoDateBeforeTheCalendarCutover() throws Exception {
+        verifyB9DateInLocale(Locale.US, "Open fixture date before 1582", "25", "1500-02-25");
+    }
+
+    private void verifyB9DateInLocale(Locale locale, String openLabel, String day, String expected) throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9-date.html");
+            awaitManualTitle(activity, "Fixture date picker");
+
+            Locale previous = Locale.getDefault();
+            getInstrumentation().runOnMainSync(() -> Locale.setDefault(locale));
+            try {
+                clickTabControl(openLabel);
+                assertTrue(tabControl("Choose a date", false, 10_000));
+                clickTabControl(day);
+                assertTrue("The date picker did not settle on day " + day,
+                        tabControl(day, false, 10_000, EditText.class));
+                clickTabControl(activity.getString(android.R.string.ok));
+                awaitManualTitle(activity, expected);
+            } finally {
+                getInstrumentation().runOnMainSync(() -> Locale.setDefault(previous));
+            }
+        });
+    }
+
+    public void testB10PersonalGeckoViewUsesAndroidAutofill() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b10-login.html");
+            awaitManualTitle(activity, "Fixture autofill sign-in");
+            assertTrue(tabControl("Fixture password", false, 10_000));
+            getInstrumentation().runOnMainSync(() -> Bf1AutofillFixtures.verifyPolicy(activity));
+        });
+    }
+
+    public void testB18AskProvidersScreenshot() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.edit(activity, "Which orchid is blue?"));
+            assertTrue(tabControl("Ask Claude", false, 5_000));
+            assertTrue(tabControl("Ask ChatGPT", false, 5_000));
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.snapshot(activity, false));
+        });
+    }
+
+    public void testB18AttachedAnswerScreenshotPinCopyAndDetach() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            var chat = new Bf1AskFixtures.FakeChat();
+            getInstrumentation().runOnMainSync(() -> {
+                Bf1AskFixtures.attach(activity, chat);
+                Bf1AskFixtures.edit(activity, "Which orchid is blue?");
+            });
+            assertFalse(tabControl("Ask Claude", false, 500));
+            clickTabControl("Ask attached chat");
+            var event = chat.takeMessage();
+            assertEquals("synthetic-watch-session", event.getSessionId());
+            assertEquals("owner_message", event.getKind());
+            assertEquals("Which orchid is blue?", event.getPayload().getText());
+
+            String title = "Fixture orchid answer " + Long.toString(SystemClock.elapsedRealtime());
+            String answer = "Compare the nursery's blue cultivars with your saved notes.";
+            chat.answer(new org.lemma.browser.shell.ask.AskSayAnswer(answer, List.of(
+                    new org.lemma.browser.shell.ask.AskSource("Fixture nursery", CATALOGUE + "book.html"),
+                    new org.lemma.browser.shell.ask.AskSource("Orchid memory", null)), title));
+            assertTrue(tabControl(title, false, 10_000));
+            assertTrue(tabControl("Fixture nursery", false, 5_000));
+            assertTrue(tabControl("Orchid memory", false, 5_000));
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.snapshot(activity, true));
+            clickTabControl("Copy");
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.assertClipboard(activity, answer));
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.pinTwice(activity));
+            assertTrue(tabControl("Unpin", false, 5_000));
+            clickTabControl("Dismiss");
+            clickPageMenu("Pinned answers");
+            clickTabControl(title);
+            assertTrue(tabControl("Unpin", false, 5_000));
+            clickTabControl("Unpin");
+            assertTrue(tabControl("Pin", false, 5_000));
+
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.attach(activity, null));
+            assertEquals(1, chat.getClosed().get());
+            chat.answer(new org.lemma.browser.shell.ask.AskSayAnswer("Late fixture answer", List.of(), null));
+            getInstrumentation().waitForIdleSync();
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.assertPanelHidden(activity));
+        });
+    }
+
+    public void testB18FailedAskKeepsTheOwnersDraft() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            var chat = new Bf1AskFixtures.FakeChat();
+            chat.getAcceptMessages().set(false);
+            String question = "Which orchid is blue?";
+            getInstrumentation().runOnMainSync(() -> {
+                Bf1AskFixtures.attach(activity, chat);
+                Bf1AskFixtures.edit(activity, question);
+            });
+            clickTabControl("Ask attached chat");
+            assertEquals(question, chat.takeMessage().getPayload().getText());
+            assertTrue(tabControl("Could not send your question.", false, 5_000));
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.assertDraft(activity, question));
+        });
+    }
+
+    public void testB18AskRetriesTheAnswerSubscription() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            var chat = new Bf1AskFixtures.FakeChat();
+            chat.getFailNextSubscription().set(true);
+            String question = "Which orchid is blue?";
+            getInstrumentation().runOnMainSync(() -> {
+                Bf1AskFixtures.attach(activity, chat);
+                Bf1AskFixtures.edit(activity, question);
+            });
+            assertTrue(tabControl("The attached chat is unavailable.", false, 5_000));
+            clickTabControl("Ask attached chat");
+            assertEquals(question, chat.takeMessage().getPayload().getText());
+            String title = "Fixture reply after reconnecting";
+            chat.answer(new org.lemma.browser.shell.ask.AskSayAnswer("Fixture answer", List.of(), title));
+            assertTrue(tabControl(title, false, 10_000));
+        });
+    }
+
+    public void testB18AnswerArrivingInFullscreenAppearsAfterExit() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9-media.html");
+            awaitManualTitle(activity, "Fixture browser media");
+            var chat = new Bf1AskFixtures.FakeChat();
+            getInstrumentation().runOnMainSync(() -> {
+                Bf1AskFixtures.attach(activity, chat);
+                Bf1AskFixtures.edit(activity, "Which orchid is blue?");
+            });
+            clickTabControl("Ask attached chat");
+            assertEquals("Which orchid is blue?", chat.takeMessage().getPayload().getText());
+            clickTabControl("Open fixture full screen");
+            assertTrue("The page did not enter full screen", tabControl("Exit full screen", false, 10_000));
+
+            String title = "Fixture answer received in full screen";
+            chat.answer(new org.lemma.browser.shell.ask.AskSayAnswer("Fixture answer", List.of(), title));
+            getInstrumentation().waitForIdleSync();
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.assertPanelHidden(activity));
+
+            clickTabControl("Exit full screen");
+            assertTrue("The reply was lost after full screen", tabControl(title, false, 10_000));
+        });
     }
 
     public void testB7SignInPopupReturnsToRetainedOpener() throws Exception {
@@ -431,6 +672,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private boolean tabControl(String label, boolean click, long timeoutMs) {
+        return tabControl(label, click, timeoutMs, null);
+    }
+
+    private boolean tabControl(String label, boolean click, long timeoutMs, Class<?> controlType) {
         String samplePackage = getInstrumentation().getTargetContext().getPackageName();
         long deadline = SystemClock.elapsedRealtime() + timeoutMs;
         do {
@@ -441,7 +686,9 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 // Gecko supplies virtual children through its node provider, including the owned page link.
                 for (int visited = 0; visited < 192 && !queue.isEmpty(); visited++) {
                     AccessibilityNodeInfo node = queue.removeFirst();
-                    if (node.isVisibleToUser() && (label.equals(String.valueOf(node.getText()))
+                    if (node.isVisibleToUser()
+                            && (controlType == null || controlType.getName().equals(String.valueOf(node.getClassName())))
+                            && (label.equals(String.valueOf(node.getText()))
                             || label.equals(String.valueOf(node.getContentDescription())))) {
                         if (!click || activateFixtureControl(node, samplePackage)) return true;
                     }

@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.securefill
+
+import org.lemma.browser.agent.DriveAuditEvent
+import org.lemma.browser.agent.DriveBrowser
+import org.lemma.browser.agent.DriveRuleInputs
+import org.lemma.browser.agent.DriveRulePolicy
+import org.lemma.browser.agent.DriveScheduler
+import org.lemma.browser.agent.DriveStep
+import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.GuardLease
+import org.lemma.browser.agent.PauseReason
+import org.lemma.browser.agent.PreparedBrowserStep
+import org.lemma.browser.agent.StepContext
+import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.StepResult
+import org.lemma.browser.agent.StepRunner
+import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.TargetRect
+import org.lemma.browser.rules.ActionClass
+import org.lemma.browser.rules.Origin
+import org.lemma.browser.rules.Preset
+import org.lemma.browser.rules.RuleDefaults
+import org.lemma.browser.rules.RuleEngine
+import org.lemma.browser.rules.RuleRequest
+import java.net.URI
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.atomic.AtomicLong
+
+/** Synthetic fakes reached through the same StepRunner path as the host. */
+object SecureFillChecks {
+    private val fixtureCode = charArrayOf('5', '9', '3', '7')
+    private val page = URI("https://general.fixture.invalid/login")
+    private val origin = checkNotNull(Origin.parse("https://general.fixture.invalid"))
+    private val field = ElementRef("123-456-789:1", "e2")
+    private val defaults = RuleDefaults.bundled()
+    private val signingKey = KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair()
+    private val wallTime = AtomicLong(1_800_000_000_000L)
+
+    private class TestTime : Clock(), DriveScheduler {
+        private data class Event(val whenDue: Long, val run: () -> Unit)
+        private val startedAt = wallTime.getAndAdd(1_000)
+        private var offset = 0L
+        private var now = 0L
+        private val events = mutableListOf<Event>()
+        override fun getZone(): ZoneId = ZoneOffset.UTC
+        override fun withZone(zone: ZoneId): Clock = this
+        override fun instant(): Instant = Instant.ofEpochMilli(startedAt + now + offset)
+        override fun nowMillis(): Long = now
+        override fun dispatch(action: () -> Unit) = action()
+        override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
+            val event = Event(now + delayMillis, action)
+            events.add(event)
+            return AutoCloseable { events.remove(event) }
+        }
+        fun advance(delay: Long) {
+            val destination = now + delay
+            while (true) {
+                val event = events.filter { it.whenDue <= destination }.minByOrNull(Event::whenDue) ?: break
+                now = event.whenDue
+                events.remove(event)
+                event.run()
+            }
+            now = destination
+            wallTime.accumulateAndGet(millis() + 1_000, ::maxOf)
+        }
+        fun setWall(millis: Long) { offset = millis - startedAt - now }
+    }
+
+    private class Fixture(installHost: Boolean = true, passkeyEnabled: Boolean = true) {
+        val clock = TestTime()
+        var arrival = clock.millis()
+        var smsOrigin = origin
+        var preset = Preset.STANDARD
+        var session = "session"
+        var allowGuard = true
+        var passNetwork = true
+        var current = true
+        var available = true
+        var operationFinished = false
+        var guardWasArmed = false
+        var awaitingSms: CompletableFuture<ReceivedCode?>? = null
+        val sheetChoice = CompletableFuture<FillChoice>()
+        val signChoice = CompletableFuture<ByteArray?>()
+        val sequence = mutableListOf<String>()
+        val audit = mutableListOf<DriveAuditEvent>()
+        lateinit var codeArray: CharArray
+        lateinit var frame: ByteArray
+        lateinit var sheet: FillSheetRequest
+        val policyActions = mutableSetOf<ActionClass>()
+        private val host = SecureFill(
+            { asking, finished ->
+                check(asking == origin)
+                sequence += "source"
+                finished.thenRun { operationFinished = true }
+                awaitingSms ?: CompletableFuture.completedFuture(makeCode())
+            },
+            { target, allowed, _ ->
+                check(allowed() && guardWasArmed && target.origin == origin && target.field == field &&
+                    target.tabId == "t1" && target.virtualId == 42)
+                sequence += "password"
+                CompletableFuture.completedFuture(true)
+            },
+            { request, _ ->
+                sheet = request
+                sequence += "sheet"
+                sheetChoice
+            },
+            { bytes, _ ->
+                frame = bytes
+                sequence += "sign"
+                signChoice
+            },
+            { owner, phone, bytes, signature ->
+                check(owner == "owner" && phone == "phone")
+                Signature.getInstance("SHA256withECDSA").run {
+                    initVerify(signingKey.public)
+                    update(bytes)
+                    verify(signature)
+                }
+            },
+            clock,
+        )
+        private val browser = object : DriveBrowser {
+            override fun isAvailable(): Boolean = available
+            override fun tabs() = emptyList<org.lemma.browser.agent.DriveTab>()
+            override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> {
+                check(step is DriveStep.SecureFill)
+                val target = StepTarget(field, "textbox", "Sensitive field", "", true, null, null, emptyList(), true,
+                    TargetRect(0f, 0f, 20f, 20f))
+                return CompletableFuture.completedFuture(object : PreparedSecureFill {
+                    override val context = StepContext(step, "t1", page, target = target)
+                    override val targetBinding = "live-document/7"
+                    override val boxes = 4
+                    override fun isCurrent() = CompletableFuture.completedFuture(current)
+                    override fun typeCode(digits: CodeDigits, stillAuthorized: () -> Boolean): CompletionStage<Boolean> {
+                        check(stillAuthorized() && guardWasArmed)
+                        check(digits.size == fixtureCode.size && fixtureCode.indices.all { index ->
+                            digits.digitAt(index) == fixtureCode[index].digitToInt()
+                        })
+                        sequence += "type"
+                        return CompletableFuture.completedFuture(true)
+                    }
+                    override fun fillPassword(
+                        origin: Origin, fill: PasswordFill, stillAuthorized: () -> Boolean, finished: CompletionStage<Unit>,
+                    ): CompletionStage<Boolean> =
+                        fill.fill(PasswordTarget(origin, field, "t1", 42), stillAuthorized, finished)
+                })
+            }
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> =
+                error("Secure fill must never use ordinary typing")
+            override fun cancelInput() { sequence += "cancel" }
+        }
+        private val policy = DriveRulePolicy(RuleEngine(defaults, passkeyEnabled = passkeyEnabled), { at, action ->
+            policyActions += action
+            DriveRuleInputs(RuleRequest("owner", "phone", session, defaults.revision, at, action, preset))
+        }) { error("Secure fill does not use the ordinary target classifier") }
+        val runner = StepRunner(browser, if (installHost) policy.withSecureFill(host) else policy, {
+            check(it.step.action == "secure_fill")
+            guardWasArmed = allowGuard
+            sequence += "guard"
+            CompletableFuture.completedFuture(if (!allowGuard) null else object : GuardLease {
+                override fun finish(): CompletionStage<Boolean> {
+                    sequence += "post"
+                    return CompletableFuture.completedFuture(passNetwork)
+                }
+                override fun cancel() { guardWasArmed = false }
+            })
+        }, {
+            sequence += "audit"
+            audit += it
+        }, clock)
+
+        init { check(runner.giveBack()) }
+
+        fun makeCode(): ReceivedCode {
+            codeArray = fixtureCode.copyOf()
+            return ReceivedCode(smsOrigin, "FIXTURE-SMS", arrival, codeArray)
+        }
+        fun run(kind: FillKind = FillKind.CODE): CompletableFuture<List<StepResult>> =
+            runner.run(listOf(DriveStep.SecureFill(field, kind)))
+        fun approve() {
+            sheetChoice.complete(FillChoice.APPROVE)
+            signChoice.complete(sign())
+        }
+        fun sign(bytes: ByteArray = frame): ByteArray = Signature.getInstance("SHA256withECDSA").run {
+            initSign(signingKey.private)
+            update(bytes)
+            sign()
+        }
+    }
+
+    private fun outcome(result: CompletableFuture<List<StepResult>>, expected: StepOutcome) {
+        check(result.isDone)
+        val step = result.join().single()
+        check(step.action == "secure_fill" && step.outcome == expected) { step.outcome }
+    }
+
+    fun codeChecks() {
+        val fixture = Fixture()
+        val job = fixture.run()
+        check(fixture.sequence == listOf("source", "sheet") && !job.isDone)
+        check(fixture.sheet == FillSheetRequest(origin, FillKind.CODE, "FIXTURE-SMS", fixture.arrival + 600_000, "••••"))
+        fixture.approve()
+        outcome(job, StepOutcome.FILLED)
+        check(fixture.sequence == listOf("source", "sheet", "sign", "guard", "type", "post", "audit"))
+        check(fixture.policyActions == setOf(ActionClass.SECRET_FILL_CODE))
+        val frame = fixture.frame.toString(Charsets.UTF_8)
+        for (part in listOf(origin.value, "FIXTURE-SMS", fixture.arrival.toString(), field.ref, field.snapshotId,
+            "live-document/7", "\"session\":\"session\"", "\"step\":", "\"kind\":\"code\"")) check(part in frame)
+        check("5937" !in frame)
+        check(fixture.audit.single().secureFillEvidence?.stepSummaryDigest?.length == 64)
+        check(fixture.operationFinished && fixture.codeArray.all { it == '\u0000' })
+
+        outcome(fixture.run(), StepOutcome.YOUR_TURN)
+        check(fixture.sequence.count { it == "type" } == 1 && fixture.sequence.count { it == "sheet" } == 1)
+        check(fixture.codeArray.all { it == '\u0000' })
+        val newSeat = Fixture().apply { arrival = fixture.arrival }
+        outcome(newSeat.run(), StepOutcome.YOUR_TURN)
+        check("sheet" !in newSeat.sequence && newSeat.codeArray.all { it == '\u0000' })
+
+        val later = Fixture().apply {
+            clock.advance(600_000)
+            arrival = clock.millis()
+        }
+        val afterExpiry = later.run()
+        later.approve()
+        outcome(afterExpiry, StepOutcome.FILLED)
+        val rollback = Fixture().apply {
+            arrival = fixture.arrival
+            clock.setWall(arrival + 1_000)
+        }
+        outcome(rollback.run(), StepOutcome.EXPIRED)
+        check("sheet" !in rollback.sequence && rollback.codeArray.all { it == '\u0000' })
+    }
+
+    fun passwordChecks() {
+        val fixture = Fixture()
+        val job = fixture.run(FillKind.PASSWORD)
+        check(fixture.sequence == listOf("sheet"))
+        check(fixture.sheet == FillSheetRequest(origin, FillKind.PASSWORD, null, null, null))
+        fixture.approve()
+        outcome(job, StepOutcome.FILLED)
+        check(fixture.policyActions == setOf(ActionClass.SECRET_FILL_PASSWORD))
+        check(fixture.sequence == listOf("sheet", "sign", "guard", "password", "post", "audit"))
+    }
+
+    fun rejectionChecks() {
+        for (fixture in listOf(Fixture(installHost = false), Fixture(passkeyEnabled = false),
+            Fixture().apply { preset = Preset.READ_ONLY }, Fixture().apply { smsOrigin = checkNotNull(Origin.parse("https://other.fixture.invalid")) })
+        ) {
+            outcome(fixture.run(), StepOutcome.YOUR_TURN)
+            check("sheet" !in fixture.sequence && "guard" !in fixture.sequence)
+        }
+        val moved = Fixture()
+        val original = moved.run()
+        moved.sheetChoice.complete(FillChoice.APPROVE)
+        moved.current = false
+        moved.signChoice.complete(moved.sign())
+        outcome(original, StepOutcome.YOUR_TURN)
+        check("type" !in moved.sequence)
+
+        val revoked = Fixture()
+        val revokedJob = revoked.run()
+        revoked.sheetChoice.complete(FillChoice.APPROVE)
+        revoked.session = "replaced"
+        revoked.signChoice.complete(revoked.sign())
+        outcome(revokedJob, StepOutcome.DECLINED)
+        check("type" !in revoked.sequence && "guard" !in revoked.sequence)
+
+        val tampered = Fixture()
+        val tamperedJob = tampered.run()
+        tampered.sheetChoice.complete(FillChoice.APPROVE)
+        tampered.signChoice.complete(tampered.sign(tampered.frame + byteArrayOf(32)))
+        outcome(tamperedJob, StepOutcome.DECLINED)
+        check("guard" !in tampered.sequence)
+
+        val declined = Fixture()
+        val declinedJob = declined.run()
+        declined.sheetChoice.complete(FillChoice.DECLINE)
+        outcome(declinedJob, StepOutcome.DECLINED)
+        check("sign" !in declined.sequence)
+    }
+
+    fun deadlinesAndGuardChecks() {
+        val stale = Fixture()
+        stale.arrival -= 600_000
+        outcome(stale.run(), StepOutcome.EXPIRED)
+        check("sheet" !in stale.sequence && stale.codeArray.all { it == '\u0000' })
+
+        val expiresDuringPrompt = Fixture()
+        expiresDuringPrompt.arrival -= 599_999
+        val expiryJob = expiresDuringPrompt.run()
+        expiresDuringPrompt.clock.advance(1)
+        outcome(expiryJob, StepOutcome.EXPIRED)
+        check(expiresDuringPrompt.codeArray.all { it == '\u0000' })
+
+        val late = Fixture()
+        val lateJob = late.run()
+        late.sheetChoice.complete(FillChoice.APPROVE)
+        late.clock.advance(60_000)
+        late.signChoice.complete(late.sign())
+        outcome(lateJob, StepOutcome.EXPIRED)
+        check("type" !in late.sequence)
+
+        val stopped = Fixture().apply { awaitingSms = CompletableFuture() }
+        val stoppedJob = stopped.run()
+        stopped.runner.pause(PauseReason.LOCKED)
+        stopped.awaitingSms!!.complete(stopped.makeCode())
+        outcome(stoppedJob, StepOutcome.YOUR_TURN)
+        check(stopped.codeArray.all { it == '\u0000' } && "sheet" !in stopped.sequence)
+
+        val blocked = Fixture().apply { allowGuard = false }
+        val blockedJob = blocked.run()
+        blocked.approve()
+        outcome(blockedJob, StepOutcome.YOUR_TURN)
+        check("type" !in blocked.sequence)
+
+        val network = Fixture().apply { passNetwork = false }
+        val networkJob = network.run()
+        network.approve()
+        outcome(networkJob, StepOutcome.YOUR_TURN)
+        check(network.sequence.containsAll(listOf("type", "post", "audit")))
+        check(network.audit.single().outcome == StepOutcome.YOUR_TURN)
+    }
+
+    fun navigationChecks() {
+        val boundary = FillExposureBoundary()
+        check(boundary.permits("t1", 4) && boundary.permits("t2", 8))
+        check(boundary.protect("t1", 4))
+        check(boundary.permits("t1", 4))
+        check(!boundary.permits("t1", 5) && !boundary.permits("t2", 4))
+        check(!boundary.protect("t1", 5) && !boundary.permits("t1", 5))
+        check(FillExposureBoundary().permits("t1", 5))
+    }
+}

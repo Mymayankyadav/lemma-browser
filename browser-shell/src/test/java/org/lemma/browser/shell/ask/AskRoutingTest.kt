@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.ask
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class AskRoutingTest {
+    @Test fun webAddressesAndLocalDevHostsNavigate() {
+        assertEquals(AddressBarInput.Web("https://example.invalid/a"), addressBarInput(" example.invalid/a "))
+        assertEquals(AddressBarInput.Web("http://intranet"), addressBarInput("http://intranet"))
+        assertEquals(AddressBarInput.Web("https://localhost:8765"), addressBarInput("localhost:8765"))
+        assertEquals(AddressBarInput.Web("https://[::1]:8765"), addressBarInput("[::1]:8765"))
+    }
+
+    @Test fun bareIntranetAddressesNavigateWithoutSendingAnOwnerMessage() {
+        for (location in listOf("intranet/manual", "intranet?view=mobile", "intranet#top")) {
+            val route = addressBarInput(location)
+            assertEquals(AddressBarInput.Web("https://$location"), route)
+            assertNull(ownerMessage("fixture-chat", route))
+        }
+        assertEquals(AddressBarInput.Ask("intranet"), addressBarInput("intranet"))
+        assertEquals(AddressBarInput.Ask("Orchids?"), addressBarInput("Orchids?"))
+    }
+
+    @Test fun questionsAreOfferedForWordsAndSentences() {
+        assertEquals(AddressBarInput.Ask("Orchids"), addressBarInput("Orchids"))
+        assertEquals(AddressBarInput.Ask("When do orchids bloom?"), addressBarInput("When do orchids bloom?"))
+        assertEquals(AddressBarInput.Ask("What is on https://example.invalid?"), addressBarInput("What is on https://example.invalid?"))
+        val urlWithAtInPath = "What is on https://example.invalid/people//owner@example.invalid?"
+        assertEquals(AddressBarInput.Ask(urlWithAtInPath), addressBarInput(urlWithAtInPath))
+        assertEquals(AddressBarInput.Ask("What is an alias for owner@example.invalid?"),
+            addressBarInput("What is an alias for owner@example.invalid?"))
+        assertEquals(AddressBarInput.Empty, addressBarInput(" \t"))
+    }
+
+    @Test fun urlsContainingCredentialsCannotBecomeQuestions() {
+        val inputs = listOf(
+            "sample-user:sample-pass@example.invalid",
+            "sample-user%3Asample-pass@example.invalid",
+            "//sample-user:sample-pass@example.invalid",
+            "https://sample-user:sample-pass@example.invalid/",
+            "What about (https://sample-user:sample-pass@example.invalid/)?",
+            "What about https://sample-user@example.invalid/?",
+            "What about **https://sample-user:sample-pass@example.invalid/**?",
+            "What about [this site](https://sample-user:sample-pass@example.invalid/)?",
+            "What about [this site](//sample-user:sample-pass@example.invalid/)?",
+        )
+        for (input in inputs) {
+            val route = addressBarInput(input)
+            assertEquals(AddressBarInput.Invalid, route)
+            assertNull(ownerMessage("fixture-chat", route))
+        }
+    }
+
+    @Test fun malformedAndUnsafeAddressesAreNotOfferedToAProvider() {
+        assertEquals(AddressBarInput.Invalid, addressBarInput("https://"))
+        assertEquals(AddressBarInput.Invalid, addressBarInput("https://me:sample@example.invalid/"))
+        assertEquals(AddressBarInput.Invalid, addressBarInput("javascript:alert(1)"))
+        assertEquals(AddressBarInput.Invalid, addressBarInput("intent://fixture"))
+    }
+
+    @Test fun providerDraftsPercentEncodeAQuestionAsAQueryValue() {
+        val prompt = "Mars & Venus? + café #🌿"
+        val encoded = "Mars%20%26%20Venus%3F%20%2B%20caf%C3%A9%20%23%F0%9F%8C%BF"
+        assertEquals("https://claude.ai/new?q=$encoded", AskProvider.CLAUDE.draft(prompt))
+        assertEquals("https://chatgpt.com/?hints=search&q=$encoded", AskProvider.CHATGPT.draft(prompt))
+    }
+
+    @Test fun attachedQuestionsBecomeOwnerMessageRows() {
+        val event = ownerMessage("fixture-chat", addressBarInput("Which orchid is blue?"))!!
+        assertEquals("fixture-chat", event.sessionId)
+        assertEquals("owner_message", event.kind)
+        assertEquals(OwnerMessagePayload("Which orchid is blue?"), event.payload)
+        assertNull(ownerMessage("fixture-chat", addressBarInput("https://example.invalid")))
+    }
+
+    @Test fun sayAnswersCarryDisplayableSourcesWithoutLaunchingUntrustedUris() {
+        val answer = cleanAnswer(AskSayAnswer(" Compare the blue cultivars. ", listOf(
+            AskSource("Nursery", "https://example.invalid/"),
+            AskSource("Favourite flowers"),
+            AskSource("Fixture note", "javascript:alert(1)"),
+        )))!!
+        assertEquals("Compare the blue cultivars.", answer.say)
+        assertEquals(listOf(AskSource("Nursery", "https://example.invalid/"), AskSource("Favourite flowers"),
+            AskSource("Fixture note")), answer.sources)
+        assertNull(cleanAnswer(AskSayAnswer(" ")))
+    }
+}

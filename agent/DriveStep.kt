@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent
+
+import org.lemma.browser.securefill.FillKind
+import java.net.URI
+import java.util.Locale
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+
+enum class StepKind { NAVIGATE, BACK, FORWARD, RELOAD, TAB_OPEN, TAB_SWITCH, TAB_CLOSE, CLICK, TYPE, SELECT, CHECK, SCROLL, DOWNLOAD, READ_MAP }
+
+data class ElementRef(val snapshotId: String, val ref: String) {
+    init {
+        require(snapshotId.matches(Regex("[0-9-]{5,40}:[1-9][0-9]{0,10}")))
+        require(ref.matches(Regex("e[1-9][0-9]{0,10}")))
+    }
+}
+
+enum class ScrollDirection { UP, DOWN }
+
+sealed class DriveStep(val kind: StepKind, val action: String = kind.name.lowercase(Locale.ROOT)) {
+    internal data object ReadMap : DriveStep(StepKind.READ_MAP)
+    data class Navigate(val uri: URI) : DriveStep(StepKind.NAVIGATE)
+    data object Back : DriveStep(StepKind.BACK)
+    data object Forward : DriveStep(StepKind.FORWARD)
+    data object Reload : DriveStep(StepKind.RELOAD)
+    data class OpenTab(val uri: URI) : DriveStep(StepKind.TAB_OPEN)
+    data class SwitchTab(val tabId: String) : DriveStep(StepKind.TAB_SWITCH)
+    data class CloseTab(val tabId: String) : DriveStep(StepKind.TAB_CLOSE)
+    data class Click(val target: ElementRef) : DriveStep(StepKind.CLICK)
+    data class Type(val target: ElementRef, val text: String) : DriveStep(StepKind.TYPE)
+    data class Select(val target: ElementRef, val option: ElementRef) : DriveStep(StepKind.SELECT)
+    data class Check(val target: ElementRef, val checked: Boolean = true) : DriveStep(StepKind.CHECK)
+    data class Scroll(val direction: ScrollDirection, val viewports: Int = 1) : DriveStep(StepKind.SCROLL)
+    data class Download(val target: ElementRef) : DriveStep(StepKind.DOWNLOAD)
+    data class SecureFill(val target: ElementRef, val secret: FillKind) : DriveStep(StepKind.TYPE, "secure_fill")
+}
+
+data class DriveTab(val id: String, val title: String, val openedByChat: Boolean, val selected: Boolean)
+
+data class TargetRect(val left: Float, val top: Float, val right: Float, val bottom: Float)
+
+enum class PreviewValueType(val wireName: String, val announcement: String?) {
+    FORM("form", null), JSON_STRING("string", "JSON string"), JSON_NUMBER("number", "JSON number"),
+    JSON_BOOLEAN("boolean", "JSON boolean"), JSON_NULL("null", "JSON null"),
+}
+
+data class PreviewField(
+    val name: String,
+    val value: String,
+    val masked: Boolean,
+    val type: PreviewValueType = PreviewValueType.FORM,
+)
+
+/** Exact HTTP endpoint supplied by trusted policy for a script-backed write. */
+data class RequestEndpoint(val method: String, val uri: URI) {
+    init {
+        require(method in setOf("POST", "PUT", "PATCH", "DELETE") && uri.isWebUri() && uri.rawFragment == null)
+    }
+}
+
+data class StepTarget(
+    val ref: ElementRef,
+    val role: String,
+    val name: String,
+    val type: String,
+    val sensitive: Boolean,
+    val destination: URI?,
+    val formMethod: String?,
+    val fields: List<PreviewField>,
+    val previewComplete: Boolean,
+    val rect: TargetRect,
+    val choiceLabel: String? = null,
+    val downloadTarget: Boolean = false,
+    val requestMethod: String? = null,
+    val displayAddress: URI? = null,
+    val displaySourceOrigin: String? = null,
+)
+
+data class StepContext(
+    val step: DriveStep,
+    val tabId: String,
+    val page: URI,
+    val destination: URI? = null,
+    val target: StepTarget? = null,
+)
+
+interface PreparedBrowserStep {
+    val context: StepContext
+}
+
+/** Trusted in-process adapter. Tool calls supply only typed DriveStep values. */
+interface DriveBrowser {
+    fun enableSecureFill() = Unit
+    fun needsOwnerAfterSecureFill(): Boolean = false
+    fun isAvailable(): Boolean
+    fun tabs(): List<DriveTab>
+    fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?>
+    fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean>
+    fun holdRequest(
+        step: PreparedBrowserStep,
+        network: GuardLease,
+        expected: RequestEndpoint?,
+        armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
+    ): CompletionStage<RequestApprovalLease?> = CompletableFuture.completedFuture(network as? RequestApprovalLease)
+    fun cancelInput()
+}
+
+/** Arms the host's request rules around a prepared browser step. */
+fun interface DriveGuard {
+    fun arm(context: StepContext): CompletionStage<GuardLease?>
+}
+
+/** finish checks the requests produced by the step. cancel revokes its outstanding approvals. */
+interface GuardLease {
+    fun finish(): CompletionStage<Boolean>
+    fun cancel()
+}
+
+sealed interface StepPermission {
+    data object Allow : StepPermission
+    data object Block : StepPermission
+    data class Ask(
+        val sessionKey: String? = null,
+        val sessionOrigins: List<String> = emptyList(),
+        val awaitRequest: Boolean = false,
+        val expectedWrite: RequestEndpoint? = null,
+    ) : StepPermission
+    data class YourTurn(val prompt: String, val explanation: String) : StepPermission
+}
+
+fun interface DrivePolicy {
+    fun evaluate(context: StepContext): StepPermission
+}
+
+enum class StepOutcome {
+    APPLIED, BLOCKED, PAUSED, YOUR_TURN, FAILED, FILLED, DECLINED, EXPIRED;
+
+    val wireName: String get() = name.lowercase(Locale.ROOT)
+}
+
+data class StepResult(
+    val kind: StepKind,
+    val outcome: StepOutcome,
+    val action: String = kind.name.lowercase(Locale.ROOT),
+)
+
+data class SecureFillEvidence(val stepSummaryDigest: String, val signature: String)
+
+data class DriveAuditEvent(
+    val kind: StepKind,
+    val tabId: String?,
+    val origin: String?,
+    val outcome: StepOutcome,
+    val action: String = kind.name.lowercase(Locale.ROOT),
+    val secureFillEvidence: SecureFillEvidence? = null,
+)
+
+/** Record synchronously before the corresponding result can leave the runner. */
+fun interface DriveAudit {
+    fun record(event: DriveAuditEvent)
+}
+
+interface DriveScheduler {
+    fun nowMillis(): Long
+    fun after(delayMillis: Long, action: () -> Unit): AutoCloseable
+    fun dispatch(action: () -> Unit)
+}
+
+enum class DriveMode { DRIVING, WAITING_FOR_YOU, YOUR_TURN, YOU_ARE_DRIVING, STOPPED }
+enum class PauseReason { TOUCH, KEY, KEYBOARD, LEFT, LOCKED, PICTURE_IN_PICTURE, TAKE_OVER }
+enum class ApprovalChoice { ALLOW_ONCE, ALLOW_FOR_SESSION, BLOCK }
+
+data class DriveApproval(
+    val id: Long,
+    val kind: StepKind,
+    val target: StepTarget?,
+    val displayAddress: String?,
+    val allowForSession: Boolean,
+    val shownAt: Long,
+    val expiresAt: Long,
+    val sessionOrigins: List<String> = emptyList(),
+    val textToEnter: String? = null,
+    val checked: Boolean? = null,
+)
+
+data class DriveHandOff(val prompt: String, val explanation: String, val target: StepTarget?)
+
+data class DriveState(
+    val mode: DriveMode,
+    val pauseReason: PauseReason? = null,
+    val approval: DriveApproval? = null,
+    val handOff: DriveHandOff? = null,
+    val activeTarget: StepTarget? = null,
+)
+
+internal fun URI.driveOrigin(): String = URI(scheme, null, host, port, null, null, null).toASCIIString()

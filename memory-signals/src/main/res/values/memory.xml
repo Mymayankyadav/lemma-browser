@@ -1,0 +1,19 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="memory_browsing">Browsing memories</string>
+    <string name="memory_categories">Memory categories</string>
+    <string name="memory_empty">No browsing suggestions yet.</string>
+    <string name="memory_list_label">%1$s · %2$s</string>
+    <string name="memory_music">Music</string>
+    <string name="memory_food">Food</string>
+    <string name="memory_learning">Learning</string>
+    <string name="memory_shopping">Shopping</string>
+    <string name="memory_news">News</string>
+    <string name="memory_hobbies">Hobbies</string>
+    <string name="memory_save">Save</string>
+    <string name="memory_reject">Reject</string>
+    <string name="memory_keep">Keep</string>
+    <string name="memory_saved">Memory kept.</string>
+    <string name="memory_enter_text">Enter a memory.</string>
+    <string name="memory_unavailable">Could not update browsing memories.</string>
+</resources>

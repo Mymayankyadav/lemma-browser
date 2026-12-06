@@ -13,6 +13,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class FixtureServerTest {
@@ -52,6 +53,21 @@ public final class FixtureServerTest {
             require(signIn.statusCode() == 200 && signIn.body().contains("window.opener.postMessage("), "B7 sign-in route");
             var tools = get(client, port, "/b7-tools.html");
             require(tools.statusCode() == 200 && tools.body().contains("Orchid flower"), "B7 toolbar route");
+            for (String fixture : List.of("files", "date", "color", "permissions", "media", "links")) {
+                requirePackagedFixture(client, port, "/b9-" + fixture + ".html");
+            }
+            var auth = get(client, port, "/b9/auth");
+            require(auth.statusCode() == 401 && auth.headers().firstValue("WWW-Authenticate").orElse("").startsWith("Basic "),
+                "B9 HTTP auth challenge");
+            var download = get(client, port, "/b9/download");
+            require(download.statusCode() == 200 && download.body().equals("Synthetic fixture file\n")
+                && download.headers().firstValue("Content-Disposition").orElse("").contains("attachment;"), "B9 download");
+            var tone = get(client, port, "/b9/tone.wav");
+            require(tone.statusCode() == 200 && tone.body().startsWith("RIFF"), "B9 media fixture tone");
+            requirePackagedFixture(client, port, "/b10-login.html");
+            requirePackagedFixture(client, port, "/bf2-input.html");
+            requirePackagedFixture(client, port, "/bf2-input-frame.html");
+            requirePackagedFixture(client, port, "/bf2-approval.html");
             require(get(client, port, "/missing.html").statusCode() == 404, "missing route status");
             require(get(client, port, "/ready/more").statusCode() == 404, "readiness route matches exactly");
 

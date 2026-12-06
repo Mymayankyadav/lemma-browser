@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fixture autofill sign-in</title>
+<h1>Fixture autofill sign-in</h1>
+<form>
+  <label for="name">Fixture username</label>
+  <input id="name" name="username" autocomplete="username">
+  <label for="pass">Fixture password</label>
+  <input id="pass" name="password" type="password" autocomplete="current-password">
+  <button>Sign in to fixture</button>
+</form>
+<script>
+  document.querySelector('form').addEventListener('submit', event => {
+    event.preventDefault();
+    document.title = 'Fixture sign-in completed locally';
+  });
+</script>

@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.memory
+
+import org.lemma.browser.shell.history.HistoryEntry
+import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.time.Duration
+import java.util.Locale
+
+enum class MemoryCategory { MUSIC, FOOD, LEARNING, SHOPPING, NEWS, HOBBIES }
+
+data class BrowsingMemory(val id: String, val category: MemoryCategory, val text: String)
+
+/** Receives generated drafts in the local inbox. */
+fun interface MemorySink {
+    fun propose(memories: List<BrowsingMemory>)
+}
+
+/** Called only after the owner keeps a memory. The stable ID is the delivery idempotency key. */
+fun interface KeptMemorySink {
+    fun keep(memory: BrowsingMemory): Boolean
+}
+
+internal object MemorySignals {
+    val weekMillis: Long = Duration.ofDays(7).toMillis()
+
+    fun analyze(history: List<HistoryEntry>, categories: Set<MemoryCategory>, now: Long): List<BrowsingMemory> {
+        val signals = mutableMapOf<MemoryCategory, MutableMap<String, Int>>()
+        fun observe(category: MemoryCategory, text: String) {
+            if (category !in categories) return
+            val counts = signals.getOrPut(category) { mutableMapOf() }
+            counts[text] = (counts[text] ?: 0) + 1
+        }
+        for (visit in history) {
+            if (visit.visitedAt !in (now - weekMillis)..now) continue
+            val uri = runCatching { URI(visit.address) }.getOrNull() ?: continue
+            if (uri.scheme !in setOf("http", "https") || uri.rawUserInfo != null) continue
+            val host = uri.host?.lowercase(Locale.ROOT)?.removePrefix("www.") ?: continue
+            sites[host]?.let { (site, category) -> observe(category, "Often visit $site") }
+            if ((host in searchHosts && uri.path == "/search") || (host == "duckduckgo.com" && uri.path in setOf("", "/"))) {
+                val query = uri.rawQuery.orEmpty().split('&').firstOrNull { it.startsWith("q=") }?.substringAfter('=')
+                query?.let(::decodeQuery)?.let(::signalText)?.lowercase(Locale.ROOT)?.let {
+                    observe(MemoryCategory.LEARNING, "Repeatedly search for $it")
+                }
+            }
+            if (host in videoHosts) videoSignal(uri, visit.title)?.let { (category, text) -> observe(category, text) }
+        }
+        return signals.flatMap { (category, counts) ->
+            counts.entries.filter { it.value >= 2 }
+                .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+                .take(4).map { (text, _) -> BrowsingMemory(memoryId(category, text), category, text) }
+        }.sortedWith(compareBy<BrowsingMemory> { it.category }.thenBy { it.text })
+    }
+
+    private fun videoSignal(uri: URI, pageTitle: String): Pair<MemoryCategory, String>? {
+        val title = signalText(pageTitle.removeSuffix(" - YouTube"))
+        val path = uri.path.orEmpty()
+        val channel = path.startsWith("/@") || path.startsWith("/channel/") || path.startsWith("/c/")
+        if (channel) {
+            if (title == null) return null
+            val topic = title.endsWith(" - Topic", ignoreCase = true)
+            val display = if (topic) title.dropLast(8).trim() else title
+            if (display.isBlank() || display.equals("YouTube", true)) return null
+            return (if (topic) MemoryCategory.MUSIC else MemoryCategory.HOBBIES) to "Often watch $display"
+        }
+        if (title == null || title.equals("YouTube", true) ||
+            !(path == "/watch" || path.startsWith("/shorts/") || uri.host == "youtu.be")
+        ) return null
+        val musicVideo = musicTitle.containsMatchIn(title) || uri.host == "music.youtube.com"
+        if (musicVideo) {
+            val artist = signalText(title.substringBefore(" - ")) ?: return null
+            return MemoryCategory.MUSIC to "Often listen to $artist"
+        }
+        return MemoryCategory.HOBBIES to "Rewatch $title"
+    }
+
+    private fun signalText(raw: String): String? {
+        val text = raw.replace(spaces, " ").trim()
+        return text.takeIf { it.length in 3..90 && it.none(Char::isISOControl) &&
+            it.none { ch -> Character.getType(ch) == Character.FORMAT.toInt() } &&
+            !it.contains("://") && !it.contains('@') }
+    }
+
+    private fun decodeQuery(encoded: String): String? = try {
+        URLDecoder.decode(encoded, StandardCharsets.UTF_8.name())
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+    private fun memoryId(category: MemoryCategory, text: String): String = MessageDigest.getInstance("SHA-256")
+        .digest("${category.name}\n${text.lowercase(Locale.ROOT)}".toByteArray())
+        .joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
+
+    private val spaces = Regex("\\s+")
+    private val musicTitle = Regex("official (music )?(video|audio)|lyrics video", RegexOption.IGNORE_CASE)
+    private val videoHosts = setOf("youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be")
+    private val searchHosts = setOf("google.com", "google.co.in", "google.co.uk", "bing.com")
+    private val sites = mapOf(
+        "allrecipes.com" to ("Allrecipes" to MemoryCategory.FOOD),
+        "seriouseats.com" to ("Serious Eats" to MemoryCategory.FOOD),
+        "khanacademy.org" to ("Khan Academy" to MemoryCategory.LEARNING),
+        "en.wikipedia.org" to ("Wikipedia" to MemoryCategory.LEARNING),
+        "developer.mozilla.org" to ("MDN" to MemoryCategory.LEARNING),
+        "amazon.in" to ("Amazon" to MemoryCategory.SHOPPING),
+        "flipkart.com" to ("Flipkart" to MemoryCategory.SHOPPING),
+        "bbc.com" to ("BBC" to MemoryCategory.NEWS),
+        "reuters.com" to ("Reuters" to MemoryCategory.NEWS),
+        "instructables.com" to ("Instructables" to MemoryCategory.HOBBIES),
+        "open.spotify.com" to ("Spotify" to MemoryCategory.MUSIC),
+    )
+}

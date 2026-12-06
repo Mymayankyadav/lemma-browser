@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
+abstract class SecureFillPageMapAssets extends DefaultTask {
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getPageMapAssets()
+
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getSecureFillAssets()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDirectory()
+
+    @Inject
+    abstract FileSystemOperations getFiles()
+
+    @TaskAction
+    void bundle() {
+        files.sync {
+            from(pageMapAssets) { exclude 'lemma-page-map/manifest.json' }
+            from(secureFillAssets) { into 'lemma-page-map' }
+            into outputDirectory
+        }
+        def manifest = new JsonSlurper().parse(pageMapAssets.file('lemma-page-map/manifest.json').get().asFile)
+        manifest.version = '1.1'
+        manifest.background.scripts.add('secure-key-registry.js')
+        manifest.content_scripts.find { it.all_frames }.js.add('secure-key-boundary.js')
+        def top = manifest.content_scripts.find { !it.all_frames }.js
+        top.add(top.indexOf('privacy.js') + 1, 'fill-fields.js')
+        top.add(top.indexOf('bridge.js'), 'secure-input.js')
+        outputDirectory.file('lemma-page-map/manifest.json').get().asFile.text = JsonOutput.toJson(manifest)
+    }
+}
+
+def core = project
+def browserAssets = rootProject.file('guard-extension/pagemap')
+def pageMapTask = tasks.register('secureFillPageMapAssets', SecureFillPageMapAssets) {
+    pageMapAssets.set(browserAssets)
+    secureFillAssets.set(rootProject.file('secure-fill/web'))
+    outputDirectory.set(layout.buildDirectory.dir('generated/b23/assets'))
+}
+
+plugins.withId('com.android.library') {
+    android.sourceSets.main.java.srcDir(rootProject.file('secure-fill/src/main/kotlin'))
+    android.sourceSets.debug.java.srcDir(rootProject.file('tests/secure-fill/debug'))
+    androidComponents.onVariants(androidComponents.selector().all(), { variant ->
+        variant.sources.assets.addGeneratedSourceDirectory(pageMapTask) { it.outputDirectory }
+    })
+}
+
+// BF2 registers its original asset directory from :testing. Bundle the same inputs once.
+project(':testing').afterEvaluate {
+    def assets = core.android.sourceSets.main.assets
+    assets.setSrcDirs(assets.srcDirs - browserAssets)
+}
+
+project(':sample').afterEvaluate {
+    def sample = project(':sample').android
+    sample.sourceSets {
+        test.java.srcDir(rootProject.file('tests/secure-fill/unit'))
+        androidTest.java.srcDir(rootProject.file('tests/secure-fill/device'))
+        androidTest.assets.srcDir(rootProject.file('tests/secure-fill/fixtures'))
+    }
+    sample.defaultConfig.testInstrumentationRunnerArguments.put('class',
+        'org.lemma.browser.sample.FixtureTest,org.lemma.browser.sample.SecureFillDeviceTest')
+}

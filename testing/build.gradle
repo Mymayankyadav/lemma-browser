@@ -55,3 +55,21 @@ def fixtureServerTest = tasks.register('fixtureServerTest', JavaExec) {
 tasks.named('check') {
     dependsOn(fixtureServerTest)
 }
+
+// Exercise the browser kit on its normal AAR and sample instrumentation entry points.
+// BF2 keeps the in-scope source and asset roots separate from the sample application.
+project(':browser-core').plugins.withId('com.android.library') {
+    project(':browser-core').android.sourceSets.main {
+        java.srcDirs(rootProject.file('agent'), rootProject.file('sanitiser'), rootProject.file('approvals-ui'))
+        res.srcDir(rootProject.file('approvals-ui/res'))
+        assets.srcDir(rootProject.file('approvals-ui/assets'))
+        assets.srcDir(rootProject.file('guard-extension/pagemap'))
+    }
+    project(':browser-core').android.sourceSets.debug {
+        java.srcDir(rootProject.file('testing/src/debug/kotlin'))
+    }
+}
+
+project(':browser-core').dependencies {
+    api project(':rules')
+}

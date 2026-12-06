@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent
+
+import java.net.URI
+import java.net.URLDecoder
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+
+/** Submitted field from the guard. The content script marks matches to discovered credentials. */
+data class RequestField(
+    val name: String,
+    val value: String,
+    val type: PreviewValueType = PreviewValueType.FORM,
+    val knownCredential: Boolean = false,
+)
+
+internal class HeldRequest(
+    val destination: URI,
+    val displayAddress: URI?,
+    val method: String,
+    val fields: List<PreviewField>,
+    val containsCredentials: Boolean,
+) {
+    val decision = CompletableFuture<Boolean>()
+}
+
+/**
+ * Holds one assembled browser request while the host's ordinary request rules stay active.
+ * A browser adapter must await [hold]'s decision before releasing the original request.
+ */
+class RequestApprovalLease(
+    private val context: StepContext,
+    private val network: GuardLease,
+    private val endpoint: RequestEndpoint? = null,
+    private val dispatch: (() -> CompletionStage<Boolean>)? = null,
+    private val delivery: CompletableFuture<Boolean> = CompletableFuture(),
+) : GuardLease {
+    private val lock = Any()
+    private var begun = false
+    private var retired = false
+    private var request: HeldRequest? = null
+    internal val submission = CompletableFuture<HeldRequest?>()
+    internal val transportClosed = CompletableFuture<Unit>()
+
+    internal fun writeDelivered(): Boolean = synchronized(lock) {
+        val held = request ?: return@synchronized false
+        held.method in writes && held.decision.getNow(false) && runCatching { delivery.getNow(false) == true }.getOrDefault(false)
+    }
+
+    internal fun openDispatch(): CompletionStage<Boolean> = dispatch?.invoke() ?: CompletableFuture.completedFuture(true)
+
+    internal fun begin(step: StepContext): Boolean = synchronized(lock) {
+        if (begun || retired || context != step || context.target == null) return@synchronized false
+        begun = true
+        true
+    }
+
+    /**
+     * Call at the blocking network boundary, using the owned session and request destination.
+     * GET fields come from the actual query. Writes require all body fields, including repeats.
+     * For a credential-bearing query, pass only its masked fields and omit the query from the URI.
+     * Incomplete or unsupported bodies must be passed as null. Await the result before sending.
+     */
+    fun hold(
+        tabId: String,
+        method: String,
+        destination: URI,
+        body: List<RequestField>? = null,
+        maskedQuery: List<RequestField>? = null,
+        displayAddress: URI? = null,
+    ): CompletionStage<Boolean> {
+        val target = context.target ?: return blocked()
+        val planned = endpoint?.uri ?: context.destination ?: return blocked()
+        val expected = endpoint?.method ?: target.formMethod ?: return blocked()
+        if (tabId != context.tabId || !destination.isWebUri() || destination.rawFragment != null ||
+            destination.scheme != planned.scheme || !destination.host.equals(planned.host, ignoreCase = true) ||
+            port(destination) != port(planned)
+        ) return blocked()
+        if (!method.equals(expected, ignoreCase = true) || path(destination) != path(planned) ||
+            maskedQuery == null && method != "GET" && destination.rawQuery != planned.rawQuery
+        ) return blocked()
+        if (maskedQuery != null && (destination.rawQuery != null || maskedQuery.none(RequestField::knownCredential) ||
+                maskedQuery.any { it.type != PreviewValueType.FORM })
+        ) return blocked()
+
+        val query = maskedQuery ?: queryFields(destination.rawQuery) ?: return blocked()
+        val fields = when (method) {
+            "GET" -> query
+            "POST", "PUT", "PATCH", "DELETE" -> body?.let { query + it }
+            else -> null
+        } ?: return blocked()
+        if (fields.size > 40 || fields.any { !displayable(it.name, 160) || !displayable(it.value, 512) }) return blocked()
+
+        val alreadyMasked = target.fields.filter(PreviewField::masked).map(PreviewField::name).toSet()
+        var containsCredentials = false
+        val preview = fields.map { field ->
+            val words = field.name.replace(acronymBoundary, "$1 $2")
+                .replace(camelBoundary, "$1 $2").replace(fieldSeparator, " ")
+            val credential = field.knownCredential || credentialField.containsMatchIn(words) || cardNumber.containsMatchIn(field.value)
+            containsCredentials = containsCredentials || credential
+            val masked = credential || field.name in alreadyMasked || privateField.containsMatchIn(words)
+            PreviewField(field.name, if (masked) "••••" else field.value, masked, field.type)
+        }
+        val candidate = HeldRequest(destination, displayAddress, method, preview, containsCredentials)
+        synchronized(lock) {
+            if (!begun || retired || request != null) return blocked()
+            request = candidate
+        }
+        submission.complete(candidate)
+        return candidate.decision.thenApply { it }
+    }
+
+    /** Release only the same suspended request from which the owner saw the preview. */
+    internal fun release(candidate: HeldRequest): Boolean {
+        val matched = synchronized(lock) { !retired && request === candidate && !candidate.containsCredentials }
+        return matched && candidate.decision.complete(true)
+    }
+
+    override fun finish(): CompletionStage<Boolean> = network.finish()
+
+    override fun cancel() {
+        val pending = synchronized(lock) {
+            if (retired) return
+            retired = true
+            request
+        }
+        pending?.decision?.complete(false)
+        try {
+            network.cancel()
+        } finally {
+            submission.complete(null)
+        }
+    }
+
+    private fun queryFields(raw: String?): List<RequestField>? {
+        if (raw.isNullOrEmpty()) return emptyList()
+        if (raw.length > 32_768) return null
+        return try {
+            raw.split('&').filter(String::isNotEmpty).map { field ->
+                val pair = field.split('=', limit = 2)
+                RequestField(URLDecoder.decode(pair.first(), "UTF-8"),
+                    URLDecoder.decode(pair.getOrElse(1) { "" }, "UTF-8"))
+            }
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    private fun displayable(value: String, limit: Int): Boolean = value.length <= limit &&
+        value.none { it.isISOControl() || it == '\uFFFD' || Character.getType(it) == Character.FORMAT.toInt() }
+
+    private fun port(uri: URI) = if (uri.port >= 0) uri.port else if (uri.scheme == "https") 443 else 80
+    private fun path(uri: URI) = uri.rawPath.ifEmpty { "/" }
+    private fun blocked() = CompletableFuture.completedFuture(false)
+
+    private companion object {
+        val writes = setOf("POST", "PUT", "PATCH", "DELETE")
+        val acronymBoundary = Regex("([A-Z])([A-Z][a-z])")
+        val camelBoundary = Regex("([a-z0-9])([A-Z])")
+        val fieldSeparator = Regex("[^A-Za-z0-9]+")
+        // Keep credential names aligned with page-map privacy.js, with anti-CSRF fields masked below.
+        val credentialField = Regex(
+            "(?i)\\b(?:pass(?:word|wd|phrase|code|key)|otp|pin|cv[cvn]|cid|pan|" +
+                "(?:one ?time|verification|2fa|mfa|security|access|auth(?:entication)?|confirmation) ?(?:code|number|token|pin)|" +
+                "(?:cc|credit|debit|payment|card) ?(?:num(?:ber)?|no|expiry|expiration|code|holder|cvc|cvv|month|year)|" +
+                "credit ?card|debit ?card|user ?name|login|secret|api ?key|private ?key|upi ?(?:id|pin))\\b",
+        )
+        val privateField = Regex("(?i)csrf|xsrf|nonce|token|authenticity")
+        val cardNumber = Regex("(?<![0-9])(?:[0-9][ -]?){12,18}[0-9](?![ -]?[0-9])")
+    }
+}
