@@ -14,9 +14,10 @@
   const totalLabel = /^(?:amount (?:due|payable)|(?:grand |order )?total(?: due| payable)?|to pay)(?=$|[ \t:])[ \t]*:?[ \t]*/i;
   const otherTotals = /\b(?:balance|sub ?total|discount|refund|savings|shipping|tax(?:es)?|fees?)\b/i;
   const transparentColor = /^transparent$|^rgba\([^)]*,\s*0(?:\.0+)?\)$|\/\s*0(?:\.0+)?%?\)$/;
+  const zeroOpacityFilter = /(?:^|\)\s*)opacity\(\s*(?:0+(?:\.0*)?|\.0+)%?\s*\)/;
   const label = element => (element.getAttribute('aria-label') || element.innerText ||
     element.getAttribute('alt') || (element.matches('input[type=button], input[type=submit]') ? element.value : '') ||
-    '').trim().slice(0, 180);
+    '').replace(/\s+/g, ' ').trim().slice(0, 180);
   const parentElement = element => element.parentElement ?? element.getRootNode().host;
   function opaque(element) {
     for (let current = element; current; current = parentElement(current)) {
@@ -203,7 +204,8 @@
     for (let ancestor = element; ancestor; ancestor = parentElement(ancestor)) {
       const style = getComputedStyle(ancestor);
       if (style.display === 'contents') continue;
-      if (style.clip !== 'auto' || style.clipPath !== 'none' || style.maskImage !== 'none') return false;
+      if (style.clip !== 'auto' || style.clipPath !== 'none' || style.maskImage !== 'none' ||
+          zeroOpacityFilter.test(style.filter)) return false;
       if (style.display === 'inline') continue;
       if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
       const clip = ancestor.getBoundingClientRect();

@@ -225,7 +225,9 @@ test('the displayed amount follows rendered totals and drops ambiguous amounts',
 
   await page.evaluate(`document.body.insertAdjacentHTML('beforeend',
     '<p style="color:transparent">Total due: ₹6,666</p>' +
-    '<input type="button" style="-webkit-text-fill-color:transparent" value="Pay ₹5,555">')`);
+    '<input type="button" style="-webkit-text-fill-color:transparent" value="Pay ₹5,555">' +
+    '<p style="filter:opacity(0)">Total due: ₹4,444</p>' +
+    '<div style="filter:contrast(1) opacity(0%)"><p>Total due: ₹3,333</p></div>')`);
   assert.equal((await scan(page, 7)).amount, 'Rs. 1499');
 
   await page.evaluate(`new Promise(resolve => {
@@ -393,22 +395,28 @@ test('a contents-only payment link is classified before a click when it paints a
   assert.equal((await scan(page, 3)).payment, true);
 });
 
-test('a payment input button is classified and its click handler cannot run in Drive', { timeout: 16000 }, async t => {
+test('formatted Pay Now controls are classified and cannot be clicked in Drive', { timeout: 16000 }, async t => {
   const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
   await page.load('/b24-redirect.html');
-  const point = await page.evaluate([
-    "document.body.innerHTML = '<input type=\"button\" value=\"Pay Now ₹20.50\" onclick=\"window.handlerRan=true\">'",
-    "const box = document.querySelector('input').getBoundingClientRect()",
-    "({ x: box.x + box.width / 2, y: box.y + box.height / 2 })",
-  ].join(';\n'));
   await page.evaluate("respond({ type: 'mode', mode: 'driving' })", true);
-  const payment = await scan(page);
-  assert.equal(payment.payment, true);
-  assert.equal(payment.amount, '₹20.50');
-  for (const type of ['mousePressed', 'mouseReleased']) {
-    await page.command('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+  const controls = [
+    '<input type="button" value="Pay Now ₹20.50">',
+    '<button>Pay&nbsp;Now<br>₹20.50</button>',
+  ];
+  for (const [index, control] of controls.entries()) {
+    const point = await page.evaluate(`(() => {
+      document.body.innerHTML = ${JSON.stringify(control)};
+      const pay = document.body.firstElementChild;
+      pay.onclick = () => { window.handlerRan = true; };
+      const box = pay.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    })()`);
+    const payment = await scan(page, index + 1);
+    assert.equal(payment.payment, true);
+    assert.equal(payment.amount, '₹20.50');
+    await clickAt(page, point.x, point.y);
+    assert.equal(await page.evaluate('Boolean(window.handlerRan)'), false);
   }
-  assert.equal(await page.evaluate('Boolean(window.handlerRan)'), false);
   assert.equal(await page.evaluate("events.some(event => event.type === 'page' && event.payment)", true), true);
 });
 
