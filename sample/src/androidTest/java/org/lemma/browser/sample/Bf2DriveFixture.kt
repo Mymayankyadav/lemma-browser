@@ -201,10 +201,16 @@ internal object Bf2DriveFixture {
             applied(DriveStep.Forward)
             check(snapshot().getString("title") == nextTitle)
             applied(DriveStep.Reload)
-            applied(DriveStep.OpenTab(inputPage))
+            applied(DriveStep.OpenTab(URI("$inputPage?shadow-editors")))
+            // The page stops beforeinput and switches between two controls inside one open shadow root.
+            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Science")) == listOf(StepOutcome.FAILED))
+            // An input on the original field would replace this status with "Unexpected edit".
+            check(target(snapshot(), "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
             // Restoring the original field's type in input cannot turn a revoked edit into success.
             check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Change input kind")) == listOf(StepOutcome.FAILED))
             check(target(snapshot(), "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
+            applied(DriveStep.Type(ref(snapshot(), "Replacement editor"), "Shelf A"))
+            check(target(snapshot(), "Replacement editor · 7 characters · 1 inputs", text = true).getString("role") == "text")
             val tabs = instrumentation.onUi(runner::tabs)
             val owner = tabs.single { !it.openedByChat }
             val chat = tabs.single { it.openedByChat }
