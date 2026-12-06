@@ -46,18 +46,36 @@ data class RelaxationStatement(
             expiresAtEpochSecond.toString(),
         ).joinToString(separator = "\n", postfix = "\n").toByteArray(US_ASCII)
     }
+
+    /** The enrolled per-use approval key signs this frame for the same policy change. */
+    fun approvalSigningBytes(approvalKeyId: String): ByteArray {
+        require(isRuleId(approvalKeyId)) { "Invalid approval key ID" }
+        val prefix = "org.lemma.browser.rules/class-relaxation-approval/v1\n$approvalKeyId\n"
+        return prefix.toByteArray(US_ASCII) + signingBytes()
+    }
 }
 
-/** A SHA-256 ECDSA proof with a canonical DER signature encoded in standard padded Base64. */
-data class SignedRelaxation(val statement: RelaxationStatement, val signatureBase64: String)
+/** Both SHA-256 ECDSA signatures use canonical DER and standard padded Base64. */
+data class SignedRelaxation(
+    val statement: RelaxationStatement,
+    val signatureBase64: String,
+    val passkeySignatureBase64: String? = null,
+)
 
-/** A single active key selected from the host's verified phone enrollment. */
+/** Keys selected from the host's verified enrollment for the current owner and phone. */
 class PhoneAuthority private constructor(
     private val ownerId: String,
     private val phoneId: String,
-    private val keyId: String,
-    private val key: ECPublicKey,
+    private val rulesKey: PinnedKey,
+    private val approvalKey: PinnedKey? = null,
 ) {
+    /** Pin the same phone's A18 approval key, enrolled to require authentication on every use. */
+    fun withPinnedPasskey(keyId: String, publicKey: ByteArray): PhoneAuthority? {
+        val pinned = parsePinnedKey(keyId, publicKey) ?: return null
+        if (pinned.id == rulesKey.id || pinned.key.w == rulesKey.key.w) return null
+        return PhoneAuthority(ownerId, phoneId, rulesKey, pinned)
+    }
+
     internal fun verifies(
         proof: SignedRelaxation,
         request: RuleRequest,
@@ -66,31 +84,43 @@ class PhoneAuthority private constructor(
         now: Long,
     ): Boolean {
         val claims = proof.statement
-        if (ownerId != request.ownerId || phoneId != request.phoneId || keyId != claims.keyId ||
+        val passkey = approvalKey ?: return false
+        val approvalSignature = proof.passkeySignatureBase64 ?: return false
+        if (ownerId != request.ownerId || phoneId != request.phoneId || rulesKey.id != claims.keyId ||
             claims.request != request || claims.defaultsRevision != defaultsRevision ||
             claims.from != baseline || claims.to <= baseline ||
-            !withinLifetime(claims, now) || proof.signatureBase64.length !in 12..96
+            !request.action.accepts(claims.to) || !withinLifetime(claims, now) ||
+            now - claims.issuedAtEpochSecond >= APPROVAL_LIFETIME_SECONDS
         ) return false
 
-        return try {
-            val signature = Base64.getDecoder().decode(proof.signatureBase64)
-            if (!isCanonicalSignature(signature, key.params.order) ||
-                Base64.getEncoder().encodeToString(signature) != proof.signatureBase64
-            ) return false
-            Signature.getInstance("SHA256withECDSA").run {
-                initVerify(key)
-                update(claims.signingBytes())
-                verify(signature)
+        return rulesKey.verifies(proof.signatureBase64, claims.signingBytes()) &&
+            passkey.verifies(approvalSignature, claims.approvalSigningBytes(passkey.id))
+    }
+
+    private data class PinnedKey(val id: String, val key: ECPublicKey) {
+        fun verifies(encoded: String, bytes: ByteArray): Boolean {
+            if (encoded.length !in 12..96) return false
+            return try {
+                val signature = Base64.getDecoder().decode(encoded)
+                if (!isCanonicalSignature(signature, key.params.order) ||
+                    Base64.getEncoder().encodeToString(signature) != encoded
+                ) return false
+                Signature.getInstance("SHA256withECDSA").run {
+                    initVerify(key)
+                    update(bytes)
+                    verify(signature)
+                }
+            } catch (_: GeneralSecurityException) {
+                false
+            } catch (_: IllegalArgumentException) {
+                false
             }
-        } catch (_: GeneralSecurityException) {
-            false
-        } catch (_: IllegalArgumentException) {
-            false
         }
     }
 
     companion object {
         private const val MAX_LIFETIME_SECONDS = 300L
+        private const val APPROVAL_LIFETIME_SECONDS = 60L
 
         // DER SubjectPublicKeyInfo for id-ecPublicKey, named secp256r1, uncompressed 32-byte coordinates.
         private val P256_SPKI_PREFIX = byteArrayOf(
@@ -100,11 +130,15 @@ class PhoneAuthority private constructor(
             0x03, 0x42, 0x00, 0x04,
         )
 
-        /** Parses the canonical P-256 SubjectPublicKeyInfo of a host-pinned A5 rules key. */
+        /** Pin the A5 rules key. Relaxations also require the approval enrollment. */
         fun fromPinnedKey(ownerId: String, phoneId: String, keyId: String, publicKey: ByteArray): PhoneAuthority? {
-            if (!isRuleId(ownerId) || !isRuleId(phoneId) || !isRuleId(keyId) ||
-                publicKey.size != P256_SPKI_PREFIX.size + 64
-            ) return null
+            if (!isRuleId(ownerId) || !isRuleId(phoneId)) return null
+            val pinned = parsePinnedKey(keyId, publicKey) ?: return null
+            return PhoneAuthority(ownerId, phoneId, pinned)
+        }
+
+        private fun parsePinnedKey(keyId: String, publicKey: ByteArray): PinnedKey? {
+            if (!isRuleId(keyId) || publicKey.size != P256_SPKI_PREFIX.size + 64) return null
             val spki = publicKey.copyOf()
             if (!P256_SPKI_PREFIX.indices.all { spki[it] == P256_SPKI_PREFIX[it] }) return null
 
@@ -112,7 +146,7 @@ class PhoneAuthority private constructor(
                 val key = KeyFactory.getInstance("EC")
                     .generatePublic(X509EncodedKeySpec(spki)) as? ECPublicKey ?: return null
                 if (!spki.contentEquals(key.encoded) || !isValidP256Key(key)) return null
-                PhoneAuthority(ownerId, phoneId, keyId, key)
+                PinnedKey(keyId, key)
             } catch (_: GeneralSecurityException) {
                 null
             } catch (_: IllegalArgumentException) {

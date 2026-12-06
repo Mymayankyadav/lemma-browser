@@ -73,12 +73,15 @@ public final class FixtureServer {
                 return;
             }
 
-            switch (exchange.getRequestURI().getRawPath()) {
+            String path = exchange.getRequestURI().getRawPath();
+            switch (path) {
                 case READY_PATH -> send(exchange, TEXT, READY_BODY);
                 case "/", "/index.html" -> send(exchange, HTML, catalogue);
                 case "/book.html" -> send(exchange, HTML, book);
                 case "/b3-input.html" -> send(exchange, HTML, input);
                 case "/b3-probe-regressions.html" -> send(exchange, HTML, probeRegressions);
+                case "/b7-opener.html", "/b7-sign-in.html", "/b7-tools.html" ->
+                    send(exchange, HTML, readFixture(path));
                 case "/b6/seed-personal" -> seedCookie(exchange, "personal");
                 case "/b6/seed-private" -> seedCookie(exchange, "private");
                 case "/b6/seed-alpha" -> seedCookie(exchange, "alpha");

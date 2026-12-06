@@ -117,6 +117,7 @@ internal class LookupPrototypeLease(
     private var closed = false
     private var peer: Messenger? = null
     private var control: Control? = null
+    private var closedListener: (() -> Unit)? = null
     private var openResult: LookupPrototypeOpenResult? = null
     private val handler = Handler(Looper.getMainLooper(), ::receive)
     private val endpoint = Messenger(handler)
@@ -195,6 +196,11 @@ internal class LookupPrototypeLease(
         end(LookupPrototypeOpenResult.CANCELLED)
     }
 
+    override fun onClosed(listener: () -> Unit) {
+        BrowserRuntime.requireUiThread()
+        if (closed) listener() else closedListener = listener
+    }
+
     private fun end(result: LookupPrototypeOpenResult) {
         if (closed) return
         closed = true
@@ -207,6 +213,7 @@ internal class LookupPrototypeLease(
             context.unbindService(this)
         }
         completeOpen(result)
+        closedListener?.also { closedListener = null }?.invoke()
     }
 
     private fun completeOpen(result: LookupPrototypeOpenResult) {

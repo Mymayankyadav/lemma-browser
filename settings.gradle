@@ -2,14 +2,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 pluginManagement {
-    resolutionStrategy {
-        eachPlugin {
-            if (requested.id.id == 'org.jetbrains.kotlin.android') {
-                // Resolve the verified implementation directly. The marker POM only points to this module.
-                useModule("org.jetbrains.kotlin:kotlin-gradle-plugin:${requested.version}")
-            }
-        }
-    }
     repositories {
         google {
             content {
@@ -29,7 +21,12 @@ pluginManagement {
             }
         }
         mavenCentral()
-        gradlePluginPortal()
+        gradlePluginPortal {
+            content {
+                // The verified version of this marker POM is published by Maven Central.
+                excludeModule("org.jetbrains.kotlin.android", "org.jetbrains.kotlin.android.gradle.plugin")
+            }
+        }
     }
 }
 
@@ -58,4 +55,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = 'lemma-browser'
-include ':browser-core', ':sample', ':testing', ':rules'
+include ':browser-core', ':browser-shell', ':sample', ':testing', ':rules'

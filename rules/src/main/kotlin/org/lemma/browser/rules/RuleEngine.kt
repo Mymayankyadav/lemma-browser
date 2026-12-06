@@ -8,6 +8,7 @@ import java.time.Clock
 /** Declaration order is used to select the strictest applicable decision. */
 enum class Decision(val wireName: String) {
     BLOCKED("blocked"),
+    PASSKEY("passkey"),
     ASK_EVERY_TIME("ask-every-time"),
     SESSION_ONLY("session-only"),
     ALLOW("allow"),
@@ -17,7 +18,11 @@ enum class Decision(val wireName: String) {
 }
 
 /** A closed input vocabulary. Adding a class requires changing both defaults and their schema. */
-enum class ActionClass(val wireName: String, val permanentlyBlocked: Boolean = false) {
+enum class ActionClass(
+    val wireName: String,
+    val permanentlyBlocked: Boolean = false,
+    val requiresPasskey: Boolean = false,
+) {
     NAVIGATE("navigate"),
     READ("read"),
     DOWNLOAD("download"),
@@ -25,11 +30,22 @@ enum class ActionClass(val wireName: String, val permanentlyBlocked: Boolean = f
     FORM_SUBMIT("form.submit"),
     UPLOAD("upload"),
     SIGN_IN("account.sign_in"),
-    SENSITIVE_INPUT("sensitive.input", true),
-    SEND("send", true),
-    ACCOUNT_CREATE("account.create", true),
-    ORDER("order", true),
-    PAYMENT("payment", true),
+    SENSITIVE_INPUT("sensitive.input", permanentlyBlocked = true),
+    SEND("send", requiresPasskey = true),
+    ACCOUNT_CREATE("account.create", requiresPasskey = true),
+    ORDER("order", requiresPasskey = true),
+    PAYMENT("payment", permanentlyBlocked = true),
+    DELETE("delete", requiresPasskey = true),
+    ACCOUNT_CHANGE("account.change", requiresPasskey = true),
+    SECRET_FILL_CODE("secret.fill.code", requiresPasskey = true),
+    SECRET_FILL_PASSWORD("secret.fill.password", requiresPasskey = true),
+    ;
+
+    internal fun accepts(decision: Decision): Boolean = when {
+        permanentlyBlocked -> decision == Decision.BLOCKED
+        requiresPasskey -> decision == Decision.BLOCKED || decision == Decision.PASSKEY
+        else -> true
+    }
 }
 
 enum class SiteGroup(val wireName: String) {
@@ -102,35 +118,81 @@ data class ScopedRule(
     val decision: Decision,
 ) {
     internal fun appliesTo(request: RuleRequest, expectedScope: RuleScope): Boolean =
-        ownerId == request.ownerId && origin == request.origin && action == request.action &&
+        ownerId == request.ownerId && origin == request.origin && action == request.action && action.accepts(decision) &&
             scope == expectedScope && sessionId == when (expectedScope) {
                 RuleScope.SITE -> null
                 RuleScope.SESSION -> request.sessionId
             }
 }
 
+/** Inputs for display and approval of an exact step. The digest is lowercase SHA-256 hex. */
+@ConsistentCopyVisibility
+data class PasskeyRequirement internal constructor(
+    val action: ActionClass,
+    val origin: Origin,
+    val stepSummaryDigest: String,
+)
+
+@ConsistentCopyVisibility
+data class RuleEvaluation internal constructor(
+    val decision: Decision,
+    val passkey: PasskeyRequirement? = null,
+) {
+    init {
+        require((decision == Decision.PASSKEY) == (passkey != null))
+    }
+}
+
 /**
- * Evaluates policy only. The trusted caller must enforce ask/session conditions, action classification
- * and the owner's Stop before using the returned decision.
+ * Evaluates policy. The trusted caller must enforce the approval or session condition, action
+ * classification and the owner's Stop before acting.
  */
 class RuleEngine(
     private val defaults: RuleDefaults,
     private val phoneAuthority: PhoneAuthority? = null,
     private val clock: Clock = Clock.systemUTC(),
+    private val passkeyEnabled: Boolean = false,
 ) {
+    /** Existing callers without an exact step summary fail closed on a passkey requirement. */
     fun evaluate(
         request: RuleRequest?,
         siteRule: ScopedRule? = null,
         sessionRule: ScopedRule? = null,
         relaxation: SignedRelaxation? = null,
+    ): Decision = evaluateStep(request, null, siteRule, sessionRule, relaxation).decision
+
+    /** The trusted host supplies the canonical, redacted bytes for the step it will display. */
+    fun evaluateStep(
+        request: RuleRequest?,
+        canonicalStepSummary: ByteArray?,
+        siteRule: ScopedRule? = null,
+        sessionRule: ScopedRule? = null,
+        relaxation: SignedRelaxation? = null,
+    ): RuleEvaluation {
+        if (request == null) return RuleEvaluation(Decision.BLOCKED)
+        val decision = decide(request, siteRule, sessionRule, relaxation)
+        if (decision != Decision.PASSKEY) return RuleEvaluation(decision)
+        if (!passkeyEnabled || canonicalStepSummary == null || canonicalStepSummary.isEmpty()) {
+            return RuleEvaluation(Decision.BLOCKED)
+        }
+        val requirement = PasskeyRequirement(request.action, request.origin, canonicalStepSummary.sha256Hex())
+        return RuleEvaluation(decision, requirement)
+    }
+
+    private fun decide(
+        request: RuleRequest,
+        siteRule: ScopedRule?,
+        sessionRule: ScopedRule?,
+        relaxation: SignedRelaxation?,
     ): Decision {
-        if (request == null || !request.isValid() || request.action.permanentlyBlocked) return Decision.BLOCKED
+        if (!request.isValid() || request.action.permanentlyBlocked) return Decision.BLOCKED
         val group = defaults.groupFor(request.origin) ?: return Decision.BLOCKED
+        val action = request.action
         if (siteRule?.appliesTo(request, RuleScope.SITE) == false ||
             sessionRule?.appliesTo(request, RuleScope.SESSION) == false
         ) return Decision.BLOCKED
 
-        val baseline = defaults.classDecision(request.action)
+        val baseline = defaults.classDecision(action)
         val permittedBaseline = if (relaxation == null) {
             baseline
         } else {
@@ -141,8 +203,8 @@ class RuleEngine(
         }
 
         return permittedBaseline
-            .tighten(defaults.presetDecision(request.preset, request.action))
-            .tighten(defaults.groupDecision(group, request.action))
+            .tighten(defaults.presetDecision(request.preset, action))
+            .tighten(defaults.groupDecision(group, action))
             .tighten(siteRule?.decision ?: Decision.ALLOW)
             .tighten(sessionRule?.decision ?: Decision.ALLOW)
     }
