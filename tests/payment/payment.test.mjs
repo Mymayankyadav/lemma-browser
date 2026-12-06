@@ -194,6 +194,23 @@ test('the displayed amount follows rendered totals and drops ambiguous amounts',
     "document.body.append(clipped)",
   ].join(';\n'));
   assert.equal((await scan(page, 5)).amount, 'Rs. 1499');
+
+  await page.evaluate(`document.body.insertAdjacentHTML('beforeend',
+    '<p style="clip-path:inset(50%)">Total due: ₹8,888</p>')`);
+  assert.equal((await scan(page, 6)).amount, 'Rs. 1499');
+
+  await page.evaluate(`new Promise(resolve => {
+    const clip = document.createElement('div');
+    clip.style.cssText = 'height:0; overflow:hidden';
+    const frame = document.createElement('iframe');
+    frame.onload = resolve;
+    frame.srcdoc = '<p>Total due: ₹7,777</p>';
+    clip.append(frame);
+    document.body.append(clip);
+  })`);
+  assert.equal((await scan(page, 7)).amount, 'Rs. 1499');
+  await page.evaluate("document.querySelector('iframe').parentElement.style.height = '180px'");
+  assert.equal((await scan(page, 8)).ambiguous, true);
 });
 
 test('read certification sees transient DOM changes and hidden payment affordances', { timeout: 16000 }, async t => {
@@ -283,16 +300,27 @@ test('a blocked alternate gateway link is recognized by the classifier before na
   assert.equal((await scan(page)).payment, true);
 });
 
-test('a painted child of a payment link triggers the handover even without a link rectangle', { timeout: 16000 }, async t => {
+test('a contents-only payment link is classified before a click when it paints a label', { timeout: 16000 }, async t => {
   const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
   await page.load('/b24-redirect.html');
-  await page.evaluate("document.body.innerHTML = '<a href=\"upi://pay?pa=demo%40fixture.invalid\" style=\"display:contents\"><span>Choose an app</span></a>'");
+  await page.evaluate(`
+    document.body.innerHTML = '<a href="upi://pay?pa=demo%40fixture.invalid" style="display:contents"><span hidden>Choose an app</span></a>';
+    document.querySelector('a').addEventListener('click', () => { window.siteClickRan = true; });
+  `);
   await page.evaluate("respond({ type: 'mode', mode: 'driving' })", true);
-  assert.equal((await scan(page)).payment, false);
+  const hidden = await scan(page, 1, true);
+  assert.equal(hidden.payment, false);
+  assert.equal(hidden.private, true);
+  await page.evaluate("document.querySelector('span').hidden = false");
+  assert.equal(await page.evaluate("document.querySelector('a').getClientRects().length"), 0);
+  assert.equal((await scan(page, 2)).payment, true);
   await page.evaluate("document.querySelector('span').click()");
+  assert.equal(await page.evaluate('Boolean(window.siteClickRan)'), false);
   const classifications = await page.evaluate("events.filter(event => event.type === 'page' && event.payment)", true);
   assert.equal(classifications.length, 1);
   assert.equal(classifications[0].amount, null);
+  await page.evaluate("document.querySelector('a').textContent = 'Choose an app'");
+  assert.equal((await scan(page, 3)).payment, true);
 });
 
 test('a payment input button is classified and its click handler cannot run in Drive', { timeout: 16000 }, async t => {

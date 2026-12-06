@@ -21,8 +21,22 @@
     }
     return true;
   }
-  const visible = element => element.getClientRects().length && opaque(element) &&
-    !['hidden', 'collapse'].includes(getComputedStyle(element).visibility);
+  function visible(element) {
+    const style = getComputedStyle(element);
+    const textVisible = !['hidden', 'collapse'].includes(style.visibility);
+    if (style.display !== 'contents') return textVisible && element.getClientRects().length > 0 && opaque(element);
+    if (!opaque(element)) return false;
+    // A contents-only anchor or shadow host can still paint a clickable label.
+    const children = element.assignedNodes?.({ flatten: true }) ?? (shadowTree(element) ?? element).childNodes;
+    return Array.from(children).some(node => {
+      if (node.nodeType === Node.ELEMENT_NODE) return visible(node);
+      if (!textVisible || node.nodeType !== Node.TEXT_NODE || !node.data.trim()) return false;
+      const range = element.ownerDocument.createRange();
+      range.selectNode(node);
+      const { width, height } = range.getBoundingClientRect();
+      return width > 0 && height > 0;
+    });
+  }
   const mutationOptions = { subtree: true, childList: true, attributes: true, characterData: true };
   const inputEvents = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'click', 'beforeinput', 'submit'];
   const getShadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, 'openOrClosedShadowRoot')?.get;
@@ -116,7 +130,7 @@
           ['hidden', 'collapse'].includes(getComputedStyle(parent).visibility)) continue;
       range.selectNode(node);
       const bounds = range.getBoundingClientRect();
-      if (bounds.width <= 0 || bounds.height <= 0 || !insideOverflow(bounds, parent)) continue;
+      if (bounds.width <= 0 || bounds.height <= 0 || !insideAmountClip(bounds, parent)) continue;
       let block = parent;
       while (block.parentElement && getComputedStyle(block).display.startsWith('inline')) block = block.parentElement;
       if (block === previousBlock) lines[lines.length - 1] += node.data;
@@ -126,16 +140,22 @@
     return lines.map(line => line.replace(/\s+/g, ' ').trim()).join('\n');
   }
 
-  function insideOverflow(bounds, element) {
+  function insideAmountClip(bounds, element) {
     for (let ancestor = element; ancestor; ancestor = parentElement(ancestor)) {
       const style = getComputedStyle(ancestor);
-      if (style.display === 'inline' || style.display === 'contents') continue;
+      if (style.display === 'contents') continue;
+      if (style.clip !== 'auto' || style.clipPath !== 'none' || style.maskImage !== 'none') return false;
+      if (style.display === 'inline') continue;
       if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
       const clip = ancestor.getBoundingClientRect();
       if (style.overflowX !== 'visible' && (bounds.left < clip.left || bounds.right > clip.right) ||
           style.overflowY !== 'visible' && (bounds.top < clip.top || bounds.bottom > clip.bottom)) return false;
     }
-    return true;
+    // A reachable iframe can lay out text even if its embedding box is clipped.
+    const frame = element.ownerDocument.defaultView?.frameElement;
+    if (!frame) return true;
+    const frameBounds = frame.getBoundingClientRect();
+    return frameBounds.width > 0 && frameBounds.height > 0 && visible(frame) && insideAmountClip(frameBounds, frame);
   }
 
   function scan(force = false, reader = false) {
@@ -208,7 +228,7 @@
     const totals = shown.match(/^(?:amount (?:due|payable)|(?:grand |order )?total(?: due| payable)?|to pay)[ \t]*:?[ \t]*(?:[^\n]+|\n[^\n]+)/gim) ?? [];
     const paymentLabels = payButtons.map(element => {
       if (element.localName !== 'input') return renderedLines(element);
-      return insideOverflow(element.getBoundingClientRect(), parentElement(element)) ? element.value : '';
+      return insideAmountClip(element.getBoundingClientRect(), element) ? element.value : '';
     });
     const amounts = frameShown ? visibleAmounts([...totals, ...paymentLabels].join(' ')) : [];
     if ((checkout || gatewayCheckout) && amounts.length === 0) {
@@ -311,7 +331,8 @@
     if (window === top || !document.documentElement) return;
     frameVisibility?.disconnect();
     frameVisibility = new IntersectionObserver(([entry]) => {
-      frameShown = entry.isIntersecting;
+      const { width, height } = entry.intersectionRect;
+      frameShown = entry.isIntersecting && width > 0 && height > 0;
       scheduleReport();
     });
     frameVisibility.observe(document.documentElement);
