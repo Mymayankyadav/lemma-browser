@@ -10,6 +10,11 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 public final class FixtureServer {
     private static final String HOST = "127.0.0.1";
@@ -19,6 +24,13 @@ public final class FixtureServer {
     static final String READY_PATH = "/ready";
     static final String READY_MARKER = "lemma-fixture-ready\n";
     private static final byte[] READY_BODY = READY_MARKER.getBytes(StandardCharsets.UTF_8);
+
+    private static final class ApprovalRun {
+        final List<String> requests = new CopyOnWriteArrayList<>();
+        final CountDownLatch delayedWrite = new CountDownLatch(1);
+        final CountDownLatch interruptedWrite = new CountDownLatch(1);
+        volatile CountDownLatch confirmation;
+    }
 
     public static void main(String[] args) throws IOException {
         HttpServer server = start(portArgument(args));
@@ -49,8 +61,14 @@ public final class FixtureServer {
         byte[] book = readFixture("/book.html");
         byte[] input = readFixture("/b3-input.html");
         byte[] probeRegressions = readFixture("/b3-probe-regressions.html");
+        byte[] drive = readFixture("/bf2-input.html");
+        byte[] driveFrame = readFixture("/bf2-input-frame.html");
+        byte[] approval = readFixture("/bf2-approval.html");
+        var submissions = new ConcurrentHashMap<String, ApprovalRun>();
         HttpServer server = HttpServer.create(new InetSocketAddress(HOST, port), 0);
-        server.createContext("/", exchange -> serve(exchange, catalogue, book, input, probeRegressions));
+        server.setExecutor(command -> Thread.startVirtualThread(command));
+        server.createContext("/", exchange -> serve(exchange, catalogue, book, input, probeRegressions, drive, driveFrame, approval));
+        server.createContext("/bf2-approval/", exchange -> captureApproval(exchange, submissions));
         server.start();
         return server;
     }
@@ -65,7 +83,7 @@ public final class FixtureServer {
     }
 
     private static void serve(HttpExchange exchange, byte[] catalogue, byte[] book, byte[] input,
-        byte[] probeRegressions) throws IOException {
+        byte[] probeRegressions, byte[] drive, byte[] driveFrame, byte[] approval) throws IOException {
         try (exchange) {
             if (!exchange.getRequestMethod().equals("GET")) {
                 exchange.getResponseHeaders().set("Allow", "GET");
@@ -90,6 +108,27 @@ public final class FixtureServer {
                 case "/b6/control" -> readCookie(exchange, "control-");
                 case "/b6/social" -> send(exchange, HTML, SOCIAL_PAGE);
                 case "/b6/social-script" -> send(exchange, "text/javascript; charset=utf-8", SOCIAL_SCRIPT);
+                case "/bf2-input.html" -> send(exchange, HTML, drive);
+                case "/bf2-input-frame.html" -> send(exchange, HTML, driveFrame);
+                case "/bf2-approval.html" -> send(exchange, HTML, approval);
+                case "/bf2-origin.html" -> send(exchange, HTML, """
+                        <!doctype html><input type="password" id="secret" value="bf2-origin">
+                        <button onclick="document.getElementById('secret').value=location.hostname">Hide fixture host</button>
+                        """.getBytes(StandardCharsets.UTF_8));
+                case "/bf2-hold.html" -> {
+                    try {
+                        Thread.sleep(2500);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        exchange.sendResponseHeaders(503, -1);
+                        return;
+                    }
+                    send(exchange, HTML, "<title>Late Drive navigation</title>".getBytes(StandardCharsets.UTF_8));
+                }
+                case "/bf2-download.txt" -> {
+                    exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=bf2-download.txt");
+                    send(exchange, TEXT, "lemma-drive-fixture\n".getBytes(StandardCharsets.UTF_8));
+                }
                 default -> exchange.sendResponseHeaders(404, -1);
             }
         }
@@ -134,6 +173,101 @@ public final class FixtureServer {
     private static void sendTitle(HttpExchange exchange, String marker) throws IOException {
         send(exchange, HTML, ("<!doctype html><title>B6:" + marker + "</title>")
                 .getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void captureApproval(HttpExchange exchange, ConcurrentHashMap<String, ApprovalRun> submissions)
+        throws IOException {
+        try (exchange) {
+            String path = exchange.getRequestURI().getRawPath();
+            String query = exchange.getRequestURI().getRawQuery();
+            String method = exchange.getRequestMethod();
+            if (query == null || !query.matches("run=[a-f0-9-]{36}(&[a-z0-9=&]+)?")) {
+                exchange.sendResponseHeaders(400, -1);
+                return;
+            }
+            String run = query.substring(4, 40);
+            String operation = path.substring("/bf2-approval/".length());
+            ApprovalRun trial = submissions.computeIfAbsent(run, ignored -> new ApprovalRun());
+            if (operation.equals("observed") && method.equals("GET")) {
+                send(exchange, TEXT, String.join("\n", trial.requests).getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            if (method.equals("POST") && operation.equals("hold-confirmation")) {
+                trial.confirmation = new CountDownLatch(1);
+                send(exchange, TEXT, "holding".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            if (method.equals("POST") && operation.equals("release-confirmation")) {
+                var pending = trial.confirmation;
+                if (pending != null) pending.countDown();
+                send(exchange, TEXT, "released".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            if (method.equals("POST") && operation.equals("release-delayed-write")) {
+                trial.delayedWrite.countDown();
+                send(exchange, TEXT, "released".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            if (method.equals("POST") && operation.equals("interrupt-write")) {
+                trial.interruptedWrite.countDown();
+                send(exchange, TEXT, "interrupted".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            if (operation.equals("confirmation") && method.equals("GET")) {
+                sendConfirmation(exchange, trial);
+                return;
+            }
+            boolean form = operation.equals("form") && method.equals("GET");
+            boolean write = List.of("allow", "allow-string", "block", "expire", "delayed-write", "interrupted-write",
+                "known-credential").contains(operation) && method.equals("POST");
+            boolean confirmation = operation.equals("blocked-confirmation") && method.equals("GET");
+            if (!form && !write && !confirmation) {
+                exchange.sendResponseHeaders(405, -1);
+                return;
+            }
+            String input = form ? query.substring(40) : new String(exchange.getRequestBody().readNBytes(1024), StandardCharsets.UTF_8);
+            trial.requests.add(confirmation ? operation : operation + " " + input);
+            if (form) send(exchange, HTML, "<title>Approved fixture result</title>".getBytes(StandardCharsets.UTF_8));
+            else if (operation.equals("allow") || operation.equals("allow-string")) {
+                String destination = operation.equals("allow") ? "confirmation" : "blocked-confirmation";
+                exchange.getResponseHeaders().set("Location", "/bf2-approval/" + destination + "?run=" + run);
+                exchange.sendResponseHeaders(303, -1);
+            } else if (operation.equals("delayed-write")) {
+                sendWriteResponse(exchange, 200, trial.delayedWrite, false);
+            } else if (operation.equals("interrupted-write")) {
+                sendWriteResponse(exchange, 201, trial.interruptedWrite, true);
+            } else send(exchange, TEXT, "received".getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private static void sendWriteResponse(HttpExchange exchange, int status, CountDownLatch pending, boolean interruptBody)
+        throws IOException {
+        byte[] body = "write response finished".getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", TEXT);
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        exchange.sendResponseHeaders(status, body.length);
+        var stream = exchange.getResponseBody();
+        stream.write(body, 0, 1);
+        stream.flush();
+        if (awaitResponse(pending) && !interruptBody) stream.write(body, 1, body.length - 1);
+    }
+
+    private static void sendConfirmation(HttpExchange exchange, ApprovalRun trial) throws IOException {
+        byte[] body = "confirmation complete".getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", TEXT);
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        exchange.sendResponseHeaders(200, body.length);
+        trial.requests.add("confirmation");
+        if (awaitResponse(trial.confirmation)) exchange.getResponseBody().write(body);
+    }
+
+    private static boolean awaitResponse(CountDownLatch pending) {
+        try {
+            return pending == null || pending.await(30, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     private static void send(HttpExchange exchange, String contentType, byte[] body) throws IOException {

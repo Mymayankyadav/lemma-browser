@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent.approval
+
+import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.rules.ActionClass
+import org.lemma.browser.rules.Origin
+import org.lemma.browser.rules.PasskeyRequirement
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Collections
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+/** Only reviewable data crosses into the approval sheet. Code digits and passwords have no representation. */
+sealed class ApprovalDetails(val action: ActionClass) {
+    internal abstract fun json(): Map<String, Any>
+
+    class Order(items: List<String>, val total: String, val paymentLabel: String, val deliveryLabel: String) :
+        ApprovalDetails(ActionClass.ORDER) {
+        val items = reviewList(items)
+
+        init {
+            reviewText(total)
+            reviewText(paymentLabel)
+            reviewText(deliveryLabel)
+        }
+
+        override fun json() = mapOf("deliveryLabel" to deliveryLabel, "items" to items,
+            "paymentLabel" to paymentLabel, "total" to total)
+    }
+
+    class Send(to: List<String>, cc: List<String>, bcc: List<String>, val subject: String, body: String) :
+        ApprovalDetails(ActionClass.SEND) {
+        val to = reviewList(to, allowEmpty = true)
+        val cc = reviewList(cc, allowEmpty = true)
+        val bcc = reviewList(bcc, allowEmpty = true)
+        val firstLines: String
+        private val bodySha256: String
+
+        init {
+            require(this.to.isNotEmpty() || this.cc.isNotEmpty() || this.bcc.isNotEmpty())
+            reviewText(subject, allowEmpty = true)
+            reviewText(body, limit = 4096, allowEmpty = true, multiline = true)
+            firstLines = body.lineSequence().take(3).joinToString("\n")
+            bodySha256 = sha256(body)
+        }
+
+        override fun json() = mapOf("bcc" to bcc, "bodySha256" to bodySha256, "cc" to cc,
+            "firstLines" to firstLines, "subject" to subject, "to" to to)
+    }
+
+    class AccountCreate(val account: String) : ApprovalDetails(ActionClass.ACCOUNT_CREATE) {
+        init { reviewText(account) }
+        override fun json() = mapOf("account" to account)
+    }
+
+    class AccountChange private constructor(val setting: String, val value: String?) :
+        ApprovalDetails(ActionClass.ACCOUNT_CHANGE) {
+        init {
+            reviewText(setting)
+            if (value != null) reviewText(value, allowEmpty = true)
+        }
+
+        override fun json(): Map<String, Any> = if (value == null) mapOf("masked" to true, "setting" to setting)
+            else mapOf("masked" to false, "setting" to setting, "value" to value)
+
+        companion object {
+            fun visible(setting: String, value: String) = AccountChange(setting, value)
+            fun masked(setting: String) = AccountChange(setting, null)
+        }
+    }
+
+    class Delete(objects: List<String>) : ApprovalDetails(ActionClass.DELETE) {
+        val objects = reviewList(objects)
+        override fun json() = mapOf("objects" to objects)
+    }
+
+    class Code(val sender: String, val receivedAtMs: Long) : ApprovalDetails(ActionClass.SECRET_FILL_CODE) {
+        init {
+            reviewText(sender, limit = 160)
+            require(receivedAtMs in 0..MAX_FRAME_TIME_MS - VALIDITY_MS)
+        }
+        val expiresAtMs: Long get() = receivedAtMs + VALIDITY_MS
+        override fun json() = mapOf("receivedAtMs" to receivedAtMs, "sender" to sender)
+
+        companion object { const val VALIDITY_MS = 600_000L }
+    }
+
+    data object Password : ApprovalDetails(ActionClass.SECRET_FILL_PASSWORD) {
+        override fun json() = emptyMap<String, Any>()
+    }
+}
+
+/** The host binds trusted metadata and the live target before offering an approval. */
+class ApprovalSummary(
+    val sessionId: String,
+    val stepId: String,
+    val tabId: String,
+    val origin: Origin,
+    val element: ElementRef,
+    val details: ApprovalDetails,
+    val requestCommitment: ApprovalRequestCommitment? = null,
+) {
+    init {
+        require(listOf(sessionId, stepId, tabId).all { it.matches(identity) })
+        require(details !is ApprovalDetails.AccountChange || details.value != null || requestCommitment != null)
+    }
+
+    private val json = buildMap {
+        put("action", details.action.wireName)
+        put("details", details.json())
+        put("element", mapOf("ref" to element.ref, "snapshotId" to element.snapshotId))
+        put("origin", origin.value)
+        if (requestCommitment != null) put("requestCommitment", requestCommitment.hex)
+        put("sessionId", sessionId)
+        put("stepId", stepId)
+        put("tabId", tabId)
+    }
+
+    val canonicalJson: String = canonicalJson(json)
+    val digest: String = sha256(canonicalJson)
+
+    fun bytes(): ByteArray = canonicalJson.toByteArray(Charsets.UTF_8)
+
+    internal fun json() = json
+
+    internal fun matches(requirement: PasskeyRequirement?): Boolean = requirement != null &&
+        requirement.action == details.action && requirement.origin == origin && requirement.stepSummaryDigest == digest
+
+    private companion object {
+        val identity = Regex("[a-zA-Z0-9_-]{1,64}")
+    }
+}
+
+class ApprovalRequestCommitment private constructor(internal val hex: String) {
+    /** Keep one binder with the trusted pending request. Only its commitment enters the frame. */
+    class Binder {
+        private val key = SecretKeySpec(ByteArray(32).also(SecureRandom()::nextBytes), "HmacSHA256")
+
+        fun commit(canonicalRequest: ByteArray): ApprovalRequestCommitment = Mac.getInstance("HmacSHA256").run {
+            init(key)
+            ApprovalRequestCommitment(doFinal(canonicalRequest).hex())
+        }
+    }
+}
+
+internal const val MAX_FRAME_TIME_MS = 9_007_199_254_740_991L // Largest integer exact in JavaScript.
+
+private fun reviewList(values: List<String>, allowEmpty: Boolean = false): List<String> {
+    require(values.size <= 40 && (allowEmpty || values.isNotEmpty()))
+    return Collections.unmodifiableList(values.map { reviewText(it) })
+}
+
+private fun reviewText(value: String, limit: Int = 512, allowEmpty: Boolean = false, multiline: Boolean = false): String {
+    require(value.length <= limit && (allowEmpty || value.isNotBlank()))
+    require(value.codePoints().allMatch { point ->
+        when (Character.getType(point)) {
+            Character.CONTROL.toInt() -> multiline && point in setOf(10, 13)
+            Character.FORMAT.toInt(), Character.SURROGATE.toInt() -> false
+            else -> true
+        }
+    })
+    return value
+}
+
+internal fun sha256(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).hex()
+
+internal fun ByteArray.hex(): String = buildString(size * 2) {
+    val digits = "0123456789abcdef"
+    for (byte in this@hex) {
+        append(digits[(byte.toInt() and 0xff) shr 4])
+        append(digits[byte.toInt() and 0xf])
+    }
+}
+
+/** B25's closed JSON schema uses sorted ASCII keys, strings, booleans, arrays and safe integers. */
+internal fun canonicalJson(value: Any): String = when (value) {
+    is Map<*, *> -> value.entries.sortedBy { it.key as String }.joinToString(",", "{", "}") {
+        "${canonicalJson(it.key as String)}:${canonicalJson(checkNotNull(it.value))}"
+    }
+    is List<*> -> value.joinToString(",", "[", "]") { canonicalJson(checkNotNull(it)) }
+    is Boolean, is Int, is Long -> value.toString()
+    is String -> buildString {
+        append('"')
+        for (char in value) when (char) {
+            '"' -> append("\\\"")
+            '\\' -> append("\\\\")
+            '\b' -> append("\\b")
+            '\t' -> append("\\t")
+            '\n' -> append("\\n")
+            '\u000c' -> append("\\f")
+            '\r' -> append("\\r")
+            in '\u0000'..'\u001f' -> append("\\u00").append(char.code.toString(16).padStart(2, '0'))
+            else -> append(char)
+        }
+        append('"')
+    }
+    else -> error("Unsupported approval JSON value")
+}
