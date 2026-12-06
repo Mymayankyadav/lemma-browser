@@ -65,6 +65,9 @@ public final class FixtureServerTest {
             var tone = get(client, port, "/b9/tone.wav");
             require(tone.statusCode() == 200 && tone.body().startsWith("RIFF"), "B9 media fixture tone");
             requirePackagedFixture(client, port, "/b10-login.html");
+            requirePackagedFixture(client, port, "/bf2-input.html");
+            requirePackagedFixture(client, port, "/bf2-input-frame.html");
+            requirePackagedFixture(client, port, "/bf2-approval.html");
             require(get(client, port, "/missing.html").statusCode() == 404, "missing route status");
             require(get(client, port, "/ready/more").statusCode() == 404, "readiness route matches exactly");
 

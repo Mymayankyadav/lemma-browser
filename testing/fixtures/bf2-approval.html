@@ -1,0 +1,63 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Held request fixture</title>
+<style>
+  body { font: 16px system-ui; margin: 16px; }
+  button { display: block; min-height: 38px; margin-bottom: 8px; }
+  .write-tests { display: flex; flex-wrap: wrap; gap: 8px; }
+  #category { position: fixed; right: 12px; bottom: 12px; margin: 0; contain: paint; overflow: clip; }
+  #category::before { content: '✦ '; visibility: visible !important; }
+  #category span { display: inline-block; animation: category-turn 15s infinite alternate; }
+  @keyframes category-turn {
+    from { opacity: 1; transform: rotate(0deg); }
+    to { opacity: .6; transform: rotate(360deg); }
+  }
+</style>
+<h1>Catalogue actions</h1><h2 id="category"><span>Library</span></h2>
+<button type="button" data-operation="allow">Send approved fixture</button>
+<button type="button" data-operation="allow-string">Send approved string fixture</button>
+<button type="button" data-operation="block">Send blocked fixture</button>
+<button type="button" data-operation="expire">Send expired fixture</button>
+<p id="confirmation-result" aria-live="polite"></p>
+<form action="/bf2-approval/form">
+  <input type="hidden" name="run">
+  <input type="hidden" name="query" value="fiction">
+  <button>Search with computed fields</button>
+</form>
+<div class="write-tests">
+  <button type="button" data-operation="delayed-write">Send delayed write</button>
+  <button type="button" data-operation="interrupted-write">Send interrupted write</button>
+  <button type="button" data-operation="known-credential">Send private fixture</button>
+</div>
+<p id="write-result" aria-live="polite"></p>
+<input id="fixture-password" type="password" value='Fixture "quoted" value' hidden>
+<script>
+  const run = new URLSearchParams(location.search).get('run');
+  document.querySelector('[name=run]').value = run;
+  document.querySelector('form').addEventListener('formdata', event => event.formData.append('sort', 'price'));
+  for (const button of document.querySelectorAll('[data-operation]')) {
+    button.addEventListener('click', event => {
+      if (!event.isTrusted) return;
+      const operation = button.dataset.operation;
+      const quantity = operation === 'allow' ? 2 : operation === 'allow-string' ? '2' : 3;
+      const credential = operation === 'known-credential' && document.querySelector('#fixture-password');
+      const body = JSON.stringify(credential ? { note: credential.value } : { item: 'lab book', quantity });
+      if (credential) credential.remove();
+      let status;
+      const marker = document.querySelector('#write-result');
+      fetch(`/bf2-approval/${operation}?run=${encodeURIComponent(run)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+      }).then(response => {
+        status = response.status;
+        return response.text();
+      }).then(receipt => {
+        if (receipt === 'confirmation complete') {
+          document.querySelector('#confirmation-result').textContent = 'Confirmation finished';
+        } else if (operation === 'delayed-write' && status === 200 && receipt === 'write response finished') {
+          marker.textContent = 'Delayed write response finished';
+        }
+      }).catch(() => {
+        if (operation === 'interrupted-write' && status === 201) marker.textContent = 'Write response interrupted';
+      });
+    });
+  }
+</script>

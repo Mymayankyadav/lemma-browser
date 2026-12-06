@@ -1,0 +1,66 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drive input fixture</title>
+<style>
+body { margin: 12px; font: 16px system-ui; }
+button, input, select, a { min-height: 32px; }
+main { display: grid; gap: 8px; justify-items: start; }
+#handoff { position: fixed; bottom: 8px; left: 24px; }
+#secret { background: #ff00ff; }
+#public-swatch { width: 128px; height: 64px; background: #13982f; }
+#owned-frame { width: 250px; height: 56px; border: 0; }
+#retarget { position:fixed; right:14px; top:42%; }
+#moving-action, #wrong-action { width:126px; }
+</style>
+<main>
+<button id="click">Activate result</button>
+<label>Shelf <input id="plain" name="shelf" type="text"></label>
+<label>Password <input id="secret" name="pass" type="text" autocomplete="current-password" value="OnlyFixtureKnows"></label>
+<label>Section <select id="choice"><option>Red</option><option hidden>Hidden choice</option><option>Green</option></select></label>
+<label>Edition <select id="edition">
+  <optgroup label="Print"><option value="print">Standard</option></optgroup>
+  <optgroup label="Digital"><option value="digital">Standard</option></optgroup>
+</select></label>
+<p id="edition-result">Edition print</p>
+<label><input id="check" type="checkbox"> Mark fixture</label>
+<a id="file" download href="/bf2-download.txt">Download fixture</a>
+<p id="result">Fixture ready</p>
+<div id="public-swatch" aria-hidden="true"></div>
+<iframe id="owned-frame" src="/bf2-input-frame.html" title="Owned fixture frame"></iframe>
+</main>
+<aside id="retarget">
+  <button id="moving-action">Move after pointer down</button>
+  <button id="wrong-action" hidden>Wrong control</button>
+  <p id="retarget-result">Retarget hits 0</p>
+</aside>
+<div style="height:2200px"></div>
+<p>Bottom of fixture</p>
+<button id="handoff">Complete fixture handoff</button>
+<script>
+const state = { click: 0, input: 0, change: 0, check: 0, scroll: 0 };
+const show = () => document.querySelector('#result').textContent = 'Observed ' +
+  [state.click, state.input, state.change, state.check, state.scroll > 0 ? 1 : 0].join('/') +
+  ' · ' + document.querySelector('#plain').value;
+for (const [id, event, key] of [['click','click','click'], ['plain','input','input'], ['choice','change','change'], ['check','change','check']]) {
+  document.querySelector('#' + id).addEventListener(event, event => {
+    if (event.isTrusted) state[key]++;
+    show();
+  });
+}
+window.addEventListener('scroll', event => { if (event.isTrusted) state.scroll++; show(); });
+document.querySelector('#edition').addEventListener('change', event => {
+  if (event.isTrusted) document.querySelector('#edition-result').textContent = 'Edition ' + event.target.value;
+});
+const moving = document.querySelector('#moving-action');
+const wrong = document.querySelector('#wrong-action');
+moving.addEventListener('pointerdown', event => {
+  if (event.isTrusted) {
+    moving.hidden = true;
+    wrong.hidden = false;
+  }
+});
+let wrongHits = 0;
+for (const type of ['pointerdown', 'pointerup', 'click']) wrong.addEventListener(type, event => {
+  if (event.isTrusted) document.querySelector('#retarget-result').textContent = 'Retarget hits ' + (++wrongHits);
+});
+</script></html>
