@@ -17,9 +17,9 @@ class HistoryStore private constructor(private val dao: HistoryDao) {
     private val disk = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
 
-    internal fun visit(address: String, failed: () -> Unit): String? {
+    internal fun visit(address: String, title: String, failed: () -> Unit): String? {
         val safeAddress = historyAddress(address) ?: return null
-        val entry = HistoryEntry(UUID.randomUUID().toString(), safeAddress, "", System.currentTimeMillis())
+        val entry = HistoryEntry(UUID.randomUUID().toString(), safeAddress, title.take(512), System.currentTimeMillis())
         query({ visit(entry) }) { if (it.isFailure) failed() }
         return entry.id
     }
