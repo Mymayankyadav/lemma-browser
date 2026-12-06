@@ -133,6 +133,8 @@ class DriveRulePolicyTest {
         assertFalse(fixture.lease.hold("t1", "POST", fixture.endpoint.uri, fields).toCompletableFuture().get(1, TimeUnit.SECONDS))
         assertEquals(StepOutcome.YOUR_TURN, result.get(1, TimeUnit.SECONDS).single().outcome)
         assertEquals(listOf(
+            // The endpoint's query field is sent too, so the sheet shows it first.
+            PreviewField("mode", "fixture", false, PreviewValueType.FORM),
             PreviewField("reference", "••••", true, PreviewValueType.JSON_STRING),
             PreviewField("••••", "••••", true, PreviewValueType.JSON_STRING),
             PreviewField("metadata", "••••", true, PreviewValueType.JSON_STRING),
