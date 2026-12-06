@@ -2,7 +2,10 @@
 <meta charset="utf-8">
 <title>Fixture date picker</title>
 <h1>Fixture date picker</h1>
-<label>Choose fixture date <input type="date" value="2026-12-05" min="2026-12-01" max="2026-12-31"></label>
+<label>Choose fixture date <input id="fixture-date" type="date" value="2024-02-28" min="2024-02-01" max="2024-02-29"></label>
+<button data-date-picker="fixture-date" type="button">Open fixture date picker</button>
+<label>Choose fixture date before 1582 <input id="fixture-early-date" type="date" value="1500-02-24" min="1500-02-24" max="1500-02-25"></label>
+<button data-date-picker="fixture-early-date" type="button">Open fixture date before 1582</button>
 <label>Choose fixture historical date <input type="date" value="1899-12-20" max="1899-12-31"></label>
 <label>Choose fixture future date <input type="date" value="2101-01-02" min="2101-01-01"></label>
 <label>Choose fixture time <input type="time" value="09:30"></label>
@@ -13,6 +16,9 @@
 <label>Choose fixture week <input type="week" value="2026-W49"></label>
 <label>Choose fixture date and time <input type="datetime-local" value="2026-12-05T09:30"></label>
 <script>
+  for (const button of document.querySelectorAll('[data-date-picker]')) {
+    button.addEventListener('click', () => document.getElementById(button.dataset.datePicker).showPicker());
+  }
   for (const input of document.querySelectorAll('input')) {
     input.addEventListener('change', () => { document.title = input.value; });
   }
