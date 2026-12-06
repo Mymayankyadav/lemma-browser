@@ -338,7 +338,7 @@ internal object Bf2DriveFixture {
                 val checked = CompletableFuture<Boolean>()
                 val canceled = CompletableFuture<Unit>()
                 val readGuard = DriveGuard { context ->
-                    check(context.step == DriveStep.ReadMap)
+                    check(context.step.kind == StepKind.READ_MAP)
                     CompletableFuture.completedFuture(object : GuardLease {
                         override fun finish(): CompletableFuture<Boolean> {
                             checkingRead.complete(Unit)

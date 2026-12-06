@@ -28,9 +28,11 @@
   <button type="button" data-operation="delayed-write">Send delayed write</button>
   <button type="button" data-operation="interrupted-write">Send interrupted write</button>
   <button type="button" data-operation="known-credential">Send private fixture</button>
+  <button type="button" data-operation="late-preview">Send newly private caption</button>
 </div>
 <p id="write-result" aria-live="polite"></p>
 <input id="fixture-password" type="password" value='Fixture "quoted" value' hidden>
+<input id="late-caption-password" type="password" hidden>
 <script>
   const run = new URLSearchParams(location.search).get('run');
   document.querySelector('[name=run]').value = run;
@@ -46,6 +48,7 @@
         // The second click assembles a private key that never existed in a page control.
         fields = credential ? { note: credential.value } : { 'shelf[0000-0000-0000-0000]': 'paper' };
       }
+      if (operation === 'late-preview') document.getElementById('late-caption-password').value = button.textContent.trim();
       const body = JSON.stringify(fields);
       if (credential) credential.remove();
       let status;

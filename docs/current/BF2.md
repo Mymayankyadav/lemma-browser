@@ -65,6 +65,14 @@ composition of child frames. Screenshot traversal retains the painted shell of
 skipped content and rejects unbounded border-image paint; crop preparation removes
 that border paint before proving its covers.
 
+Round 4 adds bounded independent checks for top-layer and highlight paint,
+rejects unproved generated border-image fills and outlines, and screens grouped
+representations of known numeric credentials through every shared consumer.
+Held approval captions and cached crops now share fresh privacy evidence with
+the actual fields. The delayed Android read fixture uses the public step kind
+across its module boundary. The original editor value/selection assertions and
+ordinary map, crop and request controls remain in the regression suite.
+
 ## Every member's Done and evidence
 
 ### B12 · Page maps and redaction
@@ -112,7 +120,7 @@ Workspace screens remain outside scope. [Member evidence](B15.md).
 
 Local baseline and implementation checks:
 
-- `node --test --test-concurrency=1 tests/drive/owned-request.test.mjs scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs spikes/b4/test/guard.test.mjs`: 43 passed.
+- `node --test --test-concurrency=1 tests/drive/owned-request.test.mjs tests/drive/privacy.test.mjs scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs spikes/b4/test/guard.test.mjs`: 48 passed.
 - `node --test --test-name-pattern='a tab input lease' tests/drive/page-input.test.mjs`: 1 passed.
 - `java ../control/RunFixtureHost.java`: the Java 21 source launcher compiled the three existing fixture-server classes and ran `FixtureServerTest` with the same two resource roots as `testing/build.gradle`; the host regression passed. This is a direct Java run, not a Gradle result.
 - JavaScript syntax checks on extension and fixture scripts, Python syntax, and inline HTML-fixture script syntax passed during implementation.
@@ -173,7 +181,22 @@ It found five H3 findings. All five are fixed with regressions:
 | Skipped-content box paints outside screenshot masks | Retain the element's outer painted box while skipping its unpainted contents. `screenshots mask a private skipped element's painted shell without traversing its contents` checks the exported private-shell pixels and skipped generated content. |
 | Outset border image escapes screenshot and crop covers | Treat outset border ink as unbounded, and remove it before crop proof. `border image outsets cannot carry private pixels into a screenshot or approval crop` checks actual pixels, restored styles and refusal when an author override prevents sanitization. |
 
-A fourth fresh reviewer will review the complete corrected diff before Ready.
+Round 4: a new fresh GPT-6.2 Sol Max reviewer reviewed the whole diff at
+`b1bcf217173eea5264d41ed92a77d34c8beeed17`, with an independent B12 helper.
+An additional native helper was blocked by an automated safety check and returned
+no review; the lead completed the native and cross-member static review itself.
+This round found six blockers. All six are corrected with regressions:
+
+| Finding | Correction and regression |
+| --- | --- |
+| H4: Android fixture references an internal class in another module | Use public `StepKind.READ_MAP` in the four delayed map/tab regression cases. The instrumentation compilation gate checks the module boundary; local Android compilation remains unavailable. |
+| H3: held sheet republishes a newly private target caption and crop | `held previews require a crop proof and release requires the same proof` and `onlyTheBoundCropCanOpenAHeldApprovalAndTheCaptionIsNotRepublishedOnAllow` check listener/native binding. `held preview and release reject reclassified captions, crop pixels and fields` checks real browser requests; API 35 adds a no-sheet/no-write late-caption case with ordinary receipt controls. |
+| H3: top-layer paint escapes ancestor-pruned map and capture walks | Independent bounded checks through hidden ancestry, author shadow trees and frame documents. `private top-layer paint through pruned ancestors refuses screenshots and crops` and `a top-layer cover prevents covered captions and derived names from being published` inspect pixels, maps/names, pending removal and capture invalidation. |
+| H3: selection shadow escapes screenshot covers | `selected text and custom highlights cannot carry private paint into an approval crop` checks actual private ink, refusal and recovered ordinary capture. Safe selected native-editor maps remain available for the unchanged nested-editor report; captures refuse their unproved selection paint. |
+| H3: grouped representation of a known OTP/PIN escapes screening | Four executable tests in `tests/drive/privacy.test.mjs` cover spaces, Unicode dashes, numeric compatibility glyphs, overlaps, decoded URLs and ordinary controls. `known grouped codes are masked in maps, capture, typing and form previews` covers both map scopes, names, screenshot masks, autocomplete metadata, Type and form fields; the held-field fixture also covers a grouped value. |
+| H3: generated canvas proof ignores border-image fill | `generated border-image fills and outlines cannot substitute the canvas contrast proof` verifies actual glyph visibility, both map scopes and the referenced name, with ordinary generated contrast restored as a control. |
+
+A fifth fresh reviewer will review the complete corrected diff before Ready.
 
 ## Known gaps (Harden)
 

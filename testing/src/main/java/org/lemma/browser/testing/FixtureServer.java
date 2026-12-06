@@ -230,7 +230,7 @@ public final class FixtureServer {
             }
             boolean form = operation.equals("form") && method.equals("GET");
             boolean write = List.of("allow", "allow-string", "block", "expire", "delayed-write", "interrupted-write",
-                "known-credential").contains(operation) && method.equals("POST");
+                "known-credential", "late-preview").contains(operation) && method.equals("POST");
             boolean confirmation = operation.equals("blocked-confirmation") && method.equals("GET");
             if (!form && !write && !confirmation) {
                 exchange.sendResponseHeaders(405, -1);

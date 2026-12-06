@@ -38,6 +38,7 @@ internal object Bf2HeldRequestFixture {
         lateinit var chrome: DriveChrome
         val clock = ApprovalClock()
         val audit = arrayListOf<DriveAuditEvent>()
+        val states = arrayListOf<DriveState>()
         val redirectChecks = linkedSetOf<String>()
         val armedReads = arrayListOf<String>()
         val checkedReads = arrayListOf<String>()
@@ -57,6 +58,7 @@ internal object Bf2HeldRequestFixture {
                     "Send delayed write" -> "delayed-write"
                     "Send interrupted write" -> "interrupted-write"
                     "Send private fixture" -> "known-credential"
+                    "Send newly private caption" -> "late-preview"
                     else -> null
                 }
                 when (val action = context.step) {
@@ -80,7 +82,10 @@ internal object Bf2HeldRequestFixture {
                     }
                     override fun cancel() = Unit
                 })
-            }, { audit.add(it) }, clock, onState = { chrome.update(it, "Claude", "Verify held requests", clock.nowMillis() + 600_000) })
+            }, { audit.add(it) }, clock, onState = {
+                states.add(it)
+                chrome.update(it, "Claude", "Verify held requests", clock.nowMillis() + 600_000)
+            })
             chrome = DriveChrome(activity, LemmaTokens.warmPaper, clock, { runner.pause(PauseReason.TAKE_OVER) },
                 { runner.giveBack() }, { runner.stop() }, { id, choice -> runner.decide(id, choice) },
                 browser::crop, browser::locate, runner::pause)
@@ -246,6 +251,15 @@ internal object Bf2HeldRequestFixture {
                 check(instrumentation.onUi(runner::giveBack))
             }
 
+            val statesBeforePrivateCaption = instrumentation.onUi { states.size }
+            val privateCaption = click("Send newly private caption")
+            check(privateCaption.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.BLOCKED)
+            check(observe() == writesObserved)
+            check(instrumentation.onUi {
+                states.drop(statesBeforePrivateCaption).none { it.approval != null } &&
+                    runner.state.activeTarget == null && "Send newly private caption" !in checkedWrites
+            })
+
             val search = click("Search with computed fields")
             check(approval(search).target?.fields?.contains(PreviewField("sort", "price", false)) == true)
             check(observe() == writesObserved)
@@ -255,7 +269,7 @@ internal object Bf2HeldRequestFixture {
             check(audit.map(DriveAuditEvent::outcome) == listOf(
                 StepOutcome.APPLIED, StepOutcome.APPLIED, StepOutcome.BLOCKED, StepOutcome.BLOCKED,
                 StepOutcome.APPLIED, StepOutcome.APPLIED, StepOutcome.BLOCKED, StepOutcome.YOUR_TURN,
-                StepOutcome.YOUR_TURN, StepOutcome.APPLIED,
+                StepOutcome.YOUR_TURN, StepOutcome.BLOCKED, StepOutcome.APPLIED,
             ))
         } finally {
             instrumentation.onUi {
