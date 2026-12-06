@@ -103,6 +103,12 @@ text transformations, while crops may suppress and reprove them. The shared
 privacy helper removes every Unicode variation selector and withholds IDNA
 hostnames whose Unicode display form it cannot prove safe.
 
+Round 9 fixes card masking beside numeric metadata, ordinary text beyond a
+reachable scroll start, and private silhouettes generated through CSS masks.
+Known credentials are retained within the same document after their controls
+are cleared or removed, while separate live-set seals still invalidate old
+read/capture proofs. A new credential also invalidates a witnessed held crop.
+
 ## Every member's Done and evidence
 
 ### B12 · Page maps and redaction
@@ -150,10 +156,10 @@ Workspace screens remain outside scope. [Member evidence](B15.md).
 
 Local baseline and implementation checks:
 
-- `node --test --test-concurrency=1 tests/drive/owned-request.test.mjs tests/drive/privacy.test.mjs scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs spikes/b4/test/guard.test.mjs`: 60 passed after the round-8 corrections.
+- `node --test --test-concurrency=1 tests/drive/owned-request.test.mjs tests/drive/privacy.test.mjs scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs spikes/b4/test/guard.test.mjs`: 62 passed after the round-9 corrections.
 - `node --test --test-name-pattern='a tab input lease' tests/drive/page-input.test.mjs`: 1 passed.
 - `java ../control/RunFixtureHost.java`: the Java 21 source launcher compiled five source classes and ran `FixtureServerTest` plus `NavigationPolicyCheck` with the same two fixture resource roots as `testing/build.gradle`. Both host checks passed; the B4 check covers 10 fixture routes, 11 denied URLs and six tab-origin cases. This is a direct Java run, not a Gradle result.
-- Round-8 focused checks: all 25 owned-request listener tests and all 10 privacy helper tests pass. The two new helper cases failed on the reviewed head before their fixes.
+- Round-9 focused checks: all 26 owned-request listener tests and all 11 privacy helper tests pass. The new PAN/metadata helper case failed on the reviewed head before its fix.
 - JavaScript syntax checks on extension and fixture scripts, Python syntax, and inline HTML-fixture script syntax passed during implementation.
 - Local scope-gate evaluation passes with no failures or warnings. `git diff --check` passes. No protected path or dependency change.
 
@@ -285,7 +291,21 @@ was established. All seven findings are corrected with regressions:
 | H3: variation selectors survive cleanup and interrupt credential matching | Normalize the full Unicode `Variation_Selector` property. `variation selectors disappear from public text and cannot split a known credential` and `variation selectors cannot expose codes or passwords in maps, typing and form previews` check public text, names, known credentials, proposed typing and fields. |
 | H3: CSS text transformation can paint a credential absent from source text | Full capture refuses unproved transformed glyphs; crops remove the transformation and reprove the plan. `transformed DOM text and native captions cannot paint a known credential in captures` checks split DOM text, native captions, public controls, actual original/restored pixels and author-override refusal. |
 
-A ninth fresh reviewer will review the complete corrected diff before Ready.
+Round 9: a new fresh GPT-6.2 Sol Max lead and independent read-only helpers
+reviewed all 59 files at `1cf9ea9d65d7bc3327319a461b943bc997ec718c`. An automated
+safety check interrupted the B14 helper after its host checks; the lead
+completed its native coverage and returned a complete whole-diff verdict.
+It reported four H3 blockers and no additional H1, H2 or H4 finding. All four
+are corrected with regressions:
+
+| Finding | Correction and regression |
+| --- | --- |
+| A PAN followed by numeric metadata is omitted or only partly masked | Union overlapping complete candidates at contiguous digit-run boundaries in the shared helper and native fallback. `card screening covers overlapping candidates beside numeric metadata`, the actual bridge/listener field test and the browser card pixel/map/Type/form case retain the 20-contiguous-digit public control. Existing native generic-card and signed-Allow fixtures cover the same values. |
+| Ordinary text can partly lie before the reachable scroll origin | Require the full text range within the root's directional scroll extent. The existing root-clipping browser fixture now checks default LTR negative-scroll clamping, unchanged unseen-prefix pixels, changed visible-tail pixels, both scopes and referenced names, while retaining positive scroll and fixed cases. |
+| CSS masks reproduce private glyphs outside screenshot covers | Full and crop proof refuse standard/prefixed image masks and mask-border/generated sources. `CSS mask sources cannot reproduce private silhouettes in full or cropped captures` compares the private SVG source and destination pixels, refusal, unchanged mask paint and successful ordinary captures after mask removal. |
+| A read republishes a known value after its credential editor disappears | Keep bounded same-document history separate from the live-change revision. `known credentials remain private after removal, clearing and reclassification in one document` checks full/delta/name/capture/Type/origin/held consumers, live-seal withdrawal and new-document reset. `credential history overflow keeps the same document unavailable after the controls are gone` checks sticky failure. The legacy origin case now retains same-document privacy and the new document supplies the public control. |
+
+A tenth fresh reviewer will review the complete corrected diff before Ready.
 
 ## Known gaps (Harden)
 
@@ -326,5 +346,5 @@ cannot obtain display proof. Raw navigation destinations remain private and
 unchanged; held writes requiring destination proof are refused. The public
 ASCII controls in the URL helper and real consumer fixtures remain available.
 
-Remaining before Ready: complete the ninth fresh review and record final
+Remaining before Ready: complete the tenth fresh review and record final
 local test results.
