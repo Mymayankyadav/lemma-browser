@@ -328,6 +328,24 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         });
     }
 
+    public void testB18AskRetriesTheAnswerSubscription() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            var chat = new Bf1AskFixtures.FakeChat();
+            chat.getFailNextSubscription().set(true);
+            String question = "Which orchid is blue?";
+            getInstrumentation().runOnMainSync(() -> {
+                Bf1AskFixtures.attach(activity, chat);
+                Bf1AskFixtures.edit(activity, question);
+            });
+            assertTrue(tabControl("The attached chat is unavailable.", false, 5_000));
+            clickTabControl("Ask attached chat");
+            assertEquals(question, chat.takeMessage().getPayload().getText());
+            String title = "Fixture reply after reconnecting";
+            chat.answer(new org.lemma.browser.shell.ask.AskSayAnswer("Fixture answer", List.of(), title));
+            assertTrue(tabControl(title, false, 10_000));
+        });
+    }
+
     public void testB18AnswerArrivingInFullscreenAppearsAfterExit() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             enterAddress(activity, CATALOGUE + "b9-media.html");

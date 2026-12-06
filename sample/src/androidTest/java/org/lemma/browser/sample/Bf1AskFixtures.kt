@@ -31,6 +31,7 @@ object Bf1AskFixtures {
         private var receive: ((AskSayAnswer) -> Unit)? = null
         val closed = AtomicInteger()
         val acceptMessages = AtomicBoolean(true)
+        val failNextSubscription = AtomicBoolean(false)
 
         override fun sendOwnerMessage(event: AskOwnerMessage, complete: (Boolean) -> Unit) {
             sent.add(event)
@@ -38,6 +39,7 @@ object Bf1AskFixtures {
         }
 
         override fun observeSay(receive: (AskSayAnswer) -> Unit): AutoCloseable {
+            check(!failNextSubscription.getAndSet(false)) { "Synthetic subscription failure" }
             this.receive = receive
             return AutoCloseable { closed.incrementAndGet() }
         }
