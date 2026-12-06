@@ -452,6 +452,16 @@ test('map destinations with URL-encoded credentials are suppressed', { timeout: 
   assert.equal(data.elements.find(entry => entry.name === 'Submit fixture').form.action, null);
   assert.match(data.elements.find(entry => entry.name === 'Public link').href, /caf%C3%A9$/);
   assert.ok(!JSON.stringify(data).includes(encoded));
+  for (const [name, screened] of [['Sensitive link', null], ['Public link', '/caf%C3%A9']]) {
+    const { ref } = data.elements.find(entry => entry.name === name);
+    const { data: proof } = await browser.evaluate(
+      `call('input-prepare', ${JSON.stringify({ action: 'click', snapshot: data.id, ref })})`, true,
+    );
+    assert.equal(proof.eligible, true);
+    const exact = new URL(proof.destination);
+    assert.equal(exact.pathname, screened ?? '/' + encoded);
+    assert.equal(proof.displayAddress, screened === null ? null : exact.origin + screened);
+  }
 });
 
 test('the trusted request bridge marks known credential values in the assembled fields', { timeout: 30_000 }, async t => {

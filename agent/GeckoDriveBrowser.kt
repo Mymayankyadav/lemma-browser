@@ -715,6 +715,8 @@ class GeckoDriveBrowser(
             readRect(data) ?: return null,
             data.opt("choice") as? String,
             data.optBoolean("downloadTarget"),
+            displayAddress = parseUri(data.opt("displayAddress") as? String),
+            displaySourceOrigin = parseUri(data.opt("displaySource") as? String)?.driveOrigin(),
         )
     }
 
