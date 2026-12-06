@@ -25,5 +25,8 @@ The existing `:sample:assembleDebugAndroidTest` and
 `:sample:connectedDebugAndroidTest` entry points include the separate
 GeckoView guard test APK.
 
-Nothing left in the implementation. The GeckoView device suite is assembled
-and runs in `full-e2e`. Device tests not runnable here (no KVM).
+Nothing left for beta acceptance. B13 and B20 record the Harden follow-ups and
+their reproductions under “Known gaps (Harden)”. [Control triage](https://github.com/Mymayankyadav/lemma-control/blob/89bb5068ae94f4a3c7027b35246facfc66073e76/specs/BF3.md#L61)
+
+The GeckoView device suite is assembled and runs in `full-e2e`. Device tests
+not runnable here (no KVM).
