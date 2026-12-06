@@ -301,6 +301,62 @@ test('framed text needs a proved position inside the embedding viewport', { time
   }
 });
 
+test('framed captions require visible embedding paint throughout a nested frame chain', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body { margin:0; background:white }
+      main { position:relative; width:360px; height:150px }
+      iframe, aside { position:absolute; top:0; left:0; width:340px; border:0 }
+      iframe { height:134px; z-index:2 }
+      aside { height:46px; background:#222; pointer-events:none }
+      </style><main><iframe src="/middle"></iframe><aside hidden></aside></main>
+      <p>Public parent caption</p>`,
+    '/middle': `<!doctype html><style>body { margin:0; background:white }
+      iframe { display:block; width:320px; height:130px; border:0 }</style><iframe src="/caption"></iframe>`,
+    '/caption': `<!doctype html><style>body { margin:0; background:white }
+      h2 { margin:0; height:46px; font:24px/42px sans-serif }
+      button { margin-top:24px }</style><h2 id="caption">Embedded private caption</h2>
+      <button aria-labelledby="caption">Frame fallback</button>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const picture = async () => (await browser.command('Page.captureScreenshot', {
+    format: 'png', clip: { x: 0, y: 0, width: 320, height: 46, scale: 1 },
+  })).data;
+  for (const [mode, visible] of [['ordinary', true], ['inner-filter', false], ['outer-filter', false],
+    ['ancestor-filter', false], ['front-cover', false], ['back-cover', true]]) {
+    await browser.evaluate(`{
+      const mode = ${JSON.stringify(mode)};
+      const main = document.querySelector('main');
+      const frame = main.querySelector('iframe');
+      const cover = main.querySelector('aside');
+      frame.contentDocument.querySelector('iframe').style.filter = mode === 'inner-filter' ? 'opacity(0)' : '';
+      frame.style.filter = mode === 'outer-filter' ? 'opacity(0)' : '';
+      main.style.filter = mode === 'ancestor-filter' ? 'opacity(0)' : '';
+      cover.hidden = !mode.endsWith('cover');
+      cover.style.zIndex = mode === 'front-cover' ? '3' : '1';
+    }`);
+    const toggle = value => browser.evaluate(`
+      document.querySelector('iframe').contentDocument.querySelector('iframe').contentDocument
+        .getElementById('caption').style.visibility = ${JSON.stringify(value)}
+    `);
+    const rendered = await picture();
+    await toggle('hidden');
+    assert.equal(rendered !== await picture(), visible, mode + ': caption changes actual composited pixels');
+    await toggle('');
+    for (const scope of ['viewport', 'page']) {
+      const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+      if (visible) {
+        assert.ok(map.elements.some(entry => entry.name === 'Public parent caption'));
+        assert.equal(map.elements.find(entry => entry.role === 'heading').name, 'Embedded private caption');
+        assert.equal(map.elements.find(entry => entry.role === 'button').name, 'Embedded private caption');
+      } else {
+        assert.doesNotMatch(JSON.stringify(map.elements), /Embedded private caption/, mode);
+        if (mode === 'front-cover') assert.equal(map.elements.find(entry => entry.role === 'button').name, 'Frame fallback');
+      }
+    }
+  }
+});
+
 test('paint containment and viewport overflow exclude unreachable DOM text without losing an inner scroller',
   { timeout: 30_000 }, async t => {
     const browser = await fixtureBrowser(t, {
@@ -515,6 +571,78 @@ test('credential discovery includes hidden subtrees and outlasts the visible tra
   assert.equal(exhausted.ok, false);
 });
 
+async function screenshotHasRed(browser, clip) {
+  const { data } = await browser.command('Page.captureScreenshot', { format: 'png', clip });
+  return browser.evaluate(`(async () => {
+    const image = new Image();
+    image.src = 'data:image/png;base64,${data}';
+    await image.decode();
+    const context = new OffscreenCanvas(image.width, image.height).getContext('2d');
+    context.drawImage(image, 0, 0);
+    const pixels = context.getImageData(0, 0, image.width, image.height).data;
+    return pixels.some((channel, index) => index % 4 === 0 && channel > 230 &&
+      pixels[index + 1] < 20 && pixels[index + 2] < 20);
+  })()`);
+}
+
+test('screenshots mask a private skipped element’s painted shell without traversing its contents', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body { margin:0; background:white }
+      #private { position:absolute; left:120px; top:64px; width:100px; height:56px; background:#f00;
+        border:6px solid #f00; content-visibility:hidden }
+      #private::before { content:'Skipped generated value'; color:#f00; text-shadow:180px 0 #f00 }
+      #skipped { position:fixed; left:460px; top:85px; width:36px; height:36px; background:#f00 }
+      </style><div id="private" contenteditable><div id="skipped">Skipped fixture value</div></div>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const [left, top, right, bottom] = await browser.evaluate(`(() => {
+    const box = document.getElementById('private').getBoundingClientRect();
+    return [box.left, box.top, box.right, box.bottom];
+  })()`);
+  assert.equal(await screenshotHasRed(browser), true, 'private paint remains on the skipped outer box');
+  const proof = await browser.evaluate('lemmaPageCapture.begin()', true);
+  assert.ok(proof);
+  assert.deepEqual(proof.rectangles.slice(0, -1), [[left, top, right, bottom]]);
+  assert.equal(await screenshotHasRed(browser), false);
+  assert.equal(await browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(proof.id)})`, true), true);
+  assert.equal(await screenshotHasRed(browser), true);
+});
+
+test('border image outsets cannot carry private pixels into a screenshot or approval crop', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body { margin:0; background:white }
+      #edge { position:fixed; left:170px; top:180px; width:64px; height:32px; box-sizing:border-box; z-index:5;
+        border:8px solid transparent; border-image:linear-gradient(#f00, #f00) 1 / 8px / 90px }
+      #target { position:fixed; left:60px; top:60px; width:300px; height:100px; box-sizing:border-box; z-index:1;
+        background:white; color:black }
+      </style><div id="edge" contenteditable></div><button id="target">Review fixture</button>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const targetClip = { x: 60, y: 60, width: 300, height: 100, scale: 1 };
+  assert.equal(await screenshotHasRed(browser, targetClip), true, 'the private border image extends into a disjoint crop');
+  assert.equal(await browser.evaluate('lemmaPageCapture.begin()', true), null);
+  const map = await browser.evaluate("readData({scope:'viewport'})", true);
+  const target = map.elements.find(e => e.role === 'button');
+  assert.ok(target);
+  const crop = { ref: target.ref, snapshot: map.id, rect: [60, 60, 360, 160] };
+  const begin = () => browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true);
+  const proof = await begin();
+  assert.ok(proof);
+  assert.deepEqual(proof.clip, crop.rect);
+  assert.equal(await browser.evaluate("getComputedStyle(document.getElementById('edge')).borderImageSource"), 'none');
+  assert.equal(await screenshotHasRed(browser, targetClip), false);
+  assert.equal(await browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(proof.id)})`, true), true);
+  assert.equal(await screenshotHasRed(browser, targetClip), true, 'ending capture restores page paint');
+  await browser.evaluate(`{
+    const edge = document.getElementById('edge');
+    edge.style.setProperty('border-image-source', 'linear-gradient(#f00, #f00)', 'important');
+    edge.style.setProperty('border-image-outset', '90px', 'important');
+  }`);
+  assert.equal(await begin(), null, 'the crop is refused when private extent cannot be neutralized');
+});
+
 test('formatting pseudo shadows cannot carry credentials beyond screenshot covers', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><style>
@@ -526,21 +654,7 @@ test('formatting pseudo shadows cannot carry credentials beyond screenshot cover
       <p id="echo">FixtureShadow</p><button id="target">Review fixture</button><style id="formatting"></style>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
-  const redInCrop = async () => {
-    const { data } = await browser.command('Page.captureScreenshot', {
-      format:'png', clip:{ x:220, y:80, width:400, height:100, scale:1 },
-    });
-    return browser.evaluate(`(async () => {
-      const image = new Image();
-      image.src = 'data:image/png;base64,${data}';
-      await image.decode();
-      const context = new OffscreenCanvas(image.width, image.height).getContext('2d');
-      context.drawImage(image, 0, 0);
-      const pixels = context.getImageData(0, 0, image.width, image.height).data;
-      return pixels.some((channel, index) => index % 4 === 0 && channel > 230 &&
-        pixels[index + 1] < 20 && pixels[index + 2] < 20);
-    })()`);
-  };
+  const redInCrop = () => screenshotHasRed(browser, { x: 220, y: 80, width: 400, height: 100, scale: 1 });
   for (const pseudo of ['::first-line', '::first-letter']) {
     await browser.evaluate(`document.querySelector('#formatting').textContent =
       '#echo${pseudo} { text-shadow:220px 80px rgb(255,0,0) }'`);
@@ -1198,9 +1312,10 @@ test('held screening returns the source status with credential masks after mappe
     [secret, 'ordinary value', 'form'], ['quantity', '2', 'number'],
     ['fixture[0000-0000-0000-0000]', 'paper', 'form'], ['copy', '"0000 0000 0000 0000"', 'string'],
     ['shelf-123456', 'fiction', 'form'], ['location', await browser.evaluate('location.hostname'), 'form']];
-  const inspect = (key, sender = { id: 'fixture-extension' }) => browser.evaluate(
-    `inspectHeld({type:'lemma-mask-held', token:${JSON.stringify(key)}, url:'http://127.0.0.2:9876/submit',
-      fields:${JSON.stringify(fields)}}, ${JSON.stringify(sender)})`, true,
+  const page = await browser.evaluate('location.href');
+  const inspect = (key, sender = { id: 'fixture-extension' }, changes = {}) => browser.evaluate(
+    `inspectHeld(${JSON.stringify({ type: 'lemma-mask-held', token: key, page, requestId: 'fixture-request',
+      phase: 'preview', url: 'http://127.0.0.2:9876/submit', fields, ...changes })}, ${JSON.stringify(sender)})`, true,
   );
   assert.equal(await inspect(token), undefined);
   await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', x, y, clickCount: 1 });
@@ -1209,9 +1324,15 @@ test('held screening returns the source status with credential masks after mappe
   await browser.evaluate('disconnectMapper()', true);
   assert.equal(await inspect('stale-token'), undefined);
   assert.equal(await inspect(token, { id: 'fixture-extension', tab: { id: 17 } }), undefined);
-  assert.deepEqual(await inspect(token), { sourceVisible: false, masks: [[false, true], [false, true], [true, false],
-    [false, false], [true, false], [false, true], [false, false], [false, true]] });
+  const proof = { requestId: 'fixture-request', phase: 'preview', sourceVisible: false, masks: [[false, true], [false, true],
+    [true, false], [false, false], [true, false], [false, true], [false, false], [false, true]] };
+  assert.deepEqual(await inspect(token), proof);
   assert.equal(await inspect(token), undefined);
+  await browser.evaluate(`document.getElementById('source').value = 'Unrelated source';
+    document.getElementById('changed').remove()`);
+  assert.equal(await inspect(token, undefined, { phase: 'release', fields: fields.slice(1) }), undefined);
+  assert.deepEqual(await inspect(token, undefined, { phase: 'release' }), { ...proof, phase: 'release' });
+  assert.equal(await inspect(token, undefined, { phase: 'release' }), undefined);
 });
 
 test('map labels and ordinary inline text share the correct privacy boundaries', { timeout: 30_000 }, async t => {
@@ -1333,6 +1454,32 @@ test('a solid HTML body paints the canvas only when the root propagates it', { t
   }
 });
 
+async function ownedRequestFixture(t, browser) {
+  const events = {};
+  const hook = name => ({ addListener(callback) { events[name] = callback; } });
+  const messages = [];
+  let resolvePreview;
+  const preview = new Promise(resolve => { resolvePreview = resolve; });
+  const port = {
+    onMessage: hook('reply'), onDisconnect: hook('disconnect'),
+    postMessage(message) {
+      messages.push(message);
+      if (message.type === 'held') resolvePreview(message);
+    },
+    disconnect() { events.disconnect?.(); },
+  };
+  const api = {
+    runtime: { onMessage: hook('arm'), connectNative: () => port },
+    tabs: { sendMessage: (_tab, message) => browser.evaluate(
+      `inspectHeld(${JSON.stringify(message)}, {id:'fixture-extension'})`, true) },
+    webRequest: { onBeforeRequest: hook('before'), onBeforeSendHeaders: hook('headers'), onBeforeRedirect: hook('redirect'),
+      onHeadersReceived: hook('response'), onCompleted: hook('completed'), onErrorOccurred: hook('error') },
+  };
+  new Function('browser', await readFile(new URL('owned-request.js', assetRoot), 'utf8'))(api);
+  t.after(() => port.disconnect());
+  return { events, preview, messages };
+}
+
 test('every selected credential value is masked in map echoes and refused in held fields', { timeout: 30_000 }, async t => {
   const first = 'FixtureSelectedAlpha';
   const second = 'FixtureSelectedBeta';
@@ -1368,24 +1515,7 @@ test('every selected credential value is masked in map echoes and refused in hel
 
   // Drive the shipped hold and screening scripts on the actual Chromium page.
   // The browser extension ports here stand in for Gecko's native messaging.
-  const events = {};
-  const hook = name => ({ addListener(callback) { events[name] = callback; } });
-  let resolvePreview;
-  const preview = new Promise(resolve => { resolvePreview = resolve; });
-  const port = {
-    onMessage: hook('reply'), onDisconnect: hook('disconnect'),
-    postMessage(message) { if (message.type === 'held') resolvePreview(message); },
-    disconnect() { events.disconnect?.(); },
-  };
-  const api = {
-    runtime: { onMessage: hook('arm'), connectNative: () => port },
-    tabs: { sendMessage: (_tab, message) => browser.evaluate(
-      `inspectHeld(${JSON.stringify(message)}, {id:'fixture-extension'})`, true) },
-    webRequest: { onBeforeRequest: hook('before'), onBeforeSendHeaders: hook('headers'), onBeforeRedirect: hook('redirect'),
-      onHeadersReceived: hook('response'), onCompleted: hook('completed'), onErrorOccurred: hook('error') },
-  };
-  new Function('browser', await readFile(new URL('owned-request.js', assetRoot), 'utf8'))(api);
-  t.after(() => port.disconnect());
+  const { events, preview } = await ownedRequestFixture(t, browser);
   const page = await browser.evaluate('location.href');
   const endpoint = new URL('/submit', page).href;
   const token = '33333333-3333-4333-8333-333333333333';
@@ -1424,4 +1554,92 @@ test('every selected credential value is masked in map echoes and refused in hel
     }
   `);
   assert.equal((await native('read', { scope: 'page' })).ok, false);
+});
+
+test('release screens the live document after preview and only the unchanged write reaches the server', { timeout: 30_000 }, async t => {
+  const value = 'FixtureCatalogueReference';
+  const body = JSON.stringify({ note: value });
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><input id="earlier" type="password" value="UnrelatedFixture" hidden>
+      <input id="reference" type="hidden" value="${value}"><button>Send fixture request</button><script>
+      document.querySelector('button').addEventListener('click', () => {
+        void fetch('/submit', {method:'POST', headers:{'Content-Type':'application/json'}, body:${JSON.stringify(body)}})
+          .catch(() => {});
+      });</script>`,
+    '/submit': 'Fixture confirmation',
+  }, [mockPort, ...scripts]);
+  await browser.command('Network.enable');
+  const native = (operation, options) => browser.evaluate(`callAsync(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true);
+  const changes = [
+    `document.getElementById('earlier').value = ${JSON.stringify(value)}`,
+    "document.getElementById('reference').autocomplete = 'one-time-code'",
+    `(() => {
+      const originalDocument = document;
+      const root = document.documentElement;
+      document.open();
+      document.write('<!doctype html><p>Replacement document</p>');
+      document.close();
+      document.replaceChild(root, document.documentElement);
+      return document === originalDocument && document.documentElement === root;
+    })()`,
+    null,
+  ];
+  for (const [index, change] of changes.entries()) {
+    await browser.load('/');
+    const page = await browser.evaluate('location.href');
+    const endpoint = new URL('/submit', page).href;
+    await browser.command('Fetch.enable', { patterns: [{ urlPattern: endpoint, requestStage: 'Request' }] });
+    const { events, preview, messages } = await ownedRequestFixture(t, browser);
+    const token = `44444444-4444-4444-8444-44444444444${index}`;
+    const sender = { tab: { id: 17 }, frameId: 0, url: page };
+    const armed = events.arm({ type: 'lemma-hold-request', page, token }, sender);
+    events.reply({ type: 'bound', endpoint, method: 'POST', form: false });
+    assert.equal(await armed, true);
+    assert.equal((await native('hold-request', { token })).data, true);
+
+    const { data: map } = await native('read', { scope: 'page' });
+    const { ref } = map.elements.find(element => element.name === 'Send fixture request');
+    const { data: { ticket } } = await native('input-prepare', { action: 'click', snapshot: map.id, ref });
+    const { data: { rect: [left, top, right, bottom] } } = await native('input-validate', { ticket, requestClick: true });
+    const point = { button: 'left', clickCount: 1, x: (left + right) / 2, y: (top + bottom) / 2 };
+    const paused = browser.event('Fetch.requestPaused');
+    events.reply({ type: 'dispatch' });
+    for (const type of ['mousePressed', 'mouseReleased']) await browser.command('Input.dispatchMouseEvent', { ...point, type });
+    const click = await browser.evaluate('requestClick', true);
+    events.arm(click, sender);
+    const intercepted = await paused;
+    assert.equal(intercepted.request.postData, body);
+    const details = { tabId: 17, frameId: 0, type: 'xmlhttprequest', originUrl: page, requestId: intercepted.requestId,
+      method: intercepted.request.method, url: intercepted.request.url, timeStamp: Math.floor(click.time) + 1,
+      requestHeaders: Object.entries(intercepted.request.headers).map(([name, value]) => ({ name, value })),
+      requestBody: { raw: [{ bytes: new TextEncoder().encode(intercepted.request.postData).buffer }] },
+    };
+    assert.equal(events.before(details), undefined);
+    const held = events.headers(details);
+    assert.deepEqual((await preview).fields, [['note', JSON.stringify(value), 'string']]);
+    if (change) {
+      const changed = await browser.evaluate(change);
+      if (index === 2) assert.equal(changed, true);
+    }
+    events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+    assert.deepEqual(await held, { cancel: Boolean(change) });
+
+    if (change) {
+      await browser.command('Fetch.failRequest', { requestId: intercepted.requestId, errorReason: 'Aborted' });
+      assert.ok(!messages.some(message => ['release-screened', 'delivered'].includes(message.type)));
+    } else {
+      const responseReceived = browser.event('Network.responseReceived');
+      await browser.command('Fetch.continueRequest', { requestId: intercepted.requestId });
+      const { response } = await responseReceived;
+      assert.equal(response.url, endpoint);
+      assert.equal(response.status, 200);
+      events.response({ ...details, statusCode: response.status });
+      assert.deepEqual(messages.slice(-2), [
+        { type: 'release-screened', requestId: details.requestId, sourceVisible: true },
+        { type: 'delivered', requestId: details.requestId },
+      ]);
+    }
+    assert.equal(browser.requests.filter(path => path === '/submit').length, change ? 0 : 1);
+    await browser.command('Fetch.disable');
+  }
 });

@@ -26,6 +26,7 @@ data class PageRead(
 
 /** The JSON is untrusted page data. The optional bitmap contains only the redacted thumbnail. */
 data class MappedPage(val data: JSONObject, val screenshot: Bitmap? = null) {
+    internal var snapshotProof: PageMapper.SnapshotProof? = null
     internal var sourceProof: DisplayOriginProof? = null
     internal fun displayOrigin(page: URI): String? = sourceProof?.origin?.takeIf { it == page.screenedDriveOrigin() }
     internal fun tabLabel(page: URI): String {
@@ -50,6 +51,9 @@ class PageMapper(
     private val allowsDocument: (URI) -> Boolean,
     private val currentDocument: (() -> URI?)? = null,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
+    internal class SnapshotProof(val snapshot: String, val document: String, val epoch: Long, val mapper: Any)
+    internal class ReadPublication(val snapshot: SnapshotProof, val sourceProof: DisplayOriginProof?)
+
     companion object {
         private const val EXTENSION_ID = "page-map@lemma.invalid"
         private const val NATIVE_APP = "lemma.page_map"
@@ -67,6 +71,7 @@ class PageMapper(
     private val handler = Handler(Looper.getMainLooper())
     private val pending = mutableMapOf<Int, Pending>()
     private val editorInvalidations = mutableMapOf<Int, () -> Unit>()
+    private val mapperIdentity = Any()
     private var sequence = 0
     private var port: WebExtension.Port? = null
     private var closed = false
@@ -83,16 +88,37 @@ class PageMapper(
 
     fun read(request: PageRead = PageRead(), view: GeckoView? = null): CompletableFuture<MappedPage> {
         val active = port ?: return failed("No active page map")
+        val epoch = documentEpoch
         val options = JSONObject().put("scope", request.scope.wireName)
             .put("element", request.element).put("snapshot", request.snapshot).put("sinceLast", request.sinceLast)
         return send(active, "read", options).whenComplete { _, failure ->
             if (failure != null && port === active) updateOrigin(null)
         }.thenCompose { reply ->
             val data = reply.getJSONObject("data")
-            val proof = updateOrigin(URI(reply.getString("document")).screenedDriveOrigin(data.optBoolean("originVisible")))
-            fun mapped(bitmap: Bitmap?) = MappedPage(data, bitmap).also { it.sourceProof = proof }
+            val document = reply.getString("document")
+            val proof = SnapshotProof(data.getString("id"), document, epoch, mapperIdentity)
+            updateOrigin(URI(document).screenedDriveOrigin(data.opt("originVisible") == true))
+            fun mapped(bitmap: Bitmap?) = MappedPage(data, bitmap).also { it.snapshotProof = proof }
             if (!request.screenshot || view == null) CompletableFuture.completedFuture(mapped(null))
-            else capture(active, view).thenApply(::mapped)
+            else capture(active, view, JSONObject().put("readSnapshot", proof.snapshot)).thenApply(::mapped)
+        }
+    }
+
+    internal fun validateRead(page: MappedPage): CompletableFuture<ReadPublication?> {
+        val active = port ?: return CompletableFuture.completedFuture(null)
+        val proof = page.snapshotProof ?: return CompletableFuture.completedFuture(null)
+        if (proof.mapper !== mapperIdentity || proof.epoch != documentEpoch || page.data.opt("id") != proof.snapshot) {
+            return CompletableFuture.completedFuture(null)
+        }
+        return send(active, "read-validate", JSONObject().put("snapshot", proof.snapshot)).handle { reply, failure ->
+            val data = reply?.optJSONObject("data")
+            val visible = data?.opt("originVisible") as? Boolean
+            if (failure != null || port !== active || proof.epoch != documentEpoch || reply?.opt("document") != proof.document ||
+                data?.opt("snapshot") != proof.snapshot || visible == null || page.data.opt("originVisible") != visible
+            ) {
+                if (port === active) updateOrigin(null)
+                null
+            } else ReadPublication(proof, updateOrigin(URI(proof.document).screenedDriveOrigin(visible)))
         }
     }
 

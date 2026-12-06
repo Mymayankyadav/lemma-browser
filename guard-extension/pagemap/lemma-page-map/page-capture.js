@@ -16,7 +16,7 @@ const lemmaPageCapture = (() => {
 
   function stable(token) {
     return active === token && token.overlay.isConnected &&
-      JSON.stringify(lemmaPageMap.screenshotMask(token.crop)) === token.plan;
+      JSON.stringify(lemmaPageMap.screenshotMask(token.crop, token.readSnapshot)) === token.plan;
   }
 
   function prepareCropStyles() {
@@ -24,7 +24,8 @@ const lemmaPageCapture = (() => {
     // content's layout. The frame check rejects any remaining uncontrolled ink.
     const rules = `*::before, *::after, *::marker { visibility:hidden!important }
       *, *::first-line, *::first-letter {text-shadow:none!important;filter:none!important;box-shadow:none!important;
-         outline-style:none!important;-webkit-text-stroke-width:0!important;-webkit-box-reflect:none!important}`;
+         outline-style:none!important;-webkit-text-stroke-width:0!important;-webkit-box-reflect:none!important;
+         border-image-source:none!important;border-image-outset:0!important}`;
     const styles = [];
     const roots = [document];
     while (roots.length) {
@@ -44,10 +45,10 @@ const lemmaPageCapture = (() => {
     return styles;
   }
 
-  async function begin(crop) {
+  async function begin(crop, readSnapshot) {
     clear();
     const styles = crop ? prepareCropStyles() : [];
-    const plan = lemmaPageMap.screenshotMask(crop);
+    const plan = lemmaPageMap.screenshotMask(crop, readSnapshot);
     if (!plan || plan.rectangles.length > 1023) {
       styles.forEach(style => style.remove());
       return null;
@@ -81,7 +82,8 @@ const lemmaPageCapture = (() => {
     document.documentElement.append(overlay);
     const observer = new MutationObserver(clear);
     const listeners = new AbortController();
-    const token = { id, overlay, observer, listeners, crop, styles, plan: JSON.stringify(plan), deadline: setTimeout(clear, 2_000) };
+    const token = { id, overlay, observer, listeners, crop, readSnapshot, styles, plan: JSON.stringify(plan),
+      deadline: setTimeout(clear, 2_000) };
     active = token;
     const observe = root => {
       observer.observe(root, { attributes: true, childList: true, characterData: true, subtree: true });

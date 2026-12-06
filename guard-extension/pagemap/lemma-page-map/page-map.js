@@ -32,6 +32,8 @@ const lemmaPageMap = (() => {
   let colorContext;
   let backdropProbes;
   let visibleFaces;
+  let readSecrets = new Set();
+  let credentialRevision = 0;
   let sequence = 0;
   let refSequence = 0;
 
@@ -75,12 +77,15 @@ const lemmaPageMap = (() => {
   function hiddenAncestry(node, pixels = false) {
     for (let element = node, parent; element; element = parent) {
       parent = parentOf(element);
-      if (isHidden(element, pixels) || collapsed(parent) && disclosureSummary(parent) !== element) return true;
+      if (isHidden(element, pixels, pixels && element === node) ||
+          collapsed(parent) && disclosureSummary(parent) !== element) return true;
     }
     return false;
   }
 
   function children(element, pixels = false) {
+    // The shell of a skipped box can paint its background and border.
+    if (pixels && pagePrivacy.ownerDocument(element).defaultView.getComputedStyle(element).contentVisibility === 'hidden') return [];
     if (collapsed(element)) {
       const summary = disclosureSummary(element);
       return summary ? [summary] : [];
@@ -123,7 +128,7 @@ const lemmaPageMap = (() => {
       }
       if (node.nodeType !== Node.ELEMENT_NODE) continue;
       const sensitive = pagePrivacy.sensitive(node);
-      if (isHidden(node, pixels)) {
+      if (isHidden(node, pixels, pixels)) {
         if (!node.matches('script, style, template, noscript, head') && node.firstChild) hiddenTextRemoved++;
         continue;
       }
@@ -421,9 +426,8 @@ const lemmaPageMap = (() => {
       // Borders and outlines paint even on transparent boxes. Keep the bands
       // separate so an ancestor's ordinary edge does not hide its own content.
       const edges = [style.borderLeftWidth, style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth].map(parseFloat);
-      if (style.borderImageSource !== 'none' || style.columnRuleStyle && style.columnRuleStyle !== 'none') {
-        const outset = style.borderImageSource !== 'none' && !/^0(?:px)?(?: 0(?:px)?)*$/.test(style.borderImageOutset);
-        boxes.push({ node, rect: outset ? clip : painted, decoration: true });
+      if (hasBorderImage(style) || style.columnRuleStyle && style.columnRuleStyle !== 'none') {
+        boxes.push({ node, rect: borderImageOutsetsBox(style) ? clip : painted, decoration: true });
       } else if (edges.some(Boolean)) {
         const hole = !unknown && node.getClientRects().length === 1 && innerBorderBox(style, rect);
         boxes.push({ node, rect: painted, hole, decoration: true });
@@ -473,9 +477,17 @@ const lemmaPageMap = (() => {
       Boolean(style.zoom && !['normal', '1'].includes(style.zoom)) || style.willChange !== 'auto';
   }
 
+  function hasBorderImage(style) {
+    return Boolean(style.borderImageSource && style.borderImageSource !== 'none');
+  }
+
+  function borderImageOutsetsBox(style) {
+    return hasBorderImage(style) && !/^0(?:px)?(?: 0(?:px)?){0,3}$/.test(style.borderImageOutset);
+  }
+
   function paintsEmptyBox(style) {
     return style.display === 'list-item' || style.backgroundImage !== 'none' || paintColor(style.backgroundColor)?.alpha !== 0 ||
-      style.borderImageSource !== 'none' || style.outlineStyle !== 'none' || uncertainPaint(style) ||
+      hasBorderImage(style) || style.outlineStyle !== 'none' || uncertainPaint(style) ||
       [style.borderLeftWidth, style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth].some(value => parseFloat(value) > 0);
   }
 
@@ -730,7 +742,57 @@ const lemmaPageMap = (() => {
       const projection = frameProjection(node, false);
       if (!projection) return null;
       footprint = projectFrameRect(footprint, projection);
+      if (!framePaintVisible(node, footprint)) return null;
       rect = projectFrameRect(rect, projection);
+    }
+    return null;
+  }
+
+  function framePaintVisible(frame, area) {
+    const doc = pagePrivacy.ownerDocument(frame);
+    const win = doc.defaultView;
+    for (let node = frame; node; node = parentOf(node)) {
+      const style = win.getComputedStyle(node);
+      if (style.visibility !== 'visible' || uncertainPaint(style) || Number(style.zIndex) < 0) return false;
+    }
+    // An opaque child backdrop still reaches the viewer through the embedding
+    // document's compositing and stacking contexts.
+    const layers = paintNear(frame, area, doc);
+    return Boolean(layers?.every(layer => fixedPaintOutsideViewport(layer, win) || siblingPaintBehindFrame(frame, layer, win)));
+  }
+
+  function fixedPaintOutsideViewport(layer, win) {
+    if (!layer.rect || layer.unknown || layer.generated || layer.decoration ||
+        win.getComputedStyle(layer.node).position !== 'fixed') return false;
+    for (let node = parentOf(layer.node); node; node = parentOf(node)) {
+      const style = win.getComputedStyle(node);
+      if (uncertainPaint(style) || style.contain !== 'none' || style.containerType !== 'normal' ||
+          style.contentVisibility !== 'visible') return false;
+    }
+    // A viewport-fixed surface beyond the layout viewport cannot cover a
+    // reachable page region when the user scrolls to it.
+    return !intersect(layer.rect, [0, 0, win.innerWidth, win.innerHeight]);
+  }
+
+  function siblingPaintBehindFrame(frame, layer, win) {
+    const other = layer.node;
+    const parent = frame.parentElement;
+    if (!parent || other === frame || other.parentElement !== parent || pagePrivacy.shadowTree(parent) ||
+        layer.generated || other.matches(':modal, :popover-open, :fullscreen')) return false;
+    const style = win.getComputedStyle(frame);
+    const otherStyle = win.getComputedStyle(other);
+    const frameLevel = positionedStackLevel(style);
+    const otherLevel = positionedStackLevel(otherStyle);
+    if (frameLevel === null || otherLevel === null || otherStyle.overlay === 'auto') return false;
+    if (frameLevel !== otherLevel) return frameLevel > otherLevel;
+    return ['block', 'flow-root'].includes(win.getComputedStyle(parent).display) && style.order === '0' && otherStyle.order === '0' &&
+      Boolean(other.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }
+
+  function positionedStackLevel(style) {
+    if (['fixed', 'sticky'].includes(style.position) ||
+        ['relative', 'absolute'].includes(style.position) && style.zIndex !== 'auto') {
+      return style.zIndex === 'auto' ? 0 : Number(style.zIndex);
     }
     return null;
   }
@@ -896,7 +958,7 @@ const lemmaPageMap = (() => {
     if (hiddenAncestry(element, pixels)) return '';
     const frames = pixels ? [] : embeddingFrames(element);
     if (!frames) return '';
-    const stack = [{ siblings: children(element)[Symbol.iterator](), space: false }];
+    const stack = [{ siblings: children(element, pixels)[Symbol.iterator](), space: false }];
     const parts = [];
     let inspected = 0;
     let remaining = 8192;
@@ -929,7 +991,7 @@ const lemmaPageMap = (() => {
       const display = pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node).display;
       const space = display !== 'contents' && !display.startsWith('inline') && node.localName !== 'slot';
       if (space) parts.push(' ');
-      stack.push({ siblings: children(node)[Symbol.iterator](), space });
+      stack.push({ siblings: children(node, pixels)[Symbol.iterator](), space });
     }
     return parts.join('');
   }
@@ -1222,7 +1284,8 @@ const lemmaPageMap = (() => {
     }
     const serialized = new Map(map.elements.map(entry => [entry.ref, JSON.stringify(entry)]));
     const baseline = snapshots.get(sinceLast);
-    snapshots.set(map.id, { scope, element: map.element, serialized, targets });
+    snapshots.set(map.id, { scope, element: map.element, serialized, targets,
+      root: document.documentElement, url: location.href, credentialRevision: readCredentialRevision(secrets) });
     if (snapshots.size > MAX_SNAPSHOTS) snapshots.delete(snapshots.keys().next().value);
     if (baseline?.scope === scope && baseline.element === map.element) {
       const delta = {
@@ -1233,6 +1296,30 @@ const lemmaPageMap = (() => {
       if (tokens(JSON.stringify(delta)) <= MAX_TOKENS) return delta;
     }
     return map;
+  }
+
+  function readCredentialRevision(secrets) {
+    // Retain only the current bounded set in the isolated document. Every earlier read
+    // loses its publication proof when a different credential set is observed.
+    if (readSecrets.size !== secrets.length || secrets.some(secret => !readSecrets.has(secret))) {
+      readSecrets = new Set(secrets);
+      credentialRevision++;
+    }
+    return credentialRevision;
+  }
+
+  function matchesReadSnapshot(snapshot, secrets) {
+    const previous = snapshots.get(snapshot);
+    return previous && previous.root === document.documentElement && previous.url === location.href &&
+      secrets && previous.credentialRevision === readCredentialRevision(secrets) &&
+      document.lemmaInputBoundary?.captures() === true;
+  }
+
+  function validateRead(snapshot) {
+    if (!snapshots.has(snapshot)) return null;
+    const secrets = redactionSecrets();
+    if (!matchesReadSnapshot(snapshot, secrets)) return null;
+    return { snapshot, originVisible: Boolean(pagePrivacy.safeUrl(location.origin, null, secrets)) };
   }
 
   function liveNames(secrets) {
@@ -1259,7 +1346,7 @@ const lemmaPageMap = (() => {
       const style = owner.getComputedStyle(node, kind);
       if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
       if (style.content && !['none', 'normal'].includes(style.content) &&
-          (includingEmptyBoxes || !emptyGeneratedContent(style) || style.backgroundImage !== 'none') ||
+          (includingEmptyBoxes || !emptyGeneratedContent(style) || style.backgroundImage !== 'none' || hasBorderImage(style)) ||
           kind === '::marker' && (style.listStyleImage !== 'none' && style.listStyleImage ||
           /^["']/.test(style.listStyleType))) yield { kind, style };
     }
@@ -1299,10 +1386,10 @@ const lemmaPageMap = (() => {
       /^(?:(?:content|padding|border)-box(?: 0px)?|0px)$/.test(style.overflowClipMargin || '0px');
   }
 
-  function screenshotMask(crop) {
+  function screenshotMask(crop, readSnapshot) {
     if (!pagePrivacy.canInspectShadows()) return null;
     const secrets = redactionSecrets();
-    if (!secrets) return null;
+    if (!secrets || readSnapshot !== undefined && !matchesReadSnapshot(readSnapshot, secrets)) return null;
     const { nodes, limited } = scan(document.documentElement, [], MAX_INSPECTED, true);
     if (limited) return null;
     const view = viewport();
@@ -1319,13 +1406,14 @@ const lemmaPageMap = (() => {
     const extendsInk = style => ['textShadow', 'filter', 'boxShadow', 'webkitBoxReflect']
       .some(key => style[key] && style[key] !== 'none') ||
       style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) > 0 ||
-      Number.parseFloat(style.webkitTextStrokeWidth) > 0;
+      Number.parseFloat(style.webkitTextStrokeWidth) > 0 || borderImageOutsetsBox(style);
     const unboundedInk = start => {
       for (let element = start; element; element = parentOf(element)) {
         if (!inkEffects.has(element)) {
           const win = pagePrivacy.ownerDocument(element).defaultView;
-          inkEffects.set(element, [null, '::first-line', '::first-letter']
-            .some(pseudo => extendsInk(win.getComputedStyle(element, pseudo))));
+          const style = win.getComputedStyle(element);
+          inkEffects.set(element, extendsInk(style) || style.contentVisibility !== 'hidden' &&
+            ['::first-line', '::first-letter'].some(pseudo => extendsInk(win.getComputedStyle(element, pseudo))));
         }
         if (inkEffects.get(element)) return true;
       }
@@ -1359,15 +1447,15 @@ const lemmaPageMap = (() => {
     }
     for (const { node, frames, role, sensitive, privateInk } of nodes) {
       const text = node.nodeType === Node.TEXT_NODE;
-      if (!text && hasGeneratedInk(node) &&
+      const paint = !text && pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node);
+      if (paint && paint.contentVisibility !== 'hidden' && hasGeneratedInk(node) &&
           (unboundedInk(node) || !paintContainedOutsideCrop(node, frames, clip, view))) return null;
-      const background = !text && pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node).backgroundImage;
       const needsMask = privateInk || (text
         ? runs.byNode.get(node)?.masked
         : sensitive || pagePrivacy.editable(node) ||
           node.matches('iframe, img, svg, canvas, video, object, embed, input[type="image" i]') ||
           node.localName.includes('-') || !node.shadowRoot && Boolean(pagePrivacy.shadowTree(node)) ||
-          /url\(|image-set\(/i.test(background) || labelRedacts(node, role, secrets, runs));
+          hasBorderImage(paint) || /url\(|image-set\(/i.test(paint.backgroundImage) || labelRedacts(node, role, secrets, runs));
       if (!needsMask) continue;
       // Layout bounds cannot prove coverage of CSS ink extending beyond the box.
       if (unboundedInk(text ? parentOf(node) : node) || frames.some(unboundedInk)) return null;
@@ -1380,7 +1468,9 @@ const lemmaPageMap = (() => {
 
   function retire() {
     snapshots.clear();
+    readSecrets.clear();
   }
 
-  return { read, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, liveNames, redactionSecrets, parentOf, retire };
+  return { read, validateRead, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, liveNames,
+    redactionSecrets, parentOf, retire };
 })();
