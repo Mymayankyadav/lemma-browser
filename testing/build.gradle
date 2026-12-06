@@ -20,6 +20,10 @@ sourceSets {
         compileClasspath += main.output
         runtimeClasspath += main.output
     }
+    guardFixtureTest {
+        kotlin.srcDir(rootProject.file('guard-extension/guard/src/androidTest/kotlin/org/lemma/browser/guard/fixture'))
+        kotlin.srcDir('guard/kotlin')
+    }
     recipeTest {
         kotlin.srcDir(rootProject.file('guard-extension/guard/src/policy/kotlin'))
         kotlin.srcDir(rootProject.file('lookups/src/recipes/kotlin'))
@@ -72,6 +76,14 @@ def networkGuardTest = tasks.register('networkGuardTest', Exec) {
     timeout.set(browserFixtureTimeout)
 }
 
+def guardLoopbackFixtureTest = tasks.register('guardLoopbackFixtureTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks the Android guard fixture against idle and incomplete connections on the JVM.'
+    classpath = sourceSets.guardFixtureTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.guard.fixture.LoopbackFixtureCheck')
+    timeout.set(Duration.ofSeconds(20))
+}
+
 def lookupGuardTest = tasks.register('lookupGuardTest', Exec) {
     group = 'verification'
     description = 'Checks the GET-only listener and closed lookup schema.'
@@ -97,5 +109,6 @@ def guardRuleTest = tasks.register('guardRuleTest', JavaExec) {
 }
 
 tasks.named('check') {
-    dependsOn(fixtureServerTest, networkGuardTest, guardRuleTest, lookupGuardTest, recipeRuntimeTest)
+    dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
+        recipeRuntimeTest)
 }

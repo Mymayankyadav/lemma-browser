@@ -28,5 +28,38 @@ GeckoView guard test APK.
 Nothing left for beta acceptance. B13 and B20 record the Harden follow-ups and
 their reproductions under “Known gaps (Harden)”. [Control triage](https://github.com/Mymayankyadav/lemma-control/blob/89bb5068ae94f4a3c7027b35246facfc66073e76/specs/BF3.md#L61)
 
-The GeckoView device suite is assembled and runs in `full-e2e`. Device tests
-not runnable here (no KVM).
+## CI timeout continuation
+
+The continuation of PR #12 by `chat-731846#n4q8` repairs the B13 test fixture
+crash on head `635d158`. The fixture accepted and read connections serially;
+an idle request line blocked later clients and its read timeout escaped the
+background worker. B13's acceptance record describes the root cause and the
+two regressions that fail on the original fixture and pass on the repair.
+Android instrumentation and the JVM regression reference the same fixture
+source, and `:testing:check` includes the new `guardLoopbackFixtureTest` task.
+
+The B13 guard deadline and every device assertion remain in place. B20's
+runtime, GET-only mode, argument validation, limits, closed command schema,
+state-changing-link rejection and public reader retain their existing tests.
+
+Verification for this continuation:
+
+- `node --test testing/guard/*.test.mjs testing/lookup/*.test.mjs scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs spikes/b4/test/guard.test.mjs`
+  passed all 77 checks with zero failures or skips, including the 21 trap pages,
+  the 600 ms hold budget, I6, the closed command schema, streamed readiness,
+  public readability and the full 20-row, eight-field extraction.
+- `LoopbackFixtureCheck` passed both socket regressions. Both failed against
+  the original fixture on `635d158` before the fix.
+- `RuleEngineTest`, `GuardRuleCheck`, `RecipeRuntimeCheck` and
+  `FixtureServerTest` passed on Java 21.
+- One fresh GPT-6.2 Sol Max self-review (`self_review`) of the complete bundle
+  diff and the repair found no blocking findings. Whitespace and scope checks
+  passed; this continuation changes only guard test fixtures, test wiring and
+  these acceptance notes.
+
+The GeckoView device suite runs in `full-e2e`. Device tests not runnable here
+(no KVM). The local Gradle wrapper also could not fetch the pinned Gradle 8.13
+distribution (`java.net.SocketException: Network is unreachable`), so no new
+local Android build or instrumentation APK assembly is claimed. The fixture,
+rule and recipe checks were instead compiled with the repository-checksum-
+verified Kotlin 2.2.21 compiler and executed on Java 21.
