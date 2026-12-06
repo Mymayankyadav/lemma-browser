@@ -82,6 +82,12 @@
     return changed;
   }
 
+  function linkHref(element) {
+    const raw = element?.getAttribute('href');
+    // Apply the URL parser's ASCII padding and line-break normalization to literal links.
+    return raw == null ? raw : raw.replace(/^[\x00-\x20]+|[\x00-\x20]+$|[\t\n\r]/g, '');
+  }
+
   function paymentLink(raw) {
     const schemeEnd = raw?.indexOf(':') ?? -1;
     if (schemeEnd < 1) return false;
@@ -203,7 +209,7 @@
     const receipt = receiptText.test(text);
     const checkout = !receipt && (paymentPath.test(location.pathname) || paymentText.test(text)) ||
       payButtons.length > 0 || buttons.some(element => {
-        const href = element.getAttribute('href');
+        const href = linkHref(element);
         return visible(element) && (paymentLink(href) || href && gatewayUrl(href, element.baseURI));
       }) ||
       fields.some(field => visible(field) && paymentField(field)) ||
@@ -219,7 +225,7 @@
     if (!payment) {
       // A hidden payment control can become visible during a screenshot through CSS alone.
       const hiddenPayment = reader && (within(controls, true)
-        .some(element => paymentLink(element.getAttribute('href')) || payWords.test(label(element))) ||
+        .some(element => paymentLink(linkHref(element)) || payWords.test(label(element))) ||
         within('input, select, textarea', true).some(paymentField) ||
         roots.some(root => paymentText.test(root.textContent.slice(0, 24000))));
       return { payment, amount: null, private: receipt || hiddenPayment, receipt };
@@ -341,7 +347,7 @@
   function guardInput(event) {
     if (!mode || !port) return;
     const control = event.composedPath().find(node => node instanceof Element && node.matches(controls));
-    const href = control?.getAttribute('href');
+    const href = linkHref(control);
     const external = paymentLink(href);
     const ownerOption = external || Boolean(control && payWords.test(label(control)));
     // A handover can begin on a checkout whose scripted payment control is labeled Continue.

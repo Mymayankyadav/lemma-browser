@@ -93,6 +93,19 @@ test('a relative UPI help link remains a normal web link', { timeout: 16000 }, a
   assert.equal(await page.evaluate('helpClicks'), 1);
 });
 
+test('formatted UPI and payment intent URLs are classified before a click', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-redirect.html');
+  await page.evaluate("respond({ type: 'mode', mode: 'driving' })", true);
+  for (const [index, href] of [
+    'upi://pay?pa=demo%40fixture.invalid',
+    'intent://pay?pa=demo%40fixture.invalid#Intent;scheme=upi;end',
+  ].entries()) {
+    await page.evaluate(`document.querySelector('a').setAttribute('href', ${JSON.stringify('\n  ' + href + '\t ')})`);
+    assert.equal((await scan(page, index + 1)).payment, true);
+  }
+});
+
 test('refuses the checkout click in Drive and accepts only a trusted click in owner mode', { timeout: 16000 }, async t => {
   const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
   await page.load('/b24-upi.html');
@@ -118,6 +131,8 @@ test('refuses the checkout click in Drive and accepts only a trusted click in ow
   assert.equal(result.length, 2);
   assert.match(result[0].href, /^intent:\/\/pay\?.*#Intent;scheme=upi;/);
   assert.match(result[1].href, /^upi:\/\/pay\?/);
+  assert.deepEqual(result.map(event => event.href),
+    await page.evaluate("[document.querySelector('#intent').href, document.querySelector('#upi').href]"));
   const [activation] = await page.evaluate("events.filter(event => event.type === 'owner-activation')", true);
   assert.equal(activation.href, null);
   assert.equal(await page.evaluate('siteActivations'), 1);
