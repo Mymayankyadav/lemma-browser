@@ -11,6 +11,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import org.lemma.browser.agent.*
 import org.lemma.browser.approvals.*
@@ -83,7 +84,15 @@ internal object Bf2ApprovalFixture {
                 publicScreenshot.count { it == palette.trustAi.toInt() })
             captionPublic = true
 
+            freshApproval = CompletableFuture()
             chrome.update(DriveState(DriveMode.WAITING_FOR_YOU, approval = approval), "Claude", task, sessionEnd)
+            screenshotHas(chrome, palette.surfaceOverlay, palette.statusDangerMenu)
+            check(chrome.text("Checking the preview") != null && chrome.text("Tap Add to cart") == null)
+            check(chrome.text(destination.toString()) == null && chrome.accessible("quantity, 2") == null)
+            check(chrome.accessible("Preview of Add to cart") == null && chrome.accessible("Allow this step once") == null)
+            check(approvalStop(chrome).createAccessibilityNodeInfo().isVisibleToUser && previewRequests == 0)
+            clock.advance(173)
+            freshApproval.complete(ApprovalPreview(previewBitmap()))
             screenshotHas(chrome, palette.surfaceOverlay, palette.statusSuccess, palette.actionBg, palette.statusDangerMenu)
             check(page.height == drivingPageHeight) { "The approval moved the Gecko viewport" }
             check(chrome.text("Waiting for you") != null)
@@ -106,7 +115,7 @@ internal object Bf2ApprovalFixture {
             check(stops == 1 && decisions.isEmpty())
             allow.performClick()
             block.performClick()
-            clock.advance(399)
+            clock.advance(226)
             check(decisions.isEmpty() && !allow.isEnabled && !block.isEnabled)
             clock.advance(1)
             check(allow.isEnabled && block.isEnabled && allowSite.isEnabled)
@@ -120,7 +129,7 @@ internal object Bf2ApprovalFixture {
             screenshotHas(chrome, alternate.surfaceOverlay, alternate.statusDangerMenu)
             check(chrome.text("Checking the preview") != null && chrome.text("Tap Add to cart") == null)
             check(chrome.accessible("quantity, 2") == null && chrome.accessible("Preview of Add to cart") == null)
-            check(previewRequests == 1 && approvalStop(chrome).createAccessibilityNodeInfo().isVisibleToUser)
+            check(previewRequests == 0 && approvalStop(chrome).createAccessibilityNodeInfo().isVisibleToUser)
             allow.performClick()
             block.performClick()
             allowSite.performClick()
@@ -128,7 +137,7 @@ internal object Bf2ApprovalFixture {
             freshApproval.complete(ApprovalPreview(previewBitmap()))
             screenshotHas(chrome, alternate.surfaceOverlay, palette.statusSuccess, alternate.actionBg)
             check(chrome.accessible("quantity, 2") != null && chrome.control("Allow this step once").isEnabled)
-            check(previewRequests == 1)
+            check(previewRequests == 0)
 
             val superseded = CompletableFuture<ApprovalPreview?>()
             freshApproval = superseded
@@ -143,7 +152,7 @@ internal object Bf2ApprovalFixture {
             check(invalid.none { it == palette.statusSuccess.toInt() })
             check(chrome.text("Tap Add to cart") == null && chrome.text(destination.toString()) == null)
             check(chrome.accessible("quantity, 2") == null && chrome.accessible("Preview of Add to cart") == null)
-            check(chrome.accessible("Allow this step once") == null && previewRequests == 1)
+            check(chrome.accessible("Allow this step once") == null && previewRequests == 0)
             check(approvalStop(chrome).createAccessibilityNodeInfo().isVisibleToUser)
 
             val compactApproval = approval.copy(
@@ -192,10 +201,11 @@ internal object Bf2ApprovalFixture {
 
             chrome.update(DriveState(DriveMode.STOPPED), "Claude", task, 0L)
             var selected: DriveSetupSelection? = null
-            chrome.showSetup(DriveSetupRequest("Claude", "claude.ai", task, listOf(
+            val setup = DriveSetupRequest("Claude", "claude.ai", task, listOf(
                 DriveSetupPreset("research", "Research", listOf(DriveSetupRule(SetupRuleColor.ALLOW, "Read pages"))),
                 DriveSetupPreset("shopping", "Shopping", listOf(DriveSetupRule(SetupRuleColor.ASK, "Submit forms"))),
-            ), "research")) {
+            ), "research")
+            chrome.showSetup(setup) {
                 selected = it
                 true
             }
@@ -207,10 +217,94 @@ internal object Bf2ApprovalFixture {
             val editor = chrome.descendants().filterIsInstance<EditText>().single()
             check(editor.text.toString() == task && editor.isEnabled)
             editor.setText("Only compare prices")
+            val history = chrome.descendants().filterIsInstance<Switch>().single()
+            check(!history.isChecked)
+            history.performClick()
+            check(history.isChecked)
+
+            chrome.setPalette(alternate)
+            screenshotHas(chrome, alternate.surfaceOverlay, alternate.actionBg, alternate.selectionSubtle)
+            check(chrome.descendants().filterIsInstance<EditText>().single().text.toString() == "Only compare prices")
+            check(chrome.control("Shopping preset").isSelected && chrome.control("60 minutes").isSelected)
+            check(chrome.descendants().filterIsInstance<Switch>().single().isChecked && chrome.text("Submit forms") != null)
             chrome.control("Start Claude's drive session").performClick()
-            check(selected == DriveSetupSelection("shopping", 60, false, "Only compare prices"))
+            check(selected == DriveSetupSelection("shopping", 60, true, "Only compare prices"))
+
+            chrome.showSetup(setup.copy(task = "Review another catalogue")) { error("This setup is only inspected") }
+            check(chrome.descendants().filterIsInstance<EditText>().single().text.toString() == "Review another catalogue")
+            check(chrome.control("Research preset").isSelected && chrome.control("30 minutes").isSelected)
+            check(!chrome.descendants().filterIsInstance<Switch>().single().isChecked && chrome.dismissSheet())
+
+            firstHeldApprovalRefusal(activity, palette)
             activity.setContentView(View(activity))
         }
+    }
+
+    private fun firstHeldApprovalRefusal(activity: MainActivity, palette: LemmaColors) {
+        val clock = Clock()
+        val deferred = CompletableFuture<Boolean>()
+        val audit = mutableListOf<DriveAuditEvent>()
+        val applied = mutableListOf<StepKind>()
+        val page = URI("https://catalogue.fixture.invalid")
+        val endpoint = page.resolve("/fixture-order")
+        val ref = ElementRef("123-456-789:1", "e1")
+        val target = StepTarget(ref, "button", "Send catalogue excerpt", "submit", false, endpoint, "post",
+            emptyList(), true, TargetRect(70f, 95f, 260f, 150f), displaySourceOrigin = page.toString())
+        lateinit var lease: RequestApprovalLease
+        lateinit var chrome: DriveChrome
+        val browser = object : DriveBrowser {
+            override fun isAvailable() = true
+            override fun tabs() = listOf(DriveTab("t1", "", false, true))
+            override fun prepare(step: DriveStep) = CompletableFuture.completedFuture<PreparedBrowserStep?>(
+                object : PreparedBrowserStep { override val context = StepContext(step, "t1", page, endpoint, target) },
+            )
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean) =
+                CompletableFuture.completedFuture(stillAuthorized().also { if (it) applied.add(step.context.step.kind) })
+            override fun cancelInput() = Unit
+        }
+        val runner = StepRunner(browser, { StepPermission.Ask() }, { context ->
+            val network = object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(true)
+                override fun cancel() = Unit
+            }
+            CompletableFuture.completedFuture(RequestApprovalLease(context, network, previewScreen = { deferred }).also { lease = it })
+        }, audit::add, clock, onState = { chrome.update(it, "Claude", "", 600_000L) }, onBlocked = { chrome.showBlocked() })
+        chrome = DriveChrome(activity, palette, clock, { runner.pause(PauseReason.TAKE_OVER) }, { runner.giveBack() },
+            { runner.stop() }, runner::decide, { error("The held crop needs a typed approval proof") },
+            { CompletableFuture.completedFuture(null) }, refreshApproval = { approval ->
+                runner.refreshApproval(approval).thenApply<ApprovalPreview?> { safe ->
+                    check(!safe)
+                    null
+                }
+            })
+        chrome.setBrowserView(View(activity).apply { setBackgroundColor(palette.surfacePage.toInt()) })
+        activity.setContentView(chrome)
+        check(runner.giveBack())
+        val result = runner.run(listOf(DriveStep.Click(ref), DriveStep.Reload))
+        val cropProof = "123-456-789"
+        check(lease.bindPreviewCrop(cropProof))
+        val held = lease.hold("t1", "POST", endpoint, listOf(RequestField("note", "Fixture excerpt")),
+            displayAddress = endpoint, sourceVisible = true, cropProof = cropProof).toCompletableFuture()
+        val offered = checkNotNull(runner.state.approval)
+        val offeredTarget = checkNotNull(offered.target)
+        check(offeredTarget.requestMethod == "POST" && offeredTarget.fields.single().value == "Fixture excerpt")
+        check(offered.displayAddress == endpoint.toString())
+        val screenshot = screenshotHas(chrome, palette.surfaceOverlay, palette.statusDangerMenu)
+        check(screenshot.none { it == palette.statusSuccess.toInt() })
+        check(chrome.text("Checking the preview") != null && chrome.text("Tap Send catalogue excerpt") == null)
+        check(chrome.text(endpoint.toString()) == null && chrome.accessible("note, Fixture excerpt") == null)
+        check(chrome.accessible("Preview of Send catalogue excerpt") == null && chrome.accessible("Allow this step once") == null)
+        check(chrome.accessible("Block this step") == null)
+        check(approvalStop(chrome).createAccessibilityNodeInfo().isVisibleToUser)
+        check(!result.isDone && !held.isDone)
+
+        deferred.complete(false)
+        check(runner.state.mode == DriveMode.DRIVING && runner.state.approval == null)
+        check(chrome.text("Checking the preview") == null && chrome.text("Tap Send catalogue excerpt") == null)
+        check(chrome.text("Step blocked") != null)
+        check(chrome.accessible("note, Fixture excerpt") == null && !held.getNow(true))
+        check(result.getNow(emptyList()) == listOf(StepResult(StepKind.CLICK, StepOutcome.BLOCKED)))
+        check(audit.single().outcome == StepOutcome.BLOCKED && applied == listOf(StepKind.CLICK))
     }
 
     private fun screenshotHas(root: View, vararg colors: Long, widthDp: Int = 390, heightDp: Int = 844): IntArray {

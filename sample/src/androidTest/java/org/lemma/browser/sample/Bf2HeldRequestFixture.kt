@@ -154,8 +154,9 @@ internal object Bf2HeldRequestFixture {
                 PreviewField("run", run, false), PreviewField("item", "\"lab book\"", false, PreviewValueType.JSON_STRING),
                 PreviewField("quantity", "2", false, PreviewValueType.JSON_NUMBER),
             ))
-            check(fieldDescription("quantity, 2, JSON number"))
-            await("the cropped preview on the real approval sheet") { hasCrop("Send approved fixture") }
+            await("the first verified crop and fields on the real approval sheet") {
+                hasCrop("Send approved fixture") && fieldDescription("quantity, 2, JSON number")
+            }
             for (palette in listOf(LemmaTokens.warmGraphite, LemmaTokens.warmPaper)) {
                 instrumentation.onUi { chrome.setPalette(palette) }
                 await("the freshly screened approval after changing the palette") { hasCrop("Send approved fixture") }
@@ -183,7 +184,9 @@ internal object Bf2HeldRequestFixture {
             val stringWrite = click("Send approved string fixture")
             check(approval(stringWrite).target?.fields?.contains(
                 PreviewField("quantity", "\"2\"", false, PreviewValueType.JSON_STRING)) == true)
-            check(fieldDescription("quantity, \"2\", JSON string"))
+            await("the string field and its verified crop") {
+                hasCrop("Send approved string fixture") && fieldDescription("quantity, \"2\", JSON string")
+            }
             check(observe() == numberSent)
             press("Allow this step once")
             check(stringWrite.get(20, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
@@ -285,6 +288,9 @@ internal object Bf2HeldRequestFixture {
             val stopApproval = approval(stopped)
             check(stopApproval.target?.fields?.contains(PreviewField("quantity", "3", false, PreviewValueType.JSON_NUMBER)) == true)
             check(observe() == beforeStop)
+            await("the immediate approval Stop control") {
+                instrumentation.onUi { Bf2ApprovalFixture.approvalStop(chrome).createAccessibilityNodeInfo().isVisibleToUser }
+            }
             instrumentation.onUi {
                 check(clock.nowMillis() == stopApproval.shownAt)
                 check(!runner.decide(stopApproval.id, ApprovalChoice.BLOCK))
@@ -329,6 +335,7 @@ internal object Bf2HeldRequestFixture {
             }
             val deferred = click(lateWrite, queued)
             val deferredApproval = approval(deferred)
+            await("the first verified crop before deferring its receipt") { hasCrop(lateWrite) }
             val geckoReceived = CompletableFuture.supplyAsync { fixtureRequest("wait-late-receipt") }
             instrumentation.onUi {
                 clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS)

@@ -80,7 +80,12 @@ class DriveChrome(
     private var shownApprovalId: Long? = null
     private var ticker: AutoCloseable? = null
     private var toastTimer: AutoCloseable? = null
-    private var setup: Pair<DriveSetupRequest, (DriveSetupSelection) -> Boolean>? = null
+    private class Setup(val request: DriveSetupRequest, val start: (DriveSetupSelection) -> Boolean) {
+        var draft = DriveSetupSelection(request.selectedPreset, request.minutes, request.historySearch, request.task)
+        var panel: DriveSetupPanel? = null
+    }
+
+    private var setup: Setup? = null
     private var state = DriveState(DriveMode.STOPPED)
     private var client = "Claude"
     private var task = ""
@@ -175,7 +180,7 @@ class DriveChrome(
 
     fun showSetup(request: DriveSetupRequest, start: (DriveSetupSelection) -> Boolean) {
         if (sessionEnd > 0 && state.mode != DriveMode.STOPPED) return
-        setup = request to start
+        setup = Setup(request, start)
         render()
     }
 
@@ -259,14 +264,15 @@ class DriveChrome(
         when {
             approval != null -> renderApproval(approval, version)
             setup != null -> {
-                val (request, start) = checkNotNull(setup)
-                val panel = createDriveSetup(request) { selection ->
-                    if (start(selection)) {
-                        setup = null
-                        render()
-                    }
+                val current = checkNotNull(setup)
+                val panel = createDriveSetup(current.request, current.draft) start@{ selection ->
+                    if (rev != version || setup !== current) return@start
+                    if (!current.start(selection) || setup !== current) return@start
+                    setup = null
+                    render()
                 }
-                modal(panel, "Let $client drive")
+                current.panel = panel
+                modal(panel.view, "Let $client drive")
             }
         }
         if (visible && ticker == null) tick(version)
@@ -414,8 +420,9 @@ class DriveChrome(
     }
 
     private fun renderApproval(approval: DriveApproval, version: Long) {
-        if (shownApprovalId != approval.id) {
-            shownApprovalId = approval.id
+        val first = shownApprovalId != approval.id
+        shownApprovalId = approval.id
+        if (first && approval.target?.requestMethod == null) {
             showApproval(approval, version)
             return
         }
@@ -458,6 +465,7 @@ class DriveChrome(
 
     private fun showApproval(approval: DriveApproval, version: Long, screenedCrop: Bitmap? = null) {
         val target = approval.target
+        if (target?.requestMethod != null && screenedCrop == null) return
         val header = approvalHeader(version)
         val content = stack().apply { setPadding(dp(16), 0, dp(16), dp(20)) }
         content.addView(heading(actionName(approval.kind, target)))
@@ -552,11 +560,12 @@ class DriveChrome(
             listOf(task, "$remaining min left").filter(String::isNotBlank).joinToString(" · ")
         } else listOf("$client is paused", task).filter(String::isNotBlank).joinToString(" · ")
         val approval = state.approval
+        val enableAt = approval?.shownAt?.plus(StepRunner.APPROVAL_TAP_GUARD_MS)
         if (approval != null) {
             val seconds = ((approval.expiresAt - now + 999L) / 1_000L).coerceAtLeast(0)
             approvalClock?.text = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
             approvalClock?.contentDescription = "Approval time left, ${seconds / 60} minutes ${seconds % 60} seconds"
-            val ready = now >= approval.shownAt + StepRunner.APPROVAL_TAP_GUARD_MS && now < approval.expiresAt
+            val ready = now >= checkNotNull(enableAt) && now < approval.expiresAt
             blockChoice?.isEnabled = ready
             approvalButtons.forEach { it.isEnabled = ready && cropReady }
             val total = (approval.expiresAt - approval.shownAt).coerceAtLeast(1)
@@ -564,7 +573,12 @@ class DriveChrome(
         }
         val tracking = state.mode == DriveMode.YOUR_TURN || state.mode == DriveMode.DRIVING && state.activeTarget != null
         if (tracking && isAttachedToWindow) refreshHighlight(version)
-        if (isAttachedToWindow) ticker = scheduler.after(if (approval != null || tracking) 100 else 1_000) {
+        val interval = when {
+            enableAt != null && now < enableAt -> minOf(100L, enableAt - now)
+            approval != null || tracking -> 100L
+            else -> 1_000L
+        }
+        if (isAttachedToWindow) ticker = scheduler.after(interval) {
             tick(version)
         }
     }
@@ -599,6 +613,10 @@ class DriveChrome(
     }
 
     private fun clearSheet() {
+        setup?.let { current ->
+            current.panel?.let { current.draft = it.selection() }
+            current.panel = null
+        }
         sheet?.let(::removeView)
         sheet = null
         approvalClock = null

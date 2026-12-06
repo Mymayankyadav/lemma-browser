@@ -96,6 +96,13 @@ held caption, fields and verified bitmap together. Superseded or expired checks
 cannot restore cached content or cancel a newer current offer. Pending sheets
 retain immediate Stop, and detached decisions cannot reach the runner.
 
+Round 8 closes the first-held publication gap and preserves the owner's four
+setup choices through palette rebuilds. Maps account for overlapping foreground
+glyphs and CSS replacement images. Capture refuses unproved backdrop filters and
+text transformations, while crops may suppress and reprove them. The shared
+privacy helper removes every Unicode variation selector and withholds IDNA
+hostnames whose Unicode display form it cannot prove safe.
+
 ## Every member's Done and evidence
 
 ### B12 · Page maps and redaction
@@ -143,10 +150,10 @@ Workspace screens remain outside scope. [Member evidence](B15.md).
 
 Local baseline and implementation checks:
 
-- `node --test --test-concurrency=1 tests/drive/owned-request.test.mjs tests/drive/privacy.test.mjs scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs spikes/b4/test/guard.test.mjs`: 55 passed.
+- `node --test --test-concurrency=1 tests/drive/owned-request.test.mjs tests/drive/privacy.test.mjs scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs spikes/b4/test/guard.test.mjs`: 60 passed after the round-8 corrections.
 - `node --test --test-name-pattern='a tab input lease' tests/drive/page-input.test.mjs`: 1 passed.
-- `java ../control/RunFixtureHost.java`: the Java 21 source launcher compiled the three existing fixture-server classes and ran `FixtureServerTest` with the same two resource roots as `testing/build.gradle`; the host regression passed. This is a direct Java run, not a Gradle result.
-- Round-7 focused checks: all 25 owned-request listener tests and all 8 privacy helper tests pass.
+- `java ../control/RunFixtureHost.java`: the Java 21 source launcher compiled five source classes and ran `FixtureServerTest` plus `NavigationPolicyCheck` with the same two fixture resource roots as `testing/build.gradle`. Both host checks passed; the B4 check covers 10 fixture routes, 11 denied URLs and six tab-origin cases. This is a direct Java run, not a Gradle result.
+- Round-8 focused checks: all 25 owned-request listener tests and all 10 privacy helper tests pass. The two new helper cases failed on the reviewed head before their fixes.
 - JavaScript syntax checks on extension and fixture scripts, Python syntax, and inline HTML-fixture script syntax passed during implementation.
 - Local scope-gate evaluation passes with no failures or warnings. `git diff --check` passes. No protected path or dependency change.
 
@@ -262,7 +269,23 @@ are corrected with regressions:
 | Exact-only overlapping credentials leave private fragments | Union all original exact spans before replacing them. `overlapping exact credentials are fully masked in either discovery order` and `overlapping exact credentials are masked in map titles and attribute names` cover both discovery orders, real consumers and public controls. |
 | Palette changes redisplay a stale held-approval presentation | Distinct bounded checks bind each rebuild to the exact held request and crop; the native result includes the verified bitmap before caption/fields mount. Two listener cases, the live held-preview/release browser case, `heldApprovalRedisplayPreservesTheOriginalOfferOnlyWithFreshProof`, `supersededApprovalProofsCannotReopenOrCancelTheCurrentOffer` and `aPositiveApprovalProofAtItsDeadlineCannotRestoreTheOffer` cover changed data, supersession and deadlines. Both themes check pending Stop, detached buttons and withheld content; API 35 retains the same valid request across both palettes and confirms its write. |
 
-An eighth fresh reviewer will review the complete corrected diff before Ready.
+Round 8: a new fresh GPT-6.2 Sol Max lead and two fresh read-only helpers
+reviewed the entire 59-file diff at `57eb851c074b328159c23065156da499ceb85990`.
+They completed the verdict and reported seven blockers: one H2 and six H3.
+The full available host checks passed on that pin. No additional B14 blocker
+was established. All seven findings are corrected with regressions:
+
+| Finding | Correction and regression |
+| --- | --- |
+| H3: first held approval mounts content before its newer live proof | The first held sheet now waits for the same typed caption/fields/crop proof as redisplay. Both theme fixtures defer first publication, prove the cached address/fields exist but remain hidden, test a Block without release and retain an unchanged positive request. The real held-request fixture waits for its verified first body before consent. |
+| H2: palette change loses the owner's setup draft | The current setup snapshots task, preset, duration and History search before removing its views. Both themes edit all four, change palette and assert the exact Start selection; a new request restores its own defaults. Detached Start callbacks are ignored. |
+| H3: backdrop filters can composite private pixels beyond element covers | Full capture refuses live backdrop filters; crops remove them and verify the resulting cascade. `backdrop filters cannot reproduce private pixels outside their screenshot covers` compares source-dependent pixels, ordinary full output, sanitized crop, restored paint and author-override refusal. |
+| H3: foreground HTML glyph and replacement paint is absent from visibility proof | The bounded inventory records raw HTML glyph ranges and replaced paint, excluding the exact candidate text. `foreground HTML glyphs and CSS replacement images can occlude map captions` checks actual covered/uncovered pixels, both scopes, referenced names and ordinary controls. |
+| H3: IDNA hostname publication omits the Unicode credential representation | Withhold display proof for `xn--` labels without changing the authority URI. `unproved internationalized hostnames are withheld in each URL representation` and `IDNA hostnames stay out of displayed URLs and approval addresses` check Unicode/ASCII/percent representations, a locally fulfilled synthetic main origin, map and approval consumers and ordinary ASCII controls. |
+| H3: variation selectors survive cleanup and interrupt credential matching | Normalize the full Unicode `Variation_Selector` property. `variation selectors disappear from public text and cannot split a known credential` and `variation selectors cannot expose codes or passwords in maps, typing and form previews` check public text, names, known credentials, proposed typing and fields. |
+| H3: CSS text transformation can paint a credential absent from source text | Full capture refuses unproved transformed glyphs; crops remove the transformation and reprove the plan. `transformed DOM text and native captions cannot paint a known credential in captures` checks split DOM text, native captions, public controls, actual original/restored pixels and author-override refusal. |
+
+A ninth fresh reviewer will review the complete corrected diff before Ready.
 
 ## Known gaps (Harden)
 
@@ -297,5 +320,11 @@ before focus moves into the modal. The existing map/type and both-theme
 accessibility-action fixtures cover their respective ordinary controls. These
 conservative edge cases remain for Harden.
 
-Remaining before Ready: complete the eighth fresh review and record final
+Round 8 also records conservative IDN display withholding: the extension has
+no existing trusted Unicode-hostname decoder, so addresses with an IDNA label
+cannot obtain display proof. Raw navigation destinations remain private and
+unchanged; held writes requiring destination proof are refused. The public
+ASCII controls in the URL helper and real consumer fixtures remain available.
+
+Remaining before Ready: complete the ninth fresh review and record final
 local test results.
