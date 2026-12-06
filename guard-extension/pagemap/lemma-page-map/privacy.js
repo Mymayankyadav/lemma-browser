@@ -21,7 +21,7 @@ const pagePrivacy = (() => {
   const autocompleteFields = /^(?:on|off|name|honorific-(?:prefix|suffix)|(?:given|additional|family)-name|nickname|organization(?:-title)?|street-address|address-line[1-3]|address-level[1-4]|country(?:-name)?|postal-code|language|bday(?:-day|-month|-year)?|sex|url|photo|tel(?:-[a-z-]+)?|email|impp|webauthn|shipping|billing|home|work|mobile|fax|pager)$/;
   const credentialMarker = /(?:^|[^a-z0-9])(?:pass(?:word|phrase|code|key)|passwd|otp|pin|cv[cvn]|cvc|cid|pan|(?:one.?time|verification|2fa|mfa|security|access|auth(?:entication)?|confirmation)\s*(?:code|number|token|pin)|(?:cc|credit|debit|payment|card)\s*(?:num(?:ber)?|no|expiry|expiration|code|holder|cvc|cvv|month|year)|(?:credit\s*card|debit\s*card|user\s*name|login|secret|csrf|xsrf|nonce|authenticity|api\s*key|private\s*key|token|upi\s*(?:id|pin)))(?:$|[^a-z0-9])/i;
   const cardNumber = /(?<![0-9])(?:[0-9][ -]*){12,18}[0-9](?![ -]*[0-9])/g;
-  const invisible = /[\p{Cf}\p{Cc}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u2800\u3164\ufe00-\ufe0f\uffa0]/gu;
+  const invisible = /[\p{Cf}\p{Cc}\p{Variation_Selector}\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0]/gu;
   const numberGlyph = /\p{N}/u;
   const decimalDigits = /^\p{Nd}+$/u;
   const decimalGlyphs = /\p{Nd}/gu;
@@ -206,6 +206,8 @@ const pagePrivacy = (() => {
     try {
       const url = base ? new URL(value, base) : new URL(value);
       if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return null;
+      // URL only exposes the ASCII hostname; an IDNA label can conceal a credential in its Unicode form.
+      if (/(?:^|\.)xn--/.test(url.hostname)) return null;
       const locator = url.origin + url.pathname;
       let candidate = locator;
       for (let decode = 0; decode < 4; decode++) {

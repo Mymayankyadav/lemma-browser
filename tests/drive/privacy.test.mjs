@@ -78,10 +78,42 @@ test('overlapping exact credentials are fully masked in either discovery order',
   assert.equal(privacy.clean('Public catalogue', ['']), 'Public catalogue');
 });
 
+test('variation selectors disappear from public text and cannot split a known credential', () => {
+  const secrets = ['Forest-Key', '381642'];
+  for (const selector of ['\u180b', '\u180c', '\u180d', '\u180f', '\ufe00', '\ufe0f', '\u{e0100}', '\u{e01ef}']) {
+    const password = `For${selector}est-Key`;
+    const code = `381${selector}642`;
+    assert.equal(privacy.plain(`Café${selector} shelf`), 'Café shelf');
+    assert.equal(privacy.clean(`${password} and ${code}`, secrets), '•••• and ••••');
+    assert.equal(privacy.containsCredential(password, secrets), true);
+    assert.equal(privacy.containsCredential(code, secrets), true);
+    const ordinary = `forest${selector}-key and 381${selector}643`;
+    assert.equal(privacy.clean(ordinary, secrets), 'forest-key and 381643');
+    assert.equal(privacy.containsCredential(ordinary, secrets), false);
+  }
+  const discovered = new Set(privacy.secretValues({ localName: 'input', type: 'password', value: 'Fore\u{e0100}st-Key' }));
+  assert.equal(privacy.clean('Forest-Key', discovered), '••••');
+  assert.equal(privacy.clean('forest-key', discovered), 'forest-key');
+});
+
 test('credential URL screening refuses display grouping after percent decoding', () => {
   assert.equal(privacy.safeUrl('https://fixture.test/items/381%E2%80%91642', null, knownCode), null);
   assert.equal(privacy.safeUrl(`https://fixture.test/items/${encodeURIComponent('٣٨١–٦٤٢')}`, null, knownCode), null);
   assert.equal(privacy.safeUrl('https://fixture.test/items/381-643', null, knownCode), 'https://fixture.test/items/381-643');
+});
+
+test('unproved internationalized hostnames are withheld in each URL representation', () => {
+  const unicode = 'https://shelf.café.fixture.test/catalogue';
+  const ascii = new URL(unicode).href;
+  const known = ['café'];
+  assert.match(ascii, /\.xn--/);
+  for (const url of [unicode, ascii, 'https://shelf.caf%C3%A9.fixture.test/catalogue']) {
+    assert.equal(privacy.safeUrl(url, null, known), null);
+  }
+  assert.equal(privacy.safeUrl('/catalogue', ascii, known), null);
+  assert.equal(privacy.safeUrl(ascii, null, []), null);
+  const ordinary = 'https://fixture-xn--shelf.test/catalogue';
+  assert.equal(privacy.safeUrl(ordinary, null, known), ordinary);
 });
 
 test('generic card screening folds Unicode digits and separators without a discovered secret', () => {

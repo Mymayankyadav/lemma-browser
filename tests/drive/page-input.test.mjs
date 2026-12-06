@@ -472,6 +472,96 @@ test('overlapping exact credentials are masked in map titles and attribute names
   }
 });
 
+test('IDNA hostnames stay out of displayed URLs and approval addresses', { timeout: 30_000 }, async t => {
+  const unicode = 'https://shelf.café.fixture.test/catalogue';
+  const idn = new URL(unicode).href;
+  const publicUrl = 'https://public.fixture.test/catalogue';
+  const page = `<!doctype html><link rel="icon" href="data:,"><title>Fixture catalogue</title>
+    <input type="password" value="café" hidden>
+    <a href="${unicode}">IDN shelf</a><a href="${publicUrl}">Public shelf</a>`;
+  const browser = await fixtureBrowser(t, { '/': page }, scripts);
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true);
+  async function verify(sourceVisible) {
+    const current = await browser.evaluate('location.href');
+    const map = await browser.evaluate("lemmaPageMap.read({scope:'page'})", true);
+    assert.equal(map.url, sourceVisible ? current : null);
+    assert.equal(map.originVisible, sourceVisible);
+    assert.deepEqual(await call('input-origins', { destination: idn }), { source: sourceVisible, destination: false });
+    assert.deepEqual(await call('input-origins', { destination: publicUrl }), { source: sourceVisible, destination: true });
+    for (const [name, destination, display] of [['IDN shelf', idn, null], ['Public shelf', publicUrl, publicUrl]]) {
+      const link = map.elements.find(entry => entry.role === 'link' && entry.name === name);
+      assert.equal(link.href, display);
+      const target = await call('input-prepare', { action: 'click', snapshot: map.id, ref: link.ref });
+      assert.equal(target.destination, destination);
+      assert.equal(target.displayAddress, display);
+      assert.equal(target.displaySource, sourceVisible ? new URL('/', current).href : null);
+    }
+  }
+  await browser.load('/');
+  await verify(true);
+
+  // Fulfill the synthetic IDN navigation locally, while retaining its real browser origin.
+  await browser.command('Fetch.enable', { patterns: [{ urlPattern: idn, resourceType: 'Document' }] });
+  const paused = browser.event('Fetch.requestPaused');
+  const loaded = browser.event('Page.loadEventFired');
+  const navigating = browser.command('Page.navigate', { url: idn });
+  const { requestId, request } = await paused;
+  assert.equal(request.url, idn);
+  await browser.command('Fetch.fulfillRequest', { requestId, responseCode: 200,
+    responseHeaders: [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }],
+    body: Buffer.from(page).toString('base64') });
+  await Promise.all([loaded, navigating]);
+  assert.equal(await browser.evaluate('location.href'), idn);
+  await verify(false);
+});
+
+test('variation selectors cannot expose codes or passwords in maps, typing and form previews', { timeout: 30_000 }, async t => {
+  const password = 'For\u{e0100}est-Key';
+  const code = '381\u180f642';
+  const ordinary = 'forest-key';
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><title>Catalogue ${code}</title>
+      <input type="password" value="Forest-Key" hidden>
+      <input autocomplete="one-time-code" value="381642" hidden>
+      <p>Echo ${password}</p><p>Public\u{e01ef} catalogue</p>
+      <button aria-label="Details ${code}">Details</button>
+      <input aria-label="Shelf search">
+      <form action="/submit" method="post">
+        <input type="hidden" name="note" value="${password}">
+        <input type="hidden" name="${code}" value="catalogue">
+        <input type="hidden" name="series" value="${ordinary}">
+        <button>Review fields</button>
+      </form>`,
+  }, scripts);
+  await browser.load('/');
+  const read = scope => browser.evaluate(`lemmaPageMap.read({scope:'${scope}'})`, true);
+  const map = await read('page');
+  for (const snapshot of [map, await read('viewport')]) {
+    assert.equal(snapshot.title, 'Catalogue ••••');
+    assert.doesNotMatch(JSON.stringify(snapshot.elements), /\p{Variation_Selector}|Forest-Key|381642/u);
+    assert.ok(snapshot.elements.some(entry => entry.role === 'text' && entry.name === '••••'));
+    assert.ok(snapshot.elements.some(entry => entry.role === 'text' && entry.name === 'Public catalogue'));
+    assert.ok(snapshot.elements.some(entry => entry.role === 'button' && entry.name === 'Details ••••'));
+  }
+  const prepare = (name, action, options = {}) => browser.evaluate(`lemmaPageInput.handle('input-prepare',
+    ${JSON.stringify({ action, snapshot: map.id, ref: map.elements.find(entry => entry.name === name).ref, ...options })})`, true);
+  for (const text of [password, code]) {
+    const target = await prepare('Shelf search', 'type', { text });
+    assert.equal(target.sensitive, true);
+    assert.equal(target.eligible, false);
+  }
+  assert.equal((await prepare('Shelf search', 'type', { text: ordinary })).eligible, true);
+  const form = await prepare('Review fields', 'click');
+  assert.equal(form.sensitive, true);
+  assert.equal(form.eligible, false);
+  assert.deepEqual(form.form.fields, [
+    { name: 'note', value: '••••', masked: true },
+    { name: '••••', value: '••••', masked: true },
+    { name: 'series', value: ordinary, masked: false },
+  ]);
+});
+
 test('known grouped codes are masked in maps, capture, typing and form previews', { timeout: 30_000 }, async t => {
   const groupedCode = '٣٨١–٦٤٢';
   const mixedCode = '३８१ ‑ ٦४٢';
