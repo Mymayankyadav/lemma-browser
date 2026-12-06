@@ -2,6 +2,19 @@
 
 Task: BF2 · Agent: chat-683147#v8qk (6 December CI repair)
 
+## API 35 follow-up after `00a3b19`
+
+The emulator reached the native Stop check in the held-request fixture and the
+“Frame clicks 1” lookup in the driving fixture. Both theme cases passed.
+[Instrumentation report](https://github.com/Mymayankyadav/lemma-browser/actions/runs/47697122776/job/146232571160)
+
+The approval sheet now keeps its header and Stop button mounted when the
+verified preview arrives. The page map checks the backdrop of every line of
+wrapped text, including the corresponding area in a transparent frame.
+The driving fixture lays out its two editor reports separately and leaves room
+for the frame above the fixed handoff control on a phone. Its trusted event
+handlers and exact map and outcome assertions still run.
+
 ## CI repair after `32a88cc`
 
 The failing emulator run found “Send approved fixture” in the page map and

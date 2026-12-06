@@ -136,7 +136,9 @@ internal object Bf2DriveFixture {
 
             fun target(page: JSONObject, name: String, text: Boolean = false): JSONObject {
                 val elements = page.getJSONArray("elements")
-                return (0 until elements.length()).map(elements::getJSONObject).first { it.optString("name") == name && (it.optString("role") == "text") == text }
+                return (0 until elements.length()).map(elements::getJSONObject).firstOrNull {
+                    it.optString("name") == name && (it.optString("role") == "text") == text
+                } ?: error("Missing ${if (text) "text" else "control"} '$name' in the fixture map")
             }
 
             fun ref(page: JSONObject, name: String) = ElementRef(page.getString("id"), target(page, name).getString("ref"))

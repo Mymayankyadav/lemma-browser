@@ -268,11 +268,12 @@ const lemmaPageMap = (() => {
     if (node.nodeType === Node.ELEMENT_NODE) return node.getBoundingClientRect();
     const parent = parentOf(node);
     if (!parent) return null;
-    const glyphs = textRange(node, pixels).getBoundingClientRect();
-    return !pixels && /\S/u.test(node.data) && hiddenTextPaint(parent, glyphs, node) ? null : glyphs;
+    const range = textRange(node, pixels);
+    if (!pixels && /\S/u.test(node.data) && hiddenTextPaint(parent, range.getClientRects(), node)) return null;
+    return range.getBoundingClientRect();
   }
 
-  function hiddenTextPaint(parent, bounds, text) {
+  function hiddenTextPaint(parent, fragments, text) {
     const doc = pagePrivacy.ownerDocument(parent);
     const win = doc.defaultView;
     const style = win.getComputedStyle(parent);
@@ -281,7 +282,13 @@ const lemmaPageMap = (() => {
     if (color?.alpha !== 255 || foregroundEffect(parent, win)) return true;
     const glyphs = text ? text.data : isNativeButtonInput(parent) ? parent.value : '';
     if (inkHidden(doc, style, glyphs)) return true;
-    return hiddenAgainstBackdrop(parent, bounds, color, text);
+    // A wrapped line can start beside a control and finish underneath it. Its
+    // enclosing rectangle includes the control even when every glyph is clear.
+    if (!fragments.length || fragments.length > MAX_INSPECTED) return true;
+    for (const bounds of fragments) {
+      if (bounds.right <= bounds.left || bounds.bottom <= bounds.top || hiddenAgainstBackdrop(parent, bounds, color, text)) return true;
+    }
+    return false;
   }
 
   function glyphInkHidden(context, face, glyph, tolerance, originX, originY) {
@@ -386,7 +393,18 @@ const lemmaPageMap = (() => {
       if (surface) return !baseColor || baseColor.rgb === color.rgb || !plainBackdropAncestors(surface, win);
       // A transparent frame shows the embedding page through its content box.
       const frame = win.frameElement;
-      if (frame) return hiddenAgainstBackdrop(frame, frame.getBoundingClientRect(), color);
+      if (frame) {
+        const projection = frameProjection(frame, false);
+        const viewport = win.visualViewport;
+        // Only a fragment already inside the child viewport has this precise
+        // embedding backdrop. Scrolling could place other fragments elsewhere.
+        if (projection && viewport && inside(area, [viewport.offsetLeft, viewport.offsetTop,
+          viewport.offsetLeft + viewport.width, viewport.offsetTop + viewport.height])) {
+          const [left, top, right, bottom] = projectFrameRect(area, projection);
+          return hiddenAgainstBackdrop(frame, { left, top, right, bottom }, color);
+        }
+        return hiddenAgainstBackdrop(frame, frame.getBoundingClientRect(), color);
+      }
       const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
       return !['normal', 'light', 'only light'].includes(scheme) || win.matchMedia('(forced-colors: active)').matches ||
         (scheme === 'normal' && win.matchMedia('(prefers-color-scheme: dark)').matches) || color.rgb === '255,255,255';
@@ -1295,7 +1313,7 @@ const lemmaPageMap = (() => {
       const bottom = box.bottom - parseFloat(style.borderBottomWidth) - parseFloat(style.paddingBottom);
       const frames = embeddingFrames(node);
       if (right <= left || bottom <= top || !frames || !visiblePageRect(node, frames, [left, top, right, bottom], true) ||
-          hiddenTextPaint(node, { left, top, right, bottom }) || !captionFits(node.value, style, right - left, bottom - top)) return '';
+          hiddenTextPaint(node, [{ left, top, right, bottom }]) || !captionFits(node.value, style, right - left, bottom - top)) return '';
     }
     return node.value;
   }

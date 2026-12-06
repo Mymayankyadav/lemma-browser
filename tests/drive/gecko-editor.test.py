@@ -788,6 +788,37 @@ class GeckoEditorTest(unittest.TestCase):
                     frame?.defaultView.events ?? window.events];
                 """), ["Verified text", [["beforeinput", True, "Verified text"], ["input", True, "Verified text"]]])
 
+    def test_framed_click_counter_requires_contrast_on_every_wrapped_line(self):
+        self.load("/bf2-input.html")
+        fragments = self.execute("""
+          const frame = document.querySelector('#owned-frame');
+          const doc = frame.contentDocument;
+          frame.style.width = '230px';
+          doc.querySelector('button').style.width = '160px';
+          doc.querySelector('span').style.font = '16px monospace';
+          const range = doc.createRange();
+          range.selectNodeContents(doc.querySelector('span'));
+          const box = frame.getBoundingClientRect();
+          const cover = document.body.appendChild(document.createElement('div'));
+          cover.id = 'frame-cover';
+          cover.style.cssText = 'position:fixed;width:5px;height:5px;background:black';
+          cover.style.left = (box.right - 6) + 'px';
+          cover.style.top = (box.bottom - 6) + 'px';
+          return Array.from(range.getClientRects(), r => [box.left + r.left, box.top + r.top]);
+        """)
+        self.assertEqual(len(fragments), 2)
+        self.tap_target("Activate framed control", "click")
+        for scope in ("viewport", "page"):
+            self.assertIn("Frame clicks 1", [e["name"] for e in self.call("read", scope=scope)["elements"]])
+
+        self.execute("""
+          const cover = document.querySelector('#frame-cover');
+          cover.style.left = (arguments[0] + 1) + 'px';
+          cover.style.top = (arguments[1] + 1) + 'px';
+        """, *fragments[-1])
+        for scope in ("viewport", "page"):
+            self.assertNotIn("Frame clicks 1", [e["name"] for e in self.call("read", scope=scope)["elements"]])
+
     def test_drive_capture_masks_native_selects_and_restores_their_generated_labels(self):
         self.load("/bf2-input.html")
         label = "getComputedStyle(document.querySelector('#edition optgroup'), '::before').content"

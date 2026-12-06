@@ -422,22 +422,23 @@ class DriveChrome(
     private fun renderApproval(approval: DriveApproval, version: Long) {
         val first = shownApprovalId != approval.id
         shownApprovalId = approval.id
+        val content = stack().apply { setPadding(dp(16), 0, dp(16), dp(20)) }
+        modal(content, "Approve a step", approvalHeader(version))
         if (first && approval.target?.requestMethod == null) {
-            showApproval(approval, version)
+            showApproval(approval, version, content)
             return
         }
-        val pending = panel().apply {
-            addView(label("Checking the preview", LemmaTokens.Type.supporting, palette.textSecondary))
-        }
-        modal(pending, "Approve a step", approvalHeader(version))
+        val pending = label("Checking the preview", LemmaTokens.Type.supporting, palette.textSecondary)
+        content.addView(pending)
         refreshApproval(approval).whenComplete { preview, error ->
             scheduler.dispatch {
                 val bitmap = preview?.bitmap
                 if (rev == version && state.approval === approval && preview != null && error == null &&
                     (approval.target?.requestMethod == null || bitmap != null)
                 ) {
-                    clearSheet()
-                    showApproval(approval, version, bitmap)
+                    // Keep the laid-out Stop button available while the verified body replaces the placeholder.
+                    content.removeView(pending)
+                    showApproval(approval, version, content, bitmap)
                     ticker?.close()
                     tick(version)
                 } else bitmap?.recycle()
@@ -463,11 +464,9 @@ class DriveChrome(
         })
     }
 
-    private fun showApproval(approval: DriveApproval, version: Long, screenedCrop: Bitmap? = null) {
+    private fun showApproval(approval: DriveApproval, version: Long, content: LinearLayout, screenedCrop: Bitmap? = null) {
         val target = approval.target
         if (target?.requestMethod != null && screenedCrop == null) return
-        val header = approvalHeader(version)
-        val content = stack().apply { setPadding(dp(16), 0, dp(16), dp(20)) }
         content.addView(heading(actionName(approval.kind, target)))
         content.addView(label(approval.displayAddress ?: "Address hidden", LemmaTokens.Type.caption, palette.textSecondary, mono = true))
         val image = ImageView(context).apply {
@@ -549,7 +548,6 @@ class DriveChrome(
         footer.addView(timer, LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginStart = dp(8) })
         content.addView(footer)
         content.addView(label("Orders, payments and passwords come back to you.", LemmaTokens.Type.caption, palette.textSecondary))
-        modal(content, "Approve a step", header)
     }
 
     private fun tick(version: Long) {
