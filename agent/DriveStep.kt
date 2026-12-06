@@ -94,7 +94,6 @@ interface PreparedBrowserStep {
 interface DriveBrowser {
     fun isAvailable(): Boolean
     fun tabs(): List<DriveTab>
-    fun listTabs(): CompletionStage<List<DriveTab>> = CompletableFuture.completedFuture(tabs())
     fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?>
     fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean>
     fun holdRequest(

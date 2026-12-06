@@ -4,6 +4,7 @@ package org.lemma.browser.sample
 import org.junit.Assert.*
 import org.junit.Test
 import org.lemma.browser.agent.*
+import org.lemma.browser.core.DriveRuntimeFixture
 import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.CompletableFuture
@@ -41,10 +42,11 @@ class StepRunnerTest {
         var available = true
         var target: StepTarget? = null
         var tabCount = 1
+        var cachedTitle = ""
         var canceled = 0
         var auditedOrigin: (StepContext) -> String? = { it.displaySourceOrigin }
         override fun isAvailable() = available
-        override fun tabs() = List(tabCount) { DriveTab("t$it", "", it > 0, it == 0) }
+        override fun tabs() = List(tabCount) { DriveTab("t$it", cachedTitle, it > 0, it == 0) }
         override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> =
             CompletableFuture.completedFuture(object : PreparedBrowserStep {
                 override val context = StepContext(step, "t1", uri, target?.destination, target)
@@ -193,6 +195,53 @@ class StepRunnerTest {
             assertEquals(outcome, result.get().single().outcome)
             assertEquals(DriveAuditEvent(StepKind.NAVIGATE, "t1", current, outcome), audit.single())
         }
+    }
+
+    @Test fun tabLabelsRequireAnAuthorizedActiveReadAtPublication() {
+        val fixture = Fixture()
+        fixture.browser.tabCount = 2
+        fixture.browser.cachedTitle = "Unverified cached title"
+        assertTrue(fixture.runner.tabs().all { it.title.isEmpty() })
+        var reads = 0
+        var bound = true
+        fun tabs(read: () -> CompletableFuture<String>) =
+            DriveRuntimeFixture.readTabs(fixture.runner, "t0", fixture.browser.uri, { bound }) {
+                reads++
+                read()
+            }
+        val public = tabs { CompletableFuture.completedFuture("Owned page") }.get()
+        assertEquals(listOf("t0", "t1"), public.map(DriveTab::id))
+        assertEquals(listOf("Owned page", ""), public.map(DriveTab::title))
+
+        fixture.runner.pause(PauseReason.TAKE_OVER)
+        assertTrue(tabs { error("paused read started") }.isCompletedExceptionally)
+        assertTrue(fixture.runner.giveBack())
+        fixture.permission = StepPermission.YourTurn("Owner action", "Finish the fixture")
+        fixture.runner.run(listOf(DriveStep.Reload)).get()
+        assertEquals(DriveMode.YOUR_TURN, fixture.runner.state.mode)
+        assertTrue(tabs { error("handoff read started") }.isCompletedExceptionally)
+        assertTrue(fixture.runner.giveBack())
+        fixture.permission = StepPermission.Block
+        assertTrue(tabs { error("blocked read started") }.isCompletedExceptionally)
+        assertEquals(1, reads)
+
+        fixture.permission = StepPermission.Allow
+        val denied = CompletableFuture<String>()
+        val blocked = tabs { denied }
+        denied.completeExceptionally(IllegalStateException("Guard denied the page read"))
+        assertTrue(blocked.isCompletedExceptionally)
+        for (change in listOf({ bound = false }, { fixture.permission = StepPermission.Block },
+                { fixture.runner.pause(PauseReason.TAKE_OVER) })) {
+            bound = true
+            fixture.permission = StepPermission.Allow
+            val pending = CompletableFuture<String>()
+            val labels = tabs { pending }
+            change()
+            pending.complete("Changed private title")
+            assertTrue(labels.isCompletedExceptionally)
+        }
+        fixture.runner.stop()
+        assertTrue(tabs { error("stopped read started") }.isCompletedExceptionally)
     }
 
     @Test fun guardDenialAndPostcheckBothStopTheBatch() {

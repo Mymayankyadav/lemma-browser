@@ -44,8 +44,21 @@ class StepRunner(
     var state = DriveState(DriveMode.YOU_ARE_DRIVING)
         private set
 
-    fun tabs(): List<DriveTab> = browser.tabs()
-    fun listTabs(): CompletionStage<List<DriveTab>> = browser.listTabs()
+    fun tabs(): List<DriveTab> = browser.tabs().map { it.copy(title = "") }
+
+    internal fun readTabs(
+        context: StepContext, bound: () -> Boolean, readLabel: () -> CompletableFuture<String>,
+    ): CompletableFuture<List<DriveTab>> {
+        val current = state
+        fun permitted() = state === current && bound() && canRead(context)
+        if (!permitted()) return CompletableFuture<List<DriveTab>>().apply {
+            completeExceptionally(IllegalStateException("Drive cannot read the tab list"))
+        }
+        return readLabel().thenApply { label ->
+            check(permitted()) { "The tab read is no longer authorized" }
+            browser.tabs().map { tab -> tab.copy(title = if (tab.selected && tab.id == context.tabId) label else "") }
+        }
+    }
 
     internal fun canRead(context: StepContext): Boolean {
         if (active != null || state.mode != DriveMode.DRIVING || !browser.isAvailable()) return false

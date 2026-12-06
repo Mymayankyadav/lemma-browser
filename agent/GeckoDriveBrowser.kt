@@ -40,7 +40,6 @@ class GeckoDriveBrowser(
 ) : DriveBrowser, AutoCloseable {
     private inner class Tab(val id: String, val chat: Boolean, val session: GeckoSession, val mapper: PageMapper) {
         var uri: URI? = null
-        var mapped = false
         var navigation = 0L
         var location = 0L
         var loading = false
@@ -120,7 +119,6 @@ class GeckoDriveBrowser(
                 it.screenshot?.recycle()
                 throw IllegalStateException("The page changed while reading")
             }
-            tab.mapped = true
             it
         }
     }
@@ -167,35 +165,8 @@ class GeckoDriveBrowser(
         tab.mapper.input("locate", JSONObject().put("snapshot", target.snapshotId).put("ref", target.ref))
             .handle { answer, _ -> answer?.optJSONObject("data") }
 
-    /** Synchronous seat inventory is used for tab limits and badges. Page labels need a fresh read. */
-    override fun tabs(): List<DriveTab> = tabs.values.map { tab -> tab.info("") }
-
-    private fun Tab.info(title: String) = DriveTab(id, title, chat, id == activeId)
-
-    private data class TabLabel(val title: String, val originRevision: Long)
-
-    override fun listTabs(): CompletableFuture<List<DriveTab>> {
-        val documents = tabs.values.associateWith { it.mapper.documentEpoch }
-        val labels = documents.mapValues { (tab, epoch) ->
-            val page = tab.uri
-            val options = JSONObject().put("includeTitle", tab.mapped)
-            if (page == null || tab.loading) done(null) else tab.mapper.input("tab-label", options).handle { reply, _ ->
-                val info = reply?.optJSONObject("data")
-                if (info == null || tab.mapper.documentEpoch != epoch || tab.uri != page) return@handle null
-                val title = info.optString("title").ifEmpty {
-                    page.host.takeIf { page.screenedDriveOrigin(info.optBoolean("source")) != null }.orEmpty()
-                }
-                TabLabel(title, tab.mapper.originRevision)
-            }
-        }
-        return CompletableFuture.allOf(*labels.values.toTypedArray()).thenApply {
-            tabs.values.map { tab ->
-                val label = labels[tab]?.getNow(null)
-                tab.info(label?.takeIf { documents[tab] == tab.mapper.documentEpoch &&
-                    it.originRevision == tab.mapper.originRevision }?.title.orEmpty())
-            }
-        }
-    }
+    /** Native inventory for tab limits and badges. A page label requires a guarded read. */
+    override fun tabs(): List<DriveTab> = tabs.values.map { DriveTab(it.id, "", it.chat, it.id == activeId) }
 
     override fun isAvailable(): Boolean =
         !closed && foreground() && tabs[activeId]?.session === view.session && view.isAttachedToWindow &&
@@ -583,7 +554,6 @@ class GeckoDriveBrowser(
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (tab.id == activeId) seatEpoch++
                 tab.navigation++
-                tab.mapped = false
                 tab.loading = true
                 tab.loaded = false
                 tab.mapper.invalidateDocument()

@@ -28,6 +28,12 @@ data class PageRead(
 data class MappedPage(val data: JSONObject, val screenshot: Bitmap? = null) {
     internal var sourceProof: DisplayOriginProof? = null
     internal fun displayOrigin(page: URI): String? = sourceProof?.origin?.takeIf { it == page.screenedDriveOrigin() }
+    internal fun tabLabel(page: URI): String {
+        val title = data.optString("title")
+        val publicOrigin = displayOrigin(page) != null
+        if (title.isEmpty()) return if (publicOrigin) page.host else ""
+        return title.takeUnless { !publicOrigin && it.contains(page.host, ignoreCase = true) }.orEmpty()
+    }
 }
 
 /** A negative report revokes every user of this document's previous public origin. */
@@ -67,8 +73,6 @@ class PageMapper(
 
     val isReady: Boolean get() = port != null
     private var originProof: DisplayOriginProof? = null
-    internal var originRevision = 0L
-        private set
     internal var documentEpoch = 0L
         private set
 
@@ -98,7 +102,6 @@ class PageMapper(
         if (originProof?.origin != origin) {
             originProof?.revoke()
             originProof = origin?.let(::DisplayOriginProof)
-            originRevision++
         }
         return originProof
     }

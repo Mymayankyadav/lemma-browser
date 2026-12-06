@@ -47,7 +47,10 @@ test('origin visibility screens the hostname independently of private paths and 
   await browser.load('/pinned-path');
   const read = () => browser.evaluate("callAsync('read', {scope:'page'}).then(reply => reply.data)", true);
   const origins = () => browser.evaluate(`call('input-origins', {destination:'https://pinned-path.fixture.test'}).data`, true);
-  const tabLabel = () => browser.evaluate("call('input-tab-label', {includeTitle:true}).data", true);
+  const tabLabel = async () => {
+    const { originVisible, title } = await read();
+    return { source: originVisible, title };
+  };
   const privatePath = await read();
   assert.equal(privatePath.url, null);
   assert.equal(privatePath.originVisible, true);
@@ -60,7 +63,6 @@ test('origin visibility screens the hostname independently of private paths and 
   assert.deepEqual(await tabLabel(), { source: false, title: '••••' });
   await browser.evaluate("document.title = 'Catalogue'");
   assert.deepEqual(await tabLabel(), { source: false, title: 'Catalogue' });
-  assert.deepEqual(await browser.evaluate("call('input-tab-label', {includeTitle:false}).data", true), { source: false, title: '' });
   const privateHost = await read();
   assert.equal(privateHost.url, null);
   assert.equal(privateHost.originVisible, false);

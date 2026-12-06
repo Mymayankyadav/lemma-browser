@@ -223,9 +223,12 @@ internal object Bf2DriveFixture {
             fun auditedRead(): JSONObject = instrumentation.onUi {
                 DriveRuntimeFixture.auditedRead(browser) { audit.add(it) }
             }.get(10, TimeUnit.SECONDS).data
+            fun listedTitle() = instrumentation.onUi {
+                DriveRuntimeFixture.auditedTabs(browser, runner) { audit.add(it) }
+            }.get(10, TimeUnit.SECONDS).single().title
+            await("a readable untitled tab") { runCatching { listedTitle() }.getOrNull() == "127.0.0.1" }
             val publicHost = auditedRead()
             check(publicHost.getString("title").isEmpty() && publicHost.isNull("url"))
-            fun listedTitle() = instrumentation.onUi { runner.listTabs().toCompletableFuture() }.get(10, TimeUnit.SECONDS).single().title
             check(listedTitle() == "127.0.0.1")
             check(audit.last() == DriveAuditEvent(StepKind.READ_MAP, owner.id, ROOT, StepOutcome.APPLIED))
             applied(DriveStep.Click(ref(publicHost, "Hide fixture host")))
@@ -237,9 +240,10 @@ internal object Bf2DriveFixture {
             check(audit.last() == DriveAuditEvent(StepKind.READ_MAP, owner.id, null, StepOutcome.APPLIED))
             applied(DriveStep.Navigate(nextPage))
             check(audit.last() == DriveAuditEvent(StepKind.NAVIGATE, owner.id, null, StepOutcome.APPLIED))
-            check(listedTitle() == "127.0.0.1")
-            check(auditedRead().getString("title") == nextTitle)
-            check(listedTitle() == nextTitle)
+            await("the active tab's guarded title") { runCatching { listedTitle() }.getOrNull() == nextTitle }
+            instrumentation.onUi { runner.pause(PauseReason.TAKE_OVER) }
+            check(runCatching { listedTitle() }.isFailure)
+            check(instrumentation.onUi(runner::giveBack))
 
             // The same View.dispatch path used by a real pointer pauses an unfinished batch.
             val pending = instrumentation.onUi {

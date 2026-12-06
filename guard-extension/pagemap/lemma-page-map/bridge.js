@@ -77,7 +77,7 @@ function connectLemmaPage() {
               .catch(() => {});
           } else port.postMessage({ ...event, document: location.href });
         });
-        if (operation === 'input-origins' || operation === 'input-tab-label') reportOrigin(data?.source === true);
+        if (operation === 'input-origins') reportOrigin(data?.source === true);
         else if (operation === 'input-prepare' || operation === 'input-hit' || operation === 'input-validate') {
           reportOrigin(Boolean(data?.displaySource));
         } else if (operation === 'input-effect' && data?.effective) refreshOrigin();

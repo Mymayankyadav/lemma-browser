@@ -425,11 +425,10 @@ const lemmaPageInput = (() => {
   }
 
   function handle(operation, options, notify) {
-    if (operation === 'input-origins' || operation === 'input-tab-label') {
+    if (operation === 'input-origins') {
       const secrets = map.redactionSecrets();
       if (!secrets) return null;
       const source = Boolean(pagePrivacy.safeUrl(location.origin, null, secrets));
-      if (operation === 'input-tab-label') return { source, title: options.includeTitle ? pagePrivacy.clean(document.title, secrets) : '' };
       return { source, destination: Boolean(options.destination && pagePrivacy.safeUrl(options.destination, null, secrets)) };
     }
     if (operation === 'input-locate') {
