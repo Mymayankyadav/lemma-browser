@@ -91,6 +91,7 @@ public final class FixtureServer {
                 case "/b9/download" -> {
                     exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=lemma-fixture.txt");
                     send(exchange, "application/octet-stream", "Synthetic fixture file\n".getBytes(StandardCharsets.UTF_8));
+                    System.out.println("Served the B9 download attachment");
                 }
                 case "/b9/auth" -> auth(exchange);
                 case "/b6/seed-personal" -> seedCookie(exchange, "personal");

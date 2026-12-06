@@ -195,6 +195,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 assertEquals(0, mail.getHits());
                 clickDialogButton("CANCEL");
                 assertEquals(0, mail.getHits());
+                awaitActivityFocus(activity, "return from the cancelled app link");
                 clickTabControl("Open fixture mail app link");
                 assertTrue(tabControl("Open another app?", false, 10_000));
                 clickDialogButton("OPEN");
@@ -203,19 +204,26 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 getInstrumentation().removeMonitor(mail);
             }
             var previous = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? b9Downloads(context) : List.<Uri>of();
-            clickTabControl("Download fixture text");
-            assertTrue(tabControl("Download file?", false, 10_000));
+            requestFixtureDownload(activity);
             clickDialogButton("CANCEL");
             assertTrue(tabControl("Download fixture text", false, 10_000));
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 assertEquals(previous, b9Downloads(context));
-                clickTabControl("Download fixture text");
-                assertTrue(tabControl("Download file?", false, 10_000));
+                requestFixtureDownload(activity);
                 assertEquals(previous, b9Downloads(context));
                 clickDialogButton("SAVE");
                 assertB9SavedDownload(context, previous);
             }
         });
+    }
+
+    private void requestFixtureDownload(MainActivity activity) {
+        // The dialog's button can finish before WindowManager returns focus to the page.
+        awaitActivityFocus(activity, "request the download from the foreground page");
+        clickTabControl("Download fixture text");
+        boolean offered = tabControl("Download file?", false, 10_000);
+        assertTrue("Missing download confirmation after link activation. Page title: " + activity.getTitle()
+                + ", activity focused: " + activityHasFocus(activity), offered);
     }
 
     @android.annotation.TargetApi(Build.VERSION_CODES.Q)
