@@ -1,5 +1,15 @@
 # BF2 · Page maps, step runner and driving
 
+## Current continuation
+
+Agent: `chat-858885#6hb8`. This continuation addresses `R-BF2-78d13e5-1`
+and Control's 6 December 2026 06:15 UTC note. The remaining work is to
+prevent AI edits when a field becomes sensitive during `beforeinput`,
+exclude unreachable fixed text from map entries and derived names, and
+verify related paths across the complete B12, B14 and B15 bundle.
+The verification below records the previous head until this continuation
+finishes its regression tests and fresh-subagent self-review.
+
 PR #11 delivers B12, B14 and B15 on top of the merged B3, B6, B7 and B22 work. It keeps the existing profile and tracking routes, browser shell fixtures and passkey classifications. The latest continuation addresses both Rework verdicts on `799f7df`.
 
 | Member | Implementation and verification |
