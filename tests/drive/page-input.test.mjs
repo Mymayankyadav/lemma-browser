@@ -622,36 +622,65 @@ test('known grouped codes are masked in maps, capture, typing and form previews'
   ]);
 });
 
-test('generic Unicode card numbers are hidden in the map and refused in typing and form previews', { timeout: 30_000 }, async t => {
+test('card numbers beside numeric metadata are hidden in maps and captures and refused in typing and form previews', { timeout: 30_000 }, async t => {
   const hyphenated = '0000‑0000‑0000‑0000';
   const mixed = '0000 ‑ 0000 ‑ 0000 ‑ 0000';
   const fullwidth = '００００－００００－００００－００００';
+  const compact = '4111111111111111 2026';
+  const grouped = '4111 1111 1111 1111 2026';
   const short = '123456789012';
   const long = '12345678901234567890';
+  const capture = await readFile(new URL('page-capture.js', root), 'utf8');
   const browser = await fixtureBrowser(t, {
-    '/': `<!doctype html><title>Library ${mixed}</title>
+    '/': `<!doctype html><title>Library ${grouped}</title>
       <p id="hint">Catalogue reference ${fullwidth}</p><button aria-labelledby="hint">Details</button>
-      <p>Item ${short}</p><p>Inventory ${long}</p><input aria-label="Shelf search">
+      <p id="compact">Card ${compact}</p><p id="grouped">Card ${grouped}</p>
+      <p>Item ${short}</p><p id="inventory">Inventory ${long}</p><input aria-label="Shelf search">
       <form action="/submit" method="post">
         <input type="hidden" name="record[${hyphenated}]" value="catalogue">
-        <input type="hidden" name="reference" value="${fullwidth}">
+        <input type="hidden" name="reference" value="${compact}">
+        <input type="hidden" name="batch[${grouped}]" value="fixture">
         <input type="hidden" name="item" value="${short}"><button>Review item</button>
       </form>`,
-  }, [...scripts, 'globalThis.browser = { dom: { openOrClosedShadowRoot: element => element.shadowRoot } };']);
+  }, [...scripts, capture]);
   await browser.load('/');
   assert.deepEqual(await browser.evaluate('lemmaPageMap.redactionSecrets(true)', true), []);
   const read = scope => browser.evaluate(`lemmaPageMap.read({scope:${JSON.stringify(scope)}})`, true);
   const map = await read('page');
   for (const snapshot of [map, await read('viewport')]) {
     assert.equal(snapshot.title, 'Library ••••');
-    assert.doesNotMatch(JSON.stringify(snapshot.elements), /0000‑0000|００００－００００/);
+    assert.doesNotMatch(snapshot.elements.map(entry => entry.name).join('\n'), /0000‑0000|００００－００００|4111/);
     assert.ok(snapshot.elements.some(entry => entry.role === 'button' && entry.name === '••••'));
     assert.ok(snapshot.elements.some(entry => entry.name === `Item ${short}`));
     assert.ok(snapshot.elements.some(entry => entry.name === `Inventory ${long}`));
   }
+  const plan = await browser.evaluate('lemmaPageCapture.begin()', true);
+  assert.ok(plan);
+  const { data } = await browser.command('Page.captureScreenshot', { format: 'png' });
+  const covered = await browser.evaluate(`(async () => {
+    const image = new Image();
+    image.src = 'data:image/png;base64,${data}';
+    await image.decode();
+    const context = new OffscreenCanvas(image.width, image.height).getContext('2d');
+    context.drawImage(image, 0, 0);
+    const { color, view } = ${JSON.stringify(plan)};
+    const sx = image.width / view.width, sy = image.height / view.height;
+    return ['compact', 'grouped', 'inventory'].map(id => {
+      const range = document.createRange();
+      range.selectNodeContents(document.getElementById(id));
+      const { left, top, right, bottom } = range.getBoundingClientRect();
+      const x = Math.ceil((left - view.left) * sx), y = Math.ceil((top - view.top) * sy);
+      const width = Math.floor((right - view.left) * sx) - x, height = Math.floor((bottom - view.top) * sy) - y;
+      const pixels = context.getImageData(x, y, width, height).data;
+      return pixels.every((channel, index) => channel === (index % 4 === 3 ? 255 : color[index % 4]));
+    });
+  })()`);
+  assert.equal(await browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(plan.id)})`, true), true);
+  assert.deepEqual(covered, [true, true, false]);
+
   const prepare = (name, action, options = {}) => browser.evaluate(`lemmaPageInput.handle('input-prepare',
     ${JSON.stringify({ action, snapshot: map.id, ref: map.elements.find(entry => entry.name === name).ref, ...options })})`, true);
-  for (const text of [hyphenated, mixed, fullwidth]) {
+  for (const text of [hyphenated, mixed, fullwidth, compact, grouped]) {
     const checkout = await prepare('Shelf search', 'type', { text });
     assert.equal(checkout.sensitive, true);
     assert.equal(checkout.eligible, false);
@@ -663,6 +692,7 @@ test('generic Unicode card numbers are hidden in the map and refused in typing a
   assert.deepEqual(form.form.fields, [
     { name: '••••', value: '••••', masked: true },
     { name: 'reference', value: '••••', masked: true },
+    { name: '••••', value: '••••', masked: true },
     { name: 'item', value: short, masked: false },
   ]);
 });

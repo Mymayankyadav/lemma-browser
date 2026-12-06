@@ -42,8 +42,10 @@ const lemmaPageMap = (() => {
   let colorContext;
   let backdropProbes;
   let visibleFaces;
-  let readSecrets = new Set();
-  let credentialRevision = 0;
+  const knownSecrets = new Set();
+  let historyOverflow = false;
+  let liveSecrets = new Set();
+  let liveRevision = 0;
   let sequence = 0;
   let refSequence = 0;
 
@@ -166,7 +168,8 @@ const lemmaPageMap = (() => {
     return !selectionPaints(doc) && !doc.defaultView?.CSS?.highlights?.size;
   }
 
-  function redactionSecrets(paint) {
+  function credentialState(paint) {
+    if (historyOverflow) return null;
     if (paint && (!pagePrivacy.canInspectShadows() || !documentPaintIsOrdinary(document))) return null;
     // A credential can be echoed in visible text even when its input lives in a hidden subtree.
     const secrets = new Set();
@@ -198,8 +201,15 @@ const lemmaPageMap = (() => {
         for (const secret of pagePrivacy.secretValues(node)) {
           // Charge the selected-option scan even when all values are identical.
           if (isSelect && inspected++ >= MAX_CREDENTIAL_NODES) return null;
-          if (secret) secrets.add(secret);
-          if (secrets.size > MAX_SECRET_VALUES) return null;
+          if (!secret) continue;
+          secrets.add(secret);
+          if (!knownSecrets.has(secret)) {
+            if (knownSecrets.size === MAX_SECRET_VALUES) {
+              historyOverflow = true;
+              return null;
+            }
+            knownSecrets.add(secret);
+          }
         }
       }
       if (node.childElementCount) stack.push(node.children[Symbol.iterator]());
@@ -218,7 +228,15 @@ const lemmaPageMap = (() => {
       }
     }
     if (stack.length) return null;
-    return [...secrets].sort((a, b) => b.length - a.length);
+    if (liveSecrets.size !== secrets.size || [...secrets].some(secret => !liveSecrets.has(secret))) {
+      liveSecrets = secrets;
+      liveRevision++;
+    }
+    return { secrets: [...knownSecrets].sort((a, b) => b.length - a.length), historyRevision: knownSecrets.size, liveRevision };
+  }
+
+  function redactionSecrets(paint) {
+    return credentialState(paint)?.secrets ?? null;
   }
 
   function roleOf(element) {
@@ -357,7 +375,7 @@ const lemmaPageMap = (() => {
       const style = win.getComputedStyle(element);
       if (pagePrivacy.masksText(style) || hasReplacementContent(style) || style.opacity !== '1' || style.filter !== 'none' ||
           style.mixBlendMode !== 'normal' || Number(style.zIndex) < 0 ||
-          style.maskImage && style.maskImage !== 'none' || parseFloat(style.webkitTextStrokeWidth) > 0) return true;
+          hasMaskImage(style) || parseFloat(style.webkitTextStrokeWidth) > 0) return true;
       // A range can include glyphs drawn by a formatting pseudo of an
       // ancestor. CSSOM provides its paint, but not its exact glyph range.
       for (const kind of formattingPseudos) {
@@ -564,8 +582,9 @@ const lemmaPageMap = (() => {
 
   function uncertainPaint(style, includeOpacity = true) {
     return ['transform', 'translate', 'rotate', 'scale', 'perspective', 'offsetPath', 'filter', 'boxShadow',
-      'textShadow', 'clipPath', 'maskImage'].some(key => style[key] && style[key] !== 'none') ||
-      hasBackdropFilter(style) || style.clip !== 'auto' || includeOpacity && style.opacity !== '1' || style.mixBlendMode !== 'normal' ||
+      'textShadow', 'clipPath'].some(key => style[key] && style[key] !== 'none') ||
+      hasBackdropFilter(style) || hasMaskImage(style) || style.clip !== 'auto' ||
+      includeOpacity && style.opacity !== '1' || style.mixBlendMode !== 'normal' ||
       Number.parseFloat(style.webkitTextStrokeWidth) > 0 ||
       Boolean(style.zoom && !['normal', '1'].includes(style.zoom)) || style.willChange !== 'auto';
   }
@@ -580,6 +599,11 @@ const lemmaPageMap = (() => {
 
   function hasBackdropFilter(style) {
     return [style.backdropFilter, style.webkitBackdropFilter].some(value => value && value !== 'none');
+  }
+
+  function hasMaskImage(style) {
+    return [style.maskImage, style.webkitMaskImage, style.maskBorderSource, style.webkitMaskBoxImageSource]
+      .some(value => value && !/^none(?:,\s*none)*$/.test(value));
   }
 
   function isHtmlBodyChild(element, root) {
@@ -785,16 +809,22 @@ const lemmaPageMap = (() => {
     return owner;
   }
 
-  function scrollFootprint(rect, scroller, { direction, writingMode }, x, y) {
+  function scrollFootprint(rect, scroller, { direction, writingMode }, x, y, fullText = false) {
     const horizontal = writingMode === 'horizontal-tb';
     const rtl = direction === 'rtl';
     const leftward = horizontal ? rtl : writingMode.endsWith('-rl');
     const upward = !horizontal && rtl !== (writingMode === 'sideways-lr');
     const travelX = x === null ? 0 : Math.max(0, scroller.scrollWidth - scroller.clientWidth);
     const travelY = y === null ? 0 : Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-    // The scroll origin is on the right or bottom of some writing modes.
-    return [rect[0] + (x ?? 0) - (leftward ? 0 : travelX), rect[1] + (y ?? 0) - (upward ? 0 : travelY),
-      rect[2] + (x ?? 0) + (leftward ? travelX : 0), rect[3] + (y ?? 0) + (upward ? travelY : 0)];
+    const minX = leftward ? -travelX : 0, maxX = leftward ? 0 : travelX;
+    const minY = upward ? -travelY : 0, maxY = upward ? 0 : travelY;
+    const offsetX = x ?? 0, offsetY = y ?? 0;
+    const left = rect[0] + offsetX, top = rect[1] + offsetY;
+    const right = rect[2] + offsetX, bottom = rect[3] + offsetY;
+    // An intersecting sweep can still leave text beyond a reachable scroll edge.
+    if (fullText && (left < minX || top < minY || right > maxX + scroller.clientWidth ||
+        bottom > maxY + scroller.clientHeight)) return null;
+    return [left - maxX, top - maxY, right - minX, bottom - minY];
   }
 
   function scrollsInPage(overflow) {
@@ -850,10 +880,9 @@ const lemmaPageMap = (() => {
     const clipX = ['hidden', 'clip'].includes(overflow.overflowX);
     const clipY = ['hidden', 'clip'].includes(overflow.overflowY);
     const { clientWidth: width, clientHeight: height } = scroller;
-    // A permanently clipped axis must admit the whole text range before exporting its data.
-    if (fullText && (clipX && (rect[0] < 0 || rect[2] > width) || clipY && (rect[1] < 0 || rect[3] > height))) return null;
-    rect = scrollFootprint(rect, scroller, propagates ? bodyStyle : rootStyle, clipX ? null : win.scrollX, clipY ? null : win.scrollY);
-    return intersect(rect, [0, 0, width, height]);
+    rect = scrollFootprint(rect, scroller, propagates ? bodyStyle : rootStyle,
+      clipX ? null : win.scrollX, clipY ? null : win.scrollY, fullText);
+    return rect && intersect(rect, [0, 0, width, height]);
   }
 
   function visiblePageRect(node, frames, rect = nodeRect(node, false)) {
@@ -1377,8 +1406,9 @@ const lemmaPageMap = (() => {
     if (!['viewport', 'page', 'element'].includes(scope)) throw new Error('invalid-scope');
     const anchor = scope === 'element' ? currentTarget(element, snapshot) : null;
     if (scope === 'element' && !anchor) throw new Error('missing-element');
-    const secrets = redactionSecrets('map');
-    if (!secrets) throw new Error('page-redaction-unavailable');
+    const credentials = credentialState('map');
+    if (!credentials) throw new Error('page-redaction-unavailable');
+    const { secrets, historyRevision, liveRevision } = credentials;
     const { nodes, hiddenTextRemoved, limited } = scan(document.documentElement, []);
     const subtree = anchor && scan(anchor.node, anchor.frames);
     const runs = renderedRuns(nodes, secrets, false, limited);
@@ -1418,7 +1448,7 @@ const lemmaPageMap = (() => {
     const serialized = new Map(map.elements.map(entry => [entry.ref, JSON.stringify(entry)]));
     const baseline = snapshots.get(sinceLast);
     snapshots.set(map.id, { scope, element: map.element, serialized, targets,
-      root: document.documentElement, url: location.href, credentialRevision: readCredentialRevision(secrets) });
+      root: document.documentElement, url: location.href, historyRevision, liveRevision });
     if (snapshots.size > MAX_SNAPSHOTS) snapshots.delete(snapshots.keys().next().value);
     if (baseline?.scope === scope && baseline.element === map.element) {
       const delta = {
@@ -1431,28 +1461,26 @@ const lemmaPageMap = (() => {
     return map;
   }
 
-  function readCredentialRevision(secrets) {
-    // Retain only the current bounded set in the isolated document. Every earlier read
-    // loses its publication proof when a different credential set is observed.
-    if (readSecrets.size !== secrets.length || secrets.some(secret => !readSecrets.has(secret))) {
-      readSecrets = new Set(secrets);
-      credentialRevision++;
-    }
-    return credentialRevision;
-  }
-
-  function matchesReadSnapshot(snapshot, secrets) {
+  function matchesCredentialSnapshot(snapshot, credentials, historyOnly = false) {
     const previous = snapshots.get(snapshot);
     return previous && previous.root === document.documentElement && previous.url === location.href &&
-      secrets && previous.credentialRevision === readCredentialRevision(secrets) &&
+      credentials && previous.historyRevision === credentials.historyRevision &&
+      (historyOnly || previous.liveRevision === credentials.liveRevision) &&
       document.lemmaInputBoundary?.captures() === true;
   }
 
   function validateRead(snapshot) {
     if (!snapshots.has(snapshot)) return null;
-    const secrets = redactionSecrets('map');
-    if (!matchesReadSnapshot(snapshot, secrets)) return null;
-    return { snapshot, originVisible: Boolean(pagePrivacy.safeUrl(location.origin, null, secrets)) };
+    const credentials = credentialState('map');
+    if (!matchesCredentialSnapshot(snapshot, credentials)) return null;
+    return { snapshot, originVisible: Boolean(pagePrivacy.safeUrl(location.origin, null, credentials.secrets)) };
+  }
+
+  function heldRedactionSecrets(snapshot) {
+    if (!snapshots.has(snapshot)) return null;
+    const credentials = credentialState();
+    // The witnessed held crop already masks every credential known at its snapshot.
+    return matchesCredentialSnapshot(snapshot, credentials, true) ? credentials.secrets : null;
   }
 
   function liveNames(secrets) {
@@ -1496,7 +1524,7 @@ const lemmaPageMap = (() => {
       if (isListItem(style)) yield { kind: '::marker', style };
       else if (style.visibility !== 'hidden' &&
           (includingEmptyBoxes || !emptyGeneratedContent(style) || hasBackgroundImage(style) ||
-           hasBorderImage(style) || hasBackdropFilter(style))) yield { kind, style };
+           hasBorderImage(style) || hasBackdropFilter(style) || hasMaskImage(style))) yield { kind, style };
     }
     if (isListItem(box)) {
       const style = owner.getComputedStyle(node, '::marker');
@@ -1504,7 +1532,7 @@ const lemmaPageMap = (() => {
     }
     for (const kind of formattingPseudos) {
       const style = owner.getComputedStyle(node, kind);
-      if (hasBackgroundImage(style) || hasBackdropFilter(style)) yield { kind, style };
+      if (hasBackgroundImage(style) || hasBackdropFilter(style) || hasMaskImage(style)) yield { kind, style };
     }
   }
 
@@ -1539,8 +1567,9 @@ const lemmaPageMap = (() => {
   }
 
   function screenshotMask(crop, readSnapshot) {
-    const secrets = redactionSecrets('pixels');
-    if (!secrets || readSnapshot !== undefined && !matchesReadSnapshot(readSnapshot, secrets)) return null;
+    const credentials = credentialState('pixels');
+    if (!credentials || readSnapshot !== undefined && !matchesCredentialSnapshot(readSnapshot, credentials)) return null;
+    const { secrets } = credentials;
     const { nodes, limited } = scan(document.documentElement, [], MAX_INSPECTED, true);
     if (limited) return null;
     const view = viewport();
@@ -1616,13 +1645,14 @@ const lemmaPageMap = (() => {
     for (const { node, frames, role, sensitive, privateInk } of nodes) {
       const text = node.nodeType === Node.TEXT_NODE;
       const paint = !text && pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node);
-      // A separate filtered surface can duplicate private backdrop pixels.
-      if (paint && hasBackdropFilter(paint)) return null;
+      // Filters can duplicate private backdrop pixels, and masks can imprint
+      // a separate resource's silhouette. Removing a mask could expose hidden ink.
+      if (paint && (hasBackdropFilter(paint) || hasMaskImage(paint))) return null;
       // The outer SVG client rectangle is its viewport, even when descendants escape it.
       if (paint && isSvgViewport(node) && !node.ownerSVGElement && !clipsSvgViewport(paint)) return null;
       if (paint && paint.contentVisibility !== 'hidden') {
         const generated = [...generatedInkStyles(node, paint)];
-        if (generated.some(({ style }) => hasBackdropFilter(style)) || generated.length &&
+        if (generated.some(({ style }) => hasBackdropFilter(style) || hasMaskImage(style)) || generated.length &&
             (unboundedInk(node) || !paintContainedOutsideCrop(node, frames, clip, view))) return null;
       }
       // Raw text runs cannot prove the string that casing and other transforms
@@ -1649,9 +1679,10 @@ const lemmaPageMap = (() => {
 
   function retire() {
     snapshots.clear();
-    readSecrets.clear();
+    // The back-forward cache can restore this same document and its credential history.
+    liveSecrets.clear();
   }
 
-  return { read, validateRead, matchesReadSnapshot, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, liveNames,
+  return { read, validateRead, heldRedactionSecrets, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, liveNames,
     redactionSecrets, parentOf, retire };
 })();

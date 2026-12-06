@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 
 const source = await readFile(new URL('../../guard-extension/pagemap/lemma-page-map/owned-request.js', import.meta.url), 'utf8');
 const page = 'http://127.0.0.1:8765/bf2-approval.html';
@@ -680,6 +681,51 @@ test('known credentials in an assembled body and query are masked and cannot be 
     queryFields: [['item', '••••', 'form', true]], fields: [['note', '••••', 'string', true]], sourceVisible: true, cropProof });
   events.reply({ type: 'decision', requestId: details.requestId, allow: true });
   assert.deepEqual(await held, { cancel: true });
+});
+
+test('the content bridge masks assembled card fields beside numeric metadata and denies release', async t => {
+  const root = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
+  const scripts = await Promise.all(['privacy.js', 'bridge.js'].map(file => readFile(new URL(file, root), 'utf8')));
+  const document = { readyState: 'loading', documentElement: {}, addEventListener() {},
+    lemmaInputBoundary: { captures: () => true } };
+  const extension = 'fixture-extension';
+  let screenContent;
+  // Start at the already verified click so the fixture exercises the actual field screen and hold.
+  runInNewContext(scripts.join('\n') + `
+    requestHold = { token: ${JSON.stringify(token)}, page: location.href, document, root: document.documentElement,
+      target: { name: 'Review fixture', snapshot: 'fixture-map' }, clicked: true, expiresAt: Date.now() + 140000,
+      crop: { id: ${JSON.stringify(cropProof)}, verified: true } };
+  `, {
+    URL, document, location: new URL(page), window: { addEventListener() {} },
+    Node: class { get ownerDocument() { return document; } },
+    Element: class { get openOrClosedShadowRoot() { return null; } },
+    lemmaPageMap: { heldRedactionSecrets: id => id === 'fixture-map' ? [] : null },
+    browser: { runtime: {
+      id: extension, onMessage: { addListener(receive) { screenContent = receive; } },
+      connectNative: () => ({ onMessage: { addListener() {} }, onDisconnect: { addListener() {} }, postMessage() {} }),
+    } },
+  });
+  const { request, arm, dispatch, click, preview, events, releaseReports, sent } = fixture(t,
+    (_, message) => screenContent(message, { id: extension }));
+  const endpoint = 'http://127.0.0.1:8765/bf2-approval/allow';
+  const query = new URLSearchParams({ details: 'Card 4111 1111 1111 1111 2026' });
+  const url = `${endpoint}?${query}`;
+  const body = { note: 'Card 4111111111111111 2026', inventory: '12345678901234567890 2026' };
+  await arm('POST', url);
+  dispatch();
+  click();
+  const details = request({ url, requestBody: { raw: [{ bytes: new TextEncoder().encode(JSON.stringify(body)).buffer }] } });
+  assert.equal(events.before(details), undefined);
+  const held = events.headers(details);
+  assert.deepEqual(await preview(), { type: 'held', requestId: details.requestId, url: endpoint, method: 'POST',
+    queryFields: [['details', '••••', 'form', true]], fields: [
+      ['note', '••••', 'string', true], ['inventory', JSON.stringify(body.inventory), 'string'],
+    ], sourceVisible: true, cropProof });
+  events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+  assert.deepEqual(await held, { cancel: true });
+  assert.deepEqual(releaseReports, []);
+  events.response({ ...details, statusCode: 200 });
+  assert.deepEqual(sent, []);
 });
 
 test('a private GET parameter name stays out of the native URL and denies release', async t => {

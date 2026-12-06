@@ -127,6 +127,26 @@ test('generic card screening folds Unicode digits and separators without a disco
   }
 });
 
+test('card screening covers overlapping candidates beside numeric metadata', () => {
+  const compact = '4111111111111111';
+  const grouped = '4111 1111 1111 1111';
+  const ordinary = '12345678901234567890';
+  for (const [display, masked] of [
+    [`Card ${compact} 2026`, 'Card •••• 2026'],
+    [`Card 2026 ${compact}`, 'Card 2026 ••••'],
+    [`Card ${grouped} 2026`, 'Card ••••'],
+    [`Card 2026 ${grouped}`, 'Card ••••'],
+    ['Card ４１１１ ‑ １１１１ ‑ １１１１ ‑ １１１１\u202f２０２６', 'Card ••••'],
+    [`Card ${compact} ${ordinary}`, `Card •••• ${ordinary}`],
+  ]) {
+    assert.equal(privacy.clean(display), masked, display);
+    assert.equal(privacy.containsCredential(display, []), true, display);
+    assert.equal(privacy.safeUrl(`https://fixture.test/${encodeURIComponent(display)}`, null, []), null, display);
+  }
+  assert.equal(privacy.clean(`Shelf ${ordinary} 2026`), `Shelf ${ordinary} 2026`);
+  assert.equal(privacy.containsCredential(`Shelf ${ordinary} 2026`, []), false);
+});
+
 test('generic card screening preserves the 13 to 19 digit boundaries', () => {
   const supplementaryZero = '\u{1e950}';
   for (const digits of ['0'.repeat(13), '０'.repeat(19), supplementaryZero.repeat(16)]) {

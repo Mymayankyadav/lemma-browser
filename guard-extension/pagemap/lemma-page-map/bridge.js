@@ -48,17 +48,17 @@ function reportOrigin(port, visible) {
   }
 }
 
-function collectRequestSecrets(hold) {
+function requestSecrets(snapshot) {
   try {
-    const secrets = pagePrivacy.canInspectShadows() && lemmaPageMap.redactionSecrets();
+    const secrets = pagePrivacy.canInspectShadows() && (snapshot === undefined
+      ? lemmaPageMap.redactionSecrets() : lemmaPageMap.heldRedactionSecrets(snapshot));
     if (secrets) {
-      for (const value of secrets) hold.secrets.add(value);
-      reportOrigin(lemmaNativePort, Boolean(pagePrivacy.safeUrl(location.origin, null, hold.secrets)));
-      return true;
+      reportOrigin(lemmaNativePort, Boolean(pagePrivacy.safeUrl(location.origin, null, secrets)));
+      return secrets;
     }
   } catch { /* The request and its origin require redaction evidence. */ }
   reportOrigin(lemmaNativePort, false);
-  return false;
+  return null;
 }
 
 browser.runtime.onMessage.addListener((message, sender) => {
@@ -86,11 +86,10 @@ browser.runtime.onMessage.addListener((message, sender) => {
     else if (phase !== 'redisplay' || hold.binding !== binding || hold.releaseChecked) return undefined;
     // A new credential can be present in the previously captured pixels even
     // when the outgoing fields are public. The capture used this read snapshot.
-    if (!hold.crop?.verified || !collectRequestSecrets(hold)) return undefined;
-    const secrets = [...hold.secrets];
-    if (!lemmaPageMap.matchesReadSnapshot(hold.target.snapshot, secrets) ||
-        !pagePrivacy.safeUrl(url, null, hold.secrets) || !ownsRequestHold(hold)) return undefined;
-    const matchesSecret = value => pagePrivacy.containsCredential(value, hold.secrets);
+    if (!hold.crop?.verified) return undefined;
+    const secrets = requestSecrets(hold.target.snapshot);
+    if (!secrets || !pagePrivacy.safeUrl(url, null, secrets) || !ownsRequestHold(hold)) return undefined;
+    const matchesSecret = value => pagePrivacy.containsCredential(value, secrets);
     if (matchesSecret(hold.target.name)) return undefined;
     if (phase === 'redisplay') {
       const item = lemmaPageMap.currentTarget(hold.target.ref, hold.target.snapshot);
@@ -103,7 +102,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
     const masks = fields.map(([name, value, type]) => [
       matchesSecret(name), matchesSecret(value) || type === 'string' && matchesSecret(JSON.parse(value)),
     ]);
-    const sourceVisible = Boolean(pagePrivacy.safeUrl(location.origin, null, hold.secrets));
+    const sourceVisible = Boolean(pagePrivacy.safeUrl(location.origin, null, secrets));
     return Promise.resolve({ requestId, phase, masks, sourceVisible, cropProof: hold.crop.id });
   } catch { return undefined; }
 });
@@ -137,11 +136,11 @@ function connectLemmaPage() {
       else if (operation === 'hold-request') {
         const target = options.target;
         const hold = { token: options.token, target, page: location.href, document, root: document.documentElement,
-          secrets: new Set(), clicked: false, expiresAt: Date.now() + requestHoldTimeout };
+          clicked: false, expiresAt: Date.now() + requestHoldTimeout };
         forgetRequestHold();
         requestHold = hold;
         data = typeof target?.name === 'string' && target.name.length <= 160 &&
-          Boolean(lemmaPageMap.currentTarget(target.ref, target.snapshot)) && ownsRequestHold(hold) && collectRequestSecrets(hold);
+          Boolean(lemmaPageMap.currentTarget(target.ref, target.snapshot)) && ownsRequestHold(hold) && Boolean(requestSecrets());
         if (data) {
           hold.timer = setTimeout(() => forgetRequestHold(hold), requestHoldTimeout);
           data = await browser.runtime.sendMessage({ type: 'lemma-hold-request', token: hold.token, page: hold.page });
@@ -156,7 +155,7 @@ function connectLemmaPage() {
           if (!shown || lemmaNativePort !== port) return;
           if (event.event === 'request-click') {
             if (!hold?.crop?.verified || hold.clicked || !matchesHeldTarget(hold, event) ||
-                !ownsRequestHold(hold) || !collectRequestSecrets(hold)) return;
+                !ownsRequestHold(hold) || !requestSecrets()) return;
             hold.clicked = true;
             void browser.runtime.sendMessage({ type: 'lemma-request-click', token: hold.token, page: hold.page, time: event.time })
               .catch(() => {});

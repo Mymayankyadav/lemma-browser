@@ -66,13 +66,13 @@ test('origin visibility screens the hostname independently of private paths and 
   const privateHost = await read();
   assert.equal(privateHost.url, null);
   assert.equal(privateHost.originVisible, false);
-  assert.deepEqual(await origins(), { source: false, destination: true });
+  assert.deepEqual(await origins(), { source: false, destination: false });
   await browser.evaluate("document.getElementById('secret').value = 'unused-fixture-value'");
-  const publicHost = await read();
-  assert.equal(publicHost.originVisible, true);
-  assert.match(publicHost.url, /^http:\/\/127\.0\.0\.1:/);
-  assert.deepEqual(await origins(), { source: true, destination: true });
-  assert.deepEqual(await tabLabel(), { source: true, title: 'Catalogue' });
+  const retainedHost = await read();
+  assert.equal(retainedHost.originVisible, false);
+  assert.equal(retainedHost.url, null);
+  assert.deepEqual(await origins(), { source: false, destination: false });
+  assert.deepEqual(await tabLabel(), { source: false, title: 'Catalogue' });
 });
 
 test('page maps redact fields and hidden text, traverse frames and shadows, and preserve scoped deltas', { timeout: 30_000 }, async t => {
@@ -406,6 +406,8 @@ test('ordinary text partially clipped by the root stays out of maps and referenc
   const prefix = 'Visible';
   const suffix = 'Outside root suffix';
   const line = `${prefix} ${suffix}`;
+  const unseen = 'Unseen prefix';
+  const ending = 'Readable root ending';
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><style>
       html { overflow-x:clip }
@@ -413,6 +415,12 @@ test('ordinary text partially clipped by the root stays out of maps and referenc
       #edge { margin:0; margin-left:calc(100vw - 7.5ch); color:red; font:24px/36px monospace; white-space:nowrap }
     </style><p id="edge">${line}</p>
     <button aria-labelledby="edge" title="Root clip fallback">Root clip fallback</button>
+    <p>Public catalogue</p>`,
+    '/start': `<!doctype html><style>
+      body { margin:0 }
+      #edge { margin:0; margin-left:-14.5ch; color:red; font:24px/36px monospace; white-space:nowrap }
+    </style><p id="edge">${unseen} ${ending}</p>
+    <button aria-labelledby="edge" title="Root start fallback">Root start fallback</button>
     <p>Public catalogue</p>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
@@ -449,6 +457,34 @@ test('ordinary text partially clipped by the root stays out of maps and referenc
   await browser.evaluate('window.scrollTo(document.scrollingElement.scrollWidth, 0)');
   assert.ok(await browser.evaluate('window.scrollX > 0'));
   assert.ok((await read('viewport')).elements.some(entry => entry.role === 'text' && entry.name === line));
+
+  await browser.load('/start');
+  const [startLeft, startRight, unseenRight, scrollX] = await browser.evaluate(`(() => {
+    window.scrollTo(-1000, 0);
+    const node = document.getElementById('edge').firstChild;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const { left, right } = range.getBoundingClientRect();
+    range.setEnd(node, ${unseen.length});
+    return [left, right, range.getBoundingClientRect().right, window.scrollX];
+  })()`);
+  assert.ok(startLeft < 0 && startRight > 0 && unseenRight < 0);
+  assert.equal(scrollX, 0, 'the ordinary LTR root cannot scroll to the prefix');
+  const startScreenshot = async () => (await browser.command('Page.captureScreenshot', {
+    format: 'png', clip: { x: 0, y: 0, width: 300, height: 36, scale: 1 },
+  })).data;
+  const startPixels = await startScreenshot();
+  await caption(`Changed words ${ending}`);
+  assert.equal(await startScreenshot(), startPixels);
+  await caption(`${unseen} Changed visible ending`);
+  assert.notEqual(await startScreenshot(), startPixels);
+  await caption(`${unseen} ${ending}`);
+  for (const scope of ['page', 'viewport']) {
+    const map = await read(scope);
+    assert.doesNotMatch(JSON.stringify(map.elements), /Unseen prefix|Readable root ending/);
+    assert.ok(map.elements.some(entry => entry.role === 'button' && entry.name === 'Root start fallback'));
+    assert.ok(map.elements.some(entry => entry.role === 'text' && entry.name === 'Public catalogue'));
+  }
 });
 
 test('ordinary text must intersect the scrollable extent, including right-to-left overflow', { timeout: 30_000 }, async t => {
@@ -683,6 +719,66 @@ test('backdrop filters cannot reproduce private pixels outside their screenshot 
   assert.equal(await begin(crop), null, 'an author filter that survives the crop cascade refuses capture');
   assert.equal(await backdrop(), 'blur(18px)');
   assert.equal(await pixels(), filtered);
+});
+
+test('CSS mask sources cannot reproduce private silhouettes in full or cropped captures', { timeout: 30_000 }, async t => {
+  const secret = 'MaskFixture';
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body { margin:0; background:white }
+      svg { position:fixed; left:20px; top:100px; overflow:hidden }
+      button { position:fixed; left:220px; top:80px; width:400px; height:100px;
+        appearance:none; border:0; background:white; color:black; text-align:right }
+      #ink { position:fixed; left:240px; top:100px; width:200px; height:60px;
+        background:red; z-index:1; pointer-events:none }
+      </style><input type="password" value="${secret}" hidden>
+      <svg width="180" height="60"><defs>
+        <mask id="fixture-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="200" height="60" style="mask-type:alpha">
+          <text id="mask-source" x="4" y="42" fill="white" style="font:bold 25px monospace">${secret}</text>
+        </mask>
+      </defs></svg>
+      <button aria-label="Review mask">Review mask</button><div id="ink" aria-hidden="true"></div>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const map = await browser.evaluate("readData({scope:'viewport'})", true);
+  const target = map.elements.find(element => element.name === 'Review mask');
+  assert.ok(target);
+  const crop = { ref: target.ref, snapshot: map.id, rect: [220, 80, 620, 180] };
+  const sample = { x: 240, y: 100, width: 200, height: 60, scale: 1 };
+  const pixels = async () => (await browser.command('Page.captureScreenshot', { format: 'png', clip: sample })).data;
+  const begin = options => browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(options)})`, true);
+  const end = proof => browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(proof.id)})`, true);
+  const computedMask = () => browser.evaluate("getComputedStyle(document.getElementById('ink')).maskImage");
+  const changeSource = value => browser.evaluate(
+    `document.getElementById('mask-source').textContent = ${JSON.stringify(value)}`);
+
+  assert.ok(await browser.evaluate(`document.querySelector('svg').getBoundingClientRect().right < ${crop.rect[0]}`));
+  const solid = await pixels();
+  await browser.evaluate("document.getElementById('ink').style.maskImage = 'url(#fixture-mask)'");
+  const mask = await computedMask();
+  assert.match(mask, /#fixture-mask/);
+  const masked = await pixels();
+  assert.notEqual(masked, solid, 'the separate source masks the solid destination');
+  assert.equal(await screenshotHasRed(browser, sample), true, 'the private silhouette paints in the destination');
+  await changeSource('Alternate');
+  assert.notEqual(await pixels(), masked, 'changing only the source glyphs changes destination pixels');
+  await changeSource(secret);
+  assert.equal(await pixels(), masked);
+
+  for (const options of [undefined, crop]) {
+    assert.equal(await begin(options), null);
+    assert.equal(await computedMask(), mask);
+    assert.equal(await pixels(), masked);
+  }
+
+  await browser.evaluate("document.getElementById('ink').style.removeProperty('mask-image')");
+  assert.equal(await computedMask(), 'none');
+  for (const options of [undefined, crop]) {
+    const proof = await begin(options);
+    assert.ok(proof);
+    assert.equal(await pixels(), solid, 'the ordinary solid destination survives capture');
+    assert.equal(await end(proof), true);
+  }
 });
 
 test('transformed DOM text and native captions cannot paint a known credential in captures', { timeout: 30_000 }, async t => {
