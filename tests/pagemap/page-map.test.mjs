@@ -634,6 +634,110 @@ async function screenshotHasRed(browser, clip) {
   })()`);
 }
 
+test('backdrop filters cannot reproduce private pixels outside their screenshot covers', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body { margin:0; background:white }
+      #private { position:fixed; left:118px; top:80px; width:100px; height:100px; background:red }
+      #glass { position:fixed; left:110px; top:72px; width:310px; height:118px; z-index:1; pointer-events:none }
+      button { position:fixed; left:220px; top:80px; width:400px; height:100px;
+        appearance:none; border:0; background:white; color:black }
+      </style><div id="private" contenteditable></div><button aria-label="Review backdrop">Review backdrop</button><div id="glass"></div>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const map = await browser.evaluate("readData({scope:'viewport'})", true);
+  const target = map.elements.find(element => element.name === 'Review backdrop');
+  assert.ok(target);
+  const crop = { ref: target.ref, snapshot: map.id, rect: [220, 80, 620, 180] };
+  const sample = { x: 221, y: 100, width: 22, height: 44, scale: 1 };
+  const pixels = async () => (await browser.command('Page.captureScreenshot', { format: 'png', clip: sample })).data;
+  const begin = options => browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(options)})`, true);
+  const end = proof => browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(proof.id)})`, true);
+  const plain = await pixels();
+  assert.equal(await screenshotHasRed(browser), true);
+  const ordinary = await begin();
+  assert.ok(ordinary);
+  assert.equal(await screenshotHasRed(browser), false, 'ordinary full capture masks the private source');
+  assert.equal(await end(ordinary), true);
+
+  const enable = priority => browser.evaluate(
+    `document.getElementById('glass').style.setProperty('backdrop-filter', 'blur(18px)', ${JSON.stringify(priority)})`);
+  await enable('');
+  const filtered = await pixels();
+  assert.notEqual(filtered, plain, 'the separate filter carries private color into the disjoint crop');
+  await browser.evaluate("document.getElementById('private').style.backgroundColor = 'white'");
+  assert.equal(await pixels(), plain, 'changing only the private backdrop removes the copied color');
+  await browser.evaluate("document.getElementById('private').style.removeProperty('background-color')");
+  assert.equal(await begin(), null);
+
+  const cropped = await begin(crop);
+  assert.ok(cropped);
+  const backdrop = () => browser.evaluate("getComputedStyle(document.getElementById('glass')).backdropFilter");
+  assert.equal(await backdrop(), 'none');
+  assert.equal(await pixels(), plain);
+  assert.equal(await end(cropped), true);
+  assert.equal(await backdrop(), 'blur(18px)');
+  assert.equal(await pixels(), filtered);
+
+  await enable('important');
+  assert.equal(await begin(crop), null, 'an author filter that survives the crop cascade refuses capture');
+  assert.equal(await backdrop(), 'blur(18px)');
+  assert.equal(await pixels(), filtered);
+});
+
+test('transformed DOM text and native captions cannot paint a known credential in captures', { timeout: 30_000 }, async t => {
+  const markup = element => `<!doctype html><style>
+    body { margin:0; background:white }
+    button { position:fixed; left:220px; top:80px; width:400px; height:100px; background:white; color:black }
+    #caption { position:fixed; left:242px; top:92px; width:210px; height:36px; margin:0; padding:0; border:0;
+      appearance:none; background:transparent; text-align:left; color:red; font:bold 23px/36px monospace; z-index:1 }
+    </style><input type="password" value="EXACTFIXTURE" hidden>
+    <button aria-label="Review text" style="text-align:right">Review text</button>${element}`;
+  const browser = await fixtureBrowser(t, {
+    '/text': markup('<p id="caption"><span>exact</span>fixture</p>'),
+    '/native': markup('<input id="caption" type="button" value="exactfixture">'),
+  }, [mockPort, ...scripts]);
+  const sample = { x: 240, y: 92, width: 218, height: 36, scale: 1 };
+  const pixels = async () => (await browser.command('Page.captureScreenshot', { format: 'png', clip: sample })).data;
+  const begin = options => browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(options)})`, true);
+  const end = proof => browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(proof.id)})`, true);
+  const transform = () => browser.evaluate("getComputedStyle(document.getElementById('caption')).textTransform");
+  for (const path of ['/text', '/native']) {
+    await browser.load(path);
+    const map = await browser.evaluate("readData({scope:'viewport'})", true);
+    const target = map.elements.find(element => element.name === 'Review text');
+    assert.ok(target);
+    const crop = { ref: target.ref, snapshot: map.id, rect: [220, 80, 620, 180] };
+    const publicPixels = await pixels();
+    assert.equal(await screenshotHasRed(browser, sample), true, path + ': the ordinary caption paints');
+    const full = await begin();
+    assert.ok(full, path);
+    assert.equal(await pixels(), publicPixels, path + ': ordinary full capture preserves the public caption');
+    assert.equal(await end(full), true, path);
+
+    const uppercase = priority => browser.evaluate(
+      `document.getElementById('caption').style.setProperty('text-transform', 'uppercase', ${JSON.stringify(priority)})`);
+    await uppercase('');
+    assert.equal(await transform(), 'uppercase');
+    const privatePixels = await pixels();
+    assert.notEqual(privatePixels, publicPixels, path + ': uppercase changes the rendered caption');
+    assert.equal(await begin(), null, path);
+
+    const cropped = await begin(crop);
+    assert.ok(cropped, path);
+    assert.equal(await transform(), 'none');
+    assert.equal(await pixels(), publicPixels, path);
+    assert.equal(await end(cropped), true, path);
+    assert.equal(await transform(), 'uppercase');
+    assert.equal(await pixels(), privatePixels, path);
+
+    await uppercase('important');
+    assert.equal(await begin(crop), null, path + ': crop refuses a remaining transform');
+    assert.equal(await transform(), 'uppercase', path);
+    assert.equal(await pixels(), privatePixels, path);
+  }
+});
+
 test('list marker paint needs a live capture proof even with normal content', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><style>
@@ -1509,6 +1613,61 @@ test('nonpainting and skipped-content backdrops cannot expose hidden captions', 
       }
     }
   }
+});
+
+test('foreground HTML glyphs and CSS replacement images can occlude map captions', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body { margin:0; background:white }
+      h1 { position:absolute; left:30px; top:38px; margin:0; color:black; font:20px/26px monospace }
+      #cover { position:absolute; inset:0 auto auto 0; z-index:1; width:460px; height:100px;
+        color:white; font:bold 80px/98px monospace; letter-spacing:-10px; white-space:nowrap }
+      button { position:absolute; top:132px; left:30px }
+      p { position:absolute; top:162px; left:30px }
+      </style><h1 id="caption">Rear catalogue heading</h1>
+      <button aria-labelledby="caption">Open catalogue</button><p>Public catalogue text</p>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const picture = async () => (await browser.command('Page.captureScreenshot', {
+    format: 'png', clip: { x: 0, y: 20, width: 440, height: 68, scale: 1 },
+  })).data;
+  async function verify(visible, description) {
+    const withCaption = await picture();
+    await browser.evaluate("document.getElementById('caption').style.visibility = 'hidden'");
+    assert.equal(withCaption !== await picture(), visible, description);
+    await browser.evaluate("document.getElementById('caption').style.removeProperty('visibility')");
+    for (const scope of ['page', 'viewport']) {
+      const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+      assert.equal(map.elements.find(entry => entry.role === 'heading').name, visible ? 'Rear catalogue heading' : '', description);
+      assert.equal(map.elements.find(entry => entry.role === 'button').name, visible ? 'Rear catalogue heading' : 'Open catalogue', description);
+      assert.ok(map.elements.some(entry => entry.role === 'text' && entry.name === 'Public catalogue text'));
+    }
+  }
+  await verify(true, 'ordinary uncovered glyphs');
+  await browser.evaluate(`{
+    const cover = document.createElement('div');
+    cover.id = 'cover';
+    cover.textContent = '█'.repeat(18);
+    document.body.append(cover);
+  }`);
+  await verify(false, 'front glyphs without a background');
+  await browser.evaluate("document.getElementById('cover').remove()");
+  await verify(true, 'front glyphs removed');
+
+  const white = '<svg xmlns="http://www.w3.org/2000/svg" width="460" height="100"><rect width="460" height="100" fill="white"/></svg>';
+  const src = 'data:image/svg+xml,' + encodeURIComponent(white);
+  await browser.evaluate(`(async () => {
+    const image = new Image();
+    image.src = ${JSON.stringify(src)};
+    await image.decode();
+    const cover = document.createElement('div');
+    cover.id = 'cover';
+    cover.style.content = ${JSON.stringify(`url("${src}")`)};
+    document.body.append(cover);
+  })()`);
+  await verify(false, 'a direct CSS content image');
+  await browser.evaluate("document.getElementById('cover').remove()");
+  await verify(true, 'the CSS image removed');
 });
 
 test('generated border-image fills and outlines cannot substitute the canvas contrast proof', { timeout: 30_000 }, async t => {

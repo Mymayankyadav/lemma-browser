@@ -25,6 +25,8 @@ const lemmaPageCapture = (() => {
     const markers = '*::marker {content:none!important}';
     const rules = crop ? `${markers}
       *::before, *::after {visibility:hidden!important}
+      *, *::before, *::after, *::first-line, *::first-letter, *::marker {
+         backdrop-filter:none!important;-webkit-backdrop-filter:none!important;text-transform:none!important}
       :root, :root > body, *::first-line, *::first-letter {background-image:none!important}
       svg {overflow:hidden!important}
       *, *::first-line, *::first-letter {text-shadow:none!important;filter:none!important;box-shadow:none!important;
