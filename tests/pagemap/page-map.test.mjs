@@ -585,6 +585,56 @@ async function screenshotHasRed(browser, clip) {
   })()`);
 }
 
+test('an image propagated to the canvas cannot escape screenshot or approval crop masks', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      html, body { margin:0; height:16px }
+      body { background:white }
+      button { position:fixed; left:100px; top:80px; width:300px; height:100px; appearance:none;
+        border:0; color:black; background:transparent }
+      </style><button aria-label="Review canvas">Review canvas</button>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const map = await browser.evaluate("readData({scope:'viewport'})", true);
+  const ref = map.elements.find(entry => entry.name === 'Review canvas').ref;
+  const crop = { ref, snapshot: map.id, rect: [100, 80, 400, 180] };
+  const clip = { x: 100, y: 80, width: 300, height: 100, scale: 1 };
+  const begin = options => browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(options)})`, true);
+  const end = proof => browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(proof.id)})`, true);
+  const ordinary = await begin();
+  assert.ok(ordinary);
+  assert.equal(await end(ordinary), true);
+
+  const tile = '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="red"/></svg>';
+  const src = 'data:image/svg+xml,' + encodeURIComponent(tile);
+  await browser.evaluate(`(async () => {
+    const tile = new Image();
+    tile.src = ${JSON.stringify(src)};
+    await tile.decode();
+  })()`);
+  for (const [source, image] of [['document.body', `url("${src}")`],
+    ['document.documentElement', 'linear-gradient(red,red)']]) {
+    const setImage = priority => browser.evaluate(
+      `${source}.style.setProperty('background-image', ${JSON.stringify(image)}, ${JSON.stringify(priority)})`);
+    await setImage('');
+    assert.ok(await browser.evaluate(`${source}.getBoundingClientRect().bottom < ${clip.y}`));
+    assert.equal(await screenshotHasRed(browser, clip), true, source + ': canvas paint extends beyond the box');
+    assert.equal(await begin(), null, source);
+
+    const proof = await begin(crop);
+    assert.ok(proof, source);
+    assert.equal(await browser.evaluate(`getComputedStyle(${source}).backgroundImage`), 'none');
+    assert.equal(await screenshotHasRed(browser, clip), false, source);
+    assert.equal(await end(proof), true, source);
+    assert.equal(await screenshotHasRed(browser, clip), true, source + ': ending capture restores the source');
+
+    await setImage('important');
+    assert.equal(await begin(crop), null, source + ': a winning image declaration refuses the crop');
+    assert.equal(await screenshotHasRed(browser, clip), true, source);
+    await browser.evaluate(`${source}.style.removeProperty('background-image')`);
+  }
+});
+
 test('private top-layer paint through pruned ancestors refuses screenshots and crops', { timeout: 30_000 }, async t => {
   const target = '<button style="position:fixed;left:40px;top:50px;width:160px;height:60px">Review crop</button>';
   const privateInput = '<input type="password" value="FixtureLayer" style="appearance:none;background:#f00;width:90px;height:32px">';
@@ -1682,6 +1732,48 @@ test('a solid HTML body paints the canvas only when the root propagates it', { t
       const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
       assert.equal(map.elements.find(e => e.role === 'heading').name, propagates ? 'Catalogue heading' : '');
       assert.equal(map.elements.find(e => e.role === 'button').name, propagates ? 'Catalogue heading' : 'Browse catalogue');
+    }
+  }
+});
+
+test('SVG text and referenced names require visible glyph fill', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body { margin:0; background:white }
+      svg { display:block; font:24px sans-serif }
+      </style><svg width="460" height="112">
+        <defs><linearGradient id="white-paint"><stop stop-color="white"/></linearGradient></defs>
+        <text id="svg-label" role="heading" x="12" y="36">Synthetic SVG heading</text>
+        <text x="12" y="78">Synthetic SVG text run</text>
+      </svg><button aria-labelledby="svg-label">Open SVG index</button><p>Ordinary HTML text</p>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const picture = async () => (await browser.command('Page.captureScreenshot', {
+    format: 'png', clip: { x: 0, y: 0, width: 460, height: 112, scale: 1 },
+  })).data;
+  for (const [fill, fillOpacity, stroke, color, painted, exposed] of [
+    ['white', '1', 'none', 'black', false, false],
+    ['none', '1', 'none', 'black', false, false],
+    ['black', '0', 'none', 'black', false, false],
+    ['url(#white-paint) black', '1', 'none', 'black', false, false],
+    ['none', '1', 'black', 'black', true, false],
+    ['black', '1', 'none', 'white', true, true],
+  ]) {
+    await browser.evaluate(`Object.assign(document.querySelector('svg').style,
+      ${JSON.stringify({ fill, fillOpacity, stroke, color })})`);
+    const withGlyphs = await picture();
+    await browser.evaluate("document.querySelector('svg').style.visibility = 'hidden'");
+    assert.equal(withGlyphs !== await picture(), painted, fill);
+    await browser.evaluate("document.querySelector('svg').style.removeProperty('visibility')");
+
+    for (const scope of ['page', 'viewport']) {
+      const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+      assert.equal(map.elements.find(entry => entry.role === 'heading').name,
+        exposed ? 'Synthetic SVG heading' : '', fill);
+      assert.equal(map.elements.find(entry => entry.role === 'button').name,
+        exposed ? 'Synthetic SVG heading' : 'Open SVG index', fill);
+      assert.equal(map.elements.some(entry => entry.role === 'text' && entry.name === 'Synthetic SVG text run'), exposed, fill);
+      assert.ok(map.elements.some(entry => entry.role === 'text' && entry.name === 'Ordinary HTML text'), fill);
     }
   }
 });

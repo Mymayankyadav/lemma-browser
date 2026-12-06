@@ -5,6 +5,8 @@ const lemmaPageMap = (() => {
   const MAX_INSPECTED = 12000;
   const MAX_SNAPSHOTS = 8;
   const MAX_SECRET_VALUES = 128;
+  const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
+  const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
   const CROP_MOTION_KEYS = new Set(['opacity', 'transform', 'transformOrigin', 'translate', 'rotate', 'scale',
     'offset', 'computedOffset', 'easing', 'composite']);
   const MAX_CREDENTIAL_NODES = 30000;
@@ -179,11 +181,14 @@ const lemmaPageMap = (() => {
       // Top-layer paint can escape hidden DOM ancestors. This walk visits
       // every connected author tree independently of the visible paint walk.
       if (paint && node.isConnected) {
-        if (node.matches(topLayerSelector) || hasOverlayStyle &&
-            pagePrivacy.ownerDocument(node).defaultView?.getComputedStyle(node).overlay === 'auto') return null;
+        if (node.matches(topLayerSelector)) return null;
+        const win = pagePrivacy.ownerDocument(node).defaultView;
+        const style = (hasOverlayStyle || paint === 'pixels') && win?.getComputedStyle(node);
+        if (style?.overlay === 'auto') return null;
         // The map omits native editor values. Pixel capture also needs to
-        // account for the selection's paint, which can escape the editor box.
-        if (paint === 'pixels' && node.matches('input,textarea') && node.selectionStart !== node.selectionEnd) return null;
+        // account for selection and propagated backgrounds outside their boxes.
+        if (paint === 'pixels' && (!style || unboundedBackgroundImage(node, style, win) ||
+            node.matches('input,textarea') && node.selectionStart !== node.selectionEnd)) return null;
       }
       if (pagePrivacy.sensitive(node) ||
           node.matches('input[type="hidden" i]') && pagePrivacy.sensitiveMarker(node)) {
@@ -245,9 +250,17 @@ const lemmaPageMap = (() => {
     const win = doc.defaultView;
     const style = win.getComputedStyle(parent);
     if (style.fontSize === '0px') return true;
-    const color = paintColor(style.webkitTextFillColor || style.color);
+    const color = glyphColor(parent, style);
     if (color?.alpha !== 255 || foregroundEffect(parent, win)) return true;
     return hiddenAgainstBackdrop(parent, bounds, color);
+  }
+
+  function glyphColor(element, style) {
+    if (element.namespaceURI !== SVG_NAMESPACE) return paintColor(style.webkitTextFillColor || style.color);
+    // SVG glyphs use fill and stroke. Only an opaque, solid fill without
+    // a competing stroke gives the contrast proof a single foreground.
+    if (style.fillOpacity !== '1' || style.stroke !== 'none') return null;
+    return paintColor(style.fill.toLowerCase() === 'currentcolor' ? style.color : style.fill);
   }
 
   function hiddenAgainstBackdrop(parent, bounds, color) {
@@ -317,8 +330,7 @@ const lemmaPageMap = (() => {
     const root = doc.documentElement;
     // CSS Backgrounds §2.11.2 propagates the first HTML body's background to
     // the canvas when the root is transparent. Its paint extends past its box.
-    if (element !== doc.body || element.localName !== 'body' || element.parentNode !== root ||
-        root.namespaceURI !== 'http://www.w3.org/1999/xhtml' || root.localName !== 'html') return false;
+    if (element !== doc.body || !isHtmlBodyChild(element, root)) return false;
     const rootStyle = doc.defaultView.getComputedStyle(root);
     return rootStyle.backgroundImage === 'none' && paintColor(rootStyle.backgroundColor)?.alpha === 0 &&
       [style, rootStyle].every(part => part.contain === 'none' && part.containerType === 'normal' &&
@@ -505,6 +517,29 @@ const lemmaPageMap = (() => {
       style.clip !== 'auto' || includeOpacity && style.opacity !== '1' || style.mixBlendMode !== 'normal' ||
       Number.parseFloat(style.webkitTextStrokeWidth) > 0 ||
       Boolean(style.zoom && !['normal', '1'].includes(style.zoom)) || style.willChange !== 'auto';
+  }
+
+  function hasBackgroundImage(style) {
+    return Boolean(style.backgroundImage && !/^none(?:,\s*none)*$/.test(style.backgroundImage));
+  }
+
+  function isHtmlBodyChild(element, root) {
+    return element.localName === 'body' && element.namespaceURI === HTML_NAMESPACE &&
+      element.parentNode === root && root?.localName === 'html' && root.namespaceURI === HTML_NAMESPACE;
+  }
+
+  function unboundedBackgroundImage(node, style, win) {
+    if (!hasBackgroundImage(style)) return false;
+    // Table track backgrounds also paint in the cells that belong to them.
+    if (['table-column', 'table-column-group', 'table-row', 'table-row-group',
+      'table-header-group', 'table-footer-group'].includes(style.display)) return true;
+    const parent = node.parentNode;
+    // CSS Backgrounds §2.11 extends a root background to the whole canvas.
+    if (parent === win.document) return true;
+    if (!isHtmlBodyChild(node, parent) || parent.parentNode?.nodeType !== Node.DOCUMENT_NODE) return false;
+    // A transparent HTML root may use its body's image, even outside the
+    // body's painted box. Check it before pruning hidden or zero-size boxes.
+    return !paintColor(win.getComputedStyle(parent).backgroundColor)?.alpha;
   }
 
   function hasBorderImage(style) {
@@ -1378,9 +1413,13 @@ const lemmaPageMap = (() => {
       const style = owner.getComputedStyle(node, kind);
       if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
       if (style.content && !['none', 'normal'].includes(style.content) &&
-          (includingEmptyBoxes || !emptyGeneratedContent(style) || style.backgroundImage !== 'none' || hasBorderImage(style)) ||
+          (includingEmptyBoxes || !emptyGeneratedContent(style) || hasBackgroundImage(style) || hasBorderImage(style)) ||
           kind === '::marker' && (style.listStyleImage !== 'none' && style.listStyleImage ||
           /^["']/.test(style.listStyleType))) yield { kind, style };
+    }
+    for (const kind of ['::first-line', '::first-letter']) {
+      const style = owner.getComputedStyle(node, kind);
+      if (hasBackgroundImage(style)) yield { kind, style };
     }
   }
 
@@ -1491,7 +1530,8 @@ const lemmaPageMap = (() => {
         : sensitive || pagePrivacy.editable(node) ||
           node.matches('iframe, frame, img, svg, canvas, video, object, embed, input[type="image" i]') ||
           node.localName.includes('-') || !node.shadowRoot && Boolean(pagePrivacy.shadowTree(node)) ||
-          hasBorderImage(paint) || /url\(|image-set\(/i.test(paint.backgroundImage) || labelRedacts(node, role, secrets, runs));
+          hasBorderImage(paint) || hasBackgroundImage(paint) || paint.content && !['none', 'normal'].includes(paint.content) ||
+          labelRedacts(node, role, secrets, runs));
       if (!needsMask) continue;
       // Layout bounds cannot prove coverage of CSS ink extending beyond the box.
       if (unboundedInk(text ? parentOf(node) : node) || frames.some(unboundedInk)) return null;

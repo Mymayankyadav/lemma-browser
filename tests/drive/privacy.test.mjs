@@ -47,3 +47,27 @@ test('credential URL screening refuses display grouping after percent decoding',
   assert.equal(privacy.safeUrl('https://fixture.test/items/381%E2%80%91642', null, knownCode), null);
   assert.equal(privacy.safeUrl('https://fixture.test/items/381-643', null, knownCode), 'https://fixture.test/items/381-643');
 });
+
+test('generic card screening folds Unicode digits and separators without a discovered secret', () => {
+  for (const card of ['0000-0000-0000-0000', '0000\u20110000\u20110000\u20110000', '0000 \u2011 0000 \u2011 0000 \u2011 0000',
+    '0000\u202f0000\u22120000\u20090000', '００００－００００－００００－００００',
+    '𝟘𝟘𝟘𝟘 𝟘𝟘𝟘𝟘 𝟘𝟘𝟘𝟘 𝟘𝟘𝟘𝟘', '0000\u200d000000000000']) {
+    const displayed = `Café ${card} → next`;
+    assert.equal(privacy.clean(displayed), 'Café •••• → next', card);
+    assert.equal(privacy.containsCredential(displayed, []), true, card);
+    assert.equal(privacy.safeUrl(`https://fixture.test/items/${encodeURIComponent(card)}`, null, []), null, card);
+  }
+});
+
+test('generic card screening preserves the 13 to 19 digit boundaries', () => {
+  const supplementaryZero = '\u{1e950}';
+  for (const digits of ['0'.repeat(13), '０'.repeat(19), supplementaryZero.repeat(16)]) {
+    assert.equal(privacy.clean(`Item ${digits}`), 'Item ••••');
+    assert.equal(privacy.containsCredential(digits, []), true);
+  }
+  for (const digits of ['0'.repeat(12), '０'.repeat(12), '0'.repeat(20), '０'.repeat(20),
+    supplementaryZero.repeat(20), '0000/0000/0000/0000']) {
+    assert.equal(privacy.clean(`Item ${digits}`), `Item ${digits}`);
+    assert.equal(privacy.containsCredential(digits, []), false);
+  }
+});

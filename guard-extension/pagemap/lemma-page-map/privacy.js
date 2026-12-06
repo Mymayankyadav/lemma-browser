@@ -20,8 +20,9 @@ const pagePrivacy = (() => {
   const sensitiveAutocomplete = /^(?:username|email|current-password|new-password|one-time-code|cc-[a-z-]+|transaction-amount)$/;
   const autocompleteFields = /^(?:on|off|name|honorific-(?:prefix|suffix)|(?:given|additional|family)-name|nickname|organization(?:-title)?|street-address|address-line[1-3]|address-level[1-4]|country(?:-name)?|postal-code|language|bday(?:-day|-month|-year)?|sex|url|photo|tel(?:-[a-z-]+)?|email|impp|webauthn|shipping|billing|home|work|mobile|fax|pager)$/;
   const credentialMarker = /(?:^|[^a-z0-9])(?:pass(?:word|phrase|code|key)|passwd|otp|pin|cv[cvn]|cvc|cid|pan|(?:one.?time|verification|2fa|mfa|security|access|auth(?:entication)?|confirmation)\s*(?:code|number|token|pin)|(?:cc|credit|debit|payment|card)\s*(?:num(?:ber)?|no|expiry|expiration|code|holder|cvc|cvv|month|year)|(?:credit\s*card|debit\s*card|user\s*name|login|secret|csrf|xsrf|nonce|authenticity|api\s*key|private\s*key|token|upi\s*(?:id|pin)))(?:$|[^a-z0-9])/i;
-  const cardNumber = /(?:^|(?<=[^\d]))(?:\d[ -]?){12,18}\d(?![ -]?\d)/g;
+  const cardNumber = /(?<![0-9])(?:[0-9][ -]*){12,18}[0-9](?![ -]*[0-9])/g;
   const invisible = /[\p{Cf}\p{Cc}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u2800\u3164\ufe00-\ufe0f\uffa0]/gu;
+  const numberGlyph = /\p{N}/u;
   const decimalDigits = /^\p{Nd}+$/u;
   const numericGrouping = /[ \p{Dash}]/gu;
   const numberGroups = /\p{N}[\p{N} \p{Dash}]*/gu;
@@ -90,8 +91,34 @@ const pagePrivacy = (() => {
     for (let index = text.indexOf(value); index !== -1; index = text.indexOf(value, index + 1)) yield index;
   }
 
+  function* foldedNumberGroups(text, keepGrouping) {
+    for (const group of text.matchAll(numberGroups)) {
+      let folded = '';
+      const spans = [];
+      let start = group.index;
+      for (const glyph of group[0]) {
+        const end = start + glyph.length;
+        let part = '';
+        if (numberGlyph.test(glyph)) {
+          const normalized = glyph.normalize('NFKC');
+          // A numeric glyph that does not fold to decimals breaks a match.
+          part = decimalDigits.test(normalized) ? normalized : '\0';
+          // A generic card match counts digits regardless of their script.
+          if (keepGrouping) part = part.replace(/\p{Nd}/gu, '0');
+        } else if (keepGrouping) {
+          part = glyph === ' ' ? ' ' : '-';
+        }
+        folded += part;
+        const span = [start, end];
+        for (let i = 0; i < part.length; i++) spans.push(span);
+        start = end;
+      }
+      yield { folded, spans };
+    }
+  }
+
   function* groupedCredentials(text, secrets) {
-    if (!/\p{N}/u.test(text)) return;
+    if (!numberGlyph.test(text)) return;
     const known = new Set();
     for (const secret of secrets) {
       if (!numericSecret.test(secret)) continue;
@@ -99,22 +126,19 @@ const pagePrivacy = (() => {
       if (decimalDigits.test(digits)) known.add(digits);
     }
     if (!known.size) return;
-    for (const group of text.matchAll(numberGroups)) {
-      let digits = '';
-      const spans = [];
-      for (const glyph of group[0].matchAll(/\p{N}/gu)) {
-        const folded = glyph[0].normalize('NFKC');
-        // A numeric glyph that does not fold to decimals breaks a match.
-        const part = decimalDigits.test(folded) ? folded : '\0';
-        const start = group.index + glyph.index;
-        const span = [start, start + glyph[0].length];
-        digits += part;
-        for (let i = 0; i < part.length; i++) spans.push(span);
-      }
+    for (const { folded, spans } of foldedNumberGroups(text, false)) {
       for (const secret of known) {
-        for (const index of occurrences(digits, secret)) {
+        for (const index of occurrences(folded, secret)) {
           yield [spans[index][0], spans[index + secret.length - 1][1]];
         }
+      }
+    }
+  }
+
+  function* cardSpans(text) {
+    for (const { folded, spans } of foldedNumberGroups(text, true)) {
+      for (const match of folded.matchAll(cardNumber)) {
+        yield [spans[match.index][0], spans[match.index + match[0].length - 1][1]];
       }
     }
   }
@@ -127,6 +151,7 @@ const pagePrivacy = (() => {
       ends[start] = Math.max(ends[start], end);
     };
     for (const [start, end] of groupedCredentials(text, secrets)) cover(start, end);
+    for (const [start, end] of cardSpans(text)) cover(start, end);
     if (ends) {
       // Combine overlaps before replacing, so a shorter match cannot leave
       // pieces of a longer credential visible.
@@ -134,7 +159,6 @@ const pagePrivacy = (() => {
         if (!secret) continue;
         for (const start of occurrences(text, secret)) cover(start, start + secret.length);
       }
-      for (const match of text.matchAll(cardNumber)) cover(match.index, match.index + match[0].length);
       let masked = '';
       let cursor = 0;
       for (let start = 0; start < ends.length; start++) {
@@ -149,13 +173,13 @@ const pagePrivacy = (() => {
     } else {
       for (const secret of secrets) if (secret) text = text.replaceAll(secret, MASK);
     }
-    return text.replace(cardNumber, MASK).slice(0, limit);
+    return text.slice(0, limit);
   }
 
   function containsCredential(value, secrets) {
     const text = plain(value);
     for (const secret of secrets) if (secret && text.includes(secret)) return true;
-    return !groupedCredentials(text, secrets).next().done || text.search(cardNumber) !== -1;
+    return !groupedCredentials(text, secrets).next().done || !cardSpans(text).next().done;
   }
 
   function formProperty(form, key) {

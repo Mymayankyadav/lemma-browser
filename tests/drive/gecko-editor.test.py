@@ -28,6 +28,7 @@ TRANSPORT = """
 // Replace the Android native port for the loopback fixture only.
 const fixtureHandlers = [];
 let fixtureOriginVisible = null;
+let fixtureCaptureRequest;
 Object.defineProperty(browser.runtime, 'connectNative', {
   value() {
     const disconnectHandlers = [];
@@ -41,11 +42,23 @@ Object.defineProperty(browser.runtime, 'connectNative', {
           document.documentElement.dataset.fixtureReady = 'true';
         }
         if (message.request) {
-          document.documentElement.dataset.fixtureReply = JSON.stringify({ ...message, fixtureOriginVisible });
+          const reply = JSON.stringify({ ...message, fixtureOriginVisible });
+          if (message.request === fixtureCaptureRequest) {
+            fixtureCaptureRequest = null;
+            window.dispatchEvent(new CustomEvent('lemma-fixture-capture-reply', { detail: reply }));
+          } else document.documentElement.dataset.fixtureReply = reply;
         }
       },
     };
   },
+});
+// Capture observes the whole DOM. Test transport events avoid tearing down
+// the pixel cover while the harness drives a screenshot.
+window.addEventListener('lemma-fixture-capture-request', event => {
+  const message = JSON.parse(event.detail);
+  if (!['capture-begin', 'capture-end'].includes(message.operation)) return;
+  fixtureCaptureRequest = message.request;
+  for (const listener of fixtureHandlers) void listener(message);
 });
 // The test transport must survive document.open() to exercise a removed fence.
 setInterval(() => {
@@ -83,6 +96,16 @@ for (const type of ['beforeinput', 'input']) window.addEventListener(type, event
   events.push([type, event.isTrusted, event.data]);
 }, true);
 </script>
+"""
+BACKGROUND_COPY = """
+<!doctype html><style>
+body { margin:0; background:white }
+#source { position:absolute; left:20px; top:24px; width:112px; height:42px; background:#f00 }
+#target { position:fixed; left:150px; top:80px; width:360px; height:110px; border:0;
+  appearance:none; background:white; color:black; text-align:left }
+#copy { position:fixed; z-index:1; left:335px; top:101px; width:112px; height:42px; background-repeat:no-repeat }
+</style><div id="source" contenteditable>Fixture copy value</div>
+<button id="target" aria-label="Review fixture">Review fixture</button><div id="copy"></div>
 """
 RECLASSIFY = """
 <!doctype html><form><input id="original" aria-label="Fixture editor" value="Original">
@@ -182,6 +205,7 @@ class FixtureServer(BaseHTTPRequestHandler):
             "/bf2-input-frame.html": (FIXTURES / "bf2-input-frame.html").read_text(),
             "/ordinary.html": ORDINARY,
             "/frame.html": FRAME,
+            "/background-copy.html": BACKGROUND_COPY,
             "/reclassify.html": RECLASSIFY,
             "/failed-click.html": FAILED_CLICK,
         }.get(urlsplit(self.path).path)
@@ -285,6 +309,13 @@ class GeckoEditorTest(unittest.TestCase):
           const [operation, options, finish] = arguments;
           const root = document.documentElement;
           const request = (Number(JSON.parse(root.dataset.fixtureReply || '{}').request) || 0) + 1;
+          if (operation === 'capture-begin' || operation === 'capture-end') {
+            window.addEventListener('lemma-fixture-capture-reply', event => finish(JSON.parse(event.detail)), { once:true });
+            window.dispatchEvent(new CustomEvent('lemma-fixture-capture-request', {
+              detail: JSON.stringify({ request, operation, options }),
+            }));
+            return;
+          }
           const observer = new MutationObserver(() => {
             const reply = JSON.parse(document.documentElement?.dataset.fixtureReply || '{}');
             if (reply.request !== request) return;
@@ -297,6 +328,24 @@ class GeckoEditorTest(unittest.TestCase):
         self.assertTrue(reply["ok"], reply)
         self.origin_visible = reply["fixtureOriginVisible"]
         return reply["data"]
+
+    def screenshot_has_red(self, rect):
+        png = self.request("GET", self.session + "/screenshot")
+        return self.execute("""
+          const [png, rect, finish] = arguments;
+          (async () => {
+            const image = new Image();
+            image.src = 'data:image/png;base64,' + png;
+            await image.decode();
+            const canvas = new OffscreenCanvas(image.width, image.height);
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(image, 0, 0);
+            const scaleX = image.width / window.innerWidth, scaleY = image.height / window.innerHeight;
+            const [x, y, width, height] = rect.map((value, index) => Math.round(value * (index % 2 ? scaleY : scaleX)));
+            return ctx.getImageData(x, y, width, height).data.some((value, index, rgba) =>
+              index % 4 === 0 && value > 230 && rgba[index + 1] < 20 && rgba[index + 2] < 20);
+          })().then(finish, error => finish(String(error)));
+        """, png, rect, asynchronous=True)
 
     def prepare_target(self, name, action, option=None, **options):
         snapshot = self.call("read", scope="page")
@@ -699,6 +748,35 @@ class GeckoEditorTest(unittest.TestCase):
                   return [frame?.activeElement.value ?? active.shadowRoot?.activeElement.value ?? active.value,
                     frame?.defaultView.events ?? window.events];
                 """), ["Verified text", [["beforeinput", True, "Verified text"], ["input", True, "Verified text"]]])
+
+    def test_element_background_copy_is_masked_in_full_and_cropped_pixels(self):
+        self.load("/background-copy.html")
+        page = self.call("read", scope="viewport")
+        target = next(entry for entry in page["elements"] if entry["name"] == "Review fixture")
+        crop = {"ref": target["ref"], "snapshot": page["id"], "rect": [150, 80, 510, 190]}
+        source_rect = [20, 24, 112, 42]
+        copy_rect = [335, 101, 112, 42]
+        self.assertIs(self.screenshot_has_red(copy_rect), False)
+        self.assertIn("-moz-element", self.execute("""
+          const copy = document.querySelector('#copy');
+          copy.style.backgroundImage = '-moz-element(#source)';
+          return getComputedStyle(copy).backgroundImage;
+        """))
+        self.assertIs(self.screenshot_has_red(copy_rect), True)
+
+        full = self.call("capture-begin", readSnapshot=page["id"])
+        self.assertIsNotNone(full)
+        self.assertIs(self.screenshot_has_red(source_rect), False)
+        self.assertIs(self.screenshot_has_red(copy_rect), False)
+        self.assertIs(self.call("capture-end", id=full["id"]), True)
+        self.assertIs(self.screenshot_has_red(copy_rect), True)
+
+        cropped = self.call("capture-begin", crop=crop)
+        self.assertIsNotNone(cropped)
+        self.assertEqual(cropped["clip"], crop["rect"])
+        self.assertIs(self.screenshot_has_red(copy_rect), False)
+        self.assertIs(self.call("capture-end", id=cropped["id"]), True)
+        self.assertIs(self.screenshot_has_red(copy_rect), True)
 
 
 if __name__ == "__main__":

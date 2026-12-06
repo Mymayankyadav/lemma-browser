@@ -470,6 +470,51 @@ test('known grouped codes are masked in maps, capture, typing and form previews'
   ]);
 });
 
+test('generic Unicode card numbers are hidden in the map and refused in typing and form previews', { timeout: 30_000 }, async t => {
+  const hyphenated = '0000‑0000‑0000‑0000';
+  const mixed = '0000 ‑ 0000 ‑ 0000 ‑ 0000';
+  const fullwidth = '００００－００００－００００－００００';
+  const short = '123456789012';
+  const long = '12345678901234567890';
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><title>Library ${mixed}</title>
+      <p id="hint">Catalogue reference ${fullwidth}</p><button aria-labelledby="hint">Details</button>
+      <p>Item ${short}</p><p>Inventory ${long}</p><input aria-label="Shelf search">
+      <form action="/submit" method="post">
+        <input type="hidden" name="record[${hyphenated}]" value="catalogue">
+        <input type="hidden" name="reference" value="${fullwidth}">
+        <input type="hidden" name="item" value="${short}"><button>Review item</button>
+      </form>`,
+  }, [...scripts, 'globalThis.browser = { dom: { openOrClosedShadowRoot: element => element.shadowRoot } };']);
+  await browser.load('/');
+  assert.deepEqual(await browser.evaluate('lemmaPageMap.redactionSecrets(true)', true), []);
+  const read = scope => browser.evaluate(`lemmaPageMap.read({scope:${JSON.stringify(scope)}})`, true);
+  const map = await read('page');
+  for (const snapshot of [map, await read('viewport')]) {
+    assert.equal(snapshot.title, 'Library ••••');
+    assert.doesNotMatch(JSON.stringify(snapshot.elements), /0000‑0000|００００－００００/);
+    assert.ok(snapshot.elements.some(entry => entry.role === 'button' && entry.name === '••••'));
+    assert.ok(snapshot.elements.some(entry => entry.name === `Item ${short}`));
+    assert.ok(snapshot.elements.some(entry => entry.name === `Inventory ${long}`));
+  }
+  const prepare = (name, action, options = {}) => browser.evaluate(`lemmaPageInput.handle('input-prepare',
+    ${JSON.stringify({ action, snapshot: map.id, ref: map.elements.find(entry => entry.name === name).ref, ...options })})`, true);
+  for (const text of [hyphenated, mixed, fullwidth]) {
+    const checkout = await prepare('Shelf search', 'type', { text });
+    assert.equal(checkout.sensitive, true);
+    assert.equal(checkout.eligible, false);
+  }
+  for (const text of [short, long]) assert.equal((await prepare('Shelf search', 'type', { text })).eligible, true);
+  const form = await prepare('Review item', 'click');
+  assert.equal(form.sensitive, true);
+  assert.equal(form.eligible, false);
+  assert.deepEqual(form.form.fields, [
+    { name: '••••', value: '••••', masked: true },
+    { name: 'reference', value: '••••', masked: true },
+    { name: 'item', value: short, masked: false },
+  ]);
+});
+
 test('the held request sees fields added by the browser formdata event', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html>
