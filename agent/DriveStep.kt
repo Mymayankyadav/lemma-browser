@@ -87,6 +87,8 @@ data class StepContext(
 
 interface PreparedBrowserStep {
     val context: StepContext
+    /** Verify that the prepared target and its preview still match the current document. */
+    fun screenPresentation(): CompletionStage<Boolean> = CompletableFuture.completedFuture(false)
     /** The adapter may withdraw a source origin if the document later identifies it as private. */
     val auditOrigin: String? get() = context.displaySourceOrigin
     /** Screen the prepared document again after the guard finishes, for the imminent audit row. */

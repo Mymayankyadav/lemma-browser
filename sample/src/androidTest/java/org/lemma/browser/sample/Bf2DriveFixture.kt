@@ -242,6 +242,16 @@ internal object Bf2DriveFixture {
             applied(DriveStep.CloseTab(chat.id))
             check(instrumentation.onUi(runner::tabs).single().id == owner.id)
 
+            applied(DriveStep.Navigate(URI("$inputPage?shadow-controls")))
+            applied(DriveStep.Check(ref(snapshot(), "Mark fixture")))
+            check(audit.last() == DriveAuditEvent(StepKind.CHECK, owner.id, ROOT, StepOutcome.APPLIED))
+            val shadowChoices = snapshot()
+            val green = target(shadowChoices, "Section").getJSONArray("options").getJSONObject(1)
+            check(green.getString("name") == "Green")
+            applied(DriveStep.Select(ref(shadowChoices, "Section"), ElementRef(shadowChoices.getString("id"), green.getString("ref"))))
+            check(audit.last() == DriveAuditEvent(StepKind.SELECT, owner.id, ROOT, StepOutcome.APPLIED))
+            check(target(snapshot(), "Shadow changes 1/1 · checked · Green", text = true).getString("role") == "text")
+
             applied(DriveStep.Navigate(URI("$inputPage?origin-editor")))
             val duringType = ref(snapshot(), "Switch focused editor")
             check(perform(DriveStep.Type(duringType, "Change input kind")) == listOf(StepOutcome.YOUR_TURN))

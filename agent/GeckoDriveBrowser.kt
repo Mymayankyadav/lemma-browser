@@ -60,8 +60,19 @@ class GeckoDriveBrowser(
         val input: JSONObject? = null,
     ) : PreparedBrowserStep {
         private val sourceProof = source.mapper.proofFor(context.displaySourceOrigin)
+        private val documentEpoch = source.mapper.documentEpoch
         override val auditOrigin: String? get() = sourceProof?.origin
         fun revokeAuditOrigin() { sourceProof?.revoke() }
+
+        override fun screenPresentation(): CompletableFuture<Boolean> {
+            fun current() = isAvailable() && activeId == originalActive && tabs[source.id] === source &&
+                source.navigation == revision && source.uri == context.page && source.mapper.documentEpoch == documentEpoch
+            val ticket = input?.optInt("ticket")?.takeIf { it > 0 } ?: return done(false)
+            if (!current()) return done(false)
+            return source.mapper.input("screen", JSONObject().put("ticket", ticket)).handle { reply, failure ->
+                failure == null && current() && reply?.opt("data") == true
+            }
+        }
 
         override fun screenAuditOrigin(): CompletableFuture<String?> {
             fun sourceIsCurrent() = tabs[source.id] === source && source.navigation == revision && source.uri == context.page
@@ -188,8 +199,22 @@ class GeckoDriveBrowser(
         }
     }
 
-    private fun findTarget(tab: Tab, target: ElementRef): CompletableFuture<JSONObject?> =
-        tab.mapper.input("locate", JSONObject().put("snapshot", target.snapshotId).put("ref", target.ref))
+    /** Return bounds for a caption only while the owned document still screens it as public. */
+    fun locateForDisplay(target: StepTarget): CompletableFuture<RectF?> {
+        val tab = tabs[activeId] ?: return done(null)
+        val navigation = tab.navigation
+        val documentEpoch = tab.mapper.documentEpoch
+        fun current() = isAvailable() && tabs[activeId] === tab && tab.navigation == navigation &&
+            tab.mapper.documentEpoch == documentEpoch
+        if (!current()) return done(null)
+        return findTarget(tab, target.ref, describe = true).thenApply { data ->
+            data?.takeIf { current() && it.opt("snapshot") == target.ref.snapshotId &&
+                it.opt("name") == target.name && it.opt("role") == target.role }?.let { toSurface(tab, it) }
+        }
+    }
+
+    private fun findTarget(tab: Tab, target: ElementRef, describe: Boolean = false): CompletableFuture<JSONObject?> =
+        tab.mapper.input("locate", JSONObject().put("snapshot", target.snapshotId).put("ref", target.ref).put("describe", describe))
             .handle { answer, _ -> answer?.optJSONObject("data") }
 
     /** Native inventory for tab limits and badges. A page label requires a guarded read. */

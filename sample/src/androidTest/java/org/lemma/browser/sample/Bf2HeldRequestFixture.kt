@@ -298,6 +298,51 @@ internal object Bf2HeldRequestFixture {
                 StepOutcome.APPLIED, StepOutcome.APPLIED, StepOutcome.BLOCKED, StepOutcome.YOUR_TURN,
                 StepOutcome.YOUR_TURN, StepOutcome.BLOCKED, StepOutcome.APPLIED, StepOutcome.APPLIED, StepOutcome.BLOCKED,
             ))
+
+            val lateAudit = mutableListOf<DriveAuditEvent>()
+            val postCheckStarted = CompletableFuture<Unit>()
+            val postCheck = CompletableFuture<Boolean>()
+            val canceledGuard = CompletableFuture<Unit>()
+            val lateWrite = "Send write with deferred receipt"
+            instrumentation.onUi {
+                runner = StepRunner(browser, { context ->
+                    if (context.target?.name == lateWrite) StepPermission.Ask(awaitRequest = true,
+                        expectedWrite = RequestEndpoint("POST", root.resolve("/bf2-approval/late-receipt?run=$run")))
+                    else StepPermission.Block
+                }, {
+                    CompletableFuture.completedFuture(object : GuardLease {
+                        override fun finish(): CompletableFuture<Boolean> {
+                            postCheckStarted.complete(Unit)
+                            return postCheck
+                        }
+                        override fun cancel() { canceledGuard.complete(Unit) }
+                    })
+                }, lateAudit::add, clock, onState = {
+                    chrome.update(it, "Claude", "Verify a deferred receipt", clock.nowMillis() + 600_000)
+                })
+                check(runner.giveBack())
+            }
+            val deferred = click(lateWrite, queued)
+            val deferredApproval = approval(deferred)
+            val geckoReceived = CompletableFuture.supplyAsync { fixtureRequest("wait-late-receipt") }
+            instrumentation.onUi {
+                clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS)
+                check(runner.decide(deferredApproval.id, ApprovalChoice.ALLOW_ONCE))
+                // The fixture sends its marker only after Gecko sees the exact 201. Keep the UI
+                // thread here so the native port cannot deliver that receipt before Stop.
+                check(geckoReceived.get(4, TimeUnit.SECONDS) == "observed")
+                check(!postCheckStarted.isDone && !deferred.isDone)
+                runner.stop()
+                check(runner.state.mode == DriveMode.STOPPED && !runner.giveBack())
+                check(lateAudit.isEmpty() && !deferred.isDone)
+            }
+            check(deferred.get(5, TimeUnit.SECONDS) == listOf(StepResult(StepKind.CLICK, StepOutcome.APPLIED)))
+            postCheckStarted.get(5, TimeUnit.SECONDS)
+            check(instrumentation.onUi { lateAudit.map(DriveAuditEvent::outcome) == listOf(StepOutcome.APPLIED) })
+            postCheck.completeExceptionally(IllegalStateException("Fixture refused the deferred guard check"))
+            canceledGuard.get(5, TimeUnit.SECONDS)
+            check(instrumentation.onUi { runner.state.mode == DriveMode.STOPPED && !runner.giveBack() })
+            check(observe() == "$beforeStop\n" + """late-receipt {"item":"lab book","quantity":3}""")
         } finally {
             instrumentation.onUi {
                 runner.stop()

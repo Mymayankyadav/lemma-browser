@@ -361,13 +361,16 @@ class GeckoEditorTest(unittest.TestCase):
         proof = self.call("input-validate", ticket=ticket)
         self.assertIsNotNone(proof, "the browser should arm the verified gesture")
         left, top, right, bottom = proof["rect"]
+        self.tap_at((left + right) / 2, (top + bottom) / 2)
+        return ticket
+
+    def tap_at(self, x, y):
         self.request("POST", self.session + "/actions", {"actions": [
             {"type": "pointer", "id": "fixture", "parameters": {"pointerType": "mouse"}, "actions": [
-                {"type": "pointerMove", "x": int((left + right) / 2), "y": int((top + bottom) / 2)},
+                {"type": "pointerMove", "x": int(x), "y": int(y)},
                 {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0},
             ]},
         ]})
-        return ticket
 
     def prove_editor(self, name, text, selection=None):
         ticket = self.tap_target(name, "type", text=text)
@@ -526,6 +529,41 @@ class GeckoEditorTest(unittest.TestCase):
         self.reopen_preserving_document_root(framed=True)
         ticket = self.prepare_target("Framed editor", "type", text="Synthetic")
         self.assertIsNone(self.call("input-validate", ticket=ticket))
+
+    def test_shadow_check_and_select_record_trusted_noncomposed_change(self):
+        self.load("/bf2-input.html?shadow-controls")
+        check = self.prepare_target("Mark fixture", "check", checked=True)
+        try:
+            proof = self.call("input-validate", ticket=check)
+            self.assertIsNotNone(proof)
+            self.execute("""
+              const checkbox = document.querySelector('#shadow-controls').shadowRoot.querySelector('#check');
+              checkbox.checked = true;
+              checkbox.dispatchEvent(new Event('change', { bubbles:true }));
+            """)
+            self.assertEqual(self.call("input-effect", ticket=check), {"effective": False})
+            self.execute("document.querySelector('#shadow-controls').shadowRoot.querySelector('#check').checked = false;")
+            left, top, right, bottom = proof["rect"]
+            self.tap_at((left + right) / 2, (top + bottom) / 2)
+            self.assertEqual(self.call("input-effect", ticket=check), {"effective": True})
+        finally:
+            self.call("input-clear", ticket=check)
+
+        self.execute("document.querySelector('#shadow-controls').shadowRoot.querySelector('#choice').size = 3;")
+        choice = self.prepare_target("Section", "select", option="Green")
+        try:
+            self.assertIsNotNone(self.call("input-validate", ticket=choice))
+            x, y = self.execute("""
+              const green = document.querySelector('#shadow-controls').shadowRoot.querySelector('#choice').lastElementChild;
+              const rect = green.getBoundingClientRect();
+              return [rect.left + rect.width / 2, rect.top + rect.height / 2];
+            """)
+            self.tap_at(x, y)
+            self.assertEqual(self.call("input-effect", ticket=choice), {"effective": True})
+        finally:
+            self.call("input-clear", ticket=choice)
+        self.assertEqual(self.execute("return document.querySelector('#shadow-control-report').textContent;"),
+                         "Shadow changes 1/1 · checked · Green")
 
     def test_disconnection_revokes_even_when_the_document_reinserts_the_guard(self):
         self.load("/ordinary.html")

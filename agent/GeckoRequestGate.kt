@@ -13,6 +13,7 @@ import java.util.concurrent.CompletionStage
 internal object GeckoRequestGate : WebExtension.MessageDelegate {
     private const val APP = "lemma.request_hold"
     private const val EXTENSION = "page-map@lemma.invalid"
+    private const val RETIRE_TIMEOUT_MS = 4_000L
     private val waiting = mutableMapOf<String, Binding>()
     private val scheduler = AndroidDriveScheduler()
 
@@ -85,7 +86,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         }
 
         private val delivered = CompletableFuture<Boolean>()
-        val lease = RequestApprovalLease(context, this, expected, ::dispatch, delivered)
+        val lease = RequestApprovalLease(context, this, expected, ::dispatch, delivered, settleCancellation = true)
         private val originalChecked = delivered.thenCompose { sent ->
             if (sent) network.finish() else CompletableFuture.completedFuture(false)
         }
@@ -98,6 +99,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         private var lastHop = 0
         private var redirect: Redirect? = null
         private var canceled = false
+        private var retirement: AutoCloseable? = null
 
         fun bind(port: WebExtension.Port) {
             this.port = port
@@ -108,8 +110,16 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         }
 
         fun receive(message: JSONObject) {
-            if (canceled || port == null) return
+            if (port == null) return
             val id = message.optString("requestId")
+            if (canceled) {
+                if (retirement == null || requestId == null || id != requestId) return
+                when (message.optString("type")) {
+                    "delivered" -> finishRetirement(true)
+                    "settled", "retired" -> (message.opt("sent") as? Boolean)?.let(::finishRetirement)
+                }
+                return
+            }
             when (message.optString("type")) {
                 "dispatch" -> dispatched.complete(true)
                 "held" -> {
@@ -173,6 +183,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         }
 
         private fun receiveReceipt(sent: Boolean) {
+            if (sent && !lease.releaseWasAuthorized()) return
             if (sent && !releaseScreened) lease.recordReleaseSource(false)
             delivered.complete(sent)
         }
@@ -180,7 +191,8 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         fun disconnected(port: WebExtension.Port) {
             if (this.port !== port) return
             this.port = null
-            if (!delivered.getNow(false)) lease.cancel()
+            if (retirement != null) finishRetirement(false)
+            else if (!delivered.getNow(false)) lease.cancel()
             else closePort()
         }
 
@@ -238,12 +250,28 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
             if (canceled) return
             canceled = true
             cancelRedirect()
+            dispatched.complete(false)
+            val id = requestId
+            if (id != null && port != null && lease.pendingCancellationReceipt() != null) {
+                retirement = scheduler.after(RETIRE_TIMEOUT_MS) { finishRetirement(false) }
+                post(JSONObject().put("type", "retire").put("requestId", id))
+            } else {
+                finishRetirement(false)
+            }
+        }
+
+        private fun finishRetirement(sent: Boolean) {
+            retirement?.close()
+            retirement = null
             closePort()
             try {
-                network.cancel()
+                if (sent) {
+                    originalChecked.onUi { safe, error ->
+                        if (safe != true || error != null) runCatching { network.cancel() }
+                    }
+                } else network.cancel()
             } finally {
-                dispatched.complete(false)
-                delivered.complete(false)
+                receiveReceipt(sent)
             }
         }
 
@@ -280,6 +308,8 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
             try {
                 port?.postMessage(message)
             } catch (_: RuntimeException) {
+                // An already queued receipt can still arrive after the retire send fails.
+                if (retirement != null) return
                 if (delivered.getNow(false)) closePort() else lease.cancel()
             }
         }

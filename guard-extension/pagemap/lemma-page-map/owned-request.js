@@ -8,6 +8,7 @@ function installOwnedRequestHold(api) {
   const methods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
   const holdTimeout = 140_000;
   const screenTimeout = 3_000;
+  const receiptTimeout = 3_000;
 
   function freeTab(session) {
     if (sessions.get(session.tab) === session) sessions.delete(session.tab);
@@ -47,6 +48,28 @@ function installOwnedRequestHold(api) {
     request.retired = true;
     request.decide?.(cancel);
     request.followUp?.decide?.(cancel);
+  }
+
+  function retire(request) {
+    const { session } = request;
+    session.retiring = true;
+    clearTimeout(session.timer);
+    for (const other of session.pending) if (other !== request) reject(other);
+    clearScreening(session);
+    // A released request can have a browser receipt queued independently of the native port.
+    if (!request.released || request.originalDelivered !== undefined) {
+      completeRetirement(request, request.originalDelivered === true);
+    } else {
+      session.timer = setTimeout(() => completeRetirement(request, false), receiptTimeout);
+    }
+  }
+
+  function completeRetirement(request, sent) {
+    const { session } = request;
+    clearTimeout(session.timer);
+    reject(request);
+    // The native owner disconnects after consuming the acknowledgment.
+    post(session, { type: 'retired', requestId: request.id, sent });
   }
 
   function matchClick(request) {
@@ -131,6 +154,7 @@ function installOwnedRequestHold(api) {
     request.releaseChecking = true;
     try {
       const screening = await screen(request, 'release');
+      if (session.retiring) return;
       if (!screening || screening.cropProof !== request.cropProof || Date.now() >= screening.expiresAt || !stillHeld(request) ||
           screening.masks.some(([name, value]) => name || value)) {
         close(session);
@@ -146,7 +170,7 @@ function installOwnedRequestHold(api) {
       request.decide({ cancel: false });
       clearScreening(session);
     } catch {
-      close(session);
+      if (!session.retiring) close(session);
     }
   }
 
@@ -177,8 +201,10 @@ function installOwnedRequestHold(api) {
       session.timer = setTimeout(() => close(session), holdTimeout);
       port.onDisconnect.addListener(() => close(session));
       port.onMessage.addListener(reply => {
-        if (session.closed) return;
-        if (reply?.type === 'bound' && session.endpoint === undefined) {
+        if (session.closed || session.retiring) return;
+        if (reply?.type === 'retire' && session.request && reply.requestId === session.request.id) {
+          retire(session.request);
+        } else if (reply?.type === 'bound' && session.endpoint === undefined) {
           session.endpoint = new URL(reply.endpoint);
           session.method = reply.method;
           session.form = reply.form === true;
@@ -283,6 +309,10 @@ function installOwnedRequestHold(api) {
   function recordDelivery(request) {
     if (request.originalDelivered) return;
     request.originalDelivered = true;
+    if (request.session.retiring) {
+      completeRetirement(request, true);
+      return;
+    }
     // A response receipt starts the original guard's post-check. Any redirect
     // retains its own exact request ID and read policy.
     freeTab(request.session);
@@ -310,7 +340,7 @@ function installOwnedRequestHold(api) {
       recordDelivery(request);
     } else settleRead(request, true);
     const hop = (previous?.hop ?? 0) + 1;
-    if (session.closed || hop > 8) return;
+    if (session.closed || session.retiring || hop > 8) return;
     try {
       const url = new URL(details.redirectUrl);
       url.hash = '';
@@ -334,14 +364,15 @@ function installOwnedRequestHold(api) {
   function beforeHeaders(details) {
     const request = candidates.get(details.requestId);
     if (!request) return sessions.has(details.tabId) ? cancel : undefined;
+    if (request.retired || request.session.retiring) return cancel;
     const followUp = request.followUp;
     if (followUp) {
-      if (request.retired || !followUp.allowed || followUp.headersSeen || details.url !== followUp.url ||
+      if (!followUp.allowed || followUp.headersSeen || details.url !== followUp.url ||
           details.method !== followUp.method) return cancel;
       followUp.headersSeen = true;
       return undefined;
     }
-    if (request.retired || request.decide || request.url !== details.url || request.method !== details.method) return cancel;
+    if (request.decide || request.url !== details.url || request.method !== details.method) return cancel;
     if (request.encoding) {
       const values = details.requestHeaders?.filter(header => header.name.toLowerCase() === 'content-type') ?? [];
       if (values.length !== 1 || values[0].value?.split(';')[0].trim().toLowerCase() !== request.encoding) return cancel;
@@ -355,16 +386,23 @@ function installOwnedRequestHold(api) {
   function settled(details, completed) {
     const request = candidates.get(details.requestId);
     if (!request) return;
+    const { session } = request;
+    const original = isOriginal(request, details);
+    if (session.retiring && !request.retired && !original) return;
     candidates.delete(request.id);
-    request.session.pending.delete(request);
-    if (!request.retired && request.session.request === request) {
-      freeTab(request.session);
-      const read = request.followUp;
-      settleRead(request, completed && read?.headersSeen && details.url === read.url);
-      const sent = completed && isOriginal(request, details) && hasHttpResponse(details);
-      post(request.session, { type: 'settled', requestId: request.id,
-        ...(request.originalDelivered ? {} : { sent }) });
+    session.pending.delete(request);
+    if (request.retired || session.request !== request) return;
+    const sent = completed && original && hasHttpResponse(details);
+    if (session.retiring) {
+      completeRetirement(request, sent);
+      return;
     }
+    freeTab(session);
+    const read = request.followUp;
+    settleRead(request, completed && read?.headersSeen && details.url === read.url);
+    const delivered = request.originalDelivered === true;
+    if (!delivered) request.originalDelivered = sent;
+    post(session, { type: 'settled', requestId: request.id, ...(delivered ? {} : { sent }) });
   }
 
   function settleRead(request, sent) {

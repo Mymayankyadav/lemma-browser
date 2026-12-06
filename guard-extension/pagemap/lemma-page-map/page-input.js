@@ -451,7 +451,7 @@ const lemmaPageInput = (() => {
     return id;
   }
 
-  function inspect(item, options, screenTypeText = false) {
+  function inspect(item, options, screenTypeText = false, currentSecrets) {
     if (!item) return null;
     const { node, frames } = item;
     if (node.matches(':disabled,[aria-disabled="true"]')) return null;
@@ -461,7 +461,7 @@ const lemmaPageInput = (() => {
     const initial = pagePrivacy.sensitive(node);
     const type = node.matches('input,button') ? node.type : node.localName;
     const role = map.roleOf(node);
-    const secrets = screenTypeText ? typingSecrets() : map.redactionSecrets();
+    const secrets = currentSecrets ?? (screenTypeText ? typingSecrets() : map.redactionSecrets());
     if (!secrets && !screenTypeText) return null;
     const name = secrets ? map.liveNames(secrets)(node, role, initial) : 'Sensitive field';
     const submit = secrets ? submission(node, secrets) : null;
@@ -532,32 +532,36 @@ const lemmaPageInput = (() => {
     active.initialEditor = null;
     active.beforeInput = null;
     active.effect = false;
-    const root = pagePrivacy.ownerDocument(node);
+    const doc = pagePrivacy.ownerDocument(node);
     const listen = { capture: true, signal: signals.signal };
-    root.addEventListener('pointerdown', event => {
+    doc.addEventListener('pointerdown', event => {
       if (event.isTrusted && event.composedPath().includes(node)) active.pointer = event.pointerId;
     }, listen);
-    root.addEventListener('pointerup', event => {
+    doc.addEventListener('pointerup', event => {
       if (event.isTrusted && active.pointer === event.pointerId && event.composedPath().includes(node)) {
         active.releasedAt = performance.now();
       }
     }, listen);
-    root.addEventListener('pointercancel', event => {
+    doc.addEventListener('pointercancel', event => {
       if (event.isTrusted && active.pointer === event.pointerId) {
         active.pointer = null;
         active.releasedAt = null;
       }
     }, listen);
     const eventType = { click: 'click', download: 'click', select: 'change', check: 'change' }[active.options.action];
-    if (active.options.action !== 'type') root.addEventListener(eventType, event => {
-      if (active.pointer === null || !event.isTrusted || !event.composedPath().includes(node)) return;
+    // Native change bubbles inside a shadow tree without crossing its root.
+    const effectRoot = eventType === 'change' ? node.getRootNode() : doc;
+    if (eventType) effectRoot.addEventListener(eventType, event => {
+      if (active.pointer === null || !event.isTrusted) return;
+      const path = event.composedPath();
+      if (eventType === 'change' ? path[0] !== node || node.getRootNode() !== effectRoot : !path.includes(node)) return;
       if (requestClick && eventType === 'click' && !active.effect && active.releasedAt !== null) {
-        notify?.({ event: 'request-click', time: root.defaultView.performance.timeOrigin + event.timeStamp,
+        notify?.({ event: 'request-click', time: doc.defaultView.performance.timeOrigin + event.timeStamp,
           ref: active.options.ref, snapshot: active.options.snapshot });
       }
       active.effect = true;
     }, listen);
-    root.addEventListener('click', event => {
+    doc.addEventListener('click', event => {
       if (active.options.action !== 'type' && event.isTrusted && event.composedPath().includes(node)) {
         queueMicrotask(() => active.disarm?.());
       }
@@ -639,12 +643,13 @@ const lemmaPageInput = (() => {
       return { source, destination: Boolean(options.destination && pagePrivacy.safeUrl(options.destination, null, secrets)) };
     }
     if (operation === 'input-locate') {
+      if (options.describe && document.lemmaInputBoundary?.captures() !== true) return null;
       const item = map.currentTarget(options.ref, options.snapshot);
       if (!item) return null;
       const view = map.viewport();
       const rect = map.viewportRect(item.node, item.frames, view);
       if (!options.describe) return rect ? { view, rect } : null;
-      const secrets = map.redactionSecrets();
+      const secrets = map.redactionSecrets('map');
       if (!secrets) return null;
       const role = map.roleOf(item.node) ?? 'region';
       const name = map.liveNames(secrets)(item.node, role, pagePrivacy.sensitive(item.node));
@@ -660,6 +665,7 @@ const lemmaPageInput = (() => {
     }
     const active = preparation;
     if (!active || active.ticket !== options.ticket) {
+      if (operation === 'input-screen') return false;
       return operation === 'input-prove' || operation === 'input-commit' ? 'sensitive' : null;
     }
     const { node } = active.item;
@@ -667,6 +673,12 @@ const lemmaPageInput = (() => {
     if (operation === 'input-clear') {
       clear();
       return null;
+    }
+    if (operation === 'input-screen') {
+      if (current?.node !== node || active.committed || active.gestureRevoked || !captureAvailable(current)) return false;
+      const secrets = map.redactionSecrets('map');
+      const fresh = secrets && inspect(current, active.options, active.options.action === 'type', secrets);
+      return fresh?.description.eligible === true && fresh.proof === active.proof;
     }
     if (current?.node !== node && !['input-prove', 'input-commit'].includes(operation)) {
       return operation === 'input-editor' && active.sensitivityRefused ? 'sensitive' : null;

@@ -132,6 +132,32 @@ initialEditor.addEventListener('input', event => {
 });
 
 const fixtureOptions = new URLSearchParams(location.search);
+if (fixtureOptions.has('shadow-controls')) {
+  const checkbox = document.querySelector('#check');
+  const select = document.querySelector('#choice');
+  const host = document.createElement('div');
+  host.id = 'shadow-controls';
+  const report = document.createElement('p');
+  report.id = 'shadow-control-report';
+  const root = host.attachShadow({ mode: 'open' });
+  const style = document.createElement('style');
+  style.textContent = 'label { display:block } input, select { min-width:32px; min-height:32px }';
+  root.append(style, checkbox.closest('label'), select.closest('label'));
+  document.querySelector('main').prepend(host, report);
+  let checks = 0, choices = 0;
+  const reportChanges = () => report.textContent = `Shadow changes ${checks}/${choices} · ` +
+    `${checkbox.checked ? 'checked' : 'unchecked'} · ${select.value}`;
+  reportChanges();
+  root.addEventListener('change', event => {
+    if (!event.isTrusted || event.composed) return;
+    const control = event.composedPath()[0];
+    if (control === checkbox) checks++;
+    else if (control === select) choices++;
+    else return;
+    reportChanges();
+  });
+}
+
 async function afterFixtureConfirmation(run, update) {
   const id = encodeURIComponent(run);
   const response = await fetch(`/bf2-approval/confirmation?run=${id}`);

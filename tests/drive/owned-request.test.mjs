@@ -19,11 +19,12 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
   const timers = new Set();
   const port = {
     onMessage: event('reply'), onDisconnect: event('disconnect'),
+    disconnects: 0,
     postMessage(message) {
       if (message.type === 'release-screened') releaseReports.push(message);
       else sent.push(message);
     },
-    disconnect() { events.disconnect?.(); },
+    disconnect() { this.disconnects++; events.disconnect?.(); },
   };
   const browser = {
     runtime: { onMessage: event('arm'), connectNative: () => port },
@@ -247,6 +248,133 @@ test('a write receipt is posted for the actual final status before a delayed or 
     assert.deepEqual(sent, []);
     events[terminal]({ ...details, statusCode });
     assert.deepEqual(sent.shift(), { type: 'settled', requestId: details.requestId });
+  }
+});
+
+test('retirement repeats a queued delivery receipt and denies its held redirect', async t => {
+  const { request, arm, dispatch, click, preview, events, sent, port } = fixture(t);
+  await arm();
+  dispatch();
+  click();
+  const details = request();
+  events.before(details);
+  const held = events.headers(details);
+  assert.equal((await preview()).requestId, details.requestId);
+  events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+  assert.deepEqual(await held, { cancel: false });
+
+  const destination = 'http://127.0.0.1:8765/bf2-approval/confirmation';
+  events.reply({ type: 'retire', requestId: 'another-request' });
+  events.response({ ...details, statusCode: 303 });
+  events.redirect({ ...details, statusCode: 303, redirectUrl: destination });
+  const followed = request({ url: destination, method: 'GET' });
+  const pending = events.before(followed);
+  events.reply({ type: 'retire', requestId: details.requestId });
+  assert.deepEqual(sent, [
+    { type: 'delivered', requestId: details.requestId },
+    { type: 'redirect', requestId: details.requestId, hop: 1, from: details.url, url: destination, method: 'GET' },
+    { type: 'retired', requestId: details.requestId, sent: true },
+  ]);
+  events.reply({ type: 'redirect-decision', requestId: details.requestId, hop: 1, allow: true });
+  assert.deepEqual(await pending, { cancel: true });
+  assert.deepEqual(events.headers(followed), { cancel: true });
+  assert.equal(port.disconnects, 0);
+});
+
+test('retirement drains only the exact released request until an actual final response', async t => {
+  for (const receipt of ['response', 'redirect', 'completed']) {
+    const { request, arm, dispatch, click, preview, advance, events, sent, port } = fixture(t);
+    await arm();
+    dispatch();
+    click();
+    const details = request();
+    events.before(details);
+    const held = events.headers(details);
+    assert.equal((await preview()).requestId, details.requestId);
+    events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+    assert.deepEqual(await held, { cancel: false });
+
+    events.reply({ type: 'retire', requestId: details.requestId });
+    assert.deepEqual(events.before(request({ requestId: 'new-write' })), { cancel: true });
+    assert.deepEqual(events.headers(details), { cancel: true });
+    for (const mismatch of [{ requestId: 'another-request' }, { tabId: 18 }, { frameId: 3 },
+      { url: `${details.url}?item=other` }, { method: 'GET' }]) {
+      events.response({ ...details, statusCode: 200, ...mismatch });
+      events.error({ ...details, ...mismatch });
+    }
+    events.response({ ...details, statusCode: 100 });
+    events.response({ ...details, statusCode: 200, fromCache: true });
+    assert.deepEqual(sent, [], receipt);
+    assert.equal(port.disconnects, 0);
+
+    const redirectUrl = 'http://127.0.0.1:8765/bf2-approval/confirmation';
+    events[receipt]({ ...details, statusCode: receipt === 'redirect' ? 303 : 201, redirectUrl });
+    assert.deepEqual(sent.shift(), { type: 'retired', requestId: details.requestId, sent: true }, receipt);
+    if (receipt !== 'completed') {
+      assert.deepEqual(events.before(request({ url: redirectUrl, method: 'GET' })), { cancel: true });
+    }
+    events.reply({ type: 'retire', requestId: details.requestId });
+    events.error(details);
+    advance(3_001);
+    assert.deepEqual(sent, []);
+    assert.equal(port.disconnects, 0);
+  }
+});
+
+test('retirement immediately denies a write whose release screening is pending', async t => {
+  let finishScreen;
+  const { request, arm, dispatch, click, preview, events, sent, port, releaseReports } = fixture(t, (fields, message) => {
+    const proof = { masks: fields.map(() => [false, false]), sourceVisible: true };
+    return message.phase === 'preview' ? proof : new Promise(resolve => { finishScreen = () => resolve(proof); });
+  });
+  await arm();
+  dispatch();
+  click();
+  const details = request();
+  events.before(details);
+  const held = events.headers(details);
+  assert.equal((await preview()).requestId, details.requestId);
+  events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+  events.reply({ type: 'retire', requestId: details.requestId });
+  assert.deepEqual(sent.shift(), { type: 'retired', requestId: details.requestId, sent: false });
+  assert.deepEqual(await held, { cancel: true });
+  finishScreen();
+  await new Promise(resolve => setImmediate(resolve));
+  events.response({ ...details, statusCode: 201 });
+  assert.deepEqual(releaseReports, []);
+  assert.deepEqual(sent, []);
+  assert.equal(port.disconnects, 0);
+});
+
+test('retirement keeps a completed receipt and bounds unconfirmed delivery', async t => {
+  for (const result of ['already-completed', 'already-failed', 'error', 'timeout']) {
+    const { request, arm, dispatch, click, preview, advance, events, sent, port } = fixture(t);
+    await arm();
+    dispatch();
+    click();
+    const details = request();
+    events.before(details);
+    const held = events.headers(details);
+    await preview();
+    events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+    assert.deepEqual(await held, { cancel: false });
+    if (result.startsWith('already-')) {
+      const completed = result === 'already-completed';
+      if (completed) events.completed({ ...details, statusCode: 201 });
+      else events.error(details);
+      assert.deepEqual(sent.shift(), { type: 'settled', requestId: details.requestId, sent: completed });
+    }
+    events.reply({ type: 'retire', requestId: details.requestId });
+    if (result === 'error') events.error(details);
+    if (result === 'timeout') {
+      advance(2_999);
+      assert.deepEqual(sent, []);
+      advance(1);
+    }
+    assert.deepEqual(sent.shift(), { type: 'retired', requestId: details.requestId, sent: result === 'already-completed' }, result);
+    events.response({ ...details, statusCode: 201 });
+    assert.deepEqual(sent, []);
+    assert.equal(port.disconnects, 0);
   }
 });
 

@@ -28,6 +28,8 @@ internal class HeldRequest(
 /**
  * Holds one assembled browser request while the host's ordinary request rules stay active.
  * A browser adapter must await [hold]'s decision before releasing the original request.
+ * When [settleCancellation] is enabled, cancellation must settle [delivery] with the
+ * original request's confirmed receipt or a failed delivery.
  */
 class RequestApprovalLease(
     private val context: StepContext,
@@ -35,6 +37,7 @@ class RequestApprovalLease(
     private val endpoint: RequestEndpoint? = null,
     private val dispatch: (() -> CompletionStage<Boolean>)? = null,
     private val delivery: CompletableFuture<Boolean> = CompletableFuture(),
+    private val settleCancellation: Boolean = false,
 ) : GuardLease {
     private val lock = Any()
     private var begun = false
@@ -60,10 +63,15 @@ class RequestApprovalLease(
 
     /** Report the original document's source visibility before sending the permitted request. */
     fun recordReleaseSource(visible: Boolean): Boolean = synchronized(lock) {
-        if (retired || request?.decision?.getNow(false) != true) return@synchronized false
+        if (retired && visible || request?.decision?.getNow(false) != true) return@synchronized false
         releaseHidesSource = releaseHidesSource || !visible
         true
     }
+
+    internal fun releaseWasAuthorized(): Boolean = synchronized(lock) { request?.decision?.getNow(false) == true }
+
+    internal fun pendingCancellationReceipt(): CompletionStage<Boolean>? =
+        delivery.takeIf { settleCancellation && releaseWasAuthorized() && !it.isDone }
 
     internal fun submissionDelivered(): Boolean = synchronized(lock) {
         val held = request ?: return@synchronized false
