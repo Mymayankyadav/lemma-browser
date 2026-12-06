@@ -49,6 +49,7 @@ const lemmaWatchView = (() => {
     let showHidden = false;
     let filters = [];
     let revision = '';
+    let watchEpoch = 0;
     let snapshot;
     let order = [];
     let chipHost;
@@ -78,6 +79,7 @@ const lemmaWatchView = (() => {
       const url = getUrl().href;
       if (url !== revision) {
         revision = url;
+        watchEpoch++;
         resetView();
         showHidden = false;
       }
@@ -152,11 +154,14 @@ const lemmaWatchView = (() => {
       if (!chipHost.isConnected) document.body.append(chipHost);
     }
 
-    function read() {
+    async function read(isCurrent) {
       const site = adapter();
+      const [visible, full] = await Promise.all([
+        lemmaPageMap.read({ scope: 'viewport' }),
+        lemmaPageMap.read({ scope: 'page' }),
+      ]);
+      if (!isCurrent()) return false;
       const cards = new Set(results(site));
-      const visible = lemmaPageMap.read({ scope: 'viewport' });
-      const full = lemmaPageMap.read({ scope: 'page' });
       const refs = new Map();
       const seen = new Set();
       const items = [];
@@ -216,7 +221,9 @@ const lemmaWatchView = (() => {
 
     function pause(report = false, keepView = false) {
       watching = false;
-      if (!keepView) resetView();
+      watchEpoch++;
+      if (keepView) snapshot = null;
+      else resetView();
       refresh();
       if (report) port?.postMessage({ type: 'paused' });
     }
@@ -241,17 +248,23 @@ const lemmaWatchView = (() => {
       try {
         const current = connect();
         port = current;
-        current.onMessage.addListener(message => {
+        current.onMessage.addListener(async message => {
           if (port !== current) return;
           if (message?.type === 'start') watching = !document.hidden;
           else if (message?.type === 'pause') pause();
           else if (watching && ready && !document.hidden && Number.isSafeInteger(message?.request)) {
             refresh();
+            const epoch = watchEpoch;
+            const url = revision;
+            const isCurrent = () => port === current && watching && ready && !document.hidden &&
+              watchEpoch === epoch && revision === url && getUrl().href === url;
+            let data = false;
             try {
-              const data = message.type === 'read' ? read() : message.type === 'apply' && apply(message.command);
-              current.postMessage({ request: message.request, data });
-            } catch {
-              current.postMessage({ request: message.request, data: false });
+              data = message.type === 'read' ? await read(isCurrent) : message.type === 'apply' && apply(message.command);
+            } catch { /* A failed read or command returns false while the session is current. */ }
+            if (isCurrent()) {
+              try { current.postMessage({ request: message.request, data }); }
+              catch { pause(); }
             }
           }
         });

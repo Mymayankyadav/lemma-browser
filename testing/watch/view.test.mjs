@@ -44,7 +44,8 @@ const native = `
     closed.set(this, root);
     return root;
   };
-  let listener, response, paused = 0, settingsListener, resolveSettings, rejectSettings;
+  let listener, paused = 0, settingsListener, resolveSettings, rejectSettings;
+  const responses = new Map();
   const browser = { dom: { openOrClosedShadowRoot: element => closed.get(element) }, runtime: {
     onMessage: { addListener: callback => { settingsListener = callback; } },
     sendNativeMessage: (channel, message) => {
@@ -57,9 +58,14 @@ const native = `
   function connect() {
     return { onMessage: { addListener: fn => { listener = fn; } },
       onDisconnect: { addListener() {} },
-      postMessage: message => { if (message.type === 'paused') paused++; else response = message.data; } };
+      postMessage: message => { if (message.type === 'paused') paused++; else responses.set(message.request, message.data); } };
   }
-  function watch(message) { response = null; listener(message); return response; }
+  function watch(message) {
+    responses.delete(message.request);
+    const handled = listener(message);
+    const response = () => responses.get(message.request) ?? null;
+    return message.type === 'read' ? Promise.resolve(handled).then(response) : response();
+  }
   function chip() {
     for (const child of document.body.children) {
       const button = closed.get(child)?.querySelector('button');
@@ -149,15 +155,51 @@ test('visible results beyond a truncated full map have Watch refs', { timeout: 1
   await browser.load('/google');
   await browser.evaluate('provide([]); watch({ type: "start" })', true);
   await browser.evaluate('document.querySelector("#first").scrollIntoView()');
-  const observed = await browser.evaluate(`(() => {
-    const page = lemmaPageMap.read({ scope: 'page' });
-    const snapshot = watch({ type: 'read', request: 1 });
+  const observed = await browser.evaluate(`(async () => {
+    const page = await lemmaPageMap.read({ scope: 'page' });
+    const snapshot = await watch({ type: 'read', request: 1 });
     const item = snapshot.items.find(entry => entry.name === 'First result');
     const applied = watch({ type: 'apply', request: 2,
       command: { op: 'hide', snapshot: snapshot.snapshot, items: [item.ref] } });
     return { truncated: page.truncated, applied, inFullMap: page.elements.some(entry => entry.name === item.name) };
   })()`, true);
   assert.deepEqual(observed, { truncated: true, applied: true, inFullMap: false });
+  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).display'), 'none');
+});
+
+test('Watch awaits asynchronous B12 maps and discards a read across pause and restart', { timeout: 15_000 }, async t => {
+  const delay = `
+    const readB12 = lemmaPageMap.read;
+    let delayNextMap = false;
+    let releaseMap;
+    lemmaPageMap.read = async options => {
+      const result = readB12(options);
+      if (delayNextMap) {
+        delayNextMap = false;
+        await new Promise(resolve => { releaseMap = resolve; });
+      }
+      return result;
+    };
+  `;
+  const browser = await fixtureBrowser(t, fixtures, [native, settings, privacy, map, delay, view, start]);
+  await browser.load('/amazon');
+  await browser.evaluate('provide([]); watch({ type: "start" })', true);
+  const result = await browser.evaluate(`(async () => {
+    const original = await watch({ type: 'read', request: 1 });
+    if (!original) return { original };
+    delayNextMap = true;
+    const old = watch({ type: 'read', request: 2 });
+    watch({ type: 'pause' });
+    watch({ type: 'start' });
+    const fresh = await watch({ type: 'read', request: 3 });
+    releaseMap();
+    const late = await old;
+    const first = fresh.items.find(item => item.name === 'First result');
+    const applied = watch({ type: 'apply', request: 4,
+      command: { op: 'hide', snapshot: fresh.snapshot, items: [first.ref] } });
+    return { original: original.items.length, late, applied };
+  })()`, true);
+  assert.deepEqual(result, { original: 4, late: null, applied: true });
   assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).display'), 'none');
 });
 
