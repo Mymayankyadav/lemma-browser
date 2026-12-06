@@ -139,6 +139,308 @@ test('page maps redact fields and hidden text, traverse frames and shadows, and 
     left <= x && top <= y && right >= x && bottom >= y), 'masked painted control or label');
 });
 
+test('fixed text outside the viewport stays out of entries and names across map scopes', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      .right { position:fixed; left:calc(100vw + 24px); top:18px }
+      .bottom { position:fixed; top:calc(100vh + 24px); left:10px }
+      .top { position:fixed; top:-90px; left:10px }
+      .left { position:fixed; left:-190px; top:40px; white-space:nowrap }
+      #moving { position:fixed; top:380px; left:10px }
+      #edge { position:fixed; left:calc(100% - 18px); top:450px; margin:0; width:max-content }
+      #native-caption { position:fixed; left:calc(100% - 12px); top:210px; width:170px;
+        appearance:none; background:white; border:0; padding:4px 0 4px 30px }
+      #below { margin-top:1000px; width:1250px }
+    </style><main role="main" aria-label="Catalogue region">
+      <h2 class="right" id="right-label">Outside right caption</h2>
+      <div class="bottom"><span id="bottom-label">Outside bottom caption</span></div>
+      <p class="top" id="top-label">Outside top caption</p>
+      <p class="left" id="left-label">Outside left caption</p>
+      <button aria-labelledby="right-label">Right fallback</button>
+      <button aria-labelledby="bottom-label">Bottom fallback</button>
+      <button aria-labelledby="top-label left-label">Other edge fallback</button>
+      <label class="bottom" for="search">Outside search label</label>
+      <input id="search" type="search" placeholder="Search fallback">
+      <button><span class="right">Outside nested caption</span>Nested fallback</button>
+      <input id="native-caption" type="button" value="Outside native caption">
+      <h2 id="moving">Moving caption</h2>
+      <button aria-labelledby="moving">Moving fallback</button>
+      <h2 id="edge">Intersecting fixed heading</h2>
+      <p>Ordinary above fold</p>
+      <button aria-labelledby="below">Below fallback</button>
+      <h2 id="below">Ordinary below fold</h2>
+    </main>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const read = opts => browser.evaluate(`readData(${JSON.stringify(opts)})`, true);
+  const page = await read({ scope: 'page' });
+  const region = page.elements.find(entry => entry.name === 'Catalogue region');
+  const byName = (map, name) => map.elements.find(entry => entry.name === name);
+  const moving = byName(page, 'Moving caption');
+  assert.equal(moving.role, 'heading');
+  const movingButton = page.elements.find(entry => entry.role === 'button' && entry.name === moving.name);
+  assert.ok(movingButton);
+  const viewport = await read({ scope: 'viewport' });
+  const element = await read({ scope: 'element', element: region.ref, snapshot: page.id });
+  const outside = /Outside (?:right|bottom|top|left|search|nested|native)/;
+  for (const map of [page, viewport, element]) {
+    assert.doesNotMatch(JSON.stringify(map.elements), outside);
+    assert.ok(map.elements.some(entry => entry.type === 'button' && entry.name === ''), 'the native button edge remains');
+    for (const label of ['Right fallback', 'Bottom fallback', 'Other edge fallback', 'Nested fallback', 'Search fallback',
+      'Ordinary above fold', 'Intersecting fixed heading']) assert.ok(byName(map, label), `${map.scope} ${label}`);
+    assert.equal(map.elements.some(entry => entry.role === 'heading' && entry.name === 'Ordinary below fold'),
+      map.scope !== 'viewport');
+    assert.ok(map.elements.some(entry => entry.role === 'button' && entry.name === 'Ordinary below fold'));
+  }
+  const prepare = { action: 'click', ref: byName(page, 'Right fallback').ref, snapshot: page.id };
+  const prepared = await browser.evaluate(`call('input-prepare', ${JSON.stringify(prepare)}).data`, true);
+  assert.equal(prepared.name, 'Right fallback');
+  await browser.evaluate("document.getElementById('moving').style.top = 'calc(100vh + 24px)'");
+  const delta = await read({ scope: 'page', sinceLast: page.id });
+  assert.deepEqual(delta.removed, [moving.ref]);
+  assert.equal(byName(delta, 'Moving fallback').ref, movingButton.ref);
+
+  const offscreenScope = await read({ scope: 'element', element: moving.ref, snapshot: page.id });
+  assert.deepEqual(offscreenScope.elements, []);
+  await browser.evaluate('window.scrollTo(document.scrollingElement.scrollWidth, document.scrollingElement.scrollHeight)');
+  const scrolledPage = await read({ scope: 'page' });
+  assert.ok(byName(scrolledPage, 'Ordinary above fold'));
+  assert.doesNotMatch(JSON.stringify(scrolledPage.elements), outside);
+  assert.equal(byName(scrolledPage, 'Moving caption'), undefined);
+  await browser.evaluate('window.scrollTo(0, scrollY)');
+  const scrolledViewport = await read({ scope: 'viewport' });
+  assert.ok(scrolledViewport.elements.some(entry => entry.role === 'heading' && entry.name === 'Ordinary below fold'));
+});
+
+test('reachability follows shadow slots and each viewport in a same-origin frame chain', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      iframe { display:block; border:0; width:240px; height:170px }
+      #offscreen { position:fixed; top:calc(100vh + 30px); left:10px }
+      #partial { position:fixed; left:calc(100% - 100px); top:100px }
+      #ordinary { margin-top:750px }
+      #wide { width:1600px }
+    </style><main role="main">
+      <div id="host"><span id="slotted">Outside slotted caption</span></div>
+      <div id="closed"><h2 id="closed-slot">Outside closed slot caption</h2></div>
+      <button aria-labelledby="slotted">Slotted fallback</button>
+      <button aria-labelledby="closed-slot">Closed slot fallback</button>
+      <iframe id="offscreen" src="/offscreen"></iframe>
+      <iframe id="partial" src="/partial"></iframe>
+      <iframe id="ordinary" src="/ordinary"></iframe>
+      <p id="wide">Wide companion</p>
+    </main><script>
+      const root = document.getElementById('host').attachShadow({mode:'open'});
+      root.innerHTML = '<div style="position:fixed;top:calc(100vh + 20px)"><slot></slot>' +
+        '<h2 id="outside">Outside shadow caption</h2></div>' +
+        '<button aria-labelledby="outside">Shadow fallback</button>';
+    </script>`,
+    '/offscreen': `<!doctype html><style>body { background:white }</style>
+      <h2>Outside frame caption</h2>`,
+    '/partial': `<!doctype html><style>body { background:white }</style>
+      <button aria-labelledby="cropped">Frame fallback</button>
+      <span id="cropped" style="position:fixed;left:125px;top:60px">Outside frame sliver</span>`,
+    '/ordinary': `<!doctype html><style>body { background:white }</style>
+      <button aria-labelledby="right">Frame right fallback</button>
+      <h2 id="right" style="position:fixed;left:calc(100vw + 15px);top:22px">Outside child viewport</h2>
+      <h2 style="position:fixed;top:55px;margin:0">Fixed inside frame</h2>
+      <iframe src="/nested" style="display:block;border:0;width:190px;height:120px;margin-top:300px"></iframe>`,
+    '/nested': `<!doctype html><style>body { background:white }</style>
+      <h2>Nested below frame fold</h2>
+      <h2 style="position:fixed;top:140px;margin:0">Outside nested viewport</h2>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  await browser.evaluate(`(() => {
+    const host = document.getElementById('closed');
+    const root = host.attachShadow({mode:'closed'});
+    closedRoots.set(host, root);
+    root.innerHTML = '<div style="position:fixed;left:1100px;top:30px"><slot></slot></div>';
+  })()`, true);
+  const read = opts => browser.evaluate(`readData(${JSON.stringify(opts)})`, true);
+  const page = await read({ scope: 'page' });
+  const viewport = await read({ scope: 'viewport' });
+  const region = page.elements.find(entry => entry.role === 'main');
+  const element = await read({ scope: 'element', element: region.ref, snapshot: page.id });
+  for (const map of [page, viewport, element]) {
+    const names = map.elements.map(entry => entry.name);
+    assert.doesNotMatch(JSON.stringify(map.elements), /Outside (?:slotted|closed|shadow|frame|child|nested)/);
+    for (const label of ['Slotted fallback', 'Closed slot fallback', 'Shadow fallback', 'Frame fallback']) {
+      assert.ok(names.includes(label), label);
+    }
+    for (const label of ['Frame right fallback', 'Fixed inside frame', 'Nested below frame fold']) {
+      assert.equal(names.includes(label), map.scope !== 'viewport', `${map.scope} ${label}`);
+    }
+  }
+  const button = page.elements.find(entry => entry.name === 'Frame fallback');
+  const options = { action: 'click', ref: button.ref, snapshot: page.id };
+  assert.equal((await browser.evaluate(`call('input-prepare', ${JSON.stringify(options)}).data`, true)).name, 'Frame fallback');
+});
+
+test('framed text needs a proved position inside the embedding viewport', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      iframe { border:0; width:240px; height:150px }
+      #reflected { position:fixed; left:calc(100% - 100px); top:25px; transform:scaleX(-1) }
+      #padded { position:fixed; left:calc(100% - 100px); top:220px; padding-left:120px }
+      #visible { position:fixed; left:0; top:220px; padding-left:30px; border-left:2px solid transparent }
+    </style>
+    <iframe id="reflected" src="/reflected"></iframe>
+    <iframe id="padded" src="/padded"></iframe>
+    <iframe id="visible" src="/visible"></iframe>`,
+    '/reflected': `<!doctype html><style>body { background:white }</style>
+      <h2 style="width:105px">Outside reflected frame</h2>`,
+    '/padded': `<!doctype html><style>body { background:white }</style>
+      <h2>Outside padded frame</h2>`,
+    '/visible': `<!doctype html><style>body { background:white }</style>
+      <h2>Visible padded frame</h2>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  for (const scope of ['page', 'viewport']) {
+    const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+    assert.deepEqual(map.elements.filter(entry => entry.role === 'heading').map(entry => entry.name), ['Visible padded frame']);
+  }
+});
+
+test('paint containment and viewport overflow exclude unreachable DOM text without losing an inner scroller',
+  { timeout: 30_000 }, async t => {
+    const browser = await fixtureBrowser(t, {
+      '/': `<!doctype html><style>
+        html { overflow:clip }
+        #clip { contain:paint; width:190px; height:46px }
+        #paint-hidden { transform:translateY(120px) }
+        #pane { position:relative; margin-left:210px; width:260px; height:120px; overflow:auto }
+        #pane-hidden { position:absolute; left:-180px; top:20px; white-space:nowrap }
+        #pane-reachable, #root-hidden { margin-top:1000px }
+      </style><div id="clip">
+        <h2 id="paint-hidden">Containment clipped heading</h2>
+      </div><div style="contain:paint">
+        <p>Visible inside containment</p>
+      </div>
+      <button aria-labelledby="paint-hidden" title="Paint fallback">Paint fallback</button>
+      <button aria-labelledby="pane-hidden" title="Inner scroll fallback">Inner scroll fallback</button>
+      <button aria-labelledby="root-hidden" title="Root scroll fallback">Root scroll fallback</button>
+      <div id="pane">
+        <span id="pane-hidden">Inaccessible inner text</span>
+        <h2 id="pane-reachable">Reachable within the pane</h2>
+      </div><h2 id="root-hidden">Viewport clipped body text</h2>`,
+    }, [mockPort, ...scripts]);
+    await browser.load('/');
+    const read = scope => browser.evaluate(`readData({scope:'${scope}'})`, true);
+    const verify = async () => {
+      for (const scope of ['page', 'viewport']) {
+        const map = await read(scope);
+        assert.doesNotMatch(JSON.stringify(map.elements), /Containment clipped heading|Inaccessible inner text|Viewport clipped body text/);
+        assert.deepEqual(map.elements.filter(entry => entry.role === 'button').map(entry => entry.name),
+          ['Paint fallback', 'Inner scroll fallback', 'Root scroll fallback']);
+        assert.ok(map.elements.some(entry => entry.name === 'Visible inside containment'));
+        assert.equal(map.elements.some(entry => entry.role === 'heading' && entry.name === 'Reachable within the pane'), scope === 'page');
+      }
+    };
+    assert.ok(await browser.evaluate('document.scrollingElement.scrollHeight > document.scrollingElement.clientHeight'));
+    await verify();
+    await browser.evaluate("document.documentElement.style.overflow = 'visible'; document.body.style.overflow = 'hidden'");
+    await verify();
+    await browser.evaluate('document.getElementById("pane").scrollTop = 10000');
+    assert.ok((await read('viewport')).elements.some(entry => entry.role === 'heading' && entry.name === 'Reachable within the pane'));
+    await browser.evaluate("document.body.style.overflow = 'visible'");
+    assert.ok((await read('page')).elements.some(entry => entry.role === 'heading' && entry.name === 'Viewport clipped body text'));
+  });
+
+test('ordinary text must intersect the scrollable extent, including right-to-left overflow', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/extent': `<!doctype html><style>
+      #clip { contain:paint; width:110px; height:45px }
+      #right { position:absolute; top:0; left:1700px; white-space:nowrap }
+      #bottom { position:absolute; top:1400px; left:0; white-space:nowrap }
+    </style><div id="clip">
+      <span id="right">Unreachable ordinary right</span><span id="bottom">Unreachable ordinary bottom</span>
+    </div>
+    <button aria-labelledby="right bottom">Visible extent fallback</button>`,
+    '/rtl': `<!doctype html><style>
+      body { direction:rtl }
+      #wide { width:1650px; position:relative; height:50px }
+      #leftward { position:absolute; left:8px; white-space:nowrap }
+    </style><div id="wide"><h2 id="leftward">Reachable leftward text</h2></div>
+    <button aria-labelledby="leftward">Visible horizontal fallback</button>`,
+  }, [mockPort, ...scripts]);
+  const read = scope => browser.evaluate(`readData({scope:'${scope}'})`, true);
+  await browser.load('/extent');
+  assert.deepEqual(await browser.evaluate(`(() => {
+    const root = document.scrollingElement;
+    return [document.getElementById('right').getBoundingClientRect().left > root.scrollWidth,
+      document.getElementById('bottom').getBoundingClientRect().top > root.scrollHeight];
+  })()`), [true, true]);
+  for (const scope of ['page', 'viewport']) {
+    const map = await read(scope);
+    assert.doesNotMatch(JSON.stringify(map.elements), /Unreachable ordinary/);
+    assert.ok(map.elements.some(entry => entry.name === 'Visible extent fallback'));
+  }
+
+  await browser.load('/rtl');
+  assert.ok(await browser.evaluate("document.getElementById('leftward').getBoundingClientRect().right < 0"));
+  const byRole = (map, role) => map.elements.find(entry => entry.role === role)?.name;
+  assert.equal(byRole(await read('page'), 'heading'), 'Reachable leftward text');
+  const initialViewport = await read('viewport');
+  assert.equal(byRole(initialViewport, 'heading'), undefined);
+  assert.equal(byRole(initialViewport, 'button'), 'Reachable leftward text');
+  await browser.evaluate('window.scrollTo(-document.scrollingElement.scrollWidth, 0)');
+  assert.equal(byRole(await read('viewport'), 'heading'), 'Reachable leftward text');
+});
+
+test('native buttons omit captions displaced or clipped within their face', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      input { display:block; appearance:none; background:white; color:black; border:0; padding:0;
+        margin:8px; width:360px; height:38px; font:20px monospace;
+        text-align:left; white-space:nowrap; overflow:hidden }
+      #indent { text-indent:2000px }
+      #line { height:16px; line-height:100px }
+      #suffix { width:8ch }
+    </style>
+    <input id="indent" type="button" value="Displaced native caption">
+    <input id="line" type="button" value="Vertical native caption">
+    <input id="suffix" type="button" value="Clipped native suffix">
+    <input type="button" value="Visible native caption">`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  for (const scope of ['page', 'viewport']) {
+    const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+    assert.deepEqual(map.elements.filter(entry => entry.role === 'button').map(entry => entry.name),
+      ['', '', '', 'Visible native caption']);
+  }
+});
+
+test('a customizable picker never exports raw option text or accepts a stale native option ref',
+  { timeout: 30_000 }, async t => {
+    const browser = await fixtureBrowser(t, {
+      '/': `<!doctype html><style>
+        select.custom, select.custom::picker(select) { appearance:base-select }
+      </style><select><option selected>Standard</option><option>Express</option></select>`,
+    }, [mockPort, ...scripts]);
+    await browser.load('/');
+    const read = scope => browser.evaluate(`readData({scope:'${scope}'})`, true);
+    const native = await read('page');
+    const picker = native.elements.find(entry => entry.role === 'combobox');
+    assert.deepEqual(picker.options.map(option => option.name), ['Standard', 'Express']);
+    await browser.evaluate(`(() => {
+      const select = document.querySelector('select');
+      select.classList.add('custom');
+      select.options[1].insertAdjacentHTML('beforeend', '<span style="display:none">Unpainted rich option text</span>');
+    })()`);
+    assert.equal(await browser.evaluate("getComputedStyle(document.querySelector('select')).appearance"), 'base-select');
+    assert.match(await browser.evaluate("document.querySelector('select').options[1].label"), /Unpainted rich option text/);
+    for (const scope of ['page', 'viewport']) {
+      const map = await read(scope);
+      const current = map.elements.find(entry => entry.ref === picker.ref);
+      assert.equal(current.options, undefined);
+      assert.doesNotMatch(JSON.stringify(map.elements), /Unpainted rich option text/);
+    }
+    const oldChoice = { action: 'select', ref: picker.ref, option: picker.options[1].ref, snapshot: native.id };
+    const prepared = await browser.evaluate(`call('input-prepare', ${JSON.stringify(oldChoice)}).data`, true);
+    assert.equal(prepared.eligible, false);
+    assert.equal(prepared.choice, null);
+  });
+
 test('large pages and large deltas stay within the serialized map budget', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
     '/': '<!doctype html>' + '<button>Catalogue result with a deliberately long accessible title.</button>'.repeat(2000),
