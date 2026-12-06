@@ -33,6 +33,10 @@ enum class LookupPrototypeOpenResult {
 /** Bounded control seam for the approved synthetic prototype. Call on the UI thread. */
 interface LookupPrototypeSession : AutoCloseable {
     fun attachSyntheticControl(gate: LookupPrototypeGate): LookupPrototypeControl?
+
+    /** Notify the foreground owner when the tab is closed or its isolated process retires. */
+    fun onClosed(listener: () -> Unit)
+
     override fun close()
 }
 
