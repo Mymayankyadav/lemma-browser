@@ -404,21 +404,46 @@ class GeckoDriveBrowser(
         authorized: () -> Boolean,
     ): CompletableFuture<Boolean> {
         var revoked = false
-        val revocation = tab.mapper.onEditorInvalidated(args.getInt("ticket")) { revoked = true }
-        fun canCommit() = !revoked && authorized() && view.isFocused && view.session === tab.session
+        var sensitivityRefused = false
+        val ticket = args.getInt("ticket")
+        val documentEpoch = tab.mapper.documentEpoch
+        val revocation = tab.mapper.onEditorInvalidated(ticket) { revoked = true }
+        fun canInspect() = authorized() && view.isFocused && view.session === tab.session
+        fun canCommit() = !revoked && !sensitivityRefused && canInspect()
         return poll(::canCommit, 4_000L) {
             tab.mapper.input("editor", args).thenApply {
+                if (it.opt("data") == "sensitive") sensitivityRefused = true
                 it.optJSONObject("data")?.optBoolean("focused") == true && hasPlainNativeEditor()
             }
         }.thenCompose { ready ->
-            if (!ready || !canCommit() || !hasPlainNativeEditor()) return@thenCompose done(false)
-            // Gecko binds its native editing transaction to the live editor in one
-            // content task. Never route the payload through the view-wide IME.
-            tab.mapper.input("commit", JSONObject().put("ticket", args.getInt("ticket")).put("text", text))
-                .thenApply {
-                    if (it.opt("data") == "sensitive") throw SensitiveEditorRefusal()
-                    it.optBoolean("data")
+            if (sensitivityRefused) throw SensitiveEditorRefusal()
+            if (!canInspect()) return@thenCompose done(false)
+            val proof = NativeEditorProof(ticket, documentEpoch)
+            val challenge = JSONObject().put("ticket", ticket).put("nonce", proof.nonce)
+            // No text is sent until this native challenge is echoed by the exact
+            // editor's live capture boundary. A transport failure is no proof.
+            tab.mapper.input("prove", challenge).handle { reply, failure ->
+                if (failure != null) {
+                    if (canInspect()) throw SensitiveEditorRefusal()
+                    null
+                } else reply
+            }.thenCompose dispatch@ { reply ->
+                if (reply == null) return@dispatch done(false)
+                // A live guard can report a normal focus/value/selection change.
+                if (reply.opt("data") == false) return@dispatch done(false)
+                val echo = reply.optJSONObject("data")
+                if (!proof.consume(echo?.opt("ticket"), echo?.opt("nonce"), tab.mapper.documentEpoch)) {
+                    throw SensitiveEditorRefusal()
                 }
+                if (!ready || !canCommit() || !hasPlainNativeEditor()) return@dispatch done(false)
+                // The one-use proof is checked again inside Gecko's synchronous
+                // editor transaction, including after page beforeinput handlers.
+                tab.mapper.input("commit", JSONObject().put("ticket", ticket).put("nonce", proof.nonce).put("text", text))
+                    .thenApply {
+                        if (it.opt("data") == "sensitive") throw SensitiveEditorRefusal()
+                        it.opt("data") == true
+                    }
+            }
         }.whenComplete { _, _ -> revocation.close() }
     }
 

@@ -49,6 +49,13 @@ function installInputBoundaryRegistry(api) {
   });
 
   api.runtime.onMessage.addListener((message, sender) => {
+    if (message?.type === 'lemma-bind-native-editor') {
+      const tab = sender.tab?.id;
+      if (sender.id !== api.runtime.id || sender.frameId !== 0 || !Number.isInteger(tab) || tab < 0) {
+        return Promise.resolve(false);
+      }
+      return api.lemmaNativeEditor?.bind(tab).catch(() => false) ?? Promise.resolve(false);
+    }
     if (!['lemma-input-fence', 'lemma-input-release'].includes(message?.type)) return undefined;
     const tab = sender.tab?.id;
     if (!Number.isInteger(tab) || tab < 0 || sender.frameId !== 0 || typeof message.token !== 'string') {

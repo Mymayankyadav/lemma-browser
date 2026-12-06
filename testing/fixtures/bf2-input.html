@@ -130,4 +130,68 @@ initialEditor.getRootNode().addEventListener('textInput', event => {
 initialEditor.addEventListener('input', event => {
   if (['Change input kind', 'Legacy change'].includes(event.data)) initialEditor.removeAttribute('autocomplete');
 });
+
+const nestedEditor = new URLSearchParams(location.search).get('nested-reopen');
+if (nestedEditor === 'input' || nestedEditor === 'textarea') {
+  const host = document.createElement('div');
+  const shadow = host.attachShadow({ mode: 'open' });
+  const editor = document.createElement(nestedEditor);
+  editor.setAttribute('aria-label', 'Nested reset editor');
+  const seed = 'Original';
+  editor.value = seed;
+  shadow.append(editor);
+  document.querySelector('main').prepend(host);
+
+  const replacement = document.createElement('input');
+  replacement.hidden = true;
+  let originalInputs = 0;
+  let replacementInputs = 0;
+  const countInputs = event => {
+    const target = event.composedPath()[0];
+    if (target === editor) originalInputs++;
+    if (target === replacement) replacementInputs++;
+  };
+  window.addEventListener('input', countInputs, true);
+  const backwardSelection = () => editor.selectionStart === 1 && editor.selectionEnd === 3 &&
+    editor.selectionDirection === 'backward';
+  editor.addEventListener('click', event => {
+    if (event.isTrusted) setTimeout(() => editor.setSelectionRange(1, 3, 'backward'), 0);
+  });
+  shadow.addEventListener('textInput', event => {
+    if (!event.isTrusted || event.target !== editor) return;
+    const selectedBeforeReset = backwardSelection();
+    let reopens = 0;
+    window.addEventListener('nested-editor-reset', () => {
+      for (let index = 0; index < 2; index++) {
+        document.open();
+        document.write('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">' +
+          '<title>Drive editor reset</title><body></body>');
+        document.close();
+        reopens++;
+        editor.readOnly = false;
+        editor.disabled = false;
+      }
+      document.body.append(editor, replacement);
+      window.addEventListener('input', countInputs, true);
+      editor.autocomplete = 'one-time-code';
+      editor.focus();
+    }, { once: true });
+    window.dispatchEvent(new Event('nested-editor-reset'));
+    event.stopImmediatePropagation();
+    // Report after Gecko has returned from the edit transaction.
+    setTimeout(() => {
+      const resumed = editor.isConnected && !editor.readOnly && !editor.disabled && editor.autocomplete === 'one-time-code';
+      for (const message of [
+        `Nested reset ${reopens} · ${resumed ? 'editable OTP' : 'unexpected editor state'}`,
+        `Nested reset value ${editor.value === seed ? 'preserved' : 'changed'} · ${originalInputs} inputs`,
+        `Nested reset selection ${selectedBeforeReset && backwardSelection() ? 'preserved' : 'changed'}`,
+        `Nested reset replacement · ${replacement.value.length} characters · ${replacementInputs} inputs`,
+      ]) {
+        const line = document.createElement('p');
+        line.textContent = message;
+        document.body.append(line);
+      }
+    }, 0);
+  }, { capture: true, passive: nestedEditor === 'textarea' });
+}
 </script></html>

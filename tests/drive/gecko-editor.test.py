@@ -16,6 +16,7 @@ import unittest
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
+from uuid import uuid4
 from zipfile import ZipFile
 
 
@@ -93,9 +94,10 @@ let original = document.querySelector('#original');
 const replacement = document.querySelector('#replacement');
 const mode = location.search;
 const nested = mode.startsWith('?nested-reopen');
-const enableAfterReopen = mode.startsWith('?nested-reopen-editable');
+const reopenBeforeDispatch = mode.startsWith('?nested-reopen-before-dispatch');
+const enableAfterReopen = reopenBeforeDispatch || mode.startsWith('?nested-reopen-editable');
 const legacyShadow = nested || mode.startsWith('?reopen-during-legacy-shadow');
-if (mode.endsWith('-textarea-passive')) {
+if (mode.endsWith('-textarea') || mode.endsWith('-textarea-passive')) {
   const textarea = document.createElement('textarea');
   textarea.id = original.id;
   textarea.setAttribute('aria-label', original.getAttribute('aria-label'));
@@ -110,6 +112,40 @@ if (legacyShadow) {
   listenerTarget = host.attachShadow({ mode: 'open' });
   listenerTarget.append(original);
 }
+function reopen() {
+  const existing = reopenBeforeDispatch ? document.documentElement : null;
+  for (let index = 0; index < (nested ? 2 : 1); index++) {
+    document.open();
+    document.write('<!doctype html><body></body>');
+    document.close();
+    if (existing) document.replaceChild(existing, document.documentElement);
+    window.fixtureReopens = index + 1;
+    if (enableAfterReopen) {
+      original.readOnly = false;
+      original.disabled = false;
+    }
+  }
+  if (!existing) document.body.append(original, replacement);
+  window.addEventListener('input', input => events.push(input.target.id), true);
+  if (reopenBeforeDispatch) {
+    window.editDispatches = [];
+    for (const type of ['beforeinput', 'textInput']) original.addEventListener(type, event => {
+      if (event.isTrusted) window.editDispatches.push(type);
+    });
+  } else original.autocomplete = 'one-time-code';
+  original.focus();
+  window.readOnlyDuringReopen = original.readOnly;
+}
+function runReopen() {
+  if (nested) {
+    window.addEventListener('refresh-fixture-editor', reopen, { once: true });
+    window.dispatchEvent(new Event('refresh-fixture-editor'));
+  } else reopen();
+}
+if (reopenBeforeDispatch) window.reopenFixture = () => {
+  original.readOnly = true;
+  runReopen();
+};
 listenerTarget.addEventListener(legacyShadow ? 'textInput' : 'beforeinput', event => {
   if (!event.isTrusted) return;
   if (location.search === '?password') original.type = 'password';
@@ -117,27 +153,7 @@ listenerTarget.addEventListener(legacyShadow ? 'textInput' : 'beforeinput', even
   else if (location.search === '?otp-name') original.name = 'OTPValue';
   else if (location.search === '?password-name') original.name = 'passWord';
   else if (mode === '?reopen-during' || legacyShadow) {
-    const reopen = () => {
-      for (let index = 0; index < (nested ? 2 : 1); index++) {
-        document.open();
-        document.write('<!doctype html><body></body>');
-        document.close();
-        window.fixtureReopens = index + 1;
-        if (enableAfterReopen) {
-          original.readOnly = false;
-          original.disabled = false;
-        }
-      }
-      document.body.append(original, replacement);
-      window.addEventListener('input', input => events.push(input.target.id), true);
-      original.autocomplete = 'one-time-code';
-      original.focus();
-      window.readOnlyDuringReopen = original.readOnly;
-    };
-    if (nested) {
-      window.addEventListener('refresh-fixture-editor', reopen, { once: true });
-      window.dispatchEvent(new Event('refresh-fixture-editor'));
-    } else reopen();
+    runReopen();
     window.canceledDuringOpen = event.defaultPrevented;
   }
   else throw new Error('Unknown fixture');
@@ -193,8 +209,9 @@ class GeckoEditorTest(unittest.TestCase):
         idle_scripts.insert(idle_scripts.index("bridge.js"), "fixture-transport.js")
         addon = scratch / "editor-test.xpi"
         with ZipFile(addon, "w") as package:
-            for script in EXTENSION.glob("*.js"):
-                package.write(script, script.name)
+            for script in EXTENSION.iterdir():
+                if script.is_file() and script.name != "manifest.json":
+                    package.write(script, script.name)
             package.writestr("manifest.json", json.dumps(manifest))
             package.writestr("fixture-transport.js", TRANSPORT)
         server = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), FixtureServer))
@@ -206,7 +223,8 @@ class GeckoEditorTest(unittest.TestCase):
             port = port_probe.getsockname()[1]
         cls.driver = f"http://127.0.0.1:{port}"
         cls.log = cleanup.enter_context((scratch / "geckodriver.log").open("w+"))
-        driver = subprocess.Popen([binaries[1], "--port", str(port)], stdout=cls.log, stderr=cls.log)
+        driver = subprocess.Popen([binaries[1], "--port", str(port)], stdout=cls.log, stderr=cls.log,
+                                  env={**os.environ, "MOZ_DISABLE_NONLOCAL_CONNECTIONS": "1"})
 
         def stop_driver():
             driver.terminate()
@@ -224,7 +242,11 @@ class GeckoEditorTest(unittest.TestCase):
         session = cls.request("POST", "/session", {"capabilities": {"alwaysMatch": {
             "browserName": "firefox", "moz:firefoxOptions": {
                 "binary": binaries[0], "args": ["-headless"],
-                "prefs": {"network.proxy.type": 1, "network.proxy.http": "127.0.0.1",
+                # Release Firefox permits the temporary privileged extension only
+                # in Mozilla's automation mode, which requires loopback-only I/O.
+                "prefs": {"security.turn_off_all_security_so_that_viruses_can_take_over_this_computer": True,
+                          "extensions.experiments.enabled": True,
+                          "network.proxy.type": 1, "network.proxy.http": "127.0.0.1",
                           "network.proxy.http_port": 1, "network.proxy.ssl": "127.0.0.1",
                           "network.proxy.ssl_port": 1, "network.proxy.no_proxies_on": "127.0.0.1"},
             },
@@ -309,9 +331,15 @@ class GeckoEditorTest(unittest.TestCase):
         self.assertEqual(self.call("input-editor", ticket=ticket), {"focused": True})
         return ticket
 
-    def commit(self, ticket, text):
-        result = self.call("input-commit", ticket=ticket, text=text)
-        self.assertIs(self.call("input-commit", ticket=ticket, text=text), False)
+    def commit(self, ticket, text, nonce=None):
+        if nonce is None:
+            nonce = str(uuid4())
+            proof = self.call("input-prove", ticket=ticket, nonce=nonce)
+            if proof in (False, "sensitive"):
+                return proof
+            self.assertEqual(proof, {"ticket": ticket, "nonce": nonce})
+        result = self.call("input-commit", ticket=ticket, nonce=nonce, text=text)
+        self.assertIs(self.call("input-commit", ticket=ticket, nonce=nonce, text=text), False)
         return result
 
     def assert_editors_intact(self, value="Seed", selection=None):
@@ -513,6 +541,32 @@ class GeckoEditorTest(unittest.TestCase):
                         "replacement": "",
                         "inputEvents": [],
                     })
+                finally:
+                    self.call("input-clear", ticket=ticket)
+
+    def test_nested_reopens_before_dispatch_revoke_the_same_editable_editor(self):
+        for editor in ("input", "textarea"):
+            with self.subTest(editor=editor):
+                self.load("/reclassify.html?nested-reopen-before-dispatch-" + editor)
+                selection = [1, 3, "backward"]
+                ticket = self.prove_editor("Fixture editor", selection)
+                nonce = str(uuid4())
+                self.assertEqual(self.call("input-prove", ticket=ticket, nonce=nonce), {"ticket": ticket, "nonce": nonce})
+                try:
+                    self.assertTrue(self.execute("""
+                      const root = document.documentElement;
+                      const original = document.activeElement.shadowRoot.activeElement;
+                      window.reopenFixture();
+                      return window.fixtureReopens === 2 && document.documentElement === root &&
+                        document.activeElement.shadowRoot.activeElement === original &&
+                        !original.readOnly && !original.disabled;
+                    """))
+                    self.assertEqual(self.commit(ticket, "Synthetic", nonce), "sensitive")
+                    self.assertEqual(self.execute("""
+                      const original = document.activeElement.shadowRoot.activeElement;
+                      return [original.value, [original.selectionStart, original.selectionEnd, original.selectionDirection],
+                        document.querySelector('#replacement').value, window.events, window.editDispatches];
+                    """), ["Original", selection, "", [], []])
                 finally:
                     self.call("input-clear", ticket=ticket)
 

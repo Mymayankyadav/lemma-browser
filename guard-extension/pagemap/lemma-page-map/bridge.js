@@ -77,7 +77,9 @@ function connectLemmaPage() {
         if (!data && requestHold === hold) forgetRequestHold();
       } else if (operation.startsWith('input-')) {
         const hold = requestHold;
-        data = lemmaPageInput.handle(operation, options, event => {
+        if (operation === 'input-prove' && !await lemmaPageInput.bindNativeEditor(options.ticket)) {
+          data = 'sensitive';
+        } else data = lemmaPageInput.handle(operation, options, event => {
           if (!shown || lemmaNativePort !== port) return;
           if (event.event === 'request-click') {
             if (!hold || requestHold !== hold || hold.page !== location.href || hold.clicked || !collectRequestSecrets(hold)) return;

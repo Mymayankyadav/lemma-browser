@@ -234,6 +234,29 @@ internal object Bf2DriveFixture {
             check(target(snapshot(), "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
             check(instrumentation.onUi(runner::giveBack))
 
+            for (editor in listOf("input", "textarea")) {
+                applied(DriveStep.Navigate(URI("$inputPage?nested-reopen=$editor")))
+                val outcome = perform(DriveStep.Type(ref(snapshot(), "Nested reset editor"), "Synthetic"))
+                check(outcome == listOf(StepOutcome.YOUR_TURN)) { "$editor nested reset: $outcome" }
+                var report = emptySet<String>()
+                await("the $editor nested reset report") {
+                    val reset = snapshot()
+                    check(reset.optString("title") == "Drive editor reset") { "$editor reset did not run" }
+                    val elements = reset.getJSONArray("elements")
+                    report = (0 until elements.length()).map(elements::getJSONObject)
+                        .filter { it.optString("role") == "text" }
+                        .map { it.getString("name") }.filter { it.startsWith("Nested reset ") }.toSet()
+                    report.isNotEmpty()
+                }
+                check(report == setOf(
+                    "Nested reset 2 · editable OTP",
+                    "Nested reset value preserved · 0 inputs",
+                    "Nested reset selection preserved",
+                    "Nested reset replacement · 0 characters · 0 inputs",
+                )) { "$editor nested reset report: $report" }
+                check(instrumentation.onUi(runner::giveBack))
+            }
+
             applied(DriveStep.Navigate(URI("$ROOT/bf2-origin.html")))
             fun auditedRead(): JSONObject = instrumentation.onUi {
                 DriveRuntimeFixture.auditedRead(browser) { audit.add(it) }

@@ -4,6 +4,8 @@
 const lemmaPageInput = (() => {
   const map = lemmaPageMap;
   const EDITOR_SETTLE_MS = 400;
+  const EDITOR_PROOF_MS = 1_500;
+  const EDITOR_NONCE = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
   const EMBEDDED_SURFACE = 'iframe,frame,object,embed';
   const lifecycleElements = new WeakMap();
   const disconnectActions = new WeakMap();
@@ -262,6 +264,7 @@ const lemmaPageInput = (() => {
       stopWatchingDocuments();
       return false;
     }
+    active.documents = docs;
     active.stopWatchingDocuments = stopWatchingDocuments;
     const clearBoundary = document.lemmaInputBoundary.arm((path, doc) => {
       if (active.gestureRevoked || doc !== owner) return false;
@@ -303,6 +306,23 @@ const lemmaPageInput = (() => {
     const locked = await browser.runtime.sendMessage({ type: 'lemma-input-fence', token: active.lease, frames });
     active.embeddedReady = locked === true;
     return active.embeddedReady && preparation === active && !active.gestureRevoked;
+  }
+
+  async function bindNativeEditor(ticket) {
+    const active = preparation;
+    if (!active || active.ticket !== ticket || active.options.action !== 'type' || active.gestureRevoked) return false;
+    if (nativeEditor()) return true;
+    try {
+      return await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }) === true &&
+        preparation === active && Boolean(nativeEditor());
+    } catch {
+      return false;
+    }
+  }
+
+  function nativeEditor() {
+    const gate = Object.getOwnPropertyDescriptor(globalThis, 'lemmaNativeEditor')?.value;
+    return typeof gate === 'function' ? gate : null;
   }
 
   function formControls(node) {
@@ -555,6 +575,19 @@ const lemmaPageInput = (() => {
       node.selectionDirection === initial.direction);
   }
 
+  function editorRoute(active) {
+    if (preparation !== active || !active.documents || active.sensitivityRefused ||
+        active.gestureRevoked || !embeddedCaptureReady(active)) return null;
+    return [...active.item.frames, active.item.node];
+  }
+
+  function liveEditorStatus(active) {
+    if (!editorRoute(active)) return 'sensitive';
+    if (editorUnchanged(active)) return true;
+    rejectEditor(active);
+    return active.sensitivityRefused ? 'sensitive' : false;
+  }
+
   function watchEditor(active, notify) {
     if (active.editorObserver) return;
     const invalidate = () => {
@@ -608,14 +641,18 @@ const lemmaPageInput = (() => {
       return { ticket: preparation.ticket, ...result.description };
     }
     const active = preparation;
-    if (!active || active.ticket !== options.ticket) return null;
+    if (!active || active.ticket !== options.ticket) {
+      return operation === 'input-prove' || operation === 'input-commit' ? 'sensitive' : null;
+    }
     const { node } = active.item;
     const current = map.currentTarget(active.options.ref, active.options.snapshot);
     if (operation === 'input-clear') {
       clear();
       return null;
     }
-    if (current?.node !== node) return null;
+    if (current?.node !== node && !['input-prove', 'input-commit'].includes(operation)) {
+      return operation === 'input-editor' && active.sensitivityRefused ? 'sensitive' : null;
+    }
     if (operation === 'input-validate' || operation === 'input-hit') {
       const fresh = inspect(current, active.options);
       if (active.committed || active.gestureRevoked || !fresh?.description.eligible || fresh.proof !== active.proof) return null;
@@ -640,6 +677,7 @@ const lemmaPageInput = (() => {
       return fresh?.description.eligible && fresh.proof === active.proof ? fresh.description : null;
     }
     if (operation === 'input-editor') {
+      if (active.sensitivityRefused) return 'sensitive';
       if (active.options.action !== 'type' || active.committed || !Number.isFinite(active.releasedAt) ||
           active.gestureRevoked || performance.now() - active.releasedAt < EDITOR_SETTLE_MS ||
           active.editorRevoked || !editorFocused(active)) return null;
@@ -649,13 +687,31 @@ const lemmaPageInput = (() => {
       };
       return { focused: true };
     }
+    if (operation === 'input-prove') {
+      const nonce = options.nonce;
+      const route = editorRoute(active);
+      if (active.options.action !== 'type' || active.committed || active.editorProof || !route ||
+          current?.node !== node || typeof nonce !== 'string' || !EDITOR_NONCE.test(nonce) ||
+          nativeEditor()?.(route, active.documents, nonce) !== nonce) return 'sensitive';
+      const ready = liveEditorStatus(active);
+      if (ready !== true) return ready;
+      active.editorProof = { nonce, documents: active.documents, expires: performance.now() + EDITOR_PROOF_MS };
+      return { ticket: active.ticket, nonce };
+    }
     if (operation === 'input-commit') {
       if (active.options.action !== 'type' || active.committed) return false;
       active.committed = true;
       if (typeof options.text !== 'string' || !options.text.length ||
           options.text.length > 300 || /[\x00-\x1f\x7f-\x9f]/.test(options.text)) return false;
-      if (active.sensitivityRefused || !captureAvailable(current) || !embeddedCaptureReady(active)) return 'sensitive';
-      if (!editorUnchanged(active)) return false;
+      const proof = active.editorProof;
+      active.editorProof = null;
+      const route = editorRoute(active);
+      const gate = nativeEditor();
+      if (!route || current?.node !== node || !proof || proof.nonce !== options.nonce || proof.documents !== active.documents ||
+          !gate) return 'sensitive';
+      const canEdit = () => performance.now() < proof.expires ? liveEditorStatus(active) : 'sensitive';
+      const ready = canEdit();
+      if (ready !== true) return ready;
       const doc = pagePrivacy.ownerDocument(node);
       const root = node.getRootNode();
       const checkShadowEdit = event => {
@@ -670,12 +726,11 @@ const lemmaPageInput = (() => {
       try {
         if (root.host) root.addEventListener('textInput', checkShadowEdit, { capture: true, signal: editListeners.signal });
         active.commitText = options.text;
-        // Gecko resolves and retains this document's editor before calling its native
-        // insert-text action. Text never travels on an asynchronous, focus-routed key.
-        const applied = Document.prototype.execCommand.call(doc, 'insertText', false, options.text) && active.effect;
+        const result = gate(route, active.documents, proof.nonce, options.text, canEdit);
+        const applied = result === true && active.effect;
         // A canceled edit may have no later native event on which to recheck.
         if (!applied && active.beforeInput && !editorFocused(active)) rejectEditor(active);
-        return active.sensitivityRefused ? 'sensitive' : applied;
+        return active.sensitivityRefused || result === 'sensitive' ? 'sensitive' : applied;
       } finally {
         active.commitText = null;
         active.beforeInput = null;
@@ -700,5 +755,5 @@ const lemmaPageInput = (() => {
     }
     return null;
   }
-  return { handle, retire: clear, fenceEmbeddedInput };
+  return { handle, retire: clear, fenceEmbeddedInput, bindNativeEditor };
 })();
