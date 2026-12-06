@@ -21,6 +21,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 
 internal object Bf2DriveFixture {
@@ -299,8 +300,8 @@ internal object Bf2DriveFixture {
             check(instrumentation.onUi(runner::giveBack))
 
             val auditRun = UUID.randomUUID()
-            fun auditFixtureRequest(operation: String, method: String = "GET"): String {
-                val connection = URI("$ROOT/bf2-approval/$operation?run=$auditRun").toURL().openConnection() as HttpURLConnection
+            fun auditFixtureRequest(run: UUID, operation: String, method: String = "GET"): String {
+                val connection = URI("$ROOT/bf2-approval/$operation?run=$run").toURL().openConnection() as HttpURLConnection
                 connection.requestMethod = method
                 connection.connectTimeout = 5_000
                 connection.readTimeout = 5_000
@@ -310,7 +311,7 @@ internal object Bf2DriveFixture {
                     connection.disconnect()
                 }
             }
-            check(auditFixtureRequest("hold-confirmation", "POST") == "holding")
+            check(auditFixtureRequest(auditRun, "hold-confirmation", "POST") == "holding")
             applied(DriveStep.Navigate(URI("$inputPage?audit-post-check=$auditRun")))
             applied(DriveStep.Click(ref(snapshot(), "Activate result")))
             check(audit.last() == DriveAuditEvent(StepKind.CLICK, owner.id, ROOT, StepOutcome.APPLIED))
@@ -318,14 +319,80 @@ internal object Bf2DriveFixture {
             val priorAuditCount = instrumentation.onUi { audit.size }
             val hideResult = instrumentation.onUi { runner.run(listOf(DriveStep.Click(hideSource))) }
             sourcePostCheckStarted.get(7, TimeUnit.SECONDS)
-            check(auditFixtureRequest("release-confirmation", "POST") == "released")
+            check(auditFixtureRequest(auditRun, "release-confirmation", "POST") == "released")
             await("the page's silent source update") {
-                auditFixtureRequest("observed").lineSequence().any { it == "blocked-confirmation" }
+                auditFixtureRequest(auditRun, "observed").lineSequence().any { it == "blocked-confirmation" }
             }
             check(instrumentation.onUi { audit.size == priorAuditCount && !hideResult.isDone })
             sourcePostCheck.complete(true)
             check(hideResult.get(5, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
             check(audit.last() == DriveAuditEvent(StepKind.CLICK, owner.id, null, StepOutcome.APPLIED))
+
+            for (readCase in listOf("stable-map", "changed-map", "stable-tabs", "changed-tabs")) {
+                val run = UUID.randomUUID()
+                val changed = readCase.startsWith("changed-")
+                check(auditFixtureRequest(run, "hold-confirmation", "POST") == "holding")
+                applied(DriveStep.Navigate(URI("$inputPage?read-post-check=$run&read-case=$readCase")))
+                val auditsBeforeRead = instrumentation.onUi { audit.size }
+                val checkingRead = CompletableFuture<Unit>()
+                val checked = CompletableFuture<Boolean>()
+                val canceled = CompletableFuture<Unit>()
+                val readGuard = DriveGuard { context ->
+                    check(context.step == DriveStep.ReadMap)
+                    CompletableFuture.completedFuture(object : GuardLease {
+                        override fun finish(): CompletableFuture<Boolean> {
+                            checkingRead.complete(Unit)
+                            return checked
+                        }
+                        override fun cancel() { canceled.complete(Unit) }
+                    })
+                }
+                fun finishReadPostCheck(result: CompletableFuture<*>) {
+                    check(auditFixtureRequest(run, "release-confirmation", "POST") == "released")
+                    await("the $readCase page's confirmation") {
+                        auditFixtureRequest(run, "observed").lineSequence().any { it == "blocked-confirmation" }
+                    }
+                    check(instrumentation.onUi { audit.size == auditsBeforeRead && !result.isDone })
+                    checked.complete(true)
+                }
+                fun checkBlocked(result: CompletableFuture<*>) {
+                    val failure = runCatching { result.get(5, TimeUnit.SECONDS) }.exceptionOrNull()
+                    check(failure is ExecutionException && failure.cause?.message == "Page map was blocked") { readCase }
+                }
+                if (readCase.endsWith("-tabs")) {
+                    val tabsResult = instrumentation.onUi {
+                        DriveRuntimeFixture.auditedTabs(browser, runner, readGuard) { audit.add(it) }
+                    }
+                    checkingRead.get(7, TimeUnit.SECONDS)
+                    finishReadPostCheck(tabsResult)
+                    if (changed) checkBlocked(tabsResult)
+                    else check(tabsResult.get(5, TimeUnit.SECONDS).single().title == "127.0.0.1")
+                } else {
+                    val captured = CompletableFuture<Bitmap?>()
+                    val mapResult = instrumentation.onUi {
+                        DriveRuntimeFixture.auditedRead(browser, PageRead(PageScope.PAGE, screenshot = true), readGuard,
+                            { captured.complete(it) }) { audit.add(it) }
+                    }
+                    checkingRead.get(7, TimeUnit.SECONDS)
+                    val bitmap = checkNotNull(captured.get(1, TimeUnit.SECONDS))
+                    check(!bitmap.isRecycled)
+                    finishReadPostCheck(mapResult)
+                    if (changed) {
+                        checkBlocked(mapResult)
+                        check(bitmap.isRecycled)
+                    } else {
+                        val stable = mapResult.get(5, TimeUnit.SECONDS)
+                        check(stable.screenshot === bitmap && !bitmap.isRecycled)
+                        bitmap.recycle()
+                        check(stable.data.getString("title") == "Fixture catalogue detail")
+                        target(stable.data, "Fixture catalogue detail", text = true)
+                    }
+                }
+                val expected = if (changed) DriveAuditEvent(StepKind.READ_MAP, owner.id, null, StepOutcome.BLOCKED)
+                    else DriveAuditEvent(StepKind.READ_MAP, owner.id, ROOT, StepOutcome.APPLIED)
+                check(instrumentation.onUi { audit.size == auditsBeforeRead + 1 && audit.last() == expected }) { readCase }
+                check(canceled.isDone == changed) { readCase }
+            }
 
             applied(DriveStep.Navigate(URI("$inputPage?known-text")))
             val beforeTypeApprovals = instrumentation.onUi { typeApprovals.size }

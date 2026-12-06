@@ -55,6 +55,16 @@ Audits rescreen the prepared source after the asynchronous guard post-check.
 Signed-allowed script submissions retain their exact endpoint and owned request
 hold. Each has a regression described in the member notes and review table below.
 
+The third fresh review extends the final privacy checks to guarded page reads,
+tab labels and held-request release. A read must still match its private snapshot
+credential seal after the guard post-check; a changed or unavailable seal blocks
+the entire map and screenshot with no cached audit origin. The exact held request
+is screened again immediately before release using the original clicked document
+and accumulated credential knowledge. The map also verifies the embedding
+composition of child frames. Screenshot traversal retains the painted shell of
+skipped content and rejects unbounded border-image paint; crop preparation removes
+that border paint before proving its covers.
+
 ## Every member's Done and evidence
 
 ### B12 · Page maps and redaction
@@ -102,8 +112,9 @@ Workspace screens remain outside scope. [Member evidence](B15.md).
 
 Local baseline and implementation checks:
 
-- `node --test --test-concurrency=1 tests/drive/owned-request.test.mjs scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs spikes/b4/test/guard.test.mjs`: 40 passed.
+- `node --test --test-concurrency=1 tests/drive/owned-request.test.mjs scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs spikes/b4/test/guard.test.mjs`: 43 passed.
 - `node --test --test-name-pattern='a tab input lease' tests/drive/page-input.test.mjs`: 1 passed.
+- `java ../control/RunFixtureHost.java`: the Java 21 source launcher compiled the three existing fixture-server classes and ran `FixtureServerTest` with the same two resource roots as `testing/build.gradle`; the host regression passed. This is a direct Java run, not a Gradle result.
 - JavaScript syntax checks on extension and fixture scripts, Python syntax, and inline HTML-fixture script syntax passed during implementation.
 - Local scope-gate evaluation passes with no failures or warnings. `git diff --check` passes. No protected path or dependency change.
 
@@ -117,7 +128,7 @@ Suites unavailable in this workspace:
 | --- | --- |
 | Full Chromium map and input suites | The installed launch wrapper points at a missing Chromium executable; the focused launch exits before assertions. No browser download is attempted on the nearly full disk. |
 | Firefox 145.0.2 editor suite, including the named hand-off regression | Firefox and geckodriver are absent. The harness preserves the original assertions and packages the actual actor and schema; no local pass is claimed. The same in-flight document-lifecycle cases are also in the native API 35 fixture. |
-| Strict Gradle JVM tests, lint, fixture-server checks, AAR/APK builds and Android test compilation | No Gradle distribution/cache, full JDK toolchain or Android SDK is installed. The wrapper would require unavailable downloads on the nearly full disk. `pr-gate` builds, compiles the instrumentation, runs JVM/fixture checks and lint. |
+| Strict Gradle JVM tests, lint, AAR/APK builds and Android test compilation | No Gradle distribution/cache, full JDK toolchain or Android SDK is installed. The wrapper would require unavailable downloads on the nearly full disk. `pr-gate` builds, compiles the instrumentation, runs JVM/fixture checks and lint. The fixture-server main was also run directly as recorded above. |
 | API 35 trusted input, both theme screenshots and TalkBack | Device tests not runnable here (no KVM). The existing `full-e2e` fixture runner includes these tests. |
 | Arm64 release and APK budget | Android build dependencies are unavailable; the existing `full-e2e` APK-size job owns this check. |
 
@@ -150,7 +161,19 @@ team fixed all six H3 findings with regressions:
 | Known credential previewed or typed into an ordinary editor | Early proposed-text screening, exact text binding and final native re-screening. Three Firefox regression groups and an API 35 Ask-policy case with an ordinary approved-text control. |
 | Signed Allow bypasses script-request binding | `AllowRequest` retains its exact endpoint and uses the owned hold. Three real signed-rule JVM regressions cover exact endpoint, credential refusal, receipt audit and missing-endpoint rejection. |
 
-A third fresh reviewer will review the complete corrected diff before Ready.
+Round 3: another fresh GPT-6.2 Sol Max reviewer and two independent read-only
+helpers reviewed all 58 files at `b207b633e2e901a726d315c4316e2b39e99d6a4a`.
+It found five H3 findings. All five are fixed with regressions:
+
+| Finding | Correction and regression |
+| --- | --- |
+| Guarded read and tab-list source becomes private during the post-check | Private snapshot credential seal, fresh exact-document validation after the guard, rejected stale maps/screenshots and null blocked-read audit. `GeckoEditorTest.test_read_publication_requires_the_same_credential_set_and_live_document` covers changed values and preserved-root replacement. `testBf2TrustedStepsAndOwnerPause` adds delayed stable/changed map and tab cases, including bitmap recycling and a newly private echo with a still-public host. |
+| Held fields become known credentials while the sheet waits | Retained exact request/document hold, a bounded final screen at Allow and immediate fail-closed network decision. Three new listener tests cover late credentials, source proof ordering and missing/mismatched/expired/canceled screens. `release screens the live document after preview and only the unchanged write reaches the server` covers silent value/classification changes, document replacement and the ordinary receipt. `releaseSourceVisibilityControlsAuditAndRememberedConsent` checks native audit and consent. |
+| Invisible iframe text enters maps and names | Verify the embedding frame's composition as well as local glyph contrast. `framed captions require visible embedding paint throughout a nested frame chain` checks both scopes and referenced names, filters/occlusion, actual pixels and visible-frame controls. |
+| Skipped-content box paints outside screenshot masks | Retain the element's outer painted box while skipping its unpainted contents. `screenshots mask a private skipped element's painted shell without traversing its contents` checks the exported private-shell pixels and skipped generated content. |
+| Outset border image escapes screenshot and crop covers | Treat outset border ink as unbounded, and remove it before crop proof. `border image outsets cannot carry private pixels into a screenshot or approval crop` checks actual pixels, restored styles and refusal when an author override prevents sanitization. |
+
+A fourth fresh reviewer will review the complete corrected diff before Ready.
 
 ## Known gaps (Harden)
 

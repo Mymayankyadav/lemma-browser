@@ -131,22 +131,41 @@ initialEditor.addEventListener('input', event => {
   if (['Change input kind', 'Legacy change'].includes(event.data)) initialEditor.removeAttribute('autocomplete');
 });
 
-const auditRun = new URLSearchParams(location.search).get('audit-post-check');
+const fixtureOptions = new URLSearchParams(location.search);
+async function afterFixtureConfirmation(run, update) {
+  const id = encodeURIComponent(run);
+  const response = await fetch(`/bf2-approval/confirmation?run=${id}`);
+  if (await response.text() !== 'confirmation complete') return;
+  update();
+  // Signal the test out of band so a page-map read cannot refresh the earlier proof.
+  await fetch(`/bf2-approval/blocked-confirmation?run=${id}`);
+}
+
+const auditRun = fixtureOptions.get('audit-post-check');
 if (auditRun) {
   const hideSource = document.createElement('button');
   const password = document.querySelector('#secret');
-  const run = encodeURIComponent(auditRun);
   password.type = 'password';
   hideSource.textContent = 'Hide source during post-check';
   document.querySelector('main').prepend(hideSource);
   hideSource.addEventListener('click', event => {
     if (!event.isTrusted) return;
-    fetch(`/bf2-approval/confirmation?run=${run}`).then(response => response.text()).then(receipt => {
-      if (receipt !== 'confirmation complete') return;
-      password.value = location.hostname;
-      // Signal the test out of band so a page-map read cannot revoke the cached proof.
-      return fetch(`/bf2-approval/blocked-confirmation?run=${run}`);
-    });
+    void afterFixtureConfirmation(auditRun, () => { password.value = location.hostname; });
+  });
+}
+
+const readRun = fixtureOptions.get('read-post-check');
+if (readRun) {
+  const readCase = fixtureOptions.get('read-case') ?? '';
+  const password = document.querySelector('#secret');
+  password.type = 'password';
+  const detail = document.createElement('p');
+  detail.textContent = 'Fixture catalogue detail';
+  document.title = readCase.endsWith('-tabs') ? '' : detail.textContent;
+  document.querySelector('main').prepend(detail);
+  void afterFixtureConfirmation(readRun, () => {
+    if (readCase === 'changed-map') password.value = detail.textContent;
+    if (readCase === 'changed-tabs') password.value = location.hostname;
   });
 }
 
@@ -165,7 +184,7 @@ if (location.search === '?known-text') {
   });
 }
 
-const nestedEditor = new URLSearchParams(location.search).get('nested-reopen');
+const nestedEditor = fixtureOptions.get('nested-reopen');
 if (nestedEditor === 'input' || nestedEditor === 'textarea') {
   const host = document.createElement('div');
   const shadow = host.attachShadow({ mode: 'open' });
