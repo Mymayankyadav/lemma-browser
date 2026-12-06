@@ -120,8 +120,27 @@ jobs:
           adb reverse tcp:8765 tcp:8765
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
-          ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest \
-            ${TESTS:+"-Pandroid.testInstrumentationRunnerArguments.class=$TESTS"}
+          if [[ -z $TESTS ]]; then
+            ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest
+          else
+            # The class filter is a build-wide property, so each test APK gets only its own classes: the sample APK
+            # holds org.lemma.browser.sample.*, browser-core's holds the rest (for example the guard device tests).
+            sample=() core=() failed=0
+            IFS=, read -ra parts <<<"$TESTS"
+            for t in "${parts[@]}"; do
+              [[ -z $t ]] && continue
+              if [[ $t == org.lemma.browser.sample.* ]]; then sample+=("$t"); else core+=("$t"); fi
+            done
+            if (( ${#sample[@]} )); then
+              ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest -x :browser-core:connectedDebugAndroidTest \
+                "-Pandroid.testInstrumentationRunnerArguments.class=$(IFS=,; echo "${sample[*]}")" || failed=1
+            fi
+            if (( ${#core[@]} )); then
+              ./gradlew --dependency-verification strict :browser-core:connectedDebugAndroidTest \
+                "-Pandroid.testInstrumentationRunnerArguments.class=$(IFS=,; echo "${core[*]}")" || failed=1
+            fi
+            (( failed == 0 ))
+          fi
           python3 - <<'PYTEST'
           import os
           from pathlib import Path
@@ -129,7 +148,11 @@ jobs:
           reports = Path('sample/build/outputs/androidTest-results/connected').rglob('TEST-*.xml')
           tests = [t for path in reports for t in ElementTree.parse(path).iter('testcase')]
           if os.environ.get('TESTS'):
-              assert tests, 'No instrumentation test matched the Emulator tests line'
+              core = Path('browser-core/build/outputs/androidTest-results/connected').rglob('TEST-*.xml')
+              tests += [t for path in core for t in ElementTree.parse(path).iter('testcase')]
+              for want in filter(None, os.environ['TESTS'].split(',')):
+                  cls, _, method = want.partition('#')
+                  assert any(t.get('classname') == cls and (not method or t.get('name') == method) for t in tests), f'{want} did not run'
           else:
               assert any(t.get('name') == 'testGuestReachesReadyFixtureAndGeckoLoadsTitle' and all(t.find(k) is None for k in ('failure', 'error', 'skipped')) for t in tests), 'Fixture instrumentation result missing'
           PYTEST
@@ -152,6 +175,7 @@ jobs:
             browser-core/build/outputs/aar/*-debug.aar
             sample/build/outputs/apk/debug/*.apk
             sample/build/outputs/androidTest-results/connected/**/*.xml
+            browser-core/build/outputs/androidTest-results/connected/**/*.xml
 
   apk-size:
     needs: start

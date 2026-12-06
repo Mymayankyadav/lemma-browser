@@ -11,3 +11,5 @@ What exists now:
 - `full-e2e.yml`: new optional `tests` input. A filtered run has its own concurrency group, so it never cancels the merge bot's run. The jobs that run PR code now have read-only `contents` permission.
 
 Nothing else in the merge rules changes: the final `full-e2e` on the approved head is still required.
+
+Fix (6 Dec 2026, BF2's first check): the class filter is a build-wide Gradle property, and running `:sample:connectedDebugAndroidTest` also ran browser-core's test APK. That APK has no sample classes, so it stopped with "Could not find test class" and no selected test ran. A filtered run now gives each test APK only its own classes: `org.lemma.browser.sample.*` goes to the sample APK (with `-x :browser-core:connectedDebugAndroidTest`), and any other class, such as `org.lemma.browser.guard.NetworkGuardDeviceTest`, goes to browser-core's. The result check fails when a requested class or method did not run. The full run is unchanged.
