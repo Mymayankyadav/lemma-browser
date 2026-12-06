@@ -159,7 +159,8 @@ class StepRunnerTest {
         val supplementaryZero = String(Character.toChars(0x1e950))
         for (card in listOf("0000\u20110000\u20110000\u20110000", "００００－００００－００００－００００",
             "0000\u202F0000\u22120000\u20090000", "𝟘".repeat(16), "０".repeat(19), "0".repeat(13),
-            "0000 \u2011 0000 \u2011 0000 \u2011 0000", supplementaryZero.repeat(16))) {
+            "0000 \u2011 0000 \u2011 0000 \u2011 0000", supplementaryZero.repeat(16),
+            "4111111111111111 2026", "2026 4111111111111111", "4111 1111 1111 1111 2026")) {
             val result = fixture.runner.run(listOf(DriveStep.Type(ref, "Fixture $card")))
             assertTrue("A card must reach Your turn without waiting for approval", result.isDone)
             assertEquals(StepOutcome.YOUR_TURN, result.get(1, TimeUnit.SECONDS).single().outcome)
@@ -171,7 +172,7 @@ class StepRunnerTest {
             assertTrue(fixture.runner.giveBack())
         }
 
-        for (digits in listOf("１".repeat(12), "１".repeat(20), supplementaryZero.repeat(20))) {
+        for (digits in listOf("１".repeat(12), "１".repeat(20), supplementaryZero.repeat(20), "12345678901234567890 2026")) {
             val text = "Shelf $digits"
             val result = fixture.runner.run(listOf(DriveStep.Type(ref, text)))
             val approval = checkNotNull(fixture.runner.state.approval)

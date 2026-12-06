@@ -126,6 +126,8 @@ class DriveRulePolicyTest {
         val fields = listOf(
             RequestField("reference", "\"００００－００００－００００－００００\"", PreviewValueType.JSON_STRING),
             RequestField("record[0000\u20110000\u20110000\u20110000]", "\"catalogue\"", PreviewValueType.JSON_STRING),
+            RequestField("metadata", "\"Card 4111111111111111 2026\"", PreviewValueType.JSON_STRING),
+            RequestField("inventory", "\"12345678901234567890 2026\"", PreviewValueType.JSON_STRING),
             RequestField("quantity", "123456789012", PreviewValueType.JSON_NUMBER),
         )
         assertFalse(fixture.lease.hold("t1", "POST", fixture.endpoint.uri, fields).toCompletableFuture().get(1, TimeUnit.SECONDS))
@@ -133,6 +135,8 @@ class DriveRulePolicyTest {
         assertEquals(listOf(
             PreviewField("reference", "••••", true, PreviewValueType.JSON_STRING),
             PreviewField("••••", "••••", true, PreviewValueType.JSON_STRING),
+            PreviewField("metadata", "••••", true, PreviewValueType.JSON_STRING),
+            PreviewField("inventory", "\"12345678901234567890 2026\"", false, PreviewValueType.JSON_STRING),
             PreviewField("quantity", "123456789012", false, PreviewValueType.JSON_NUMBER),
         ), fixture.states.last().handOff?.target?.fields)
         assertFalse(fixture.states.any { it.approval != null })

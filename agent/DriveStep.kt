@@ -198,7 +198,7 @@ private val spaces = Regex("\\p{Z}+")
 private val groupingDash = Regex("[\\p{Pd}\u2053\u207B\u208B\u2212]")
 private val numericGlyph = Regex("\\p{N}")
 private val decimalDigits = Regex("\\p{Nd}+")
-private val cardNumber = Regex("(?<![0-9])(?:[0-9][ -]*){12,18}[0-9](?![ -]*[0-9])")
+private val cardNumber = Regex("(?<![0-9])(?:[0-9][ -]*){12,18}[0-9](?![0-9])")
 
 internal fun String.containsCardNumber(): Boolean {
     val text = take(8192).replace('\t', ' ').replace('\r', ' ').replace('\n', ' ')
