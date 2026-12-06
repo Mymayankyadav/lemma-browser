@@ -846,7 +846,7 @@ class GeckoDriveBrowser(
         val width = expected.getDouble("width")
         val height = expected.getDouble("height")
         val local = RectF(rect.left, rect.top, rect.right, rect.bottom)
-        if (!width.isFinite() || !height.isFinite() || !client.contains(local) ||
+        if (!width.isFinite() || !height.isFinite() ||
             !RectF(0f, 0f, width.toFloat(), height.toFloat()).contains(local)) return refuse("outside-viewport")
         val transform = Matrix()
         val clientOrigin = floatArrayOf(0f, 0f)
@@ -856,16 +856,32 @@ class GeckoDriveBrowser(
         tab.session.getClientToSurfaceMatrix(transform)
         transform.mapPoints(clientOrigin)
         if (abs(pageOrigin[0] - clientOrigin[0]) > 1 || abs(pageOrigin[1] - clientOrigin[1]) > 1) return refuse("scroll")
-        if (abs(client.width() - width) > 1 || abs(client.height() - height) > 1) {
-            // A desktop-layout page can report a different viewport extent. Its CSS
-            // coordinates are usable only if their origin and pixel scale agree with
-            // Gecko throughout the part of the viewport both sides can see.
+        if (!client.contains(local) || abs(client.width() - width) > 1 || abs(client.height() - height) > 1) {
             val zoom = expected.optDouble("pixelsPerCssPixel")
             val scale = floatArrayOf(1f, 1f)
             transform.mapVectors(scale)
-            if (!zoom.isFinite() || zoom <= 0 || scale.any { !it.isFinite() || it <= 0 } ||
-                abs(scale[0] - zoom) * minOf(client.width().toDouble(), width) > 1 ||
-                abs(scale[1] - zoom) * minOf(client.height().toDouble(), height) > 1) return refuse("scale")
+            val sameScale = zoom.isFinite() && zoom > 0 && scale.all { it.isFinite() && it > 0 } &&
+                abs(scale[0] - zoom) * minOf(client.width().toDouble(), width) <= 1 &&
+                abs(scale[1] - zoom) * minOf(client.height().toDouble(), height) <= 1
+            if (!client.contains(local) || !sameScale) {
+                // The Java matrix is cached at the last compositor scroll. A new page can
+                // have a different initial zoom without generating a scroll. Gecko's
+                // window actor projects the live target and viewport into widget pixels.
+                val widget = proof.optJSONObject("widget") ?: return refuse("no-widget")
+                val viewport = readRect(widget, "view") ?: return refuse("widget-viewport")
+                val projected = readRect(widget) ?: return refuse("widget-target")
+                val surface = Rect().also(tab.session::getSurfaceBounds)
+                val visible = Rect()
+                val bounds = RectF(projected.left, projected.top, projected.right, projected.bottom)
+                if (surface.isEmpty || abs(viewport.left - surface.left) > 1 || abs(viewport.top - surface.top) > 1 ||
+                    abs(viewport.right - surface.right) > 1 || !RectF(surface).contains(bounds) ||
+                    !RectF(viewport.left, viewport.top, viewport.right, viewport.bottom).contains(bounds) ||
+                    !view.getLocalVisibleRect(visible) || !RectF(visible).contains(bounds)) {
+                    tab.mapper.onProofResult?.invoke("widget-viewport", "${viewport.left},${viewport.top},${viewport.right},${viewport.bottom}/$surface")
+                    return refuse("widget-surface")
+                }
+                return bounds
+            }
         }
         transform.mapRect(local)
         val visible = Rect()
@@ -873,8 +889,9 @@ class GeckoDriveBrowser(
         return local
     }
 
-    private fun readRect(data: JSONObject): TargetRect? {
-        val array = data.optJSONArray("rect") ?: return null
+    private fun readRect(data: JSONObject, field: String = "rect"): TargetRect? {
+        val array = data.optJSONArray(field) ?: return null
+        if (array.length() != 4) return null
         val points = FloatArray(4) { array.optDouble(it).toFloat() }
         if (points.any { !it.isFinite() } || points[0] >= points[2] || points[1] >= points[3]) return null
         return TargetRect(points[0], points[1], points[2], points[3])

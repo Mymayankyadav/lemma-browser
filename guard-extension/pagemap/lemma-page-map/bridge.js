@@ -181,6 +181,9 @@ function connectLemmaPage() {
         if (!data) forgetRequestHold(hold);
       } else if (operation.startsWith('input-')) {
         const hold = requestHold;
+        if ((operation === 'input-prepare' || operation === 'input-locate') && !globalThis.lemmaNativeWidgetBounds) {
+          await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }).catch(() => false);
+        }
         if (operation === 'input-prove' && !await lemmaPageInput.bindNativeEditor(options.ticket)) {
           data = 'sensitive';
         } else data = lemmaPageInput.handle(operation, options, event => {
@@ -197,6 +200,10 @@ function connectLemmaPage() {
           // Give Gecko a paint after the embedded hit-test surfaces were disabled.
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
           data = await lemmaPageInput.fenceEmbeddedInput(options.ticket) ? lemmaPageInput.handle('input-hit', options) : null;
+        }
+        if (data?.rect && data.view && globalThis.lemmaNativeWidgetBounds) {
+          const projected = globalThis.lemmaNativeWidgetBounds(...data.rect);
+          if (projected) data.widget = JSON.parse(projected);
         }
         if (operation === 'input-origins') reportOrigin(port, data?.source === true);
         else if (operation === 'input-prepare' || operation === 'input-hit' || operation === 'input-validate') {

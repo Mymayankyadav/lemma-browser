@@ -16,6 +16,19 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
     const sandbox = isolated(document);
     if (Object.hasOwn(sandbox, 'lemmaNativeEditor')) return typeof sandbox.lemmaNativeEditor === 'function';
 
+    // Use the current PresShell's visual transform, including the initial zoom
+    // on pages without a mobile viewport. Return only widget pixel coordinates.
+    Cu.exportFunction((left, top, right, bottom) => {
+      if (window.document !== document || ![left, top, right, bottom].every(Number.isFinite)) return null;
+      const v = window.visualViewport;
+      if (left < 0 || top < 0 || right <= left || bottom <= top || right > v.width || bottom > v.height) return null;
+      const project = (x, y, width, height) => {
+        const r = window.windowUtils.toTopLevelWidgetRect(x + v.offsetLeft, y + v.offsetTop, width, height);
+        return [r.left, r.top, r.right, r.bottom];
+      };
+      return JSON.stringify({ view: project(0, 0, v.width, v.height), rect: project(left, top, right - left, bottom - top) });
+    }, sandbox, { defineAs: 'lemmaNativeWidgetBounds' });
+
     Cu.exportFunction((route, expected, nonce, text, usable) => {
       try {
         const nodes = Array.from(route, node => Cu.unwaiveXrays(node));
