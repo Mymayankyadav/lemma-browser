@@ -19,15 +19,17 @@ const lemmaPageCapture = (() => {
       JSON.stringify(lemmaPageMap.screenshotMask(token.crop, token.readSnapshot)) === token.plan;
   }
 
-  function prepareCropStyles() {
-    // Hide paint outside trustworthy layout boxes without changing generated
-    // content's layout. The frame check rejects any remaining uncontrolled ink.
-    const rules = `*::before, *::after, *::marker { visibility:hidden!important }
+  function prepareCaptureStyles(crop) {
+    // Counters can generate marker text without a DOM text box. The capture
+    // proof checks whether the CSS content is suppressed after the cascade.
+    const markers = '*::marker {content:none!important}';
+    const rules = crop ? `${markers}
+      *::before, *::after {visibility:hidden!important}
       :root, :root > body, *::first-line, *::first-letter {background-image:none!important}
       svg {overflow:hidden!important}
       *, *::first-line, *::first-letter {text-shadow:none!important;filter:none!important;box-shadow:none!important;
          outline-style:none!important;-webkit-text-stroke-width:0!important;-webkit-box-reflect:none!important;
-         border-image-source:none!important;border-image-outset:0!important}`;
+         border-image-source:none!important;border-image-outset:0!important}` : markers;
     const styles = [];
     const roots = [document];
     while (roots.length) {
@@ -49,7 +51,7 @@ const lemmaPageCapture = (() => {
 
   async function begin(crop, readSnapshot) {
     clear();
-    const styles = crop ? prepareCropStyles() : [];
+    const styles = prepareCaptureStyles(crop);
     const plan = lemmaPageMap.screenshotMask(crop, readSnapshot);
     if (!plan || plan.rectangles.length > 1023) {
       styles.forEach(style => style.remove());

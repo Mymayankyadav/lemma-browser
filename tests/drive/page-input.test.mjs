@@ -455,6 +455,23 @@ test('form preparation masks an entire card-pattern field and hands it to the ow
   ]);
 });
 
+test('overlapping exact credentials are masked in map titles and attribute names', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><title>Catalogue OrchidGlassCanary</title>
+      <input type="password" value="OrchidGlass" hidden>
+      <input type="password" value="GlassCanary" hidden>
+      <button aria-label="Open OrchidGlassCanary">Open details</button>
+      <button aria-label="Browse shelves">Browse shelves</button>`,
+  }, scripts);
+  await browser.load('/');
+  for (const scope of ['page', 'viewport']) {
+    const map = await browser.evaluate(`lemmaPageMap.read({scope:'${scope}'})`, true);
+    assert.equal(map.title, 'Catalogue ••••');
+    assert.deepEqual(map.elements.filter(entry => entry.role === 'button').map(entry => entry.name).sort(),
+      ['Browse shelves', 'Open ••••']);
+  }
+});
+
 test('known grouped codes are masked in maps, capture, typing and form previews', { timeout: 30_000 }, async t => {
   const groupedCode = '٣٨١–٦٤٢';
   const mixedCode = '३８१ ‑ ٦४٢';

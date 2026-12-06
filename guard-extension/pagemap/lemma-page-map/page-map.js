@@ -16,6 +16,7 @@ const lemmaPageMap = (() => {
   // other highlights need ink checks even when their ranges aren't exposed.
   const highlightPseudos = ['::target-text', '::spelling-error', '::grammar-error', '::search-text',
     '::search-text:current'].filter(pseudo => CSS.supports(`selector(${pseudo})`));
+  const fixedListMarkers = new Set(['none', 'disc', 'circle', 'square', 'disclosure-open', 'disclosure-closed']);
   const titleAttrRoles = new Set(['button', 'link', 'heading', 'option', 'summary', 'tab', 'menuitem']);
   const nativeRoles = {
     a: 'link', button: 'button', textarea: 'textbox', select: 'combobox', option: 'option',
@@ -456,7 +457,7 @@ const lemmaPageMap = (() => {
         style.position === 'fixed' ? scope.fixed : scope.flow;
       const overflow = node.localName !== 'iframe' && node !== doc.body && node !== doc.documentElement &&
         (style.overflowX !== 'visible' || style.overflowY !== 'visible');
-      const knownOverflow = overflow && clipsOverflow(style);
+      const knownOverflow = overflow && (isSvgViewport(node) ? clipsSvgViewport(style) : clipsOverflow(style));
       const skippedContents = style.contentVisibility === 'hidden';
       const unknown = topLayer || skippedContents || uncertainPaint(style, false) || overflow && !knownOverflow;
       if (unknown) boxes.push({ node, rect: clip, unknown });
@@ -483,6 +484,10 @@ const lemmaPageMap = (() => {
         const solid = !clip && solidFill(style, background);
         boxes.push({ node, rect: painted, color: solid && ['relative', 'absolute'].includes(style.position) ? background : null });
       }
+      if (!unknown) {
+        const graphic = svgGraphicLayer(node, style, painted, clip);
+        if (graphic) boxes.push(graphic);
+      }
 
       const contained = !unknown && width && height && containsPaint(style);
       const clipped = !unknown && width && height && knownOverflow;
@@ -493,7 +498,7 @@ const lemmaPageMap = (() => {
       const fixed = contained ? flow : scope.fixed;
       // Keep the outer paint unproved, and never infer paint from skipped children.
       if (skippedContents) continue;
-      for (const { kind, style: pseudo } of generatedInkStyles(node, true)) {
+      for (const { kind, style: pseudo } of generatedInkStyles(node, style, true)) {
         if (emptyGeneratedContent(pseudo) && !paintsEmptyBox(pseudo)) continue;
         const pseudoClip = kind === '::marker' || pseudo.position === 'fixed' ? fixed :
           pseudo.position === 'absolute' ? absolute : flow;
@@ -505,6 +510,30 @@ const lemmaPageMap = (() => {
       }
     }
     return boxes;
+  }
+
+  function isSvgViewport(node) {
+    return node.namespaceURI === SVG_NAMESPACE && node.localName === 'svg';
+  }
+
+  function clipsSvgViewport(style) {
+    // Gecko clips an outer SVG's descendants for scrollable overflow values.
+    return style.display !== 'contents' &&
+      [style.overflowX, style.overflowY].every(value => ['hidden', 'auto', 'scroll'].includes(value));
+  }
+
+  function svgGraphicLayer(node, style, painted, clip) {
+    if (node.namespaceURI !== SVG_NAMESPACE || typeof node.getBBox !== 'function' ||
+        ['svg', 'g', 'a', 'switch', 'defs', 'symbol'].includes(node.localName)) return null;
+    // Instanced or embedded content can paint beyond its geometric box.
+    if (['use', 'foreignObject'].includes(node.localName)) return { node, rect: clip };
+    if (style.visibility !== 'visible') return null;
+    // Engines can return a fill-only SVG client rectangle. Use the known
+    // ancestor clip for strokes and markers, including lines with zero fill area.
+    if (style.stroke !== 'none' && style.strokeOpacity !== '0' && parseFloat(style.strokeWidth) !== 0 ||
+        [style.markerStart, style.markerMid, style.markerEnd].some(value => value && value !== 'none')) return { node, rect: clip };
+    const hasFill = node.localName === 'image' || style.fill !== 'none' && style.fillOpacity !== '0';
+    return hasFill && painted[0] < painted[2] && painted[1] < painted[3] ? { node, rect: painted } : null;
   }
 
   function restrictPaint(rect, clip) {
@@ -551,7 +580,7 @@ const lemmaPageMap = (() => {
   }
 
   function paintsEmptyBox(style) {
-    return style.display === 'list-item' || style.backgroundImage !== 'none' || paintColor(style.backgroundColor)?.alpha !== 0 ||
+    return isListItem(style) || style.backgroundImage !== 'none' || paintColor(style.backgroundColor)?.alpha !== 0 ||
       hasBorderImage(style) || style.outlineStyle !== 'none' || uncertainPaint(style) ||
       [style.borderLeftWidth, style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth].some(value => parseFloat(value) > 0);
   }
@@ -742,7 +771,7 @@ const lemmaPageMap = (() => {
     return overflow === 'auto' || overflow === 'scroll';
   }
 
-  function documentFootprint(node, rect) {
+  function documentFootprint(node, rect, fullText) {
     const doc = pagePrivacy.ownerDocument(node);
     const win = doc.defaultView;
     const viewport = win.visualViewport;
@@ -788,17 +817,21 @@ const lemmaPageMap = (() => {
     }
 
     const overflow = bodyOverflow ? bodyStyle : rootStyle;
-    const x = ['hidden', 'clip'].includes(overflow.overflowX) ? null : win.scrollX;
-    const y = ['hidden', 'clip'].includes(overflow.overflowY) ? null : win.scrollY;
-    rect = scrollFootprint(rect, scroller, propagates ? bodyStyle : rootStyle, x, y);
-    return intersect(rect, [0, 0, scroller.clientWidth, scroller.clientHeight]);
+    const clipX = ['hidden', 'clip'].includes(overflow.overflowX);
+    const clipY = ['hidden', 'clip'].includes(overflow.overflowY);
+    const { clientWidth: width, clientHeight: height } = scroller;
+    // A permanently clipped axis must admit the whole text range before exporting its data.
+    if (fullText && (clipX && (rect[0] < 0 || rect[2] > width) || clipY && (rect[1] < 0 || rect[3] > height))) return null;
+    rect = scrollFootprint(rect, scroller, propagates ? bodyStyle : rootStyle, clipX ? null : win.scrollX, clipY ? null : win.scrollY);
+    return intersect(rect, [0, 0, width, height]);
   }
 
   function visiblePageRect(node, frames, rect = nodeRect(node, false)) {
     if (!rect) return null;
+    const fullText = node.nodeType === Node.TEXT_NODE;
     let footprint = rect;
     for (let depth = frames.length; depth >= 0; depth--) {
-      footprint = documentFootprint(node, footprint);
+      footprint = documentFootprint(node, footprint, fullText);
       if (!footprint) return null;
       if (!depth) return rect;
       // Only the part that could appear inside a child viewport can reach the
@@ -1407,15 +1440,32 @@ const lemmaPageMap = (() => {
     return style.content === '""' || style.content === "''";
   }
 
-  function* generatedInkStyles(node, includingEmptyBoxes = false) {
+  function isListItem(style) {
+    return style.display.split(' ').includes('list-item');
+  }
+
+  function markerHasUnprovedInk(box, marker, pixels) {
+    if (marker.content === 'none') return false;
+    if (marker.content !== 'normal' || box.listStyleImage !== 'none') return true;
+    // A decimal marker uses a page-controlled counter value. Only the
+    // predefined symbolic glyphs have a fixed appearance independent of it.
+    return !fixedListMarkers.has(box.listStyleType) && (pixels || box.listStyleType !== 'decimal');
+  }
+
+  function* generatedInkStyles(node, box, includingEmptyBoxes = false) {
     const owner = pagePrivacy.ownerDocument(node).defaultView;
-    for (const kind of ['::before', '::after', '::marker']) {
+    for (const kind of ['::before', '::after']) {
       const style = owner.getComputedStyle(node, kind);
-      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
-      if (style.content && !['none', 'normal'].includes(style.content) &&
-          (includingEmptyBoxes || !emptyGeneratedContent(style) || hasBackgroundImage(style) || hasBorderImage(style)) ||
-          kind === '::marker' && (style.listStyleImage !== 'none' && style.listStyleImage ||
-          /^["']/.test(style.listStyleType))) yield { kind, style };
+      if (style.display === 'none' || style.opacity === '0' || !style.content || ['none', 'normal'].includes(style.content)) continue;
+      // CSSOM does not prove the nested marker's paint from the generated
+      // list item's style. It can have ink even with an empty content string.
+      if (isListItem(style)) yield { kind: '::marker', style };
+      else if (style.visibility !== 'hidden' &&
+          (includingEmptyBoxes || !emptyGeneratedContent(style) || hasBackgroundImage(style) || hasBorderImage(style))) yield { kind, style };
+    }
+    if (isListItem(box)) {
+      const style = owner.getComputedStyle(node, '::marker');
+      if (markerHasUnprovedInk(box, style, !includingEmptyBoxes)) yield { kind: '::marker', style };
     }
     for (const kind of ['::first-line', '::first-letter']) {
       const style = owner.getComputedStyle(node, kind);
@@ -1423,8 +1473,8 @@ const lemmaPageMap = (() => {
     }
   }
 
-  function hasGeneratedInk(node) {
-    return !generatedInkStyles(node).next().done;
+  function hasGeneratedInk(node, style) {
+    return !generatedInkStyles(node, style).next().done;
   }
 
   function paintContainedOutsideCrop(node, frames, clip, view) {
@@ -1523,12 +1573,9 @@ const lemmaPageMap = (() => {
     for (const { node, frames, role, sensitive, privateInk } of nodes) {
       const text = node.nodeType === Node.TEXT_NODE;
       const paint = !text && pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node);
-      // The outer SVG client rectangle is its viewport. Gecko clips its
-      // descendants for scrollable overflow values, including hidden.
-      if (paint && node.namespaceURI === SVG_NAMESPACE && node.localName === 'svg' && !node.ownerSVGElement &&
-          (paint.display === 'contents' ||
-           ![paint.overflowX, paint.overflowY].every(value => ['hidden', 'auto', 'scroll'].includes(value)))) return null;
-      if (paint && paint.contentVisibility !== 'hidden' && hasGeneratedInk(node) &&
+      // The outer SVG client rectangle is its viewport, even when descendants escape it.
+      if (paint && isSvgViewport(node) && !node.ownerSVGElement && !clipsSvgViewport(paint)) return null;
+      if (paint && paint.contentVisibility !== 'hidden' && hasGeneratedInk(node, paint) &&
           (unboundedInk(node) || !paintContainedOutsideCrop(node, frames, clip, view))) return null;
       const needsMask = privateInk || (text
         ? runs.byNode.get(node)?.masked

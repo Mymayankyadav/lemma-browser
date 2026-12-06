@@ -66,6 +66,18 @@ test('grouped numeric masks preserve exact password matching and cover overlaps'
   assert.equal(privacy.clean('1111 381 642 2222', secrets), '••••');
 });
 
+test('overlapping exact credentials are fully masked in either discovery order', () => {
+  for (const secrets of [['OrchidGlass', 'GlassCanary'], ['GlassCanary', 'OrchidGlass']]) {
+    assert.equal(privacy.clean('Catalogue OrchidGlassCanary · Keep Orchid', secrets), 'Catalogue •••• · Keep Orchid');
+    assert.equal(privacy.clean('OrchidGlassGlassCanary', secrets), '••••••••');
+    assert.equal(privacy.clean('orchidglasscanary', secrets), 'orchidglasscanary');
+    assert.equal(privacy.clean('A OrchidGlassCanary B', secrets, 4), 'A ••');
+  }
+  assert.equal(privacy.clean('OrchidGlassCanaryMap', ['GlassCanary', 'CanaryMap', 'OrchidGlass']), '••••');
+  assert.equal(privacy.clean('ababa', ['aba', '']), '••••');
+  assert.equal(privacy.clean('Public catalogue', ['']), 'Public catalogue');
+});
+
 test('credential URL screening refuses display grouping after percent decoding', () => {
   assert.equal(privacy.safeUrl('https://fixture.test/items/381%E2%80%91642', null, knownCode), null);
   assert.equal(privacy.safeUrl(`https://fixture.test/items/${encodeURIComponent('٣٨١–٦٤٢')}`, null, knownCode), null);

@@ -402,6 +402,55 @@ test('paint containment and viewport overflow exclude unreachable DOM text witho
     assert.ok((await read('page')).elements.some(entry => entry.role === 'heading' && entry.name === 'Viewport clipped body text'));
   });
 
+test('ordinary text partially clipped by the root stays out of maps and referenced names', { timeout: 30_000 }, async t => {
+  const prefix = 'Visible';
+  const suffix = 'Outside root suffix';
+  const line = `${prefix} ${suffix}`;
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      html { overflow-x:clip }
+      body { margin:0 }
+      #edge { margin:0; margin-left:calc(100vw - 7.5ch); color:red; font:24px/36px monospace; white-space:nowrap }
+    </style><p id="edge">${line}</p>
+    <button aria-labelledby="edge" title="Root clip fallback">Root clip fallback</button>
+    <p>Public catalogue</p>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const [width, left, right, suffixLeft] = await browser.evaluate(`(() => {
+    const node = document.getElementById('edge').firstChild;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const { left, right } = range.getBoundingClientRect();
+    range.setStart(node, ${prefix.length + 1});
+    return [document.documentElement.clientWidth, left, right, range.getBoundingClientRect().left];
+  })()`);
+  assert.ok(left < width && right > width && suffixLeft > width);
+  const clip = { x: width - 140, y: 0, width: 140, height: 36, scale: 1 };
+  const screenshot = async () => (await browser.command('Page.captureScreenshot', { format: 'png', clip })).data;
+  const caption = text => browser.evaluate(`document.getElementById('edge').textContent = ${JSON.stringify(text)}`);
+  const original = await screenshot();
+  await caption(`${prefix} Changed hidden words`);
+  assert.equal(await screenshot(), original);
+  await caption(`Changed ${suffix}`);
+  assert.notEqual(await screenshot(), original);
+  await caption(line);
+
+  const read = scope => browser.evaluate(`readData({scope:'${scope}'})`, true);
+  for (const scope of ['page', 'viewport']) {
+    const map = await read(scope);
+    assert.doesNotMatch(JSON.stringify(map.elements), /Outside root suffix/);
+    assert.ok(map.elements.some(entry => entry.role === 'button' && entry.name === 'Root clip fallback'));
+    assert.ok(map.elements.some(entry => entry.role === 'text' && entry.name === 'Public catalogue'));
+  }
+
+  await browser.evaluate("document.documentElement.style.overflowX = 'auto'");
+  const scrollable = await read('page');
+  for (const role of ['text', 'button']) assert.ok(scrollable.elements.some(entry => entry.role === role && entry.name === line));
+  await browser.evaluate('window.scrollTo(document.scrollingElement.scrollWidth, 0)');
+  assert.ok(await browser.evaluate('window.scrollX > 0'));
+  assert.ok((await read('viewport')).elements.some(entry => entry.role === 'text' && entry.name === line));
+});
+
 test('ordinary text must intersect the scrollable extent, including right-to-left overflow', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
     '/extent': `<!doctype html><style>
@@ -584,6 +633,81 @@ async function screenshotHasRed(browser, clip) {
       pixels[index + 1] < 20 && pixels[index + 2] < 20);
   })()`);
 }
+
+test('list marker paint needs a live capture proof even with normal content', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body, ol { margin:0; padding:0; background:white }
+      @counter-style fixture-code { system:cyclic; symbols:"381642"; suffix:" " }
+      #entry, #generated { position:fixed; left:620px; top:105px; width:150px; z-index:1;
+        font:bold 28px/36px monospace }
+      #entry { list-style-type:disc }
+      #entry::marker { color:red }
+      button { position:fixed; left:220px; top:80px; width:400px; height:100px; background:white; color:black }
+      </style><input type="password" value="381642" hidden>
+      <ol><li id="entry">Catalogue entry</li></ol><div id="generated"></div>
+      <button aria-label="Review markers">Review markers</button>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const map = await browser.evaluate("readData({scope:'viewport'})", true);
+  const target = map.elements.find(element => element.name === 'Review markers');
+  assert.ok(target);
+  const crop = { ref: target.ref, snapshot: map.id, rect: [220, 80, 620, 180] };
+  const clip = { x: 220, y: 80, width: 400, height: 100, scale: 1 };
+  const begin = options => browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(options)})`, true);
+  const end = proof => browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(proof.id)})`, true);
+  const rawMask = () => browser.evaluate('lemmaPageMap.screenshotMask()', true);
+  assert.ok(await rawMask(), 'an ordinary fixed bullet is available to an unmodified full capture');
+  for (const options of [undefined, crop]) {
+    const proof = await begin(options);
+    assert.ok(proof);
+    assert.equal(await end(proof), true);
+  }
+
+  const values = ['fixture-code', 'decimal'];
+  const anonymous = 'symbols(cyclic "381642")';
+  if (await browser.evaluate(`CSS.supports('list-style-type', ${JSON.stringify(anonymous)})`)) values.push(anonymous);
+  for (const listStyleType of values) {
+    await browser.evaluate(`{
+      const entry = document.getElementById('entry');
+      entry.value = 381642;
+      entry.style.listStyleType = ${JSON.stringify(listStyleType)};
+    }`);
+    const marker = await browser.evaluate(`(() => {
+      const entry = document.getElementById('entry');
+      return [entry.getBoundingClientRect().left, getComputedStyle(entry, '::marker').content];
+    })()`);
+    assert.deepEqual(marker, [620, 'normal'], listStyleType);
+    assert.equal(await screenshotHasRed(browser, clip), true, listStyleType + ': marker paint reaches outside the list item');
+    assert.equal(await rawMask(), null, listStyleType);
+    for (const options of [undefined, crop]) {
+      const proof = await begin(options);
+      assert.ok(proof, listStyleType);
+      assert.equal(await browser.evaluate("getComputedStyle(document.getElementById('entry'), '::marker').content"), 'none');
+      assert.equal(await screenshotHasRed(browser, options ? clip : undefined), false, listStyleType);
+      assert.equal(await end(proof), true, listStyleType);
+      assert.equal(await screenshotHasRed(browser, clip), true, listStyleType + ': ending capture restores the marker');
+    }
+  }
+
+  await browser.evaluate(`{
+    const style = document.createElement('style');
+    style.textContent = '#entry::marker {content:normal!important}';
+    document.head.append(style);
+  }`);
+  assert.equal(await begin(), null, 'full capture refuses a remaining marker');
+  assert.equal(await begin(crop), null, 'a winning marker declaration also refuses the crop');
+
+  await browser.evaluate(`{
+    document.getElementById('entry').hidden = true;
+    const style = document.createElement('style');
+    style.textContent = '#generated::before {content:"";display:list-item;list-style-type:fixture-code;color:red}';
+    document.head.append(style);
+  }`);
+  assert.equal(await screenshotHasRed(browser, clip), true, 'an empty generated list item still paints its marker');
+  assert.equal(await begin(), null);
+  assert.equal(await begin(crop), null);
+});
 
 test('an image propagated to the canvas cannot escape screenshot or approval crop masks', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
@@ -1796,6 +1920,22 @@ test('SVG text and referenced names require visible glyph fill', { timeout: 30_0
   const picture = async () => (await browser.command('Page.captureScreenshot', {
     format: 'png', clip: { x: 0, y: 0, width: 460, height: 112, scale: 1 },
   })).data;
+  async function verify(painted, exposed, description) {
+    const withGlyphs = await picture();
+    await browser.evaluate("document.querySelectorAll('svg text').forEach(text => text.style.visibility = 'hidden')");
+    assert.equal(withGlyphs !== await picture(), painted, description);
+    await browser.evaluate("document.querySelectorAll('svg text').forEach(text => text.style.removeProperty('visibility'))");
+
+    for (const scope of ['page', 'viewport']) {
+      const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+      assert.equal(map.elements.find(entry => entry.role === 'heading').name,
+        exposed ? 'Synthetic SVG heading' : '', description);
+      assert.equal(map.elements.find(entry => entry.role === 'button').name,
+        exposed ? 'Synthetic SVG heading' : 'Open SVG index', description);
+      assert.equal(map.elements.some(entry => entry.role === 'text' && entry.name === 'Synthetic SVG text run'), exposed, description);
+      assert.ok(map.elements.some(entry => entry.role === 'text' && entry.name === 'Ordinary HTML text'), description);
+    }
+  }
   for (const [fill, fillOpacity, stroke, color, painted, exposed] of [
     ['white', '1', 'none', 'black', false, false],
     ['none', '1', 'none', 'black', false, false],
@@ -1806,20 +1946,17 @@ test('SVG text and referenced names require visible glyph fill', { timeout: 30_0
   ]) {
     await browser.evaluate(`Object.assign(document.querySelector('svg').style,
       ${JSON.stringify({ fill, fillOpacity, stroke, color })})`);
-    const withGlyphs = await picture();
-    await browser.evaluate("document.querySelector('svg').style.visibility = 'hidden'");
-    assert.equal(withGlyphs !== await picture(), painted, fill);
-    await browser.evaluate("document.querySelector('svg').style.removeProperty('visibility')");
-
-    for (const scope of ['page', 'viewport']) {
-      const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
-      assert.equal(map.elements.find(entry => entry.role === 'heading').name,
-        exposed ? 'Synthetic SVG heading' : '', fill);
-      assert.equal(map.elements.find(entry => entry.role === 'button').name,
-        exposed ? 'Synthetic SVG heading' : 'Open SVG index', fill);
-      assert.equal(map.elements.some(entry => entry.role === 'text' && entry.name === 'Synthetic SVG text run'), exposed, fill);
-      assert.ok(map.elements.some(entry => entry.role === 'text' && entry.name === 'Ordinary HTML text'), fill);
-    }
+    await verify(painted, exposed, fill);
+  }
+  for (const [description, cover] of [
+    ['rectangle fill', '<rect id="cover" width="460" height="112" fill="white"/>'],
+    ['path fill', '<path id="cover" d="M0 0H460V112H0Z" fill="white"/>'],
+    ['line stroke', '<line id="cover" x2="460" y1="56" y2="56" stroke="white" stroke-width="112"/>'],
+  ]) {
+    await browser.evaluate(`document.querySelector('svg').insertAdjacentHTML('beforeend', ${JSON.stringify(cover)})`);
+    await verify(false, false, description + ' covers the glyphs');
+    await browser.evaluate("document.getElementById('cover').remove()");
+    await verify(true, true, description + ' removed');
   }
 });
 
@@ -1827,6 +1964,7 @@ async function ownedRequestFixture(t, browser) {
   const events = {};
   const hook = name => ({ addListener(callback) { events[name] = callback; } });
   const messages = [];
+  const refreshes = new Map();
   let resolvePreview;
   const preview = new Promise(resolve => { resolvePreview = resolve; });
   const port = {
@@ -1834,6 +1972,10 @@ async function ownedRequestFixture(t, browser) {
     postMessage(message) {
       messages.push(message);
       if (message.type === 'held') resolvePreview(message);
+      if (message.type === 'approval-refreshed' && refreshes.has(message.check)) {
+        refreshes.get(message.check)(message);
+        refreshes.delete(message.check);
+      }
     },
     disconnect() { events.disconnect?.(); },
   };
@@ -1846,7 +1988,11 @@ async function ownedRequestFixture(t, browser) {
   };
   new Function('browser', await readFile(new URL('owned-request.js', assetRoot), 'utf8'))(api);
   t.after(() => port.disconnect());
-  return { events, preview, messages };
+  const refresh = (requestId, check) => new Promise(resolve => {
+    refreshes.set(check, resolve);
+    events.reply({ type: 'approval-refresh', requestId, check });
+  });
+  return { events, preview, messages, refresh };
 }
 
 test('every selected credential value is masked in map echoes and refused in held fields', { timeout: 30_000 }, async t => {

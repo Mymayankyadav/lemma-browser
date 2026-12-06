@@ -154,36 +154,32 @@ const pagePrivacy = (() => {
   }
 
   function clean(value, secrets = [], limit = 160) {
-    let text = plain(value);
+    const text = plain(value);
     let ends;
     const cover = (start, end) => {
       ends ??= new Uint16Array(text.length);
       ends[start] = Math.max(ends[start], end);
     };
+    for (const secret of secrets) {
+      if (!secret) continue;
+      for (const start of occurrences(text, secret)) cover(start, start + secret.length);
+    }
     for (const [start, end] of groupedCredentials(text, secrets)) cover(start, end);
     for (const [start, end] of cardSpans(text)) cover(start, end);
-    if (ends) {
-      // Combine overlaps before replacing, so a shorter match cannot leave
-      // pieces of a longer credential visible.
-      for (const secret of secrets) {
-        if (!secret) continue;
-        for (const start of occurrences(text, secret)) cover(start, start + secret.length);
-      }
-      let masked = '';
-      let cursor = 0;
-      for (let start = 0; start < ends.length; start++) {
-        let end = ends[start];
-        if (end <= start) continue;
-        for (let overlap = start + 1; overlap < end; overlap++) end = Math.max(end, ends[overlap]);
-        masked += text.slice(cursor, start) + MASK;
-        cursor = end;
-        start = end - 1;
-      }
-      text = masked + text.slice(cursor);
-    } else {
-      for (const secret of secrets) if (secret) text = text.replaceAll(secret, MASK);
+    if (!ends) return text.slice(0, limit);
+
+    // Combine overlaps in the original text before replacing any match.
+    let masked = '';
+    let cursor = 0;
+    for (let start = 0; start < ends.length; start++) {
+      let end = ends[start];
+      if (end <= start) continue;
+      for (let overlap = start + 1; overlap < end; overlap++) end = Math.max(end, ends[overlap]);
+      masked += text.slice(cursor, start) + MASK;
+      cursor = end;
+      start = end - 1;
     }
-    return text.slice(0, limit);
+    return (masked + text.slice(cursor)).slice(0, limit);
   }
 
   function containsCredential(value, secrets) {
