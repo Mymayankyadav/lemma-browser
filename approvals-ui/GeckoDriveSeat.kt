@@ -20,6 +20,7 @@ import org.lemma.browser.agent.MappedPage
 import org.lemma.browser.agent.PageRead
 import org.lemma.browser.agent.PageScope
 import org.lemma.browser.agent.PauseReason
+import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepRunner
@@ -31,6 +32,15 @@ import org.mozilla.geckoview.WebResponse
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+
+internal fun DriveAudit.completeMapRead(
+    context: StepContext, page: MappedPage?, allowed: Boolean, reply: CompletableFuture<MappedPage>,
+) {
+    record(DriveAuditEvent(context.step.kind, context.tabId, page?.displayOrigin(context.page),
+        if (allowed) StepOutcome.APPLIED else StepOutcome.BLOCKED))
+    if (allowed) reply.complete(checkNotNull(page))
+    else reply.completeExceptionally(IllegalStateException("Page map was blocked"))
+}
 
 /** Owns the native browser plane. The activity attaches [view] and presents a trusted setup request. */
 class GeckoDriveSeat(
@@ -177,12 +187,7 @@ class GeckoDriveSeat(
             runCatching { job.lease?.cancel() }
         }
         try {
-            val uri = context.page
-            val origin = URI(uri.scheme, null, uri.host, uri.port, null, null, null).toString()
-            audit.record(DriveAuditEvent(context.step.kind, context.tabId, origin,
-                if (allowed) StepOutcome.APPLIED else StepOutcome.BLOCKED))
-            if (allowed) job.reply.complete(checkNotNull(page))
-            else job.reply.completeExceptionally(IllegalStateException("Page map was blocked"))
+            audit.completeMapRead(context, page, allowed, job.reply)
         } catch (failure: RuntimeException) {
             if (allowed) page?.screenshot?.recycle()
             job.reply.completeExceptionally(failure)

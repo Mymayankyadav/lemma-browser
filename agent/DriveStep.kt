@@ -80,6 +80,8 @@ data class StepContext(
     val page: URI,
     val destination: URI? = null,
     val target: StepTarget? = null,
+    val displaySourceOrigin: String? = page.screenedDriveOrigin()?.takeIf { target == null || target.displaySourceOrigin == it },
+    val displayDestinationOrigin: String? = destination?.screenedDriveOrigin(),
 )
 
 interface PreparedBrowserStep {
@@ -173,3 +175,14 @@ data class DriveState(
 )
 
 internal fun URI.driveOrigin(): String = URI(scheme, null, host, port, null, null, null).toASCIIString()
+
+/** Guard and rule inputs retain the URI. Only an origin cleared for display may enter native output. */
+internal fun URI.screenedDriveOrigin(visible: Boolean = true): String? =
+    if (visible) driveOrigin().takeUnless(String::containsCardNumber) else null
+
+// Match the page map's card screening after removing invisible marks and normalizing whitespace.
+private val invisibleMarks = Regex("[\\p{Cf}\\p{Cc}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u2800\u3164\ufe00-\ufe0f\uffa0]")
+private val spaces = Regex("\\p{Z}+")
+private val cardNumber = Regex("(?<![0-9])(?:[0-9][ -]?){12,18}[0-9](?![ -]?[0-9])")
+
+internal fun String.containsCardNumber(): Boolean = cardNumber.containsMatchIn(replace(invisibleMarks, "").replace(spaces, " "))

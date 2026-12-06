@@ -25,7 +25,9 @@ data class PageRead(
 )
 
 /** The JSON is untrusted page data. The optional bitmap contains only the redacted thumbnail. */
-data class MappedPage(val data: JSONObject, val screenshot: Bitmap? = null)
+data class MappedPage(val data: JSONObject, val screenshot: Bitmap? = null) {
+    internal fun displayOrigin(page: URI): String? = page.screenedDriveOrigin(data.optBoolean("originVisible"))
+}
 
 /** One mapper per owned GeckoSession. Construct, use and close it on the UI thread. */
 class PageMapper(
@@ -56,6 +58,8 @@ class PageMapper(
     private var closed = false
 
     val isReady: Boolean get() = port != null
+    internal var displayOrigin: String? = null
+        private set
     internal var documentEpoch = 0L
         private set
 
@@ -68,10 +72,12 @@ class PageMapper(
         val active = port ?: return failed("No active page map")
         val options = JSONObject().put("scope", request.scope.wireName)
             .put("element", request.element).put("snapshot", request.snapshot).put("sinceLast", request.sinceLast)
+        displayOrigin = null
         return send(active, "read", options).thenCompose { reply ->
-            val data = reply.getJSONObject("data")
-            if (!request.screenshot || view == null) CompletableFuture.completedFuture(MappedPage(data))
-            else capture(active, view).thenApply { MappedPage(data, it) }
+            val page = MappedPage(reply.getJSONObject("data"))
+            displayOrigin = page.displayOrigin(URI(reply.getString("document")))
+            if (!request.screenshot || view == null) CompletableFuture.completedFuture(page)
+            else capture(active, view).thenApply { page.copy(screenshot = it) }
         }
     }
 
@@ -142,6 +148,10 @@ class PageMapper(
         if (port !== this.port || message !is JSONObject) return
         val reported = runCatching { URI(message.getString("document")) }.getOrNull()
         val matchesDocument = currentDocument == null || reported != null && reported == currentDocument.invoke()
+        if (message.optString("event") == "origin-visibility") {
+            if (matchesDocument) displayOrigin = reported?.screenedDriveOrigin(message.optBoolean("visible"))
+            return
+        }
         if (message.optString("event") == "editor-invalidated") {
             editorInvalidations.remove(message.optInt("ticket", -1))?.invoke()
             return
@@ -172,6 +182,7 @@ class PageMapper(
 
     private fun detach() {
         documentEpoch++
+        displayOrigin = null
         port = null
         val invalidations = editorInvalidations.values.toList()
         editorInvalidations.clear()

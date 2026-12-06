@@ -164,7 +164,12 @@ class GeckoDriveBrowser(
         tab.mapper.input("locate", JSONObject().put("snapshot", target.snapshotId).put("ref", target.ref))
             .handle { answer, _ -> answer?.optJSONObject("data") }
 
-    override fun tabs(): List<DriveTab> = tabs.values.map { DriveTab(it.id, it.title.ifEmpty { it.uri?.host.orEmpty() }, it.chat, it.id == activeId) }
+    override fun tabs(): List<DriveTab> = tabs.values.map { tab ->
+        val title = tab.title.ifEmpty {
+            tab.uri?.takeIf { it.driveOrigin() == tab.mapper.displayOrigin }?.host.orEmpty()
+        }
+        DriveTab(tab.id, title, tab.chat, tab.id == activeId)
+    }
 
     override fun isAvailable(): Boolean =
         !closed && foreground() && tabs[activeId]?.session === view.session && view.isAttachedToWindow &&
@@ -199,7 +204,17 @@ class GeckoDriveBrowser(
         }
         val tabId = if (step is DriveStep.OpenTab) "t${tabSequence + 1}" else source.id
         val revision = source.navigation
-        if (target == null) return done(Prepared(StepContext(step, tabId, page, destination), source, initial.id, revision))
+        if (target == null) {
+            val origins = JSONObject().put("destination", destination?.driveOrigin())
+            return source.mapper.input("origins", origins).handle { reply, _ ->
+                if (source.navigation != revision || source.uri != page || initial.id != activeId) return@handle null
+                val proof = reply?.optJSONObject("data")
+                val context = StepContext(step, tabId, page, destination,
+                    displaySourceOrigin = page.screenedDriveOrigin(proof?.optBoolean("source") == true),
+                    displayDestinationOrigin = destination?.screenedDriveOrigin(proof?.optBoolean("destination") == true))
+                Prepared(context, source, initial.id, revision)
+            }
+        }
         val action = step.kind.name.lowercase(java.util.Locale.ROOT)
         val options = JSONObject().put("action", action).put("snapshot", target.snapshotId).put("ref", target.ref)
         if (step is DriveStep.Select) options.put("option", step.option.ref)
@@ -695,7 +710,7 @@ class GeckoDriveBrowser(
             data.opt("choice") as? String,
             data.optBoolean("downloadTarget"),
             displayAddress = parseUri(data.opt("displayAddress") as? String),
-            displaySourceOrigin = parseUri(data.opt("displaySource") as? String)?.driveOrigin(),
+            displaySourceOrigin = parseUri(data.opt("displaySource") as? String)?.screenedDriveOrigin(),
         )
     }
 

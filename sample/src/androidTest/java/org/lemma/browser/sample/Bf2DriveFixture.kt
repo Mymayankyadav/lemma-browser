@@ -213,6 +213,23 @@ internal object Bf2DriveFixture {
             applied(DriveStep.CloseTab(chat.id))
             check(instrumentation.onUi(runner::tabs).single().id == owner.id)
 
+            applied(DriveStep.Navigate(URI("$ROOT/bf2-origin.html")))
+            fun auditedRead(): JSONObject = instrumentation.onUi {
+                DriveRuntimeFixture.auditedRead(browser) { audit.add(it) }
+            }.get(10, TimeUnit.SECONDS).data
+            val publicHost = auditedRead()
+            check(publicHost.getString("title").isEmpty() && publicHost.isNull("url"))
+            check(instrumentation.onUi { runner.tabs().single().title } == "127.0.0.1")
+            check(audit.last() == DriveAuditEvent(StepKind.READ_MAP, owner.id, ROOT, StepOutcome.APPLIED))
+            applied(DriveStep.Click(ref(publicHost, "Hide fixture host")))
+            check(instrumentation.onUi { runner.tabs().single().title }.isEmpty())
+            val privateHost = auditedRead()
+            check(privateHost.isNull("url") && !privateHost.getBoolean("originVisible"))
+            check(instrumentation.onUi { runner.tabs().single().title }.isEmpty())
+            check(audit.last() == DriveAuditEvent(StepKind.READ_MAP, owner.id, null, StepOutcome.APPLIED))
+            applied(DriveStep.Navigate(nextPage))
+            check(audit.last() == DriveAuditEvent(StepKind.NAVIGATE, owner.id, null, StepOutcome.APPLIED))
+
             // The same View.dispatch path used by a real pointer pauses an unfinished batch.
             val pending = instrumentation.onUi {
                 val future = runner.run(listOf(DriveStep.Reload, DriveStep.Back))
@@ -272,12 +289,9 @@ internal object Bf2DriveFixture {
             check(instrumentation.onUi { runner.state.pauseReason } == PauseReason.TOUCH)
 
             check(instrumentation.onUi(runner::giveBack))
-            val interruptedOpen = instrumentation.onUi {
-                val future = runner.run(listOf(DriveStep.OpenTab(URI("$ROOT/bf2-hold.html"))))
-                check(runner.tabs().size == 2)
-                scheduler.after(150) { runner.pause(PauseReason.TOUCH) }
-                future
-            }
+            val interruptedOpen = instrumentation.onUi { runner.run(listOf(DriveStep.OpenTab(URI("$ROOT/bf2-hold.html")))) }
+            await("a pending navigation in a newly opened tab") { instrumentation.onUi { runner.tabs().size == 2 } }
+            instrumentation.onUi { runner.pause(PauseReason.TOUCH) }
             check(interruptedOpen.get(5, TimeUnit.SECONDS).single().outcome == StepOutcome.PAUSED)
             check(instrumentation.onUi { runner.tabs().single().id == owner.id && runner.tabs().single().selected })
             // The slow fixture deliberately retains its server connection until the response would have been sent.

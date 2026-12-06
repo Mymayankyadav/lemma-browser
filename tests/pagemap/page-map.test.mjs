@@ -40,6 +40,29 @@ const mockPort = `
 `;
 const fixture = await readFile(new URL('./fixture.html', import.meta.url), 'utf8');
 
+test('origin visibility screens the hostname independently of private paths and destinations', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/pinned-path': '<!doctype html><input id=secret type=password value=pinned-path>',
+  }, [mockPort, ...scripts]);
+  await browser.load('/pinned-path');
+  const read = () => browser.evaluate("callAsync('read', {scope:'page'}).then(reply => reply.data)", true);
+  const origins = () => browser.evaluate(`call('input-origins', {destination:'https://pinned-path.fixture.test'}).data`, true);
+  const privatePath = await read();
+  assert.equal(privatePath.url, null);
+  assert.equal(privatePath.originVisible, true);
+  assert.deepEqual(await origins(), { source: true, destination: false });
+  await browser.evaluate("document.getElementById('secret').value = location.hostname");
+  const privateHost = await read();
+  assert.equal(privateHost.url, null);
+  assert.equal(privateHost.originVisible, false);
+  assert.deepEqual(await origins(), { source: false, destination: true });
+  await browser.evaluate("document.getElementById('secret').value = 'unused-fixture-value'");
+  const publicHost = await read();
+  assert.equal(publicHost.originVisible, true);
+  assert.match(publicHost.url, /^http:\/\/127\.0\.0\.1:/);
+  assert.deepEqual(await origins(), { source: true, destination: true });
+});
+
 test('page maps redact fields and hidden text, traverse frames and shadows, and preserve scoped deltas', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
     '/': fixture,
@@ -664,7 +687,7 @@ test('autocomplete sections retain ordinary names and omit card-pattern identifi
   assert.deepEqual(page.elements.map(entry => entry.autocomplete), ['section-shelf7 shipping street-address', 'shipping street-address']);
 });
 
-test('the trusted request bridge marks known credential values in the assembled fields', { timeout: 30_000 }, async t => {
+test('the trusted request bridge screens assembled names and values for credentials and card patterns', { timeout: 30_000 }, async t => {
   const secret = 'Fixture "quoted" value';
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><input type="password" value='${secret}' hidden><button>Submit fixture</button>
@@ -685,7 +708,9 @@ test('the trusted request bridge marks known credential values in the assembled 
   const x = (left + right) / 2;
   const y = (top + bottom) / 2;
   const fields = [['note', JSON.stringify(secret), 'string'], ['topic', 'Updated fixture value', 'form'],
-    [secret, 'ordinary value', 'form'], ['quantity', '2', 'number']];
+    [secret, 'ordinary value', 'form'], ['quantity', '2', 'number'],
+    ['fixture[0000-0000-0000-0000]', 'paper', 'form'], ['copy', '"0000 0000 0000 0000"', 'string'],
+    ['shelf-123456', 'fiction', 'form']];
   const inspect = (key, sender = { id: 'fixture-extension' }) => browser.evaluate(
     `inspectHeld({type:'lemma-mask-held', token:${JSON.stringify(key)}, url:location.origin+'/submit',
       fields:${JSON.stringify(fields)}}, ${JSON.stringify(sender)})`, true,
@@ -697,7 +722,8 @@ test('the trusted request bridge marks known credential values in the assembled 
   await browser.evaluate('disconnectMapper()', true);
   assert.equal(await inspect('stale-token'), undefined);
   assert.equal(await inspect(token, { id: 'fixture-extension', tab: { id: 17 } }), undefined);
-  assert.deepEqual(await inspect(token), [[false, true], [false, true], [true, false], [false, false]]);
+  assert.deepEqual(await inspect(token), [[false, true], [false, true], [true, false], [false, false],
+    [true, false], [false, true], [false, false]]);
   assert.equal(await inspect(token), undefined);
 });
 

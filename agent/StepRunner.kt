@@ -202,9 +202,10 @@ class StepRunner(
     }
 
     private fun permission(context: StepContext): StepPermission {
-        if (context.target?.sensitive == true) return StepPermission.YourTurn(
-            "Enter sensitive information yourself", "Sensitive information stays in the browser.",
-        )
+        val typed = context.step as? DriveStep.Type
+        if (context.target?.sensitive == true || typed?.text?.containsCardNumber() == true) {
+            return StepPermission.YourTurn("Enter sensitive information yourself", "Sensitive information stays in the browser.")
+        }
         return try {
             policy.evaluate(context)
         } catch (_: RuntimeException) {
@@ -217,11 +218,15 @@ class StepRunner(
         val now = scheduler.nowMillis()
         batch.offered = permission
         val target = context.target
-        val address = if (target == null) (context.destination ?: context.page).driveOrigin()
-            else target.displayAddress?.toASCIIString()
+        val address = when {
+            target != null -> target.displayAddress?.toASCIIString()
+            context.destination != null -> context.displayDestinationOrigin
+            else -> context.displaySourceOrigin
+        }
         val origins = permission.sessionOrigins.ifEmpty { listOf(context.page.driveOrigin()) }
-        val screenedOrigins = listOfNotNull(target?.displaySourceOrigin, target?.displayAddress?.driveOrigin())
-        val canRemember = permission.sessionKey != null && (target == null || origins.all { it in screenedOrigins })
+        val screenedOrigins = if (target == null) listOfNotNull(context.displaySourceOrigin, context.displayDestinationOrigin)
+            else listOfNotNull(context.displaySourceOrigin, target.displayAddress?.screenedDriveOrigin())
+        val canRemember = permission.sessionKey != null && origins.all { it in screenedOrigins }
         val approval = DriveApproval(++approvalSequence, context.step.kind, target?.forDisplay(), address, canRemember,
             now, now + APPROVAL_TIMEOUT_MS, origins.takeIf { canRemember }.orEmpty(),
             (context.step as? DriveStep.Type)?.text, (context.step as? DriveStep.Check)?.checked)
@@ -457,9 +462,7 @@ class StepRunner(
         }
         runCatching { deadline?.close() }
         try {
-            val uri = context?.page
-            val origin = uri?.driveOrigin()
-            audit.record(DriveAuditEvent(step.kind, context?.tabId, origin, outcome))
+            audit.record(DriveAuditEvent(step.kind, context?.tabId, context?.displaySourceOrigin, outcome))
         } catch (failure: RuntimeException) {
             try {
                 stop()

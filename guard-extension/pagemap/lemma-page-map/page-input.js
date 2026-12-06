@@ -214,9 +214,10 @@ const lemmaPageInput = (() => {
         complete = false;
         continue;
       }
-      const name = pagePrivacy.clean(field.name, secrets, 160);
+      const privateName = pagePrivacy.containsCredential(field.name, secrets);
+      const name = privateName ? pagePrivacy.MASK : pagePrivacy.clean(field.name, secrets, 160);
       if (!name) complete = false;
-      const isSensitive = pagePrivacy.sensitive(field);
+      const isSensitive = privateName || pagePrivacy.sensitive(field);
       sensitive ||= isSensitive;
       const masked = isSensitive || field.type === 'hidden' && pagePrivacy.sensitiveMarker(field);
       const values = field.localName === 'select'
@@ -227,9 +228,12 @@ const lemmaPageInput = (() => {
           complete = false;
           break;
         }
-        const clean = masked ? pagePrivacy.MASK : pagePrivacy.clean(value, secrets, 512);
-        if (!masked && (clean !== value || name !== field.name)) complete = false;
-        fields.push({ name, value: clean, masked });
+        const privateValue = !masked && pagePrivacy.containsCredential(value, secrets);
+        sensitive ||= privateValue;
+        const maskValue = masked || privateValue;
+        const clean = maskValue ? pagePrivacy.MASK : pagePrivacy.clean(value, secrets, 512);
+        if (!maskValue && (clean !== value || name !== field.name)) complete = false;
+        fields.push({ name, value: clean, masked: maskValue });
         exact.push([field.name, value]);
       }
     }
@@ -415,6 +419,12 @@ const lemmaPageInput = (() => {
   }
 
   function handle(operation, options, notify) {
+    if (operation === 'input-origins') {
+      const secrets = map.redactionSecrets();
+      if (!secrets) return null;
+      return { source: Boolean(pagePrivacy.safeUrl(location.origin, null, secrets)),
+        destination: Boolean(options.destination && pagePrivacy.safeUrl(options.destination, null, secrets)) };
+    }
     if (operation === 'input-locate') {
       const item = map.currentTarget(options.ref, options.snapshot);
       if (!item) return null;

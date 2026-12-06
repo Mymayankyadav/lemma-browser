@@ -77,6 +77,12 @@ const pagePrivacy = (() => {
     return text.replace(cardNumber, MASK).slice(0, limit);
   }
 
+  function containsCredential(value, secrets) {
+    const text = plain(value);
+    for (const secret of secrets) if (text.includes(secret)) return true;
+    return text.search(cardNumber) !== -1;
+  }
+
   function formProperty(form, key) {
     // An input named "action", "method", or "elements" can shadow a form's DOM properties.
     const native = ownerDocument(form).defaultView.HTMLFormElement.prototype;
@@ -109,6 +115,6 @@ const pagePrivacy = (() => {
     }
   }
 
-  return { MASK, clean, plain, declaredAutocomplete, editable, referencedLabels, sensitive, sensitiveMarker, masksText, ownerDocument,
+  return { MASK, clean, containsCredential, plain, declaredAutocomplete, editable, referencedLabels, sensitive, sensitiveMarker, masksText, ownerDocument,
     shadowTree, canInspectShadows, formProperty, formDetails, safeUrl, secretValue };
 })();

@@ -382,6 +382,27 @@ test('approval proofs show actual hidden payload controls and revoke on a hidden
   assert.equal(arbitrary.eligible, false);
 });
 
+test('form preparation masks an entire card-pattern field and hands it to the owner', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><form action="/submit">
+      <input type="hidden" name="shelf-123456" value="fiction">
+      <input type="hidden" name="fixture[0000-0000-0000-0000]" value="paper">
+      <input type="hidden" name="reference" value="0000 0000 0000 0000">
+      <button>Review catalogue</button></form>`,
+  }, scripts);
+  await browser.load('/');
+  const map = await browser.evaluate("lemmaPageMap.read({scope:'page'})", true);
+  const options = { action: 'click', snapshot: map.id, ref: map.elements.find(x => x.name === 'Review catalogue').ref };
+  const proof = await browser.evaluate(`lemmaPageInput.handle('input-prepare', ${JSON.stringify(options)})`, true);
+  assert.equal(proof.eligible, false);
+  assert.equal(proof.sensitive, true);
+  assert.deepEqual(proof.form.fields, [
+    { name: 'shelf-123456', value: 'fiction', masked: false },
+    { name: '••••', value: '••••', masked: true },
+    { name: 'reference', value: '••••', masked: true },
+  ]);
+});
+
 test('the held request sees fields added by the browser formdata event', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html>

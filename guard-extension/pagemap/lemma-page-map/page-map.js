@@ -995,6 +995,7 @@ const lemmaPageMap = (() => {
     const map = {
       id: documentId + ':' + (++sequence), scope, element: anchor ? element : null,
       sinceLast: null, url: pagePrivacy.safeUrl(location.href, null, secrets),
+      originVisible: Boolean(pagePrivacy.safeUrl(location.origin, null, secrets)),
       title: pagePrivacy.clean(document.title, secrets), untrusted: true, hiddenTextRemoved,
       truncated: limited || Boolean(subtree?.limited), elements: [], removed: [],
     };
