@@ -45,7 +45,7 @@ private fun containsCredentialAddress(text: String): Boolean {
 
 internal enum class AskProvider(private val entryPoint: String) {
     CLAUDE("https://claude.ai/new?q="),
-    CHATGPT("https://chatgpt.com/?hints=search&q=");
+    CHATGPT("https://chatgpt.com/?prompt=");
 
     fun draft(question: String): String = entryPoint + URLEncoder
         .encode(question, StandardCharsets.UTF_8.name()).replace("+", "%20")

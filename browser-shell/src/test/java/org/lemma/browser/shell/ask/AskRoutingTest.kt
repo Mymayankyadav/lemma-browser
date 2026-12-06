@@ -64,7 +64,7 @@ class AskRoutingTest {
         val prompt = "Mars & Venus? + café #🌿"
         val encoded = "Mars%20%26%20Venus%3F%20%2B%20caf%C3%A9%20%23%F0%9F%8C%BF"
         assertEquals("https://claude.ai/new?q=$encoded", AskProvider.CLAUDE.draft(prompt))
-        assertEquals("https://chatgpt.com/?hints=search&q=$encoded", AskProvider.CHATGPT.draft(prompt))
+        assertEquals("https://chatgpt.com/?prompt=$encoded", AskProvider.CHATGPT.draft(prompt))
     }
 
     @Test fun attachedQuestionsBecomeOwnerMessageRows() {
