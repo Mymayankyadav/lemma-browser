@@ -69,6 +69,11 @@ for (const type of ['pointerdown', 'pointerup', 'click']) wrong.addEventListener
 const initialEditor = document.querySelector('#switch-editor');
 const nextEditor = document.querySelector('#next-editor');
 const editorResult = document.querySelector('#editor-result');
+if (location.search === '?shadow-editors') {
+  const host = document.createElement('div');
+  initialEditor.before(host);
+  host.attachShadow({ mode: 'open' }).append(initialEditor, nextEditor);
+}
 let replacementInputs = 0;
 const reportEditor = () => {
   editorResult.textContent = `Replacement editor · ${nextEditor.value.length} characters · ${replacementInputs} inputs`;

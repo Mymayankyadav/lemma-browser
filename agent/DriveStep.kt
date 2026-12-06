@@ -86,6 +86,8 @@ data class StepContext(
 
 interface PreparedBrowserStep {
     val context: StepContext
+    /** The adapter may withdraw a source origin if the document later identifies it as private. */
+    val auditOrigin: String? get() = context.displaySourceOrigin
 }
 
 /** Trusted in-process adapter. Tool calls supply only typed DriveStep values. */

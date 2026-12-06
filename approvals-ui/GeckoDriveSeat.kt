@@ -17,6 +17,7 @@ import org.lemma.browser.agent.DrivePolicy
 import org.lemma.browser.agent.DriveRulePolicy
 import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.DriveStep
+import org.lemma.browser.agent.DriveTab
 import org.lemma.browser.agent.GeckoDriveBrowser
 import org.lemma.browser.agent.GuardLease
 import org.lemma.browser.agent.MappedPage
@@ -350,6 +351,12 @@ class GeckoDriveSeat(
         CompletableFuture<T>().apply { completeExceptionally(IllegalStateException(message)) }
 
     fun tabBadges(): List<Pair<String, View>> = runner.tabs().map { it.id to view.tabBadge(it) }
+    fun listTabs(): CompletableFuture<List<DriveTab>> {
+        val binding = browser.readBinding() ?: return failed("Drive cannot read the tab list")
+        return runner.readTabs(binding.context, { browser.readBinding() == binding }) {
+            read().thenApply { page -> page.tabLabel(binding.context.page) }
+        }
+    }
 
     fun setTabTray(tray: View?) = view.setTabTray(tray)
 

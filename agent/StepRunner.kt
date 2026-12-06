@@ -44,7 +44,21 @@ class StepRunner(
     var state = DriveState(DriveMode.YOU_ARE_DRIVING)
         private set
 
-    fun tabs(): List<DriveTab> = browser.tabs()
+    fun tabs(): List<DriveTab> = browser.tabs().map { it.copy(title = "") }
+
+    internal fun readTabs(
+        context: StepContext, bound: () -> Boolean, readLabel: () -> CompletableFuture<String>,
+    ): CompletableFuture<List<DriveTab>> {
+        val current = state
+        fun permitted() = state === current && bound() && canRead(context)
+        if (!permitted()) return CompletableFuture<List<DriveTab>>().apply {
+            completeExceptionally(IllegalStateException("Drive cannot read the tab list"))
+        }
+        return readLabel().thenApply { label ->
+            check(permitted()) { "The tab read is no longer authorized" }
+            browser.tabs().map { tab -> tab.copy(title = if (tab.selected && tab.id == context.tabId) label else "") }
+        }
+    }
 
     internal fun canRead(context: StepContext): Boolean {
         if (active != null || state.mode != DriveMode.DRIVING || !browser.isAvailable()) return false
@@ -429,7 +443,7 @@ class StepRunner(
     private fun finish(batch: Batch, completion: StepOutcome) {
         if (active !== batch) return
         val step = batch.step
-        val context = batch.prepared?.context
+        val prepared = batch.prepared
         val lease = batch.guard
         val request = lease as? RequestApprovalLease
         val sent = request?.writeDelivered() == true
@@ -462,7 +476,7 @@ class StepRunner(
         }
         runCatching { deadline?.close() }
         try {
-            audit.record(DriveAuditEvent(step.kind, context?.tabId, context?.displaySourceOrigin, outcome))
+            audit.record(DriveAuditEvent(step.kind, prepared?.context?.tabId, prepared?.auditOrigin, outcome))
         } catch (failure: RuntimeException) {
             try {
                 stop()

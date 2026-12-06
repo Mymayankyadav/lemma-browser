@@ -47,11 +47,22 @@ test('origin visibility screens the hostname independently of private paths and 
   await browser.load('/pinned-path');
   const read = () => browser.evaluate("callAsync('read', {scope:'page'}).then(reply => reply.data)", true);
   const origins = () => browser.evaluate(`call('input-origins', {destination:'https://pinned-path.fixture.test'}).data`, true);
+  const tabLabel = async () => {
+    const { originVisible, title } = await read();
+    return { source: originVisible, title };
+  };
   const privatePath = await read();
   assert.equal(privatePath.url, null);
   assert.equal(privatePath.originVisible, true);
   assert.deepEqual(await origins(), { source: true, destination: false });
+  assert.deepEqual(await tabLabel(), { source: true, title: '' });
   await browser.evaluate("document.getElementById('secret').value = location.hostname");
+  // A script property assignment fires no input event. Listing has to consult the live document.
+  assert.deepEqual(await tabLabel(), { source: false, title: '' });
+  await browser.evaluate("document.title = location.hostname");
+  assert.deepEqual(await tabLabel(), { source: false, title: '••••' });
+  await browser.evaluate("document.title = 'Catalogue'");
+  assert.deepEqual(await tabLabel(), { source: false, title: 'Catalogue' });
   const privateHost = await read();
   assert.equal(privateHost.url, null);
   assert.equal(privateHost.originVisible, false);
@@ -61,6 +72,7 @@ test('origin visibility screens the hostname independently of private paths and 
   assert.equal(publicHost.originVisible, true);
   assert.match(publicHost.url, /^http:\/\/127\.0\.0\.1:/);
   assert.deepEqual(await origins(), { source: true, destination: true });
+  assert.deepEqual(await tabLabel(), { source: true, title: 'Catalogue' });
 });
 
 test('page maps redact fields and hidden text, traverse frames and shadows, and preserve scoped deltas', { timeout: 30_000 }, async t => {
@@ -636,6 +648,30 @@ test('external decoration can cover a native caption without changing its hit ta
       assert.deepEqual(names, painting === 'disjoint' ? ['Catalogue caption', 'Catalogue caption'] : ['', 'Reference fallback']);
     }
   }
+  // Deliver real compositor entries late without changing their timestamps or
+  // visibility. A fresh second observation may admit the caption. Stale ones cannot.
+  const delayed = lateCount => browser.evaluate(`(async () => {
+    const NativeObserver = window.IntersectionObserver;
+    let observations = 0;
+    window.IntersectionObserver = class extends NativeObserver {
+      constructor(callback, options) {
+        super((entries, observer) => {
+          if (++observations <= ${lateCount}) requestAnimationFrame(() => requestAnimationFrame(() => callback(entries, observer)));
+          else callback(entries, observer);
+        }, options);
+      }
+    };
+    try {
+      const map = await readData({ scope:'viewport' });
+      return { observations, caption: map.elements[0].name };
+    } finally { window.IntersectionObserver = NativeObserver; }
+  })()`, true);
+  const recovered = await delayed(1);
+  assert.ok(recovered.observations >= 2);
+  assert.equal(recovered.caption, 'Catalogue caption');
+  const stale = await delayed(100);
+  assert.ok(stale.observations >= 1 && stale.observations < 100);
+  assert.equal(stale.caption, '');
   // A document change while the observer is pending invalidates that read.
   const changed = await browser.evaluate(`(() => {
     const map = lemmaPageMap.read({scope:'page'});

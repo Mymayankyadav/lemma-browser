@@ -26,7 +26,21 @@ data class PageRead(
 
 /** The JSON is untrusted page data. The optional bitmap contains only the redacted thumbnail. */
 data class MappedPage(val data: JSONObject, val screenshot: Bitmap? = null) {
-    internal fun displayOrigin(page: URI): String? = page.screenedDriveOrigin(data.optBoolean("originVisible"))
+    internal var sourceProof: DisplayOriginProof? = null
+    internal fun displayOrigin(page: URI): String? = sourceProof?.origin?.takeIf { it == page.screenedDriveOrigin() }
+    internal fun tabLabel(page: URI): String {
+        val title = data.optString("title")
+        val publicOrigin = displayOrigin(page) != null
+        if (title.isEmpty()) return if (publicOrigin) page.host else ""
+        return title.takeUnless { !publicOrigin && it.contains(page.host, ignoreCase = true) }.orEmpty()
+    }
+}
+
+/** A negative report revokes every user of this document's previous public origin. */
+internal class DisplayOriginProof(origin: String) {
+    var origin: String? = origin
+        private set
+    fun revoke() { origin = null }
 }
 
 /** One mapper per owned GeckoSession. Construct, use and close it on the UI thread. */
@@ -58,8 +72,7 @@ class PageMapper(
     private var closed = false
 
     val isReady: Boolean get() = port != null
-    internal var displayOrigin: String? = null
-        private set
+    private var originProof: DisplayOriginProof? = null
     internal var documentEpoch = 0L
         private set
 
@@ -72,13 +85,25 @@ class PageMapper(
         val active = port ?: return failed("No active page map")
         val options = JSONObject().put("scope", request.scope.wireName)
             .put("element", request.element).put("snapshot", request.snapshot).put("sinceLast", request.sinceLast)
-        displayOrigin = null
-        return send(active, "read", options).thenCompose { reply ->
-            val page = MappedPage(reply.getJSONObject("data"))
-            displayOrigin = page.displayOrigin(URI(reply.getString("document")))
-            if (!request.screenshot || view == null) CompletableFuture.completedFuture(page)
-            else capture(active, view).thenApply { page.copy(screenshot = it) }
+        return send(active, "read", options).whenComplete { _, failure ->
+            if (failure != null && port === active) updateOrigin(null)
+        }.thenCompose { reply ->
+            val data = reply.getJSONObject("data")
+            val proof = updateOrigin(URI(reply.getString("document")).screenedDriveOrigin(data.optBoolean("originVisible")))
+            fun mapped(bitmap: Bitmap?) = MappedPage(data, bitmap).also { it.sourceProof = proof }
+            if (!request.screenshot || view == null) CompletableFuture.completedFuture(mapped(null))
+            else capture(active, view).thenApply(::mapped)
         }
+    }
+
+    internal fun proofFor(origin: String?): DisplayOriginProof? = originProof?.takeIf { it.origin == origin }
+
+    private fun updateOrigin(origin: String?): DisplayOriginProof? {
+        if (originProof?.origin != origin) {
+            originProof?.revoke()
+            originProof = origin?.let(::DisplayOriginProof)
+        }
+        return originProof
     }
 
     internal fun input(operation: String, options: JSONObject): CompletableFuture<JSONObject> {
@@ -149,7 +174,9 @@ class PageMapper(
         val reported = runCatching { URI(message.getString("document")) }.getOrNull()
         val matchesDocument = currentDocument == null || reported != null && reported == currentDocument.invoke()
         if (message.optString("event") == "origin-visibility") {
-            if (matchesDocument) displayOrigin = reported?.screenedDriveOrigin(message.optBoolean("visible"))
+            // This active port may always withdraw its proof, even during a same-document URI change.
+            if (!message.optBoolean("visible")) updateOrigin(null)
+            else if (matchesDocument) updateOrigin(reported?.screenedDriveOrigin())
             return
         }
         if (message.optString("event") == "editor-invalidated") {
@@ -182,7 +209,8 @@ class PageMapper(
 
     private fun detach() {
         documentEpoch++
-        displayOrigin = null
+        // Navigation starts a new document. A previously public source may still be audited.
+        originProof = null
         port = null
         val invalidations = editorInvalidations.values.toList()
         editorInvalidations.clear()

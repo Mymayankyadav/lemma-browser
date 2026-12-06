@@ -42,11 +42,13 @@ class StepRunnerTest {
         var target: StepTarget? = null
         var tabCount = 1
         var canceled = 0
+        var auditedOrigin: (StepContext) -> String? = { it.displaySourceOrigin }
         override fun isAvailable() = available
         override fun tabs() = List(tabCount) { DriveTab("t$it", "", it > 0, it == 0) }
         override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> =
             CompletableFuture.completedFuture(object : PreparedBrowserStep {
                 override val context = StepContext(step, "t1", uri, target?.destination, target)
+                override val auditOrigin: String? get() = auditedOrigin(context)
             })
         override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> =
             CompletableFuture.completedFuture(stillAuthorized().also { if (it) applied.add(step.context.step.kind) })
@@ -163,6 +165,34 @@ class StepRunnerTest {
         assertEquals(StepOutcome.APPLIED, result.get(1, TimeUnit.SECONDS).single().outcome)
         assertEquals(StepOutcome.APPLIED, audit.single().outcome)
         assertNull(audit.single().origin)
+    }
+
+    @Test fun auditChecksThePreparedSourceAtCompletionForAllowedAndDeniedSteps() {
+        val source = URI("https://books.example.test/catalogue")
+        val origin = "https://books.example.test"
+        val destination = URI("https://other.example.test/next")
+        for (allowed in listOf(true, false)) for (visible in listOf(true, false)) {
+            val browser = Browser(source)
+            val guard = CompletableFuture<Boolean>()
+            val audit = mutableListOf<DriveAuditEvent>()
+            var current: String? = origin
+            browser.auditedOrigin = { current }
+            val runner = StepRunner(browser, { StepPermission.Allow }, { context ->
+                assertEquals(source, context.page)
+                CompletableFuture.completedFuture(object : GuardLease {
+                    override fun finish() = guard
+                    override fun cancel() = Unit
+                })
+            }, audit::add, Clock())
+            assertTrue(runner.giveBack())
+            val result = runner.run(listOf(DriveStep.Navigate(destination)))
+            assertFalse(result.isDone)
+            current = origin.takeIf { visible }
+            guard.complete(allowed)
+            val outcome = if (allowed) StepOutcome.APPLIED else StepOutcome.BLOCKED
+            assertEquals(outcome, result.get().single().outcome)
+            assertEquals(DriveAuditEvent(StepKind.NAVIGATE, "t1", current, outcome), audit.single())
+        }
     }
 
     @Test fun guardDenialAndPostcheckBothStopTheBatch() {
@@ -399,10 +429,12 @@ class StepRunnerTest {
             clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS)
             assertTrue(runner.decide(checkNotNull(runner.state.approval).id, ApprovalChoice.ALLOW_ONCE))
             assertTrue(held.toCompletableFuture().get(1, TimeUnit.SECONDS))
+            browser.auditedOrigin = { null }
             receipt.complete(true)
             clock.advance(15_000)
             assertEquals(listOf(StepOutcome.APPLIED), result.get(1, TimeUnit.SECONDS).map(StepResult::outcome))
             assertEquals(StepOutcome.APPLIED, audit.single().outcome)
+            assertNull(audit.single().origin)
             assertEquals(1, checks)
             assertEquals(0, canceled)
             assertEquals(DriveMode.YOU_ARE_DRIVING, runner.state.mode)

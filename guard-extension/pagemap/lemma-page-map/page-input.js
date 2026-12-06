@@ -80,6 +80,12 @@ const lemmaPageInput = (() => {
     return restore;
   }
 
+  function cancelOnEditorFocusOut(active, path) {
+    if (active.effect || !path.includes(active.item.node) && !active.item.frames.some(frame => path.includes(frame))) return;
+    active.beforeInput?.preventDefault();
+    active.editorRevoked = true;
+  }
+
   function fence(active, proof) {
     const owner = pagePrivacy.ownerDocument(active.item.node);
     const docs = [document];
@@ -115,10 +121,7 @@ const lemmaPageInput = (() => {
       if (event.type === 'focusout') {
         // A page can move focus inside beforeinput, even from a listener which
         // stops propagation. Cancel that very edit before Gecko mutates anything.
-        if (!active.effect && (path.includes(active.item.node) || active.item.frames.some(frame => path.includes(frame)))) {
-          active.beforeInput?.preventDefault();
-          active.editorRevoked = true;
-        }
+        cancelOnEditorFocusOut(active, path);
         return true;
       }
       if (active.beforeInput || path[0] !== active.item.node || doc !== owner ||
@@ -400,6 +403,7 @@ const lemmaPageInput = (() => {
     if (active.editorObserver) return;
     const invalidate = () => {
       if (preparation !== active || active.editorRevoked || active.effect || editorFocused(active)) return;
+      active.beforeInput?.preventDefault();
       active.editorRevoked = true;
       active.editorObserver.disconnect();
       notify?.({ event: 'editor-invalidated', ticket: active.ticket });
@@ -408,13 +412,15 @@ const lemmaPageInput = (() => {
       active.editorObserver.observe(root, { subtree: true, attributes: true, childList: true, characterData: true });
       const listen = { capture: true, signal: active.events.signal };
       root.addEventListener('focusin', invalidate, listen);
-      root.addEventListener('focusout', () => queueMicrotask(invalidate), listen);
+      root.addEventListener('focusout', event => {
+        // Focus transfers within one shadow root can be invisible to the window boundary.
+        if (active.beforeInput && event.isTrusted) cancelOnEditorFocusOut(active, event.composedPath());
+        queueMicrotask(invalidate);
+      }, listen);
     };
     active.editorObserver = new MutationObserver(invalidate);
-    observeFocus(pagePrivacy.ownerDocument(active.item.node));
-    for (const frame of active.item.frames) observeFocus(pagePrivacy.ownerDocument(frame));
-    for (let root = active.item.node.getRootNode(); root.host; root = root.host.getRootNode()) {
-      observeFocus(root);
+    for (const target of [active.item.node, ...active.item.frames]) {
+      for (let root = target.getRootNode(); root; root = root.host?.getRootNode()) observeFocus(root);
     }
   }
 
@@ -422,8 +428,8 @@ const lemmaPageInput = (() => {
     if (operation === 'input-origins') {
       const secrets = map.redactionSecrets();
       if (!secrets) return null;
-      return { source: Boolean(pagePrivacy.safeUrl(location.origin, null, secrets)),
-        destination: Boolean(options.destination && pagePrivacy.safeUrl(options.destination, null, secrets)) };
+      const source = Boolean(pagePrivacy.safeUrl(location.origin, null, secrets));
+      return { source, destination: Boolean(options.destination && pagePrivacy.safeUrl(options.destination, null, secrets)) };
     }
     if (operation === 'input-locate') {
       const item = map.currentTarget(options.ref, options.snapshot);

@@ -201,10 +201,16 @@ internal object Bf2DriveFixture {
             applied(DriveStep.Forward)
             check(snapshot().getString("title") == nextTitle)
             applied(DriveStep.Reload)
-            applied(DriveStep.OpenTab(inputPage))
+            applied(DriveStep.OpenTab(URI("$inputPage?shadow-editors")))
+            // The page stops beforeinput and switches between two controls inside one open shadow root.
+            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Science")) == listOf(StepOutcome.FAILED))
+            // An input on the original field would replace this status with "Unexpected edit".
+            check(target(snapshot(), "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
             // Restoring the original field's type in input cannot turn a revoked edit into success.
             check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Change input kind")) == listOf(StepOutcome.FAILED))
             check(target(snapshot(), "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
+            applied(DriveStep.Type(ref(snapshot(), "Replacement editor"), "Shelf A"))
+            check(target(snapshot(), "Replacement editor · 7 characters · 1 inputs", text = true).getString("role") == "text")
             val tabs = instrumentation.onUi(runner::tabs)
             val owner = tabs.single { !it.openedByChat }
             val chat = tabs.single { it.openedByChat }
@@ -217,18 +223,27 @@ internal object Bf2DriveFixture {
             fun auditedRead(): JSONObject = instrumentation.onUi {
                 DriveRuntimeFixture.auditedRead(browser) { audit.add(it) }
             }.get(10, TimeUnit.SECONDS).data
+            fun listedTitle() = instrumentation.onUi {
+                DriveRuntimeFixture.auditedTabs(browser, runner) { audit.add(it) }
+            }.get(10, TimeUnit.SECONDS).single().title
+            await("a readable untitled tab") { runCatching { listedTitle() }.getOrNull() == "127.0.0.1" }
             val publicHost = auditedRead()
             check(publicHost.getString("title").isEmpty() && publicHost.isNull("url"))
-            check(instrumentation.onUi { runner.tabs().single().title } == "127.0.0.1")
+            check(listedTitle() == "127.0.0.1")
             check(audit.last() == DriveAuditEvent(StepKind.READ_MAP, owner.id, ROOT, StepOutcome.APPLIED))
             applied(DriveStep.Click(ref(publicHost, "Hide fixture host")))
-            check(instrumentation.onUi { runner.tabs().single().title }.isEmpty())
+            check(audit.last() == DriveAuditEvent(StepKind.CLICK, owner.id, null, StepOutcome.APPLIED))
+            check(listedTitle().isEmpty())
             val privateHost = auditedRead()
             check(privateHost.isNull("url") && !privateHost.getBoolean("originVisible"))
-            check(instrumentation.onUi { runner.tabs().single().title }.isEmpty())
+            check(listedTitle().isEmpty())
             check(audit.last() == DriveAuditEvent(StepKind.READ_MAP, owner.id, null, StepOutcome.APPLIED))
             applied(DriveStep.Navigate(nextPage))
             check(audit.last() == DriveAuditEvent(StepKind.NAVIGATE, owner.id, null, StepOutcome.APPLIED))
+            await("the active tab's guarded title") { runCatching { listedTitle() }.getOrNull() == nextTitle }
+            instrumentation.onUi { runner.pause(PauseReason.TAKE_OVER) }
+            check(runCatching { listedTitle() }.isFailure)
+            check(instrumentation.onUi(runner::giveBack))
 
             // The same View.dispatch path used by a real pointer pauses an unfinished batch.
             val pending = instrumentation.onUi {

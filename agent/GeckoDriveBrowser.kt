@@ -40,7 +40,6 @@ class GeckoDriveBrowser(
 ) : DriveBrowser, AutoCloseable {
     private inner class Tab(val id: String, val chat: Boolean, val session: GeckoSession, val mapper: PageMapper) {
         var uri: URI? = null
-        var title = ""
         var navigation = 0L
         var location = 0L
         var loading = false
@@ -58,7 +57,10 @@ class GeckoDriveBrowser(
         val originalActive: String,
         val revision: Long,
         val input: JSONObject? = null,
-    ) : PreparedBrowserStep
+    ) : PreparedBrowserStep {
+        private val sourceProof = source.mapper.proofFor(context.displaySourceOrigin)
+        override val auditOrigin: String? get() = sourceProof?.origin
+    }
 
     private inner class Opening(val tab: Tab, val previous: Tab)
 
@@ -117,7 +119,6 @@ class GeckoDriveBrowser(
                 it.screenshot?.recycle()
                 throw IllegalStateException("The page changed while reading")
             }
-            tab.title = it.data.optString("title")
             it
         }
     }
@@ -164,12 +165,8 @@ class GeckoDriveBrowser(
         tab.mapper.input("locate", JSONObject().put("snapshot", target.snapshotId).put("ref", target.ref))
             .handle { answer, _ -> answer?.optJSONObject("data") }
 
-    override fun tabs(): List<DriveTab> = tabs.values.map { tab ->
-        val title = tab.title.ifEmpty {
-            tab.uri?.takeIf { it.driveOrigin() == tab.mapper.displayOrigin }?.host.orEmpty()
-        }
-        DriveTab(tab.id, title, tab.chat, tab.id == activeId)
-    }
+    /** Native inventory for tab limits and badges. A page label requires a guarded read. */
+    override fun tabs(): List<DriveTab> = tabs.values.map { DriveTab(it.id, "", it.chat, it.id == activeId) }
 
     override fun isAvailable(): Boolean =
         !closed && foreground() && tabs[activeId]?.session === view.session && view.isAttachedToWindow &&
@@ -557,7 +554,6 @@ class GeckoDriveBrowser(
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (tab.id == activeId) seatEpoch++
                 tab.navigation++
-                tab.title = ""
                 tab.loading = true
                 tab.loaded = false
                 tab.mapper.invalidateDocument()

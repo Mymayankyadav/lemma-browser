@@ -932,17 +932,42 @@ const lemmaPageMap = (() => {
     return new Promise((resolve, reject) => {
       let settled = false;
       let observedFrame;
+      let observer, frame;
+      let attempts = 0;
       const invalidate = () => finish([]);
       const mutations = new MutationObserver(invalidate);
-      const observer = new IntersectionObserver(finish, { threshold: 1, trackVisibility: true, delay: 100 });
-      const timeout = setTimeout(invalidate, 300);
-      const frame = requestAnimationFrame(time => {
-        observedFrame = time;
-        for (const node of frames.keys()) {
-          frames.set(node, { box: node.getBoundingClientRect(), face: presentation(node) });
-          observer.observe(node);
-        }
-      });
+      // Leave time for the map itself within the native port's 3 s deadline.
+      const timeout = setTimeout(invalidate, 1200);
+      function sample() {
+        attempts++;
+        frame = requestAnimationFrame(time => {
+          observedFrame = time;
+          observer = new IntersectionObserver(observed, { threshold: 1, trackVisibility: true, delay: 100 });
+          for (const [node, first] of frames) {
+            const box = node.getBoundingClientRect(), face = presentation(node);
+            if (first && (!sameBox(first.box, box) || first.face !== face)) return invalidate();
+            frames.set(node, { box, face });
+            observer.observe(node);
+          }
+        });
+      }
+      function sameBox(a, b) {
+        return a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom;
+      }
+      function observed(entries, source) {
+        if (settled || source !== observer) return;
+        if (mutations.takeRecords().length || !stable() || roots.some(root => root.getAnimations().length) ||
+            view !== JSON.stringify(viewport())) return invalidate();
+        // Rendering and delivery are separate tasks. Use the browser's actual
+        // observation time, and resample when another frame preceded delivery.
+        const current = document.timeline.currentTime;
+        const fresh = current !== null && entries.length && entries.every(entry =>
+          entry.time >= observedFrame && entry.time >= current);
+        if (fresh || attempts >= 8) return finish(fresh ? entries : []);
+        source.disconnect();
+        observer = null;
+        sample();
+      }
       function presentation(node) {
         const style = getComputedStyle(node);
         return [node.value ?? node.textContent, style.webkitTextFillColor, style.color, style.backgroundColor,
@@ -955,18 +980,16 @@ const lemmaPageMap = (() => {
         cancelAnimationFrame(frame);
         const changed = mutations.takeRecords().length;
         mutations.disconnect();
-        observer.disconnect();
+        observer?.disconnect();
         document.removeEventListener('scroll', invalidate, true);
         const faces = new Set();
-        if (!changed && stable() && roots.every(root => !root.getAnimations().length) &&
-            observedFrame === document.timeline.currentTime && view === JSON.stringify(viewport())) {
+        if (!changed) {
           for (const entry of entries) {
             const node = entry.target;
             const before = frames.get(node);
             const after = node.getBoundingClientRect();
             if (entry.isVisible === true && entry.intersectionRatio === 1 && node.isConnected && before?.face === presentation(node) &&
-                ['left', 'top', 'right', 'bottom'].every(edge =>
-                  before.box[edge] === entry.boundingClientRect[edge] && before.box[edge] === after[edge])) faces.add(node);
+                sameBox(before.box, entry.boundingClientRect) && sameBox(before.box, after)) faces.add(node);
           }
         }
         // Consume these witnesses synchronously in this one map snapshot. A
@@ -978,6 +1001,7 @@ const lemmaPageMap = (() => {
       }
       for (const root of roots) mutations.observe(root, { subtree: true, attributes: true, childList: true, characterData: true });
       document.addEventListener('scroll', invalidate, true);
+      sample();
     });
   }
 
