@@ -89,7 +89,7 @@ internal object Bf2HeldRequestFixture {
             })
             chrome = DriveChrome(activity, LemmaTokens.warmPaper, clock, { runner.pause(PauseReason.TAKE_OVER) },
                 { runner.giveBack() }, { runner.stop() }, { id, choice -> runner.decide(id, choice) },
-                browser::crop, browser::locate, runner::pause, browser::locateForDisplay)
+                browser::crop, browser::locate, runner::pause, browser::locateForDisplay, { browser.refreshApproval(runner, it) })
             chrome.setBrowserView(gecko)
             activity.setContentView(chrome)
             browser.openOwnerPage(input)
@@ -141,6 +141,11 @@ internal object Bf2HeldRequestFixture {
                 chrome.findViewsWithText(views, value, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
                 views.any { it.contentDescription == value }
             }
+            fun hasCrop(label: String) = instrumentation.onUi {
+                val views = arrayListOf<View>()
+                chrome.findViewsWithText(views, "Preview of $label", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                views.filterIsInstance<ImageView>().singleOrNull()?.let { it.isShown && it.drawable != null } == true
+            }
 
             check(fixtureRequest("hold-confirmation", "POST") == "holding")
             val allowed = click("Send approved fixture")
@@ -150,12 +155,12 @@ internal object Bf2HeldRequestFixture {
                 PreviewField("quantity", "2", false, PreviewValueType.JSON_NUMBER),
             ))
             check(fieldDescription("quantity, 2, JSON number"))
-            await("the cropped preview on the real approval sheet") {
-                instrumentation.onUi {
-                    val views = arrayListOf<View>()
-                    chrome.findViewsWithText(views, "Preview of Send approved fixture", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
-                    views.filterIsInstance<ImageView>().singleOrNull()?.let { it.isShown && it.drawable != null } == true
-                }
+            await("the cropped preview on the real approval sheet") { hasCrop("Send approved fixture") }
+            for (palette in listOf(LemmaTokens.warmGraphite, LemmaTokens.warmPaper)) {
+                instrumentation.onUi { chrome.setPalette(palette) }
+                await("the freshly screened approval after changing the palette") { hasCrop("Send approved fixture") }
+                check(instrumentation.onUi { runner.state.approval === allowedRequest })
+                check(fieldDescription("quantity, 2, JSON number") && observe().isEmpty())
             }
             check(observe().isEmpty())
             val numberSent = """allow {"item":"lab book","quantity":2}""" + "\nconfirmation"

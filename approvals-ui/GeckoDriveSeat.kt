@@ -98,7 +98,7 @@ class GeckoDriveSeat(
     val view = DriveChrome(activity, theme, scheduler, { runner.pause(PauseReason.TAKE_OVER) }, {
         runner.giveBack()
     }, { runner.stop() }, { id, choice -> runner.decide(id, choice) }, browser::crop, browser::locate, { runner.pause(it) },
-        browser::locateForDisplay)
+        browser::locateForDisplay, { browser.refreshApproval(runner, it) })
 
     init {
         runner = StepRunner(browser, policy, guard, audit, scheduler, ::display, { view.showBlocked() })

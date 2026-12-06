@@ -98,7 +98,7 @@ internal object Bf2DriveFixture {
             })
             chrome = DriveChrome(activity, palette, scheduler, { runner.pause(PauseReason.TAKE_OVER) },
                 { runner.giveBack() }, { runner.stop() }, { id, choice -> runner.decide(id, choice) },
-                browser::crop, browser::locate, runner::pause, browser::locateForDisplay)
+                browser::crop, browser::locate, runner::pause, browser::locateForDisplay, { browser.refreshApproval(runner, it) })
             toolbar = Button(activity).apply {
                 text = "Fixture toolbar"
                 isFocusableInTouchMode = true

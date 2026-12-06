@@ -25,6 +25,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.agent.ApprovalChoice
+import org.lemma.browser.agent.ApprovalPreview
 import org.lemma.browser.agent.DriveApproval
 import org.lemma.browser.agent.DriveHandOff
 import org.lemma.browser.agent.DriveGeckoView
@@ -55,6 +56,7 @@ class DriveChrome(
     private val locate: (StepTarget) -> CompletableFuture<RectF?>,
     private val ownerInput: (PauseReason) -> Unit = {},
     private val locateForDisplay: (StepTarget) -> CompletableFuture<RectF?> = { CompletableFuture.completedFuture(null) },
+    private val refreshApproval: (DriveApproval) -> CompletableFuture<ApprovalPreview?> = { CompletableFuture.completedFuture(null) },
 ) : FrameLayout(context) {
     private val column = stack()
     private val page = FrameLayout(context)
@@ -75,6 +77,7 @@ class DriveChrome(
     private val toastLayer = FrameLayout(context).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
     private val highlight = Highlight(context)
     private var sheet: FrameLayout? = null
+    private var shownApprovalId: Long? = null
     private var ticker: AutoCloseable? = null
     private var toastTimer: AutoCloseable? = null
     private var setup: Pair<DriveSetupRequest, (DriveSetupSelection) -> Boolean>? = null
@@ -229,6 +232,7 @@ class DriveChrome(
     private fun render() {
         val version = ++rev
         ticker?.close()
+        ticker = null
         clearSheet()
         band.removeAllViews()
         handOff.removeAllViews()
@@ -251,8 +255,9 @@ class DriveChrome(
             showBand()
         }
         val approval = state.approval
+        if (approval == null) shownApprovalId = null
         when {
-            approval != null -> showApproval(approval, version)
+            approval != null -> renderApproval(approval, version)
             setup != null -> {
                 val (request, start) = checkNotNull(setup)
                 val panel = createDriveSetup(request) { selection ->
@@ -264,7 +269,7 @@ class DriveChrome(
                 modal(panel, "Let $client drive")
             }
         }
-        if (visible) tick(version)
+        if (visible && ticker == null) tick(version)
     }
 
     private fun showBand() {
@@ -408,25 +413,52 @@ class DriveChrome(
         }
     }
 
-    private fun showApproval(approval: DriveApproval, version: Long) {
-        val target = approval.target
-        val header = panel().apply {
-            setPadding(paddingLeft, paddingTop, paddingRight, 0)
-            addView(horizontal().apply {
-                gravity = Gravity.CENTER_VERTICAL
-                addView(label("$client wants to", LemmaTokens.Type.caption, palette.trustAi, bold = true),
-                    LinearLayout.LayoutParams(0, WRAP, 1f))
-                addView(button("Stop", "Stop $client's drive session", danger = true) {
-                    if (rev == version) stop()
-                }.apply {
-                    setOnTouchListener { view, event ->
-                        if (event.actionMasked == MotionEvent.ACTION_DOWN) view.performClick()
-                        true
-                    }
-                    setOnKeyListener { view, _, event -> isActivationKey(event) && view.performClick() }
-                })
-            })
+    private fun renderApproval(approval: DriveApproval, version: Long) {
+        if (shownApprovalId != approval.id) {
+            shownApprovalId = approval.id
+            showApproval(approval, version)
+            return
         }
+        val pending = panel().apply {
+            addView(label("Checking the preview", LemmaTokens.Type.supporting, palette.textSecondary))
+        }
+        modal(pending, "Approve a step", approvalHeader(version))
+        refreshApproval(approval).whenComplete { preview, error ->
+            scheduler.dispatch {
+                val bitmap = preview?.bitmap
+                if (rev == version && state.approval === approval && preview != null && error == null &&
+                    (approval.target?.requestMethod == null || bitmap != null)
+                ) {
+                    clearSheet()
+                    showApproval(approval, version, bitmap)
+                    ticker?.close()
+                    tick(version)
+                } else bitmap?.recycle()
+            }
+        }
+    }
+
+    private fun approvalHeader(version: Long): LinearLayout = panel().apply {
+        setPadding(paddingLeft, paddingTop, paddingRight, 0)
+        addView(horizontal().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(label("$client wants to", LemmaTokens.Type.caption, palette.trustAi, bold = true),
+                LinearLayout.LayoutParams(0, WRAP, 1f))
+            addView(button("Stop", "Stop $client's drive session", danger = true) {
+                if (rev == version) stop()
+            }.apply {
+                setOnTouchListener { view, event ->
+                    if (event.actionMasked == MotionEvent.ACTION_DOWN) view.performClick()
+                    true
+                }
+                setOnKeyListener { view, _, event -> isActivationKey(event) && view.performClick() }
+            })
+        })
+    }
+
+    private fun showApproval(approval: DriveApproval, version: Long, screenedCrop: Bitmap? = null) {
+        val target = approval.target
+        val header = approvalHeader(version)
         val content = stack().apply { setPadding(dp(16), 0, dp(16), dp(20)) }
         content.addView(heading(actionName(approval.kind, target)))
         content.addView(label(approval.displayAddress ?: "Address hidden", LemmaTokens.Type.caption, palette.textSecondary, mono = true))
@@ -438,7 +470,10 @@ class DriveChrome(
         cropReady = target == null
         if (target != null) {
             content.addView(image, LinearLayout.LayoutParams(MATCH, dp(84)).apply { topMargin = dp(8) })
-            crop(target).whenComplete { bitmap, _ ->
+            val preview: CompletableFuture<Bitmap?> = if (screenedCrop != null) {
+                CompletableFuture.completedFuture(screenedCrop)
+            } else crop(target)
+            preview.whenComplete { bitmap, _ ->
                 scheduler.dispatch {
                     if (rev != version) {
                         bitmap?.recycle()
@@ -468,14 +503,17 @@ class DriveChrome(
             else -> Unit
         }
         if (task.isNotBlank()) fieldRow(content, "Your task", task)
+        fun choose(choice: ApprovalChoice) {
+            if (rev == version && state.approval === approval) decide(approval.id, choice)
+        }
         val choices = horizontal()
-        val block = button("Block", "Block this step", press = { decide(approval.id, ApprovalChoice.BLOCK) }).apply {
+        val block = button("Block", "Block this step", press = { choose(ApprovalChoice.BLOCK) }).apply {
             isEnabled = false
         }
         blockChoice = block
         choices.addView(block, LinearLayout.LayoutParams(0, WRAP, 1f))
         val allow = button("Allow once", "Allow this step once", primary = true) {
-            decide(approval.id, ApprovalChoice.ALLOW_ONCE)
+            choose(ApprovalChoice.ALLOW_ONCE)
         }.apply { isEnabled = false }
         choices.addView(allow, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(8) })
         content.addView(choices, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
@@ -485,7 +523,7 @@ class DriveChrome(
             val action = if (sites.size == 1) "Allow on this site for this session" else "Allow on these sites for this session"
             val description = "$action, ${sites.joinToString(", ")}"
             button(action, description) {
-                decide(approval.id, ApprovalChoice.ALLOW_FOR_SESSION)
+                choose(ApprovalChoice.ALLOW_FOR_SESSION)
             }.apply { isEnabled = false }.also { footer.addView(it, LinearLayout.LayoutParams(0, WRAP, 1f)) }
         } else null
         if (approval.allowForSession) {

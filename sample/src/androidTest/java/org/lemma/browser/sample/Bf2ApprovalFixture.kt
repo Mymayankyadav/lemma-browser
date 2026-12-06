@@ -28,18 +28,22 @@ internal object Bf2ApprovalFixture {
             var stops = 0
             var targetBounds = RectF(70f, 95f, 260f, 150f)
             var captionPublic = true
+            var freshApproval = CompletableFuture.completedFuture<ApprovalPreview?>(null)
+            var previewRequests = 0
+            fun previewBitmap() = Bitmap.createBitmap(128, 48, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(palette.statusSuccess.toInt())
+            }
             val chrome = DriveChrome(activity, palette, clock, {}, {}, { stops++ }, { id, choice ->
                 check(id == 17L)
                 decisions.add(choice)
                 true
             }, { target ->
                 check(target.name == "Add to cart")
-                CompletableFuture.completedFuture(Bitmap.createBitmap(128, 48, Bitmap.Config.ARGB_8888).apply {
-                    eraseColor(palette.statusSuccess.toInt())
-                })
+                previewRequests++
+                CompletableFuture.completedFuture(previewBitmap())
             }, { CompletableFuture.completedFuture(targetBounds) }, locateForDisplay = {
                 CompletableFuture.completedFuture(targetBounds.takeIf { captionPublic })
-            })
+            }, refreshApproval = { freshApproval })
             val page = View(activity).apply { setBackgroundColor(palette.surfacePage.toInt()) }
             chrome.setBrowserView(page)
             activity.setContentView(chrome)
@@ -50,7 +54,7 @@ internal object Bf2ApprovalFixture {
             val destination = URI("https://destination.fixture.invalid:8443/cart")
             val target = StepTarget(ref, "button", "Add to cart", "submit", false, destination, "post",
                 listOf(PreviewField("quantity", "2", false), PreviewField("session", "••••", true)),
-                true, TargetRect(70f, 95f, 260f, 150f))
+                true, TargetRect(70f, 95f, 260f, 150f), requestMethod = "POST")
             val approval = DriveApproval(17, StepKind.CLICK, target.copy(destination = null), destination.toString(),
                 allowForSession = true, shownAt = 0, expiresAt = 120_000, sessionOrigins = listOf(origin.toString()))
 
@@ -110,11 +114,49 @@ internal object Bf2ApprovalFixture {
             block.performClick()
             check(decisions == listOf(ApprovalChoice.ALLOW_ONCE, ApprovalChoice.BLOCK))
 
+            val alternate = if (dark) LemmaTokens.warmPaper else LemmaTokens.warmGraphite
+            freshApproval = CompletableFuture()
+            chrome.setPalette(alternate)
+            screenshotHas(chrome, alternate.surfaceOverlay, alternate.statusDangerMenu)
+            check(chrome.text("Checking the preview") != null && chrome.text("Tap Add to cart") == null)
+            check(chrome.accessible("quantity, 2") == null && chrome.accessible("Preview of Add to cart") == null)
+            check(previewRequests == 1 && approvalStop(chrome).createAccessibilityNodeInfo().isVisibleToUser)
+            allow.performClick()
+            block.performClick()
+            allowSite.performClick()
+            check(decisions == listOf(ApprovalChoice.ALLOW_ONCE, ApprovalChoice.BLOCK))
+            freshApproval.complete(ApprovalPreview(previewBitmap()))
+            screenshotHas(chrome, alternate.surfaceOverlay, palette.statusSuccess, alternate.actionBg)
+            check(chrome.accessible("quantity, 2") != null && chrome.control("Allow this step once").isEnabled)
+            check(previewRequests == 1)
+
+            val superseded = CompletableFuture<ApprovalPreview?>()
+            freshApproval = superseded
+            chrome.setPalette(palette)
+            freshApproval = CompletableFuture()
+            chrome.setPalette(palette)
+            val obsoleteBitmap = previewBitmap()
+            superseded.complete(ApprovalPreview(obsoleteBitmap))
+            check(obsoleteBitmap.isRecycled && chrome.accessible("quantity, 2") == null)
+            freshApproval.complete(ApprovalPreview(null))
+            val invalid = screenshotHas(chrome, palette.surfaceOverlay, palette.statusDangerMenu)
+            check(invalid.none { it == palette.statusSuccess.toInt() })
+            check(chrome.text("Tap Add to cart") == null && chrome.text(destination.toString()) == null)
+            check(chrome.accessible("quantity, 2") == null && chrome.accessible("Preview of Add to cart") == null)
+            check(chrome.accessible("Allow this step once") == null && previewRequests == 1)
+            check(approvalStop(chrome).createAccessibilityNodeInfo().isVisibleToUser)
+
             val compactApproval = approval.copy(
                 target = checkNotNull(approval.target).copy(fields = List(30) { PreviewField("Item ${it + 1}", "Fixture", false) }),
                 shownAt = clock.nowMillis(), expiresAt = clock.nowMillis() + StepRunner.APPROVAL_TIMEOUT_MS,
             )
+            freshApproval = CompletableFuture()
             chrome.update(DriveState(DriveMode.WAITING_FOR_YOU, approval = compactApproval), "Claude", task, sessionEnd)
+            screenshotHas(chrome, palette.surfaceOverlay, palette.statusDangerMenu)
+            check(clock.nowMillis() == compactApproval.shownAt && chrome.accessible("Allow this step once") == null)
+            check(approvalStop(chrome).performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+            check(stops == 2 && decisions == listOf(ApprovalChoice.ALLOW_ONCE, ApprovalChoice.BLOCK) && !freshApproval.isDone)
+            freshApproval.complete(ApprovalPreview(previewBitmap()))
             screenshotHas(chrome, palette.surfaceOverlay, palette.statusDangerMenu, widthDp = 320, heightDp = 420)
             val compactStop = approvalStop(chrome)
             val stopPosition = IntArray(2).also(compactStop::getLocationOnScreen)

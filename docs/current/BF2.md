@@ -88,6 +88,14 @@ checks. Terminal cancellation preserves the bound receipt channel and delays
 only the outcome/audit until an already confirmed write can be accounted for,
 while input and redirect authority are revoked immediately.
 
+Round 7 closes permanently clipped ordinary-text and SVG-cover visibility gaps,
+unions overlapping exact credentials before replacement, and requires live
+proof for list-marker paint in full captures and crops. Palette changes rebuild
+an approval through a distinct bounded check; the native result publishes the
+held caption, fields and verified bitmap together. Superseded or expired checks
+cannot restore cached content or cancel a newer current offer. Pending sheets
+retain immediate Stop, and detached decisions cannot reach the runner.
+
 ## Every member's Done and evidence
 
 ### B12 · Page maps and redaction
@@ -111,7 +119,7 @@ B12 classification work remains outside scope. [Member evidence](B12.md).
 | Trusted click, type, select, check, scroll and download | The native fixture checks each step's actual effect, trusted event counts, duplicate-labelled choices, both scroll directions and downloaded bytes. Firefox verifies ordinary text/search/textarea/frame/shadow edits and site veto. |
 | Refuse sensitive input | Native and isolated one-use proofs plus the browser-owned final guard enforce the exact editor boundary. `NativeEditorProofTest`, the original `GeckoEditorTest.test_reenabled_editor_after_nested_reopens_receives_no_native_input`, the new pre-dispatch reset case and the API 35 reset cases check refusal, unchanged values/selections and zero page input events. Earlier OTP, password, focus, form and lifecycle cases remain. |
 | Pause on touch U5, key, keyboard, leaving, locking and picture-in-picture | `DriveGeckoView`, owner chrome dispatch and `StepRunner` revoke the active batch. `ownerTouchPausesBeforeTheNextStepAndIsAudited` checks U5. JVM cases cover every listed pause reason; API 35 directly exercises touch, key and Stop. |
-| Session state and up to eight tabs | The typed state machine, guard ordering, terminal Stop and eight-tab limit are covered by `StepRunnerTest` and the native fixture. |
+| Session state and up to eight tabs | `StepRunnerTest` covers the typed state machine, guard ordering and terminal Stop; `rejectsNinthTabAndRequiresNativeOwnerResumeAfterStop` checks the eight-tab limit. API 35 checks ordinary tab ownership, open/switch/close and interrupted-open recovery. |
 
 The sensitive-input handoff waits for the network post-check, uses a generic
 label and screened origin, and audits before publishing the result.
@@ -125,7 +133,7 @@ label and screened origin, and audits before publishing the result.
 | Approval sheet with element crop and exact fields | `testBf2HeldGeckoRequestApprovals` checks a visible real crop, assembled form fields and distinct JSON scalar types. Listener and JVM fixtures check exact release, masking, consent and audit provenance. |
 | 400 ms tap guard and two-minute Block timeout | JVM and theme fixtures check 399/400 ms and both buttons. The held-request fixture checks that Block/expiry leave the request unsent and record Block. |
 | Your-turn prompt and highlight | Both themes check the prompt and return controls; the native fixture checks the target outline near the bottom of a Gecko viewport. A full-page target retains a usable card. |
-| LemmaTokens, mockups 03–06, both themes and TalkBack | Native rendered-view screenshot fixtures inspect token colors, type and accessibility nodes. The editable setup task, presets, durations, approval ring, masked fields, crop and badge labels are covered. |
+| LemmaTokens, mockups 03–06, both themes and TalkBack | `DriveChrome` and `DriveSetup` use `LemmaTokens` colors and typography. Rendered-view fixtures assert token-color pixels, text presence and accessibility labels/actions; they do not assert font metrics or run the TalkBack service. The editable setup task, presets, durations, approval ring, masked fields, crop and badge labels are covered. |
 
 The existing receipt/post-check tests retain delivered POST and approved GET
 outcomes across delayed bodies, redirects and pending or denied post-checks.
@@ -138,6 +146,7 @@ Local baseline and implementation checks:
 - `node --test --test-concurrency=1 tests/drive/owned-request.test.mjs tests/drive/privacy.test.mjs scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs spikes/b4/test/guard.test.mjs`: 55 passed.
 - `node --test --test-name-pattern='a tab input lease' tests/drive/page-input.test.mjs`: 1 passed.
 - `java ../control/RunFixtureHost.java`: the Java 21 source launcher compiled the three existing fixture-server classes and ran `FixtureServerTest` with the same two resource roots as `testing/build.gradle`; the host regression passed. This is a direct Java run, not a Gradle result.
+- Round-7 focused checks: all 25 owned-request listener tests and all 8 privacy helper tests pass.
 - JavaScript syntax checks on extension and fixture scripts, Python syntax, and inline HTML-fixture script syntax passed during implementation.
 - Local scope-gate evaluation passes with no failures or warnings. `git diff --check` passes. No protected path or dependency change.
 
@@ -152,7 +161,7 @@ Suites unavailable in this workspace:
 | Full Chromium map and input suites | The installed launch wrapper points at a missing Chromium executable; the focused launch exits before assertions. No browser download is attempted on the nearly full disk. |
 | Firefox 145.0.2 editor suite, including the named hand-off regression | Firefox and geckodriver are absent. The harness preserves the original assertions and packages the actual actor and schema; no local pass is claimed. The same in-flight document-lifecycle cases are also in the native API 35 fixture. |
 | Strict Gradle JVM tests, lint, AAR/APK builds and Android test compilation | No Gradle distribution/cache, full JDK toolchain or Android SDK is installed. The wrapper would require unavailable downloads on the nearly full disk. `pr-gate` builds, compiles the instrumentation, runs JVM/fixture checks and lint. The fixture-server main was also run directly as recorded above. |
-| API 35 trusted input, both theme screenshots and TalkBack | Device tests not runnable here (no KVM). The existing `full-e2e` fixture runner includes these tests. |
+| API 35 trusted input, both theme screenshots and TalkBack label/action checks | Device tests not runnable here (no KVM). The existing `full-e2e` fixture runner includes these tests; accessibility coverage uses Android node/action APIs. |
 | Arm64 release and APK budget | Android build dependencies are unavailable; the existing `full-e2e` APK-size job owns this check. |
 
 Control and the current BUILDER protocol explicitly allow these environment
@@ -191,7 +200,7 @@ It found five H3 findings. All five are fixed with regressions:
 | Finding | Correction and regression |
 | --- | --- |
 | Guarded read and tab-list source becomes private during the post-check | Private snapshot credential seal, fresh exact-document validation after the guard, rejected stale maps/screenshots and null blocked-read audit. `GeckoEditorTest.test_read_publication_requires_the_same_credential_set_and_live_document` covers changed values and preserved-root replacement. `testBf2TrustedStepsAndOwnerPause` adds delayed stable/changed map and tab cases, including bitmap recycling and a newly private echo with a still-public host. |
-| Held fields become known credentials while the sheet waits | Retained exact request/document hold, a bounded final screen at Allow and immediate fail-closed network decision. Three new listener tests cover late credentials, source proof ordering and missing/mismatched/expired/canceled screens. `release screens the live document after preview and only the unchanged write reaches the server` covers silent value/classification changes, document replacement and the ordinary receipt. `releaseSourceVisibilityControlsAuditAndRememberedConsent` checks native audit and consent. |
+| Held fields become known credentials while the sheet waits | Retained exact request/document hold, a bounded final screen at Allow and immediate fail-closed network decision. Three new listener tests cover late credentials, source proof ordering and missing/mismatched/expired/canceled screens. `held preview, palette redisplay and release reject reclassified captions, crop pixels and fields` covers silent value/classification changes, document replacement and the ordinary receipt. `releaseSourceVisibilityControlsAuditAndRememberedConsent` checks native audit and consent. |
 | Invisible iframe text enters maps and names | Verify the embedding frame's composition as well as local glyph contrast. `framed captions require visible embedding paint throughout a nested frame chain` checks both scopes and referenced names, filters/occlusion, actual pixels and visible-frame controls. |
 | Skipped-content box paints outside screenshot masks | Retain the element's outer painted box while skipping its unpainted contents. `screenshots mask a private skipped element's painted shell without traversing its contents` checks the exported private-shell pixels and skipped generated content. |
 | Outset border image escapes screenshot and crop covers | Treat outset border ink as unbounded, and remove it before crop proof. `border image outsets cannot carry private pixels into a screenshot or approval crop` checks actual pixels, restored styles and refusal when an author override prevents sanitization. |
@@ -205,7 +214,7 @@ This round found six blockers. All six are corrected with regressions:
 | Finding | Correction and regression |
 | --- | --- |
 | H4: Android fixture references an internal class in another module | Use public `StepKind.READ_MAP` in the four delayed map/tab regression cases. The instrumentation compilation gate checks the module boundary; local Android compilation remains unavailable. |
-| H3: held sheet republishes a newly private target caption and crop | `held previews require a crop proof and release requires the same proof` and `onlyTheBoundCropCanOpenAHeldApprovalAndTheCaptionIsNotRepublishedOnAllow` check listener/native binding. `held preview and release reject reclassified captions, crop pixels and fields` checks real browser requests; API 35 adds a no-sheet/no-write late-caption case with ordinary receipt controls. |
+| H3: held sheet republishes a newly private target caption and crop | `held previews require a crop proof and release requires the same proof` and `onlyTheBoundCropCanOpenAHeldApprovalAndTheCaptionIsNotRepublishedOnAllow` check listener/native binding. `held preview, palette redisplay and release reject reclassified captions, crop pixels and fields` checks real browser requests; API 35 adds a no-sheet/no-write late-caption case with ordinary receipt controls. |
 | H3: top-layer paint escapes ancestor-pruned map and capture walks | Independent bounded checks through hidden ancestry, author shadow trees and frame documents. `private top-layer paint through pruned ancestors refuses screenshots and crops` and `a top-layer cover prevents covered captions and derived names from being published` inspect pixels, maps/names, pending removal and capture invalidation. |
 | H3: selection shadow escapes screenshot covers | `selected text and custom highlights cannot carry private paint into an approval crop` checks actual private ink, refusal and recovered ordinary capture. Safe selected native-editor maps remain available for the unchanged nested-editor report; captures refuse their unproved selection paint. |
 | H3: grouped representation of a known OTP/PIN escapes screening | Four executable tests in `tests/drive/privacy.test.mjs` cover spaces, Unicode dashes, numeric compatibility glyphs, overlaps, decoded URLs and ordinary controls. `known grouped codes are masked in maps, capture, typing and form previews` covers both map scopes, names, screenshot masks, autocomplete metadata, Type and form fields; the held-field fixture also covers a grouped value. |
@@ -238,7 +247,22 @@ reported blockers are corrected with regressions:
 | H3: overflow-visible SVG paint escapes an outer SVG cover | Check outer SVG clipping before crop intersection; temporarily apply and prove clipping for crops. `private SVG descendants outside the viewport are excluded from full capture and crops` checks actual overflow pixels, full refusal, ordinary clipped output, restoration and author-override refusal. |
 | H4: shadow-root checkbox/select effects are reported as failed | Observe trusted non-composed changes at the exact verified root/node. `GeckoEditorTest.test_shadow_check_and_select_record_trusted_noncomposed_change` checks synthetic refusal and trusted effects. API 35 checks Applied Check/Select audits and the exact `Shadow changes 1/1 · checked · Green` report. |
 
-A seventh fresh reviewer will review the complete corrected diff before Ready.
+Round 7: another fresh GPT-6.2 Sol Max lead and two new independent helpers
+reviewed the 59-file diff at `4cc23aa1a79b4a8ab397a45757f84a5fad685b6a`.
+Both helpers completed their reports. An automated safety check again rejected
+the lead's final response with "possible cybersecurity risk" after its concrete
+checkpoints. This is not a clean final review. All five reported H3 findings
+are corrected with regressions:
+
+| Finding | Correction and regression |
+| --- | --- |
+| Ordinary text exports a permanently root-clipped suffix | Require full ordinary-text reachability along an unscrollable root axis while retaining Control's fixed-box intersection case. `ordinary text partially clipped by the root stays out of maps and referenced names` checks actual pixels, both scopes, names and scroll-enabled recovery. |
+| Opaque SVG graphics can hide a supposedly visible caption | Include SVG descendant fill/stroke, marker and instanced paint in the backdrop proof. `SVG text and referenced names require visible glyph fill` adds front rectangle, path and stroked-line covers, actual pixels and restored text/name controls. |
+| Normal custom counter markers escape screenshot proof | Temporarily suppress list markers and verify the computed result for full captures and crops. `list marker paint needs a live capture proof even with normal content` covers named counters, decimal ordinals, supported `symbols()`, generated list items, author overrides and restored ordinary output. |
+| Exact-only overlapping credentials leave private fragments | Union all original exact spans before replacing them. `overlapping exact credentials are fully masked in either discovery order` and `overlapping exact credentials are masked in map titles and attribute names` cover both discovery orders, real consumers and public controls. |
+| Palette changes redisplay a stale held-approval presentation | Distinct bounded checks bind each rebuild to the exact held request and crop; the native result includes the verified bitmap before caption/fields mount. Two listener cases, the live held-preview/release browser case, `heldApprovalRedisplayPreservesTheOriginalOfferOnlyWithFreshProof`, `supersededApprovalProofsCannotReopenOrCancelTheCurrentOffer` and `aPositiveApprovalProofAtItsDeadlineCannotRestoreTheOffer` cover changed data, supersession and deadlines. Both themes check pending Stop, detached buttons and withheld content; API 35 retains the same valid request across both palettes and confirms its write. |
+
+An eighth fresh reviewer will review the complete corrected diff before Ready.
 
 ## Known gaps (Harden)
 
@@ -266,5 +290,12 @@ the two paths separately; this remains for Harden. The evidence table above now
 distinguishes JVM lifecycle-reason coverage from directly exercised API 35
 touch, key and Stop cases.
 
-Nothing left in the bundle's implementation. The next fresh review and final
-local test accounting are required before Ready.
+Round 7 added two nonblocking notes: ordinary search fields expose a filled
+state while omitting the displayed value shown in the plan's example; hardware
+Tab from an underlying Gecko/toolbar focus can pause and close the approval
+before focus moves into the modal. The existing map/type and both-theme
+accessibility-action fixtures cover their respective ordinary controls. These
+conservative edge cases remain for Harden.
+
+Remaining before Ready: complete the eighth fresh review and record final
+local test results.
