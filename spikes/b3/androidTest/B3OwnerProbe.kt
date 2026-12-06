@@ -149,7 +149,7 @@ internal class B3OwnerProbe private constructor(
     private var port: WebExtension.Port? = null
     private var pageUrl: String? = null
     private var sequence = 0
-    private var preparation: JSONObject? = null
+    private val preparation = B3ProbePreparation<JSONObject>()
     private var onProbeReply: ((JSONObject) -> Unit)? = null
     private var eventSeen = false
     private var editorAuthorized = false
@@ -277,7 +277,7 @@ internal class B3OwnerProbe private constructor(
         val data = message as? JSONObject ?: return
         if (port !== this.port || data.optInt("request") != sequence) return
         when (data.optString("kind")) {
-            "ready", "refused" -> preparation = data
+            "ready", "refused" -> preparation.reply = data
             "validated", "invalidated", "editor-checked", "result" -> onProbeReply?.invoke(data)
             "observed" -> eventSeen = true
             "editor-invalidated" -> editorAuthorized = false
@@ -322,16 +322,47 @@ internal class B3OwnerProbe private constructor(
     private fun prepare(command: Command): Prepared {
         val active = instrumentation.onUi {
             eventSeen = false
-            preparation = null
+            preparation.reply = null
             editorAuthorized = false
             val active = checkNotNull(port) { "The measurement page is not open" }
-            active.postMessage(JSONObject().put("request", ++sequence)
-                .put("action", command.action.name.lowercase()).put("selector", command.selector).put("option", command.option))
+            requestGeometry(active, command)
             active
         }
-        val prepared = await("geometry from the measurement page") { preparation }
-        if (prepared.getString("kind") != "ready") throw MeasurementRefused(prepared.getString("reason"))
-        return Prepared(active, await("current target in the owned view") { resolve(active, prepared) })
+        await("geometry from the measurement page") { preparation.reply }
+        var lastSnapshot: JSONObject? = null
+        val local = try {
+            await("current target in the owned view") {
+                // The loopback viewport can change after the first reply while Gecko processes an IME resize.
+                val requestFresh = if (site == Site.FIXTURE && viewReady(active)) {
+                    { requestGeometry(active, command) }
+                } else null
+                preparation.poll(requestFresh) { snapshot ->
+                    if (snapshot.getString("kind") != "ready") throw MeasurementRefused(snapshot.getString("reason"))
+                    lastSnapshot = snapshot
+                    resolve(active, snapshot)
+                }
+            }
+        } catch (failure: ExecutionException) {
+            // onUi runs the poll in a FutureTask. Preserve the refusal expected by verifyRefused.
+            throw (failure.cause as? MeasurementRefused ?: failure)
+        } catch (timeout: TimeoutException) {
+            if (site != Site.FIXTURE) throw timeout
+            val diagnostic = instrumentation.onUi {
+                val bounds = RectF().also(session::getClientBounds)
+                val originMatches = lastSnapshot?.let {
+                    session.matchesDocumentScroll(PointF(it.getDouble("pageLeft").toFloat(), it.getDouble("pageTop").toFloat()))
+                }
+                "reply=$lastSnapshot, client=$bounds, originMatches=$originMatches, " +
+                    "viewReady=${viewReady(active)}, view=${view.width}x${view.height}"
+            }
+            throw TimeoutException("${timeout.message} for ${command.selector} ($diagnostic)").apply { initCause(timeout) }
+        }
+        return Prepared(active, local)
+    }
+
+    private fun requestGeometry(active: WebExtension.Port, command: Command) {
+        active.postMessage(JSONObject().put("request", ++sequence)
+            .put("action", command.action.name.lowercase()).put("selector", command.selector).put("option", command.option))
     }
 
     private fun measure(command: Command, afterGesture: ((Gesture) -> Unit)? = null): Observation {
