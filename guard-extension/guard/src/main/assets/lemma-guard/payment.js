@@ -98,6 +98,14 @@
     return fields?.length === 1 && schemes.has(fields[0].slice(7).toLowerCase());
   }
 
+  function absolutePaymentHref(raw) {
+    try {
+      return new URL(raw).href;
+    } catch {
+      return null;
+    }
+  }
+
   function gatewayUrl(raw, base) {
     try {
       const url = new URL(raw, base);
@@ -124,6 +132,13 @@
     return [...new Set(values)];
   }
 
+  function hasTextFill(style) {
+    const fill = style.webkitTextFillColor;
+    const color = fill && fill !== 'currentcolor' ? fill : style.color;
+    // CSSOM serializes transparent sRGB as rgba() and uses slash alpha for newer colors.
+    return !/^transparent$|^rgba\([^)]*,\s*0(?:\.0+)?\)$|\/\s*0(?:\.0+)?%?\)$/.test(color);
+  }
+
   function renderedLines(root) {
     const owner = root.ownerDocument;
     const walker = owner.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -132,8 +147,9 @@
     let previousBlock;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
-      if (!parent || !node.data.trim() || !opaque(parent) ||
-          ['hidden', 'collapse'].includes(getComputedStyle(parent).visibility)) continue;
+      if (!parent || !node.data.trim() || !opaque(parent)) continue;
+      const style = getComputedStyle(parent);
+      if (['hidden', 'collapse'].includes(style.visibility) || !hasTextFill(style)) continue;
       range.selectNode(node);
       const bounds = range.getBoundingClientRect();
       if (bounds.width <= 0 || bounds.height <= 0 || !insideAmountClip(bounds, parent)) continue;
@@ -234,7 +250,8 @@
     const totals = shown.match(/^(?:amount (?:due|payable)|(?:grand |order )?total(?: due| payable)?|to pay)[ \t]*:?[ \t]*(?:[^\n]+|\n[^\n]+)/gim) ?? [];
     const paymentLabels = payButtons.map(element => {
       if (element.localName !== 'input') return renderedLines(element);
-      return insideAmountClip(element.getBoundingClientRect(), element) ? element.value : '';
+      return hasTextFill(getComputedStyle(element)) && insideAmountClip(element.getBoundingClientRect(), element)
+        ? element.value : '';
     });
     const amounts = frameShown ? visibleAmounts([...totals, ...paymentLabels].join(' ')) : [];
     if ((checkout || gatewayCheckout) && amounts.length === 0) {
@@ -366,7 +383,7 @@
       const scale = window.devicePixelRatio;
       port.postMessage({
         type: external ? 'owner-tap' : 'owner-activation',
-        href: external ? href : null,
+        href: external ? absolutePaymentHref(href) : null,
         document: location.href,
         x: event.clientX, y: event.clientY,
         screenX: event.screenX * scale, screenY: event.screenY * scale,

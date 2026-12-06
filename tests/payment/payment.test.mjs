@@ -214,6 +214,11 @@ test('the displayed amount follows rendered totals and drops ambiguous amounts',
     '<p style="clip-path:inset(50%)">Total due: ₹8,888</p>')`);
   assert.equal((await scan(page, 6)).amount, 'Rs. 1499');
 
+  await page.evaluate(`document.body.insertAdjacentHTML('beforeend',
+    '<p style="color:transparent">Total due: ₹6,666</p>' +
+    '<input type="button" style="-webkit-text-fill-color:transparent" value="Pay ₹5,555">')`);
+  assert.equal((await scan(page, 7)).amount, 'Rs. 1499');
+
   await page.evaluate(`new Promise(resolve => {
     const clip = document.createElement('div');
     clip.style.cssText = 'height:0; overflow:hidden';
@@ -223,9 +228,9 @@ test('the displayed amount follows rendered totals and drops ambiguous amounts',
     clip.append(frame);
     document.body.append(clip);
   })`);
-  assert.equal((await scan(page, 7)).amount, 'Rs. 1499');
+  assert.equal((await scan(page, 8)).amount, 'Rs. 1499');
   await page.evaluate("document.querySelector('iframe').parentElement.style.height = '180px'");
-  assert.equal((await scan(page, 8)).ambiguous, true);
+  assert.equal((await scan(page, 9)).ambiguous, true);
 });
 
 test('read certification sees transient DOM changes and hidden payment affordances', { timeout: 16000 }, async t => {
