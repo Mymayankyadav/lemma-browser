@@ -133,7 +133,8 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
 
     private fun mappedField(page: JSONObject, key: String, value: String): JSONObject? {
         val entries = page.getJSONArray("elements")
-        return (0 until entries.length()).asSequence().map(entries::getJSONObject).firstOrNull { it.optString(key) == value }
+        return (0 until entries.length()).asSequence().map(entries::getJSONObject)
+            .firstOrNull { it.optString("role") == "textbox" && it.optString(key) == value }
     }
 
     private fun await(ready: () -> Boolean) {

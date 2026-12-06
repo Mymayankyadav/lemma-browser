@@ -164,7 +164,7 @@ test('a key redirected after editor validation never reaches another editor', as
 });
 
 test('clearing a revoked ticket after a same-document change frees the owner keyboard', async t => {
-  const { browser, op, key, ref, arm } = await fixture(t, { '/': html, '/fragment-change': html });
+  const { browser, op, key, ref, arm, read } = await fixture(t, { '/': html, '/fragment-change': html });
   await browser.load('/fragment-change');
   const { ticket } = await op('prepare', await ref('#explicit'));
   await arm(ticket);
@@ -177,6 +177,9 @@ test('clearing a revoked ticket after a same-document change frees the owner key
   assert.equal(await op('clear', { ticket }), true);
   await key(7);
   assert.equal(await browser.evaluate("document.querySelector('#ordinary').value"), '7');
+  const page = await read();
+  const ownerField = page.elements.find(entry => entry.role === 'textbox' && entry.name === 'Darkroom code');
+  assert.equal(ownerField.states.filled, true);
 });
 
 test('an altered or cleared approved field closes every page-data export', async t => {
