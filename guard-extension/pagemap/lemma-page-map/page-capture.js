@@ -85,16 +85,17 @@ const lemmaPageCapture = (() => {
     const token = { id, overlay, observer, listeners, crop, readSnapshot, styles, plan: JSON.stringify(plan),
       deadline: setTimeout(clear, 2_000) };
     active = token;
+    const options = { capture: true, signal: listeners.signal };
     const observe = root => {
       observer.observe(root, { attributes: true, childList: true, characterData: true, subtree: true });
+      for (const event of ['beforetoggle', 'fullscreenchange', 'selectionchange']) root.addEventListener(event, clear, options);
       for (const element of root.querySelectorAll('*')) {
         const shadow = pagePrivacy.shadowTree(element);
         if (shadow) observe(shadow);
-        if (element.localName === 'iframe' && element.contentDocument?.documentElement) observe(element.contentDocument);
+        if (element.matches('iframe,frame') && element.contentDocument?.documentElement) observe(element.contentDocument);
       }
     };
     observe(document);
-    const options = { capture: true, signal: listeners.signal };
     for (const event of ['scroll', 'resize', 'input', 'change', 'pointerdown', 'keydown']) {
       window.addEventListener(event, clear, options);
     }

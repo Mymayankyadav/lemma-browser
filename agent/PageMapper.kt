@@ -144,23 +144,32 @@ class PageMapper(
         }
     }
 
-    internal fun holdRequest(token: String): CompletableFuture<Boolean> {
+    internal fun holdRequest(token: String, target: StepTarget): CompletableFuture<Boolean> {
         val active = port ?: return CompletableFuture.completedFuture(false)
-        return send(active, "hold-request", JSONObject().put("token", token)).thenApply { it.optBoolean("data") }
+        val display = JSONObject().put("ref", target.ref.ref).put("snapshot", target.ref.snapshotId).put("name", target.name)
+        return send(active, "hold-request", JSONObject().put("token", token).put("target", display)).thenApply { it.optBoolean("data") }
     }
 
-    internal fun crop(view: GeckoView, target: ElementRef, rect: TargetRect): CompletableFuture<Bitmap?> {
+    internal fun crop(view: GeckoView, target: ElementRef, rect: TargetRect, request: RequestApprovalLease? = null): CompletableFuture<Bitmap?> {
         val active = port ?: return CompletableFuture.completedFuture(null)
         val coordinates = JSONArray(listOf(rect.left, rect.top, rect.right, rect.bottom))
         val crop = JSONObject().put("ref", target.ref).put("snapshot", target.snapshotId).put("rect", coordinates)
-        return capture(active, view, JSONObject().put("crop", crop)) { mask, bitmap -> mask.crop(bitmap, rect) }
+        val options = JSONObject().put("crop", crop).put("requestCrop", request != null)
+        return capture(active, view, options) { mask, bitmap, proof ->
+            mask.crop(bitmap, rect)?.let { image ->
+                if (request == null || request.bindPreviewCrop(proof)) image else {
+                    image.recycle()
+                    null
+                }
+            }
+        }
     }
 
     private fun capture(
         active: WebExtension.Port,
         view: GeckoView,
         options: JSONObject = JSONObject(),
-        transform: (ScreenshotMask, Bitmap) -> Bitmap? = ScreenshotMask::blur,
+        transform: (ScreenshotMask, Bitmap, String) -> Bitmap? = { mask, bitmap, _ -> mask.blur(bitmap) },
     ): CompletableFuture<Bitmap?> =
         send(active, "capture-begin", options).thenCompose { before ->
             val plan = before.optJSONObject("data")
@@ -177,7 +186,7 @@ class PageMapper(
                 send(active, "capture-end", JSONObject().put("id", id)).thenApply { after ->
                     if (bitmap != null && view.session === session && view.isShown && after.optBoolean("data") &&
                         mask.isPaintedIn(bitmap)
-                    ) transform(mask, bitmap) else null
+                    ) transform(mask, bitmap, id) else null
                 }.whenComplete { _, _ -> bitmap?.recycle() }
             }
         }.exceptionally { null }

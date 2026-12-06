@@ -8,6 +8,12 @@ const lemmaPageMap = (() => {
   const CROP_MOTION_KEYS = new Set(['opacity', 'transform', 'transformOrigin', 'translate', 'rotate', 'scale',
     'offset', 'computedOffset', 'easing', 'composite']);
   const MAX_CREDENTIAL_NODES = 30000;
+  const hasOverlayStyle = CSS.supports('overlay', 'auto');
+  const topLayerSelector = ':modal, :popover-open, :fullscreen' + (CSS.supports('selector(select:open)') ? ', select:open' : '');
+  // Selection and custom highlights are detectable as ranges. The browser's
+  // other highlights need ink checks even when their ranges aren't exposed.
+  const highlightPseudos = ['::target-text', '::spelling-error', '::grammar-error', '::search-text',
+    '::search-text:current'].filter(pseudo => CSS.supports(`selector(${pseudo})`));
   const titleAttrRoles = new Set(['button', 'link', 'heading', 'option', 'summary', 'tab', 'menuitem']);
   const nativeRoles = {
     a: 'link', button: 'button', textarea: 'textbox', select: 'combobox', option: 'option',
@@ -147,7 +153,17 @@ const lemmaPageMap = (() => {
     return { nodes, hiddenTextRemoved, limited: stack.length > 0 };
   }
 
-  function redactionSecrets() {
+  function selectionPaints(root) {
+    const selection = root.getSelection?.();
+    return selection?.isCollapsed === false;
+  }
+
+  function documentPaintIsOrdinary(doc) {
+    return !selectionPaints(doc) && !doc.defaultView?.CSS?.highlights?.size;
+  }
+
+  function redactionSecrets(paint) {
+    if (paint && (!pagePrivacy.canInspectShadows() || !documentPaintIsOrdinary(document))) return null;
     // A credential can be echoed in visible text even when its input lives in a hidden subtree.
     const secrets = new Set();
     const stack = [[document.documentElement][Symbol.iterator]()];
@@ -160,6 +176,15 @@ const lemmaPageMap = (() => {
       }
       const node = next.value;
       inspected++;
+      // Top-layer paint can escape hidden DOM ancestors. This walk visits
+      // every connected author tree independently of the visible paint walk.
+      if (paint && node.isConnected) {
+        if (node.matches(topLayerSelector) || hasOverlayStyle &&
+            pagePrivacy.ownerDocument(node).defaultView?.getComputedStyle(node).overlay === 'auto') return null;
+        // The map omits native editor values. Pixel capture also needs to
+        // account for the selection's paint, which can escape the editor box.
+        if (paint === 'pixels' && node.matches('input,textarea') && node.selectionStart !== node.selectionEnd) return null;
+      }
       if (pagePrivacy.sensitive(node) ||
           node.matches('input[type="hidden" i]') && pagePrivacy.sensitiveMarker(node)) {
         const isSelect = node.localName === 'select';
@@ -172,12 +197,17 @@ const lemmaPageMap = (() => {
       }
       if (node.childElementCount) stack.push(node.children[Symbol.iterator]());
       const root = pagePrivacy.shadowTree(node);
-      if (root?.childElementCount) stack.push(root.children[Symbol.iterator]());
+      if (root) {
+        if (paint && selectionPaints(root)) return null;
+        if (root.childElementCount) stack.push(root.children[Symbol.iterator]());
+      }
       if (node.localName === 'template' && node.content.childElementCount) {
         stack.push(node.content.children[Symbol.iterator]());
       }
-      if (node.localName === 'iframe' && node.contentDocument?.documentElement) {
-        stack.push([node.contentDocument.documentElement][Symbol.iterator]());
+      const embedded = node.matches('iframe,frame') && node.contentDocument;
+      if (embedded?.documentElement) {
+        if (paint && !documentPaintIsOrdinary(embedded)) return null;
+        stack.push([embedded.documentElement][Symbol.iterator]());
       }
     }
     if (stack.length) return null;
@@ -409,7 +439,7 @@ const lemmaPageMap = (() => {
       }
       const { left, top, right, bottom, width, height } = node.getBoundingClientRect();
       const rect = [left, top, right, bottom];
-      const topLayer = node.matches(':modal, :popover-open, :fullscreen') || style.overlay === 'auto';
+      const topLayer = node.matches(topLayerSelector) || style.overlay === 'auto';
       const clip = topLayer ? null : style.position === 'absolute' ? scope.absolute :
         style.position === 'fixed' ? scope.fixed : scope.flow;
       const overflow = node.localName !== 'iframe' && node !== doc.body && node !== doc.documentElement &&
@@ -497,7 +527,8 @@ const lemmaPageMap = (() => {
     if (node !== doc.body || kind !== '::before' || !emptyGeneratedContent(pseudo) || style.position !== 'static' ||
         style.overflowX !== 'visible' || style.overflowY !== 'visible' ||
         pseudo.visibility !== 'visible' || pseudo.position !== 'absolute' || pseudo.zIndex !== 'auto' || pseudo.backgroundImage !== 'none' ||
-        pseudo.backgroundClip !== 'border-box' || pseudo.borderRadius !== '0px' || pseudo.borderWidth !== '0px' || uncertainPaint(pseudo) ||
+        pseudo.backgroundClip !== 'border-box' || pseudo.borderRadius !== '0px' || pseudo.borderWidth !== '0px' ||
+        hasBorderImage(pseudo) || pseudo.outlineStyle !== 'none' || uncertainPaint(pseudo) ||
         ![pseudo.left, pseudo.top, pseudo.right, pseudo.bottom, pseudo.marginLeft, pseudo.marginTop,
           pseudo.marginRight, pseudo.marginBottom].every(value => value === '0px')) return null;
     const win = doc.defaultView;
@@ -1092,7 +1123,7 @@ const lemmaPageMap = (() => {
     if (pagePrivacy.editable(node)) states.filled = Boolean(pagePrivacy.secretValue(node));
     if (Object.keys(states).length) entry.states = states;
     const autocomplete = pagePrivacy.declaredAutocomplete(node).filter(token => !token.startsWith('section-') ||
-      pagePrivacy.clean(token, [], 80) === token && !secrets.some(secret => token.includes(secret.toLowerCase()))).join(' ');
+      !pagePrivacy.containsCredential(token, secrets.map(secret => secret.toLowerCase()))).join(' ');
     if (autocomplete) entry.autocomplete = autocomplete;
     if (node.localName === 'input' || node.localName === 'button') entry.type = node.type;
     if (sensitive) entry.value = pagePrivacy.MASK;
@@ -1244,8 +1275,8 @@ const lemmaPageMap = (() => {
     if (!['viewport', 'page', 'element'].includes(scope)) throw new Error('invalid-scope');
     const anchor = scope === 'element' ? currentTarget(element, snapshot) : null;
     if (scope === 'element' && !anchor) throw new Error('missing-element');
-    const secrets = redactionSecrets();
-    if (!secrets) throw new Error('page-redaction-limit');
+    const secrets = redactionSecrets('map');
+    if (!secrets) throw new Error('page-redaction-unavailable');
     const { nodes, hiddenTextRemoved, limited } = scan(document.documentElement, []);
     const subtree = anchor && scan(anchor.node, anchor.frames);
     const runs = renderedRuns(nodes, secrets, false, limited);
@@ -1317,12 +1348,13 @@ const lemmaPageMap = (() => {
 
   function validateRead(snapshot) {
     if (!snapshots.has(snapshot)) return null;
-    const secrets = redactionSecrets();
+    const secrets = redactionSecrets('map');
     if (!matchesReadSnapshot(snapshot, secrets)) return null;
     return { snapshot, originVisible: Boolean(pagePrivacy.safeUrl(location.origin, null, secrets)) };
   }
 
   function liveNames(secrets) {
+    if (!redactionSecrets('map')) return (_, __, sensitive) => sensitive ? 'Sensitive field' : '';
     const { nodes, limited } = scan(document.documentElement, []);
     const runs = renderedRuns(nodes, secrets, false, limited);
     return (node, role, sensitive) => nameOf(node, role, sensitive, secrets, runs);
@@ -1387,8 +1419,7 @@ const lemmaPageMap = (() => {
   }
 
   function screenshotMask(crop, readSnapshot) {
-    if (!pagePrivacy.canInspectShadows()) return null;
-    const secrets = redactionSecrets();
+    const secrets = redactionSecrets('pixels');
     if (!secrets || readSnapshot !== undefined && !matchesReadSnapshot(readSnapshot, secrets)) return null;
     const { nodes, limited } = scan(document.documentElement, [], MAX_INSPECTED, true);
     if (limited) return null;
@@ -1407,13 +1438,18 @@ const lemmaPageMap = (() => {
       .some(key => style[key] && style[key] !== 'none') ||
       style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) > 0 ||
       Number.parseFloat(style.webkitTextStrokeWidth) > 0 || borderImageOutsetsBox(style);
+    const highlightExtendsInk = style => extendsInk(style) ||
+      style.stroke !== 'none' && Number.parseFloat(style.strokeWidth) > 0 ||
+      style.textDecorationLine !== 'none' &&
+        [style.textDecorationThickness, style.textUnderlineOffset].some(value => Math.abs(Number.parseFloat(value)) > 0);
     const unboundedInk = start => {
       for (let element = start; element; element = parentOf(element)) {
         if (!inkEffects.has(element)) {
           const win = pagePrivacy.ownerDocument(element).defaultView;
           const style = win.getComputedStyle(element);
           inkEffects.set(element, extendsInk(style) || style.contentVisibility !== 'hidden' &&
-            ['::first-line', '::first-letter'].some(pseudo => extendsInk(win.getComputedStyle(element, pseudo))));
+            (['::first-line', '::first-letter'].some(pseudo => extendsInk(win.getComputedStyle(element, pseudo))) ||
+             highlightPseudos.some(pseudo => highlightExtendsInk(win.getComputedStyle(element, pseudo)))));
         }
         if (inkEffects.get(element)) return true;
       }
@@ -1427,7 +1463,7 @@ const lemmaPageMap = (() => {
       let contained = false;
       let child = effect.target;
       for (let boundary = parentOf(child); boundary; child = boundary, boundary = parentOf(boundary)) {
-        if (child.matches(':modal, :popover-open, :fullscreen') || window.getComputedStyle(child).overlay === 'auto') break;
+        if (child.matches(topLayerSelector) || window.getComputedStyle(child).overlay === 'auto') break;
         if (!paintContainedOutsideCrop(boundary, [], clip, view) || unboundedInk(boundary)) continue;
         let staticBoundary = true;
         for (let ancestor = boundary; ancestor; ancestor = parentOf(ancestor)) {
@@ -1453,7 +1489,7 @@ const lemmaPageMap = (() => {
       const needsMask = privateInk || (text
         ? runs.byNode.get(node)?.masked
         : sensitive || pagePrivacy.editable(node) ||
-          node.matches('iframe, img, svg, canvas, video, object, embed, input[type="image" i]') ||
+          node.matches('iframe, frame, img, svg, canvas, video, object, embed, input[type="image" i]') ||
           node.localName.includes('-') || !node.shadowRoot && Boolean(pagePrivacy.shadowTree(node)) ||
           hasBorderImage(paint) || /url\(|image-set\(/i.test(paint.backgroundImage) || labelRedacts(node, role, secrets, runs));
       if (!needsMask) continue;
@@ -1471,6 +1507,6 @@ const lemmaPageMap = (() => {
     readSecrets.clear();
   }
 
-  return { read, validateRead, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, liveNames,
+  return { read, validateRead, matchesReadSnapshot, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, liveNames,
     redactionSecrets, parentOf, retire };
 })();

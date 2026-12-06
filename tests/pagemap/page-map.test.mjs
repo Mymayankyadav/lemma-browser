@@ -585,6 +585,197 @@ async function screenshotHasRed(browser, clip) {
   })()`);
 }
 
+test('private top-layer paint through pruned ancestors refuses screenshots and crops', { timeout: 30_000 }, async t => {
+  const target = '<button style="position:fixed;left:40px;top:50px;width:160px;height:60px">Review crop</button>';
+  const privateInput = '<input type="password" value="FixtureLayer" style="appearance:none;background:#f00;width:90px;height:32px">';
+  const browser = await fixtureBrowser(t, {
+    '/popover': `<!doctype html>${target}<div style="opacity:0">
+      <div id="layer" popover="manual" style="position:fixed;inset:110px auto auto 270px;margin:0">${privateInput}</div>
+      </div>`,
+    '/dialog': `<!doctype html>${target}
+      <iframe src="/nested-layer" style="position:fixed;left:270px;top:110px;width:200px;height:150px;border:0"></iframe>`,
+    '/nested-layer': '<!doctype html><div id="host"></div>',
+  }, [mockPort, ...scripts]);
+  const full = () => browser.evaluate('lemmaPageCapture.begin()', true);
+  const end = proof => browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(proof.id)})`, true);
+  for (const kind of ['popover', 'dialog']) {
+    await browser.load('/' + kind);
+    await browser.evaluate(`{
+      let layer = document.getElementById('layer');
+      if (!layer) {
+        const host = document.querySelector('iframe').contentDocument.getElementById('host');
+        const root = host.attachShadow({mode:'closed'});
+        closedRoots.set(host, root);
+        root.innerHTML = ${JSON.stringify(`<style>dialog::backdrop { background:transparent }</style>
+          <div style="opacity:0"><dialog style="position:fixed;inset:24px auto auto 25px;margin:0">${privateInput}</dialog></div>`)};
+        layer = root.querySelector('dialog');
+      }
+      globalThis.openPrivateLayer = () => layer.localName === 'dialog' ? layer.showModal() : layer.showPopover();
+      globalThis.closePrivateLayer = () => layer.localName === 'dialog' ? layer.close() : layer.hidePopover();
+    }`, true);
+    const map = await browser.evaluate("readData({scope:'viewport'})", true);
+    const ref = map.elements.find(element => element.name === 'Review crop').ref;
+    const crop = { snapshot: map.id, ref, rect: [40, 50, 200, 110] };
+    const cropped = () => browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true);
+    const ordinary = await full();
+    assert.ok(ordinary);
+    assert.equal(await end(ordinary), true);
+
+    await browser.evaluate('openPrivateLayer()', true);
+    assert.equal(await screenshotHasRed(browser), true, kind + ': private pixels survive the ancestor opacity');
+    assert.equal(await full(), null, kind);
+    assert.equal(await cropped(), null, kind);
+    await browser.evaluate('closePrivateLayer()', true);
+    assert.equal(await screenshotHasRed(browser), false);
+
+    const recovered = await cropped();
+    assert.ok(recovered, kind + ': an ordinary crop is available after the top layer closes');
+    assert.equal(await end(recovered), true);
+    const inFlight = await full();
+    assert.ok(inFlight);
+    await browser.evaluate('openPrivateLayer(); closePrivateLayer();', true);
+    assert.equal(await end(inFlight), false, kind + ': a top layer transition revokes an in-flight capture');
+  }
+});
+
+test('a top-layer cover prevents covered captions and derived names from being published', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body { margin:0; background:white } h1 { margin:0; height:64px; font:24px/56px sans-serif }
+      #cover { position:fixed; inset:0 auto auto 0; width:380px; height:64px; padding:0; margin:0; border:0; background:white }
+      </style><h1 id="caption">Top-layer private caption</h1>
+      <div style="opacity:0"><div id="cover" popover="manual"></div></div>
+      <button aria-labelledby="caption">Catalogue fallback</button>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const read = scope => browser.evaluate(`callAsync('read', {scope:'${scope}'})`, true);
+  const picture = async () => (await browser.command('Page.captureScreenshot', {
+    format: 'png', clip: { x: 0, y: 0, width: 360, height: 64, scale: 1 },
+  })).data;
+  async function verify(visible) {
+    const withCaption = await picture();
+    await browser.evaluate("document.getElementById('caption').style.visibility = 'hidden'");
+    assert.equal(withCaption !== await picture(), visible, 'actual caption paint');
+    await browser.evaluate("document.getElementById('caption').style.visibility = ''");
+    for (const scope of ['viewport', 'page']) {
+      const reply = await read(scope);
+      if (visible) {
+        assert.equal(reply.data.elements.find(element => element.role === 'heading').name, 'Top-layer private caption');
+        assert.equal(reply.data.elements.find(element => element.role === 'button').name, 'Top-layer private caption');
+      } else {
+        assert.equal(reply.ok, false);
+        assert.doesNotMatch(JSON.stringify(reply), /Top-layer private caption/);
+      }
+    }
+  }
+  await verify(true);
+  const { data: ordinary } = await read('page');
+  await browser.evaluate("document.getElementById('cover').showPopover()");
+  await verify(false);
+  const validation = await browser.evaluate(`callAsync('read-validate', {snapshot:${JSON.stringify(ordinary.id)}})`, true);
+  assert.equal(validation.data, null);
+  await browser.evaluate("document.getElementById('cover').hidePopover()");
+  await verify(true);
+  if (await browser.evaluate("CSS.supports('overlay','auto') && CSS.supports('transition-behavior','allow-discrete')")) {
+    const pending = await browser.evaluate(`(async () => {
+      const cover = document.getElementById('cover');
+      cover.style.transition = 'overlay 20s allow-discrete, display 20s allow-discrete';
+      cover.showPopover();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      cover.hidePopover();
+      return { open: cover.matches(':popover-open'), overlay: getComputedStyle(cover).overlay };
+    })()`);
+    assert.deepEqual(pending, { open: false, overlay: 'auto' });
+    await verify(false);
+    await browser.evaluate("document.getElementById('cover').style.removeProperty('transition')");
+    await verify(true);
+  }
+});
+
+test('selected text and custom highlights cannot carry private paint into an approval crop', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body { margin:0; background:white }
+      #echo { position:fixed; left:8px; top:8px; margin:0; z-index:1; color:black; font:32px/40px monospace }
+      #echo::selection { text-shadow:220px 80px #f00 }
+      #echo::highlight(fixture) { text-shadow:220px 80px #f00 }
+      button { position:fixed; left:220px; top:80px; width:400px; height:100px; background:white; color:black }
+      </style><input type="password" value="FixtureHighlight" hidden>
+      <p id="echo">FixtureHighlight</p><button>Review fixture</button>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const { elements, id } = await browser.evaluate("readData({scope:'viewport'})", true);
+  const target = elements.find(element => element.role === 'button');
+  assert.ok(target);
+  const crop = { ref: target.ref, snapshot: id, rect: [220, 80, 620, 180] };
+  const cropImage = { x: 220, y: 80, width: 400, height: 100, scale: 1 };
+  const begin = () => browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true);
+  for (const mode of ['selection', 'custom']) {
+    await browser.evaluate(`{
+      const range = document.createRange();
+      range.selectNodeContents(document.getElementById('echo'));
+      if (${JSON.stringify(mode)} === 'selection') document.getSelection().addRange(range);
+      else CSS.highlights.set('fixture', new Highlight(range));
+    }`);
+    assert.equal(await screenshotHasRed(browser, cropImage), true, mode + ': private highlight paint reaches the crop');
+    assert.equal(await browser.evaluate('lemmaPageCapture.begin()', true), null, mode);
+    assert.equal(await begin(), null, mode);
+    assert.equal(await screenshotHasRed(browser, cropImage), true, mode + ': refusal preserves the page’s highlight');
+    await browser.evaluate("document.getSelection().removeAllRanges(); CSS.highlights.delete('fixture')");
+    const proof = await begin();
+    assert.ok(proof, mode + ': an ordinary crop is available after clearing the highlight');
+    assert.equal(await screenshotHasRed(browser, cropImage), false);
+    assert.equal(await browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(proof.id)})`, true), true);
+  }
+});
+
+test('selected native editors keep their redacted text report and refuse pixel capture', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body { margin:0; background:white }
+      button { position:fixed; left:220px; top:80px; width:400px; height:100px; background:white; color:black }
+      </style><input aria-label="Input fixture" autocomplete="one-time-code" value="FixtureInputSeed">
+      <textarea aria-label="Textarea fixture" autocomplete="one-time-code">FixtureTextareaSeed</textarea>
+      <p>Nested reset selection preserved</p><button>Review fixture</button>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const read = () => browser.evaluate("readData({scope:'viewport'})", true);
+  const initial = await read();
+  const target = initial.elements.find(element => element.role === 'button');
+  assert.ok(target);
+  const crop = { ref: target.ref, snapshot: initial.id, rect: [220, 80, 620, 180] };
+  const begin = options => browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(options)})`, true);
+  for (const options of [undefined, crop]) {
+    const proof = await begin(options);
+    assert.ok(proof);
+    assert.equal(await browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(proof.id)})`, true), true);
+  }
+
+  for (const type of ['input', 'textarea']) {
+    const editor = `document.querySelector('${type}')`;
+    const selection = () => browser.evaluate(`(() => {
+      const editor = ${editor};
+      return [document.activeElement === editor, editor.selectionStart, editor.selectionEnd, editor.selectionDirection];
+    })()`);
+    await browser.evaluate(`${editor}.focus(); ${editor}.setSelectionRange(1, 3, 'backward');`);
+    assert.deepEqual(await selection(), [true, 1, 3, 'backward'], type);
+
+    const map = await read();
+    assert.ok(map.elements.some(element => element.role === 'text' && element.name === 'Nested reset selection preserved'), type);
+    const field = map.elements.find(element => element.role === 'textbox' && element.states?.focused);
+    assert.equal(field?.name, 'Sensitive field', type);
+    assert.equal(field.value, '••••', type);
+    assert.doesNotMatch(JSON.stringify(map), /Fixture(?:Input|Textarea)Seed/, type);
+    const validation = await browser.evaluate(`callAsync('read-validate', {snapshot:${JSON.stringify(map.id)}})`, true);
+    assert.equal(validation.data?.snapshot, map.id, type);
+
+    assert.equal(await begin(), null, type);
+    assert.equal(await begin(crop), null, type);
+    assert.deepEqual(await selection(), [true, 1, 3, 'backward'], type);
+    await browser.evaluate(`${editor}.setSelectionRange(3, 3); ${editor}.blur();`);
+  }
+});
+
 test('screenshots mask a private skipped element’s painted shell without traversing its contents', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><style>
@@ -1101,6 +1292,38 @@ test('nonpainting and skipped-content backdrops cannot expose hidden captions', 
   }
 });
 
+test('generated border-image fills and outlines cannot substitute the canvas contrast proof', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body { margin:0; min-height:100vh }
+      body::before { content:''; position:absolute; inset:0; background:#172839 }
+      h1 { position:relative; color:white; margin:0; height:64px; font:24px/56px sans-serif }
+      button { margin-top:96px }
+      </style><style id="decoration"></style><h1 id="caption">Private canvas caption</h1>
+      <button aria-labelledby="caption" title="Canvas fallback">Canvas fallback</button>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const picture = async () => (await browser.command('Page.captureScreenshot', {
+    format: 'png', clip: { x: 0, y: 0, width: 300, height: 64, scale: 1 },
+  })).data;
+  for (const ink of ['', 'border-image:linear-gradient(white,white) 0 fill',
+    'outline:96px solid white;outline-offset:-96px', '']) {
+    await browser.evaluate(`
+      document.getElementById('decoration').textContent = 'body::before {' + ${JSON.stringify(ink)} + '}';
+    `);
+    const visible = !ink;
+    const withCaption = await picture();
+    await browser.evaluate("document.getElementById('caption').style.visibility = 'hidden'");
+    assert.equal(withCaption !== await picture(), visible, ink + ': actual generated canvas paint');
+    await browser.evaluate("document.getElementById('caption').style.visibility = ''");
+    for (const scope of ['viewport', 'page']) {
+      const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+      assert.equal(map.elements.find(element => element.role === 'heading').name, visible ? 'Private canvas caption' : '');
+      assert.equal(map.elements.find(element => element.role === 'button').name, visible ? 'Private canvas caption' : 'Canvas fallback');
+    }
+  }
+});
+
 test('map destinations with URL-encoded credentials are suppressed', { timeout: 30_000 }, async t => {
   const secret = 'Only Fixture / Example';
   const encoded = encodeURIComponent(secret);
@@ -1285,26 +1508,36 @@ test('autocomplete sections retain ordinary names and omit card-pattern identifi
   assert.deepEqual(page.elements.map(entry => entry.autocomplete), ['section-shelf7 shipping street-address', 'shipping street-address']);
 });
 
+async function bindFixtureRequestCrop(native, token, target, rect) {
+  assert.equal((await native('hold-request', { token, target })).data, true);
+  const { data: capture } = await native('capture-begin', { requestCrop: true,
+    crop: { ref: target.ref, snapshot: target.snapshot, rect } });
+  assert.ok(capture);
+  assert.deepEqual(capture.clip, rect);
+  assert.equal((await native('capture-end', { id: capture.id })).data, true);
+  return capture.id;
+}
+
 test('held screening returns the source status with credential masks after mapper disconnect', { timeout: 30_000 }, async t => {
   const secret = 'Fixture "quoted" value';
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><input id="source" type="password" value='${secret}' hidden>
-      <input id="changed" type="password" value="Unused fixture value" hidden><button>Submit fixture</button>
+      <input id="changed" type="password" value="Updated fixture value" hidden>
+      <input id="host" type="password" hidden><button>Submit fixture</button>
       <script>
-        document.querySelector('button').addEventListener('click', () => {
-          document.getElementById('source').value = location.hostname;
-          document.getElementById('changed').value = 'Updated fixture value';
-        });
+        document.getElementById('host').value = location.hostname;
+        document.querySelector('button').addEventListener('click', () => document.getElementById('source').remove());
       </script>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
   const { data: map } = await browser.evaluate("callAsync('read', {scope:'page'})", true);
-  assert.equal(map.originVisible, true);
+  assert.equal(map.originVisible, false);
   const { ref } = map.elements.find(entry => entry.name === 'Submit fixture');
   const token = 'held-request-fixture';
   const native = (operation, options) => browser.evaluate(`callAsync(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true);
-  assert.equal((await native('hold-request', { token })).data, true);
-  const { data: { ticket } } = await native('input-prepare', { action: 'click', snapshot: map.id, ref });
+  const { data: prepared } = await native('input-prepare', { action: 'click', snapshot: map.id, ref });
+  const { ticket } = prepared;
+  const cropProof = await bindFixtureRequestCrop(native, token, { ref, snapshot: map.id, name: prepared.name }, prepared.rect);
   const { data: { rect: [left, top, right, bottom] } } = await native('input-validate', { ticket, requestClick: true });
   const x = (left + right) / 2;
   const y = (top + bottom) / 2;
@@ -1324,12 +1557,11 @@ test('held screening returns the source status with credential masks after mappe
   await browser.evaluate('disconnectMapper()', true);
   assert.equal(await inspect('stale-token'), undefined);
   assert.equal(await inspect(token, { id: 'fixture-extension', tab: { id: 17 } }), undefined);
-  const proof = { requestId: 'fixture-request', phase: 'preview', sourceVisible: false, masks: [[false, true], [false, true],
+  const proof = { requestId: 'fixture-request', phase: 'preview', sourceVisible: false, cropProof, masks: [[false, true], [false, true],
     [true, false], [false, false], [true, false], [false, true], [false, false], [false, true]] };
   assert.deepEqual(await inspect(token), proof);
   assert.equal(await inspect(token), undefined);
-  await browser.evaluate(`document.getElementById('source').value = 'Unrelated source';
-    document.getElementById('changed').remove()`);
+  await browser.evaluate("document.getElementById('changed').remove()");
   assert.equal(await inspect(token, undefined, { phase: 'release', fields: fields.slice(1) }), undefined);
   assert.deepEqual(await inspect(token, undefined, { phase: 'release' }), { ...proof, phase: 'release' });
   assert.equal(await inspect(token, undefined, { phase: 'release' }), undefined);
@@ -1489,6 +1721,7 @@ test('every selected credential value is masked in map echoes and refused in hel
         <option selected value="${first}">First code</option><option selected value="${second}">Second code</option>
         <option value="FixtureUnselected">Unselected</option>
       </select>
+      <input autocomplete="one-time-code" value="381642" hidden>
       <p>First echo ${first}</p><p id="hint">Second echo ${second}</p><p>Public text FixtureUnselected</p>
       <button aria-labelledby="hint">Details</button>
       <form method="post" action="/submit"><input type="hidden" name="note" value="${second}">
@@ -1523,9 +1756,10 @@ test('every selected credential value is masked in map echoes and refused in hel
   const armed = events.arm({ type: 'lemma-hold-request', page, token }, sender);
   events.reply({ type: 'bound', endpoint, method: 'POST', form: false });
   assert.equal(await armed, true);
-  assert.equal((await native('hold-request', { token })).data, true);
-
-  const { data: { ticket } } = await prepare('Send fixture request');
+  const { data: prepared } = await prepare('Send fixture request');
+  const { ticket } = prepared;
+  const { ref } = map.elements.find(element => element.name === 'Send fixture request');
+  const cropProof = await bindFixtureRequestCrop(native, token, { ref, snapshot: map.id, name: prepared.name }, prepared.rect);
   const { data: { rect: [left, top, right, bottom] } } = await native('input-validate', { ticket, requestClick: true });
   const point = { button: 'left', clickCount: 1, x: (left + right) / 2, y: (top + bottom) / 2 };
   events.reply({ type: 'dispatch' });
@@ -1536,15 +1770,16 @@ test('every selected credential value is masked in map echoes and refused in hel
     method: 'POST', url: endpoint, timeStamp: Math.floor(click.time) + 1,
     requestHeaders: [{ name: 'Content-Type', value: 'application/json' }],
     requestBody: { raw: [{ bytes: new TextEncoder().encode(JSON.stringify({
-      primary: first, note: `Echo ${second}`, [second]: 'paper', topic: 'catalogue',
+      primary: first, note: `Echo ${second}`, [second]: 'paper', topic: 'catalogue', grouped: '381\u202f642',
     })).buffer }] },
   };
   assert.equal(events.before(details), undefined);
   const decision = events.headers(details);
   const held = await preview;
   assert.deepEqual(held.fields, [['primary', '••••', 'string', true], ['note', '••••', 'string', true],
-    ['••••', '••••', 'string', true], ['topic', '"catalogue"', 'string']]);
-  assert.doesNotMatch(JSON.stringify(held), /FixtureSelected/);
+    ['••••', '••••', 'string', true], ['topic', '"catalogue"', 'string'], ['grouped', '••••', 'string', true]]);
+  assert.equal(held.cropProof, cropProof);
+  assert.doesNotMatch(JSON.stringify(held), /FixtureSelected|381(?:\u202f)?642/);
   events.reply({ type: 'decision', requestId: details.requestId, allow: true });
   assert.deepEqual(await decision, { cancel: true });
   await browser.evaluate(`
@@ -1556,13 +1791,18 @@ test('every selected credential value is masked in map echoes and refused in hel
   assert.equal((await native('read', { scope: 'page' })).ok, false);
 });
 
-test('release screens the live document after preview and only the unchanged write reaches the server', { timeout: 30_000 }, async t => {
+test('held preview and release reject reclassified captions, crop pixels and fields', { timeout: 30_000 }, async t => {
   const value = 'FixtureCatalogueReference';
   const body = JSON.stringify({ note: value });
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><input id="earlier" type="password" value="UnrelatedFixture" hidden>
-      <input id="reference" type="hidden" value="${value}"><button>Send fixture request</button><script>
-      document.querySelector('button').addEventListener('click', () => {
+      <input id="reference" type="hidden" value="${value}">
+      <button aria-label="Send fixture request">Send fixture request <span>Catalogue preview badge</span></button><script>
+      const button = document.querySelector('button');
+      button.addEventListener('click', () => {
+        const changed = new URLSearchParams(location.search).get('private');
+        if (changed) document.getElementById('earlier').value = changed === 'caption' ?
+          button.getAttribute('aria-label') : button.querySelector('span').textContent;
         void fetch('/submit', {method:'POST', headers:{'Content-Type':'application/json'}, body:${JSON.stringify(body)}})
           .catch(() => {});
       });</script>`,
@@ -1570,10 +1810,12 @@ test('release screens the live document after preview and only the unchanged wri
   }, [mockPort, ...scripts]);
   await browser.command('Network.enable');
   const native = (operation, options) => browser.evaluate(`callAsync(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true);
-  const changes = [
-    `document.getElementById('earlier').value = ${JSON.stringify(value)}`,
-    "document.getElementById('reference').autocomplete = 'one-time-code'",
-    `(() => {
+  const scenarios = [
+    { atClick: 'caption' },
+    { atClick: 'pixels' },
+    { afterPreview: `document.getElementById('earlier').value = ${JSON.stringify(value)}` },
+    { afterPreview: "document.getElementById('reference').autocomplete = 'one-time-code'" },
+    { reset: true, afterPreview: `(() => {
       const originalDocument = document;
       const root = document.documentElement;
       document.open();
@@ -1581,11 +1823,11 @@ test('release screens the live document after preview and only the unchanged wri
       document.close();
       document.replaceChild(root, document.documentElement);
       return document === originalDocument && document.documentElement === root;
-    })()`,
-    null,
+    })()` },
+    {},
   ];
-  for (const [index, change] of changes.entries()) {
-    await browser.load('/');
+  for (const [index, { atClick, afterPreview, reset }] of scenarios.entries()) {
+    await browser.load(atClick ? `/?private=${atClick}` : '/');
     const page = await browser.evaluate('location.href');
     const endpoint = new URL('/submit', page).href;
     await browser.command('Fetch.enable', { patterns: [{ urlPattern: endpoint, requestStage: 'Request' }] });
@@ -1595,11 +1837,11 @@ test('release screens the live document after preview and only the unchanged wri
     const armed = events.arm({ type: 'lemma-hold-request', page, token }, sender);
     events.reply({ type: 'bound', endpoint, method: 'POST', form: false });
     assert.equal(await armed, true);
-    assert.equal((await native('hold-request', { token })).data, true);
-
     const { data: map } = await native('read', { scope: 'page' });
     const { ref } = map.elements.find(element => element.name === 'Send fixture request');
-    const { data: { ticket } } = await native('input-prepare', { action: 'click', snapshot: map.id, ref });
+    const { data: prepared } = await native('input-prepare', { action: 'click', snapshot: map.id, ref });
+    const { ticket } = prepared;
+    const cropProof = await bindFixtureRequestCrop(native, token, { ref, snapshot: map.id, name: prepared.name }, prepared.rect);
     const { data: { rect: [left, top, right, bottom] } } = await native('input-validate', { ticket, requestClick: true });
     const point = { button: 'left', clickCount: 1, x: (left + right) / 2, y: (top + bottom) / 2 };
     const paused = browser.event('Fetch.requestPaused');
@@ -1616,15 +1858,23 @@ test('release screens the live document after preview and only the unchanged wri
     };
     assert.equal(events.before(details), undefined);
     const held = events.headers(details);
-    assert.deepEqual((await preview).fields, [['note', JSON.stringify(value), 'string']]);
-    if (change) {
-      const changed = await browser.evaluate(change);
-      if (index === 2) assert.equal(changed, true);
+    if (atClick) {
+      assert.deepEqual(await Promise.race([held, preview]), { cancel: true });
+      assert.ok(!messages.some(message => message.type === 'held'));
+    } else {
+      const shown = await preview;
+      assert.deepEqual(shown.fields, [['note', JSON.stringify(value), 'string']]);
+      assert.equal(shown.cropProof, cropProof);
+      if (afterPreview) {
+        const changed = await browser.evaluate(afterPreview);
+        if (reset) assert.equal(changed, true);
+      }
+      events.reply({ type: 'decision', requestId: details.requestId, allow: true });
     }
-    events.reply({ type: 'decision', requestId: details.requestId, allow: true });
-    assert.deepEqual(await held, { cancel: Boolean(change) });
+    const refused = Boolean(atClick || afterPreview);
+    assert.deepEqual(await held, { cancel: refused });
 
-    if (change) {
+    if (refused) {
       await browser.command('Fetch.failRequest', { requestId: intercepted.requestId, errorReason: 'Aborted' });
       assert.ok(!messages.some(message => ['release-screened', 'delivered'].includes(message.type)));
     } else {
@@ -1635,11 +1885,11 @@ test('release screens the live document after preview and only the unchanged wri
       assert.equal(response.status, 200);
       events.response({ ...details, statusCode: response.status });
       assert.deepEqual(messages.slice(-2), [
-        { type: 'release-screened', requestId: details.requestId, sourceVisible: true },
+        { type: 'release-screened', requestId: details.requestId, sourceVisible: true, cropProof },
         { type: 'delivered', requestId: details.requestId },
       ]);
     }
-    assert.equal(browser.requests.filter(path => path === '/submit').length, change ? 0 : 1);
+    assert.equal(browser.requests.filter(path => path === '/submit').length, refused ? 0 : 1);
     await browser.command('Fetch.disable');
   }
 });
