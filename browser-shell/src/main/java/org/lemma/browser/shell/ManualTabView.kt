@@ -36,6 +36,7 @@ import org.lemma.browser.shell.ask.addressBarSubmission
 import org.lemma.browser.shell.autofill.AndroidPasswordFilling
 import org.lemma.browser.shell.features.BrowserFullscreen
 import org.lemma.browser.shell.features.ManualPageFeatures
+import org.lemma.browser.shell.features.geckoWebAddress
 import org.lemma.browser.shell.history.HistoryControls
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.history.HistoryVisits
@@ -563,7 +564,7 @@ class ManualTabView private constructor(
         }
 
         override fun onLocation(location: String) {
-            val address = webAddress(location)?.toASCIIString()
+            val address = geckoWebAddress(location)?.toASCIIString()
             val changed = this.location != address
             this.location = address
             if (changed) {

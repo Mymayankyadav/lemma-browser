@@ -5,7 +5,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import androidx.room.Room
-import org.lemma.browser.shell.webAddress
+import org.lemma.browser.shell.features.geckoWebAddress
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -54,7 +54,7 @@ class HistoryStore private constructor(private val dao: HistoryDao) {
     }
 }
 
-internal fun historyAddress(address: String): String? = webAddress(address)?.toASCIIString()?.takeIf { it.length <= 8192 }
+internal fun historyAddress(address: String): String? = geckoWebAddress(address)?.toASCIIString()?.takeIf { it.length <= 8192 }
 
 internal fun suggestions(dao: HistoryDao, text: String, limit: Int): List<HistorySuggestion> {
     val bookmarks = dao.bookmarks(text, limit).map { HistorySuggestion(it.address, it.title, true) }
