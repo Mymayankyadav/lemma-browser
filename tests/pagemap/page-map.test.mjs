@@ -310,19 +310,23 @@ test('same-color text stays out of viewport and page entries and referenced labe
       <h2 id="same-paint" style="color:color(srgb 1 1 1)">Hidden sRGB heading</h2>
       <button aria-labelledby="same-paint">Visible sRGB fallback</button>
       <h2 class="concealed" style="background:#172839">Visible dark-background heading</h2>
+      <div style="background:#172839"><iframe src="/transparent" style="width:450px;height:185px;border:0"></iframe></div>`,
+    '/foreground-effects': `<!doctype html><style>body { background:white } .concealed { color:white }</style>
       <h2 id="shadowed" class="concealed" style="text-shadow:0 0 1px transparent">Hidden shadowed heading</h2>
       <button aria-labelledby="shadowed">Shadow fallback</button>
       <h2 id="outlined" class="concealed" style="-webkit-text-stroke:1px white">Hidden outlined heading</h2>
       <button aria-labelledby="outlined">Outline fallback</button>
       <h2 id="translucent" style="color:rgba(255,255,255,.5)">Hidden translucent heading</h2>
-      <button aria-labelledby="translucent">Translucency fallback</button>
-      <div style="background:#172839"><iframe src="/transparent" style="width:450px;height:185px;border:0"></iframe></div>`,
+      <button aria-labelledby="translucent">Translucency fallback</button>`,
     '/transparent': `<!doctype html><style>body { color:white;color-scheme:light;margin:8px }</style>
       <h2 id="on-parent">Visible framed heading</h2>
       <button aria-labelledby="on-parent">Framed button</button>
       <h2 style="background:white">Hidden framed heading</h2>`,
     '/light-frame': `<!doctype html><style>body { background:white }</style>
       <iframe src="/transparent" style="width:450px;height:185px;border:0"></iframe>`,
+    '/forced-color': `<!doctype html><style>body { background:white;forced-color-adjust:none } h1 { color:white }</style>
+      <h1 id="concealed">Hidden heading under forced colors</h1>
+      <button aria-labelledby="concealed">Forced colors fallback</button>`,
     '/default-canvas': `<!doctype html><h1 id="on-canvas" style="color:white">Hidden on default canvas</h1>
       <button aria-labelledby="on-canvas">Visible canvas fallback</button>`,
     '/layered-canvas': `<!doctype html><style>
@@ -383,6 +387,13 @@ test('same-color text stays out of viewport and page entries and referenced labe
       <button aria-labelledby="clipped">Content-box fallback</button>
       <aside><h1 id="overflowed">Heading outside its ancestor paint</h1></aside>
       <button style="margin-top:55px" aria-labelledby="overflowed">Ancestor backdrop fallback</button>`,
+    '/intervening-decoration': `<!doctype html><style>
+      body { background:white }
+      main { position:relative;background:#222;padding:8px }
+      main::before { content:'';position:absolute;inset:0;background:white }
+      h1 { position:relative;margin:0;color:white }
+      </style><main><h1 id="concealed">Heading covered by generated white paint</h1></main>
+      <button aria-labelledby="concealed">Generated paint fallback</button>`,
     '/overflow-clip': `<!doctype html><style>
       body { background:white }
       aside { position:relative;top:320px;width:160px;height:60px;margin-bottom:-60px;overflow:clip }
@@ -406,12 +417,6 @@ test('same-color text stays out of viewport and page entries and referenced labe
     assert.ok(names.includes('Visible fallback'));
     assert.ok(names.includes('Visible sRGB fallback'));
     assert.ok(names.includes('Visible dark-background heading'));
-    assert.ok(!names.includes('Hidden shadowed heading'));
-    assert.ok(names.includes('Shadow fallback'));
-    assert.ok(!names.includes('Hidden outlined heading'));
-    assert.ok(names.includes('Outline fallback'));
-    assert.ok(!names.includes('Hidden translucent heading'));
-    assert.ok(names.includes('Translucency fallback'));
     for (const role of ['heading', 'button']) {
       assert.ok(map.elements.some(entry => entry.role === role && entry.name === 'Visible framed heading'));
     }
@@ -424,6 +429,15 @@ test('same-color text stays out of viewport and page entries and referenced labe
     assert.ok(!data.elements.some(entry => entry.name === 'Visible framed heading'));
     assert.ok(data.elements.some(entry => entry.name === 'Framed button'));
   }
+  await browser.command('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] });
+  await browser.load('/forced-color');
+  assert.equal(await browser.evaluate("matchMedia('(forced-colors: active)').matches"), true);
+  for (const scope of ['viewport', 'page']) {
+    const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+    assert.ok(!data.elements.some(entry => entry.name === 'Hidden heading under forced colors'));
+    assert.ok(data.elements.some(entry => entry.name === 'Forced colors fallback'));
+  }
+  await browser.command('Emulation.setEmulatedMedia', { features: [] });
   for (const [path, hidden, fallback] of [
     ['/default-canvas', 'Hidden on default canvas', 'Visible canvas fallback'],
     ['/disjoint-decoration', 'White heading beside decorations', 'Decoration fallback'],
@@ -469,6 +483,20 @@ test('same-color text stays out of viewport and page entries and referenced labe
         for (const role of ['heading', 'button']) {
           assert.ok(data.elements.some(entry => entry.role === role && entry.name === 'Visible layered heading'));
         }
+      }
+    }
+  }
+  for (const [path, entries] of [
+    ['/foreground-effects', [['Hidden shadowed heading', 'Shadow fallback'], ['Hidden outlined heading', 'Outline fallback'],
+      ['Hidden translucent heading', 'Translucency fallback']]],
+    ['/intervening-decoration', [['Heading covered by generated white paint', 'Generated paint fallback']]],
+  ]) {
+    await browser.load(path);
+    for (const scope of ['viewport', 'page']) {
+      const data = await browser.evaluate(`call('read',{scope:${JSON.stringify(scope)}}).data`, true);
+      for (const [hidden, fallback] of entries) {
+        assert.ok(!data.elements.some(entry => entry.name === hidden));
+        assert.ok(data.elements.some(entry => entry.name === fallback));
       }
     }
   }

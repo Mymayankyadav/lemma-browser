@@ -197,7 +197,7 @@ const lemmaPageMap = (() => {
     if (style.fontSize === '0px') return true;
     const color = paintColor(style.webkitTextFillColor || style.color);
     if (color?.alpha === 0) return true;
-    if (!color || win.matchMedia('(forced-colors: active)').matches) return false;
+    if (!color) return false;
     return hiddenAgainstBackdrop(parent, bounds, color);
   }
 
@@ -205,26 +205,36 @@ const lemmaPageMap = (() => {
     const doc = pagePrivacy.ownerDocument(parent);
     const win = doc.defaultView;
     const area = [bounds.left, bounds.top, bounds.right, bounds.bottom];
+    const candidates = [];
+    let matching = null;
     for (let element = parent; element; element = parentOf(element)) {
       const style = win.getComputedStyle(element);
       const background = paintColor(style.backgroundColor);
       if (background?.alpha === 0) continue;
-      if (background?.rgb === color.rgb) return !contrastingBackdrop(parent, bounds, element, color, doc);
-      if (solidFill(style, background) && element.getClientRects().length === 1) {
-        const rect = element.getBoundingClientRect();
-        if (inside(area, [rect.left, rect.top, rect.right, rect.bottom]) && plainBackdropAncestors(element, win)) return false;
+      if (background?.rgb === color.rgb) {
+        matching = element;
+        break;
       }
+      if (solidFill(style, background)) candidates.push(element);
     }
+    const frame = matching ? null : win.frameElement;
+    if (!matching && !frame) {
+      const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
+      if (color.rgb !== '255,255,255' || !['normal', 'light', 'only light'].includes(scheme)) return false;
+    }
+    const layers = paintNear(parent, area, doc);
+    if (layers?.length === 0 && candidates.some(element => {
+      const rect = element.getBoundingClientRect();
+      return element.getClientRects().length === 1 && inside(area, [rect.left, rect.top, rect.right, rect.bottom]) &&
+        plainBackdropAncestors(element, win);
+    })) return false;
     // A transparent frame can show its parent's backdrop. Prove coverage of
     // the whole frame so this check needs no cross-document coordinate math.
-    const frame = win.frameElement;
-    if (frame) return hiddenAgainstBackdrop(frame, frame.getBoundingClientRect(), color);
-    const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
-    return color.rgb === '255,255,255' && ['normal', 'light', 'only light'].includes(scheme) &&
-      !contrastingBackdrop(parent, bounds, doc.documentElement, color, doc);
+    if (frame && layers?.length === 0 && !hiddenAgainstBackdrop(frame, frame.getBoundingClientRect(), color)) return false;
+    return !contrastingBackdrop(parent, area, matching ?? doc.documentElement, color, win, layers);
   }
 
-  function contrastingBackdrop(parent, bounds, background, color, doc) {
+  function paintNear(parent, area, doc) {
     if (!backdropProbes) {
       // Reuse paint evidence within one synchronous map read, including its labels.
       backdropProbes = new WeakMap();
@@ -232,20 +242,22 @@ const lemmaPageMap = (() => {
     }
     if (!backdropProbes.has(doc)) backdropProbes.set(doc, backdropBoxes(doc));
     const boxes = backdropProbes.get(doc);
-    if (!boxes) return false;
+    if (!boxes) return null;
     const ancestors = new Set();
     for (let element = parent; element; element = parentOf(element)) ancestors.add(element);
-    const area = [bounds.left, bounds.top, bounds.right, bounds.bottom];
-    const layers = boxes.filter(layer => (layer.generated || layer.unknown || !ancestors.has(layer.node)) &&
+    return boxes.filter(layer => (layer.generated || layer.unknown || !ancestors.has(layer.node)) &&
       (!layer.rect || intersect(area, layer.rect)));
-    if (layers.length !== 1) return false;
+  }
+
+  function contrastingBackdrop(parent, area, background, color, win, layers) {
+    if (layers?.length !== 1) return false;
     const [layer] = layers;
     if (!layer.color || layer.color.rgb === color.rgb || !inside(area, layer.rect)) return false;
 
     // A simple positioned layer can be proved to paint behind the text. Treat
     // other overlaps as uncertain and keep the same-color text out of the map.
-    const win = doc.defaultView;
-    const foreground = [...ancestors].find(node => win.getComputedStyle(node).position !== 'static');
+    let foreground = parent;
+    while (foreground && win.getComputedStyle(foreground).position === 'static') foreground = parentOf(foreground);
     if (!foreground || foreground === background || !['relative', 'absolute'].includes(win.getComputedStyle(foreground).position) ||
         !plainPaintPath(foreground, background, win)) return false;
     if (layer.generated) return layer.node.contains(foreground) && layer.node !== foreground;
@@ -304,7 +316,7 @@ const lemmaPageMap = (() => {
       const topLayer = node.matches(':modal, :popover-open, :fullscreen') || style.overlay === 'auto';
       const clip = topLayer ? null : style.position === 'absolute' ? scope.absolute :
         style.position === 'fixed' ? scope.fixed : scope.flow;
-      const overflow = node !== doc.body && node !== doc.documentElement &&
+      const overflow = node.localName !== 'iframe' && node !== doc.body && node !== doc.documentElement &&
         (style.overflowX !== 'visible' || style.overflowY !== 'visible');
       const knownOverflow = overflow && clipsOverflow(style);
       const unknown = topLayer || uncertainPaint(style) || overflow && !knownOverflow;
