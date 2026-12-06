@@ -43,7 +43,9 @@ internal class BrowserPermissions(private val activity: Activity, private val ow
             PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
             else -> return GeckoResult.fromValue(ContentPermission.VALUE_PROMPT)
         }
-        val origin = browserOrigin(permission.uri) ?: return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
+        // Gecko persists the decision for the top-level principal. PROMPT keeps future requests eligible for approval.
+        val origin = contentPermissionOrigin(permission.uri, permission.thirdPartyOrigin)
+            ?: return GeckoResult.fromValue(ContentPermission.VALUE_PROMPT)
         val result = GeckoResult<Int>()
         ask(origin, kind, { result.complete(ContentPermission.VALUE_DENY) }) {
             result.complete(ContentPermission.VALUE_ALLOW)
@@ -83,6 +85,19 @@ internal class BrowserPermissions(private val activity: Activity, private val ow
             .setNegativeButton(R.string.browser_deny, null)
             .setPositiveButton(R.string.browser_allow) { _, _ -> request.finish(grant) }
             .create())
+    }
+}
+
+internal fun contentPermissionOrigin(pageUri: String?, requestingOrigin: String?): String? {
+    val pageOrigin = browserOrigin(pageUri) ?: return null
+    if (requestingOrigin == null) return pageOrigin
+    val requester = browserOrigin(requestingOrigin.substringBefore('^')) ?: return null
+    val page = URI(pageOrigin)
+    val frame = URI(requester)
+    val defaultPort = if (page.scheme == "https") 443 else 80
+    return pageOrigin.takeIf {
+        page.scheme == frame.scheme && page.host.equals(frame.host, ignoreCase = true) &&
+            (page.port.takeUnless { it == -1 } ?: defaultPort) == (frame.port.takeUnless { it == -1 } ?: defaultPort)
     }
 }
 

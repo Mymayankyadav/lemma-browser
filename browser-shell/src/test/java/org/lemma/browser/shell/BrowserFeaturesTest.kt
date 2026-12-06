@@ -10,6 +10,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.lemma.browser.shell.features.browserOrigin
+import org.lemma.browser.shell.features.contentPermissionOrigin
 import org.lemma.browser.shell.features.permissionsGranted
 import org.lemma.browser.shell.features.pickerDateBounds
 import org.lemma.browser.shell.features.pickerDateStepMatches
@@ -52,6 +53,19 @@ class BrowserFeaturesTest {
         assertEquals("https://example.invalid:443", browserOrigin("https://example.invalid:443/page?session=sample"))
         assertNull(browserOrigin("https://trusted.invalid@other.invalid/"))
         assertNull(browserOrigin("javascript:alert(1)"))
+    }
+
+    @Test fun contentPermissionsPromptOnlyForTheSameOrigin() {
+        val page = "https://Museum.example.invalid:443/map?route=sample"
+        val origin = "https://Museum.example.invalid:443"
+        assertEquals(origin, contentPermissionOrigin(page, null))
+        assertEquals(origin, contentPermissionOrigin(page, "https://museum.example.invalid^privateBrowsingId=1"))
+        assertEquals(origin, contentPermissionOrigin(page, "https://museum.example.invalid:443"))
+        assertNull(contentPermissionOrigin(page, "https://maps.example.invalid"))
+        assertNull(contentPermissionOrigin(page, "http://museum.example.invalid:443"))
+        assertNull(contentPermissionOrigin(page, "https://museum.example.invalid:8443"))
+        assertNull(contentPermissionOrigin(page, "moz-nullprincipal:{fixture}"))
+        assertNull(contentPermissionOrigin(page, ""))
     }
 
     @Test fun approximateLocationDoesNotGrantUnrelatedPermissions() {
