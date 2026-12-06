@@ -57,7 +57,7 @@ internal class NativeAuditJournal(context: Context, name: String) : SQLiteOpenHe
     }
 
     fun append(route: String, decision: NetworkDecision) {
-        check(!decision.allowed)
+        check(decision.phase == NetworkAuditPhase.DENIAL)
         writableDatabase.insertWithOnConflict("audit_outbox", null, ContentValues().apply {
             put("route", route)
             put("epoch", decision.epoch)
@@ -77,7 +77,7 @@ internal class NativeAuditJournal(context: Context, name: String) : SQLiteOpenHe
     ).use {
         if (!it.moveToFirst()) null else NetworkDecision(
             it.getString(0), it.getString(1), it.getString(2), it.getString(3), it.getString(4), it.getString(5),
-            false, it.getString(6), it.getLong(7),
+            NetworkAuditPhase.DENIAL, it.getString(6), it.getLong(7),
         )
     }
 

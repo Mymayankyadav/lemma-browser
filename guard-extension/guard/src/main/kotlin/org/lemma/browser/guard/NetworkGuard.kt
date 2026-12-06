@@ -14,6 +14,9 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
 
+/** The policy passed before release, or the guard decided to cancel. */
+enum class NetworkAuditPhase { PRE_RELEASE, DENIAL }
+
 data class NetworkDecision(
     val epoch: String,
     val requestId: String,
@@ -21,14 +24,14 @@ data class NetworkDecision(
     val source: String,
     val initiator: String?,
     val destination: String?,
-    val allowed: Boolean,
+    val phase: NetworkAuditPhase,
     val reason: String,
     val elapsedMs: Long,
 )
 
 internal fun navigationDenial(revision: String, reason: String): NetworkDecision = NetworkDecision(
     revision, "navigation-${UUID.randomUUID()}", null, "navigation", null, null,
-    false, reason, 0,
+    NetworkAuditPhase.DENIAL, reason, 0,
 )
 
 fun interface NetworkAudit {
@@ -212,10 +215,11 @@ internal class NetworkGuard private constructor(
         val route = raw.string("auditRoute") ?: return null
         if (!REQUEST_ID.matches(id) || !REQUEST_ID.matches(revision)) return null
         val current = acknowledged == epoch && revision == epoch.toString() && route == audit.route
-        val denial = raw.opt("type") == "audit-denial" && raw.opt("allow") == false
-        val release = raw.opt("type") == "audit-before-release" && raw.opt("allow") == true && current &&
-            (mode == "drive" || mode == "read-document")
-        if (denial || release) return record(raw, revision, id, auditChannels[route] ?: return null)
+        val phase = raw.auditPhase()
+        if (phase != null) {
+            if (phase == NetworkAuditPhase.PRE_RELEASE && (!current || (mode != "drive" && mode != "read-document"))) return null
+            return record(raw, revision, id, phase, auditChannels[route] ?: return null)
+        }
         if (!current || mode != "drive" || raw.opt("type") != "hold") return null
         val decision = try {
             driveScope?.evaluate?.invoke(raw.string("initiator"), raw.string("destination"), raw.string("action"))
@@ -264,9 +268,10 @@ internal class NetworkGuard private constructor(
         result?.completeExceptionally(IllegalStateException(message))
     }
 
-    private fun record(raw: JSONObject, revision: String, id: String, sink: AuditChannel): GeckoResult<Any>? {
+    private fun record(
+        raw: JSONObject, revision: String, id: String, phase: NetworkAuditPhase, sink: AuditChannel,
+    ): GeckoResult<Any>? {
         val source = raw.string("source")?.takeIf { it == "tab" || it == "no-tab" } ?: return null
-        val allowed = raw.opt("allow") as? Boolean ?: return null
         val elapsed = (raw.opt("elapsedMs") as? Number)?.toLong()?.takeIf { it >= 0L } ?: return null
         val reason = raw.string("reason")?.takeIf { REASON.matches(it) } ?: return null
         val auditId = raw.string("auditId")?.takeIf(AUDIT_ID::matches) ?: return null
@@ -274,22 +279,23 @@ internal class NetworkGuard private constructor(
             revision, auditId, raw.string("method")?.takeIf(METHOD::matches), source,
             raw.string("initiator")?.let { networkOrigin(it, AUDIT_SCHEMES) },
             raw.string("destination")?.let { networkOrigin(it, AUDIT_SCHEMES) },
-            allowed, reason, elapsed,
+            phase, reason, elapsed,
         )
+        val preRelease = phase == NetworkAuditPhase.PRE_RELEASE
         val result = GeckoResult<Any>()
         fun acknowledge(accepted: Boolean) {
             result.complete(JSONObject().put("id", id).put("epoch", revision)
-                .put("auditRoute", sink.route).put(if (allowed) "audited" else "stored", accepted))
+                .put("auditRoute", sink.route).put(if (preRelease) "audited" else "stored", accepted))
         }
         fun failed() {
-            if (allowed && revision == epoch.toString() && sink.route == audit.route && mode != "stopped") retireSession()
+            if (preRelease && revision == epoch.toString() && sink.route == audit.route && mode != "stopped") retireSession()
             acknowledge(false)
         }
         try {
-            val delivery = if (allowed) sink.record(decision) else sink.stage(decision)
+            val delivery = if (preRelease) sink.record(decision) else sink.stage(decision)
             delivery.accept({
                 if (mode == "read-document" && revision == epoch.toString() && reason == "lookup-document" &&
-                    sink.route == audit.route && allowed
+                    sink.route == audit.route && preRelease
                 ) {
                     val reading = documentAudit
                     documentAudit = null
@@ -412,6 +418,12 @@ internal class NetworkGuard private constructor(
 }
 
 private fun JSONObject.string(key: String): String? = opt(key) as? String
+
+internal fun JSONObject.auditPhase(): NetworkAuditPhase? = when (opt("type")) {
+    "audit-before-release" -> NetworkAuditPhase.PRE_RELEASE.takeIf { opt("allow") == true }
+    "audit-denial" -> NetworkAuditPhase.DENIAL.takeIf { opt("allow") == false }
+    else -> null
+}
 
 internal fun DrivePolicy.configuration() = JSONObject()
     .put("site", site)

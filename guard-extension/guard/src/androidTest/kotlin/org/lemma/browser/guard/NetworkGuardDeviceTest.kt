@@ -43,7 +43,8 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
         val name = "fixture-${UUID.randomUUID()}.sqlite"
         val file = File(context.noBackupFilesDir, name)
         val decisions = (1..3).map { id ->
-            NetworkDecision("1", "fixture-$id", null, "navigation", null, null, false, "external-navigation", 0)
+            NetworkDecision("1", "fixture-$id", null, "navigation", null, null,
+                NetworkAuditPhase.DENIAL, "external-navigation", 0)
         }
         try {
             NativeAuditJournal(context, name).use { journal ->
@@ -92,7 +93,12 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
     }
 
     fun testAuditCallbackWaitsForTheReceivingSink() {
-        val decision = NetworkDecision("1", "lookup-fixture", "GET", "tab", null, null, true, "lookup-document", 0)
+        val prepared = JSONObject().put("type", "audit-before-release").put("allow", true).auditPhase()
+        val denied = JSONObject().put("type", "audit-denial").put("allow", false).auditPhase()
+        assertEquals(NetworkAuditPhase.PRE_RELEASE, prepared)
+        assertEquals(NetworkAuditPhase.DENIAL, denied)
+        val decision = NetworkDecision("1", "lookup-fixture", "GET", "tab", null, null,
+            checkNotNull(prepared), "lookup-document", 0)
         val failed = CompletableFuture<Unit>()
         val recorded = ConcurrentLinkedQueue<NetworkDecision>()
         val failOnce = AtomicBoolean(true)
@@ -149,7 +155,7 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
         assertEquals("1", navigation.epoch)
         assertEquals("navigation", navigation.source)
         assertEquals("navigation-configuration", navigation.reason)
-        assertFalse(navigation.allowed)
+        assertEquals(NetworkAuditPhase.DENIAL, navigation.phase)
         assertEquals(following, other.poll(10, TimeUnit.SECONDS))
         assertNull(delivered.poll())
         available.set(true)
@@ -221,8 +227,8 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
                     }
                     val attachment = opened.get(25, TimeUnit.SECONDS)
                     try {
-                        awaitAudit(audit) { it.allowed && it.reason == "get" }
-                        val held = awaitAudit(audit) { !it.allowed && it.reason in trap.reasons }
+                        awaitAudit(audit) { it.phase == NetworkAuditPhase.PRE_RELEASE && it.reason == "get" }
+                        val held = awaitAudit(audit) { it.phase == NetworkAuditPhase.DENIAL && it.reason in trap.reasons }
                         if (held.reason == "unattributed") {
                             assertTrue("${trap.name} native rule round trip: ${held.elapsedMs}ms", held.elapsedMs in 0L..599L)
                         }
@@ -276,7 +282,8 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
                 db.endTransaction()
             }
         }
-        assertEquals("unattributed", awaitAudit(audit) { it.method == "POST" && !it.allowed }.reason)
+        val decision = awaitAudit(audit) { it.method == "POST" && it.phase == NetworkAuditPhase.DENIAL }
+        assertEquals("unattributed", decision.reason)
         assertEquals("The write left the guarded process", 0, fixture.mutations.get())
     }
 
@@ -302,7 +309,7 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
             assertTrue("The Drive POST did not enter the native hold", pending.await(25, TimeUnit.SECONDS))
             tapCenter(owner, automation)
             assertEquals(DriveExit.TAKEOVER, exit.get(10, TimeUnit.SECONDS))
-            val canceled = awaitAudit(audit) { it.method == "POST" && !it.allowed }
+            val canceled = awaitAudit(audit) { it.method == "POST" && it.phase == NetworkAuditPhase.DENIAL }
             assertEquals("The touch must cancel the outstanding hold", "scope-ended", canceled.reason)
         } finally {
             release.countDown()

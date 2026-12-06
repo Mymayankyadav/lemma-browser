@@ -108,7 +108,7 @@ private class AuditReceiver(
     private fun receive(message: Message): Boolean {
         if (message.what != STAGE || message.sendingUid != Process.myUid()) return true
         val decision = message.data.decision()
-        if (decision.allowed) return true
+        if (decision.phase != NetworkAuditPhase.DENIAL) return true
         pending[decision.requestId] = decision to message.replyTo
         drain()
         return true

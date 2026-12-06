@@ -19,8 +19,8 @@ individual denial replay after a listener restart, with stable destinations
 and an independent writer for a denial in flight. The recipe fixture streams
 readiness markup under the production response policy and exercises the
 maximum link extraction. The Android test suite covers the Drive touch
-handoff, native navigation refusals, the audit journal, receipt
-acknowledgement, and paged recipe results.
+handoff, native navigation refusals, the audit journal, audit phases across
+Binder, receipt acknowledgement, and paged recipe results.
 The existing `:sample:assembleDebugAndroidTest` and
 `:sample:connectedDebugAndroidTest` entry points include the separate
 GeckoView guard test APK.

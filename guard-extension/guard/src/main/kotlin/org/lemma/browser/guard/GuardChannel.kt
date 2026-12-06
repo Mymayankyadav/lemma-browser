@@ -134,7 +134,7 @@ internal fun NetworkDecision.bundle() = Bundle().apply {
     putString("source", source)
     putString("initiator", initiator)
     putString("destination", destination)
-    putBoolean("allowed", allowed)
+    putString("phase", phase.name)
     putString("reason", reason)
     putLong("elapsedMs", elapsedMs)
 }
@@ -142,5 +142,5 @@ internal fun NetworkDecision.bundle() = Bundle().apply {
 internal fun Bundle.decision() = NetworkDecision(
     getString("epoch").orEmpty(), getString("requestId").orEmpty(), getString("method"),
     getString("source").orEmpty(), getString("initiator"), getString("destination"),
-    getBoolean("allowed"), getString("reason").orEmpty(), getLong("elapsedMs"),
+    NetworkAuditPhase.valueOf(checkNotNull(getString("phase"))), getString("reason").orEmpty(), getLong("elapsedMs"),
 )
