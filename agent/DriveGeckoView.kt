@@ -21,6 +21,8 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityNodeProvider
 import android.widget.FrameLayout
 import org.mozilla.geckoview.GeckoView
 
@@ -43,8 +45,22 @@ class AndroidDriveScheduler : DriveScheduler {
 class DriveGeckoView(context: Context) : GeckoView(context) {
     internal var ownerAction: ((PauseReason) -> Unit)? = null
     internal var lifecycleAction: ((PauseReason) -> Unit)? = null
+    private var keyboardMode = DriveMode.YOU_ARE_DRIVING
+    private var handOffInput = false
+
+    internal val ownerKeyboardAllowed: Boolean get() = when (keyboardMode) {
+        DriveMode.DRIVING, DriveMode.WAITING_FOR_YOU -> false
+        DriveMode.YOUR_TURN -> handOffInput
+        DriveMode.YOU_ARE_DRIVING, DriveMode.STOPPED -> true
+    }
+
+    internal fun updateKeyboardMode(mode: DriveMode) {
+        keyboardMode = mode
+        handOffInput = false
+    }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) handOffInput = true
         ownerAction?.invoke(PauseReason.TOUCH)
         return super.dispatchTouchEvent(event)
     }
@@ -55,13 +71,37 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) handOffInput = true
         ownerAction?.invoke(PauseReason.KEY)
         return super.dispatchKeyEvent(event)
     }
 
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) handOffInput = true
         ownerAction?.invoke(PauseReason.KEY)
         return super.onKeyPreIme(keyCode, event)
+    }
+
+    override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider? {
+        val provider = super.getAccessibilityNodeProvider() ?: return null
+        if (keyboardMode != DriveMode.YOUR_TURN || handOffInput) return provider
+        // TalkBack and Switch Access can activate a Gecko virtual editor without a touch or key.
+        return object : AccessibilityNodeProvider() {
+            override fun performAction(id: Int, action: Int, args: Bundle?): Boolean {
+                val handled = provider.performAction(id, action, args)
+                if (handled) when (action) {
+                    AccessibilityNodeInfo.ACTION_FOCUS, AccessibilityNodeInfo.ACTION_CLICK,
+                    AccessibilityNodeInfo.ACTION_LONG_CLICK, AccessibilityNodeInfo.ACTION_SET_TEXT,
+                    AccessibilityNodeInfo.ACTION_PASTE -> handOffInput = true
+                }
+                return handled
+            }
+            override fun createAccessibilityNodeInfo(id: Int) = provider.createAccessibilityNodeInfo(id)
+            override fun findAccessibilityNodeInfosByText(text: String?, id: Int) = provider.findAccessibilityNodeInfosByText(text, id)
+            override fun findFocus(focus: Int) = provider.findFocus(focus)
+            override fun addExtraDataToAccessibilityNodeInfo(id: Int, info: AccessibilityNodeInfo, key: String, args: Bundle?) =
+                provider.addExtraDataToAccessibilityNodeInfo(id, info, key, args)
+        }
     }
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {

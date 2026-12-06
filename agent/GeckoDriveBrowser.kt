@@ -124,7 +124,6 @@ class GeckoDriveBrowser(
     private var activeId: String? = null
     private var seatEpoch = 0L
     private var editor: GeckoSession? = null
-    private var ownerKeyboardAllowed = true
     private var touch: Touch? = null
     private var choiceCleanup: (() -> Unit)? = null
     private var download: Download? = null
@@ -269,7 +268,7 @@ class GeckoDriveBrowser(
             view.isShown && view.hasWindowFocus() && !view.keyboardVisible()
 
     override fun onDriveModeChanged(mode: DriveMode) {
-        ownerKeyboardAllowed = mode != DriveMode.DRIVING && mode != DriveMode.WAITING_FOR_YOU
+        view.updateKeyboardMode(mode)
     }
 
     override fun prepare(step: DriveStep): CompletableFuture<PreparedBrowserStep?> {
@@ -755,7 +754,7 @@ class GeckoDriveBrowser(
         session.textInput.setDelegate(object : GeckoSession.TextInputDelegate by defaultInput {
             override fun showSoftInput(session: GeckoSession) {
                 // A page focus transfer can ask for the IME after its native edit has finished.
-                if (ownerKeyboardAllowed && editor !== session) defaultInput.showSoftInput(session)
+                if (view.ownerKeyboardAllowed && editor !== session) defaultInput.showSoftInput(session)
             }
         })
         onTabSession(id, session)
