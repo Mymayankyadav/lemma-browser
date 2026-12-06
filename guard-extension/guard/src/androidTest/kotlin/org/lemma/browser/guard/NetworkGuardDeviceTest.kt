@@ -228,8 +228,12 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
                     }
                     val attachment = opened.get(25, TimeUnit.SECONDS)
                     try {
-                        awaitAudit(audit) { it.phase == NetworkAuditPhase.PRE_RELEASE && it.reason == "get" }
-                        val held = awaitAudit(audit) { it.phase == NetworkAuditPhase.DENIAL && it.reason in trap.reasons }
+                        awaitAudit(audit, "${trap.name} GET") {
+                            it.phase == NetworkAuditPhase.PRE_RELEASE && it.reason == "get"
+                        }
+                        val held = awaitAudit(audit, "${trap.name} denial") {
+                            it.phase == NetworkAuditPhase.DENIAL && it.reason in trap.reasons
+                        }
                         if (held.reason == "unattributed") {
                             assertTrue("${trap.name} native rule round trip: ${held.elapsedMs}ms", held.elapsedMs in 0L..599L)
                         }
@@ -307,7 +311,9 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
         }
         val attachment = opened.get(10, TimeUnit.SECONDS)
         try {
-            assertTrue("The Drive POST did not enter the native hold", pending.await(25, TimeUnit.SECONDS))
+            val entered = pending.await(25, TimeUnit.SECONDS)
+            assertTrue("The Drive POST did not enter the native hold " +
+                "(exit=${exit.getNow(null)}, audits=${audit.map { it.reason }})", entered)
             tapCenter(owner, automation)
             assertEquals(DriveExit.TAKEOVER, exit.get(10, TimeUnit.SECONDS))
             val canceled = awaitAudit(audit) { it.method == "POST" && it.phase == NetworkAuditPhase.DENIAL }
@@ -349,13 +355,16 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
     }
 
     private fun awaitAudit(
-        audit: LinkedBlockingQueue<NetworkDecision>, matches: (NetworkDecision) -> Boolean,
+        audit: LinkedBlockingQueue<NetworkDecision>, expected: String = "Drive decision",
+        matches: (NetworkDecision) -> Boolean,
     ): NetworkDecision {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25)
+        var lastReason: String? = null
         while (true) {
             val decision = audit.poll((deadline - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS)
-                ?: throw AssertionError("The expected Drive decision did not reach the audit")
+                ?: throw AssertionError("The expected $expected did not reach the audit (last reason=$lastReason)")
             if (matches(decision)) return decision
+            lastReason = decision.reason
         }
     }
 }
