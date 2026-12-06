@@ -8,16 +8,20 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Instrumentation;
 import android.content.ComponentName;
+import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Rect;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Debug;
+import android.os.Environment;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.test.ActivityInstrumentationTestCase2;
 import android.util.Log;
 import android.view.InputDevice;
@@ -157,6 +161,9 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             String privatePage = CATALOGUE + "b7-tools.html?private-history=" + since;
             enterAddress(activity, personal);
             awaitManualTitle(activity, "Sample book record");
+            Bf1HistoryFixtures.awaitVisitCount(context, since, personal, 1);
+            enterAddress(activity, personal);
+            Bf1HistoryFixtures.awaitVisitCount(context, since, personal, 2);
             getInstrumentation().runOnMainSync(() ->
                     org.lemma.browser.shell.PrivateTabsActivity.Companion.open(activity, privatePage));
             assertTrue("Private fixture did not navigate",
@@ -190,11 +197,55 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             } finally {
                 getInstrumentation().removeMonitor(mail);
             }
+            var previous = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? b9Downloads(context) : List.<Uri>of();
             clickTabControl("Download fixture text");
             assertTrue(tabControl("Download file?", false, 10_000));
             clickTabControl("Cancel");
             assertTrue(tabControl("Download fixture text", false, 10_000));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                assertEquals(previous, b9Downloads(context));
+                clickTabControl("Download fixture text");
+                assertTrue(tabControl("Download file?", false, 10_000));
+                assertEquals(previous, b9Downloads(context));
+                clickTabControl("Save");
+                assertB9SavedDownload(context, previous);
+            }
         });
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.Q)
+    private static List<Uri> b9Downloads(Context context) {
+        var collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        var id = MediaStore.Downloads._ID;
+        var downloads = new ArrayList<Uri>();
+        try (var cursor = context.getContentResolver().query(collection, new String[] {id},
+                MediaStore.Downloads.DISPLAY_NAME + " LIKE ? AND " + MediaStore.Downloads.RELATIVE_PATH
+                        + " = ? AND " + MediaStore.Downloads.IS_PENDING + " = 0",
+                new String[] {"lemma-fixture%", Environment.DIRECTORY_DOWNLOADS + "/"}, id)) {
+            assertNotNull(cursor);
+            while (cursor.moveToNext()) downloads.add(ContentUris.withAppendedId(collection, cursor.getLong(0)));
+        }
+        return downloads;
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.Q)
+    private static void assertB9SavedDownload(Context context, List<Uri> previous) throws Exception {
+        var resolver = context.getContentResolver();
+        long deadline = SystemClock.elapsedRealtime() + 15_000;
+        do {
+            for (Uri uri : b9Downloads(context)) {
+                if (previous.contains(uri)) continue;
+                try (var file = resolver.openInputStream(uri)) {
+                    assertNotNull(file);
+                    assertEquals("Synthetic fixture file\n", new String(file.readAllBytes(), StandardCharsets.UTF_8));
+                } finally {
+                    resolver.delete(uri, null, null);
+                }
+                return;
+            }
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        fail("The confirmed response was not saved to Downloads");
     }
 
     public void testB9HttpAuthUsesAPasswordField() throws Exception {
@@ -219,6 +270,28 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             }
             assertTrue("The HTTP authentication dialog did not expose a masked field", masked);
             clickTabControl("Cancel");
+        });
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.P)
+    public void testB9DismissedLocationPromptCanBeRequestedAgain() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            var automation = getInstrumentation().getUiAutomation();
+            automation.grantRuntimePermission(context.getPackageName(), android.Manifest.permission.ACCESS_COARSE_LOCATION);
+            automation.grantRuntimePermission(context.getPackageName(), android.Manifest.permission.ACCESS_FINE_LOCATION);
+            enterAddress(activity, CATALOGUE + "b9-permissions.html");
+            awaitManualTitle(activity, "Fixture site permissions");
+
+            clickTabControl("Request fixture location");
+            assertTrue(tabControl("Site permission", false, 10_000));
+            getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            awaitManualTitle(activity, "Fixture location denied");
+
+            clickTabControl("Request fixture location");
+            assertTrue("Dismissing the first request persisted a denied permission",
+                    tabControl("Site permission", false, 10_000));
+            getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            awaitActivityFocus(activity, "dismiss the second location prompt");
         });
     }
 
@@ -257,17 +330,50 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             enterAddress(activity, CATALOGUE + "b10-login.html");
             awaitManualTitle(activity, "Fixture autofill sign-in");
             assertTrue(tabControl("Fixture password", false, 10_000));
-            getInstrumentation().runOnMainSync(() -> Bf1AutofillFixtures.verifyPolicy(activity));
+            Bf1AutofillFixtures.verifyPolicy(activity, getInstrumentation());
         });
     }
 
     public void testB18AskProvidersScreenshot() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
-            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.edit(activity, "Which orchid is blue?"));
+            String question = "Orchids & café?";
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.edit(activity, question));
             assertTrue(tabControl("Ask Claude", false, 5_000));
             assertTrue(tabControl("Ask ChatGPT", false, 5_000));
             getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.snapshot(activity, false));
+
+            assertAskDraftIntent("Ask Claude", "claude.ai", "/new", "q", question);
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.edit(activity, question));
+            assertAskDraftIntent("Ask ChatGPT", "chatgpt.com", "/", "prompt", question);
         });
+    }
+
+    private void assertAskDraftIntent(String label, String host, String path, String param, String question) {
+        var launched = new AtomicReference<Intent>();
+        var monitor = new Instrumentation.ActivityMonitor() {
+            @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
+                if (!Intent.ACTION_VIEW.equals(intent.getAction())) return null;
+                launched.set(intent);
+                return new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null);
+            }
+        };
+        getInstrumentation().addMonitor(monitor);
+        try {
+            clickTabControl(label);
+            getInstrumentation().waitForIdleSync();
+            Intent intent = launched.get();
+            assertNotNull("The provider did not receive the draft", intent);
+            assertTrue(intent.hasCategory(Intent.CATEGORY_BROWSABLE));
+            var address = intent.getData();
+            assertNotNull(address);
+            assertEquals("https", address.getScheme());
+            assertEquals(host, address.getHost());
+            assertEquals(path, address.getPath());
+            assertEquals(java.util.Set.of(param), address.getQueryParameterNames());
+            assertEquals(question, address.getQueryParameter(param));
+        } finally {
+            getInstrumentation().removeMonitor(monitor);
+        }
     }
 
     public void testB18AttachedAnswerScreenshotPinCopyAndDetach() throws Exception {

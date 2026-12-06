@@ -5,7 +5,9 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Build
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
@@ -25,6 +27,20 @@ import android.widget.PopupMenu
 import android.widget.TextView
 import org.lemma.browser.core.BrowserPage
 import org.lemma.browser.core.ProfileManager
+import org.lemma.browser.shell.ask.AddressBarInput
+import org.lemma.browser.shell.ask.AskChatTransport
+import org.lemma.browser.shell.ask.AskControls
+import org.lemma.browser.shell.ask.AttachedAskPanel
+import org.lemma.browser.shell.ask.addressBarInput
+import org.lemma.browser.shell.autofill.AndroidPasswordFilling
+import org.lemma.browser.shell.features.BrowserFullscreen
+import org.lemma.browser.shell.features.ManualPageFeatures
+import org.lemma.browser.shell.history.HistoryControls
+import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.history.HistoryVisits
+import org.lemma.browser.shell.memory.KeptMemorySink
+import org.lemma.browser.shell.memory.MemoryInboxControls
+import org.mozilla.geckoview.GeckoView
 import java.io.File
 import java.io.IOException
 
@@ -38,6 +54,24 @@ class ManualTabView private constructor(
     extraControls: List<View>,
 ) : LinearLayout(activity), AutoCloseable {
     private val profiles = ProfileManager(activity)
+    // Private activities never construct a personal history, memory, or pinned-answer store.
+    private val history = if (privateMode) null else HistoryStore.personal(activity)
+    private val historyControls = history?.let { HistoryControls(activity, it, ::navigate) }
+    private val memories = if (privateMode) null else MemoryInboxControls(activity)
+    private val answers = if (privateMode) null else AttachedAskPanel(activity, ::navigate)
+    private var attachedChat: AskChatTransport? = null
+    private val ask = AskControls(activity, ::finishQuestion, ::sendQuestion)
+    private val fullscreen = BrowserFullscreen(activity, privateMode)
+    private var fullscreenPage: Page? = null
+    private var pictureInPicture = false
+    private val hiddenChrome = mutableMapOf<View, Int>()
+    private val fullscreenControls = LinearLayout(activity).apply {
+        visibility = GONE
+        addView(button(R.string.browser_exit_fullscreen) { fullscreenPage?.browser?.exitFullScreen() })
+        if (fullscreen.supportsPictureInPicture) {
+            addView(button(R.string.browser_picture_in_picture) { fullscreen.enterPictureInPicture() })
+        }
+    }
     private var restoreFailed = false
     private val tabs = ManualTabs(
         restored = try {
@@ -81,15 +115,24 @@ class ManualTabView private constructor(
     private val closePopup = button(R.string.close_popup) { popups.lastOrNull()?.let(::dismissPopup) }
     private val address = EditText(activity).apply {
         id = R.id.browser_address
-        setHint(R.string.address_hint)
+        setHint(R.string.ask_address_hint)
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         setSingleLine()
         setSelectAllOnFocus(true)
         importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
         setOnFocusChangeListener { _, focused ->
-            if (!focused) refreshAddress()
+            if (focused) updateAddressActions() else {
+                historyControls?.hideSuggestions()
+                ask.hide()
+                refreshAddress()
+            }
         }
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = updateAddressActions()
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
         setOnEditorActionListener { _, action, event ->
             val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
             if (action == EditorInfo.IME_ACTION_GO || enter) {
@@ -115,6 +158,25 @@ class ManualTabView private constructor(
         return SelectedTab(page.tabId ?: return null, page.location ?: return null)
     }
 
+    /** The phone supplies the transport for an already-attached owner-visible chat on the UI thread. */
+    fun setAttachedAskChat(chat: AskChatTransport?) {
+        if (privateMode || closed) return
+        attachedChat = chat
+        answers?.attach(chat)
+        ask.setAttached(chat != null)
+        updateAddressActions()
+    }
+
+    /** Only an explicitly kept summary crosses this boundary; history rows never do. */
+    fun setKeptMemorySink(sink: KeptMemorySink?) {
+        if (!closed) memories?.keptSink = sink
+    }
+
+    fun onPictureInPictureModeChanged(enabled: Boolean) {
+        pictureInPicture = enabled
+        updateChrome()
+    }
+
     init {
         orientation = VERTICAL
         isSaveFromParentEnabled = false
@@ -122,16 +184,21 @@ class ManualTabView private constructor(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             setOnApplyWindowInsetsListener { view, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                if (fullscreenPage != null || pictureInPicture) view.setPadding(0, 0, 0, 0)
+                else view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
                 insets
             }
         }
         addView(pageTitle)
         addView(viewport, LayoutParams(MATCH_PARENT, 0, 1f))
+        addView(fullscreenControls)
         addView(notices)
         addView(tray)
         extraControls.forEach(::addView)
         addView(findSlot)
+        answers?.view?.let(::addView)
+        historyControls?.suggestionsView?.let(::addView)
+        addView(ask.actions)
         addView(LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(address, LayoutParams(0, WRAP_CONTENT, 1f))
@@ -198,6 +265,8 @@ class ManualTabView private constructor(
 
     private fun showPage(page: Page) {
         if (attached !== page) {
+            attached?.features?.unselect()
+            leaveFullscreen()
             hideFind()
             clearAddressFocus()
             viewport.removeAllViews()
@@ -225,15 +294,42 @@ class ManualTabView private constructor(
     }
 
     private fun submitAddress() {
-        val location = addressFromInput(address.text.toString())
-        if (location == null) {
-            address.error = resources.getString(R.string.invalid_address)
-            return
+        when (val input = addressBarInput(address.text.toString())) {
+            is AddressBarInput.Web -> navigate(input.address)
+            is AddressBarInput.Ask -> {
+                updateAddressActions()
+                if (attachedChat != null) sendQuestion(input.question)
+            }
+            else -> address.error = resources.getString(R.string.invalid_address)
         }
+    }
+
+    private fun updateAddressActions() {
+        if (!address.hasFocus() || closed || fullscreenPage != null || pictureInPicture) return
+        val text = address.text.toString()
+        historyControls?.suggest(text)
+        ask.update(addressBarInput(text))
+    }
+
+    private fun sendQuestion(question: String) {
+        if (closed || privateMode || !activity.hasWindowFocus()) return
+        answers?.send(question) { finishQuestion(question) }
+    }
+
+    private fun finishQuestion(question: String) {
+        if (!closed && address.text.toString().trim() == question) {
+            clearAddressFocus()
+            refreshAddress()
+        }
+    }
+
+    private fun navigate(location: String) {
+        val target = webAddress(location)?.toASCIIString() ?: return
         address.error = null
         hideFind()
         clearAddressFocus()
-        attached?.browser?.navigate(location)
+        attached?.features?.unselect()
+        attached?.browser?.navigate(target)
     }
 
     private fun refreshAddress() {
@@ -252,6 +348,26 @@ class ManualTabView private constructor(
         val page = attached ?: return
         val browser = page.browser ?: return
         PopupMenu(activity, anchor).apply {
+            historyControls?.let { controls ->
+                menu.add(R.string.history_save_bookmark).setEnabled(page.location != null).setOnMenuItemClickListener {
+                    if (attached === page) page.location?.let { controls.saveBookmark(it, page.title) }
+                    true
+                }
+                menu.add(R.string.history_visits).setOnMenuItemClickListener { controls.showHistory(); true }
+                menu.add(R.string.history_bookmarks).setOnMenuItemClickListener { controls.showBookmarks(); true }
+            }
+            memories?.let { controls ->
+                menu.add(R.string.memory_browsing).setOnMenuItemClickListener { controls.open(); true }
+            }
+            answers?.let { panel ->
+                menu.add(R.string.ask_pinned_answers).setOnMenuItemClickListener { panel.showPins(); true }
+            }
+            if (fullscreen.supportsPictureInPicture) {
+                menu.add(R.string.browser_picture_in_picture).setOnMenuItemClickListener {
+                    if (attached === page) fullscreen.enterPictureInPicture()
+                    true
+                }
+            }
             menu.add(R.string.reload_page).setOnMenuItemClickListener {
                 if (attached === page) {
                     hideFind()
@@ -318,6 +434,7 @@ class ManualTabView private constructor(
             return null
         }
         popup.browser = child
+        configureAutofill(child)
         if (popups.isEmpty()) trayWasVisible = tray.visibility == VISIBLE
         popups.add(popup)
         tray.visibility = GONE
@@ -341,11 +458,42 @@ class ManualTabView private constructor(
 
     private fun closePage(page: Page) {
         if (attached === page) {
+            leaveFullscreen()
             hideFind()
             viewport.removeAllViews()
             attached = null
         }
+        page.features.close()
         page.browser?.close()
+    }
+
+    private fun configureAutofill(page: BrowserPage) {
+        AndroidPasswordFilling.configure(page.view as GeckoView, personal = !privateMode)
+    }
+
+    private fun leaveFullscreen() {
+        val page = fullscreenPage ?: return
+        fullscreenPage = null
+        page.browser?.exitFullScreen()
+        fullscreen.show(false)
+        updateChrome()
+    }
+
+    private fun updateChrome() {
+        val hide = fullscreenPage != null || pictureInPicture
+        if (hide) {
+            for (index in 0 until childCount) {
+                val child = getChildAt(index)
+                if (child === viewport || child === fullscreenControls) continue
+                hiddenChrome.putIfAbsent(child, child.visibility)
+                child.visibility = GONE
+            }
+        } else {
+            hiddenChrome.forEach { (view, visibility) -> view.visibility = visibility }
+            hiddenChrome.clear()
+        }
+        fullscreenControls.visibility = if (fullscreenPage != null && !pictureInPicture) VISIBLE else GONE
+        requestApplyInsets()
     }
 
     private fun updateTitle(page: Page) {
@@ -367,6 +515,12 @@ class ManualTabView private constructor(
     override fun close() {
         if (closed) return
         closed = true
+        historyControls?.close()
+        memories?.close()
+        answers?.close()
+        attachedChat = null
+        ask.hide()
+        leaveFullscreen()
         hideFind()
         popups.asReversed().forEach(::closePage)
         popups.clear()
@@ -376,7 +530,14 @@ class ManualTabView private constructor(
 
     private inner class Page(val tabId: String? = null, private val initialAddress: String = startPage) :
         BrowserPage.Events {
+        val features = ManualPageFeatures(activity, privateMode) { !closed && attached === this }
+        override val promptDelegate get() = features.prompts
+        override val permissionDelegate get() = features.permissions
+        override val mediaSessionDelegate get() = features.media
         var browser: BrowserPage? = null
+        private val visits = history?.let { store ->
+            HistoryVisits(store) { if (!closed) showNotice(R.string.history_unavailable) }
+        }
         var title: String = resources.getString(R.string.tab_loading)
         var location: String? = null
             private set
@@ -387,7 +548,7 @@ class ManualTabView private constructor(
             } else {
                 profiles.openPersonal(activity, initialAddress, this)
             }
-            page.also { browser = it }
+            page.also { browser = it; configureAutofill(it) }
         } catch (_: IllegalStateException) {
             null
         } catch (_: IOException) {
@@ -396,6 +557,7 @@ class ManualTabView private constructor(
 
         override fun onTitle(title: String) {
             this.title = title
+            visits?.onTitle(title)
             if (attached === this) updateTitle(this)
         }
 
@@ -403,6 +565,10 @@ class ManualTabView private constructor(
             val address = webAddress(location)?.toASCIIString()
             val changed = this.location != address
             this.location = address
+            if (changed) {
+                features.unselect()
+            }
+            visits?.onLocation(location)
             if (attached === this) {
                 if (changed) hideFind()
                 refreshAddress()
@@ -414,6 +580,32 @@ class ManualTabView private constructor(
                     showNotice(R.string.tab_save_failed)
                 }
             }
+        }
+
+        override fun onPageStart(location: String) { visits?.onPageStart(location) }
+
+        override fun onPageStop(success: Boolean) { visits?.onPageStop(success) }
+
+        override fun onLoadRequest(request: org.mozilla.geckoview.GeckoSession.NavigationDelegate.LoadRequest) =
+            features.links.decide(request)
+
+        override fun onExternalResponse(response: org.mozilla.geckoview.WebResponse): Boolean {
+            features.download(response)
+            return true
+        }
+
+        override fun onFullScreen(fullScreen: Boolean) {
+            if (attached !== this) {
+                if (fullScreen) browser?.exitFullScreen()
+                return
+            }
+            if (fullScreen) {
+                hideFind()
+                clearAddressFocus()
+                fullscreenPage = this
+            } else if (fullscreenPage === this) fullscreenPage = null
+            fullscreen.show(fullScreen)
+            updateChrome()
         }
 
         override fun onPopup(location: String, create: (BrowserPage.Events) -> BrowserPage): BrowserPage? =
