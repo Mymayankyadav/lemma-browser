@@ -132,8 +132,9 @@ class StepRunner(
 
     fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> {
         require(steps.size in 1..MAX_BATCH)
-        if (active != null) return CompletableFuture<List<StepResult>>().apply {
-            completeExceptionally(IllegalStateException("A drive batch is already active"))
+        if (active != null || uncheckedWrite != null) return CompletableFuture<List<StepResult>>().apply {
+            val reason = if (active != null) "A drive batch is already active" else "A confirmed write requires a successful guard check"
+            completeExceptionally(IllegalStateException(reason))
         }
         val batch = Batch(steps.toList())
         active = batch
