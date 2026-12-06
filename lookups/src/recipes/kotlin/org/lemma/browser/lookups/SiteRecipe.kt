@@ -4,6 +4,7 @@ package org.lemma.browser.lookups
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import org.lemma.browser.guard.networkOrigin
 
 enum class FieldKind { TEXT, LINK }
 
@@ -12,11 +13,16 @@ private const val MAX_FIELDS = 8
 private const val MAX_FIELD_NAME_CHARS = 32
 private const val MAX_LINK_CHARS = 2_048
 private const val MAX_TEXT_CHARS = 240
+// Canonicalizing a fixed query can replace each apostrophe with three characters.
+private const val MAX_CANONICAL_URL_CHARS = MAX_LINK_CHARS * 3
 // A canonical link is ASCII. JSON can double its characters, while a text field
 // can expand to a six-character Unicode escape per code unit.
 internal val MAX_RECIPE_RESULT_CHARS = MAX_ROWS * (
     MAX_FIELDS * (MAX_FIELD_NAME_CHARS + maxOf(MAX_LINK_CHARS * 2, MAX_TEXT_CHARS * 6) + 8) + 4
 ) + 512
+
+internal fun isRecipeDocumentUrl(uri: String): Boolean =
+    networkOrigin(uri, setOf("https"), MAX_CANONICAL_URL_CHARS) != null
 
 data class RecipeArgument(val maxLength: Int, val pattern: Regex) {
     init {
