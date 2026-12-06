@@ -69,8 +69,10 @@
 
   function extract(config) {
     if (config.publicReadability) {
-      const root = document.querySelector('main, article, [role=main]') ?? document.body;
-      return { publicText: root ? text(root, 4000, true) : '', rows: [] };
+      const landmark = document.querySelector('main, article, [role=main]');
+      const preferred = landmark && visible(landmark, true) ? text(landmark, 4000, true) : '';
+      const publicText = preferred || (document.body ? text(document.body, 4000, true) : '');
+      return { publicText, rows: [] };
     }
     const rows = [];
     for (const row of document.querySelectorAll(config.rowSelector)) {
