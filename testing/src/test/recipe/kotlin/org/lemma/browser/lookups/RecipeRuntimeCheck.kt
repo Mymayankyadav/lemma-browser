@@ -86,6 +86,13 @@ object RecipeRuntimeCheck {
             "catalogue.static", "ai:catalogue", SITE, "$SITE/catalogue?q=reader's", extraction = definition.extraction,
         )
         check(staticQuery.resolve(emptyMap()) == "$SITE/catalogue?q=reader%27s")
+        val quotedQuery = SiteRecipe(
+            "catalogue.quoted", "ai:catalogue", SITE, "$SITE/catalogue?q=" + "'".repeat(1_400),
+            extraction = definition.extraction,
+        )
+        val document = quotedQuery.resolve(emptyMap())
+        check(document == "$SITE/catalogue?q=" + "%27".repeat(1_400))
+        check(isRecipeDocumentUrl(document))
     }
 
     private fun maximumExtractionKeepsFollowTokens() {

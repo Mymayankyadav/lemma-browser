@@ -51,8 +51,8 @@ class DrivePolicy(
     }
 }
 
-internal fun networkOrigin(raw: String, schemes: Set<String>): String? {
-    if (raw.length !in 1..4096 || raw.any { it !in '!'..'~' || it == '\\' }) return null
+internal fun networkOrigin(raw: String, schemes: Set<String>, maxLength: Int = 4096): String? {
+    if (raw.length !in 1..maxLength || raw.any { it !in '!'..'~' || it == '\\' }) return null
     val uri = try {
         URI(raw)
     } catch (_: IllegalArgumentException) {
