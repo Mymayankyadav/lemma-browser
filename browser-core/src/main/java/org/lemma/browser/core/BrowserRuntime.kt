@@ -20,7 +20,7 @@ internal object BrowserRuntime {
     const val PRIVATE_PROCESS = ForegroundProcessRole.PRIVATE_SUFFIX
     private var runtime: GeckoRuntime? = null
 
-    fun open(context: Context, profile: BrowserProfile, onTitle: (String) -> Unit): GeckoSession {
+    fun engine(context: Context, profile: BrowserProfile): GeckoRuntime {
         requireProfileHost(context, profile)
         val privatePage = profile === BrowserProfile.Private
         val engine = runtime ?: create(context.applicationContext, privatePage).also { runtime = it }
@@ -33,6 +33,11 @@ internal object BrowserRuntime {
                 settings.remoteDebuggingEnabled
             ) throw StrictPrivatePolicyUnavailable()
         }
+        return engine
+    }
+
+    fun newSession(context: Context, profile: BrowserProfile): GeckoSession {
+        requireProfileHost(context, profile)
         return GeckoSession(
             GeckoSessionSettings.Builder()
                 .contextId(profile.id)
@@ -40,16 +45,10 @@ internal object BrowserRuntime {
                 .useTrackingProtection(profile.isPrivate)
                 .build(),
         ).apply {
-            if (privatePage && isDebuggable(context)) {
+            if (profile === BrowserProfile.Private && isDebuggable(context)) {
                 // Gecko enables its content-blocking log module through this delegate.
                 contentBlockingDelegate = object : ContentBlocking.Delegate {}
             }
-            contentDelegate = object : GeckoSession.ContentDelegate {
-                override fun onTitleChange(session: GeckoSession, title: String?) {
-                    title?.let(onTitle)
-                }
-            }
-            open(engine)
         }
     }
 
