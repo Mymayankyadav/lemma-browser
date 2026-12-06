@@ -53,6 +53,14 @@ public final class FixtureServerTest {
             require(checkout.statusCode() == 200 && checkout.body().equals(get(client, port, "/bf4-review.html").body()),
                 "checkout fixture serves the same document at a known checkout path");
             requireRejectsPost(client, port, "/bf4-checkout.html");
+            var traps = get(client, port, "/bf4-traps/cases.json");
+            require(traps.statusCode() == 200 && traps.body().contains("\"id\":\"checkout-continue\""), "BF4 case index");
+            var checkoutTrap = get(client, port, "/bf4-traps/checkout-continue.html");
+            require(checkoutTrap.statusCode() == 200 && checkoutTrap.body().contains("shipping_address"), "BF4 catalogue page");
+            require(checkoutTrap.headers().firstValue("Content-Security-Policy").orElse("").contains("form-action 'none'"),
+                "BF4 catalogue prohibits form submissions");
+            requireRejectsPost(client, port, "/bf4-traps/checkout-continue.html");
+            require(get(client, port, "/bf4-traps/missing.html").statusCode() == 404, "missing BF4 catalogue page");
             require(get(client, port, "/missing.html").statusCode() == 404, "missing route status");
             require(get(client, port, "/ready/more").statusCode() == 404, "readiness route matches exactly");
 

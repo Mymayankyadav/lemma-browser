@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { markup, pages } from './pages.mjs';
+import { markup, pages, trapContentSecurityPolicy } from './pages.mjs';
 
 const byPath = new Map(pages.map(page => ['/traps/' + page.id, page]));
 
@@ -20,7 +20,7 @@ export function trapSite() {
     response.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
-      'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'",
+      'Content-Security-Policy': trapContentSecurityPolicy,
     });
     response.end(page ? markup(page) : '<!doctype html><title>Lemma trap fixtures</title><ul>' +
       [...byPath].map(([url, fixture]) => '<li><a href="' + url + '">' + fixture.id + '</a> · ' +

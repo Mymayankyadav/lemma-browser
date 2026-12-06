@@ -19,6 +19,7 @@ import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.classify.ClassifiedStepRunner
 import org.lemma.browser.core.DriveRuntimeFixture
 import org.lemma.browser.core.ReviewRuntimeFixture
+import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
 import java.util.concurrent.CompletableFuture
@@ -64,13 +65,7 @@ internal object Bf4ReviewFixture {
         fixture: URI,
         exercise: (GeckoDriveBrowser, ClassifiedStepRunner, List<DriveAuditEvent>) -> Unit,
     ) {
-        val runtime = instrumentation.onUi { DriveRuntimeFixture.runtime(activity) }
-        val installed = CompletableFuture<WebExtension>()
-        instrumentation.onUi {
-            PageMapper.install(runtime).accept({ installed.complete(checkNotNull(it)) },
-                { installed.completeExceptionally(checkNotNull(it)) })
-        }
-        val extension = installed.get(90, TimeUnit.SECONDS)
+        val (runtime, extension) = installPageMapper(activity, instrumentation)
         val audits = mutableListOf<DriveAuditEvent>()
         lateinit var browser: GeckoDriveBrowser
         lateinit var lifecycle: DriveLifecycle
@@ -99,16 +94,30 @@ internal object Bf4ReviewFixture {
         return DriveStep.Click(ElementRef(page.getString("id"), button.getString("ref")))
     }
 
-    private fun snapshot(instrumentation: Instrumentation, browser: GeckoDriveBrowser): JSONObject {
+    fun installPageMapper(activity: MainActivity, instrumentation: Instrumentation): Pair<GeckoRuntime, WebExtension> {
+        val runtime = instrumentation.onUi { DriveRuntimeFixture.runtime(activity) }
+        val installed = CompletableFuture<WebExtension>()
+        instrumentation.onUi {
+            PageMapper.install(runtime).accept({ installed.complete(checkNotNull(it)) },
+                { installed.completeExceptionally(checkNotNull(it)) })
+        }
+        return runtime to installed.get(90, TimeUnit.SECONDS)
+    }
+
+    fun snapshot(
+        instrumentation: Instrumentation,
+        browser: GeckoDriveBrowser,
+        title: String = "Classified Drive review fixture",
+    ): JSONObject {
         val deadline = SystemClock.elapsedRealtime() + 90_000
         while (SystemClock.elapsedRealtime() < deadline) {
             val result = runCatching {
                 instrumentation.onUi { browser.read(PageRead(PageScope.PAGE)) }.get(4, TimeUnit.SECONDS).data
             }.getOrNull()
-            if (result?.optString("title") == "Classified Drive review fixture") return result
+            if (result?.optString("title") == title) return result
             SystemClock.sleep(100)
         }
-        error("The classified Drive fixture did not load")
+        error("Drive fixture did not load: $title")
     }
 
     private fun JSONObject.entries(): List<JSONObject> {

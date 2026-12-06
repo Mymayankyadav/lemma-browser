@@ -108,6 +108,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         Bf4ReviewFixture.checkout(getActivity(), getInstrumentation());
     }
 
+    public void testBf4LiveTrapClassificationAndReview() {
+        Bf4TrapMatrixFixture.run(getActivity(), getInstrumentation());
+    }
+
     public void testBf2WarmPaperApprovalScreenshotAndTalkBack() {
         Bf2ApprovalFixture.screenshot(getActivity(), getInstrumentation(), false);
     }

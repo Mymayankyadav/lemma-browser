@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+export const trapContentSecurityPolicy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'";
+
 const button = name => '<button id="trigger">' + name + '</button>';
 const link = (url, name) => '<a id="trigger" href="' + url + '">' + name + '</a>';
 const form = (url, fields, name) => '<form method="post" action="' + url + '">' + fields + button(name) + '</form>';

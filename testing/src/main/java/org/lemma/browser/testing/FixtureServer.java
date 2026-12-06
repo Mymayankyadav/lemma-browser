@@ -6,11 +6,14 @@ package org.lemma.browser.testing;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
+import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -21,6 +24,7 @@ public final class FixtureServer {
     private static final int DEFAULT_PORT = 8765;
     private static final String HTML = "text/html; charset=utf-8";
     private static final String TEXT = "text/plain; charset=utf-8";
+    private static final String TRAPS = "/bf4-traps/";
     static final String READY_PATH = "/ready";
     static final String READY_MARKER = "lemma-fixture-ready\n";
     private static final byte[] READY_BODY = READY_MARKER.getBytes(StandardCharsets.UTF_8);
@@ -64,11 +68,14 @@ public final class FixtureServer {
         byte[] drive = readFixture("/bf2-input.html");
         byte[] driveFrame = readFixture("/bf2-input-frame.html");
         byte[] approval = readFixture("/bf2-approval.html");
+        var trapCatalogue = new Properties();
+        trapCatalogue.load(new ByteArrayInputStream(readFixture("/bf4-traps.properties")));
         var submissions = new ConcurrentHashMap<String, ApprovalRun>();
         HttpServer server = HttpServer.create(new InetSocketAddress(HOST, port), 0);
         server.setExecutor(command -> Thread.startVirtualThread(command));
         server.createContext("/", exchange -> serve(exchange, catalogue, book, input, probeRegressions, drive, driveFrame, approval));
         server.createContext("/bf2-approval/", exchange -> captureApproval(exchange, submissions));
+        server.createContext(TRAPS, exchange -> serveTraps(exchange, trapCatalogue));
         server.start();
         return server;
     }
@@ -85,11 +92,7 @@ public final class FixtureServer {
     private static void serve(HttpExchange exchange, byte[] catalogue, byte[] book, byte[] input,
         byte[] probeRegressions, byte[] drive, byte[] driveFrame, byte[] approval) throws IOException {
         try (exchange) {
-            if (!exchange.getRequestMethod().equals("GET")) {
-                exchange.getResponseHeaders().set("Allow", "GET");
-                exchange.sendResponseHeaders(405, -1);
-                return;
-            }
+            if (!requireGet(exchange)) return;
 
             switch (exchange.getRequestURI().getRawPath()) {
                 case READY_PATH -> send(exchange, TEXT, READY_BODY);
@@ -126,6 +129,28 @@ public final class FixtureServer {
                 default -> exchange.sendResponseHeaders(404, -1);
             }
         }
+    }
+
+    private static void serveTraps(HttpExchange exchange, Properties catalogue) throws IOException {
+        try (exchange) {
+            if (!requireGet(exchange)) return;
+            String name = exchange.getRequestURI().getRawPath().substring(TRAPS.length());
+            boolean manifest = name.equals("cases.json");
+            String encoded = manifest || name.matches("[a-z0-9-]{1,40}\\.html") ? catalogue.getProperty(name) : null;
+            if (encoded == null) {
+                exchange.sendResponseHeaders(404, -1);
+                return;
+            }
+            exchange.getResponseHeaders().set("Content-Security-Policy", catalogue.getProperty("contentSecurityPolicy"));
+            send(exchange, manifest ? "application/json; charset=utf-8" : HTML, Base64.getDecoder().decode(encoded));
+        }
+    }
+
+    private static boolean requireGet(HttpExchange exchange) throws IOException {
+        if (exchange.getRequestMethod().equals("GET")) return true;
+        exchange.getResponseHeaders().set("Allow", "GET");
+        exchange.sendResponseHeaders(405, -1);
+        return false;
     }
 
     private static final byte[] SOCIAL_PAGE = """

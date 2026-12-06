@@ -40,6 +40,13 @@ dependencies {
 }
 
 def fixturePort = providers.gradleProperty('fixturePort')
+def trapCatalogueFile = layout.buildDirectory.file('generated/traps/bf4-traps.properties')
+def trapCatalogue = tasks.register('trapCatalogue', Exec) {
+    inputs.files('traps/device-catalogue.mjs', 'traps/pages.mjs')
+    outputs.file(trapCatalogueFile)
+    commandLine 'node', 'traps/device-catalogue.mjs', trapCatalogueFile.get().asFile.absolutePath
+}
+tasks.named('processResources') { from(trapCatalogue) }
 
 tasks.withType(JavaExec).configureEach {
     javaLauncher.set(javaToolchains.launcherFor(java.toolchain))
