@@ -419,11 +419,12 @@ const lemmaPageInput = (() => {
   }
 
   function handle(operation, options, notify) {
-    if (operation === 'input-origins') {
+    if (operation === 'input-origins' || operation === 'input-tab-label') {
       const secrets = map.redactionSecrets();
       if (!secrets) return null;
-      return { source: Boolean(pagePrivacy.safeUrl(location.origin, null, secrets)),
-        destination: Boolean(options.destination && pagePrivacy.safeUrl(options.destination, null, secrets)) };
+      const source = Boolean(pagePrivacy.safeUrl(location.origin, null, secrets));
+      if (operation === 'input-tab-label') return { source, title: options.includeTitle ? pagePrivacy.clean(document.title, secrets) : '' };
+      return { source, destination: Boolean(options.destination && pagePrivacy.safeUrl(options.destination, null, secrets)) };
     }
     if (operation === 'input-locate') {
       const item = map.currentTarget(options.ref, options.snapshot);

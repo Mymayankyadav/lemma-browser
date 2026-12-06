@@ -219,16 +219,21 @@ internal object Bf2DriveFixture {
             }.get(10, TimeUnit.SECONDS).data
             val publicHost = auditedRead()
             check(publicHost.getString("title").isEmpty() && publicHost.isNull("url"))
-            check(instrumentation.onUi { runner.tabs().single().title } == "127.0.0.1")
+            fun listedTitle() = instrumentation.onUi { runner.listTabs().toCompletableFuture() }.get(10, TimeUnit.SECONDS).single().title
+            check(listedTitle() == "127.0.0.1")
             check(audit.last() == DriveAuditEvent(StepKind.READ_MAP, owner.id, ROOT, StepOutcome.APPLIED))
             applied(DriveStep.Click(ref(publicHost, "Hide fixture host")))
-            check(instrumentation.onUi { runner.tabs().single().title }.isEmpty())
+            check(audit.last() == DriveAuditEvent(StepKind.CLICK, owner.id, null, StepOutcome.APPLIED))
+            check(listedTitle().isEmpty())
             val privateHost = auditedRead()
             check(privateHost.isNull("url") && !privateHost.getBoolean("originVisible"))
-            check(instrumentation.onUi { runner.tabs().single().title }.isEmpty())
+            check(listedTitle().isEmpty())
             check(audit.last() == DriveAuditEvent(StepKind.READ_MAP, owner.id, null, StepOutcome.APPLIED))
             applied(DriveStep.Navigate(nextPage))
             check(audit.last() == DriveAuditEvent(StepKind.NAVIGATE, owner.id, null, StepOutcome.APPLIED))
+            check(listedTitle() == "127.0.0.1")
+            check(auditedRead().getString("title") == nextTitle)
+            check(listedTitle() == nextTitle)
 
             // The same View.dispatch path used by a real pointer pauses an unfinished batch.
             val pending = instrumentation.onUi {

@@ -86,12 +86,15 @@ data class StepContext(
 
 interface PreparedBrowserStep {
     val context: StepContext
+    /** The adapter may withdraw a source origin if the document later identifies it as private. */
+    val auditOrigin: String? get() = context.displaySourceOrigin
 }
 
 /** Trusted in-process adapter. Tool calls supply only typed DriveStep values. */
 interface DriveBrowser {
     fun isAvailable(): Boolean
     fun tabs(): List<DriveTab>
+    fun listTabs(): CompletionStage<List<DriveTab>> = CompletableFuture.completedFuture(tabs())
     fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?>
     fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean>
     fun holdRequest(

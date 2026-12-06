@@ -47,11 +47,20 @@ test('origin visibility screens the hostname independently of private paths and 
   await browser.load('/pinned-path');
   const read = () => browser.evaluate("callAsync('read', {scope:'page'}).then(reply => reply.data)", true);
   const origins = () => browser.evaluate(`call('input-origins', {destination:'https://pinned-path.fixture.test'}).data`, true);
+  const tabLabel = () => browser.evaluate("call('input-tab-label', {includeTitle:true}).data", true);
   const privatePath = await read();
   assert.equal(privatePath.url, null);
   assert.equal(privatePath.originVisible, true);
   assert.deepEqual(await origins(), { source: true, destination: false });
+  assert.deepEqual(await tabLabel(), { source: true, title: '' });
   await browser.evaluate("document.getElementById('secret').value = location.hostname");
+  // A script property assignment fires no input event. Listing has to consult the live document.
+  assert.deepEqual(await tabLabel(), { source: false, title: '' });
+  await browser.evaluate("document.title = location.hostname");
+  assert.deepEqual(await tabLabel(), { source: false, title: '••••' });
+  await browser.evaluate("document.title = 'Catalogue'");
+  assert.deepEqual(await tabLabel(), { source: false, title: 'Catalogue' });
+  assert.deepEqual(await browser.evaluate("call('input-tab-label', {includeTitle:false}).data", true), { source: false, title: '' });
   const privateHost = await read();
   assert.equal(privateHost.url, null);
   assert.equal(privateHost.originVisible, false);
@@ -61,6 +70,7 @@ test('origin visibility screens the hostname independently of private paths and 
   assert.equal(publicHost.originVisible, true);
   assert.match(publicHost.url, /^http:\/\/127\.0\.0\.1:/);
   assert.deepEqual(await origins(), { source: true, destination: true });
+  assert.deepEqual(await tabLabel(), { source: true, title: 'Catalogue' });
 });
 
 test('page maps redact fields and hidden text, traverse frames and shadows, and preserve scoped deltas', { timeout: 30_000 }, async t => {

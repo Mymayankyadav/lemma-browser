@@ -203,6 +203,7 @@ class GeckoDriveSeat(
         CompletableFuture<T>().apply { completeExceptionally(IllegalStateException(message)) }
 
     fun tabBadges(): List<Pair<String, View>> = runner.tabs().map { it.id to view.tabBadge(it) }
+    fun listTabs() = runner.listTabs()
 
     fun setTabTray(tray: View?) = view.setTabTray(tray)
 
