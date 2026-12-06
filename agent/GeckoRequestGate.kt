@@ -93,6 +93,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         var port: WebExtension.Port? = null
             private set
         private var requestId: String? = null
+        private var releaseScreened = false
         private var lastHop = 0
         private var redirect: Redirect? = null
         private var canceled = false
@@ -131,13 +132,18 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                             if (allow != true) lease.cancel()
                         }
                 }
+                "release-screened" -> {
+                    if (requestId == null || id != requestId) return
+                    val sourceVisible = message.opt("sourceVisible") as? Boolean
+                    if (sourceVisible != null && lease.recordReleaseSource(sourceVisible)) releaseScreened = true
+                }
                 "delivered" -> {
-                    if (requestId != null && id == requestId) delivered.complete(true)
+                    if (requestId != null && id == requestId) receiveReceipt(true)
                 }
                 "settled" -> {
                     if (id != requestId || requestId == null) return
                     closePort()
-                    delivered.complete(message.optBoolean("sent"))
+                    receiveReceipt(message.optBoolean("sent"))
                 }
                 "redirect" -> {
                     if (id != requestId || requestId == null) return
@@ -158,6 +164,11 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                     }
                 }
             }
+        }
+
+        private fun receiveReceipt(sent: Boolean) {
+            if (sent && !releaseScreened) lease.recordReleaseSource(false)
+            delivered.complete(sent)
         }
 
         fun disconnected(port: WebExtension.Port) {

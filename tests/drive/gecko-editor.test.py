@@ -422,6 +422,43 @@ class GeckoEditorTest(unittest.TestCase):
           doc.replaceChild(existing, doc.documentElement);
         """, framed)
 
+    def test_read_publication_requires_the_same_credential_set_and_live_document(self):
+        self.load("/ordinary.html")
+        detail = "Fixture catalogue detail"
+        self.execute("""
+          const password = document.createElement('input');
+          password.id = 'seal-password';
+          password.type = 'password';
+          password.value = 'InitialFixtureSecret';
+          document.body.append(password);
+          document.title = arguments[0];
+          const echo = document.createElement('p');
+          echo.textContent = arguments[0];
+          document.body.append(echo);
+        """, detail)
+
+        def validate(page):
+            return self.call("read-validate", snapshot=page["id"])
+
+        public = self.call("read", scope="page")
+        self.assertEqual(public["title"], detail)
+        self.assertEqual(validate(public), {"snapshot": public["id"], "originVisible": True})
+        self.execute("document.querySelector('#seal-password').value = arguments[0];", detail)
+        self.assertEqual(self.execute("return window.events;"), [])
+        self.assertIsNone(validate(public))
+
+        redacted = self.call("read", scope="page")
+        self.assertNotIn(detail, json.dumps(redacted))
+        self.assertEqual(validate(redacted), {"snapshot": redacted["id"], "originVisible": True})
+        self.execute("document.querySelector('#seal-password').value = location.hostname;")
+        self.assertIsNone(validate(redacted))
+
+        private_host = self.call("read", scope="page")
+        self.assertIsNone(private_host["url"])
+        self.assertEqual(validate(private_host), {"snapshot": private_host["id"], "originVisible": False})
+        self.reopen_preserving_document_root()
+        self.assertIsNone(validate(private_host))
+
     def test_reopened_document_does_not_arm_or_release_a_gesture(self):
         for name, action, options in (("Plain button", "click", {}),
                                       ("Plain check", "check", {"checked": True}),

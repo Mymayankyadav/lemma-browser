@@ -471,7 +471,13 @@ class StepRunner(
                         fields = emptyList(), displayAddress = null, displaySourceOrigin = null)
                     handOff(context.copy(target = field), SENSITIVE_HANDOFF)
                 } else if (applied) {
-                    if (remember && approved is StepPermission.Ask) approved.sessionKey?.let(sessionApprovals::add)
+                    if (remember && approved is StepPermission.Ask) {
+                        val request = (lease as? RequestApprovalLease)?.takeIf { batch.requiresHeldSource }
+                        val includesSource = approved.sessionOrigins.isEmpty() || prepared.context.page.driveOrigin() in approved.sessionOrigins
+                        if (request == null || !includesSource || heldSourceOrigin(prepared, request.hasVisibleSource()) != null) {
+                            approved.sessionKey?.let(sessionApprovals::add)
+                        }
+                    }
                     batch.appliedAndChecked = true
                     try {
                         prepared.screenAuditOrigin().deliver { origin, failure ->

@@ -26,6 +26,7 @@ import java.net.URI
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.Executor
 import kotlin.math.abs
 
 /** The activity owns a private Gecko seat and supplies its foreground and origin checks. */
@@ -134,6 +135,18 @@ class GeckoDriveBrowser(
             }
             it
         }
+    }
+
+    internal fun validateReadAfterGuard(
+        binding: ReadBinding, page: MappedPage, lease: GuardLease, authorized: () -> Boolean,
+    ): CompletableFuture<PageMapper.ReadPublication?> = try {
+        lease.finish().thenComposeAsync<PageMapper.ReadPublication?>({ allowed ->
+            val tab = tabs[binding.context.tabId]
+            if (allowed == true && tab != null && readBinding() == binding && authorized()) tab.mapper.validateRead(page)
+            else done(null)
+        }, Executor { task -> scheduler.dispatch(task::run) }).toCompletableFuture().exceptionally { null }
+    } catch (_: RuntimeException) {
+        done(null)
     }
 
     internal fun readTarget(binding: ReadBinding, request: PageRead): CompletableFuture<StepTarget?> {

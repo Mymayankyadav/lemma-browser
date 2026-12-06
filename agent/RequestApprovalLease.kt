@@ -40,10 +40,18 @@ class RequestApprovalLease(
     private var begun = false
     private var retired = false
     private var request: HeldRequest? = null
+    private var releaseHidesSource = false
     internal val submission = CompletableFuture<HeldRequest?>()
     internal val transportClosed = CompletableFuture<Unit>()
 
-    internal fun hasVisibleSource(): Boolean = synchronized(lock) { request?.sourceVisible == true }
+    internal fun hasVisibleSource(): Boolean = synchronized(lock) { request?.sourceVisible == true && !releaseHidesSource }
+
+    /** Report the original document's source visibility before sending the permitted request. */
+    fun recordReleaseSource(visible: Boolean): Boolean = synchronized(lock) {
+        if (retired || request?.decision?.getNow(false) != true) return@synchronized false
+        releaseHidesSource = releaseHidesSource || !visible
+        true
+    }
 
     internal fun submissionDelivered(): Boolean = synchronized(lock) {
         val held = request ?: return@synchronized false

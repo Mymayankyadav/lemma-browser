@@ -6,6 +6,8 @@ function installOwnedRequestHold(api) {
   const cancel = { cancel: true };
   const mask = '••••';
   const methods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+  const holdTimeout = 140_000;
+  const screenTimeout = 3_000;
 
   function freeTab(session) {
     if (sessions.get(session.tab) === session) sessions.delete(session.tab);
@@ -18,7 +20,17 @@ function installOwnedRequestHold(api) {
     clearTimeout(session.timer);
     session.arm(false);
     for (const request of session.pending) reject(request);
+    clearScreening(session);
     session.port.disconnect();
+  }
+
+  function clearScreening(session) {
+    if (session.screeningCleared) return;
+    session.screeningCleared = true;
+    try {
+      void api.tabs.sendMessage(session.tab, { type: 'lemma-clear-held', token: session.token, page: session.page },
+        { frameId: 0 }).catch(() => {});
+    } catch { /* The original document may have already gone. */ }
   }
 
   function post(session, message) {
@@ -49,6 +61,36 @@ function installOwnedRequestHold(api) {
     }
   }
 
+  function stillHeld(request) {
+    const { session } = request;
+    return !session.closed && !request.retired && !request.released && Date.now() < session.expiresAt &&
+      sessions.get(session.tab) === session && session.request === request && session.pending.has(request) &&
+      candidates.get(request.id) === request;
+  }
+
+  async function screen(request, phase) {
+    if (!stillHeld(request)) return null;
+    const { session } = request;
+    const expiresAt = Date.now() + screenTimeout;
+    let timer;
+    try {
+      const screening = await Promise.race([
+        api.tabs.sendMessage(session.tab, { type: 'lemma-mask-held', phase, token: session.token,
+          page: session.page, requestId: request.id, url: request.url, fields: request.screenFields }, { frameId: 0 }),
+        new Promise(resolve => { timer = setTimeout(resolve, screenTimeout); }),
+      ]);
+      const { requestId, masks, sourceVisible } = screening ?? {};
+      if (!stillHeld(request) || Date.now() >= expiresAt || requestId !== request.id || screening?.phase !== phase ||
+          typeof sourceVisible !== 'boolean' || !Array.isArray(masks) || masks.length !== request.screenFields.length ||
+          masks.some(pair => !Array.isArray(pair) || pair.length !== 2 || pair.some(value => typeof value !== 'boolean'))) {
+        return null;
+      }
+      return { masks, sourceVisible, expiresAt };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function preview(request) {
     const { session } = request;
     try {
@@ -59,25 +101,48 @@ function installOwnedRequestHold(api) {
         close(session);
         return;
       }
-      const screening = await api.tabs.sendMessage(session.tab, { type: 'lemma-mask-held', token: session.token, url: request.url,
-        fields }, { frameId: 0 });
-      if (session.closed || request.retired || !session.pending.has(request)) return;
-      const { masks, sourceVisible } = screening ?? {};
-      if (typeof sourceVisible !== 'boolean' || !Array.isArray(masks) || masks.length !== fields.length ||
-          masks.some(pair => !Array.isArray(pair) || pair.length !== 2 || pair.some(value => typeof value !== 'boolean'))) {
+      request.screenFields = fields;
+      const screening = await screen(request, 'preview');
+      if (!screening || !stillHeld(request)) {
         close(session);
         return;
       }
+      const { masks, sourceVisible } = screening;
       const masked = fields.map(([name, value, type], index) => {
         const [maskName, maskValue] = masks[index];
         return maskName || maskValue ? [maskName ? mask : name, mask, type, true] : [name, value, type];
       });
       request.containsCredentials = masked.some(field => field[3] === true);
+      request.sourceVisible = sourceVisible;
       const queryFields = masked.slice(0, query.length);
       const queryRedacted = queryFields.some(field => field[3] === true);
       if (queryRedacted) url.search = '';
       post(session, { type: 'held', requestId: request.id, url: queryRedacted ? url.href : request.url,
         method: request.method, fields: masked.slice(query.length), sourceVisible, ...(queryRedacted && { queryFields }) });
+    } catch {
+      close(session);
+    }
+  }
+
+  async function release(request) {
+    const { session } = request;
+    request.releaseChecking = true;
+    try {
+      const screening = await screen(request, 'release');
+      if (!screening || Date.now() >= screening.expiresAt || !stillHeld(request) ||
+          screening.masks.some(([name, value]) => name || value)) {
+        close(session);
+        return;
+      }
+      post(session, { type: 'release-screened', requestId: request.id,
+        sourceVisible: request.sourceVisible && screening.sourceVisible });
+      if (!stillHeld(request) || Date.now() >= screening.expiresAt) {
+        close(session);
+        return;
+      }
+      request.released = true;
+      request.decide({ cancel: false });
+      clearScreening(session);
     } catch {
       close(session);
     }
@@ -105,9 +170,9 @@ function installOwnedRequestHold(api) {
     const port = api.runtime.connectNative('lemma.request_hold');
     return new Promise(arm => {
       const session = { tab, port, arm, page: sender.url, token: message.token,
-        source: new URL(sender.url).origin, request: null, pending: new Set() };
+        source: new URL(sender.url).origin, request: null, pending: new Set(), expiresAt: Date.now() + holdTimeout };
       sessions.set(tab, session);
-      session.timer = setTimeout(() => close(session), 140_000);
+      session.timer = setTimeout(() => close(session), holdTimeout);
       port.onDisconnect.addListener(() => close(session));
       port.onMessage.addListener(reply => {
         if (session.closed) return;
@@ -120,10 +185,9 @@ function installOwnedRequestHold(api) {
           session.dispatchedAt = Date.now();
           post(session, { type: 'dispatch' });
         } else if (reply?.type === 'decision' && session.request?.decide && reply.requestId === session.request.id) {
-          if (reply.allow === true && session.request.containsCredentials === false) {
-            session.request.released = true;
-            session.request.decide({ cancel: false });
-          } else close(session);
+          const request = session.request;
+          if (reply.allow !== true || request.containsCredentials !== false) close(session);
+          else if (!request.releaseChecking && !request.released) void release(request);
         } else if (reply?.type === 'redirect-decision' && session.request && reply.requestId === session.request.id) {
           const followUp = session.request.followUp;
           if (!followUp || followUp.hop !== reply.hop || followUp.allowed !== undefined) return;

@@ -527,6 +527,61 @@ class StepRunnerTest {
         }
     }
 
+    @Test fun releaseSourceVisibilityControlsAuditAndRememberedConsent() {
+        for (sourceVisibleAtRelease in listOf(true, false)) {
+            val browser = Browser()
+            val click = browser.form("post")
+            val source = "https://example.test"
+            val destination = URI("https://write.example.test/catalogue")
+            browser.target = browser.target?.copy(destination = destination, displaySourceOrigin = source)
+            val clock = Clock()
+            val audit = mutableListOf<DriveAuditEvent>()
+            lateinit var lease: RequestApprovalLease
+            lateinit var receipt: CompletableFuture<Boolean>
+            val runner = StepRunner(browser, { StepPermission.Ask("fixture-source", listOf(source)) }, { context ->
+                val delivered = CompletableFuture<Boolean>()
+                receipt = delivered
+                val network = object : GuardLease {
+                    override fun finish() = delivered
+                    override fun cancel() = Unit
+                }
+                lease = RequestApprovalLease(context, network, delivery = delivered)
+                CompletableFuture.completedFuture(lease)
+            }, audit::add, clock)
+            assertTrue(runner.giveBack())
+
+            val result = runner.run(listOf(click))
+            val fields = listOf(RequestField("query", "fiction"))
+            val held = lease.hold("t1", "POST", destination, fields, displayAddress = destination,
+                sourceVisible = true).toCompletableFuture()
+            val approval = checkNotNull(runner.state.approval)
+            assertTrue(approval.allowForSession)
+            clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS)
+            assertTrue(runner.decide(approval.id, ApprovalChoice.ALLOW_FOR_SESSION))
+            assertTrue(held.get(1, TimeUnit.SECONDS))
+            assertTrue(lease.recordReleaseSource(sourceVisibleAtRelease))
+            receipt.complete(true)
+            assertEquals(StepOutcome.APPLIED, result.get(1, TimeUnit.SECONDS).single().outcome)
+            assertEquals(source.takeIf { sourceVisibleAtRelease }, audit.single().origin)
+
+            val next = runner.run(listOf(click))
+            val nextHeld = lease.hold("t1", "POST", destination, fields, displayAddress = destination,
+                sourceVisible = true).toCompletableFuture()
+            if (sourceVisibleAtRelease) {
+                assertNull(runner.state.approval)
+                assertTrue(nextHeld.get(1, TimeUnit.SECONDS))
+                receipt.complete(true)
+                assertEquals(StepOutcome.APPLIED, next.get(1, TimeUnit.SECONDS).single().outcome)
+            } else {
+                assertNotNull(runner.state.approval)
+                assertFalse(nextHeld.isDone)
+                runner.pause(PauseReason.TOUCH)
+                assertFalse(nextHeld.get(1, TimeUnit.SECONDS))
+                assertEquals(StepOutcome.BLOCKED, next.get(1, TimeUnit.SECONDS).single().outcome)
+            }
+        }
+    }
+
     @Test fun missingHeldSourceProofCannotFallBackToThePreparedOrigin() {
         val browser = Browser()
         val click = browser.form()
