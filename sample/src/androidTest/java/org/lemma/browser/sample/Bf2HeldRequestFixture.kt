@@ -28,7 +28,8 @@ internal object Bf2HeldRequestFixture {
                 { installed.completeExceptionally(checkNotNull(it)) })
         }
         val extension = installed.get(90, TimeUnit.SECONDS)
-        val run = UUID.randomUUID().toString()
+        // Separate numeric runs so the fixture ID itself never resembles a card number.
+        val run = UUID.randomUUID().toString().replace('-', 'a')
         val root = URI("http://127.0.0.1:8765")
         val input = root.resolve("/bf2-approval.html?run=$run")
         lateinit var browser: GeckoDriveBrowser
@@ -59,7 +60,7 @@ internal object Bf2HeldRequestFixture {
                     else -> null
                 }
                 when (val action = context.step) {
-                    is DriveStep.Click -> StepPermission.Ask(awaitRequest = true,
+                    is DriveStep.Click -> StepPermission.Ask(awaitRequest = context.target?.role != "link",
                         expectedWrite = operation?.let { RequestEndpoint("POST", root.resolve("/bf2-approval/$it?run=$run")) })
                     is DriveStep.Navigate -> {
                         redirectChecks.add(action.uri.path)
@@ -138,7 +139,7 @@ internal object Bf2HeldRequestFixture {
             check(fixtureRequest("hold-confirmation", "POST") == "holding")
             val allowed = click("Send approved fixture")
             val allowedRequest = approval(allowed)
-            check(allowedRequest.context.target?.fields == listOf(
+            check(allowedRequest.target?.fields == listOf(
                 PreviewField("run", run, false), PreviewField("item", "\"lab book\"", false, PreviewValueType.JSON_STRING),
                 PreviewField("quantity", "2", false, PreviewValueType.JSON_NUMBER),
             ))
@@ -169,7 +170,7 @@ internal object Bf2HeldRequestFixture {
             }
 
             val stringWrite = click("Send approved string fixture")
-            check(approval(stringWrite).context.target?.fields?.contains(
+            check(approval(stringWrite).target?.fields?.contains(
                 PreviewField("quantity", "\"2\"", false, PreviewValueType.JSON_STRING)) == true)
             check(fieldDescription("quantity, \"2\", JSON string"))
             check(observe() == numberSent)
@@ -183,7 +184,7 @@ internal object Bf2HeldRequestFixture {
             check(observe() == sent)
 
             val blocked = click("Send blocked fixture")
-            check(approval(blocked).context.target?.fields?.contains(
+            check(approval(blocked).target?.fields?.contains(
                 PreviewField("quantity", "3", false, PreviewValueType.JSON_NUMBER)) == true)
             check(observe() == sent)
             press("Block this step")
@@ -192,7 +193,7 @@ internal object Bf2HeldRequestFixture {
 
             val expired = click("Send expired fixture")
             val pending = approval(expired)
-            check(pending.context.destination?.path == "/bf2-approval/expire" && observe() == sent)
+            check(pending.displayAddress == root.resolve("/bf2-approval/expire").toString() && observe() == sent)
             instrumentation.onUi { clock.advance(StepRunner.APPROVAL_TIMEOUT_MS) }
             check(expired.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.BLOCKED)
             check(observe() == sent)
@@ -203,7 +204,7 @@ internal object Bf2HeldRequestFixture {
                 WriteResponse("Send interrupted write", "interrupted-write", "interrupt-write", "interrupted", "Write response interrupted"),
             )) {
                 val write = click(label)
-                check(approval(write).context.destination?.path == "/bf2-approval/$operation")
+                check(approval(write).displayAddress == root.resolve("/bf2-approval/$operation").toString())
                 check(observe() == writesObserved)
                 check(instrumentation.onUi { label !in checkedWrites })
                 writesObserved += "\n$operation " + """{"item":"lab book","quantity":3}"""
@@ -220,26 +221,41 @@ internal object Bf2HeldRequestFixture {
                 await(marker) { pageShows(marker) }
             }
 
-            val privateWrite = click("Send private fixture")
-            check(privateWrite.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.YOUR_TURN)
+            val privateLink = click("Open private fixture link")
+            val linkPreview = approval(privateLink)
+            check(linkPreview.displayAddress == null && linkPreview.target?.destination == null)
             check(instrumentation.onUi {
-                val state = runner.state
-                state.approval == null && state.handOff?.target?.fields?.contains(
-                    PreviewField("note", "••••", true, PreviewValueType.JSON_STRING),
-                ) == true && "Send private fixture" !in checkedWrites
+                val labels = arrayListOf<View>()
+                chrome.findViewsWithText(labels, "Address hidden", View.FIND_VIEWS_WITH_TEXT)
+                labels.isNotEmpty()
             })
+            press("Block this step")
+            check(privateLink.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.BLOCKED)
             check(observe() == writesObserved)
-            check(instrumentation.onUi(runner::giveBack))
+
+            for (maskedName in listOf("note", "••••")) {
+                val privateWrite = click("Send private fixture")
+                check(privateWrite.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.YOUR_TURN)
+                check(instrumentation.onUi {
+                    val state = runner.state
+                    state.approval == null && state.handOff?.target?.fields == listOf(
+                        PreviewField("run", run, false), PreviewField(maskedName, "••••", true, PreviewValueType.JSON_STRING),
+                    ) && "Send private fixture" !in checkedWrites
+                })
+                check(observe() == writesObserved)
+                check(instrumentation.onUi(runner::giveBack))
+            }
 
             val search = click("Search with computed fields")
-            check(approval(search).context.target?.fields?.contains(PreviewField("sort", "price", false)) == true)
+            check(approval(search).target?.fields?.contains(PreviewField("sort", "price", false)) == true)
             check(observe() == writesObserved)
             press("Allow this step once")
             check(search.get(20, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
             check(observe() == "$writesObserved\nform &query=fiction&sort=price")
             check(audit.map(DriveAuditEvent::outcome) == listOf(
                 StepOutcome.APPLIED, StepOutcome.APPLIED, StepOutcome.BLOCKED, StepOutcome.BLOCKED,
-                StepOutcome.APPLIED, StepOutcome.APPLIED, StepOutcome.YOUR_TURN, StepOutcome.APPLIED,
+                StepOutcome.APPLIED, StepOutcome.APPLIED, StepOutcome.BLOCKED, StepOutcome.YOUR_TURN,
+                StepOutcome.YOUR_TURN, StepOutcome.APPLIED,
             ))
         } finally {
             instrumentation.onUi {

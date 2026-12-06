@@ -16,6 +16,7 @@ data class RequestField(
 
 internal class HeldRequest(
     val destination: URI,
+    val displayAddress: URI?,
     val method: String,
     val fields: List<PreviewField>,
     val containsCredentials: Boolean,
@@ -32,6 +33,7 @@ class RequestApprovalLease(
     private val network: GuardLease,
     private val endpoint: RequestEndpoint? = null,
     private val dispatch: (() -> CompletionStage<Boolean>)? = null,
+    private val delivery: CompletableFuture<Boolean> = CompletableFuture(),
 ) : GuardLease {
     private val lock = Any()
     private var begun = false
@@ -39,6 +41,11 @@ class RequestApprovalLease(
     private var request: HeldRequest? = null
     internal val submission = CompletableFuture<HeldRequest?>()
     internal val transportClosed = CompletableFuture<Unit>()
+
+    internal fun writeDelivered(): Boolean = synchronized(lock) {
+        val held = request ?: return@synchronized false
+        held.method in writes && held.decision.getNow(false) && runCatching { delivery.getNow(false) == true }.getOrDefault(false)
+    }
 
     internal fun openDispatch(): CompletionStage<Boolean> = dispatch?.invoke() ?: CompletableFuture.completedFuture(true)
 
@@ -60,6 +67,7 @@ class RequestApprovalLease(
         destination: URI,
         body: List<RequestField>? = null,
         maskedQuery: List<RequestField>? = null,
+        displayAddress: URI? = null,
     ): CompletionStage<Boolean> {
         val target = context.target ?: return blocked()
         val planned = endpoint?.uri ?: context.destination ?: return blocked()
@@ -88,12 +96,14 @@ class RequestApprovalLease(
         val preview = fields.map { field ->
             val words = field.name.replace(acronymBoundary, "$1 $2")
                 .replace(camelBoundary, "$1 $2").replace(fieldSeparator, " ")
-            val credential = field.knownCredential || credentialField.containsMatchIn(words) || cardNumber.containsMatchIn(field.value)
+            val privateName = field.name.containsCardNumber()
+            val credential = privateName || field.knownCredential || credentialField.containsMatchIn(words) ||
+                field.value.containsCardNumber()
             containsCredentials = containsCredentials || credential
             val masked = credential || field.name in alreadyMasked || privateField.containsMatchIn(words)
-            PreviewField(field.name, if (masked) "••••" else field.value, masked, field.type)
+            PreviewField(if (privateName) MASK else field.name, if (masked) MASK else field.value, masked, field.type)
         }
-        val candidate = HeldRequest(destination, method, preview, containsCredentials)
+        val candidate = HeldRequest(destination, displayAddress, method, preview, containsCredentials)
         synchronized(lock) {
             if (!begun || retired || request != null) return blocked()
             request = candidate
@@ -146,6 +156,8 @@ class RequestApprovalLease(
     private fun blocked() = CompletableFuture.completedFuture(false)
 
     private companion object {
+        const val MASK = "••••"
+        val writes = setOf("POST", "PUT", "PATCH", "DELETE")
         val acronymBoundary = Regex("([A-Z])([A-Z][a-z])")
         val camelBoundary = Regex("([a-z0-9])([A-Z])")
         val fieldSeparator = Regex("[^A-Za-z0-9]+")
@@ -157,6 +169,5 @@ class RequestApprovalLease(
                 "credit ?card|debit ?card|user ?name|login|secret|api ?key|private ?key|upi ?(?:id|pin))\\b",
         )
         val privateField = Regex("(?i)csrf|xsrf|nonce|token|authenticity")
-        val cardNumber = Regex("(?<![0-9])(?:[0-9][ -]?){12,18}[0-9](?![ -]?[0-9])")
     }
 }

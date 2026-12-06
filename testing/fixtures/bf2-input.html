@@ -9,7 +9,7 @@ main { display: grid; gap: 8px; justify-items: start; }
 #secret { background: #ff00ff; }
 #public-swatch { width: 128px; height: 64px; background: #13982f; }
 #owned-frame { width: 250px; height: 56px; border: 0; }
-#retarget { position:fixed; right:14px; top:42%; }
+#retarget { position:fixed; right:14px; top:42%; width:136px; }
 #moving-action, #wrong-action { width:126px; }
 </style>
 <main>
@@ -32,6 +32,9 @@ main { display: grid; gap: 8px; justify-items: start; }
   <button id="moving-action">Move after pointer down</button>
   <button id="wrong-action" hidden>Wrong control</button>
   <p id="retarget-result">Retarget hits 0</p>
+  <input id="switch-editor" size="10" aria-label="Switch focused editor">
+  <input id="next-editor" size="10" aria-label="Replacement editor" hidden>
+  <p id="editor-result">Editor ready</p>
 </aside>
 <div style="height:2200px"></div>
 <p>Bottom of fixture</p>
@@ -63,4 +66,40 @@ let wrongHits = 0;
 for (const type of ['pointerdown', 'pointerup', 'click']) wrong.addEventListener(type, event => {
   if (event.isTrusted) document.querySelector('#retarget-result').textContent = 'Retarget hits ' + (++wrongHits);
 });
+const initialEditor = document.querySelector('#switch-editor');
+const nextEditor = document.querySelector('#next-editor');
+const editorResult = document.querySelector('#editor-result');
+let replacementInputs = 0;
+const reportEditor = () => {
+  editorResult.textContent = `Replacement editor · ${nextEditor.value.length} characters · ${replacementInputs} inputs`;
+};
+initialEditor.addEventListener('beforeinput', event => {
+  if (!event.isTrusted || !event.cancelable) return;
+  if (event.data === 'Decline') {
+    event.preventDefault();
+    editorResult.textContent = 'Edit declined by page';
+    return;
+  }
+  if (event.data === 'Reclassify') {
+    initialEditor.autocomplete = 'one-time-code';
+    editorResult.textContent = 'Editor classification changed';
+    return;
+  }
+  if (event.data === 'Change input kind') {
+    initialEditor.autocomplete = 'one-time-code';
+    event.stopImmediatePropagation();
+    nextEditor.hidden = false;
+    reportEditor();
+    return;
+  }
+  event.stopImmediatePropagation();
+  nextEditor.hidden = false;
+  nextEditor.focus();
+  reportEditor();
+});
+initialEditor.addEventListener('input', event => {
+  if (event.data === 'Change input kind') initialEditor.removeAttribute('autocomplete');
+  else editorResult.textContent = 'Unexpected edit';
+});
+nextEditor.addEventListener('input', () => { replacementInputs++; reportEditor(); });
 </script></html>

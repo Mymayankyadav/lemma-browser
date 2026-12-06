@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// This isolated script inspects and observes. GeckoView delivers the actual input.
+// The isolated ticket binds GeckoView input to the verified live DOM node.
 const lemmaPageInput = (() => {
   const map = lemmaPageMap;
   const EDITOR_SETTLE_MS = 400;
@@ -103,7 +103,29 @@ const lemmaPageInput = (() => {
           '[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"]')) return false;
       }
       return false;
-    }, reject);
+    }, reject, active.options.action === 'type' ? (event, path, doc) => {
+      if (!active.commitText) return true;
+      if (event.type === 'input') {
+        if (doc === owner && path[0] === active.item.node && event.inputType === 'insertText' && event.data === active.commitText) {
+          if (!plainEditor(active.item.node)) active.editorRevoked = true;
+          active.effect = !active.editorRevoked;
+        }
+        return true;
+      }
+      if (event.type === 'focusout') {
+        // A page can move focus inside beforeinput, even from a listener which
+        // stops propagation. Cancel that very edit before Gecko mutates anything.
+        if (!active.effect && (path.includes(active.item.node) || active.item.frames.some(frame => path.includes(frame)))) {
+          active.beforeInput?.preventDefault();
+          active.editorRevoked = true;
+        }
+        return true;
+      }
+      if (active.beforeInput || path[0] !== active.item.node || doc !== owner ||
+          event.inputType !== 'insertText' || event.data !== active.commitText || !event.cancelable || !editorUnchanged(active)) return false;
+      active.beforeInput = event;
+      return true;
+    } : null);
     const deadline = setTimeout(() => {
       reject();
       active.disarm();
@@ -192,9 +214,10 @@ const lemmaPageInput = (() => {
         complete = false;
         continue;
       }
-      const name = pagePrivacy.clean(field.name, secrets, 160);
+      const privateName = pagePrivacy.containsCredential(field.name, secrets);
+      const name = privateName ? pagePrivacy.MASK : pagePrivacy.clean(field.name, secrets, 160);
       if (!name) complete = false;
-      const isSensitive = pagePrivacy.sensitive(field);
+      const isSensitive = privateName || pagePrivacy.sensitive(field);
       sensitive ||= isSensitive;
       const masked = isSensitive || field.type === 'hidden' && pagePrivacy.sensitiveMarker(field);
       const values = field.localName === 'select'
@@ -205,9 +228,12 @@ const lemmaPageInput = (() => {
           complete = false;
           break;
         }
-        const clean = masked ? pagePrivacy.MASK : pagePrivacy.clean(value, secrets, 512);
-        if (!masked && (clean !== value || name !== field.name)) complete = false;
-        fields.push({ name, value: clean, masked });
+        const privateValue = !masked && pagePrivacy.containsCredential(value, secrets);
+        sensitive ||= privateValue;
+        const maskValue = masked || privateValue;
+        const clean = maskValue ? pagePrivacy.MASK : pagePrivacy.clean(value, secrets, 512);
+        if (!maskValue && (clean !== value || name !== field.name)) complete = false;
+        fields.push({ name, value: clean, masked: maskValue });
         exact.push([field.name, value]);
       }
     }
@@ -292,9 +318,11 @@ const lemmaPageInput = (() => {
     if (node.matches('a[href]') && !destination || form && (!form.complete || !form.uri)) eligible = false;
     const sensitive = initial || Boolean(form?.sensitive) ||
       options.action === 'type' && Array.from(formControls(node)).some(pagePrivacy.sensitive);
+    const displayAddress = pagePrivacy.safeUrl(destination ?? form?.uri ?? location.href, node.baseURI, secrets);
     const description = {
       role, name: nameOf(node, role, initial), type, sensitive, eligible: eligible && !sensitive,
-      destination, form, rect, view, choice, choiceId: selectedId, already, downloadTarget,
+      destination, displayAddress, displaySource: pagePrivacy.safeUrl(location.origin, null, secrets),
+      form, rect, view, choice, choiceId: selectedId, already, downloadTarget,
     };
     // These values are compared in the isolated world. The text typed by the owner is never sent.
     const proof = JSON.stringify([
@@ -311,6 +339,7 @@ const lemmaPageInput = (() => {
     active.pointer = null;
     active.releasedAt = null;
     active.initialEditor = null;
+    active.beforeInput = null;
     active.effect = false;
     const root = pagePrivacy.ownerDocument(node);
     const listen = { capture: true, signal: signals.signal };
@@ -328,8 +357,8 @@ const lemmaPageInput = (() => {
         active.releasedAt = null;
       }
     }, listen);
-    const eventType = { click: 'click', download: 'click', type: 'input', select: 'change', check: 'change' }[active.options.action];
-    root.addEventListener(eventType, event => {
+    const eventType = { click: 'click', download: 'click', select: 'change', check: 'change' }[active.options.action];
+    if (active.options.action !== 'type') root.addEventListener(eventType, event => {
       if (active.pointer === null || !event.isTrusted || !event.composedPath().includes(node)) return;
       if (requestClick && eventType === 'click' && !active.effect && active.releasedAt !== null) {
         notify?.({ event: 'request-click', time: root.defaultView.performance.timeOrigin + event.timeStamp });
@@ -337,22 +366,40 @@ const lemmaPageInput = (() => {
       active.effect = true;
     }, listen);
     root.addEventListener('click', event => {
-      if (event.isTrusted && event.composedPath().includes(node)) queueMicrotask(() => active.disarm?.());
+      if (active.options.action !== 'type' && event.isTrusted && event.composedPath().includes(node)) {
+        queueMicrotask(() => active.disarm?.());
+      }
     }, listen);
+  }
+
+  function hasComposedFocus(element) {
+    for (let node = element; node;) {
+      const root = node.getRootNode();
+      if (root.activeElement !== node) return false;
+      node = root.host;
+    }
+    return true;
   }
 
   function editorFocused(active) {
     const { node, frames } = active.item;
-    return map.currentTarget(active.options.ref, active.options.snapshot)?.node === node &&
-      plainEditor(node) && node.getRootNode().activeElement === node &&
-      frames.every(frame => pagePrivacy.ownerDocument(frame).activeElement === frame) &&
+    const doc = pagePrivacy.ownerDocument(node);
+    return doc.hasFocus() && doc.designMode !== 'on' && map.currentTarget(active.options.ref, active.options.snapshot)?.node === node &&
+      plainEditor(node) && hasComposedFocus(node) && frames.every(hasComposedFocus) &&
       node.selectionStart !== null && node.selectionEnd !== null;
+  }
+
+  function editorUnchanged(active) {
+    const { node } = active.item;
+    const initial = active.initialEditor;
+    return Boolean(initial && !active.editorRevoked && !active.gestureRevoked && editorFocused(active) &&
+      node.value === initial.value && node.selectionStart === initial.start && node.selectionEnd === initial.end);
   }
 
   function watchEditor(active, notify) {
     if (active.editorObserver) return;
     const invalidate = () => {
-      if (preparation !== active || active.editorRevoked || editorFocused(active)) return;
+      if (preparation !== active || active.editorRevoked || active.effect || editorFocused(active)) return;
       active.editorRevoked = true;
       active.editorObserver.disconnect();
       notify?.({ event: 'editor-invalidated', ticket: active.ticket });
@@ -372,6 +419,12 @@ const lemmaPageInput = (() => {
   }
 
   function handle(operation, options, notify) {
+    if (operation === 'input-origins') {
+      const secrets = map.redactionSecrets();
+      if (!secrets) return null;
+      return { source: Boolean(pagePrivacy.safeUrl(location.origin, null, secrets)),
+        destination: Boolean(options.destination && pagePrivacy.safeUrl(options.destination, null, secrets)) };
+    }
     if (operation === 'input-locate') {
       const item = map.currentTarget(options.ref, options.snapshot);
       if (!item) return null;
@@ -403,7 +456,7 @@ const lemmaPageInput = (() => {
     if (current?.node !== node) return null;
     if (operation === 'input-validate' || operation === 'input-hit') {
       const fresh = inspect(current, active.options);
-      if (active.gestureRevoked || !fresh?.description.eligible || fresh.proof !== active.proof) return null;
+      if (active.committed || active.gestureRevoked || !fresh?.description.eligible || fresh.proof !== active.proof) return null;
       if (operation === 'input-validate' && !fresh.description.already) {
         active.disarm?.();
         if (!fence(active, fresh.description)) return null;
@@ -417,11 +470,34 @@ const lemmaPageInput = (() => {
       return fresh?.description.eligible && fresh.proof === active.proof ? fresh.description : null;
     }
     if (operation === 'input-editor') {
-      if (active.gestureRevoked || active.releasedAt === null || performance.now() - active.releasedAt < EDITOR_SETTLE_MS ||
+      if (active.options.action !== 'type' || active.committed || !Number.isFinite(active.releasedAt) ||
+          active.gestureRevoked || performance.now() - active.releasedAt < EDITOR_SETTLE_MS ||
           active.editorRevoked || !editorFocused(active)) return null;
       watchEditor(active, notify);
-      active.initialEditor = { value: node.value, start: node.selectionStart, end: node.selectionEnd };
+      active.initialEditor ??= { value: node.value, start: node.selectionStart, end: node.selectionEnd };
       return { focused: true };
+    }
+    if (operation === 'input-commit') {
+      if (active.options.action !== 'type' || active.committed) return false;
+      active.committed = true;
+      if (!editorUnchanged(active) || typeof options.text !== 'string' || !options.text.length ||
+          options.text.length > 300 || /[\x00-\x1f\x7f-\x9f]/.test(options.text)) return false;
+      const doc = pagePrivacy.ownerDocument(node);
+      const win = doc.defaultView;
+      const checkAfterPage = event => {
+        if (event === active.beforeInput && !editorUnchanged(active)) event.preventDefault();
+      };
+      win.addEventListener('beforeinput', checkAfterPage);
+      active.commitText = options.text;
+      try {
+        // Gecko resolves and retains this document's editor before calling its native
+        // insert-text action. Text never travels on an asynchronous, focus-routed key.
+        return Document.prototype.execCommand.call(doc, 'insertText', false, options.text) && active.effect;
+      } finally {
+        active.commitText = null;
+        active.beforeInput = null;
+        win.removeEventListener('beforeinput', checkAfterPage);
+      }
     }
     if (operation === 'input-effect') {
       const { action, checked, option, snapshot } = active.options;

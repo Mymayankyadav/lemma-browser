@@ -58,7 +58,12 @@ const pagePrivacy = (() => {
   }
 
   function sensitive(element) {
-    return editable(element) && sensitiveMarker(element);
+    if (!editable(element)) return false;
+    return sensitiveMarker(element) || masksText(ownerDocument(element).defaultView?.getComputedStyle(element));
+  }
+
+  function masksText(style) {
+    return Boolean(style?.webkitTextSecurity && style.webkitTextSecurity !== 'none');
   }
 
   function secretValue(element) {
@@ -70,6 +75,12 @@ const pagePrivacy = (() => {
     let text = plain(value);
     for (const secret of secrets) text = text.replaceAll(secret, MASK);
     return text.replace(cardNumber, MASK).slice(0, limit);
+  }
+
+  function containsCredential(value, secrets) {
+    const text = plain(value);
+    for (const secret of secrets) if (text.includes(secret)) return true;
+    return text.search(cardNumber) !== -1;
   }
 
   function formProperty(form, key) {
@@ -104,6 +115,6 @@ const pagePrivacy = (() => {
     }
   }
 
-  return { MASK, clean, plain, declaredAutocomplete, editable, referencedLabels, sensitive, sensitiveMarker, ownerDocument,
+  return { MASK, clean, containsCredential, plain, declaredAutocomplete, editable, referencedLabels, sensitive, sensitiveMarker, masksText, ownerDocument,
     shadowTree, canInspectShadows, formProperty, formDetails, safeUrl, secretValue };
 })();

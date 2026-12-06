@@ -8,5 +8,12 @@
 <title>Sample book record</title>
 <main><h1>Observing the night sky</h1>
 <p>Catalogue ID L-0001 · Available to borrow</p>
-<a href="index.html">Back to the catalogue</a></main>
+<a href="index.html">Back to the catalogue</a>
+<p><button id="set-marker" type="button">Set temporary tab marker</button>
+<output id="tab-marker">Temporary marker unset</output></p></main>
+<script>
+document.getElementById("set-marker").addEventListener("click", () => {
+  document.getElementById("tab-marker").textContent = "Temporary marker set";
+});
+</script>
 </html>

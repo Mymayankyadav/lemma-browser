@@ -70,6 +70,8 @@ data class StepTarget(
     val choiceLabel: String? = null,
     val downloadTarget: Boolean = false,
     val requestMethod: String? = null,
+    val displayAddress: URI? = null,
+    val displaySourceOrigin: String? = null,
 )
 
 data class StepContext(
@@ -78,6 +80,8 @@ data class StepContext(
     val page: URI,
     val destination: URI? = null,
     val target: StepTarget? = null,
+    val displaySourceOrigin: String? = page.screenedDriveOrigin()?.takeIf { target == null || target.displaySourceOrigin == it },
+    val displayDestinationOrigin: String? = destination?.screenedDriveOrigin(),
 )
 
 interface PreparedBrowserStep {
@@ -149,11 +153,15 @@ enum class ApprovalChoice { ALLOW_ONCE, ALLOW_FOR_SESSION, BLOCK }
 
 data class DriveApproval(
     val id: Long,
-    val context: StepContext,
+    val kind: StepKind,
+    val target: StepTarget?,
+    val displayAddress: String?,
     val allowForSession: Boolean,
     val shownAt: Long,
     val expiresAt: Long,
     val sessionOrigins: List<String> = emptyList(),
+    val textToEnter: String? = null,
+    val checked: Boolean? = null,
 )
 
 data class DriveHandOff(val prompt: String, val explanation: String, val target: StepTarget?)
@@ -165,3 +173,16 @@ data class DriveState(
     val handOff: DriveHandOff? = null,
     val activeTarget: StepTarget? = null,
 )
+
+internal fun URI.driveOrigin(): String = URI(scheme, null, host, port, null, null, null).toASCIIString()
+
+/** Guard and rule inputs retain the URI. Only an origin cleared for display may enter native output. */
+internal fun URI.screenedDriveOrigin(visible: Boolean = true): String? =
+    if (visible) driveOrigin().takeUnless(String::containsCardNumber) else null
+
+// Match the page map's card screening after removing invisible marks and normalizing whitespace.
+private val invisibleMarks = Regex("[\\p{Cf}\\p{Cc}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u2800\u3164\ufe00-\ufe0f\uffa0]")
+private val spaces = Regex("\\p{Z}+")
+private val cardNumber = Regex("(?<![0-9])(?:[0-9][ -]?){12,18}[0-9](?![ -]?[0-9])")
+
+internal fun String.containsCardNumber(): Boolean = cardNumber.containsMatchIn(replace(invisibleMarks, "").replace(spaces, " "))

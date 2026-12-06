@@ -24,6 +24,7 @@ import org.lemma.browser.agent.PageRead
 import org.lemma.browser.agent.PageScope
 import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.PreparedBrowserStep
+import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepPermission
 import org.lemma.browser.agent.StepResult
@@ -42,6 +43,16 @@ import org.mozilla.geckoview.WebResponse
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+
+internal fun DriveAudit.completeMapRead(
+    context: StepContext, page: MappedPage?, allowed: Boolean, reply: CompletableFuture<MappedPage>,
+    paymentStatus: PaymentStatus? = null,
+) {
+    record(DriveAuditEvent(context.step.kind, context.tabId, page?.displayOrigin(context.page),
+        if (allowed) StepOutcome.APPLIED else StepOutcome.BLOCKED))
+    if (allowed) reply.complete(checkNotNull(page))
+    else reply.completeExceptionally(IllegalStateException(paymentStatus?.wireValue ?: "Page map was blocked"))
+}
 
 /** Owns the native browser plane. Pass a payment handover callback to enable it on a Drive-owned runtime. */
 class GeckoDriveSeat(
@@ -322,14 +333,8 @@ class GeckoDriveSeat(
             runCatching { job.lease?.cancel() }
         }
         try {
-            val uri = context.page
-            val origin = URI(uri.scheme, null, uri.host, uri.port, null, null, null).toString()
-            audit.record(DriveAuditEvent(context.step.kind, context.tabId, origin,
-                if (allowed) StepOutcome.APPLIED else StepOutcome.BLOCKED))
-            if (allowed) job.reply.complete(checkNotNull(page))
-            else job.reply.completeExceptionally(IllegalStateException(
-                if (payment?.prompt == null) "Page map was blocked" else PaymentStatus.YOUR_TURN.wireValue,
-            ))
+            val paymentStatus = PaymentStatus.YOUR_TURN.takeIf { payment?.prompt != null }
+            audit.completeMapRead(context, page, allowed, job.reply, paymentStatus)
         } catch (failure: RuntimeException) {
             if (allowed) page?.screenshot?.recycle()
             job.reply.completeExceptionally(failure)

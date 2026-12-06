@@ -113,6 +113,8 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
   assert.deepEqual(await call('input-editor', typeTicket), { focused: true });
   await browser.evaluate("document.querySelector('#plain').setAttribute('autocomplete','current-password')");
   assert.equal(await call('input-editor', typeTicket), null);
+  assert.equal(await call('input-commit', { ...typeTicket, text: 'Science' }), false);
+  assert.equal(await browser.evaluate("document.querySelector('#plain').value"), '');
   assert.deepEqual(await browser.evaluate('editorEvents', true), [
     { event: 'editor-invalidated', ticket: type.ticket },
   ]);
@@ -124,10 +126,23 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
   await tap(await call('input-validate', editableTicket));
   await new Promise(resolve => setTimeout(resolve, 425));
   assert.deepEqual(await call('input-editor', editableTicket), { focused: true });
-  await browser.command('Input.insertText', { text: 'Gecko fixture text' });
+  const edit = { ...editableTicket, text: 'Gecko fixture text' };
+  assert.equal(await call('input-commit', edit), true);
+  assert.equal(await call('input-commit', edit), false);
+  assert.equal(await call('input-validate', editableTicket), null);
   assert.deepEqual(await call('input-effect', { ...editableTicket, text: 'Gecko fixture text' }), { effective: true });
   assert.deepEqual(await call('input-effect', { ...editableTicket, text: 'Different text' }), { effective: false });
   assert.equal(await browser.evaluate("document.querySelector('#plain').value"), 'Gecko fixture text');
+
+  const switched = await prepare('Switch focused editor', 'type');
+  const switchedTicket = { ticket: switched.ticket };
+  await tap(await call('input-validate', switchedTicket));
+  await new Promise(resolve => setTimeout(resolve, 425));
+  assert.deepEqual(await call('input-editor', switchedTicket), { focused: true });
+  await browser.evaluate("document.querySelector('#next-editor').hidden = false; document.querySelector('#next-editor').focus()");
+  assert.equal(await call('input-commit', { ...switchedTicket, text: 'Library' }), false);
+  assert.equal(await browser.evaluate("document.activeElement.id"), 'next-editor');
+  assert.equal(await browser.evaluate("document.querySelector('#next-editor').value"), '');
 
   const check = await prepare('Mark fixture', 'check', { checked: true });
   const checkTicket = { ticket: check.ticket };
@@ -365,6 +380,27 @@ test('approval proofs show actual hidden payload controls and revoke on a hidden
   assert.equal(await call('input-validate', { ticket: current.ticket }), null);
   const arbitrary = await call('input-prepare', { snapshot: page.id, ref: link.ref, action: 'download' });
   assert.equal(arbitrary.eligible, false);
+});
+
+test('form preparation masks an entire card-pattern field and hands it to the owner', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><form action="/submit">
+      <input type="hidden" name="shelf-123456" value="fiction">
+      <input type="hidden" name="fixture[0000-0000-0000-0000]" value="paper">
+      <input type="hidden" name="reference" value="0000 0000 0000 0000">
+      <button>Review catalogue</button></form>`,
+  }, scripts);
+  await browser.load('/');
+  const map = await browser.evaluate("lemmaPageMap.read({scope:'page'})", true);
+  const options = { action: 'click', snapshot: map.id, ref: map.elements.find(x => x.name === 'Review catalogue').ref };
+  const proof = await browser.evaluate(`lemmaPageInput.handle('input-prepare', ${JSON.stringify(options)})`, true);
+  assert.equal(proof.eligible, false);
+  assert.equal(proof.sensitive, true);
+  assert.deepEqual(proof.form.fields, [
+    { name: 'shelf-123456', value: 'fiction', masked: false },
+    { name: '••••', value: '••••', masked: true },
+    { name: 'reference', value: '••••', masked: true },
+  ]);
 });
 
 test('the held request sees fields added by the browser formdata event', { timeout: 30_000 }, async t => {

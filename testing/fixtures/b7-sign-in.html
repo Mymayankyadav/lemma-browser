@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fixture sign-in window</title>
+<main>
+  <h1>Fixture sign-in window</h1>
+  <button type="button" id="complete">Complete fixture sign-in</button>
+</main>
+<script>
+document.getElementById("complete").addEventListener("click", () => {
+  if (window.opener) {
+    window.opener.postMessage("fixture-signed-in", location.origin);
+    window.close();
+  }
+});
+</script>
+</html>

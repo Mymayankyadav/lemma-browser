@@ -83,8 +83,8 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
             var checking = false
         }
 
-        val lease = RequestApprovalLease(context, this, expected, ::dispatch)
         private val delivered = CompletableFuture<Boolean>()
+        val lease = RequestApprovalLease(context, this, expected, ::dispatch, delivered)
         private val originalChecked = delivered.thenCompose { sent ->
             if (sent) network.finish() else CompletableFuture.completedFuture(false)
         }
@@ -122,7 +122,9 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                         return
                     }
                     requestId = id
-                    lease.hold(context.tabId, message.optString("method"), url, fields, maskedQuery).whenComplete { allow, _ ->
+                    // The held message follows the content script's safeUrl check of the actual locator.
+                    val displayAddress = uri(url.toASCIIString().substringBefore('?').substringBefore('#').take(240))
+                    lease.hold(context.tabId, message.optString("method"), url, fields, maskedQuery, displayAddress).whenComplete { allow, _ ->
                         post(JSONObject().put("type", "decision").put("requestId", id).put("allow", allow == true))
                         if (allow != true) lease.cancel()
                     }

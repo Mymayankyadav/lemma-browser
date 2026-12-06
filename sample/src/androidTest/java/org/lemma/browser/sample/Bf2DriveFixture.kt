@@ -148,6 +148,15 @@ internal object Bf2DriveFixture {
             check(perform(DriveStep.Click(ref(snapshot(), "Move after pointer down"))) == listOf(StepOutcome.FAILED))
             check(target(snapshot(), "Retarget hits 0", text = true).getString("role") == "text")
             applied(DriveStep.Type(ref(snapshot(), "Shelf"), "Science"))
+            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Decline")) == listOf(StepOutcome.FAILED))
+            check(target(snapshot(), "Edit declined by page", text = true).getString("role") == "text")
+            // The page transfers focus inside Gecko’s trusted beforeinput, after the editor proof.
+            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Science")) == listOf(StepOutcome.FAILED))
+            val afterFocusChange = snapshot()
+            check(target(afterFocusChange, "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
+            check(target(afterFocusChange, "Replacement editor").optString("value").isEmpty())
+            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Reclassify")) == listOf(StepOutcome.FAILED))
+            check(target(snapshot(), "Editor classification changed", text = true).getString("role") == "text")
 
             val choiceMap = snapshot()
             val choice = target(choiceMap, "Section").getJSONArray("options").getJSONObject(1)
@@ -193,6 +202,9 @@ internal object Bf2DriveFixture {
             check(snapshot().getString("title") == nextTitle)
             applied(DriveStep.Reload)
             applied(DriveStep.OpenTab(inputPage))
+            // Restoring the original field's type in input cannot turn a revoked edit into success.
+            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Change input kind")) == listOf(StepOutcome.FAILED))
+            check(target(snapshot(), "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
             val tabs = instrumentation.onUi(runner::tabs)
             val owner = tabs.single { !it.openedByChat }
             val chat = tabs.single { it.openedByChat }
@@ -200,6 +212,23 @@ internal object Bf2DriveFixture {
             applied(DriveStep.SwitchTab(owner.id))
             applied(DriveStep.CloseTab(chat.id))
             check(instrumentation.onUi(runner::tabs).single().id == owner.id)
+
+            applied(DriveStep.Navigate(URI("$ROOT/bf2-origin.html")))
+            fun auditedRead(): JSONObject = instrumentation.onUi {
+                DriveRuntimeFixture.auditedRead(browser) { audit.add(it) }
+            }.get(10, TimeUnit.SECONDS).data
+            val publicHost = auditedRead()
+            check(publicHost.getString("title").isEmpty() && publicHost.isNull("url"))
+            check(instrumentation.onUi { runner.tabs().single().title } == "127.0.0.1")
+            check(audit.last() == DriveAuditEvent(StepKind.READ_MAP, owner.id, ROOT, StepOutcome.APPLIED))
+            applied(DriveStep.Click(ref(publicHost, "Hide fixture host")))
+            check(instrumentation.onUi { runner.tabs().single().title }.isEmpty())
+            val privateHost = auditedRead()
+            check(privateHost.isNull("url") && !privateHost.getBoolean("originVisible"))
+            check(instrumentation.onUi { runner.tabs().single().title }.isEmpty())
+            check(audit.last() == DriveAuditEvent(StepKind.READ_MAP, owner.id, null, StepOutcome.APPLIED))
+            applied(DriveStep.Navigate(nextPage))
+            check(audit.last() == DriveAuditEvent(StepKind.NAVIGATE, owner.id, null, StepOutcome.APPLIED))
 
             // The same View.dispatch path used by a real pointer pauses an unfinished batch.
             val pending = instrumentation.onUi {
@@ -260,12 +289,9 @@ internal object Bf2DriveFixture {
             check(instrumentation.onUi { runner.state.pauseReason } == PauseReason.TOUCH)
 
             check(instrumentation.onUi(runner::giveBack))
-            val interruptedOpen = instrumentation.onUi {
-                val future = runner.run(listOf(DriveStep.OpenTab(URI("$ROOT/bf2-hold.html"))))
-                check(runner.tabs().size == 2)
-                scheduler.after(150) { runner.pause(PauseReason.TOUCH) }
-                future
-            }
+            val interruptedOpen = instrumentation.onUi { runner.run(listOf(DriveStep.OpenTab(URI("$ROOT/bf2-hold.html")))) }
+            await("a pending navigation in a newly opened tab") { instrumentation.onUi { runner.tabs().size == 2 } }
+            instrumentation.onUi { runner.pause(PauseReason.TOUCH) }
             check(interruptedOpen.get(5, TimeUnit.SECONDS).single().outcome == StepOutcome.PAUSED)
             check(instrumentation.onUi { runner.tabs().single().id == owner.id && runner.tabs().single().selected })
             // The slow fixture deliberately retains its server connection until the response would have been sent.
