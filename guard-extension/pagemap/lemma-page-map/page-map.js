@@ -11,7 +11,9 @@ const lemmaPageMap = (() => {
     'offset', 'computedOffset', 'easing', 'composite']);
   const MAX_CREDENTIAL_NODES = 30000;
   const hasOverlayStyle = CSS.supports('overlay', 'auto');
-  const topLayerSelector = ':modal, :popover-open, :fullscreen' + (CSS.supports('selector(select:open)') ? ', select:open' : '');
+  const authorTopLayers = ':modal, :popover-open, :fullscreen';
+  const detectsOpenSelect = CSS.supports('selector(select:open)');
+  const topLayerSelector = authorTopLayers + (detectsOpenSelect ? ', select:open' : '');
   const formattingPseudos = ['::first-line', '::first-letter'];
   // Selection and custom highlights are detectable as ranges. The browser's
   // other highlights need ink checks even when their ranges aren't exposed.
@@ -171,7 +173,7 @@ const lemmaPageMap = (() => {
     return !selectionPaints(doc) && !doc.defaultView?.CSS?.highlights?.size;
   }
 
-  function credentialState(paint) {
+  function credentialState(paint, nativePicker) {
     if (historyOverflow) return null;
     if (paint && (!pagePrivacy.canInspectShadows() || !documentPaintIsOrdinary(document))) return null;
     // A credential can be echoed in visible text even when its input lives in a hidden subtree.
@@ -189,7 +191,7 @@ const lemmaPageMap = (() => {
       // Top-layer paint can escape hidden DOM ancestors. This walk visits
       // every connected author tree independently of the visible paint walk.
       if (paint && node.isConnected) {
-        if (node.matches(topLayerSelector)) return null;
+        if (node.matches(node === nativePicker ? authorTopLayers : topLayerSelector)) return null;
         const win = pagePrivacy.ownerDocument(node).defaultView;
         const style = (hasOverlayStyle || paint === 'pixels') && win?.getComputedStyle(node);
         if (style?.overlay === 'auto') return null;
@@ -547,7 +549,7 @@ const lemmaPageMap = (() => {
     return false;
   }
 
-  function backdropBoxes(doc) {
+  function backdropBoxes(doc, nativePicker) {
     const stack = [{ nodes: [doc.documentElement][Symbol.iterator](), flow: null, absolute: null, fixed: null }];
     const boxes = [];
     const win = doc.defaultView;
@@ -587,7 +589,7 @@ const lemmaPageMap = (() => {
       }
       const { left, top, right, bottom, width, height } = node.getBoundingClientRect();
       const rect = [left, top, right, bottom];
-      const topLayer = node.matches(topLayerSelector) || style.overlay === 'auto';
+      const topLayer = node.matches(node === nativePicker ? authorTopLayers : topLayerSelector) || style.overlay === 'auto';
       const clip = topLayer ? null : style.position === 'absolute' ? scope.absolute :
         style.position === 'fixed' ? scope.fixed : scope.flow;
       const overflow = node.localName !== 'iframe' && node !== doc.body && node !== doc.documentElement &&
@@ -1623,11 +1625,29 @@ const lemmaPageMap = (() => {
   }
 
   function liveNames(secrets) {
-    glyphInk.clear();
     if (!redactionSecrets('map')) return (_, __, sensitive) => sensitive ? 'Sensitive field' : '';
+    return renderedNames(secrets);
+  }
+
+  function renderedNames(secrets) {
+    glyphInk.clear();
     const { nodes, limited } = scan(document.documentElement, []);
     const runs = renderedRuns(nodes, secrets, false, limited);
     return (node, role, sensitive) => nameOf(node, role, sensitive, secrets, runs);
+  }
+
+  function confirmedChoiceName(node, role, sensitive, secrets) {
+    const picker = detectsOpenSelect && node.matches('select:open') ? node : null;
+    if ((picker && !usesNativeOptionLabels(picker)) || !credentialState('map', picker)) return null;
+    if (!picker) return renderedNames(secrets)(node, role, sensitive);
+    // The native menu covers the page after the trusted click. Compare the underlying
+    // caption privately, with every other cover still present. Only the option ID leaves
+    // the content script, and public reads must never reuse this backdrop inventory.
+    const doc = pagePrivacy.ownerDocument(picker);
+    const previous = backdropProbes;
+    backdropProbes = new WeakMap([[doc, backdropBoxes(doc, picker)]]);
+    try { return renderedNames(secrets)(node, role, sensitive); }
+    finally { backdropProbes = previous; }
   }
 
   function labelRedacts(node, role, secrets, runs) {
@@ -1824,5 +1844,5 @@ const lemmaPageMap = (() => {
   }
 
   return { read, validateRead, heldRedactionSecrets, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, liveNames,
-    redactionSecrets, parentOf, retire };
+    confirmedChoiceName, redactionSecrets, parentOf, retire };
 })();

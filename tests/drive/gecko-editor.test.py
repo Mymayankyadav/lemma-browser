@@ -531,6 +531,49 @@ class GeckoEditorTest(unittest.TestCase):
         ticket = self.prepare_target("Framed editor", "type", text="Synthetic")
         self.assertIsNone(self.call("input-validate", ticket=ticket))
 
+    def test_native_choice_reproves_the_control_behind_its_own_picker(self):
+        for path, name, choice_id in (("/bf2-input.html", "Section", "1"),
+                                      ("/bf2-input.html", "Edition", "2"),
+                                      ("/bf2-input.html?shadow-controls", "Section", "1")):
+            with self.subTest(path=path, name=name):
+                self.load(path)
+                snapshot = self.call("read", scope="page")
+                select = next(entry for entry in snapshot["elements"] if entry["role"] == "combobox" and entry["name"] == name)
+                target = {"ref": select["ref"], "snapshot": snapshot["id"]}
+                ticket = self.call("input-prepare", **target, action="select", option=select["options"][1]["ref"])["ticket"]
+                proof = self.call("input-validate", ticket=ticket)
+                self.assertIsNotNone(proof)
+                self.assertEqual(proof["choiceId"], choice_id)
+                self.assertIsNone(self.call("input-confirm-choice", ticket=ticket))
+                left, top, right, bottom = proof["rect"]
+                self.tap_at((left + right) / 2, (top + bottom) / 2)
+                self.assertTrue(self.execute("""
+                  const select = document.activeElement.shadowRoot?.activeElement ?? document.activeElement;
+                  window.fixturePicker = select;
+                  return select.matches('select:open');
+                """))
+                self.assertIsNone(self.call("input-locate", **target, describe=True))
+                self.assertEqual(self.call("input-confirm-choice", ticket=ticket), {"choiceId": choice_id})
+                self.assertIsNone(self.call("input-locate", **target, describe=True))
+                self.execute("window.fixturePicker.labels[0].style.color = 'transparent';")
+                self.assertIsNone(self.call("input-confirm-choice", ticket=ticket))
+                self.execute("window.fixturePicker.labels[0].style.removeProperty('color');")
+                self.assertEqual(self.call("input-confirm-choice", ticket=ticket), {"choiceId": choice_id})
+                self.execute("Array.from(window.fixturePicker.options).at(-1).value = 'changed';")
+                self.assertIsNone(self.call("input-confirm-choice", ticket=ticket))
+
+    def test_another_top_layer_prevents_native_choice_confirmation(self):
+        self.load("/bf2-input.html")
+        ticket = self.tap_target("Section", "select", option="Green")
+        self.assertEqual(self.call("input-confirm-choice", ticket=ticket), {"choiceId": "1"})
+        self.execute("""
+          const cover = document.createElement('div');
+          cover.popover = 'manual';
+          document.body.append(cover);
+          cover.showPopover();
+        """)
+        self.assertIsNone(self.call("input-confirm-choice", ticket=ticket))
+
     def test_shadow_check_and_select_record_trusted_noncomposed_change(self):
         self.load("/bf2-input.html?shadow-controls")
         check = self.prepare_target("Mark fixture", "check", checked=True)

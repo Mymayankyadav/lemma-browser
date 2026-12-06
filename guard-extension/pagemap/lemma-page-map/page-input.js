@@ -451,7 +451,7 @@ const lemmaPageInput = (() => {
     return id;
   }
 
-  function inspect(item, options, screenTypeText = false, currentSecrets) {
+  function inspect(item, options, { screenTypeText = false, currentSecrets, confirmChoice = false } = {}) {
     if (!item) return null;
     const { node, frames } = item;
     if (node.matches(':disabled,[aria-disabled="true"]')) return null;
@@ -463,7 +463,9 @@ const lemmaPageInput = (() => {
     const role = map.roleOf(node);
     const secrets = currentSecrets ?? (screenTypeText ? typingSecrets() : map.redactionSecrets());
     if (!secrets && !screenTypeText) return null;
-    const name = secrets ? map.liveNames(secrets)(node, role, initial) : 'Sensitive field';
+    const name = confirmChoice ? map.confirmedChoiceName(node, role, initial, secrets) :
+      secrets ? map.liveNames(secrets)(node, role, initial) : 'Sensitive field';
+    if (name === null) return null;
     const submit = secrets ? submission(node, secrets) : null;
     const form = submit?.preview ?? null;
     let eligible = false;
@@ -664,7 +666,7 @@ const lemmaPageInput = (() => {
     if (operation === 'input-prepare') {
       clear();
       const item = map.currentTarget(options.ref, options.snapshot);
-      const result = inspect(item, options, options.action === 'type');
+      const result = inspect(item, options, { screenTypeText: options.action === 'type' });
       if (!result) return null;
       preparation = { ticket: ++serial, item, options, proof: result.proof };
       return { ticket: preparation.ticket, ...result.description };
@@ -683,7 +685,9 @@ const lemmaPageInput = (() => {
     if (operation === 'input-screen') {
       if (current?.node !== node || active.committed || active.gestureRevoked || !captureAvailable(current)) return false;
       const secrets = map.redactionSecrets('map');
-      const fresh = secrets && inspect(current, active.options, active.options.action === 'type', secrets);
+      const fresh = secrets && inspect(current, active.options, {
+        screenTypeText: active.options.action === 'type', currentSecrets: secrets,
+      });
       return fresh?.description.eligible === true && fresh.proof === active.proof;
     }
     if (current?.node !== node && !['input-prove', 'input-commit'].includes(operation)) {
@@ -720,8 +724,8 @@ const lemmaPageInput = (() => {
     if (operation === 'input-confirm-choice') {
       if (active.gestureRevoked || active.options.action !== 'select' || active.pointer === null ||
           !captureAvailable(current) || !embeddedCaptureReady(active)) return null;
-      const fresh = inspect(current, active.options);
-      return fresh?.description.eligible && fresh.proof === active.proof ? fresh.description : null;
+      const fresh = inspect(current, active.options, { confirmChoice: true });
+      return fresh?.description.eligible && fresh.proof === active.proof ? { choiceId: fresh.description.choiceId } : null;
     }
     if (operation === 'input-editor') {
       if (active.sensitivityRefused) return 'sensitive';
