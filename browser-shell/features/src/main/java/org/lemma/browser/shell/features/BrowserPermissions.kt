@@ -47,7 +47,12 @@ internal class BrowserPermissions(private val activity: Activity, private val ow
         val origin = contentPermissionOrigin(permission.uri, permission.thirdPartyOrigin)
             ?: return GeckoResult.fromValue(ContentPermission.VALUE_PROMPT)
         val result = GeckoResult<Int>()
-        ask(origin, kind, { result.complete(ContentPermission.VALUE_DENY) }) {
+        ask(
+            origin,
+            kind,
+            cancel = { result.complete(ContentPermission.VALUE_PROMPT) },
+            deny = { result.complete(ContentPermission.VALUE_DENY) },
+        ) {
             result.complete(ContentPermission.VALUE_ALLOW)
         }
         return result
@@ -77,12 +82,12 @@ internal class BrowserPermissions(private val activity: Activity, private val ow
         ask(origin, kind, callback::reject) { callback.grant(camera, microphone) }
     }
 
-    private fun ask(origin: String, kind: Int, reject: () -> Unit, grant: () -> Unit) {
-        val request = owner.begin(reject) ?: return
+    private fun ask(origin: String, kind: Int, cancel: () -> Unit, deny: () -> Unit = cancel, grant: () -> Unit) {
+        val request = owner.begin(cancel) ?: return
         request.show(AlertDialog.Builder(activity)
             .setTitle(R.string.browser_site_permission)
             .setMessage(activity.getString(R.string.browser_permission_description, origin, activity.getString(kind)))
-            .setNegativeButton(R.string.browser_deny, null)
+            .setNegativeButton(R.string.browser_deny) { _, _ -> request.finish(deny) }
             .setPositiveButton(R.string.browser_allow) { _, _ -> request.finish(grant) }
             .create())
     }
