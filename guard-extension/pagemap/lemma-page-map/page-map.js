@@ -45,13 +45,13 @@ const lemmaPageMap = (() => {
     return count;
   }
 
-  function isHidden(element, pixels = false) {
+  function isHidden(element, pixels = false, boxOnly = false) {
     if (element.localName === 'input' && element.type === 'hidden' ||
         element.matches('script, style, template, noscript, head')) return true;
     if (!pixels && (element.hidden || element.getAttribute('aria-hidden')?.toLowerCase() === 'true' ||
         element.hasAttribute('inert'))) return true;
     const style = pagePrivacy.ownerDocument(element).defaultView.getComputedStyle(element);
-    const noPaint = style.display === 'none' || style.opacity === '0' || style.contentVisibility === 'hidden';
+    const noPaint = style.display === 'none' || style.opacity === '0' || !boxOnly && style.contentVisibility === 'hidden';
     // A clipped element, ARIA-hidden element, or visible override under visibility:hidden
     // can still paint pixels. Screenshot masking errs on the side of covering its bounds.
     if (pixels) return noPaint;
@@ -157,9 +157,13 @@ const lemmaPageMap = (() => {
       inspected++;
       if (pagePrivacy.sensitive(node) ||
           node.matches('input[type="hidden" i]') && pagePrivacy.sensitiveMarker(node)) {
-        const secret = pagePrivacy.secretValue(node);
-        if (secret) secrets.add(secret);
-        if (secrets.size > MAX_SECRET_VALUES) return null;
+        const isSelect = node.localName === 'select';
+        for (const secret of pagePrivacy.secretValues(node)) {
+          // Charge the selected-option scan even when all values are identical.
+          if (isSelect && inspected++ >= MAX_CREDENTIAL_NODES) return null;
+          if (secret) secrets.add(secret);
+          if (secrets.size > MAX_SECRET_VALUES) return null;
+        }
       }
       if (node.childElementCount) stack.push(node.children[Symbol.iterator]());
       const root = pagePrivacy.shadowTree(node);
@@ -389,7 +393,8 @@ const lemmaPageMap = (() => {
       const node = next.value;
       if (node.nodeType !== Node.ELEMENT_NODE) continue;
       if (++inspected > MAX_CREDENTIAL_NODES) return null;
-      if (isHidden(node, true)) continue;
+      // Skipping contents does not remove the element's own background/border.
+      if (isHidden(node, true, true)) continue;
       const style = win.getComputedStyle(node);
       if (['absolute', 'fixed'].includes(style.position) && style.clip === 'rect(0px, 0px, 0px, 0px)') {
         const empty = [0, 0, 0, 0];
@@ -405,7 +410,8 @@ const lemmaPageMap = (() => {
       const overflow = node.localName !== 'iframe' && node !== doc.body && node !== doc.documentElement &&
         (style.overflowX !== 'visible' || style.overflowY !== 'visible');
       const knownOverflow = overflow && clipsOverflow(style);
-      const unknown = topLayer || uncertainPaint(style, false) || overflow && !knownOverflow;
+      const skippedContents = style.contentVisibility === 'hidden';
+      const unknown = topLayer || skippedContents || uncertainPaint(style, false) || overflow && !knownOverflow;
       if (unknown) boxes.push({ node, rect: clip, unknown });
       const painted = restrictPaint(rect, clip);
       // Opacity changes compositing but does not expand ink. Descendant boxes,
@@ -439,6 +445,8 @@ const lemmaPageMap = (() => {
       // descendants anchored here. A fixed child can escape ordinary overflow.
       const absolute = contained || style.position !== 'static' ? flow : scope.absolute;
       const fixed = contained ? flow : scope.fixed;
+      // Keep the outer paint unproved, and never infer paint from skipped children.
+      if (skippedContents) continue;
       for (const { kind, style: pseudo } of generatedInkStyles(node, true)) {
         if (emptyGeneratedContent(pseudo) && !paintsEmptyBox(pseudo)) continue;
         const pseudoClip = kind === '::marker' || pseudo.position === 'fixed' ? fixed :
@@ -476,7 +484,7 @@ const lemmaPageMap = (() => {
     // block has exact canvas coverage. General generated paint is uncertain.
     if (node !== doc.body || kind !== '::before' || !emptyGeneratedContent(pseudo) || style.position !== 'static' ||
         style.overflowX !== 'visible' || style.overflowY !== 'visible' ||
-        pseudo.position !== 'absolute' || pseudo.zIndex !== 'auto' || pseudo.backgroundImage !== 'none' ||
+        pseudo.visibility !== 'visible' || pseudo.position !== 'absolute' || pseudo.zIndex !== 'auto' || pseudo.backgroundImage !== 'none' ||
         pseudo.backgroundClip !== 'border-box' || pseudo.borderRadius !== '0px' || pseudo.borderWidth !== '0px' || uncertainPaint(pseudo) ||
         ![pseudo.left, pseudo.top, pseudo.right, pseudo.bottom, pseudo.marginLeft, pseudo.marginTop,
           pseudo.marginRight, pseudo.marginBottom].every(value => value === '0px')) return null;
@@ -1308,14 +1316,16 @@ const lemmaPageMap = (() => {
     const rectangles = [];
     const runs = renderedRuns(nodes, secrets, true);
     const inkEffects = new WeakMap();
+    const extendsInk = style => ['textShadow', 'filter', 'boxShadow', 'webkitBoxReflect']
+      .some(key => style[key] && style[key] !== 'none') ||
+      style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) > 0 ||
+      Number.parseFloat(style.webkitTextStrokeWidth) > 0;
     const unboundedInk = start => {
       for (let element = start; element; element = parentOf(element)) {
         if (!inkEffects.has(element)) {
-          const style = pagePrivacy.ownerDocument(element).defaultView.getComputedStyle(element);
-          inkEffects.set(element, style.textShadow !== 'none' || style.filter !== 'none' || style.boxShadow !== 'none' ||
-            style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) > 0 ||
-            Number.parseFloat(style.webkitTextStrokeWidth) > 0 ||
-            Boolean(style.webkitBoxReflect && style.webkitBoxReflect !== 'none'));
+          const win = pagePrivacy.ownerDocument(element).defaultView;
+          inkEffects.set(element, [null, '::first-line', '::first-letter']
+            .some(pseudo => extendsInk(win.getComputedStyle(element, pseudo))));
         }
         if (inkEffects.get(element)) return true;
       }

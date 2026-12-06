@@ -74,6 +74,14 @@ const pagePrivacy = (() => {
     return plain('value' in element ? element.value : element.textContent);
   }
 
+  function* secretValues(element) {
+    if (element.localName !== 'select') {
+      yield secretValue(element);
+      return;
+    }
+    for (const option of element.selectedOptions) yield plain(option.value);
+  }
+
   function clean(value, secrets = [], limit = 160) {
     let text = plain(value);
     for (const secret of secrets) text = text.replaceAll(secret, MASK);
@@ -119,5 +127,5 @@ const pagePrivacy = (() => {
   }
 
   return { MASK, clean, containsCredential, plain, declaredAutocomplete, editable, referencedLabels, sensitive, sensitiveMarker, masksText, ownerDocument,
-    shadowTree, canInspectShadows, formProperty, formDetails, safeUrl, secretValue };
+    shadowTree, canInspectShadows, formProperty, formDetails, safeUrl, secretValue, secretValues };
 })();

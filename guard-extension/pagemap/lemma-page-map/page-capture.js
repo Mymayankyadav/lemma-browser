@@ -23,7 +23,7 @@ const lemmaPageCapture = (() => {
     // Hide paint outside trustworthy layout boxes without changing generated
     // content's layout. The frame check rejects any remaining uncontrolled ink.
     const rules = `*::before, *::after, *::marker { visibility:hidden!important }
-      * {text-shadow:none!important;filter:none!important;box-shadow:none!important;
+      *, *::first-line, *::first-letter {text-shadow:none!important;filter:none!important;box-shadow:none!important;
          outline-style:none!important;-webkit-text-stroke-width:0!important;-webkit-box-reflect:none!important}`;
     const styles = [];
     const roots = [document];
