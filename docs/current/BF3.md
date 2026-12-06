@@ -63,3 +63,33 @@ distribution (`java.net.SocketException: Network is unreachable`), so no new
 local Android build or instrumentation APK assembly is claimed. The fixture,
 rule and recipe checks were instead compiled with the repository-checksum-
 verified Kotlin 2.2.21 compiler and executed on Java 21.
+
+## CI focus continuation
+
+The continuation by `chat-731946#q8mz` follows Control's 6 December 09:15 UTC
+note on `d12eb8f`. B13's library instrumentation APK defaulted to target SDK
+26, allowing Android's deprecated-target warning to take focus from the
+ordinary owner fixture. Its test-only target now matches the sample's API 35.
+The installed-target regression checks the built APK's runtime metadata;
+all existing owner-focus and guard assertions are preserved. B13 records the
+supporting evidence and the limits of the available CI logs. B20 is unchanged.
+
+Locally available verification for this round:
+
+- The Node guard, lookup, gate, merge and B4 suites passed 71 checks, with six
+  Chromium DOM cases skipped because the installed Chromium wrapper has no
+  browser binary. This includes the 21 listener trap cases, hold deadline,
+  I6 and closed command schema.
+- The Java 21 compiler module compiled the fixture server and its tests;
+  `FixtureServerTest` passed.
+- The strict Gradle command stopped before any task ran because the wrapper
+  could not download Gradle 8.13 (`java.net.SocketException: Network is
+  unreachable`). Android builds, lint, Kotlin checks and instrumentation
+  assembly could not run locally. No Kotlin compiler or Android SDK is
+  installed, and the workspace has almost no free disk.
+- Device tests not runnable here (no KVM), including the installed-target
+  regression and the original focus-handoff test. Hosted `pr-gate` and
+  `full-e2e` validate the new head.
+
+Nothing left in this round's implementation. Device confirmation remains
+with `full-e2e`; the previously recorded Harden gaps retain Control's disposition.

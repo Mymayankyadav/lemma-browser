@@ -34,6 +34,11 @@ import org.mozilla.geckoview.GeckoResult
 
 @Suppress("DEPRECATION")
 class NetworkGuardDeviceTest : InstrumentationTestCase() {
+    fun testGuardFixtureTargetsTheApi35Host() {
+        assertEquals("The installed guard fixture must target API 35 like the sample host",
+            35, instrumentation.targetContext.applicationInfo.targetSdkVersion)
+    }
+
     fun testNativeDenialsSurviveReopeningTheJournal() {
         val context = instrumentation.targetContext
         val name = "fixture-${UUID.randomUUID()}.sqlite"
