@@ -193,11 +193,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 clickTabControl("Open fixture mail app link");
                 assertTrue(tabControl("Open another app?", false, 10_000));
                 assertEquals(0, mail.getHits());
-                clickTabControl("Cancel");
+                clickDialogButton("CANCEL");
                 assertEquals(0, mail.getHits());
                 clickTabControl("Open fixture mail app link");
                 assertTrue(tabControl("Open another app?", false, 10_000));
-                clickTabControl("Open");
+                clickDialogButton("OPEN");
                 assertEquals(1, mail.getHits());
             } finally {
                 getInstrumentation().removeMonitor(mail);
@@ -205,14 +205,14 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             var previous = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? b9Downloads(context) : List.<Uri>of();
             clickTabControl("Download fixture text");
             assertTrue(tabControl("Download file?", false, 10_000));
-            clickTabControl("Cancel");
+            clickDialogButton("CANCEL");
             assertTrue(tabControl("Download fixture text", false, 10_000));
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 assertEquals(previous, b9Downloads(context));
                 clickTabControl("Download fixture text");
                 assertTrue(tabControl("Download file?", false, 10_000));
                 assertEquals(previous, b9Downloads(context));
-                clickTabControl("Save");
+                clickDialogButton("SAVE");
                 assertB9SavedDownload(context, previous);
             }
         });
@@ -274,7 +274,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 }
             }
             assertTrue("The HTTP authentication dialog did not expose a masked field", masked);
-            clickTabControl("Cancel");
+            clickDialogButton("CANCEL");
         });
     }
 
@@ -797,6 +797,13 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     private void clickTabControl(String label) {
         assertTrue("Could not select fixture control " + label, tabControl(label, true, 15_000));
+        getInstrumentation().waitForIdleSync();
+    }
+
+    private void clickDialogButton(String displayedLabel) {
+        // The sample's Material dialog buttons expose their all-caps display text to accessibility.
+        assertTrue("Could not select dialog button " + displayedLabel,
+                tabControl(displayedLabel, true, 15_000, Button.class));
         getInstrumentation().waitForIdleSync();
     }
 
