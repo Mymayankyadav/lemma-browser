@@ -5,6 +5,7 @@
   let active;
   const types = ['pointerdown', 'pointermove', 'pointerup', 'touchstart', 'touchmove', 'touchend',
     'mousedown', 'mouseup', 'click', 'auxclick', 'dblclick', 'contextmenu'];
+  const editTypes = ['beforeinput', 'input', 'focusout'];
   const relayName = 'lemmaFilterNativeInput';
   const inTop = window === window.top;
   let blocked = !inTop && typeof browser !== 'undefined';
@@ -16,11 +17,18 @@
     let path, owner;
     try {
       path = eventPath.call(event);
-      if (!event.isTrusted || !types.includes(event.type) || !path.length) return;
+      if (!event.isTrusted || !path.length || !types.includes(event.type) && !editTypes.includes(event.type)) return;
       owner = currentTarget.call(event)?.document;
     } catch { return; }
     let allowed = false;
-    try { allowed = active.check(path, owner); } catch { /* Deny when the live hit cannot be verified. */ }
+    try {
+      if (editTypes.includes(event.type)) {
+        if (!active.checkEdit) return;
+        allowed = active.checkEdit(event, path, owner);
+      } else {
+        allowed = active.check(path, owner);
+      }
+    } catch { /* Deny when the live hit cannot be verified. */ }
     if (allowed) return;
     Event.prototype.preventDefault.call(event);
     Event.prototype.stopImmediatePropagation.call(event);
@@ -30,6 +38,7 @@
   function intercept(event) {
     if (!event.isTrusted) return;
     if (blocked) {
+      if (editTypes.includes(event.type)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       return;
@@ -44,7 +53,7 @@
       else topDoc.lemmaInputBoundary?.filter(event);
     } catch { /* Opaque frames are made inert before a gesture is dispatched. */ }
   }
-  for (const type of types) window.addEventListener(type, intercept, { capture: true, passive: false });
+  for (const type of [...types, ...editTypes]) window.addEventListener(type, intercept, { capture: true, passive: false });
   if (inTop) {
     // Gecko keeps Xray expandos private to one frame's sandbox. This immutable
     // relay can only reject a genuine event in dispatch. It exposes no gesture state.
@@ -58,8 +67,8 @@
     Object.defineProperty(document, 'lemmaInputBoundary', { value: Object.freeze({
       filter,
       canRelay,
-      arm(check, reject) {
-        const stamp = { check, reject };
+      arm(check, reject, checkEdit) {
+        const stamp = { check, reject, checkEdit };
         active = stamp;
         return () => {
           if (active === stamp) active = null;

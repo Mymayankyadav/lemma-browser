@@ -11,7 +11,6 @@ import android.os.SystemClock
 import android.text.InputType
 import android.view.MotionEvent
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputConnection
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
@@ -27,8 +26,6 @@ import java.net.URI
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 /** The activity owns a private Gecko seat and supplies its foreground and origin checks. */
@@ -83,7 +80,6 @@ class GeckoDriveBrowser(
     private var activeId: String? = null
     private var seatEpoch = 0L
     private var editor: GeckoSession? = null
-    private var textCommit: AtomicBoolean? = null
     private var touch: Touch? = null
     private var choiceCleanup: (() -> Unit)? = null
     private var download: Download? = null
@@ -379,42 +375,27 @@ class GeckoDriveBrowser(
         text: String,
         authorized: () -> Boolean,
     ): CompletableFuture<Boolean> {
-        val token = AtomicBoolean(true)
-        textCommit = token
-        val revocation = tab.mapper.onEditorInvalidated(args.getInt("ticket")) { token.set(false) }
-        fun canCommit() = token.get() && authorized()
+        var revoked = false
+        val revocation = tab.mapper.onEditorInvalidated(args.getInt("ticket")) { revoked = true }
+        fun canCommit() = !revoked && authorized() && view.isFocused && view.session === tab.session
         return poll(::canCommit, 4_000L) {
             tab.mapper.input("editor", args).thenApply {
-                it.optJSONObject("data")?.optBoolean("focused") == true && plainConnection() != null
+                it.optJSONObject("data")?.optBoolean("focused") == true && hasPlainNativeEditor()
             }
         }.thenCompose { ready ->
-            if (!ready || !canCommit()) return@thenCompose done(false)
-            val connection = plainConnection() ?: return@thenCompose done(false)
-            val handler = connection.handler ?: view.handler ?: return@thenCompose done(false)
-            val result = CompletableFuture<Boolean>()
-            val posted = handler.post {
-                val focused = CompletableFuture<Boolean>()
-                scheduler.dispatch {
-                    focused.complete(canCommit() && plainConnection() === connection)
-                }
-                val allowed = runCatching { focused.get(1, TimeUnit.SECONDS) }.getOrDefault(false)
-                val committed = allowed && token.compareAndSet(true, false) &&
-                    runCatching { connection.commitText(text, 1) }.getOrDefault(false)
-                scheduler.dispatch { result.complete(committed) }
-            }
-            if (!posted) result.complete(false)
-            result
+            if (!ready || !canCommit() || !hasPlainNativeEditor()) return@thenCompose done(false)
+            // Gecko binds its native editing transaction to the live editor in one
+            // content task. Never route the payload through the view-wide IME.
+            tab.mapper.input("commit", JSONObject().put("ticket", args.getInt("ticket")).put("text", text))
+                .thenApply { it.optBoolean("data") }
         }.whenComplete { _, _ -> revocation.close() }
     }
 
-    private fun plainConnection(): InputConnection? {
-        if (!view.isFocused) return null
+    private fun hasPlainNativeEditor(): Boolean {
         val info = EditorInfo()
-        val connection = view.onCreateInputConnection(info) ?: return null
+        if (view.onCreateInputConnection(info) == null) return false
         val type = info.inputType and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)
-        return connection.takeIf {
-            type == InputType.TYPE_CLASS_TEXT && info.initialSelStart >= 0 && info.initialSelEnd >= 0
-        }
+        return type == InputType.TYPE_CLASS_TEXT && info.initialSelStart >= 0 && info.initialSelEnd >= 0
     }
 
     private fun tap(
@@ -647,8 +628,6 @@ class GeckoDriveBrowser(
 
     private fun clearNativeInput() {
         elementOperation = null
-        textCommit?.set(false)
-        textCommit = null
         touch?.let { view.touch(it.downAt, MotionEvent.ACTION_CANCEL, it.point) }
         touch = null
         choiceCleanup?.invoke()

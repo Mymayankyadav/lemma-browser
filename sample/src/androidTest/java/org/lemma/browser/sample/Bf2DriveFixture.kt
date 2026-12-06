@@ -148,6 +148,15 @@ internal object Bf2DriveFixture {
             check(perform(DriveStep.Click(ref(snapshot(), "Move after pointer down"))) == listOf(StepOutcome.FAILED))
             check(target(snapshot(), "Retarget hits 0", text = true).getString("role") == "text")
             applied(DriveStep.Type(ref(snapshot(), "Shelf"), "Science"))
+            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Decline")) == listOf(StepOutcome.FAILED))
+            check(target(snapshot(), "Edit declined by page", text = true).getString("role") == "text")
+            // The page transfers focus inside Gecko’s trusted beforeinput, after the editor proof.
+            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Science")) == listOf(StepOutcome.FAILED))
+            val afterFocusChange = snapshot()
+            check(target(afterFocusChange, "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
+            check(target(afterFocusChange, "Replacement editor").optString("value").isEmpty())
+            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Reclassify")) == listOf(StepOutcome.FAILED))
+            check(target(snapshot(), "Editor classification changed", text = true).getString("role") == "text")
 
             val choiceMap = snapshot()
             val choice = target(choiceMap, "Section").getJSONArray("options").getJSONObject(1)
@@ -193,6 +202,9 @@ internal object Bf2DriveFixture {
             check(snapshot().getString("title") == nextTitle)
             applied(DriveStep.Reload)
             applied(DriveStep.OpenTab(inputPage))
+            // Restoring the original field's type in input cannot turn a revoked edit into success.
+            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Change input kind")) == listOf(StepOutcome.FAILED))
+            check(target(snapshot(), "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
             val tabs = instrumentation.onUi(runner::tabs)
             val owner = tabs.single { !it.openedByChat }
             val chat = tabs.single { it.openedByChat }
