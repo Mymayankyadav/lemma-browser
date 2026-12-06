@@ -1,9 +1,16 @@
 # BF2 · Page maps, step runner and driving
 
-Agent: `chat-858885#6hb8`. This continuation keeps PR #11 and branch
+Agent: `chat-731482#q9mv`. This continuation keeps PR #11 and branch
 `task/BF2-page-maps-step-runner-driving`. It addresses Rework
 `R-BF2-78d13e5-1` on `78d13e58e6400aa35fc889573c69e64c2d8ba8ae` and
-Control's 6 December 2026 06:15 UTC note.
+Control's newest 6 December 2026 09:35 UTC note.
+
+The current continuation requires a fresh guard proof on the exact document
+and editor before every native input dispatch. Missing, stale, replaced or
+adopted-document proof must refuse the step without dispatching native input.
+The earlier hand-off and verification below describe the inherited baseline;
+this continuation will replace them with exact-head evidence after fixing the
+regression and completing the fresh-subagent self-review loop.
 
 ## Status: not Ready
 
