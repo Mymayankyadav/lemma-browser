@@ -58,6 +58,20 @@ class MemorySignalsTest {
         assertTrue(inbox.state().pending.isEmpty())
     }
 
+    @Test fun videoTitlesAndMusicChannelsWorkAcrossUrlVariants() {
+        val rows = listOf(
+            visit("https://www.youtube.com/watch?v=clip", "Fixture Woodworking - YouTube"),
+            visit("HTTPS://YOUTU.BE/clip", "Fixture Woodworking - YouTube"),
+            visit("https://music.youtube.com/channel/fixture", "Fixture Studio - YouTube Music"),
+            visit("https://www.youtube.com/user/fixture", "Fixture Studio - Topic - YouTube"),
+        )
+        assertEquals(
+            listOf(MemoryCategory.MUSIC to "Often listen to Fixture Studio", MemoryCategory.HOBBIES to "Rewatch Fixture Woodworking"),
+            MemorySignals.analyze(rows, setOf(MemoryCategory.MUSIC, MemoryCategory.HOBBIES), now)
+                .map { it.category to it.text },
+        )
+    }
+
     @Test fun rejectingAndDisablingCategoriesOnlyChangeLocalState() {
         val rows = listOf(visit("https://www.allrecipes.com/a", "A"), visit("https://www.allrecipes.com/b", "B"))
         val proposal = MemorySignals.analyze(rows, setOf(MemoryCategory.FOOD), now).single()
