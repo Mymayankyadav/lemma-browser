@@ -636,6 +636,30 @@ test('external decoration can cover a native caption without changing its hit ta
       assert.deepEqual(names, painting === 'disjoint' ? ['Catalogue caption', 'Catalogue caption'] : ['', 'Reference fallback']);
     }
   }
+  // Deliver real compositor entries late without changing their timestamps or
+  // visibility. A fresh second observation may admit the caption. Stale ones cannot.
+  const delayed = lateCount => browser.evaluate(`(async () => {
+    const NativeObserver = window.IntersectionObserver;
+    let observations = 0;
+    window.IntersectionObserver = class extends NativeObserver {
+      constructor(callback, options) {
+        super((entries, observer) => {
+          if (++observations <= ${lateCount}) requestAnimationFrame(() => requestAnimationFrame(() => callback(entries, observer)));
+          else callback(entries, observer);
+        }, options);
+      }
+    };
+    try {
+      const map = await readData({ scope:'viewport' });
+      return { observations, caption: map.elements[0].name };
+    } finally { window.IntersectionObserver = NativeObserver; }
+  })()`, true);
+  const recovered = await delayed(1);
+  assert.ok(recovered.observations >= 2);
+  assert.equal(recovered.caption, 'Catalogue caption');
+  const stale = await delayed(100);
+  assert.ok(stale.observations >= 1 && stale.observations < 100);
+  assert.equal(stale.caption, '');
   // A document change while the observer is pending invalidates that read.
   const changed = await browser.evaluate(`(() => {
     const map = lemmaPageMap.read({scope:'page'});
