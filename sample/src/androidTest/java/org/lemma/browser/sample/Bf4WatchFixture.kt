@@ -105,7 +105,8 @@ internal object Bf4WatchFixture {
             apply(WatchOperation.DIM, reordered, heading)
             apply(WatchOperation.HIGHLIGHT, reordered, link)
             apply(WatchOperation.HIDE, reordered, heading)
-            check(instrumentation.onUi(watch::read).get(5, TimeUnit.SECONDS).items().single().getString("ref") == link)
+            val remaining = instrumentation.onUi(watch::read).get(5, TimeUnit.SECONDS).items()
+            check(remaining.map { it.getString("ref") } == listOf(link)) { "The highlighted link must remain readable: $remaining" }
             check(instrumentation.onUi { audits.toList() } == listOf(
                 WatchAuditEvent(null, 2, true), WatchAuditEvent(WatchOperation.REORDER, 2, true), WatchAuditEvent(null, 2, true),
                 WatchAuditEvent(WatchOperation.DIM, 1, true), WatchAuditEvent(WatchOperation.HIGHLIGHT, 1, true),

@@ -315,11 +315,13 @@ test('Watch changes current B12 results, toggles Show, restores order and reject
   assert.equal(await command('dim', first), true);
   assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).opacity'), '0.4');
   assert.equal(await command('highlight', second), true);
-  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#second")).outlineWidth'), '2px');
+  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#second")).borderInlineStartWidth'), '2px');
   assert.equal(await command('reorder', third, first, second), true);
   assert.deepEqual(await browser.evaluate('[...document.querySelector("ytd-search").children].map(item => item.id)'),
     ['saved', 'third', 'first', 'second']);
   assert.equal(await command('hide', first), true);
+  const highlighted = await run('read');
+  assert.equal(highlighted.items.find(item => item.ref === second)?.name, 'Second result');
   let chip = await browser.evaluate('chip()', true);
   assert.equal(chip.name, '1 hidden · Show');
   for (const type of ['mousePressed', 'mouseReleased']) await browser.command('Input.dispatchMouseEvent',

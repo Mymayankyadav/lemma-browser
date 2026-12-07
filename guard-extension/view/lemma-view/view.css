@@ -28,6 +28,5 @@
 }
 
 [data-lemma-watch-effect="highlight"] {
-  outline: 2px solid #2d77d4 !important;
-  outline-offset: -2px !important;
+  border-inline-start: 2px solid #2d77d4 !important;
 }
