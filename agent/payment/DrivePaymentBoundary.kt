@@ -29,6 +29,7 @@ import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebRequestError
 
 internal fun interface PaymentReadProof {
     fun verify(): CompletableFuture<Boolean>
@@ -180,7 +181,7 @@ internal class DrivePaymentBoundary(
             }
         }, APP)
         val navigation = checkNotNull(session.navigationDelegate)
-        session.navigationDelegate = object : GeckoSession.NavigationDelegate by navigation {
+        session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(
                 session: GeckoSession, url: String?, perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
                 hasUserGesture: Boolean,
@@ -198,6 +199,15 @@ internal class DrivePaymentBoundary(
                 navigation.onLocationChange(session, url, perms, hasUserGesture)
             }
 
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) =
+                navigation.onCanGoBack(session, canGoBack)
+
+            override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) =
+                navigation.onCanGoForward(session, canGoForward)
+
+            override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError) =
+                navigation.onLoadError(session, uri, error)
+
             override fun onLoadRequest(
                 session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest,
             ) = paymentNavigation(tab, request, top = true) ?: navigation.onLoadRequest(session, request)
@@ -212,7 +222,8 @@ internal class DrivePaymentBoundary(
             }
         }
         val progress = checkNotNull(session.progressDelegate)
-        session.progressDelegate = object : GeckoSession.ProgressDelegate by progress {
+        // Kotlin delegation does not forward GeckoView's Java default methods.
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (PaymentLink.isPayment(url)) {
                     // Gecko can report the external channel's start before asking whether to load it.
@@ -231,6 +242,16 @@ internal class DrivePaymentBoundary(
                 }
                 progress.onPageStart(session, url)
             }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) = progress.onPageStop(session, success)
+
+            override fun onProgressChange(session: GeckoSession, value: Int) = progress.onProgressChange(session, value)
+
+            override fun onSecurityChange(session: GeckoSession, info: GeckoSession.ProgressDelegate.SecurityInformation) =
+                progress.onSecurityChange(session, info)
+
+            override fun onSessionStateChange(session: GeckoSession, state: GeckoSession.SessionState) =
+                progress.onSessionStateChange(session, state)
         }
     }
 

@@ -73,7 +73,7 @@ object DriveRuntimeFixture {
             it.scheme == "http" && it.host == merchant.host && it.port == merchant.port
         }, { false }) { id, session ->
             val progress = checkNotNull(session.progressDelegate)
-            session.progressDelegate = object : GeckoSession.ProgressDelegate by progress {
+            session.progressDelegate = object : GeckoSession.ProgressDelegate {
                 override fun onPageStart(session: GeckoSession, url: String) {
                     stage("$id start ${url.substringBefore('?')}")
                     progress.onPageStart(session, url)
@@ -84,7 +84,13 @@ object DriveRuntimeFixture {
                 }
             }
             val navigation = checkNotNull(session.navigationDelegate)
-            session.navigationDelegate = object : GeckoSession.NavigationDelegate by navigation {
+            session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+                override fun onLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest) =
+                    navigation.onLoadRequest(session, request)
+
+                override fun onSubframeLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest) =
+                    navigation.onSubframeLoadRequest(session, request)
+
                 override fun onLocationChange(
                     session: GeckoSession, url: String?, perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
                     hasUserGesture: Boolean,
