@@ -15,10 +15,13 @@ import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import java.net.URI
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
 import org.json.JSONObject
+import org.lemma.browser.agent.DriveBrowser
 import org.lemma.browser.agent.DriveGeckoView
 import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveStep
+import org.lemma.browser.agent.PreparedBrowserStep
 import org.lemma.browser.agent.isWebUri
 import org.lemma.browser.guard.NetworkGuard
 import org.json.JSONArray
@@ -31,6 +34,31 @@ internal fun interface PaymentReadProof {
     fun verify(): CompletableFuture<Boolean>
 }
 
+internal fun paymentBrowser(browser: DriveBrowser, payment: () -> DrivePaymentBoundary?): DriveBrowser =
+    object : DriveBrowser by browser {
+        override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> =
+            payment()?.allowStep(step)?.thenCompose { allowed ->
+                if (allowed) browser.prepare(step) else CompletableFuture.completedFuture(null)
+            } ?: CompletableFuture.completedFuture(null)
+
+        override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> {
+            val boundary = payment() ?: return CompletableFuture.completedFuture(false)
+            val action = step.context.step
+            val finishPayment = boundary.beginStep(action)
+            val performed = try {
+                browser.perform(step, stillAuthorized)
+            } catch (failure: RuntimeException) {
+                finishPayment(false)
+                throw failure
+            }
+            return performed.thenCompose { applied ->
+                finishPayment(applied)
+                if (applied && stillAuthorized()) boundary.confirmStep(action)
+                else CompletableFuture.completedFuture(false)
+            }.whenComplete { _, failure -> if (failure != null) finishPayment(false) }
+        }
+    }
+
 /** UI-thread boundary between an owned Drive seat, its isolated classifier, and Android. */
 internal class DrivePaymentBoundary(
     private val activity: Activity,
@@ -40,6 +68,7 @@ internal class DrivePaymentBoundary(
     private val isDriving: () -> Boolean,
     private val onPromptChanged: () -> Unit,
     private val onAttributionFailure: () -> Unit,
+    private val stepAudit: PaymentStepAudit,
     private val handover: PaymentHandover,
 ) : AutoCloseable {
     private class Document {
@@ -83,8 +112,17 @@ internal class DrivePaymentBoundary(
         var gatewayAmountTrusted = true
     }
 
+    private class Checkout(val tab: Tab, val notice: PaymentNotice, var retry: URI?) {
+        var navigation: GatewayNavigation? = null
+        var hosted: URI? = null
+    }
+
+    private class GatewayNavigation(val started: Long, var retryStart: URI? = null) {
+        var admitted: URI? = null
+    }
+
     private data class Touch(val document: Document, val downTime: Long, val x: Float, val y: Float)
-    private class Tap(val document: Document, val upTime: Long, val x: Float, val y: Float) {
+    private class Tap(val document: Document, val page: URI?, val upTime: Long, val x: Float, val y: Float) {
         var source: URI? = null
         var navigation: Pair<URI, URI>? = null
     }
@@ -100,12 +138,14 @@ internal class DrivePaymentBoundary(
     private var tap: Tap? = null
     private var opening: Opening? = null
     private var departure: Any? = null
-    private var ownerTab: Tab? = null
+    private var checkout: Checkout? = null
+    private val ownerTab get() = checkout?.tab
     private val slop = ViewConfiguration.get(activity).scaledTouchSlop.toFloat()
     private val power = activity.getSystemService(PowerManager::class.java)
     private val keyguard = activity.getSystemService(KeyguardManager::class.java)
     var prompt: PaymentPrompt? = null
         private set
+    val publishedStatus get() = PaymentStatus.YOUR_TURN.takeIf { publishedCheckout() != null }
 
     private val selected get() = tabs[view.session]
 
@@ -146,16 +186,25 @@ internal class DrivePaymentBoundary(
                 hasUserGesture: Boolean,
             ) {
                 tab.page = webUri(url)
+                publishedCheckout()?.takeIf { it.tab === tab }?.let { current ->
+                    val committed = tab.page?.let(::withoutFragment)
+                    val admitted = recentNavigation(current)?.admitted
+                    if (admitted != null && admitted == committed) {
+                        current.hosted = admitted
+                        current.navigation = null
+                    } else if (current.hosted != committed) current.hosted = null
+                }
+                refreshAmount(tab)
                 navigation.onLocationChange(session, url, perms, hasUserGesture)
             }
 
             override fun onLoadRequest(
                 session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest,
-            ) = paymentNavigation(tab, request) ?: navigation.onLoadRequest(session, request)
+            ) = paymentNavigation(tab, request, top = true) ?: navigation.onLoadRequest(session, request)
 
             override fun onSubframeLoadRequest(
                 session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest,
-            ) = paymentNavigation(tab, request) ?: navigation.onSubframeLoadRequest(session, request)
+            ) = paymentNavigation(tab, request, top = false) ?: navigation.onSubframeLoadRequest(session, request)
 
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
                 if (denyPayment(tab, uri) != null) return null
@@ -173,7 +222,10 @@ internal class DrivePaymentBoundary(
                     val previous = tab.document
                     tab.page = webUri(url)
                     provenance.visit(tab.provenance, tab.page)
-                    tab.document = Document().apply { protected = tab.provenance.restricted }
+                    tab.document = Document().apply {
+                        protected = tab.provenance.restricted
+                        gateway = publishedCheckout()?.tab === tab && network.isPaymentGateway(url)
+                    }
                     refreshAmount(tab)
                     retire(previous)
                 }
@@ -182,7 +234,14 @@ internal class DrivePaymentBoundary(
         }
     }
 
-    private fun paymentNavigation(tab: Tab, request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
+    private fun paymentNavigation(
+        tab: Tab, request: GeckoSession.NavigationDelegate.LoadRequest, top: Boolean,
+    ): GeckoResult<AllowOrDeny>? {
+        if (top && trackOwnerNavigation(tab, request)) {
+            // An HTTP redirect has its own load request without the initiating click's gesture flag.
+            // The network listener independently checks this checkout before releasing the request.
+            return GeckoResult.allow()
+        }
         val denied = denyPayment(tab, request.uri) ?: return null
         val physical = if (selected === tab) currentTap(tab.document) else null
         if (physical != null && request.hasUserGesture && !request.isDirectNavigation && !request.isRedirect) {
@@ -195,6 +254,33 @@ internal class DrivePaymentBoundary(
             }
         }
         return denied
+    }
+
+    private fun trackOwnerNavigation(tab: Tab, request: GeckoSession.NavigationDelegate.LoadRequest): Boolean {
+        val destination = webUri(request.uri)?.let(::withoutFragment) ?: return false
+        val current = publishedCheckout()?.takeIf { it.tab === tab && ownerAvailable(tab) } ?: return false
+        if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW || tab.networkId == null) return false
+        val previous = recentNavigation(current)
+        val physical = tap
+        val now = SystemClock.uptimeMillis()
+        val path = when {
+            request.isDirectNavigation -> previous?.takeIf { it.retryStart == destination }?.apply { retryStart = null }
+            request.isRedirect -> previous?.takeIf { it.retryStart == null }
+            request.hasUserGesture && physical?.page != null && now - physical.upTime in 0..TAP_WINDOW_MS &&
+                documentUri(request.triggerUri, top = true)?.let(::withoutFragment) == withoutFragment(physical.page) -> {
+                tap = null
+                GatewayNavigation(now)
+            }
+            else -> null
+        }
+        current.navigation = path
+        current.hosted = null
+        path?.admitted = destination.takeIf { network.isPaymentGateway(request.uri) }
+        return path?.admitted != null
+    }
+
+    private fun recentNavigation(current: Checkout): GatewayNavigation? = current.navigation?.takeIf {
+        SystemClock.uptimeMillis() - it.started in 0..GATEWAY_NAVIGATION_MS
     }
 
     private fun denyPayment(tab: Tab, uri: String): GeckoResult<AllowOrDeny>? {
@@ -263,6 +349,7 @@ internal class DrivePaymentBoundary(
     }
 
     fun updateMode() {
+        network.paymentOwnerTab(publishedCheckout()?.tab?.networkId)
         for (tab in tabs.values.toList()) {
             for (port in tab.document.ports.keys.toList()) sendMode(tab, port)
         }
@@ -270,7 +357,7 @@ internal class DrivePaymentBoundary(
 
     private fun sendMode(tab: Tab, port: WebExtension.Port) {
         val mode = when {
-            prompt != null && ownerTab === tab && selected === tab && !isDriving() -> "owner"
+            publishedCheckout()?.tab === tab -> "owner"
             isDriving() -> "driving"
             else -> "observing"
         }
@@ -320,6 +407,10 @@ internal class DrivePaymentBoundary(
         if (pendingGateways.take(id)) markGateway(tab)
         tab.waitingForNetwork?.complete(!stopped)
         if (!hasUnboundTab()) pendingGateways.clear()
+        if (publishedCheckout()?.tab === tab) {
+            network.paymentOwnerTab(id)
+            refreshAmount(tab)
+        }
     }
 
     private fun markGateway(tab: Tab, showAmount: Boolean = true) {
@@ -367,53 +458,88 @@ internal class DrivePaymentBoundary(
 
     private fun refreshAmount(tab: Tab) {
         val shown = prompt ?: return
-        if (ownerTab !== tab || selected !== tab) return
-        val amount = visibleAmount(tab).takeIf { shown.site == tab.page?.host }
-        if (amount != shown.amount) {
-            prompt = shown.copy(amount = amount)
+        val current = checkout?.takeIf { it.tab === tab && selected === tab } ?: return
+        val site = tab.page?.host.takeIf { current.retry == null } ?: shown.site
+        val hasCurrentPage = current.retry == null && tab.document.ports.keys.any { port ->
+            port.sender.isTopLevel && webUri(port.sender.url)?.host == site
+        }
+        val amount = if (hasCurrentPage) visibleAmount(tab) else null
+        val updated = PaymentPrompt(site, amount, current.retry != null && current.notice.published && tab.networkId != null)
+        if (updated != shown) {
+            prompt = updated
             onPromptChanged()
         }
     }
 
-    private fun offer(tab: Tab, explicitAttempt: Boolean = false, fallbackSite: String? = null) {
-        if (closed || stopped) return
+    private fun offer(tab: Tab, explicitAttempt: Boolean = false, retry: URI? = null) {
+        if (closed || stopped || selected !== tab || view.session?.isOpen != true) return
         val document = tab.document
         if (prompt != null) {
             refreshAmount(tab)
             return
         }
-        val site = tab.page?.host ?: fallbackSite ?: return
+        val site = retry?.host ?: tab.page?.host ?: return
         if (!isDriving() || document.handedBack && !explicitAttempt) return
         document.protected = true
         provenance.protect(tab.provenance, tab.page)
         document.handedBack = false
-        ownerTab = tab
-        prompt = PaymentPrompt(site, visibleAmount(tab).takeIf { selected === tab })
+        val current = Checkout(tab, PaymentNotice(stepAudit.settled, handover), retry)
+        checkout = current
+        prompt = PaymentPrompt(site, if (retry == null) visibleAmount(tab) else null)
         onPromptChanged()
-        handover.onStatus(PaymentStatus.YOUR_TURN)
+        current.notice.publish({ checkout === current && ownsCheckout(tab) }) {
+            updateMode()
+            refreshAmount(tab)
+        }
     }
 
     fun resolve(choice: PaymentStatus) {
         check(choice != PaymentStatus.YOUR_TURN)
-        if (prompt == null) return
-        ownerTab?.document?.handedBack = true
-        ownerTab = null
+        val current = checkout ?: return
+        current.tab.document.handedBack = true
+        checkout = null
         prompt = null
         revokeTouch()
         updateMode()
-        handover.onStatus(choice)
+        current.notice.resolve(choice)
     }
 
     fun stop() {
         stopped = true
         prompt = null
-        ownerTab = null
+        checkout = null
         opening = null
         departure = null
         pendingGateways.clear()
         tabs.values.toList().forEach { it.waitingForNetwork?.complete(false) }
         revokeTouch()
         updateMode()
+    }
+
+    fun retryCheckout() {
+        val current = publishedCheckout() ?: return
+        val retry = current.retry ?: return
+        val session = view.session ?: return
+        if (!ownerAvailable(current.tab) || current.tab.networkId == null) return
+        current.retry = null
+        current.navigation = GatewayNavigation(SystemClock.uptimeMillis(), withoutFragment(retry))
+        session.loadUri(retry.toASCIIString())
+        refreshAmount(current.tab)
+    }
+
+    fun ownerGateway(tabId: Int, rawUrl: String, source: String?): Any? {
+        val current = publishedCheckout()?.takeIf {
+            it.tab.networkId == tabId && ownerAvailable(it.tab)
+        } ?: return null
+        val url = webUri(rawUrl) ?: return null
+        return if (source == null) {
+            recentNavigation(current)?.takeIf { it.admitted == withoutFragment(url) }
+        } else {
+            val from = paymentOrigin(webUri(source)) ?: return null
+            // Gecko can request a document's styles before its location reaches Android.
+            val checkoutPage = current.hosted ?: recentNavigation(current)?.admitted
+            checkoutPage?.takeIf { paymentOrigin(it) == from && paymentOrigin(url) == from }
+        }
     }
 
     fun revokeTouch() {
@@ -460,10 +586,12 @@ internal class DrivePaymentBoundary(
     private fun finishOpening(pending: Opening, applied: Boolean) {
         if (opening !== pending) return
         opening = null
-        val checkout = pending.checkout ?: return
-        if (!pending.gatewayAmountTrusted) checkout.document.gatewayAmountTrusted = false
-        if ((applied && selected === checkout) || pending.gateway) {
-            offer(checkout, explicitAttempt = pending.gateway, fallbackSite = pending.destination.host)
+        val opened = pending.checkout ?: return
+        if (applied && selected === opened) {
+            if (!pending.gatewayAmountTrusted) opened.document.gatewayAmountTrusted = false
+            offer(opened, explicitAttempt = pending.gateway)
+        } else if (pending.gateway && selected === pending.source) {
+            pending.source?.let { offer(it, explicitAttempt = true, retry = pending.destination) }
         }
     }
 
@@ -574,7 +702,7 @@ internal class DrivePaymentBoundary(
                     event.eventTime - down.downTime in 0..ViewConfiguration.getLongPressTimeout().toLong() &&
                     near(down.x, down.y, event.x, event.y)
                 ) {
-                    val physical = Tap(document, event.eventTime, event.x, event.y)
+                    val physical = Tap(document, selected?.page, event.eventTime, event.x, event.y)
                     tap = physical
                     scheduler.after(TAP_WINDOW_MS) { if (tap === physical) tap = null }
                 }
@@ -636,7 +764,12 @@ internal class DrivePaymentBoundary(
     private fun near(x: Float, y: Float, otherX: Float, otherY: Float): Boolean =
         kotlin.math.abs(x - otherX) <= slop && kotlin.math.abs(y - otherY) <= slop
 
-    private fun ownerAvailable() = !closed && !stopped && !isDriving() && prompt != null && ownerTab === selected &&
+    private fun ownsCheckout(tab: Tab) = !closed && !stopped && !isDriving() && ownerTab === tab &&
+        selected === tab && view.session?.isOpen == true
+
+    private fun publishedCheckout() = checkout?.takeIf { it.notice.published && ownsCheckout(it.tab) }
+
+    private fun ownerAvailable(tab: Tab? = selected) = tab != null && publishedCheckout()?.tab === tab &&
         activity.hasWindowFocus() &&
         power.isInteractive && !keyguard.isKeyguardLocked &&
         !activity.isFinishing && !activity.isDestroyed && !activity.isInPictureInPictureMode && view.isShown
@@ -669,8 +802,11 @@ internal class DrivePaymentBoundary(
         !top && it in setOf("about:blank", "about:srcdoc")
     }?.let(URI::create)
 
+    private fun withoutFragment(uri: URI): URI = if (uri.rawFragment == null) uri else URI(uri.toString().substringBefore('#'))
+
     private companion object {
         const val APP = "lemma.payment"
         const val TAP_WINDOW_MS = 600L
+        const val GATEWAY_NAVIGATION_MS = 10_000L
     }
 }

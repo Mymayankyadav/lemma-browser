@@ -2,10 +2,15 @@
 package org.lemma.browser.core
 
 import android.content.Context
+import android.app.Activity
 import android.graphics.Bitmap
+import org.json.JSONArray
+import org.json.JSONObject
 import org.lemma.browser.agent.AndroidDriveScheduler
 import org.lemma.browser.agent.DriveAudit
 import org.lemma.browser.agent.DriveGuard
+import org.lemma.browser.agent.DriveGeckoView
+import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.DriveTab
 import org.lemma.browser.agent.GeckoDriveBrowser
@@ -14,19 +19,106 @@ import org.lemma.browser.agent.MappedPage
 import org.lemma.browser.agent.PageMapper
 import org.lemma.browser.agent.PageRead
 import org.lemma.browser.agent.PageScope
+import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.StepContext
+import org.lemma.browser.agent.StepPermission
+import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepRunner
+import org.lemma.browser.agent.payment.DrivePaymentBoundary
+import org.lemma.browser.agent.payment.PaymentHandover
+import org.lemma.browser.agent.payment.PaymentStatus
+import org.lemma.browser.agent.payment.PaymentStepAudit
+import org.lemma.browser.agent.payment.paymentBrowser
+import org.lemma.browser.approvals.DriveChrome
+import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.approvals.completeMapRead
+import org.lemma.browser.guard.AuditChannel
+import org.lemma.browser.guard.AuditDestination
+import org.lemma.browser.guard.DriveScope
+import org.lemma.browser.guard.NetworkGuard
+import org.lemma.browser.guard.endpoint
+import org.lemma.browser.rules.Decision
+import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
 
 /** Gives Drive instrumentation the runtime already owned by the debug browser activity. */
 object DriveRuntimeFixture {
     fun runtime(context: Context): GeckoRuntime = BrowserRuntime.personalFixtureRuntime(context)
+
+    /** Use the real payment and network boundaries with a policy limited to the loopback fixture. */
+    fun gatewayCheckout(
+        activity: Activity, runtime: GeckoRuntime, extension: WebExtension, merchant: URI,
+        audit: DriveAudit, networkAudit: org.lemma.browser.guard.NetworkAudit, handover: PaymentHandover,
+    ): GeckoResult<GatewayCheckout> = NetworkGuard.paymentMonitor(activity, runtime).then { installed ->
+        val network = checkNotNull(installed)
+        val sink = AuditDestination("b24-gateway-${UUID.randomUUID()}", networkAudit)
+        val scope = JSONObject().put("site", "http://${merchant.host}:${merchant.port}")
+            .put("gatewayHosts", JSONArray(listOf("checkout-gateway.localhost")))
+            .put("safe", JSONArray()).put("guarded", JSONArray())
+        network.drive(DriveScope(scope, AuditChannel(sink.endpoint(activity))) { _, _, _ ->
+            GeckoResult.fromValue(Decision.BLOCKED)
+        }).map { GatewayCheckout(activity, runtime, extension, merchant, network, audit, handover) }
+    }
+
+    class GatewayCheckout internal constructor(
+        activity: Activity, runtime: GeckoRuntime, extension: WebExtension, merchant: URI,
+        network: NetworkGuard, audit: DriveAudit, handover: PaymentHandover,
+    ) : AutoCloseable {
+        private val scheduler = AndroidDriveScheduler()
+        private val gecko = DriveGeckoView(activity)
+        private lateinit var boundary: DrivePaymentBoundary
+        private val stepAudit = PaymentStepAudit()
+        private val browser = GeckoDriveBrowser(gecko, runtime, extension, { true }, {
+            it.scheme == "http" && it.host == merchant.host && it.port == merchant.port
+        }, { false }) { _, session -> boundary.bind(session) }
+        private val runner = StepRunner(paymentBrowser(browser) { boundary }, { context ->
+            if (context.destination?.let { it.scheme == "http" && it.host == merchant.host && it.port == merchant.port } == true) {
+                StepPermission.Allow
+            } else StepPermission.Block
+        }, allowRead, audit, scheduler, { display() })
+        val view = DriveChrome(activity, LemmaTokens.warmPaper, scheduler, { runner.pause(PauseReason.TAKE_OVER) }, {
+            if (runner.giveBack()) boundary.resolve(PaymentStatus.FINISHED)
+            display()
+        }, runner::stop, runner::decide, browser::crop, browser::locate)
+        private val watch: AutoCloseable
+
+        init {
+            boundary = DrivePaymentBoundary(activity, gecko, scheduler, network,
+                { runner.state.mode in setOf(DriveMode.DRIVING, DriveMode.WAITING_FOR_YOU) }, {
+                    if (runner.state.mode == DriveMode.DRIVING) runner.pause(PauseReason.TAKE_OVER) else display()
+                }, runner::stop, stepAudit, handover)
+            watch = network.observePayments(boundary::gatewayRequest, boundary::ownerGateway, runner::stop)
+            view.setBrowserView(boundary.touchSurface().apply { addView(gecko) })
+            activity.setContentView(view)
+            browser.openOwnerPage(merchant)
+        }
+
+        fun start() = browser.readBinding() != null && runner.giveBack()
+        fun run(step: DriveStep): CompletableFuture<List<StepResult>> = stepAudit.track { runner.run(listOf(step)) }
+        fun selectedTab() = runner.tabs().single().takeIf(DriveTab::selected)?.id
+
+        private fun display() {
+            if (runner.state.mode == DriveMode.STOPPED) boundary.stop() else boundary.updateMode()
+            view.update(runner.state, "Claude", "Checkout fixture", scheduler.nowMillis() + 60_000, boundary.prompt,
+                boundary::retryCheckout)
+        }
+
+        override fun close() {
+            try {
+                runner.stop()
+                boundary.close()
+            } finally {
+                watch.close()
+                browser.close()
+            }
+        }
+    }
 
     class ProofTrace {
         private val stages = ArrayDeque<String>()

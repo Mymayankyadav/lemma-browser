@@ -89,6 +89,7 @@ class DriveChrome(
     private var setup: Setup? = null
     private var state = DriveState(DriveMode.STOPPED)
     private var paymentPrompt: PaymentPrompt? = null
+    private var retryPayment: () -> Unit = {}
     private var client = "Claude"
     private var task = ""
     private var sessionEnd = 0L
@@ -174,9 +175,12 @@ class DriveChrome(
     fun update(state: DriveState, client: String, task: String, expiresAt: Long) =
         update(state, client, task, expiresAt, null)
 
-    internal fun update(state: DriveState, client: String, task: String, expiresAt: Long, payment: PaymentPrompt?) {
+    internal fun update(
+        state: DriveState, client: String, task: String, expiresAt: Long, payment: PaymentPrompt?, retry: () -> Unit = {},
+    ) {
         this.state = state
         this.paymentPrompt = payment
+        this.retryPayment = retry
         this.client = client
         this.task = task
         this.sessionEnd = expiresAt
@@ -294,6 +298,7 @@ class DriveChrome(
             if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
             accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
         })
+        if (payment.canRetry) band.addView(button("Continue checkout", "Continue checkout", press = retryPayment))
         band.addView(horizontal().apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             addView(button("Give back to Claude", "Confirm payment finished and give back to Claude", press = giveBack))

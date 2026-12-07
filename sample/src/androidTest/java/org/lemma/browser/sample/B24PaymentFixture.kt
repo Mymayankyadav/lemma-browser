@@ -15,6 +15,7 @@ import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.DriveRulePolicy
 import org.lemma.browser.agent.ElementRef
@@ -28,6 +29,7 @@ import org.lemma.browser.approvals.DriveSetupRequest
 import org.lemma.browser.approvals.GeckoDriveSeat
 import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.core.DriveRuntimeFixture
+import org.lemma.browser.guard.NetworkDecision
 import org.lemma.browser.rules.RuleDefaults
 import org.lemma.browser.rules.RuleEngine
 import org.mozilla.geckoview.GeckoView
@@ -46,14 +48,7 @@ internal object B24PaymentFixture {
                 { installed.completeExceptionally(checkNotNull(it)) })
         }
         val extension = installed.get(90, TimeUnit.SECONDS)
-        val monitor = object : Instrumentation.ActivityMonitor() {
-            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
-                if (intent.action != Intent.ACTION_CHOOSER) return null
-                launches.add(intent)
-                // Observe the real framework launch without picking an app or making a payment.
-                return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
-            }
-        }
+        val monitor = chooserMonitor(launches)
         instrumentation.addMonitor(monitor)
         val seat = instrumentation.onUi {
             GeckoDriveSeat(activity, runtime, extension, initial, LemmaTokens.warmPaper,
@@ -140,6 +135,81 @@ internal object B24PaymentFixture {
         } finally {
             instrumentation.onUi(seat::close)
             instrumentation.removeMonitor(monitor)
+        }
+    }
+
+    @JvmStatic
+    fun runGateway(activity: MainActivity, instrumentation: Instrumentation, failedOpening: Boolean) {
+        val merchant = URI("http://127.0.0.1:8765/b24-redirect.html" + if (failedOpening) "" else "?owner")
+        val gateway = URI("http://checkout-gateway.localhost:8765/b24-hosted.html")
+        val events = LinkedBlockingQueue<String>()
+        val networkEvents = LinkedBlockingQueue<NetworkDecision>()
+        val failAudit = AtomicBoolean(false)
+        val launches = LinkedBlockingQueue<Intent>()
+        val runtime = instrumentation.onUi { DriveRuntimeFixture.runtime(activity) }
+        val installed = CompletableFuture<WebExtension>()
+        instrumentation.onUi {
+            PageMapper.install(runtime).accept({ installed.complete(checkNotNull(it)) },
+                { installed.completeExceptionally(checkNotNull(it)) })
+        }
+        val extension = installed.get(90, TimeUnit.SECONDS)
+        val opened = CompletableFuture<DriveRuntimeFixture.GatewayCheckout>()
+        instrumentation.onUi {
+            DriveRuntimeFixture.gatewayCheckout(activity, runtime, extension, merchant, {
+                check(!failAudit.get()) { "Synthetic step audit failure" }
+                events.add("audit")
+            }, { networkEvents.add(it) }, PaymentHandover { events.add(it.wireValue) })
+                .accept({ opened.complete(checkNotNull(it)) }, { opened.completeExceptionally(checkNotNull(it)) })
+        }
+        val checkout = opened.get(90, TimeUnit.SECONDS)
+        val monitor = chooserMonitor(launches)
+        instrumentation.addMonitor(monitor)
+        try {
+            until("the merchant checkout is ready") { instrumentation.onUi(checkout::start) }
+            val step = if (failedOpening) DriveStep.OpenTab(merchant.resolve("/b24/gateway-hop")) else DriveStep.Navigate(gateway)
+            val result = instrumentation.onUi { checkout.run(step) }.get(18, TimeUnit.SECONDS)
+            check(result.single().outcome != StepOutcome.APPLIED)
+            check(events.poll(5, TimeUnit.SECONDS) == "audit")
+            check(events.poll(5, TimeUnit.SECONDS) == "your_turn_payment")
+            check(instrumentation.onUi(checkout::selectedTab) == "t1")
+            check(launches.isEmpty() && networkEvents.none { it.reason == "owner-payment-gateway" })
+
+            if (failedOpening) instrumentation.onUi {
+                checkNotNull(checkout.view.find { it.contentDescription == "Continue checkout" }).performClick()
+            } else tapCheckout(instrumentation, checkout.view, 75f)
+            val hostedLabel = "Your turn: pay ₹125.50 on checkout-gateway.localhost in your UPI app"
+            until("the hosted payment band") {
+                instrumentation.onUi { checkout.view.find { it is TextView && it.text == hostedLabel } != null }
+            }
+            val release = networkEvents.first { it.reason == "owner-payment-gateway" }
+            check(release.initiator == null && release.destination == null && release.method == null)
+            check(launches.isEmpty())
+            tapCheckout(instrumentation, checkout.view, 75f)
+            val chooser = checkNotNull(launches.poll(8, TimeUnit.SECONDS)) { "Hosted checkout did not open the chooser" }
+            @Suppress("DEPRECATION")
+            val target = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+            check(target?.data?.scheme == "upi" && target.data?.getQueryParameter("pa") == "gateway@fixture.invalid")
+
+            instrumentation.onUi {
+                checkNotNull(checkout.view.find { it is TextView && it.text == "Give back to Claude" }).performClick()
+            }
+            check(events.poll(5, TimeUnit.SECONDS) == "you finished")
+            failAudit.set(true)
+            val refused = instrumentation.onUi { checkout.run(DriveStep.Navigate(gateway)) }
+            check(runCatching { refused.get(5, TimeUnit.SECONDS) }.exceptionOrNull()?.cause?.message == "Synthetic step audit failure")
+            check(events.poll(500, TimeUnit.MILLISECONDS) == null && launches.isEmpty())
+        } finally {
+            instrumentation.onUi(checkout::close)
+            instrumentation.removeMonitor(monitor)
+        }
+    }
+
+    private fun chooserMonitor(launches: LinkedBlockingQueue<Intent>) = object : Instrumentation.ActivityMonitor() {
+        override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+            if (intent.action != Intent.ACTION_CHOOSER) return null
+            launches.add(intent)
+            // Observe the real framework launch without picking an app or making a payment.
+            return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
         }
     }
 

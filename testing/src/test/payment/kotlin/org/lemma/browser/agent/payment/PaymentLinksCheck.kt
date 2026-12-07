@@ -2,8 +2,26 @@
 package org.lemma.browser.agent.payment
 
 import java.net.URI
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import org.lemma.browser.agent.ApprovalChoice
+import org.lemma.browser.agent.DriveBrowser
+import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveStep
+import org.lemma.browser.agent.DriveTab
+import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.GuardLease
+import org.lemma.browser.agent.PauseReason
+import org.lemma.browser.agent.PreparedBrowserStep
+import org.lemma.browser.agent.RequestApprovalLease
+import org.lemma.browser.agent.RequestField
+import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepKind
+import org.lemma.browser.agent.StepPermission
+import org.lemma.browser.agent.StepRunner
+import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.TargetRect
 
 object PaymentLinksCheck {
     @JvmStatic
@@ -40,7 +58,72 @@ object PaymentLinksCheck {
         check(PaymentPrompt.amountKey("Rs. 2349") != PaymentPrompt.amountKey("USD 2349"))
         checkoutProvenance()
         earlyGatewayDenials()
-        println("B24 payment links, display values, checkout provenance and gateway ordering checks passed")
+        auditBeforeHandover()
+        println("B24 payment links, display values, checkout provenance, gateway ordering and handover audit checks passed")
+    }
+
+    private fun auditBeforeHandover() {
+        for (scenario in listOf("pause", "audit-failure", "stop")) {
+            val page = URI("https://merchant.fixture.invalid/")
+            val destination = page.resolve("search")
+            val click = DriveStep.Click(ElementRef("12345:1", "e1"))
+            val target = StepTarget(click.target, "button", "Search", "submit", false, destination,
+                "post", emptyList(), true, TargetRect(0f, 0f, 40f, 40f))
+            val stepContext = StepContext(click, "t1", page, destination, target)
+            val browser = object : DriveBrowser {
+                override fun isAvailable() = true
+                override fun tabs() = listOf(DriveTab("t1", "", false, true))
+                override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> =
+                    CompletableFuture.completedFuture(object : PreparedBrowserStep {
+                        override val context = stepContext
+                        override fun screenPresentation() = CompletableFuture.completedFuture(true)
+                    })
+                override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean) =
+                    CompletableFuture.completedFuture(stillAuthorized())
+                override fun cancelInput() = Unit
+            }
+            var time = 0L
+            val scheduler = object : DriveScheduler {
+                override fun nowMillis() = time
+                override fun after(delayMillis: Long, action: () -> Unit) = AutoCloseable {}
+                override fun dispatch(action: () -> Unit) = action()
+            }
+            val receipt = CompletableFuture<Boolean>()
+            val network = object : GuardLease {
+                override fun finish() = receipt
+                override fun cancel() = Unit
+            }
+            val lease = RequestApprovalLease(stepContext, network, delivery = receipt, settleCancellation = true)
+            val events = mutableListOf<String>()
+            val runner = StepRunner(browser, { StepPermission.Ask() }, { CompletableFuture.completedFuture(lease) }, {
+                check(scenario != "audit-failure") { "Synthetic audit failure" }
+                events.add("audit")
+            }, scheduler)
+            val audit = PaymentStepAudit()
+            check(runner.giveBack())
+            val batch = audit.track { runner.run(listOf(click)) }
+            val held = lease.hold("t1", "POST", destination, listOf(RequestField("query", "fixture")))
+            time += StepRunner.APPROVAL_TAP_GUARD_MS
+            check(runner.decide(checkNotNull(runner.state.approval).id, ApprovalChoice.ALLOW_ONCE))
+            check(held.toCompletableFuture().getNow(false))
+
+            val notice = PaymentNotice(audit.settled, PaymentHandover { events.add(it.wireValue) })
+            runner.pause(PauseReason.TAKE_OVER)
+            notice.publish({ runner.state.mode == DriveMode.YOU_ARE_DRIVING }) { }
+            check(events.isEmpty() && !notice.published && !batch.isDone)
+            check(audit.track<Unit> { error("Must keep the existing audit fence") }.isCompletedExceptionally)
+            if (scenario == "stop") {
+                notice.resolve(PaymentStatus.CANCELLED)
+                runner.stop()
+                check(events.isEmpty())
+            }
+            receipt.complete(false)
+            when (scenario) {
+                "audit-failure" -> check(batch.isCompletedExceptionally && events.isEmpty() && !notice.published)
+                "stop" -> check(events == listOf("audit", "you cancelled") && !notice.published)
+                else -> check(events == listOf("audit", "your_turn_payment") && notice.published)
+            }
+        }
     }
 
     private fun earlyGatewayDenials() {

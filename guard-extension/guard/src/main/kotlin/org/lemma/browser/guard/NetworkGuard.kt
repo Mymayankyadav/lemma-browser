@@ -71,6 +71,9 @@ internal class NetworkGuard private constructor(
     private var pending: GeckoResult<Unit>? = null
     private var onGuardFailure: (() -> Unit)? = null
     private var onPaymentRequest: ((Int, String?) -> Unit)? = null
+    private var onOwnerPayment: ((Int, String, String?) -> Any?)? = null
+    private var paymentOwnerTabId: Int? = null
+    private val watchesPayments get() = mode == "drive" || mode == "watch-payment"
     private var paymentOnly = false
     private var documentAudit: GeckoResult<Unit>? = null
     private val unsavedAudits = ArrayDeque<Pair<String, NetworkDecision>>()
@@ -210,12 +213,11 @@ internal class NetworkGuard private constructor(
                 acknowledged = epoch
                 handler.removeCallbacks(timeout)
                 pending = null
-                result.complete(Unit)
+                if (paymentOwnerTabId == null || sendPaymentOwner()) result.complete(Unit)
+                else result.completeExceptionally(IllegalStateException("Could not restore payment ownership"))
             }
             "payment-request" -> {
-                if (acknowledged == epoch && raw.opt("epoch") == epoch.toString() &&
-                    mode in setOf("drive", "watch-payment")
-                ) onPaymentRequest?.let { request ->
+                if (acknowledged == epoch && raw.opt("epoch") == epoch.toString() && watchesPayments) onPaymentRequest?.let { request ->
                     val tabId = raw.optInt("tabId", -2)
                     if (tabId >= -1 && reportPaymentDenial("payment-handover")) {
                         request(tabId, raw.string("origin")?.let { networkOrigin(it, WEB_SCHEMES) })
@@ -249,7 +251,22 @@ internal class NetworkGuard private constructor(
         val current = acknowledged == epoch && revision == epoch.toString() && route == audit.route
         val phase = raw.auditPhase()
         if (phase != null) {
-            if (phase == NetworkAuditPhase.PRE_RELEASE && (!current || (mode != "drive" && mode != "read-document"))) return null
+            if (phase == NetworkAuditPhase.PRE_RELEASE) {
+                if (!current) return null
+                if (raw.string("reason") == OWNER_PAYMENT_GATEWAY) {
+                    val rawTab = (raw.opt("paymentTabId") as? Number)?.toDouble() ?: return null
+                    val tab = rawTab.toInt()
+                    if (tab < 0 || tab.toDouble() != rawTab || raw.string("source") != "tab") return null
+                    val url = raw.string("paymentUrl") ?: return null
+                    val from = raw.string("paymentFrom")
+                    fun owner() = if (watchesPayments && paymentOwnerTabId == tab) onOwnerPayment?.invoke(tab, url, from) else null
+                    val checkout = owner() ?: return null
+                    return record(raw, revision, id, phase, audit) {
+                        acknowledged == epoch && revision == epoch.toString() && route == audit.route && owner() === checkout
+                    }
+                }
+                if (mode != "drive" && mode != "read-document") return null
+            }
             return record(raw, revision, id, phase, auditChannels[route] ?: return null)
         }
         if (!current || mode != "drive" || raw.opt("type") != "hold") return null
@@ -296,6 +313,20 @@ internal class NetworkGuard private constructor(
             false
         }
 
+    internal fun paymentOwnerTab(tabId: Int?) {
+        uiThread()
+        if (paymentOwnerTabId == tabId) return
+        paymentOwnerTabId = tabId
+        sendPaymentOwner()
+    }
+
+    private fun sendPaymentOwner(): Boolean {
+        val current = port ?: return true
+        if (acknowledged != epoch || !watchesPayments) return true
+        return postControl(current, JSONObject().put("type", "payment-owner").put("epoch", auditRevision)
+            .put("tabId", paymentOwnerTabId ?: -1))
+    }
+
     private fun failPending(message: String) {
         handler.removeCallbacks(timeout)
         val result = pending
@@ -305,15 +336,17 @@ internal class NetworkGuard private constructor(
 
     private fun record(
         raw: JSONObject, revision: String, id: String, phase: NetworkAuditPhase, sink: AuditChannel,
+        mayRelease: (() -> Boolean)? = null,
     ): GeckoResult<Any>? {
         val source = raw.string("source")?.takeIf { it == "tab" || it == "no-tab" } ?: return null
         val elapsed = (raw.opt("elapsedMs") as? Number)?.toLong()?.takeIf { it >= 0L } ?: return null
         val reason = raw.string("reason")?.takeIf { REASON.matches(it) } ?: return null
         val auditId = raw.string("auditId")?.takeIf(AUDIT_ID::matches) ?: return null
+        val payment = reason == OWNER_PAYMENT_GATEWAY
         val decision = NetworkDecision(
-            revision, auditId, raw.string("method")?.takeIf(METHOD::matches), source,
-            raw.string("initiator")?.let { networkOrigin(it, AUDIT_SCHEMES) },
-            raw.string("destination")?.let { networkOrigin(it, AUDIT_SCHEMES) },
+            revision, auditId, if (payment) null else raw.string("method")?.takeIf(METHOD::matches), source,
+            if (payment) null else raw.string("initiator")?.let { networkOrigin(it, AUDIT_SCHEMES) },
+            if (payment) null else raw.string("destination")?.let { networkOrigin(it, AUDIT_SCHEMES) },
             phase, reason, elapsed,
         )
         val preRelease = phase == NetworkAuditPhase.PRE_RELEASE
@@ -340,7 +373,7 @@ internal class NetworkGuard private constructor(
                     documentAudit = null
                     reading?.complete(Unit)
                 }
-                acknowledge(true)
+                acknowledge(mayRelease?.invoke() != false)
             }, { failed() })
         } catch (_: RuntimeException) {
             failed()
@@ -396,6 +429,7 @@ internal class NetworkGuard private constructor(
         private const val CONFIGURATION_MS = 5_000L
         private const val NATIVE_AUDIT_RETRY_MS = 250L
         private const val PAYMENT_AUDIT_ROUTE = "lemma-payment"
+        private const val OWNER_PAYMENT_GATEWAY = "owner-payment-gateway"
         private val REQUEST_ID = Regex("[0-9]{1,15}")
         private val AUDIT_ID = Regex("[a-f0-9]{32}-[0-9]{1,15}-[ad]")
         private val METHOD = Regex("[A-Z]{1,16}")
@@ -503,15 +537,20 @@ internal class NetworkGuard private constructor(
         return gatewayHosts().any { host == it || host.endsWith(".$it") }
     }
 
-    internal fun observePayments(onRequest: (Int, String?) -> Unit, onFailure: () -> Unit): AutoCloseable {
+    internal fun observePayments(
+        onRequest: (Int, String?) -> Unit, owner: (Int, String, String?) -> Any?, onFailure: () -> Unit,
+    ): AutoCloseable {
         uiThread()
         check(onPaymentRequest == null)
         if (paymentOnly) watchSession(onFailure)
         onPaymentRequest = onRequest
+        onOwnerPayment = owner
         return AutoCloseable {
             uiThread()
             if (onPaymentRequest === onRequest) {
                 onPaymentRequest = null
+                onOwnerPayment = null
+                paymentOwnerTab(null)
                 if (paymentOnly) {
                     onGuardFailure = null
                     configure("payment-idle").accept({}, {})

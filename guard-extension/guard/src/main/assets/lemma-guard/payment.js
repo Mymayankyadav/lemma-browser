@@ -11,7 +11,7 @@
   const currency = /(?:₹|[$€£]|(?:INR|USD|EUR|GBP|Rs\.?)[ \u00a0]+)[ \u00a0]*(?:[0-9]{1,3}(?:,[0-9]{2,3})+|[0-9]{1,10})(?:\.[0-9]{1,2})?(?![0-9]|[.,][0-9])/gi;
   const standaloneCurrency = new RegExp('^' + currency.source + '$', 'i');
   const leadingCurrency = new RegExp('^' + currency.source, 'i');
-  const totalLabel = /^(?:amount (?:due|payable)|(?:grand |order )?total(?: due| payable)?|to pay)(?=$|[ \t:])[ \t]*:?[ \t]*/i;
+  const totalLabel = /^(?:payment amount|amount (?:due|payable|to pay)|(?:grand |order )?total(?: due| payable)?|to pay)(?=$|[ \t:])[ \t]*:?[ \t]*/i;
   const otherTotals = /\b(?:balance|sub ?total|discount|refund|savings|shipping|tax(?:es)?|fees?)\b/i;
   const transparentColor = /^transparent$|^rgba\([^)]*,\s*0(?:\.0+)?\)$|\/\s*0(?:\.0+)?%?\)$/;
   const zeroOpacityFilter = /(?:^|\)\s*)opacity\(\s*(?:0+(?:\.0*)?|\.0+)%?\s*\)/;

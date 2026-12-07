@@ -131,6 +131,9 @@ export function bridge(decide, {
       port.onDisconnect.emit();
     },
     reconnect: () => reconnect(),
+    paymentOwner: (tabId, revision = String(epoch)) => port.onMessage.emit({
+      type: 'payment-owner', epoch: revision, tabId,
+    }),
     configure: (mode, fields = {}) => {
       const message = { type: 'configure', mode, epoch: String(++epoch), auditRoute: 'fixture', ...fields };
       const acknowledged = new Promise(resolve => configured.set(message.epoch, resolve));

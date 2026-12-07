@@ -1,3 +1,7 @@
 <!doctype html>
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Fixture redirect</title>
-<a href="/redirect">Continue</a>
+<a href="/redirect" style="position:fixed;top:52px;left:16px;width:200px;height:54px">Continue</a>
+<script>
+  if (new URLSearchParams(location.search).has('owner')) document.querySelector('a').href = '/b24/gateway-hop';
+</script>

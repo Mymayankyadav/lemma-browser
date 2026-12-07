@@ -124,7 +124,12 @@ public final class FixtureServer {
                 case "/bf2-input.html" -> send(exchange, HTML, drive);
                 case "/bf2-input-frame.html" -> send(exchange, HTML, driveFrame);
                 case "/bf2-approval.html" -> send(exchange, HTML, approval);
-                case "/b24-upi.html" -> send(exchange, HTML, readFixture("/b24-upi.html"));
+                case "/b24-upi.html", "/b24-redirect.html", "/b24-hosted.html" -> send(exchange, HTML, readFixture(path));
+                case "/b24/gateway-hop" -> {
+                    exchange.getResponseHeaders().set("Location", "http://checkout-gateway.localhost:"
+                        + exchange.getLocalAddress().getPort() + "/b24-hosted.html");
+                    exchange.sendResponseHeaders(302, -1);
+                }
                 case "/bf2-origin.html" -> send(exchange, HTML, """
                         <!doctype html><input type="password" id="secret" value="bf2-origin">
                         <button onclick="document.getElementById('secret').value=location.hostname">Hide fixture host</button>

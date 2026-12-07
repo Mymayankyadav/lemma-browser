@@ -3,6 +3,8 @@ package org.lemma.browser.agent.payment
 
 import java.net.URI
 import java.util.Locale
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
 import org.lemma.browser.agent.DriveStep
 
 /** The only payment messages a Drive host forwards to the chat. */
@@ -17,8 +19,53 @@ fun interface PaymentHandover {
     fun onStatus(status: PaymentStatus)
 }
 
+/** The runner publishes its batch result only after the step audit has settled. */
+internal class PaymentStepAudit {
+    private var pending: CompletableFuture<Unit>? = null
+    val settled: CompletionStage<Unit> get() = pending ?: CompletableFuture.completedFuture(Unit)
+
+    fun <T> track(start: () -> CompletableFuture<T>): CompletableFuture<T> {
+        if (pending != null) return CompletableFuture<T>().apply {
+            completeExceptionally(IllegalStateException("A drive batch is already active"))
+        }
+        val audit = CompletableFuture<Unit>()
+        pending = audit
+        val batch = try {
+            start()
+        } catch (failure: RuntimeException) {
+            pending = null
+            audit.completeExceptionally(failure)
+            throw failure
+        }
+        return batch.whenComplete { _, failure ->
+            pending = null
+            if (failure == null) audit.complete(Unit) else audit.completeExceptionally(failure)
+        }
+    }
+}
+
+/** One owner handover. The UI and the runner use this on the same thread. */
+internal class PaymentNotice(private val audited: CompletionStage<Unit>, private val handover: PaymentHandover) {
+    var published = false
+        private set
+
+    fun publish(current: () -> Boolean, onPublished: () -> Unit) {
+        audited.thenRun {
+            if (current()) {
+                published = true
+                onPublished()
+                if (current()) handover.onStatus(PaymentStatus.YOUR_TURN)
+            }
+        }
+    }
+
+    fun resolve(choice: PaymentStatus) {
+        audited.thenRun { handover.onStatus(choice) }
+    }
+}
+
 /** Native chrome only. This object never enters a page map, tool result, or audit. */
-internal data class PaymentPrompt(val site: String, val amount: String?) {
+internal data class PaymentPrompt(val site: String, val amount: String?, val canRetry: Boolean = false) {
     val text: String get() = "Your turn: pay" + (amount?.let { " $it" } ?: "") + " on $site in your UPI app"
 
     companion object {

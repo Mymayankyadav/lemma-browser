@@ -285,6 +285,18 @@ test('only a visible payable total is reported alongside accounting lines', { ti
   assert.equal(equivalent.ambiguous, false);
 });
 
+test('recognizes Payment amount and Amount to pay on a checkout', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-redirect.html');
+  await page.evaluate("document.body.innerHTML = '<button>Pay Now</button><p>Payment amount: ₹876</p>'");
+  const payment = await scan(page);
+  assert.equal(payment.payment, true);
+  assert.equal(payment.amount, '₹876');
+
+  await page.evaluate("document.querySelector('p').textContent = 'Amount to pay: ₹125.50'");
+  assert.equal((await scan(page, 2)).amount, '₹125.50');
+});
+
 test('read certification sees transient DOM changes and hidden payment affordances', { timeout: 16000 }, async t => {
   const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
   await page.load('/b24-redirect.html');
@@ -379,6 +391,58 @@ test('gateway redirect is refused and the native notice carries only its classif
   assert.equal(audit.destination, null);
   assert.doesNotMatch(JSON.stringify(guard.eventsToHost), /am=931|PrivateFixture|checkout\.razorpay\.com/);
   assert.ok(!page.requests.includes('/redirect'));
+});
+
+test('a gateway redirect requires the live owner tab and an audited release', async () => {
+  const target = 'https://checkout.razorpay.com/fixture?am=931&app=PrivateFixture';
+  const request = { url: target, originUrl: 'https://merchant.fixture.invalid/checkout', method: 'GET', type: 'main_frame', tabId: 1 };
+  const write = 'https://checkout.razorpay.com/confirmed-payment';
+  const order = 'https://checkout.razorpay.com/place-order';
+  let acknowledgeOwner;
+  let deferOwner;
+  const guard = bridge(() => { throw new Error('Gateway navigation must use the payment guard'); }, {
+    audit(message) {
+      const reply = { id: message.id, epoch: message.epoch, audited: true };
+      if (message.reason !== 'owner-payment-gateway') return reply;
+      assert.equal(message.paymentTabId, 1);
+      assert.equal(message.method, null);
+      assert.equal(message.initiator, null);
+      assert.equal(message.destination, null);
+      assert.notEqual(message.paymentUrl, write);
+      if (deferOwner) return new Promise(resolve => { acknowledgeOwner = () => resolve(reply); });
+      return deferOwner === false ? reply : null;
+    },
+  });
+  for (const mode of ['watch-payment', 'drive']) {
+    await guard.configure(mode, {
+      site: 'https://merchant.fixture.invalid', gatewayHosts: [], safe: [],
+      guarded: [{ method: 'GET', url: write, action: 'payment' }, { method: 'GET', url: order, action: 'order' }],
+    });
+    assert.deepEqual(await guard.request(request), { cancel: true });
+    guard.paymentOwner(1);
+    assert.deepEqual(await guard.request({ ...request, tabId: 2 }), { cancel: true });
+    assert.deepEqual(await guard.request({ ...request, tabId: -1 }), { cancel: true });
+    assert.deepEqual(await guard.request(request), { cancel: true });
+    deferOwner = false;
+    assert.deepEqual(await guard.request({ ...request, method: 'POST', type: 'xmlhttprequest' }), { cancel: true });
+    assert.deepEqual(await guard.request({ ...request, type: 'xmlhttprequest' }), { cancel: true });
+    if (mode === 'drive') {
+      assert.deepEqual(await guard.request({ ...request, url: write }), { cancel: true });
+      assert.deepEqual(await guard.request({ ...request, url: order, type: 'image', documentUrl: target }), { cancel: true });
+    }
+    assert.deepEqual(await guard.request(request), { cancel: false });
+    assert.deepEqual(await guard.request({ ...request, type: 'stylesheet', documentUrl: target }), { cancel: false });
+    deferOwner = true;
+    const pending = guard.request(request);
+    guard.paymentOwner(-1);
+    acknowledgeOwner();
+    assert.deepEqual(await pending, { cancel: true });
+    assert.deepEqual(await guard.request(request), { cancel: true });
+    deferOwner = undefined;
+  }
+  const released = guard.audits().filter(event => event.allow);
+  assert.ok(released.some(event => event.paymentFrom === 'https://checkout.razorpay.com'));
+  assert.ok(released.every(event => event.paymentUrl === target));
 });
 
 test('a blocked alternate gateway link is recognized by the classifier before native navigation', { timeout: 16000 }, async t => {

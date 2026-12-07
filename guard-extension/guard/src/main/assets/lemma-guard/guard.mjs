@@ -11,6 +11,7 @@ const GATEWAYS = [
   'razorpay.com', 'payu.in', 'payu.com', 'cashfree.com', 'juspay.in', 'juspay.com',
   'billdesk.com', 'ccavenue.com', 'paytm.com', 'phonepe.com', 'stripe.com', 'paypal.com',
 ];
+const CHECKOUT_RESOURCES = new Set(['stylesheet', 'image', 'font', 'script']);
 const DOCUMENT_CSP = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; " +
   "form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 
@@ -247,18 +248,25 @@ export function installGuard(api, {
       destination: originOf(details.url),
     };
 
-    async function finish(allow, reason) {
+    async function finish(allow, reason, owner, paymentFrom) {
       const message = {
         ...event, auditId: `${auditGeneration}-${event.id}-${allow ? 'a' : 'd'}`,
         type: 'audit', allow, reason, elapsedMs: Math.floor(now() - started),
       };
-      if (scope.mode === 'watch-payment') {
+      if (owner) {
+        message.paymentTabId = owner.tabId;
+        message.paymentUrl = url.href;
+        if (paymentFrom) message.paymentFrom = paymentFrom;
+        message.method = null;
+      }
+      if (owner || scope.mode === 'watch-payment') {
         message.initiator = null;
         message.destination = null;
       }
       if (allow) {
         const acknowledged = await acknowledgedAudit(message, started);
         if (scope !== active?.scope || scope.abort.signal.aborted) return finish(false, 'scope-ended');
+        if (owner && (!acknowledged || owner !== connection.paymentOwner)) return denyPayment();
         return acknowledged ? ALLOW : finish(false, 'audit-unavailable');
       }
       const reporting = reportDenial(message);
@@ -274,6 +282,17 @@ export function installGuard(api, {
       return CANCEL;
     }
 
+    function denyPayment() {
+      const notice = { type: 'payment-request', epoch: scope.epoch, tabId: details.tabId };
+      if (details.tabId === -1) notice.origin = event.initiator ?? originOf(details.documentUrl);
+      try {
+        connection.port.postMessage(notice);
+      } catch {
+        // The request is denied even when the seat is unavailable.
+      }
+      return finish(false, 'payment-gateway');
+    }
+
     if (!connection) return finish(false, 'guard-offline');
     if (!url || url.username || url.password || !event.method) return finish(false, 'invalid-request');
     // Fragments are never sent, and cannot distinguish a safe endpoint from a guarded one.
@@ -287,18 +306,17 @@ export function installGuard(api, {
       documents.set(details.requestId, { scope, finish });
       return finish(true, 'lookup-document');
     }
-    if ((scope.mode === 'drive' && (gatewayHost(url, scope.gatewayHosts) ||
-        scope.guarded.some(route => route.action === 'payment' && matchesGuardedRoute(route, url, event.method)))) ||
-        (scope.mode === 'watch-payment' && gatewayHost(url, scope.gatewayHosts ?? []))) {
-      // Bind to the WebExtension tab, or to the initiator's origin for worker traffic.
-      const notice = { type: 'payment-request', epoch: scope.epoch, tabId: details.tabId };
-      if (details.tabId === -1) notice.origin = event.initiator ?? originOf(details.documentUrl);
-      try {
-        connection.port.postMessage(notice);
-      } catch {
-        // The request is denied even when the seat is unavailable.
+    const routes = scope.mode === 'drive' ? scope.guarded.filter(route => matchesGuardedRoute(route, url, event.method)) : [];
+    const paymentRoute = routes.some(route => route.action === 'payment');
+    const gateway = ['drive', 'watch-payment'].includes(scope.mode) && gatewayHost(url, scope.gatewayHosts ?? []);
+    if (paymentRoute || gateway) {
+      const owner = connection.paymentOwner;
+      const checkoutResource = CHECKOUT_RESOURCES.has(details.type) ? originOf(details.documentUrl) : null;
+      if (routes.length === 0 && owner && details.tabId === owner.tabId && ['http:', 'https:'].includes(url.protocol) &&
+          event.method === 'GET' && (details.type === 'main_frame' || checkoutResource)) {
+        return finish(true, 'owner-payment-gateway', owner, checkoutResource);
       }
-      return finish(false, 'payment-gateway');
+      return denyPayment();
     }
     if (scope.mode !== 'drive') return finish(false, 'stopped');
     const [decision, value] = decideDrive(details, url, scope);
@@ -363,6 +381,13 @@ export function installGuard(api, {
         return;
       }
       if (!connection.registered) return;
+      if (message.type === 'payment-owner') {
+        const scope = connection.scope;
+        if (message.epoch === scope.epoch && ['drive', 'watch-payment'].includes(scope.mode)) {
+          connection.paymentOwner = Number.isSafeInteger(message.tabId) && message.tabId >= 0 ? { tabId: message.tabId } : null;
+        }
+        return;
+      }
       if (message.type === 'activate') {
         const policy = connection.prepared;
         if (!policy || policy.epoch !== message.epoch) return;
@@ -378,6 +403,7 @@ export function installGuard(api, {
           Number(message.epoch) <= connection.configurationEpoch) return;
       connection.configurationEpoch = Number(message.epoch);
       connection.prepared = undefined;
+      connection.paymentOwner = null;
       connection.scope.abort.abort();
       connection.scope = {
         mode: 'stopped', epoch: connection.scope.epoch, auditRoute: connection.scope.auditRoute,

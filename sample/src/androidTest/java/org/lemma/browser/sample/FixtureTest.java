@@ -133,6 +133,14 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B24PaymentFixture.run(getActivity(), getInstrumentation());
     }
 
+    public void testB24GatewayRetryFromLiveOwnerCheckout() {
+        B24PaymentFixture.runGateway(getActivity(), getInstrumentation(), true);
+    }
+
+    public void testB24OwnerCanFollowGatewayRedirect() {
+        B24PaymentFixture.runGateway(getActivity(), getInstrumentation(), false);
+    }
+
     public void testBf2WarmPaperApprovalScreenshotAndTalkBack() {
         Bf2ApprovalFixture.screenshot(getActivity(), getInstrumentation(), false);
     }
