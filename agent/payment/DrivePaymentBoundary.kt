@@ -9,6 +9,7 @@ import android.graphics.Matrix
 import android.net.Uri
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.ViewConfiguration
@@ -179,9 +180,11 @@ internal class DrivePaymentBoundary(
     private fun paymentNavigation(tab: Tab, request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
         val denied = denyPayment(tab, request.uri) ?: return null
         val physical = if (selected === tab) currentTap(tab.document) else null
+        traceGesture("navigation tap=${physical != null} gesture=${request.hasUserGesture} direct=${request.isDirectNavigation} redirect=${request.isRedirect}")
         if (physical != null && request.hasUserGesture && !request.isDirectNavigation && !request.isRedirect) {
             val trigger = documentUri(request.triggerUri, top = false)
             val destination = PaymentLink.appData(request.uri)
+            traceGesture("navigation source=${trigger != null} link=${destination != null} matched=${physical.source == trigger}")
             if (trigger != null && destination != null) {
                 if (physical.source == trigger) launch(physical, destination)
                 // Native load and isolated content messages can arrive in either order.
@@ -548,12 +551,14 @@ internal class DrivePaymentBoundary(
             event.pointerCount != 1 ||
             event.flags and (MotionEvent.FLAG_WINDOW_IS_OBSCURED or MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) != 0
         ) {
+            traceGesture("touch ${event.actionMasked} refused owner=${ownerAvailable()} source=${event.source} flags=${event.flags}")
             touch = null
             tap = null
             return
         }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                traceGesture("touch down ${event.x},${event.y}")
                 tap = null
                 touch = Touch(document, event.downTime, event.x, event.y)
             }
@@ -564,12 +569,14 @@ internal class DrivePaymentBoundary(
             MotionEvent.ACTION_UP -> {
                 val down = touch
                 touch = null
+                traceGesture("touch up ${event.x},${event.y} down=${down != null} age=${event.eventTime - event.downTime}")
                 if (down != null && down.document === document && down.downTime == event.downTime &&
                     event.eventTime - down.downTime in 0..ViewConfiguration.getLongPressTimeout().toLong() &&
                     near(down.x, down.y, event.x, event.y)
                 ) {
                     val physical = Tap(document, event.eventTime, event.x, event.y)
                     tap = physical
+                    traceGesture("tap armed")
                     scheduler.after(TAP_WINDOW_MS) { if (tap === physical) tap = null }
                 }
             }
@@ -585,6 +592,7 @@ internal class DrivePaymentBoundary(
             SystemClock.uptimeMillis() - it.upTime in 0..TAP_WINDOW_MS }
 
     private fun acceptOwnerClick(document: Document, port: WebExtension.Port, top: Boolean, message: JSONObject) {
+        traceGesture("content ${message.optString("type")} tap=${currentTap(document) != null}")
         val physical = currentTap(document) ?: return
         val source = documentUri(message.opt("document") as? String, top) ?: return
         val sender = documentUri(port.sender.url, top) ?: return
@@ -611,12 +619,14 @@ internal class DrivePaymentBoundary(
         val matrix = Matrix()
         view.session?.getClientToSurfaceMatrix(matrix) ?: return false
         matrix.mapPoints(point)
+        traceGesture("point ${point[0]},${point[1]} compared with ${physical.x},${physical.y}")
         return near(physical.x, physical.y, point[0], point[1])
     }
 
     private fun launch(physical: Tap, uri: URI) {
         if (currentTap(physical.document) !== physical) return
         tap = null
+        traceGesture("chooser requested")
         val open = Intent(Intent.ACTION_VIEW, Uri.parse(uri.toASCIIString())).addCategory(Intent.CATEGORY_BROWSABLE)
         try {
             activity.startActivity(Intent.createChooser(open, "Choose a payment app"))
@@ -625,6 +635,11 @@ internal class DrivePaymentBoundary(
         } catch (_: SecurityException) {
             // A system policy can disallow the chooser.
         }
+    }
+
+    private fun traceGesture(stage: String) {
+        if (selected?.page?.host == "127.0.0.1" && activity.applicationInfo.flags and
+            android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) Log.d("LemmaB24Gesture", stage)
     }
 
     private fun near(x: Float, y: Float, otherX: Float, otherY: Float): Boolean =

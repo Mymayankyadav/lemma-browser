@@ -6,6 +6,7 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.graphics.Matrix
 import android.os.SystemClock
+import android.os.ParcelFileDescriptor
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
@@ -15,6 +16,7 @@ import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.DriveRulePolicy
 import org.lemma.browser.agent.ElementRef
@@ -36,9 +38,10 @@ import org.mozilla.geckoview.WebExtension
 internal object B24PaymentFixture {
     @JvmStatic
     fun run(activity: MainActivity, instrumentation: Instrumentation) {
-        val initial = URI("http://127.0.0.1:8765/b24-upi.html?show&launch&shadow")
+        val initial = URI("http://127.0.0.1:8765/b24-upi.html?show&launch&shadow&trace")
         val statuses = LinkedBlockingQueue<PaymentStatus>()
         val launches = LinkedBlockingQueue<Intent>()
+        val pageGesture = AtomicReference("")
         val installed = CompletableFuture<WebExtension>()
         val runtime = instrumentation.onUi { DriveRuntimeFixture.runtime(activity) }
         instrumentation.onUi {
@@ -66,7 +69,15 @@ internal object B24PaymentFixture {
                 },
                 audit = {},
                 allowsUri = { it.scheme == "http" && it.host == initial.host && it.port == initial.port },
-                receiveDownload = { false }, onTabSession = { _, _ -> }, onStop = {},
+                receiveDownload = { false }, onTabSession = { _, session ->
+                    val content = checkNotNull(session.contentDelegate)
+                    session.contentDelegate = object : org.mozilla.geckoview.GeckoSession.ContentDelegate by content {
+                        override fun onTitleChange(session: org.mozilla.geckoview.GeckoSession, title: String?) {
+                            if (title?.startsWith("B24 trace:") == true) pageGesture.set(title)
+                            content.onTitleChange(session, title)
+                        }
+                    }
+                }, onStop = {},
                 paymentHandover = PaymentHandover { statuses.add(it) },
             ).also { host ->
                 activity.setContentView(host.view)
@@ -98,9 +109,11 @@ internal object B24PaymentFixture {
             val blockedTabs = runCatching { instrumentation.onUi { seat.listTabs() }.get(5, TimeUnit.SECONDS) }
             check(blockedTabs.exceptionOrNull()?.cause?.message == "your_turn_payment")
 
-            for (y in listOf(75f, 145f, 215f, 285f)) {
+            for ((option, y) in listOf("intent link" to 75f, "UPI link" to 145f, "scripted button" to 215f, "shadow link" to 285f)) {
                 tapCheckout(instrumentation, seat.view, y)
-                val chooser = checkNotNull(launches.poll(8, TimeUnit.SECONDS)) { "Owner tap did not reach Android's chooser" }
+                val chooser = checkNotNull(launches.poll(8, TimeUnit.SECONDS)) {
+                    "Owner tap on $option did not reach Android's chooser. ${pageGesture.get()}\n${gestureTrace(instrumentation)}"
+                }
                 @Suppress("DEPRECATION")
                 val target = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
                 check(target?.action == Intent.ACTION_VIEW && target.data?.scheme == "upi" && target.data?.host == "pay")
@@ -131,6 +144,11 @@ internal object B24PaymentFixture {
             instrumentation.removeMonitor(monitor)
         }
     }
+
+    private fun gestureTrace(instrumentation: Instrumentation): String = runCatching {
+        val output = instrumentation.uiAutomation.executeShellCommand("logcat -d -t 1500 -s LemmaB24Gesture:D")
+        ParcelFileDescriptor.AutoCloseInputStream(output).bufferedReader().use { it.readLines().takeLast(32).joinToString("\n") }
+    }.getOrDefault("Gesture trace unavailable")
 
     private fun tapCheckout(instrumentation: Instrumentation, chrome: View, y: Float) {
         val screen = instrumentation.onUi {

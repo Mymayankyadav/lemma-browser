@@ -41,4 +41,13 @@
     option.textContent = 'Use a UPI app';
     option.style.cssText = 'display:block;height:100%';
   }
+  if (parameters.has('trace')) {
+    const stages = [];
+    for (const type of ['pointerdown', 'touchstart', 'pointerup', 'mousedown', 'click']) {
+      window.addEventListener(type, event => {
+        stages.push([type, event.target.id || event.target.localName, event.isTrusted, event.isPrimary, event.button].join('/'));
+        document.title = 'B24 trace: ' + stages.slice(-12).join(', ');
+      }, true);
+    }
+  }
 </script>
