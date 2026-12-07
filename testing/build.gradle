@@ -133,11 +133,12 @@ def paymentLinksTest = tasks.register('paymentLinksTest', JavaExec) {
 }
 
 def pageMapManifest = rootProject.layout.projectDirectory.file('guard-extension/pagemap/lemma-page-map/manifest.json')
-def bundledPageMap = project(':browser-core').layout.buildDirectory.dir('generated/b23/assets/lemma-page-map')
+def pageMapAssets = project(':browser-core').tasks.named('secureFillPageMapAssets')
+def bundledPageMap = pageMapAssets.flatMap { it.outputDirectory }.map { it.dir('lemma-page-map') }
 def secureFillPageMapAssetsTest = tasks.register('secureFillPageMapAssetsTest') {
     group = 'verification'
     description = 'Checks version inheritance and the secure-fill scripts in the generated page-map assets.'
-    dependsOn ':browser-core:secureFillPageMapAssets'
+    dependsOn pageMapAssets
     inputs.file(pageMapManifest)
     inputs.dir(bundledPageMap)
     doLast {
