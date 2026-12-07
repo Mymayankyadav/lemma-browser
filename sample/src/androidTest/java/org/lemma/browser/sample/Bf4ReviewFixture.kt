@@ -80,16 +80,20 @@ internal object Bf4ReviewFixture {
                 })
             }
             fun selected(page: JSONObject) = CollectCommand("Fixture items", listOf(CollectionColumn("name", ColumnType.TEXT)),
-                listOf(ElementRef(page.getString("id"), page.entries().single { it.optString("role") == "article" }.getString("ref"))))
+                listOf(ElementRef(page.getString("id"), page.entries().single {
+                    it.optString("role") == "article" && it.optString("name") == "Selected item"
+                }.getString("ref"))))
             val oldSelection = selected(current)
             val replaced = instrumentation.onUi { seat.run(listOf(click(current, "Replace fixture"))) }.get(30, TimeUnit.SECONDS)
             check(replaced.single().outcome == StepOutcome.APPLIED)
             val staleCollection = instrumentation.onUi { collector.collect(oldSelection) }
-            check(runCatching { staleCollection.get(30, TimeUnit.SECONDS) }.isFailure)
+            val refused = runCatching { staleCollection.get(30, TimeUnit.SECONDS) }.exceptionOrNull()
+            check(generateSequence(refused) { it.cause }.any { it.message == "The selected results changed" }) { "$refused" }
             check(collectedRows == 0 && drafts.isEmpty()) { "A result recycled before collection replaced the selected item" }
             val fresh = snapshot("Classified Drive review fixture") {
                 instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }
             }
+            check(selected(fresh).items.single().ref == oldSelection.items.single().ref)
             check(instrumentation.onUi { collector.collect(selected(fresh)) }.get(30, TimeUnit.SECONDS).rowCount == 1)
             check(collectedRows == 1 && drafts.single().untrusted && drafts.single().status == "draft")
             check(drafts.single().rows == listOf(listOf(CollectionCell.Text("Replacement selected item"))))
