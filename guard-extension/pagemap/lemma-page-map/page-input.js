@@ -266,13 +266,20 @@ const lemmaPageInput = (() => {
     }
     active.documents = docs;
     active.stopWatchingDocuments = stopWatchingDocuments;
-    const clearBoundary = document.lemmaInputBoundary.arm((path, doc) => {
+    const clearBoundary = document.lemmaInputBoundary.arm((path, doc, eventType) => {
       if (active.gestureRevoked || doc !== owner) return false;
       const item = map.currentTarget(active.options.ref, active.options.snapshot);
       if (item?.node !== active.item.node) return false;
       const view = map.viewport();
       const rect = map.viewportRect(item.node, item.frames, view);
       if (!rect || rect.some((value, index) => value !== proof.rect[index]) || !validHit(item, rect, view)) return false;
+      if (['pointerup', 'touchend', 'mouseup'].includes(eventType)) {
+        // Recheck after page DOWN handlers, in trusted capture before release
+        // reaches any page listener. Do this before checkbox/radio pre-activation
+        // at click, which intentionally changes the checked-state fingerprint.
+        const fresh = inspect(item, active.options);
+        if (!embeddedCaptureReady(active) || !fresh?.description.eligible || fresh.proof !== active.proof) return false;
+      }
       for (const member of path) {
         if (member === item.node) return true;
         if (member.nodeType === Node.ELEMENT_NODE && member.matches(
@@ -692,6 +699,13 @@ const lemmaPageInput = (() => {
     }
     if (current?.node !== node && !['input-prove', 'input-commit'].includes(operation)) {
       return operation === 'input-editor' && active.sensitivityRefused ? 'sensitive' : null;
+    }
+    if (operation === 'input-pressed') {
+      if (active.committed || active.gestureRevoked || active.pointer === null || active.releasedAt !== null ||
+          !captureAvailable(current) || !embeddedCaptureReady(active)) return null;
+      const view = map.viewport();
+      const rect = map.viewportRect(node, current.frames, view);
+      return rect && validHit(current, rect, view) ? { rect, view } : null;
     }
     if (operation === 'input-validate' || operation === 'input-hit') {
       const fresh = inspect(current, active.options);

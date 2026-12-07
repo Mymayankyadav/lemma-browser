@@ -3,13 +3,16 @@ package org.lemma.browser.agent.classify
 
 import org.lemma.browser.agent.DriveRuleInputs
 import org.lemma.browser.agent.DriveBrowser
+import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DrivePolicy
 import org.lemma.browser.agent.DriveScheduler
+import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.DriveTab
 import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.GuardLease
 import org.lemma.browser.agent.PreparedBrowserStep
+import org.lemma.browser.agent.ScrollDirection
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepPermission
@@ -46,7 +49,71 @@ object ClassifierSafetyCheck {
         selectCacheRegression(mixedSnapshots = false)
         selectCacheRegression(mixedSnapshots = true)
         selectCacheRegression(mixedSnapshots = true, primePins = true)
+        networkGatewayHandoff(failRevocation = false)
+        networkGatewayHandoff(failRevocation = true)
         println("Ordinary order phrases, unresolved native links and guarded-read serialization passed")
+    }
+
+    private fun networkGatewayHandoff(failRevocation: Boolean) {
+        val page = URI("https://shop.test/catalogue")
+        val step = DriveStep.Scroll(ScrollDirection.DOWN)
+        val action = CompletableFuture<Boolean>()
+        val guardStopped = CompletableFuture<Unit>()
+        val published = mutableListOf<DriveState>()
+        lateinit var authorized: () -> Boolean
+        var performed = 0
+        var cancelled = 0
+        val scheduler = object : DriveScheduler {
+            override fun nowMillis() = 0L
+            override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
+                if (delayMillis == 0L) action()
+                return AutoCloseable { }
+            }
+            override fun dispatch(action: () -> Unit) = action()
+        }
+        val browser = object : DriveBrowser {
+            override fun isAvailable() = true
+            override fun tabs() = listOf(DriveTab("t1", "Catalogue", false, true))
+            override fun prepare(step: DriveStep): CompletableFuture<PreparedBrowserStep?> =
+                CompletableFuture.completedFuture(object : PreparedBrowserStep {
+                    override val context = StepContext(step, "t1", page)
+                })
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
+                authorized = stillAuthorized
+                performed++
+                return action
+            }
+            override fun cancelInput() = Unit
+        }
+        val runner = ClassifiedStepRunner(browser, DrivePolicy { StepPermission.Allow }, {
+            CompletableFuture.completedFuture(object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(true)
+                override fun cancel() { cancelled++ }
+            })
+        }, { }, scheduler, { CompletableFuture.completedFuture(null) }, { published.add(it) }, { })
+        check(runner.giveBack())
+        val batch = runner.run(listOf(step, step))
+        check(performed == 1 && authorized() && !batch.isDone)
+        runner.pauseForNetworkPayment {
+            check(!authorized() && cancelled == 1)
+            guardStopped
+        }
+        check(runner.state.mode == DriveMode.YOU_ARE_DRIVING && !runner.giveBack() && !runner.canResumeNetworkPayment())
+        check(batch.join().single().outcome == StepOutcome.PAUSED)
+        check(runner.run(listOf(step)).join().single().outcome == StepOutcome.PAUSED)
+        runner.pauseForNetworkPayment { error("Duplicate notice replaced the pending revocation") }
+        check(published.none { it.mode == DriveMode.YOUR_TURN })
+        action.complete(true)
+        check(performed == 1)
+        if (failRevocation) {
+            guardStopped.completeExceptionally(IllegalStateException("Fixture guard stopped without acknowledging"))
+            check(runner.state.mode == DriveMode.STOPPED && published.none { it.mode == DriveMode.YOUR_TURN })
+        } else {
+            guardStopped.complete(Unit)
+            check(published.single { it.mode == DriveMode.YOUR_TURN }.handOff?.prompt == "Complete the payment yourself")
+            check(runner.canResumeNetworkPayment() && !runner.giveBack())
+            check(runner.resumeNetworkPayment() && runner.state.mode == DriveMode.DRIVING)
+        }
     }
 
     private fun selectCacheRegression(mixedSnapshots: Boolean, primePins: Boolean = false) {

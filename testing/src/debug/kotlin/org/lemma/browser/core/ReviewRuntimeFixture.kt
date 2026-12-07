@@ -140,7 +140,59 @@ object ReviewRuntimeFixture {
             })
         }
         return ClassifiedGeckoDriveSeat(activity, runtime, extension, page, LemmaTokens.warmPaper,
-            loopbackPolicy, classifier, guard, audit, ::allows, { false }, { _, _ -> }, {})
+            loopbackPolicy, classifier, guard, audit, ::allows, { false }, { _, _ -> }, onStop = {})
+    }
+
+    fun liveGatewaySeat(
+        activity: Activity, runtime: GeckoRuntime, extension: WebExtension, page: URI,
+        audit: DriveAudit, networkAudit: NetworkAudit, armed: (String) -> Unit, cancelled: () -> Unit,
+    ): GeckoResult<ClassifiedGeckoDriveSeat> {
+        require(cataloguePage.matches(page.toString()) && page.path == "/bf4-traps/network-handoff.html")
+        val wireSite = "${page.scheme}://${page.host}:${page.port}"
+        val defaults = RuleDefaults.bundled()
+        val rules = RuleEngine(defaults)
+        val request = RuleRequest("fixture-owner", "fixture-phone", "fixture-drive", defaults.revision,
+            cartRuleSite, ActionClass.READ, Preset.STANDARD)
+        val classifier = DriveClassifier()
+        val policy = ClassifiedDrivePolicy(classifier, rules, { origin, action ->
+            DriveRuleInputs(request.copy(origin = origin, action = action), approvedInSetup = true)
+        })
+        val logicalPage = URI(cartRuleSite.value + page.rawPath + "?" + page.rawQuery)
+        val loopback = DrivePolicy { context ->
+            if (context.page != page || context.destination != null) StepPermission.Block
+            else policy.evaluate(context.copy(page = logicalPage))
+        }
+        val channel = AuditChannel(AuditDestination("bf4-live-gateway-${UUID.randomUUID()}", networkAudit).endpoint(activity))
+        val networkPolicy = NetworkDrivePolicy(rules, request, extraGatewayHosts = setOf("checkout-gateway.localhost"))
+        val config = networkPolicy.configuration().put("site", wireSite).put("ownedWrites", true)
+        val scope = DriveScope(config, channel) { from, to, action ->
+            GeckoResult.fromValue(if (from == wireSite && to == wireSite) {
+                networkPolicy.evaluate(cartRuleSite.value, cartRuleSite.value, action)
+            } else Decision.BLOCKED)
+        }
+        val guard = DriveGuard { context ->
+            val click = context.step.kind == StepKind.CLICK
+            if (context.page != page || !click && context.step.kind != StepKind.READ_MAP) {
+                CompletableFuture.completedFuture(null)
+            } else {
+                if (click) armed(checkNotNull(context.target).name)
+                val check = if (click) CompletableFuture<Boolean>() else CompletableFuture.completedFuture(true)
+                CompletableFuture.completedFuture(object : GuardLease {
+                    override fun finish() = check
+                    override fun cancel() {
+                        if (click && check.complete(false)) cancelled()
+                    }
+                })
+            }
+        }
+        return NetworkGuard.paymentMonitor(activity, runtime).then { installed ->
+            val owner = checkNotNull(installed)
+            owner.drive(scope).map {
+                ClassifiedGeckoDriveSeat(activity, runtime, extension, page, LemmaTokens.warmPaper,
+                    loopback, classifier, guard, audit, { it == page }, { false }, { _, _ -> },
+                    ClassifiedGeckoDriveSeat.GuardedNetwork(owner, scope, watchSession = false), onStop = {})
+            }
+        }
     }
 
     fun seat(
@@ -151,7 +203,7 @@ object ReviewRuntimeFixture {
         val fixture = reviewRuntime(loopback, allowReviewRead = true)
         return ClassifiedGeckoDriveSeat(activity, runtime, extension, loopback, LemmaTokens.warmPaper,
             fixture.policy, fixture.classifier, fixture.guard, audit, { it == loopback }, { false },
-            { _, session -> proofs.attach(session, extension) }, {})
+            { _, session -> proofs.attach(session, extension) }, onStop = {})
     }
 
     fun runner(browser: GeckoDriveBrowser, loopback: URI, allowReviewRead: Boolean, audit: DriveAudit): ClassifiedStepRunner {

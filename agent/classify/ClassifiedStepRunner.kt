@@ -57,19 +57,26 @@ class ClassifiedStepRunner internal constructor(
         var preparing: CompletableFuture<Unit>? = null
     }
 
+    private class PaymentPause(var handoff: DriveState? = null)
+
     private var reviewState: DriveState? = null
+    private var paymentPause: PaymentPause? = null
     private var batch: Batch? = null
     // Gecko's approval preview and tab read use the same underlying B14 authority.
-    internal val stepRunner = StepRunner(browser, policy, guard, audit, scheduler, { onState(reviewState ?: it) }, onBlocked)
-    val state: DriveState get() = reviewState ?: stepRunner.state
+    internal val stepRunner = StepRunner(browser, policy, guard, audit, scheduler, { onState(displayState(it)) }, onBlocked)
+    val state: DriveState get() = displayState(stepRunner.state)
+
+    private fun displayState(current: DriveState) =
+        if (current.mode == DriveMode.STOPPED) current else paymentPause?.handoff ?: reviewState ?: current
 
     fun tabs() = stepRunner.tabs()
     fun decide(id: Long, choice: ApprovalChoice): Boolean = stepRunner.decide(id, choice)
 
-    internal fun canRead(context: StepContext): Boolean = batch == null && stepRunner.canRead(context)
+    internal fun canRead(context: StepContext): Boolean =
+        paymentPause == null && batch == null && stepRunner.canRead(context)
 
     fun giveBack(): Boolean {
-        if (batch != null) return false
+        if (batch != null || paymentPause != null) return false
         val previous = reviewState
         reviewState = null
         return stepRunner.giveBack().also { if (!it) reviewState = previous }
@@ -85,9 +92,42 @@ class ClassifiedStepRunner internal constructor(
     }
 
     fun stop() {
+        paymentPause = null
         reviewState = null
         stepRunner.stop()
         batch?.takeIf { it.checking }?.let { finishReview(it, StepOutcome.PAUSED) }
+    }
+
+    internal fun pauseForNetworkPayment(revoke: () -> CompletableFuture<Unit>) {
+        if (paymentPause != null || state.mode == DriveMode.STOPPED) return
+        val interruption = PaymentPause()
+        paymentPause = interruption
+        pause(PauseReason.TAKE_OVER)
+        if (state.mode == DriveMode.STOPPED) return
+        val revoked = runCatching(revoke).getOrElse {
+            stop()
+            return
+        }
+        revoked.whenComplete { _, failure -> scheduler.dispatch {
+            if (paymentPause !== interruption || state.mode == DriveMode.STOPPED) return@dispatch
+            if (failure != null) stop()
+            else {
+                val payment = checkNotNull(ClassifiedAction.PAYMENT.handoff())
+                interruption.handoff = DriveState(DriveMode.YOUR_TURN,
+                    handOff = DriveHandOff(payment.prompt, payment.explanation, null))
+                onState(state)
+            }
+        } }
+    }
+
+    internal fun canResumeNetworkPayment(): Boolean = paymentPause?.handoff != null &&
+        state.mode == DriveMode.YOUR_TURN && batch == null && browser.isAvailable()
+
+    internal fun resumeNetworkPayment(): Boolean {
+        if (!canResumeNetworkPayment()) return false
+        val previous = paymentPause
+        paymentPause = null
+        return giveBack().also { if (!it) paymentPause = previous }
     }
 
     fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> {
@@ -118,6 +158,10 @@ class ClassifiedStepRunner internal constructor(
     private fun next(job: Batch) {
         if (batch !== job) return
         job.alreadyApplied = false
+        if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) {
+            finishReview(job, StepOutcome.PAUSED)
+            return
+        }
         val step = runCatching { renewReference(job.current) }.getOrNull()
         if (step == null) {
             // A reused ref with changed meaning cannot receive this batch's next input.

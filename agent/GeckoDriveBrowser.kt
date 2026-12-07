@@ -123,21 +123,7 @@ class GeckoDriveBrowser(
     private data class StagedRequest(val step: Prepared, val lease: RequestApprovalLease)
     private class ElementOperation(val cancel: () -> Unit)
 
-    private class Touch(val point: PointF, val downAt: Long, private val controller: PanZoomController) {
-        private var restored = false
-
-        init {
-            // The live hit proof crosses the Gecko/Java boundary while the pointer is down.
-            // A slow proof must not turn this owned click into a native long-press.
-            controller.setIsLongpressEnabled(false)
-        }
-
-        fun restoreOwnerGestures() {
-            if (restored) return
-            restored = true
-            controller.setIsLongpressEnabled(true)
-        }
-    }
+    private class Touch(val point: PointF, val downAt: Long)
     private data class Download(
         val tabId: String,
         val uri: URI,
@@ -530,8 +516,18 @@ class GeckoDriveBrowser(
                 step is DriveStep.Type && proof.optBoolean("switchingEditor") -> checkRelease().thenApply { checked ->
                     checked && gestureCurrent() && view.focusEditorAt(point)
                 }
-                else -> tap(point, ::gestureCurrent, checkRelease) {
-                    toSurface(tab, proof)?.contains(point.x, point.y) == true
+                else -> checkRelease().thenCompose { checked ->
+                    if (!checked || !gestureCurrent()) done(false)
+                    else tap(point, ::gestureCurrent, {
+                        // The expensive privacy/metadata proof is complete before DOWN.
+                        // Keep a separate live capture attestation after page DOWN handlers.
+                        poll(::gestureCurrent, 300L) {
+                            tab.mapper.input("pressed", args).thenApply { reply ->
+                                val live = reply.optJSONObject("data")
+                                gestureCurrent() && live != null && toSurface(tab, live)?.contains(point.x, point.y) == true
+                            }
+                        }
+                    }) { toSurface(tab, proof)?.contains(point.x, point.y) == true }
                 }
             }
             gesture.thenCompose { ready ->
@@ -630,19 +626,17 @@ class GeckoDriveBrowser(
         positionValid: () -> Boolean,
     ): CompletableFuture<Boolean> {
         val result = CompletableFuture<Boolean>()
-        val controller = view.session?.panZoomController ?: return done(false)
-        val gesture = Touch(point, SystemClock.uptimeMillis(), controller)
+        if (view.session == null) return done(false)
+        val gesture = Touch(point, SystemClock.uptimeMillis())
         touch = gesture
         val pressed = try {
             view.touch(gesture.downAt, MotionEvent.ACTION_DOWN, point)
         } catch (failure: RuntimeException) {
             touch = null
-            gesture.restoreOwnerGestures()
             throw failure
         }
         if (!pressed) {
             touch = null
-            gesture.restoreOwnerGestures()
             return done(false)
         }
         fun release(ready: Boolean) {
@@ -651,14 +645,13 @@ class GeckoDriveBrowser(
             } else {
                 touch = null
                 val applied = try {
-                    try {
-                        val allowed = ready && try { authorized() && positionValid() } catch (_: RuntimeException) { false }
-                        val delivered = view.touch(gesture.downAt,
-                            if (allowed) MotionEvent.ACTION_UP else MotionEvent.ACTION_CANCEL, point)
-                        allowed && delivered
-                    } finally {
-                        gesture.restoreOwnerGestures()
-                    }
+                    // Stay below Gecko's 500 ms long-press threshold without its
+                    // thread-sensitive APZ toggle. A delayed callback only cancels.
+                    val allowed = ready && SystemClock.uptimeMillis() - gesture.downAt < 350 &&
+                        try { authorized() && positionValid() } catch (_: RuntimeException) { false }
+                    val delivered = view.touch(gesture.downAt,
+                        if (allowed) MotionEvent.ACTION_UP else MotionEvent.ACTION_CANCEL, point)
+                    allowed && delivered
                 } catch (failure: RuntimeException) {
                     result.completeExceptionally(failure)
                     return
@@ -679,7 +672,7 @@ class GeckoDriveBrowser(
                 release(false)
             }
         }
-        val deadline = scheduler.after(2_500) { if (touch === gesture) release(false) }
+        val deadline = scheduler.after(350) { if (touch === gesture) release(false) }
         return result.whenComplete { _, _ -> deadline.close() }
     }
 
@@ -907,11 +900,7 @@ class GeckoDriveBrowser(
         val gesture = touch
         touch = null
         if (gesture != null) {
-            try {
-                view.touch(gesture.downAt, MotionEvent.ACTION_CANCEL, gesture.point)
-            } finally {
-                gesture.restoreOwnerGestures()
-            }
+            view.touch(gesture.downAt, MotionEvent.ACTION_CANCEL, gesture.point)
         }
         choiceCleanup?.invoke()
         choiceCleanup = null

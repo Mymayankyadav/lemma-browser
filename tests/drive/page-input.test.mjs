@@ -261,6 +261,51 @@ test('a live input fence stops a replaced hit before page capture listeners or c
   assert.deepEqual(await call('input-effect', ticket), { effective: false });
 });
 
+test('post-press metadata changes are denied in release capture with unchanged hit geometry', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>button { position:fixed;left:40px;top:40px;width:180px;height:42px }</style>
+      <form action="/initial" method="post"><input name="item" value="one"><button id="target">Read details</button></form>
+      <script>
+        window.events = [];
+        const button = document.querySelector('#target');
+        button.addEventListener('pointerdown', event => {
+          if (!event.isTrusted) return;
+          events.push('down');
+          if (location.search === '?case=name') button.textContent = 'Confirm order';
+          else if (location.search === '?case=field') button.form.elements.namedItem('item').value = 'different';
+          else button.form.action = '/changed';
+        });
+        for (const type of ['pointerup', 'mouseup', 'click', 'submit']) window.addEventListener(type, event => {
+          if (event.isTrusted) events.push(type);
+          event.preventDefault();
+        }, true);
+      </script>`,
+  }, scripts);
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true,
+  );
+  for (const mutation of ['action', 'name', 'field']) {
+    await browser.load('/?case=' + mutation);
+    const page = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+    const target = page.elements.find(entry => entry.name === 'Read details' && entry.role === 'button');
+    assert.ok(target);
+    const prep = await call('input-prepare', { action: 'click', ref: target.ref, snapshot: page.id });
+    const ticket = { ticket: prep.ticket };
+    const valid = await call('input-validate', ticket);
+    assert.ok(await call('input-hit', ticket));
+    assert.equal(await call('input-pressed', ticket), null);
+    const [left, top, right, bottom] = valid.rect;
+    const point = { button: 'left', x: (left + right) / 2, y: (top + bottom) / 2, clickCount: 1 };
+    await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+    // The cheap native attestation proves the DOWN and unchanged hit surface.
+    // The full fingerprint must still reject the page's mutation at release.
+    assert.ok(await call('input-pressed', ticket));
+    await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+    assert.deepEqual(await browser.evaluate('events'), ['down'], mutation);
+    assert.deepEqual(await call('input-effect', ticket), { effective: false });
+  }
+});
+
 test('the input fence covers a sibling frame loaded after validation and permits a verified frame target', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><button style="position:fixed;left:40px;top:40px;width:160px;height:42px">Verified control</button>`,

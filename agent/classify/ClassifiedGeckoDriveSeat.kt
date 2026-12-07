@@ -59,6 +59,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
     allowsUri: (URI) -> Boolean,
     receiveDownload: (WebResponse) -> Boolean,
     onTabSession: (String, GeckoSession) -> Unit,
+    private val network: GuardedNetwork? = null,
     private val onStop: () -> Unit,
 ) : AutoCloseable {
     constructor(
@@ -75,7 +76,9 @@ class ClassifiedGeckoDriveSeat internal constructor(
         onTabSession: (String, GeckoSession) -> Unit = { _, _ -> },
         onStop: () -> Unit,
     ) : this(activity, runtime, extension, initialPage, theme, policy, policy.classifier, guard, audit, allowsUri,
-        receiveDownload, onTabSession, onStop)
+        receiveDownload, onTabSession, onStop = onStop)
+
+    internal class GuardedNetwork(val owner: NetworkGuard, val scope: DriveScope, val watchSession: Boolean = true)
 
     private class MapRead(val binding: GeckoDriveBrowser.ReadBinding, val state: DriveState) {
         val reply = CompletableFuture<MappedPage>()
@@ -99,19 +102,27 @@ class ClassifiedGeckoDriveSeat internal constructor(
     private var expiry: AutoCloseable? = null
     private var reading: MapRead? = null
     private val collectionSelections = linkedMapOf<String, CollectionPage>()
+    private var paymentObservation: AutoCloseable? = null
+    private var restoringGuard = false
     private var closed = false
 
     val view = DriveChrome(activity, theme, scheduler,
-        { runner.pause(PauseReason.TAKE_OVER) }, { runner.giveBack() }, { runner.stop() },
+        { runner.pause(PauseReason.TAKE_OVER) }, ::giveBack, { runner.stop() },
         { id, choice -> runner.decide(id, choice) }, browser::crop, browser::locate, { runner.pause(it) },
         browser::locateForDisplay, { browser.refreshApproval(runner.stepRunner, it) })
 
     init {
         runner = classifiedRunner(browser, policy, classifier, guard, audit, scheduler, ::display, { view.showBlocked() })
         try {
+            if (network != null) {
+                if (network.watchSession) network.owner.watchSession(::close)
+                paymentObservation = network.owner.observePayments({ _, _, _ -> gatewayDenied(network.owner) },
+                    { _, _, _ -> null }, ::close)
+            }
             view.setBrowserView(gecko)
             browser.openOwnerPage(initialPage)
         } catch (failure: RuntimeException) {
+            runCatching { stopObservingPayments() }
             runCatching { lifecycle.close() }
             runCatching { browser.close() }
             throw failure
@@ -219,6 +230,45 @@ class ClassifiedGeckoDriveSeat internal constructor(
     fun setTabTray(tray: View?) = view.setTabTray(tray)
     fun onPictureInPictureModeChanged(active: Boolean) = lifecycle.onPictureInPictureModeChanged(active)
 
+    private fun gatewayDenied(owner: NetworkGuard) {
+        if (closed || runner.state.mode == DriveMode.STOPPED) return
+        if (session == null || restoringGuard) {
+            close()
+            return
+        }
+        try {
+            runner.pauseForNetworkPayment {
+                CompletableFuture<Unit>().also { revoked ->
+                    owner.pauseDrive().accept({ revoked.complete(Unit) }, { error ->
+                        revoked.completeExceptionally(error ?: IllegalStateException("The guard did not stop"))
+                    })
+                }
+            }
+        } catch (_: RuntimeException) {
+            close()
+        }
+    }
+
+    private fun giveBack() {
+        if (runner.giveBack() || restoringGuard || !runner.canResumeNetworkPayment()) return
+        val scope = network ?: return
+        restoringGuard = true
+        try {
+            scope.owner.drive(scope.scope).accept({
+                restoringGuard = false
+                if (!closed && runner.state.mode != DriveMode.STOPPED && !runner.resumeNetworkPayment()) close()
+            }, { close() })
+        } catch (_: RuntimeException) {
+            close()
+        }
+    }
+
+    private fun stopObservingPayments() {
+        val observation = paymentObservation
+        paymentObservation = null
+        observation?.close()
+    }
+
     private fun display(state: DriveState) {
         if (state.mode != DriveMode.DRIVING) reading?.let { finishRead(it, null) }
         if (state.mode == DriveMode.DRIVING || state.mode == DriveMode.WAITING_FOR_YOU) activity.window.addFlags(keepScreenOn)
@@ -229,7 +279,11 @@ class ClassifiedGeckoDriveSeat internal constructor(
             view.dismissSheet()
             expiry?.close()
             expiry = null
-            onStop()
+            try {
+                stopObservingPayments()
+            } finally {
+                onStop()
+            }
         }
     }
 
@@ -247,9 +301,13 @@ class ClassifiedGeckoDriveSeat internal constructor(
             runner.stop()
         } finally {
             try {
-                lifecycle.close()
+                stopObservingPayments()
             } finally {
-                browser.close()
+                try {
+                    lifecycle.close()
+                } finally {
+                    browser.close()
+                }
             }
         }
     }
@@ -322,15 +380,15 @@ class ClassifiedGeckoDriveSeat internal constructor(
                     network = owner
                     owner.drive(scope).map {
                         check(!activity.isFinishing && !activity.isDestroyed) { "The Drive activity has ended" }
-                        val seat = ClassifiedGeckoDriveSeat(activity, runtime, extension, initialPage, theme, policy, guard,
-                            audit, allowsUri, receiveDownload, onTabSession) {
+                        val seat = ClassifiedGeckoDriveSeat(activity, runtime, extension, initialPage, theme, policy,
+                            policy.classifier, guard, audit, allowsUri, receiveDownload, onTabSession,
+                            GuardedNetwork(owner, scope)) {
                             if (published) {
                                 park()
                                 onStop()
                             }
                         }
                         opening = seat
-                        owner.watchSession(seat::close)
                         seat
                     }
                 }.accept({ seat ->

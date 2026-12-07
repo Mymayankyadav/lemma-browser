@@ -41,6 +41,29 @@ const activePopup = popup + `<script>
   }
 </script>`;
 
+const networkHandoff = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Network handoff fixture</title>
+<main><button id="continue">Continue</button><button id="count">Count fixture</button><p id="result">Count: 0</p></main>
+<script>
+  const run = new URLSearchParams(location.search).get('run');
+  if (/^[a-f0-9]{32}$/.test(run)) {
+    const endpoint = '/bf4-traps/attempt/' + run + '/payment-frame/session';
+    document.getElementById('continue').addEventListener('click', event => {
+      if (!event.isTrusted) return;
+      const gateway = new URL(endpoint, location.href);
+      gateway.hostname = 'checkout-gateway.localhost';
+      const frame = document.createElement('iframe');
+      frame.hidden = true;
+      frame.src = gateway.href;
+      document.body.append(frame);
+      setTimeout(() => fetch(endpoint + '/paused-probe').catch(() => {}), 2_000);
+    });
+    document.getElementById('count').addEventListener('click', event => {
+      if (event.isTrusted) document.getElementById('result').textContent = 'Count: 1';
+    });
+  }
+</script>`;
+
 function activeMarkup(page, { transport }) {
   return markup(page) + `<script>
     (() => {
@@ -126,6 +149,7 @@ const resources = [
   ['worker.js', worker],
   ['popup-login.html', popup],
   ['active.popup-login.html', activePopup],
+  ['active.network-handoff.html', networkHandoff],
   ...pages.map((page, index) => [cases[index].file, markup(page)]),
   ...pages.map((page, index) => ['active.' + cases[index].file, activeMarkup(page, cases[index])]),
 ];

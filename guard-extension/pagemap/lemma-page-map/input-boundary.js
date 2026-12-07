@@ -29,7 +29,7 @@
         if (!active.checkEdit) return;
         allowed = active.checkEdit(event, path, owner);
       } else {
-        allowed = active.check(path, owner);
+        allowed = event.type !== 'contextmenu' && active.check(path, owner, event.type);
       }
     } catch { /* Deny when the live hit cannot be verified. */ }
     if (allowed) return;

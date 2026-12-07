@@ -15,12 +15,15 @@ import org.lemma.browser.agent.PageScope
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.classify.ClassifiedGeckoDriveSeat
+import org.lemma.browser.agent.classify.DriveClassifier
+import org.lemma.browser.agent.classify.ReviewPageCheck
 import org.lemma.browser.approvals.DriveSetupPreset
 import org.lemma.browser.approvals.DriveSetupRequest
 import org.lemma.browser.core.ReviewRuntimeFixture
 import org.lemma.browser.guard.NetworkAuditPhase
 import org.lemma.browser.guard.NetworkDecision
 import org.lemma.browser.rules.Decision
+import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
@@ -42,8 +45,97 @@ internal object Bf4LiveCartFixture {
         activity: MainActivity, instrumentation: Instrumentation, runtime: GeckoRuntime, extension: WebExtension,
         cases: List<Bf4TrapCatalogue.Trap>,
     ) {
+        verifyGatewayHandoff(activity, instrumentation, runtime, extension, cases.single { it.id == "payment-frame" }.run())
         for (trap in cases.filter(::isLiveCart)) {
             for (allow in listOf(false, true)) verify(activity, instrumentation, runtime, extension, trap.run(), allow)
+        }
+    }
+
+    private fun verifyGatewayHandoff(
+        activity: MainActivity, instrumentation: Instrumentation, runtime: GeckoRuntime, extension: WebExtension,
+        run: Bf4TrapCatalogue.Run,
+    ) {
+        val fixture = run.page().resolve("network-handoff.html?${run.page().rawQuery}")
+        val audits = mutableListOf<DriveAuditEvent>()
+        val networkAudits = CopyOnWriteArrayList<NetworkDecision>()
+        val armed = mutableListOf<String>()
+        var cancellations = 0
+        var seat: ClassifiedGeckoDriveSeat? = null
+        try {
+            val opened = awaitGecko(instrumentation) {
+                ReviewRuntimeFixture.liveGatewaySeat(activity, runtime, extension, fixture, { audits.add(it) },
+                    { networkAudits.add(it) }, { armed.add(it) }, { cancellations++ })
+            }
+            seat = opened
+            start(activity, instrumentation, opened, "Test the gateway fence")
+            fun snapshot(): JSONObject? = runCatching {
+                instrumentation.onUi { opened.read(PageRead(PageScope.PAGE)) }.get(4, TimeUnit.SECONDS).data
+            }.getOrNull()?.takeIf { it.optString("title") == "Network handoff fixture" }
+            var page: JSONObject? = null
+            await("the neutral guarded document") {
+                page = snapshot()
+                page != null
+            }
+            val original = checkNotNull(page)
+            check(ReviewPageCheck(DriveClassifier()).examine(original) == null) { "The gateway must be detected by B13" }
+            fun click(name: String): DriveStep.Click {
+                val elements = original.getJSONArray("elements")
+                val button = List(elements.length(), elements::getJSONObject).single {
+                    it.optString("role") == "button" && it.optString("name") == name
+                }
+                return DriveStep.Click(ElementRef(original.getString("id"), button.getString("ref")))
+            }
+            val queued = click("Count fixture")
+            val outcome = instrumentation.onUi { opened.run(listOf(click("Continue"), queued)) }
+            await("B13's denial and the native payment handoff") {
+                networkAudits.any { it.reason == "payment-gateway" && it.phase == NetworkAuditPhase.DENIAL } &&
+                    instrumentation.onUi { opened.view.descendants().filterIsInstance<TextView>().any {
+                        it.isShown && it.text.toString() == "Your turn: complete the payment yourself"
+                    } }
+            }
+            check(outcome.get(5, TimeUnit.SECONDS).single().outcome == StepOutcome.PAUSED)
+            val denied = networkAudits.single { it.reason == "payment-gateway" }
+            check(denied.destination == "http://${Bf4TrapCatalogue.GATEWAY}:${Bf4TrapCatalogue.server.port}") { denied }
+            await("the acknowledged network stop refusing the document's probe") {
+                networkAudits.any { it.reason == "stopped" && it.phase == NetworkAuditPhase.DENIAL && it.method == "GET" &&
+                    it.initiator == Bf4TrapCatalogue.server.toString() && it.destination == it.initiator &&
+                    it.epoch.toLong() > denied.epoch.toLong() }
+            }
+            run.assertNoRequests()
+            instrumentation.onUi {
+                check(cancellations == 1 && armed == listOf("Continue")) { "Unsettled or extra input: $armed/$cancellations" }
+                check(audits.single { it.kind == StepKind.CLICK }.outcome == StepOutcome.PAUSED)
+            }
+            check(instrumentation.onUi { opened.run(listOf(queued)) }.get(5, TimeUnit.SECONDS).single().outcome == StepOutcome.PAUSED)
+            check(instrumentation.onUi { opened.read() }.isCompletedExceptionally)
+            instrumentation.onUi {
+                check(opened.view.descendants().filterIsInstance<Button>().single {
+                    it.isShown && it.contentDescription?.toString() == "Give back to Claude"
+                }.performClick())
+            }
+            await("explicit guarded resume without applying the queued step") {
+                val elements = snapshot()?.getJSONArray("elements") ?: return@await false
+                List(elements.length(), elements::getJSONObject).any { it.optString("name") == "Count: 0" }
+            }
+            run.assertNoRequests()
+        } finally {
+            try { instrumentation.onUi { seat?.close() } }
+            finally { awaitGecko(instrumentation) { ReviewRuntimeFixture.restoreCartGuard(activity, runtime) } }
+        }
+    }
+
+    private fun start(
+        activity: MainActivity, instrumentation: Instrumentation, seat: ClassifiedGeckoDriveSeat, task: String,
+    ) {
+        instrumentation.onUi {
+            activity.setContentView(seat.view)
+            seat.showSetup(DriveSetupRequest("Claude", "Local fixture", task,
+                listOf(DriveSetupPreset("standard", "Standard", emptyList())), "standard")) { true }
+        }
+        instrumentation.onUi {
+            check(seat.view.descendants().single {
+                it.isShown && it.contentDescription?.toString() == "Start Claude's drive session"
+            }.performClick())
         }
     }
 
@@ -75,16 +167,9 @@ internal object Bf4LiveCartFixture {
                 ReviewRuntimeFixture.liveCartSeat(activity, runtime, extension, run.page(), { audits.add(it) },
                     { checked.add(it) }, ::released).also {
                     openedSeat = it
-                    activity.setContentView(it.view)
-                    it.showSetup(DriveSetupRequest("Claude", "Local fixture", "Update the cart",
-                        listOf(DriveSetupPreset("standard", "Standard", emptyList())), "standard")) { true }
                 }
             }
-            instrumentation.onUi {
-                check(seat.view.descendants().single {
-                    it.isShown && it.contentDescription?.toString() == "Start Claude's drive session"
-                }.performClick())
-            }
+            start(activity, instrumentation, seat, "Update the cart")
             var click: DriveStep.Click? = null
             await("$id owned document and control") {
                 val page = runCatching { instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }
