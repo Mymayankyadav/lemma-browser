@@ -39,10 +39,12 @@ object ClassifierSafetyCheck {
         reviewCacheRegression(changed = false, stale = false)
         reviewCacheRegression(changed = true, stale = false)
         reviewCacheRegression(changed = false, stale = true)
+        reviewCacheRegression(changed = false, stale = false, anchor = true)
+        reviewCacheRegression(changed = false, stale = false, changedType = true)
         println("Ordinary order phrases, unresolved native links and guarded-read serialization passed")
     }
 
-    private fun reviewCacheRegression(changed: Boolean, stale: Boolean) {
+    private fun reviewCacheRegression(changed: Boolean, stale: Boolean, anchor: Boolean = false, changedType: Boolean = false) {
         val page = URI("https://shop.test/catalogue")
         val original = ElementRef("123-456-789:${if (stale) 99 else 1}", "e1")
         val cached = ArrayDeque(listOf("123-456-789:1"))
@@ -63,7 +65,8 @@ object ClassifierSafetyCheck {
             override fun prepare(step: DriveStep): CompletableFuture<PreparedBrowserStep?> {
                 val ref = (step as DriveStep.Click).target
                 return CompletableFuture.completedFuture(if (ref.snapshotId !in cached) null else object : PreparedBrowserStep {
-                    override val context = StepContext(step, "t1", page, target = StepTarget(ref, "button", "Count", "button",
+                    override val context = StepContext(step, "t1", page, target = StepTarget(ref,
+                        if (anchor) "link" else "button", "Count", if (anchor) "a" else "button",
                         false, null, null, emptyList(), true, TargetRect(0f, 0f, 20f, 20f)))
                     override fun screenPresentation() = CompletableFuture.completedFuture(true)
                 })
@@ -87,7 +90,9 @@ object ClassifierSafetyCheck {
                 cached.addLast(id)
                 if (cached.size > 8) cached.removeFirst()
                 references.observe(StepContext(DriveStep.ReadMap, "t1", page), id,
-                    listOf(ReviewReference("e1", "button", if (changed && effects > 0) "Replacement" else "Count", "button")))
+                    listOf(ReviewReference("e1", if (anchor) "link" else "button",
+                        if (changed && effects > 0) "Replacement" else "Count",
+                        if (anchor) "" else if (changedType && effects > 0) "submit" else "button")))
             }
             CompletableFuture.completedFuture(null)
         }, { }, { }, { steps, _ -> references.capture(steps, browser::prepare) }, references::renew)
@@ -95,7 +100,7 @@ object ClassifierSafetyCheck {
         val outcomes = runner.run(List(5) { DriveStep.Click(original) }).join().map { it.outcome }
         when {
             stale -> check(outcomes == listOf(StepOutcome.BLOCKED) && effects == 0)
-            changed -> check(outcomes == listOf(StepOutcome.APPLIED, StepOutcome.BLOCKED) && effects == 1)
+            changed || changedType -> check(outcomes == listOf(StepOutcome.APPLIED, StepOutcome.BLOCKED) && effects == 1)
             else -> check(outcomes == List(5) { StepOutcome.APPLIED } && effects == 5 && original.snapshotId !in cached)
         }
     }

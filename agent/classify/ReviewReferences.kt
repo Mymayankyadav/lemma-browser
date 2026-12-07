@@ -62,7 +62,13 @@ internal class ReviewReferences {
             bound.all { pin -> pin.context.tabId == current.context.tabId && pin.context.page == current.context.page } &&
                 refs.all { it.snapshotId.substringBefore(':') == current.id.substringBefore(':') && it.ref in current.entries }
         } ?: return step
-        if (refs.indices.any { latest.entries[refs[it].ref] != bound[it].fields }) return null
+        // Preparation uses tag names for links/selects; maps publish type only for input/button.
+        if (refs.indices.any { index ->
+            val observed = latest.entries.getValue(refs[index].ref)
+            val pinned = bound[index].fields
+            observed.ref != pinned.ref || observed.role != pinned.role || observed.name != pinned.name ||
+                observed.type.isNotEmpty() && observed.type != pinned.type
+        }) return null
         fun updated(ref: ElementRef) = ElementRef(latest.id, ref.ref)
         return when (step) {
             is DriveStep.Click -> step.copy(target = updated(step.target))
