@@ -290,24 +290,22 @@ class PageMapper(
         retries: Int = 0,
         transform: (ScreenshotMask, Bitmap, String) -> Bitmap? = { mask, bitmap, _ -> mask.blur(bitmap) },
     ): CompletableFuture<Bitmap?> {
-        var invalidated = false
         fun current() = !closed && port === active && view.session === session && view.isShown
-        return send(active, "capture-begin", options).thenCompose { before ->
-            val plan = before.optJSONObject("data")
+        return captureWithRetry(retries, ::current, {
+            send(active, "capture-begin", options).thenApply { it.opt("data") }
+        }, JSONObject.NULL) { data, invalidate ->
+            val plan = data as? JSONObject
             val mask = plan?.let(ScreenshotMask::parse)
             val id = plan?.optString("id").orEmpty()
             if (mask == null || !id.matches(Regex("[0-9-]{7,43}")) || !current()) {
-                return@thenCompose CompletableFuture.completedFuture(null)
+                return@captureWithRetry CompletableFuture.completedFuture(null)
             }
             paintedFrame(active, view, mask).thenCompose { bitmap ->
                 send(active, "capture-end", JSONObject().put("id", id)).thenApply { after ->
-                    invalidated = after.opt("data") == false
+                    if (after.opt("data") == false) invalidate()
                     if (bitmap != null && current() && after.optBoolean("data")) transform(mask, bitmap, id) else null
                 }.whenComplete { _, _ -> bitmap?.recycle() }
             }
-        }.exceptionally { null }.thenCompose { image ->
-            if (invalidated && retries > 0 && current()) capture(active, view, options, retries - 1, transform)
-            else CompletableFuture.completedFuture(image)
         }
     }
 
