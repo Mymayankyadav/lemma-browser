@@ -34,9 +34,12 @@ sourceSets {
         kotlin.srcDirs(rootProject.file('agent'), 'src/test/payment/kotlin')
         kotlin.include('DriveStep.kt', 'StepRunner.kt', 'RequestApprovalLease.kt', 'payment/PaymentHandover.kt',
             'payment/PaymentProvenance.kt', 'payment/PendingGatewayNotices.kt',
-            '**/PaymentLinksCheck.kt')
+            'approval/**', '**/PaymentLinksCheck.kt')
     }
 }
+
+// These shared runner sources use the rule types already present in the host-test classpath.
+configurations.paymentTestImplementation.extendsFrom(configurations.recipeTestImplementation)
 
 dependencies {
     recipeTestImplementation project(':rules')

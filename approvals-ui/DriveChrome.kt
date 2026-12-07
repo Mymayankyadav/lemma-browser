@@ -39,6 +39,8 @@ import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.approval.PasskeyChoice
+import org.lemma.browser.agent.approval.PasskeyPrompt
 import org.lemma.browser.agent.payment.PaymentPrompt
 import org.lemma.browser.core.R
 import java.util.concurrent.CompletableFuture
@@ -88,6 +90,8 @@ class DriveChrome(
 
     private var setup: Setup? = null
     private var state = DriveState(DriveMode.STOPPED)
+    private var passkey: PasskeyPrompt? = null
+    private var passkeySheet: PasskeySheet? = null
     private var paymentPrompt: PaymentPrompt? = null
     private var retryPayment: () -> Unit = {}
     private var client = "Claude"
@@ -173,18 +177,30 @@ class DriveChrome(
     }
 
     fun update(state: DriveState, client: String, task: String, expiresAt: Long) =
-        update(state, client, task, expiresAt, null)
+        update(state, client, task, expiresAt, state.passkeyApproval, null, {})
+
+    fun update(state: DriveState, client: String, task: String, expiresAt: Long, approval: PasskeyPrompt?) =
+        update(state, client, task, expiresAt, approval, null, {})
 
     internal fun update(
         state: DriveState, client: String, task: String, expiresAt: Long, payment: PaymentPrompt?, retry: () -> Unit = {},
+    ) = update(state, client, task, expiresAt, state.passkeyApproval, payment, retry)
+
+    private fun update(
+        state: DriveState, client: String, task: String, expiresAt: Long, approval: PasskeyPrompt?,
+        payment: PaymentPrompt?, retry: () -> Unit,
     ) {
+        require(approval == null || state.mode == DriveMode.WAITING_FOR_YOU && state.approval == null)
+        val retired = passkey?.takeIf { it !== approval }
         this.state = state
+        this.passkey = approval
         this.paymentPrompt = payment
         this.retryPayment = retry
         this.client = client
         this.task = task
         this.sessionEnd = expiresAt
         if (state.mode != DriveMode.STOPPED && expiresAt > 0) setup = null
+        retired?.cancel()
         render()
     }
 
@@ -196,6 +212,10 @@ class DriveChrome(
 
     /** Call from the activity's Back handler while a native sheet is displayed. */
     fun dismissSheet(): Boolean {
+        passkey?.let {
+            it.choose(PasskeyChoice.BLOCK)
+            return true
+        }
         val approval = state.approval
         if (approval != null) {
             decide(approval.id, ApprovalChoice.BLOCK)
@@ -236,12 +256,15 @@ class DriveChrome(
     }
 
     override fun onDetachedFromWindow() {
+        val retired = passkey
+        passkey = null
         ticker?.close()
         toastTimer?.close()
         toastLayer.removeAllViews()
         clearSheet()
         rev++
         super.onDetachedFromWindow()
+        retired?.cancel()
     }
 
     private fun render() {
@@ -274,7 +297,23 @@ class DriveChrome(
         }
         val approval = state.approval
         if (approval == null) shownApprovalId = null
+        val passkey = this.passkey
         when {
+            passkey != null -> {
+                fun stillVisible() = this.passkey === passkey && rev == version && isAttachedToWindow &&
+                    isShown && windowVisibility == VISIBLE
+                val built = createPasskeySheet(passkey, client, task) { choice ->
+                    if (stillVisible()) passkey.choose(choice)
+                }
+                val header = approvalHeader("$client paused before this step") { if (stillVisible()) stop() }
+                passkeySheet = built
+                modal(built.content, built.title, header) {
+                    if (stillVisible() && passkey.markPresented()) {
+                        ticker?.close()
+                        tick(version)
+                    }
+                }
+            }
             approval != null -> renderApproval(approval, version)
             setup != null -> {
                 val current = checkNotNull(setup)
@@ -288,7 +327,7 @@ class DriveChrome(
                 modal(panel.view, "Let $client drive")
             }
         }
-        if (visible && ticker == null) tick(version)
+        if ((visible || passkey != null) && ticker == null) tick(version)
     }
 
     private fun showPaymentBand(payment: PaymentPrompt) {
@@ -454,7 +493,8 @@ class DriveChrome(
         val first = shownApprovalId != approval.id
         shownApprovalId = approval.id
         val content = stack().apply { setPadding(dp(16), 0, dp(16), dp(20)) }
-        modal(content, "Approve a step", approvalHeader(version))
+        val header = approvalHeader("$client wants to") { if (rev == version) stop() }
+        modal(content, "Approve a step", header)
         if (first && approval.target?.requestMethod == null) {
             showApproval(approval, version, content)
             return
@@ -477,15 +517,13 @@ class DriveChrome(
         }
     }
 
-    private fun approvalHeader(version: Long): LinearLayout = panel().apply {
+    private fun approvalHeader(caption: String, stopAction: () -> Unit): LinearLayout = panel().apply {
         setPadding(paddingLeft, paddingTop, paddingRight, 0)
         addView(horizontal().apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(label("$client wants to", LemmaTokens.Type.caption, palette.trustAi, bold = true),
+            addView(label(caption, LemmaTokens.Type.caption, palette.trustAi, bold = true),
                 LinearLayout.LayoutParams(0, WRAP, 1f))
-            addView(button("Stop", "Stop $client's drive session", danger = true) {
-                if (rev == version) stop()
-            }.apply {
+            addView(button("Stop", "Stop $client's drive session", danger = true, press = stopAction).apply {
                 setOnTouchListener { view, event ->
                     if (event.actionMasked == MotionEvent.ACTION_DOWN) view.performClick()
                     true
@@ -590,6 +628,7 @@ class DriveChrome(
         } else listOf("$client is paused", task).filter(String::isNotBlank).joinToString(" · ")
         val approval = state.approval
         val enableAt = approval?.shownAt?.plus(StepRunner.APPROVAL_TAP_GUARD_MS)
+        passkeySheet?.tick()
         if (approval != null) {
             val seconds = ((approval.expiresAt - now + 999L) / 1_000L).coerceAtLeast(0)
             approvalClock?.text = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
@@ -604,7 +643,7 @@ class DriveChrome(
         if (tracking && isAttachedToWindow) refreshHighlight(version)
         val interval = when {
             enableAt != null && now < enableAt -> minOf(100L, enableAt - now)
-            approval != null || tracking -> 100L
+            approval != null || passkeySheet != null || tracking -> 100L
             else -> 1_000L
         }
         if (isAttachedToWindow) ticker = scheduler.after(interval) {
@@ -612,13 +651,23 @@ class DriveChrome(
         }
     }
 
-    private fun modal(content: LinearLayout, title: String, header: View? = null) {
+    private fun modal(content: LinearLayout, title: String, header: View? = null, onPresented: (() -> Unit)? = null) {
         val overlay = FrameLayout(context).apply {
             setBackgroundColor((LemmaTokens.warmGraphite.surfaceSunken.toInt() and 0x00ffffff) or 0x66000000)
             isClickable = true
             if (Build.VERSION.SDK_INT >= 28) accessibilityPaneTitle = title
         }
         val panel = object : LinearLayout(context) {
+            private var onFirstDraw = onPresented
+
+            override fun dispatchDraw(canvas: Canvas) {
+                super.dispatchDraw(canvas)
+                val notify = onFirstDraw ?: return
+                if (!isAttachedToWindow || !isShown || windowVisibility != VISIBLE || width == 0 || height == 0) return
+                onFirstDraw = null
+                notify()
+            }
+
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val height = MeasureSpec.getSize(heightMeasureSpec)
                 super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec((height * 0.88f).toInt(), MeasureSpec.AT_MOST))
@@ -648,6 +697,7 @@ class DriveChrome(
         }
         sheet?.let(::removeView)
         sheet = null
+        passkeySheet = null
         approvalClock = null
         approvalRing = null
         blockChoice = null

@@ -4,6 +4,7 @@ package org.lemma.browser.sample
 import org.junit.Assert.*
 import org.junit.Test
 import org.lemma.browser.agent.*
+import org.lemma.browser.core.PasskeyReleaseFixture
 import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.CompletableFuture
@@ -715,6 +716,8 @@ class StepRunnerTest {
                 .get(1, TimeUnit.SECONDS))
             assertTrue(states.none { it.approval != null })
         }
+        val requestId = "ordinary-fixture-request"
+        assertTrue(PasskeyReleaseFixture.bind(lease, requestId))
         val held = lease.hold("t1", "POST", destination, fields, cropProof = proof).toCompletableFuture()
         val approval = checkNotNull(runner.state.approval)
         assertEquals("Search catalogue", approval.target?.name)
@@ -723,6 +726,9 @@ class StepRunnerTest {
         clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS)
         assertTrue(runner.decide(approval.id, ApprovalChoice.ALLOW_ONCE))
         assertTrue(held.get(1, TimeUnit.SECONDS))
+        assertTrue(PasskeyReleaseFixture.wasAuthorized(lease))
+        assertNull(PasskeyReleaseFixture.authorize(lease, requestId, false, proof))
+        assertTrue(lease.recordReleaseSource(false))
         assertTrue(states.drop(statesBeforeDecision).all { it.activeTarget == null })
         assertFalse(result.isDone)
         receipt.complete(true)

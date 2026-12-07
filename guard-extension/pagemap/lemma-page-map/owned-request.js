@@ -45,6 +45,7 @@ function installOwnedRequestHold(api) {
   }
 
   function reject(request) {
+    takePendingRelease(request);
     request.session.pending.delete(request);
     request.retired = true;
     request.decide?.(cancel);
@@ -150,7 +151,7 @@ function installOwnedRequestHold(api) {
     }
   }
 
-  async function release(request) {
+  async function release(request, confirmRelease) {
     const { session } = request;
     request.releaseChecking = true;
     try {
@@ -161,18 +162,50 @@ function installOwnedRequestHold(api) {
         close(session);
         return;
       }
+      if (confirmRelease) {
+        const reportedAt = performance.now();
+        const timer = setTimeout(() => close(session), screening.expiresAt - Date.now());
+        request.pendingRelease = { expiresAt: screening.expiresAt, reportedAt, timer };
+      }
       post(session, { type: 'release-screened', requestId: request.id,
         sourceVisible: request.sourceVisible && screening.sourceVisible, cropProof: screening.cropProof });
-      if (!stillHeld(request) || Date.now() >= screening.expiresAt) {
-        close(session);
-        return;
-      }
-      request.released = true;
-      request.decide({ cancel: false });
-      clearScreening(session);
+      if (!confirmRelease) unblock(request, screening.expiresAt);
     } catch {
       if (!session.retiring) close(session);
     }
+  }
+
+  function takePendingRelease(request) {
+    const pending = request.pendingRelease;
+    if (pending) {
+      request.pendingRelease = null;
+      clearTimeout(pending.timer);
+    }
+    return pending;
+  }
+
+  function acceptReleaseGrant(request, grant) {
+    const pending = takePendingRelease(request);
+    if (!pending) return;
+    // Counting from the screening report also covers time the grant spent in transit.
+    if (grant.allow !== true || !Number.isSafeInteger(grant.expiresAtMs) ||
+        !Number.isSafeInteger(grant.remainingMs) || grant.remainingMs <= 0 || grant.remainingMs > 60_000 ||
+        performance.now() - pending.reportedAt >= grant.remainingMs) {
+      close(request.session);
+      return;
+    }
+    unblock(request, Math.min(pending.expiresAt, grant.expiresAtMs));
+  }
+
+  function unblock(request, expiresAt) {
+    const { session } = request;
+    if (!stillHeld(request) || Date.now() >= expiresAt) {
+      close(session);
+      return;
+    }
+    request.released = true;
+    request.decide({ cancel: false });
+    clearScreening(session);
   }
 
   async function refreshApproval(request, check) {
@@ -240,7 +273,10 @@ function installOwnedRequestHold(api) {
         } else if (reply?.type === 'decision' && session.request?.decide && reply.requestId === session.request.id) {
           const request = session.request;
           if (reply.allow !== true || request.containsCredentials !== false) close(session);
-          else if (!request.releaseChecking && !request.released) void release(request);
+          else if (!request.releaseChecking && !request.released) void release(request, reply.confirmRelease === true);
+        } else if (reply?.type === 'release-authorized' && session.request && reply.requestId === session.request.id &&
+            reply.token === session.token) {
+          acceptReleaseGrant(session.request, reply);
         } else if (reply?.type === 'redirect-decision' && session.request && reply.requestId === session.request.id) {
           const followUp = session.request.followUp;
           if (!followUp || followUp.hop !== reply.hop || followUp.allowed !== undefined) return;
@@ -417,6 +453,7 @@ function installOwnedRequestHold(api) {
     candidates.delete(request.id);
     session.pending.delete(request);
     if (request.retired || session.request !== request) return;
+    if (request.pendingRelease) reject(request);
     const sent = completed && original && hasHttpResponse(details);
     if (session.retiring) {
       completeRetirement(request, sent);

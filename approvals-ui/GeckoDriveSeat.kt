@@ -30,6 +30,7 @@ import org.lemma.browser.agent.StepPermission
 import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.approval.ApprovalAuthority
 import org.lemma.browser.agent.payment.DrivePaymentBoundary
 import org.lemma.browser.agent.payment.PaymentHandover
 import org.lemma.browser.agent.payment.PaymentLink
@@ -81,6 +82,7 @@ class GeckoDriveSeat(
     allowsUri: (URI) -> Boolean,
     receiveDownload: (WebResponse) -> Boolean,
     onTabSession: (String, GeckoSession) -> Unit,
+    approvalAuthority: ApprovalAuthority?,
     private val onStop: () -> Unit,
     paymentHandover: PaymentHandover?,
 ) : AutoCloseable {
@@ -89,15 +91,35 @@ class GeckoDriveSeat(
         policy: DriveRulePolicy, guard: DriveGuard, audit: DriveAudit, allowsUri: (URI) -> Boolean,
         receiveDownload: (WebResponse) -> Boolean, onTabSession: (String, GeckoSession) -> Unit, onStop: () -> Unit,
     ) : this(activity, runtime, extension, initialPage, theme, policy, guard, audit, allowsUri, receiveDownload,
-        onTabSession, onStop, null)
+        onTabSession, null, onStop, null)
+
+    constructor(
+        activity: Activity, runtime: GeckoRuntime, extension: WebExtension, initialPage: URI, theme: LemmaColors,
+        policy: DriveRulePolicy, guard: DriveGuard, audit: DriveAudit, allowsUri: (URI) -> Boolean,
+        receiveDownload: (WebResponse) -> Boolean, onTabSession: (String, GeckoSession) -> Unit,
+        approvalAuthority: ApprovalAuthority?, onStop: () -> Unit,
+    ) : this(activity, runtime, extension, initialPage, theme, policy, guard, audit, allowsUri, receiveDownload,
+        onTabSession, approvalAuthority, onStop, null)
+
+    constructor(
+        activity: Activity, runtime: GeckoRuntime, extension: WebExtension, initialPage: URI, theme: LemmaColors,
+        policy: DriveRulePolicy, guard: DriveGuard, audit: DriveAudit, allowsUri: (URI) -> Boolean,
+        receiveDownload: (WebResponse) -> Boolean, onTabSession: (String, GeckoSession) -> Unit,
+        onStop: () -> Unit, paymentHandover: PaymentHandover?,
+    ) : this(activity, runtime, extension, initialPage, theme, policy, guard, audit, allowsUri, receiveDownload,
+        onTabSession, null, onStop, paymentHandover)
 
     private val scheduler = AndroidDriveScheduler()
     private val gecko = DriveGeckoView(activity)
     private lateinit var runner: StepRunner
-    private val lifecycle = DriveLifecycle(activity, gecko) { reason ->
-        if (reason in setOf(PauseReason.LEFT, PauseReason.LOCKED, PauseReason.PICTURE_IN_PICTURE)) payment?.revokeTouch()
-        if (::runner.isInitialized) runner.pause(reason)
-    }
+    private val lifecycle = DriveLifecycle(activity, gecko,
+        passkeyApproval = { if (::runner.isInitialized) runner.state.passkeyApproval else null },
+        onBrowserAvailable = { if (::runner.isInitialized) runner.onBrowserAvailable() },
+        pause = { reason ->
+            if (reason in setOf(PauseReason.LEFT, PauseReason.LOCKED, PauseReason.PICTURE_IN_PICTURE)) payment?.revokeTouch()
+            if (::runner.isInitialized) runner.pause(reason)
+        },
+    ).apply { onWindowExit = { payment?.revokeTouch() } }
     private var payment: DrivePaymentBoundary? = null
     private var paymentWatch: AutoCloseable? = null
     private val paymentAudit = PaymentStepAudit()
@@ -155,7 +177,8 @@ class GeckoDriveSeat(
                 event.copy(outcome = StepOutcome.YOUR_TURN)
             } else event)
         }
-        runner = StepRunner(checked, stepPolicy, guard, stepAudit, scheduler, ::display, { view.showBlocked() })
+        runner = StepRunner(checked, stepPolicy, guard, stepAudit, scheduler, ::display, { view.showBlocked() },
+            approvalAuthority = approvalAuthority)
         if (paymentHandover == null) {
             view.setBrowserView(gecko)
             browser.openOwnerPage(initialPage)

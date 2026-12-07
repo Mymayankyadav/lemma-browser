@@ -152,7 +152,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                     if (id.length !in 1..128 || requestId != null || url == null || fields == null || sourceVisible == null ||
                         cropProof == null || !lease.matchesPreviewCrop(cropProof) ||
                         (message.has("queryFields") && maskedQuery == null) ||
-                        !runCatching { allowsUri(url) }.getOrDefault(false)
+                        !runCatching { allowsUri(url) }.getOrDefault(false) || !lease.bindReleaseScreening(id)
                     ) {
                         lease.cancel()
                         return
@@ -162,7 +162,9 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                     val displayAddress = uri(url.toASCIIString().substringBefore('?').substringBefore('#').take(240))
                     lease.hold(context.tabId, message.optString("method"), url, fields, maskedQuery, displayAddress, sourceVisible, cropProof)
                         .whenComplete { allow, _ ->
-                            post(JSONObject().put("type", "decision").put("requestId", id).put("allow", allow == true))
+                            val decision = JSONObject().put("type", "decision").put("requestId", id).put("allow", allow == true)
+                            if (allow == true && lease.needsReleaseConfirmation()) decision.put("confirmRelease", true)
+                            post(decision)
                             if (allow != true) lease.cancel()
                         }
                 }
@@ -174,12 +176,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                         lease.matchesPreviewCrop(proof) && lease.hasPendingPreview())
                 }
                 "release-screened" -> {
-                    if (requestId == null || id != requestId) return
-                    val sourceVisible = message.opt("sourceVisible") as? Boolean
-                    val cropProof = message.opt("cropProof") as? String
-                    if (sourceVisible != null && cropProof != null && lease.matchesPreviewCrop(cropProof) &&
-                        lease.recordReleaseSource(sourceVisible)
-                    ) releaseScreened = true
+                    if (id == requestId) receiveReleaseScreening(id, message)
                 }
                 "delivered" -> {
                     if (requestId != null && id == requestId) receiveReceipt(true)
@@ -208,6 +205,26 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                     }
                 }
             }
+        }
+
+        private fun receiveReleaseScreening(id: String, message: JSONObject) {
+            val sourceVisible = message.opt("sourceVisible") as? Boolean
+            val cropProof = message.opt("cropProof") as? String
+            if (lease.needsReleaseConfirmation()) {
+                if (releaseScreened) return
+                val grant = if (sourceVisible != null && cropProof != null) {
+                    lease.authorizeScreenedRelease(id, sourceVisible, cropProof)
+                } else null
+                if (grant == null) {
+                    lease.cancel()
+                    return
+                }
+                releaseScreened = true
+                post(JSONObject().put("type", "release-authorized").put("requestId", id).put("token", token)
+                    .put("allow", true).put("expiresAtMs", grant.expiresAtMs).put("remainingMs", grant.remainingMs))
+            } else if (sourceVisible != null && cropProof != null && lease.matchesPreviewCrop(cropProof) &&
+                lease.recordReleaseSource(sourceVisible)
+            ) releaseScreened = true
         }
 
         private fun receiveReceipt(sent: Boolean) {
