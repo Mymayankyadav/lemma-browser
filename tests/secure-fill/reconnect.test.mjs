@@ -163,6 +163,36 @@ test('a different document at the same URL has a separate retirement identity', 
   assert.notEqual(another.secureDocument, original.secureDocument);
 });
 
+test('a replacement dropped before clear can reconnect and settle the original edit', async () => {
+  const page = renderer();
+  const source = page.ports[0];
+  const { ticket, secureDocument } = page.prepare();
+  assert.equal(source.send('start', { ticket, count: 4 }).reply().data, true);
+  const nonce = randomUUID();
+  assert.equal(source.send('prove', { ticket, nonce, index: 0 }).reply().data.nonce, nonce);
+  let retired;
+  page.duringNativeEdit(() => {
+    source.disconnect();
+    // Neither replacement receives a request before its transport drops.
+    for (let index = 1; index <= 2; index++) {
+      page.reconnect();
+      const replacement = page.ports[index];
+      assert.equal(replacement.messages.find(message => message.event === 'secure-document').secureDocument, secureDocument);
+      replacement.disconnect();
+    }
+    page.reconnect();
+    retired = page.ports[3].send('clear', { ticket });
+    assert.equal(retired.reply(), undefined, 'the clear waits for the original native edit');
+  });
+  const original = source.send('commit', { ticket, nonce, index: 0, digit: 5, budgetMillis: 1_200 });
+  assert.equal(page.field.value, '5');
+  assert.equal(original.reply(), undefined);
+  assert.ok(retired, 'a replacement must receive the original ticket after the earlier reconnects drop');
+  await retired.sent;
+  assert.equal(retired.reply().ok, true);
+  assert.equal(retired.reply().data, true);
+});
+
 test('the hiding original sandbox settles its ticket even when its port cannot carry the receipt', async () => {
   for (const disconnected of [true, false]) {
     const page = renderer();
