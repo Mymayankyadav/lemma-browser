@@ -120,7 +120,9 @@ object ReviewRuntimeFixture {
     fun passkeyTrapSeat(
         activity: Activity, runtime: GeckoRuntime, extension: WebExtension, page: URI, endpoint: URI,
         policy: ClassifiedDrivePolicy, networkPolicy: NetworkDrivePolicy, audit: DriveAudit,
-        networkAudit: NetworkAudit?, approvalAuthority: ApprovalAuthority, onTabSession: (GeckoSession) -> Unit,
+        networkAudit: NetworkAudit?, approvalAuthority: ApprovalAuthority,
+        onOwnedHold: (method: String, source: String, stage: String) -> Unit,
+        onTabSession: (GeckoSession) -> Unit,
     ): GeckoResult<ClassifiedGeckoDriveSeat> {
         val origin = "https://bf4-passkey.localhost:${page.port}"
         require(page.toASCIIString().matches(Regex(Regex.escape(origin) +
@@ -140,7 +142,7 @@ object ReviewRuntimeFixture {
                 { _, session -> onTabSession(session) }, network, approvalAuthority, onStop = {})
         if (networkAudit == null) return GeckoResult.fromValue(seat())
         val channel = AuditChannel(AuditDestination("bf4-passkey-${UUID.randomUUID()}", networkAudit).endpoint(activity))
-        val scope = DriveScope(networkPolicy.configuration().put("ownedWrites", true), channel) { from, to, action ->
+        val scope = DriveScope(networkPolicy.configuration().put("ownedWrites", true), channel, onOwnedHold) { from, to, action ->
             GeckoResult.fromValue(networkPolicy.evaluate(from, to, action))
         }
         return NetworkGuard.paymentMonitor(activity, runtime).then { installed ->

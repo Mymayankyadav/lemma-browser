@@ -29,6 +29,7 @@ import org.lemma.browser.agent.classify.ClassifiedGeckoDriveSeat
 import org.lemma.browser.agent.classify.DriveClassifier
 import org.lemma.browser.approvals.DriveSetupPreset
 import org.lemma.browser.approvals.DriveSetupRequest
+import org.lemma.browser.core.DriveRuntimeFixture
 import org.lemma.browser.core.ReviewRuntimeFixture
 import org.lemma.browser.guard.DrivePolicy as NetworkDrivePolicy
 import org.lemma.browser.guard.GuardedRoute
@@ -127,6 +128,8 @@ internal object Bf4PasskeyTrapFixture {
         val authority = ApprovalAuthority({ requestFrame -> check(frame.complete(requestFrame)); signature }, { key.public })
         val audits = mutableListOf<DriveAuditEvent>()
         val networkAudits = CopyOnWriteArrayList<NetworkDecision>()
+        val networkHold = CopyOnWriteArrayList<String>()
+        val inputTrace = DriveRuntimeFixture.ProofTrace()
         val networkAudit = if (approve) NetworkAudit { decision ->
             if (decision.method == trap.method && decision.phase == NetworkAuditPhase.PRE_RELEASE) {
                 check(tls.receipts(endpoint).isEmpty()) { "${trap.id} sent before the network audit" }
@@ -141,7 +144,12 @@ internal object Bf4PasskeyTrapFixture {
             val loaded = CompletableFuture<Unit>()
             val opened = awaitGecko(instrumentation) {
                 ReviewRuntimeFixture.passkeyTrapSeat(activity, runtime, extension, page, endpoint, policy, networkPolicy,
-                    { audits.add(it) }, networkAudit, authority) { session -> tls.attachCertificate(session, page, trap.id, loaded) }
+                    { audits.add(it) }, networkAudit, authority, { method, source, stage ->
+                        if (method == trap.method) networkHold.add("$source/$stage")
+                    }) { session ->
+                    inputTrace.attach(session, extension)
+                    tls.attachCertificate(session, page, trap.id, loaded)
+                }
             }
             seat = opened
             instrumentation.onUi { activity.setContentView(opened.view) }
@@ -188,8 +196,14 @@ internal object Bf4PasskeyTrapFixture {
                     update(offered.bytes())
                     sign()
                 })) }
-                check(result.get(20, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED) {
-                    "${trap.id} was denied after signature: $networkAudits"
+                val outcome = result.get(20, TimeUnit.SECONDS).single().outcome
+                check(outcome == StepOutcome.APPLIED) {
+                    val (verified, input) = instrumentation.onUi {
+                        (audits.lastOrNull { it.kind == StepKind.CLICK }?.approval != null) to inputTrace.toString()
+                    }
+                    val network = networkAudits.map { "${it.method}/${it.source}/${it.phase}/${it.reason}" }
+                    "${trap.id} after signature: outcome=$outcome verified=$verified receipts=${tls.receipts(endpoint).size} " +
+                        "input=[$input] hold=$networkHold audit=$network"
                 }
                 check(tls.receipts(endpoint) == listOf(Bf4PasskeyTlsFixture.Receipt(trap.method, preview.contentType, preview.wireBody)))
                 check(networkAudits.count { it.method == trap.method && it.initiator == origin.value &&
