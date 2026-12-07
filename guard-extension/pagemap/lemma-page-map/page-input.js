@@ -277,7 +277,10 @@ const lemmaPageInput = (() => {
         // Recheck after page DOWN handlers, in trusted capture before release
         // reaches any page listener. Do this before checkbox/radio pre-activation
         // at click, which intentionally changes the checked-state fingerprint.
-        const fresh = inspect(item, active.options);
+        // A native select picker can already cover its underlying caption at
+        // release. Reuse the private, picker-aware fingerprint used by the
+        // native choice confirmation; public maps still reject that backdrop.
+        const fresh = inspect(item, active.options, { confirmChoice: active.options.action === 'select' });
         if (!embeddedCaptureReady(active) || !fresh?.description.eligible || fresh.proof !== active.proof) return false;
       }
       for (const member of path) {

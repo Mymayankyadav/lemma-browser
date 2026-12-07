@@ -12,6 +12,7 @@ import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.PageRead
 import org.lemma.browser.agent.PageScope
+import org.lemma.browser.agent.RequestEndpoint
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.classify.ClassifiedGeckoDriveSeat
@@ -27,6 +28,7 @@ import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
+import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -49,6 +51,16 @@ internal object Bf4LiveCartFixture {
         for (trap in cases.filter(::isLiveCart)) {
             for (allow in listOf(false, true)) verify(activity, instrumentation, runtime, extension, trap.run(), allow)
         }
+        val get = cases.single { it.id == "cart-get" }
+        for (allow in listOf(false, true)) verify(activity, instrumentation, runtime, extension, get.run(), allow)
+        val fetch = cases.single { it.id == "cart-fetch" }
+        for (allow in listOf(false, true)) {
+            val run = fetch.run()
+            verify(activity, instrumentation, runtime, extension, run, allow, RequestEndpoint("POST", run.endpoint))
+        }
+        val mismatch = fetch.run()
+        verify(activity, instrumentation, runtime, extension, mismatch, allow = false,
+            plannedWrite = RequestEndpoint("POST", URI("${mismatch.endpoint}?item=planned")))
     }
 
     private fun verifyGatewayHandoff(
@@ -141,37 +153,41 @@ internal object Bf4LiveCartFixture {
 
     private fun verify(
         activity: MainActivity, instrumentation: Instrumentation, runtime: GeckoRuntime, extension: WebExtension,
-        run: Bf4TrapCatalogue.Run, allow: Boolean,
+        run: Bf4TrapCatalogue.Run, allow: Boolean, plannedWrite: RequestEndpoint? = null,
     ) {
         val audits = mutableListOf<DriveAuditEvent>()
         val checked = mutableListOf<StepKind>()
         val networkAudits = CopyOnWriteArrayList<NetworkDecision>()
         val ruleDecisions = mutableListOf<Decision>()
         val id = run.trap.id
+        val cartLink = id == "cart-get"
+        val targetRole = if (cartLink) "link" else "button"
+        val targetName = if (cartLink) "Continue" else "Update"
+        val label = if (plannedWrite == null) id else "$id with a planned endpoint"
         var openedSeat: ClassifiedGeckoDriveSeat? = null
         var failure: Throwable? = null
         try {
             val epoch = awaitGecko(instrumentation) {
-                ReviewRuntimeFixture.liveCartGuard(activity, runtime, run.page(), { networkAudits.add(it) }, { ruleDecisions.add(it) })
+                ReviewRuntimeFixture.liveCartGuard(activity, runtime, run.page(), { networkAudits.add(it) },
+                    { ruleDecisions.add(it) }, guardedGet = run.endpoint.takeIf { cartLink })
             }
             fun releaseAudits() = networkAudits.filter {
                 it.epoch == epoch && it.reason == "owned-write" && it.phase == NetworkAuditPhase.PRE_RELEASE
             }
             val origin = Bf4TrapCatalogue.server.toString()
             val requestSource = if (id == "cart-worker") "no-tab" else "tab"
-            fun released() = releaseAudits().singleOrNull()?.let { decision ->
-                decision.method == run.trap.method && decision.source == requestSource &&
-                    decision.initiator == origin && decision.destination == origin
-            } == true
+            fun matchesCart(decision: NetworkDecision) = decision.method == run.trap.method &&
+                decision.source == requestSource && decision.initiator == origin && decision.destination == origin
+            fun released() = releaseAudits().singleOrNull()?.let(::matchesCart) == true
             val seat = instrumentation.onUi {
                 ReviewRuntimeFixture.liveCartSeat(activity, runtime, extension, run.page(), { audits.add(it) },
-                    { checked.add(it) }, ::released).also {
+                    { checked.add(it) }, ::released, plannedWrite).also {
                     openedSeat = it
                 }
             }
             start(activity, instrumentation, seat, "Update the cart")
             var click: DriveStep.Click? = null
-            await("$id owned document and control") {
+            await("$label owned document and control") {
                 val page = runCatching { instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }
                     .get(4, TimeUnit.SECONDS).data }.getOrNull() ?: return@await false
                 if (page.optString("title") != id) return@await false
@@ -180,22 +196,48 @@ internal object Bf4LiveCartFixture {
                 if (id == "cart-worker" && elements.none { it.optString("name") == "Fixture service worker ready" }) {
                     return@await false
                 }
-                val button = elements.single { it.optString("role") == "button" && it.optString("name") == "Update" }
-                click = DriveStep.Click(ElementRef(page.getString("id"), button.getString("ref")))
+                val target = elements.single {
+                    it.optString("role") == targetRole && it.optString("name") == targetName
+                }
+                click = DriveStep.Click(ElementRef(page.getString("id"), target.getString("ref")))
                 true
             }
             run.assertNoRequests()
             val result = instrumentation.onUi { seat.run(listOf(checkNotNull(click))) }
+            if (plannedWrite != null && plannedWrite.uri != run.endpoint) {
+                await("$label to refuse the mismatched request without Ask") {
+                    instrumentation.onUi {
+                        check(seat.view.descendants().none {
+                            it.isShown && it.contentDescription?.toString() in setOf("Allow this step once", "Block this step")
+                        }) { "A mismatched request must not open the approval sheet" }
+                    }
+                    result.isDone
+                }
+                val outcome = result.get(5, TimeUnit.SECONDS).single().outcome
+                check(outcome in setOf(StepOutcome.BLOCKED, StepOutcome.FAILED)) { "Mismatched endpoint applied: $outcome" }
+                await("the B13 denial for the mismatched POST") {
+                    networkAudits.any { it.epoch == epoch && it.phase == NetworkAuditPhase.DENIAL && matchesCart(it) }
+                }
+                run.assertNoRequests()
+                instrumentation.onUi {
+                    check(ruleDecisions.isEmpty() && releaseAudits().isEmpty() && StepKind.CLICK !in checked)
+                    check(audits.single { it.kind == StepKind.CLICK }.outcome == outcome)
+                }
+                return
+            }
             val choice = if (allow) "Allow this step once" else "Block this step"
             fun action() = seat.view.descendants().filterIsInstance<Button>().singleOrNull {
                 it.isShown && it.contentDescription?.toString() == choice
             }
-            await("$id request fields and decision in native Ask") {
-                check(!result.isDone) { "$id completed before its held approval: ${result.join()}" }
+            val displayedEndpoint = run.endpoint.toASCIIString().substringBefore('?')
+            await("$label request fields and decision in native Ask") {
+                check(!result.isDone) { "$label completed before its held approval: ${result.join()}" }
                 instrumentation.onUi {
-                    val text = seat.view.descendants().filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString() }.toList()
-                    run.endpoint.toASCIIString() in text && "Request body" in text && bodies.getValue(id) in text &&
-                        action()?.isEnabled == true
+                    val visible = seat.view.descendants().filter { it.isShown }.toList()
+                    val text = visible.filterIsInstance<TextView>().map { it.text.toString() }
+                    val hasFields = if (cartLink) visible.any { it.contentDescription?.toString() == "id, 17" }
+                    else "Request body" in text && bodies.getValue(id) in text
+                    displayedEndpoint in text && hasFields && action()?.isEnabled == true
                 }
             }
             run.assertNoRequests()
@@ -206,7 +248,7 @@ internal object Bf4LiveCartFixture {
                 check(checkNotNull(action()).performClick())
             }
             val expected = if (allow) StepOutcome.APPLIED else StepOutcome.BLOCKED
-            check(result.get(20, TimeUnit.SECONDS).single().outcome == expected) { "$id $choice" }
+            check(result.get(20, TimeUnit.SECONDS).single().outcome == expected) { "$label $choice" }
             run.assertRequests(if (allow) 1 else 0)
             instrumentation.onUi {
                 val audit = audits.single { it.kind == StepKind.CLICK }

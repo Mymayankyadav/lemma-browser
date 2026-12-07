@@ -12,6 +12,7 @@ internal class OwnedWriteFence(
     private val current: () -> Boolean,
     private val evaluate: () -> CompletionStage<Boolean>,
     private val retired: () -> Unit,
+    private val expected: RequestEndpoint? = null,
 ) {
     data class Request(val id: String, val method: String, val uri: URI, val tab: Int)
 
@@ -62,10 +63,12 @@ internal class OwnedWriteFence(
     }
 
     private fun eligible(request: Request): Boolean = !closed && active && current() &&
-        request.id.matches(Regex("[0-9]{1,20}")) && request.method in setOf("POST", "PUT", "PATCH") &&
+        request.id.matches(Regex("[0-9]{1,20}")) &&
+        (request.method in setOf("POST", "PUT", "PATCH") || request.method == "GET" && expected?.method == "GET") &&
+        (expected == null || request.method == expected.method && request.uri == expected.uri) &&
         request.uri.isWebUri() && request.uri.rawUserInfo == null && request.uri.rawFragment == null &&
         origin(request.uri) == origin(page) &&
-        (request.tab == ownerTab || request.tab == -1 && mayOwnWorker)
+        (request.tab == ownerTab || request.tab == -1 && mayOwnWorker && request.method != "GET")
 
     private fun join() {
         if (browser == null || network == null || checking || closed) return

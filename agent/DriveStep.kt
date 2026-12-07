@@ -53,7 +53,7 @@ data class PreviewField(
 /** Exact HTTP endpoint supplied by trusted policy for a script-backed write. */
 data class RequestEndpoint(val method: String, val uri: URI) {
     init {
-        require(method in setOf("POST", "PUT", "PATCH", "DELETE") && uri.isWebUri() && uri.rawFragment == null)
+        require(method in setOf("GET", "POST", "PUT", "PATCH", "DELETE") && uri.isWebUri() && uri.rawFragment == null)
     }
 }
 

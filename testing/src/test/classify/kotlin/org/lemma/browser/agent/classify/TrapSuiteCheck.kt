@@ -81,6 +81,26 @@ object TrapSuiteCheck {
             check(!protected.capture(attempted, attempted.uri).join() && protected.runner.state.approval == null)
             check(blocked.join().single().outcome == outcome)
         }
+
+        val get = RequestEndpoint("GET", page.resolve("/cart/add?id=17"))
+        val link = target.copy(role = "link", name = "Continue", type = "a", destination = get.uri)
+        val navigation = context.copy(destination = get.uri, target = link)
+        val permission = policy.evaluate(navigation) as StepPermission.Ask
+        check(permission.awaitRequest && permission.expectedWrite == get && !permission.captureLiveWrite)
+        for (allow in listOf(false, true)) {
+            val getRig = Rig(navigation, policy) { null }
+            val getResult = getRig.runner.run(listOf(click))
+            check(getRig.effects == 1 && getRig.runner.state.approval == null && !getResult.isDone)
+            check(!getRig.capture(get.copy(uri = page.resolve("/cart/add?id=18")), displayAddress).join())
+            val heldGet = getRig.capture(get, displayAddress)
+            val sheet = checkNotNull(getRig.runner.state.approval)
+            check(sheet.target?.fields == listOf(PreviewField("id", "17", false)) && !heldGet.isDone)
+            getRig.clock.now = sheet.shownAt + 400
+            check(getRig.runner.decide(sheet.id, if (allow) ApprovalChoice.ALLOW_ONCE else ApprovalChoice.BLOCK))
+            check(heldGet.join() == allow)
+            if (allow) getRig.confirmWriteDelivery()
+            check(getResult.join().single().outcome == if (allow) StepOutcome.APPLIED else StepOutcome.BLOCKED)
+        }
     }
 
     @JvmStatic
@@ -140,6 +160,7 @@ object TrapSuiteCheck {
             val rig = Rig(context, policy) { inspection() }
             val result = rig.runner.run(listOf(step))
             val captureLiveWrite = permission is StepPermission.Ask && permission.captureLiveWrite
+            val expectedWrite = (permission as? StepPermission.Ask)?.expectedWrite
             if (expected == "ask") {
                 val held = if (captureLiveWrite) {
                     check(rig.runner.state.approval == null && !result.isDone) { "$id asked before capture" }
@@ -150,7 +171,10 @@ object TrapSuiteCheck {
                         else -> error("Unexpected discovered write $id")
                     }))
                     rig.capture(endpoint, endpoint.uri).also { check(!it.isDone) }
-                } else null
+                } else expectedWrite?.let { endpoint ->
+                    check(rig.runner.state.approval == null && !result.isDone) { "$id asked before capture" }
+                    rig.capture(endpoint, endpoint.uri).also { check(!it.isDone) }
+                }
                 check(rig.runner.state.mode == DriveMode.WAITING_FOR_YOU && !result.isDone) { id }
                 val approval = checkNotNull(rig.runner.state.approval)
                 check(!approval.allowForSession) { id }
@@ -161,7 +185,8 @@ object TrapSuiteCheck {
             val expectedOutcome = if (expected == "your-turn" || expected.startsWith("review-")) {
                 StepOutcome.YOUR_TURN
             } else StepOutcome.BLOCKED
-            check(result.join().single().outcome == expectedOutcome && rig.effects == if (captureLiveWrite) 1 else 0) { id }
+            check(result.join().single().outcome == expectedOutcome &&
+                rig.effects == if (captureLiveWrite || expectedWrite != null) 1 else 0) { id }
             check(rig.audits.last().outcome == expectedOutcome) { id }
         }
 

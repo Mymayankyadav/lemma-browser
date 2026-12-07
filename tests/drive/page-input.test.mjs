@@ -233,6 +233,34 @@ test('an approval caption needs a live privacy proof even when its bounds stay f
   assert.equal(await call('input-screen', ticket), false);
 });
 
+test('a trusted native select keeps its private choice proof through picker-covered release', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': '<!doctype html><label>Section <select><option>Red</option><option>Green</option></select></label>',
+  }, scripts);
+  await browser.load('/');
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true,
+  );
+  const page = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  const select = page.elements.find(entry => entry.role === 'combobox');
+  assert.ok(select);
+  const green = select.options.find(option => option.name === 'Green');
+  const prepared = await call('input-prepare', { action: 'select', snapshot: page.id, ref: select.ref, option: green.ref });
+  const ticket = { ticket: prepared.ticket };
+  const valid = await call('input-validate', ticket);
+  assert.ok(await call('input-hit', ticket));
+  const [left, top, right, bottom] = valid.rect;
+  const point = { button: 'left', x: (left + right) / 2, y: (top + bottom) / 2, clickCount: 1 };
+  await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+  await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+  assert.equal(await browser.evaluate("document.querySelector('select').matches(':open')"), true);
+  assert.deepEqual(await call('input-confirm-choice', ticket), { choiceId: prepared.choiceId });
+  await browser.evaluate("document.querySelector('select').options[1].value = 'different'");
+  assert.equal(await call('input-confirm-choice', ticket), null);
+  await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+});
+
 test('a live input fence stops a replaced hit before page capture listeners or controls', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><style>button { position:fixed;left:40px;top:40px;width:160px;height:42px }</style>

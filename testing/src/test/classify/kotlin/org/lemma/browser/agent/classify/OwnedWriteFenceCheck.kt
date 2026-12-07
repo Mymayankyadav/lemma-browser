@@ -2,6 +2,7 @@
 package org.lemma.browser.agent.classify
 
 import org.lemma.browser.agent.OwnedWriteFence
+import org.lemma.browser.agent.RequestEndpoint
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 
@@ -10,6 +11,28 @@ internal object OwnedWriteFenceCheck {
     private val request = OwnedWriteFence.Request("42", "POST", page.resolve("/cart/add?item=fixture"), 17)
 
     fun run() {
+        val get = request.copy(method = "GET", uri = page.resolve("/cart/add?id=17"))
+        for (planned in listOf(false, true)) {
+            val endpoint = if (planned) RequestEndpoint("GET", get.uri) else null
+            val fence = OwnedWriteFence(page, false, { true }, { CompletableFuture.completedFuture(true) }, {}, endpoint)
+            check(fence.bind(17) && fence.activate())
+            val network = fence.observe(get, "get")
+            val captured = fence.capture(get, false)
+            if (planned) {
+                check(captured.join() && !network.isDone)
+                val released = fence.release()
+                check(network.join() && !released.isDone)
+                fence.auditCompleted("get", true)
+                check(released.join())
+            } else check(!captured.join() && !network.join())
+        }
+        for (candidate in listOf(get.copy(uri = page.resolve("/cart/add?id=18")),
+            get.copy(method = "POST"), get.copy(tab = -1))) {
+            val fence = OwnedWriteFence(page, true, { true }, { error("A changed planned GET must not reach rules") }, {},
+                RequestEndpoint("GET", get.uri))
+            check(fence.bind(17) && fence.activate())
+            check(!fence.observe(candidate, "get").join())
+        }
         for (worker in listOf(false, true)) for (browserFirst in listOf(false, true)) {
             var checks = 0
             val fence = OwnedWriteFence(page, worker, { true }, { checks++; CompletableFuture.completedFuture(true) }, {})

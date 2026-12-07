@@ -370,8 +370,13 @@ class GeckoDriveBrowser(
         // Gecko does not give a service-worker fetch a tab ID. Admit that channel only when this
         // private context has had one tab, and independently verify the real registration in Gecko.
         val mayOwnWorker = captureLiveWrite && tabSequence == 1
-        val fence = if (captureLiveWrite) NetworkGuard.ownedWrites(runtime, prepared.context.page, mayOwnWorker)
-            ?: return done(null) else null
+        // A planned script endpoint still crosses the full B13 listener. Join
+        // that live channel to its fence while retaining the exact endpoint
+        // checks in RequestApprovalLease. Standalone BF2 holds have no full owner.
+        val fence = if (captureLiveWrite || expected != null) {
+            NetworkGuard.ownedWrites(runtime, prepared.context.page, mayOwnWorker, expected)
+        } else null
+        if (captureLiveWrite && fence == null) return done(null)
         return GeckoRequestGate.arm(extension, prepared.source.mapper, prepared.context, network, allowsUri, expected,
             captureLiveWrite, mayOwnWorker, fence) { from, to ->
             if (!ownsTab()) done(null)

@@ -5,11 +5,41 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { bridge } from '../../testing/guard/test-bridge.mjs';
 
-const source = await readFile(new URL('../../guard-extension/pagemap/lemma-page-map/owned-request.js', import.meta.url), 'utf8');
+const pageMapRoot = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
+const [source, ...contentScripts] = await Promise.all(['owned-request.js', 'privacy.js', 'bridge.js'].map(file =>
+  readFile(new URL(file, pageMapRoot), 'utf8')));
 const page = 'http://127.0.0.1:8765/bf2-approval.html';
 const token = '11111111-1111-4111-8111-111111111111';
 const cropProof = '111-222-333-444';
 const workerScript = new URL('/worker.js', page).href;
+
+function contentFixture() {
+  const document = { readyState: 'loading', documentElement: {}, addEventListener() {},
+    lemmaInputBoundary: { captures: () => true } };
+  const extension = 'fixture-extension';
+  let receive;
+  let credentials = [];
+  // Start with the verified gesture/crop witness. The actual content listener handles every screening phase.
+  runInNewContext(contentScripts.join('\n') + `
+    requestHold = { token: ${JSON.stringify(token)}, page: location.href, document, root: document.documentElement,
+      target: { name: 'Review fixture', snapshot: 'fixture-map' }, clicked: true, expiresAt: Date.now() + 140000,
+      crop: { id: ${JSON.stringify(cropProof)}, verified: true } };
+  `, {
+    URL, clearTimeout, document, location: new URL(page), window: { addEventListener() {} },
+    Node: class { get ownerDocument() { return document; } },
+    Element: class { get openOrClosedShadowRoot() { return null; } },
+    lemmaPageMap: { heldRedactionSecrets: id => id === 'fixture-map' ? credentials : null },
+    browser: { runtime: {
+      id: extension, onMessage: { addListener(handler) { receive = handler; } },
+      connectNative: () => ({ onMessage: { addListener() {} }, onDisconnect: { addListener() {} }, postMessage() {} }),
+    } },
+  });
+  return {
+    screen: message => receive(message, { id: extension }),
+    setCredentials: values => { credentials = values; },
+    replaceRoot: () => { document.documentElement = {}; },
+  };
+}
 
 function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, false]), sourceVisible: true }),
   proveWorker = async () => false, hooks = {}) {
@@ -42,10 +72,11 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
       assert.equal(message.page, page);
       if (message.type === 'lemma-clear-held') {
         cleared.push(message);
-        return undefined;
+        return hooks.screenContent?.(message);
       }
       assert.equal(message.type, 'lemma-mask-held');
       screeningMessages.push(message);
+      if (hooks.screenContent) return hooks.screenContent(message);
       const proof = await screenFields(message.fields, message);
       return proof && { requestId: message.requestId, phase: message.phase, cropProof, ...proof };
     } },
@@ -94,13 +125,33 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
   return { request, arm, dispatch, click, preview, advance, events, sent, port, screeningMessages, releaseReports, cleared };
 }
 
-test('the full B13 listener and live request hold both wait for consent and the pre-release audit', async t => {
-  for (const transport of ['fetch', 'beacon', 'worker']) for (const outcome of ['allow', 'block', 'audit-denied']) {
+for (const transport of ['fetch', 'beacon', 'worker', 'planned fetch', 'planned GET']) {
+  const planned = transport.startsWith('planned ');
+  const get = transport === 'planned GET';
+  const outcomes = get ? ['allow', 'block'] : planned ? ['allow'] :
+    ['allow', 'block', 'audit-denied', 'new-credential', 'replaced-document'];
+  if (transport === 'worker') outcomes.push('changed-worker', 'credential in plaintext');
+  for (const outcome of outcomes) test(`cooperative ${transport} with the real content bridge: ${outcome}`, async t => {
     let heldNetwork;
     let networkDecision;
     let auditReceived = false;
-    const client = fixture(t, undefined, async () => true, {
-      contentType: async id => { assert.equal(id, '42'); return 'text/plain'; },
+    let workerStillOwned = true;
+    const content = contentFixture();
+    const workerProofs = [];
+    const endpoint = new URL(planned ? '/cart/add?variant=planned' : '/cart/add', page).href;
+    const method = get ? 'GET' : 'POST';
+    const credentialsInBody = outcome === 'credential in plaintext';
+    const body = credentialsInBody ? 'OTP: 000001' : 'Synthetic cart update';
+    const client = fixture(t, undefined, async id => {
+      workerProofs.push(id);
+      return workerStillOwned;
+    }, {
+      screenContent: content.screen,
+      contentType: async id => {
+        assert.equal(get, false, 'GET has no request body to identify');
+        assert.equal(id, '42');
+        return 'text/plain';
+      },
       native(message) {
         if (message.type === 'held') {
           assert.ok(heldNetwork, 'B13 must hold the same live request before Ask');
@@ -114,46 +165,124 @@ test('the full B13 listener and live request hold both wait for consent and the 
     const guard = bridge(event => {
       assert.equal(event.type, 'hold-owned');
       assert.equal(event.action, 'form.submit');
+      if (planned && (event.url !== endpoint || event.method !== method)) {
+        return { id: event.id, epoch: event.epoch, decision: 'blocked' };
+      }
       heldNetwork = event;
       return new Promise(resolve => { networkDecision = resolve; });
     }, { audit(message) {
       if (message.allow) {
         assert.equal(message.reason, 'owned-write');
         auditReceived = outcome !== 'audit-denied';
-        client.events.reply({ type: 'network-release', requestId: '42', allow: auditReceived });
       }
       return { id: message.id, epoch: message.epoch, audited: message.allow ? auditReceived : true };
     } });
     t.after(guard.disconnect);
-    await guard.configure('drive', { site: new URL(page).origin, safe: [], guarded: [], gatewayHosts: [], ownedWrites: true });
-    await client.arm(null, page, false, { captureLiveWrite: true, cooperative: true, worker: transport === 'worker' });
+    const guarded = get ? [{ method, url: new URL('/cart/add', page).href, action: 'form.submit' }] : [];
+    await guard.configure('drive', { site: new URL(page).origin, safe: [], guarded, gatewayHosts: [], ownedWrites: true });
+    await client.arm(planned ? method : null, planned ? endpoint : page, false,
+      { captureLiveWrite: !planned, cooperative: true, worker: transport === 'worker' });
     client.dispatch();
     client.click();
-    const details = client.request({ requestId: '42', type: transport === 'beacon' ? 'beacon' : 'xmlhttprequest',
+    const details = client.request({ requestId: '42', type: get ? 'main_frame' : transport === 'beacon' ? 'beacon' : 'xmlhttprequest',
       tabId: transport === 'worker' ? -1 : 17, frameId: transport === 'worker' ? -1 : 0,
-      url: new URL('/cart/add', page).href, timeStamp: client.advance(),
-      requestHeaders: [{ name: 'Content-Type', value: 'text/plain;charset=UTF-8' }],
-      requestBody: { raw: [{ bytes: new TextEncoder().encode('Synthetic cart update').buffer }] } });
+      url: endpoint, method, timeStamp: client.advance(),
+      requestHeaders: get ? [] : [{ name: 'Content-Type', value: 'text/plain;charset=UTF-8' }],
+      requestBody: get ? undefined : { raw: [{ bytes: new TextEncoder().encode(body).buffer }] } });
+    if (planned) {
+      const mismatches = [
+        { ...details, requestId: '43', url: new URL('/cart/add?variant=changed', page).href },
+        { ...details, requestId: '44', method: 'PUT' },
+      ];
+      for (const unexpected of mismatches) {
+        assert.deepEqual(client.events.before(unexpected), { cancel: true });
+        assert.deepEqual(await guard.request(unexpected), { cancel: true });
+      }
+      assert.deepEqual(client.screeningMessages, [], 'A changed plan cannot reach a preview');
+    } else if (outcome === 'allow') {
+      assert.deepEqual(await client.events.before({ ...details, requestId: '45', method: 'GET', type: 'main_frame' }),
+        { cancel: true }, 'Discovery cannot capture a GET');
+    }
     const network = guard.request(details);
     const capture = client.events.before(details);
+    assert.equal(typeof capture?.then, 'function', 'The owned listener must hold at onBeforeRequest');
     let released = false;
     void capture.then(() => { released = true; });
     const offer = await client.preview();
     assert.equal(offer.type, 'held');
     assert.equal(offer.worker, transport === 'worker');
+    if (get) {
+      assert.equal(offer.method, 'GET');
+      assert.equal(offer.url, endpoint);
+      assert.deepEqual(offer.fields, []);
+      assert.deepEqual(client.screeningMessages[0].fields, [['variant', 'planned', 'form']]);
+    }
     assert.equal(released, false);
     assert.equal(auditReceived, false);
+    if (credentialsInBody) {
+      assert.deepEqual(offer.fields, [['Request body', '••••', 'form', true]]);
+      client.events.reply({ type: 'decision', requestId: '42', allow: true });
+      networkDecision({ id: heldNetwork.id, epoch: heldNetwork.epoch, decision: 'blocked' });
+      assert.deepEqual(await network, { cancel: true });
+      assert.deepEqual(await capture, { cancel: true });
+      assert.deepEqual(client.releaseReports, []);
+      return;
+    }
     client.events.reply({ type: 'decision', requestId: '42', allow: outcome !== 'block' });
     if (outcome === 'block') networkDecision({ id: heldNetwork.id, epoch: heldNetwork.epoch, decision: 'blocked' });
-    const expected = { cancel: outcome !== 'allow' };
-    assert.deepEqual(await network, expected);
-    assert.deepEqual(await capture, expected);
+    assert.deepEqual(await network, { cancel: ['block', 'audit-denied'].includes(outcome) });
+    if (outcome !== 'block') {
+      assert.equal(released, false, 'B12 must hold until it receives the B13 audit result');
+      if (outcome === 'new-credential') content.setCredentials(['Synthetic cart update']);
+      if (outcome === 'replaced-document') content.replaceRoot();
+      if (outcome === 'changed-worker') workerStillOwned = false;
+      client.events.reply({ type: 'network-release', requestId: '42', allow: auditReceived });
+    }
+    assert.deepEqual(await capture, { cancel: outcome !== 'allow' });
     if (outcome === 'allow') {
       assert.equal(auditReceived, true);
+      assert.deepEqual(client.screeningMessages.map(message => message.phase), ['preview', 'release', 'final-release']);
       assert.equal(client.events.headers(details), undefined);
       assert.deepEqual(client.events.headers(details), { cancel: true }, 'Final headers consume the approved channel once');
     }
-  }
+    if (['new-credential', 'replaced-document', 'changed-worker'].includes(outcome)) {
+      assert.equal(auditReceived, true);
+      assert.equal(client.screeningMessages.at(-1).phase, 'final-release');
+      assert.deepEqual(client.events.headers(details), { cancel: true });
+    }
+    if (outcome === 'changed-worker') assert.deepEqual(workerProofs, ['42', '42', '42']);
+  });
+}
+
+test('the content bridge consumes one exact cooperative release sequence', async () => {
+  const content = contentFixture();
+  const base = { type: 'lemma-mask-held', page, token, cooperative: true, requestId: '42',
+    url: new URL('/cart/add', page).href, fields: [['Request body', 'Synthetic cart update', 'form']] };
+  const screen = (phase, changes) => content.screen({ ...base, phase, ...changes });
+  assert.equal(await screen('final-release'), undefined);
+  assert.equal((await screen('preview')).phase, 'preview');
+  assert.equal(await screen('final-release'), undefined);
+  assert.equal(await screen('preview', { requestId: '43' }), undefined);
+  assert.equal((await screen('release')).phase, 'release');
+  assert.equal(await screen('release'), undefined);
+  assert.equal(await screen('redisplay'), undefined);
+  assert.equal(await screen('final-release', { requestId: '43' }), undefined);
+  assert.equal(await screen('final-release', { url: new URL('/cart/add?changed=1', page).href }), undefined);
+  assert.equal(await screen('final-release', { fields: [['Request body', 'Changed contents', 'form']] }), undefined);
+  assert.equal(await screen('final-release', { cooperative: false }), undefined);
+  assert.equal((await screen('final-release')).phase, 'final-release');
+  assert.equal(await screen('final-release'), undefined);
+  assert.equal(await screen('preview', { requestId: '43' }), undefined);
+  await content.screen({ ...base, type: 'lemma-clear-held' });
+  assert.equal(await screen('preview'), undefined);
+
+  const refused = contentFixture();
+  assert.equal((await refused.screen({ ...base, phase: 'preview' })).phase, 'preview');
+  refused.setCredentials(['Synthetic cart update']);
+  assert.equal((await refused.screen({ ...base, phase: 'release' })).masks[0][1], true);
+  refused.setCredentials([]);
+  assert.equal(await refused.screen({ ...base, phase: 'release' }), undefined);
+  assert.equal(await refused.screen({ ...base, phase: 'final-release' }), undefined);
 });
 
 test('a cooperative request rechecks document and worker proofs after the B13 audit wait', async t => {
@@ -939,29 +1068,9 @@ test('known credentials in an assembled body and query are masked and cannot be 
 });
 
 test('the content bridge masks assembled card fields beside numeric metadata and denies release', async t => {
-  const root = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
-  const scripts = await Promise.all(['privacy.js', 'bridge.js'].map(file => readFile(new URL(file, root), 'utf8')));
-  const document = { readyState: 'loading', documentElement: {}, addEventListener() {},
-    lemmaInputBoundary: { captures: () => true } };
-  const extension = 'fixture-extension';
-  let screenContent;
-  // Start at the already verified click so the fixture exercises the actual field screen and hold.
-  runInNewContext(scripts.join('\n') + `
-    requestHold = { token: ${JSON.stringify(token)}, page: location.href, document, root: document.documentElement,
-      target: { name: 'Review fixture', snapshot: 'fixture-map' }, clicked: true, expiresAt: Date.now() + 140000,
-      crop: { id: ${JSON.stringify(cropProof)}, verified: true } };
-  `, {
-    URL, document, location: new URL(page), window: { addEventListener() {} },
-    Node: class { get ownerDocument() { return document; } },
-    Element: class { get openOrClosedShadowRoot() { return null; } },
-    lemmaPageMap: { heldRedactionSecrets: id => id === 'fixture-map' ? [] : null },
-    browser: { runtime: {
-      id: extension, onMessage: { addListener(receive) { screenContent = receive; } },
-      connectNative: () => ({ onMessage: { addListener() {} }, onDisconnect: { addListener() {} }, postMessage() {} }),
-    } },
-  });
+  const content = contentFixture();
   const { request, arm, dispatch, click, preview, events, releaseReports, sent } = fixture(t,
-    (_, message) => screenContent(message, { id: extension }));
+    undefined, undefined, { screenContent: content.screen });
   const endpoint = 'http://127.0.0.1:8765/bf2-approval/allow';
   const query = new URLSearchParams({ details: 'Card 4111 1111 1111 1111 2026' });
   const url = `${endpoint}?${query}`;

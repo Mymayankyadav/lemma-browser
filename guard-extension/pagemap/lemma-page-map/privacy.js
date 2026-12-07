@@ -54,17 +54,19 @@ const pagePrivacy = (() => {
       .map(id => root.getElementById?.(id)).filter(Boolean);
   }
 
+  function credentialLabel(value) {
+    const normalized = plain(value).replace(/[_-]/g, ' ');
+    const words = normalized.replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').replace(/([a-z\d])([A-Z])/g, '$1 $2');
+    return credentialMarker.test(normalized) || credentialMarker.test(words);
+  }
+
   function sensitiveMarker(element) {
     if (['password', 'file'].includes(element.type) || declaredAutocomplete(element).some(token => sensitiveAutocomplete.test(token))) {
       return true;
     }
     const labels = ['id', 'name', 'aria-label', 'placeholder', 'title'].map(key => element.getAttribute(key));
     for (const label of [...(element.labels ?? []), ...referencedLabels(element)]) labels.push(label.textContent);
-    return labels.some(label => {
-      const normalized = plain(label).replace(/[_-]/g, ' ');
-      const words = normalized.replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').replace(/([a-z\d])([A-Z])/g, '$1 $2');
-      return credentialMarker.test(normalized) || credentialMarker.test(words);
-    });
+    return labels.some(credentialLabel);
   }
 
   function sensitive(element) {
@@ -228,6 +230,6 @@ const pagePrivacy = (() => {
     }
   }
 
-  return { MASK, clean, containsCredential, plain, declaredAutocomplete, editable, referencedLabels, sensitive, sensitiveMarker, masksText, ownerDocument,
+  return { MASK, clean, containsCredential, credentialLabel, plain, declaredAutocomplete, editable, referencedLabels, sensitive, sensitiveMarker, masksText, ownerDocument,
     shadowTree, canInspectShadows, formProperty, formDetails, safeUrl, secretValue, secretValues };
 })();

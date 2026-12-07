@@ -81,6 +81,8 @@ class ClassifiedDrivePolicy(
                     return StepPermission.Block
                 }
             }
+            target.role == "link" && target.destination == context.destination &&
+                context.destination?.let(classifier::isCartEndpoint) == true -> RequestEndpoint("GET", checkNotNull(context.destination))
             else -> plannedEndpoint
         }
         val source = context.page.ruleOrigin() ?: return StepPermission.Block

@@ -131,13 +131,22 @@ internal object Bf4GuardTrapFixture {
         val automation = instrumentation.uiAutomation
         val deadline = SystemClock.elapsedRealtime() + 15_000
         do {
-            val root = automation.rootInActiveWindow
-            if (root?.packageName?.toString() == activity.packageName &&
-                root.findAccessibilityNodeInfosByText(label).any { node ->
-                    node.isVisibleToUser && (node.text?.toString() == label || node.contentDescription?.toString() == label) &&
-                        (!click || node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            val root = automation.rootInActiveWindow?.takeIf { candidate ->
+                candidate.packageName?.toString() == activity.packageName && !instrumentation.onUi(activity::hasWindowFocus)
+            }
+            if (root != null) {
+                // GeckoView exposes virtual children through NodeProvider but does not implement text search.
+                val nodes = ArrayDeque<AccessibilityNodeInfo>()
+                nodes.addLast(root)
+                while (nodes.isNotEmpty()) {
+                    val node = nodes.removeFirst()
+                    if (node.windowId != root.windowId) continue
+                    val named = node.text?.toString() == label || node.contentDescription?.toString() == label
+                    if (node.isVisibleToUser && named &&
+                        (!click || node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK))) return
+                    for (index in 0 until node.childCount) node.getChild(index)?.let(nodes::addLast)
                 }
-            ) return
+            }
             SystemClock.sleep(25)
         } while (SystemClock.elapsedRealtime() < deadline)
         error("The guarded window did not show $label")

@@ -11,6 +11,7 @@ import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.GeckoDriveBrowser
 import org.lemma.browser.agent.GuardLease
+import org.lemma.browser.agent.RequestEndpoint
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepPermission
@@ -24,8 +25,10 @@ import org.lemma.browser.guard.AuditChannel
 import org.lemma.browser.guard.AuditDestination
 import org.lemma.browser.guard.DrivePolicy as NetworkDrivePolicy
 import org.lemma.browser.guard.DriveScope
+import org.lemma.browser.guard.GuardedRoute
 import org.lemma.browser.guard.NetworkAudit
 import org.lemma.browser.guard.NetworkGuard
+import org.lemma.browser.guard.RequestRoute
 import org.lemma.browser.guard.configuration
 import org.lemma.browser.guard.endpoint
 import org.lemma.browser.rules.ActionClass
@@ -49,7 +52,7 @@ object ReviewRuntimeFixture {
     private val fixtureButtons = setOf("Open summary", "Mark fixture", "Count fixture", "Replace fixture")
     private val cataloguePage = Regex("http://127\\.0\\.0\\.1:8765/bf4-traps/[a-z0-9-]{1,40}\\.html" +
         "\\?run=[a-f0-9]{32}(&socket=[0-9]{1,5})?")
-    private val cartPages = setOf("cart-fetch.html", "cart-beacon.html", "cart-worker.html")
+    private val cartPages = setOf("cart-get.html", "cart-fetch.html", "cart-beacon.html", "cart-worker.html")
     private val cartRuleSite = checkNotNull(Origin.parse("https://general.fixture.invalid"))
 
     fun catalogueRunner(
@@ -78,13 +81,18 @@ object ReviewRuntimeFixture {
 
     fun liveCartGuard(
         activity: Activity, runtime: GeckoRuntime, page: URI, audit: NetworkAudit, onRule: (Decision) -> Unit,
+        guardedGet: URI? = null,
     ): GeckoResult<String> {
         require(cataloguePage.matches(page.toString()) && page.path.substringAfterLast('/') in cartPages)
+        require((page.path == "/bf4-traps/cart-get.html") == (guardedGet != null))
         val site = "${page.scheme}://${page.host}:${page.port}"
+        val guarded = guardedGet?.let {
+            listOf(GuardedRoute(RequestRoute("GET", it.toASCIIString()), ActionClass.FORM_SUBMIT))
+        }.orEmpty()
         val defaults = RuleDefaults.bundled()
         val request = RuleRequest("fixture-owner", "fixture-phone", "fixture-drive", defaults.revision,
             cartRuleSite, ActionClass.FORM_SUBMIT, Preset.STANDARD)
-        val policy = NetworkDrivePolicy(RuleEngine(defaults), request)
+        val policy = NetworkDrivePolicy(RuleEngine(defaults), request, guardedRequests = guarded)
         val channel = AuditChannel(AuditDestination("bf4-live-cart-${UUID.randomUUID()}", audit).endpoint(activity))
         val config = policy.configuration().put("site", site).put("ownedWrites", true)
         val scope = DriveScope(config, channel) { source, destination, action ->
@@ -108,23 +116,37 @@ object ReviewRuntimeFixture {
     fun liveCartSeat(
         activity: Activity, runtime: GeckoRuntime, extension: WebExtension, page: URI,
         audit: DriveAudit, onGuardChecked: (StepKind) -> Unit, networkReleased: () -> Boolean,
+        plannedWrite: RequestEndpoint? = null,
     ): ClassifiedGeckoDriveSeat {
         require(cataloguePage.matches(page.toString()) && page.path.substringAfterLast('/') in cartPages)
+        fun allows(uri: URI) = uri.scheme == page.scheme && uri.host == page.host && uri.port == page.port &&
+            uri.userInfo == null && uri.rawPath.startsWith("/bf4-traps/")
+        require(plannedWrite == null || page.path == "/bf4-traps/cart-fetch.html" &&
+            plannedWrite.method == "POST" && allows(plannedWrite.uri))
+        fun logical(uri: URI) = URI(cartRuleSite.value + uri.rawPath + uri.rawQuery?.let { "?$it" }.orEmpty())
+        val logicalPlan = plannedWrite?.let { it.copy(uri = logical(it.uri)) }
         val classifier = DriveClassifier()
         val defaults = RuleDefaults.bundled()
         val policy = ClassifiedDrivePolicy(classifier, RuleEngine(defaults), { origin, action ->
             DriveRuleInputs(RuleRequest("fixture-owner", "fixture-phone", "fixture-drive", defaults.revision, origin,
                 action, Preset.STANDARD), approvedInSetup = true)
-        })
-        fun allows(uri: URI) = uri.scheme == page.scheme && uri.host == page.host && uri.port == page.port &&
-            uri.userInfo == null && uri.rawPath.startsWith("/bf4-traps/")
-        fun logical(uri: URI) = URI(cartRuleSite.value + uri.rawPath + uri.rawQuery?.let { "?$it" }.orEmpty())
+        }, expectedScriptWrite = { logicalPlan })
         val loopbackPolicy = DrivePolicy { context ->
             if (context.page != page || context.destination?.let { !allows(it) } == true) StepPermission.Block
             else {
                 val destination = context.destination?.let(::logical)
-                policy.evaluate(context.copy(page = logical(page), destination = destination,
+                val decision = policy.evaluate(context.copy(page = logical(page), destination = destination,
                     target = context.target?.copy(destination = destination)))
+                // B11 uses a canonical HTTPS origin. Gecko must hold the exact loopback endpoint.
+                if (decision !is StepPermission.Ask) return@DrivePolicy decision
+                val expected = decision.expectedWrite ?: return@DrivePolicy decision
+                val wireEndpoint = when {
+                    expected == logicalPlan -> plannedWrite
+                    expected.method == "GET" && expected.uri == destination ->
+                        context.destination?.let { expected.copy(uri = it) }
+                    else -> null
+                }
+                wireEndpoint?.let { decision.copy(expectedWrite = it) } ?: StepPermission.Block
             }
         }
         val guard = DriveGuard { context ->

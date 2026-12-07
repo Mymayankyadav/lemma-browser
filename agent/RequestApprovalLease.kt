@@ -127,7 +127,7 @@ class RequestApprovalLease(
         } else {
             val expected = endpoint?.method ?: target.formMethod ?: return blocked()
             if (!method.equals(expected, ignoreCase = true) || path(destination) != path(planned) ||
-                maskedQuery == null && method != "GET" && destination.rawQuery != planned.rawQuery
+                maskedQuery == null && (endpoint != null || method != "GET") && destination.rawQuery != planned.rawQuery
             ) return blocked()
         }
         if (maskedQuery != null && (destination.rawQuery != null || maskedQuery.none(RequestField::knownCredential) ||

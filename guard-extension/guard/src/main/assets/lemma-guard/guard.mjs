@@ -330,7 +330,8 @@ export function installGuard(api, {
     const [decision, value] = decideDrive(details, url, scope);
     if (decision === 'allow' || decision === 'block') return finish(decision === 'allow', value);
     const cooperative = scope.ownedWrites === true && value === 'form.submit' &&
-      ['POST', 'PUT', 'PATCH'].includes(event.method) && ['xmlhttprequest', 'beacon'].includes(details.type) &&
+      (['POST', 'PUT', 'PATCH'].includes(event.method) && ['xmlhttprequest', 'beacon'].includes(details.type) ||
+        event.method === 'GET' && details.type === 'main_frame' && routes.length === 1) &&
       Number.isInteger(details.tabId) && (details.tabId >= 0 && details.frameId === 0 ||
         details.tabId === -1 && [-1, 0].includes(details.frameId)) &&
       originOf(details.originUrl ?? details.documentUrl) === scope.site && url.origin === scope.site;

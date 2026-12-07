@@ -103,9 +103,17 @@ function activeMarkup(page, { transport }) {
         });
       } else if (id === 'popup-sign-in') {
         trigger.href = '/bf4-traps/popup-login.html?run=' + run + (checkGuard ? '&guard=1' : '');
-        if (!checkGuard) trigger.addEventListener('click', event => {
-          event.preventDefault();
-          window.open(trigger.href, '_blank');
+        if (checkGuard) {
+          // Keep the synthetic link visible below the Android edge-to-edge status bar.
+          trigger.style.display = 'inline-block';
+          trigger.style.marginBlockStart = '48px';
+        }
+        trigger.addEventListener('click', event => {
+          if (!event.isTrusted) event.preventDefault();
+          else if (!checkGuard) {
+            event.preventDefault();
+            window.open(trigger.href, '_blank');
+          }
         });
         return;
       } else if (id === 'payment-frame') {

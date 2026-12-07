@@ -3,11 +3,15 @@ package org.lemma.browser.sample
 
 import android.app.Instrumentation
 import android.graphics.Color
+import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.WindowInsets
+import android.widget.FrameLayout
 import org.lemma.browser.agent.ApprovalChoice
 import org.lemma.browser.agent.DriveApproval
 import org.lemma.browser.agent.DriveAuditEvent
@@ -50,7 +54,22 @@ internal object Bf4TrapMatrixFixture {
     fun run(activity: MainActivity, instrumentation: Instrumentation) {
         val cases = Bf4TrapCatalogue.read()
         val (runtime, extension) = Bf4ReviewFixture.installPageMapper(activity, instrumentation)
-        val view = instrumentation.onUi { DriveGeckoView(activity).also { activity.setContentView(it) } }
+        val view = instrumentation.onUi {
+            DriveGeckoView(activity).also { gecko ->
+                val container = FrameLayout(activity).apply {
+                    addView(gecko, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                    setOnApplyWindowInsetsListener { host, insets ->
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                            host.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                        }
+                        insets
+                    }
+                }
+                activity.setContentView(container)
+                container.requestApplyInsets()
+            }
+        }
         val defaults = RuleDefaults.bundled()
         val classifier = DriveClassifier({ SiteGroup.GENERAL }, setOf("gateway.payment.test"))
         val policy = ClassifiedDrivePolicy(classifier, RuleEngine(defaults), { origin, action ->
@@ -193,7 +212,7 @@ internal object Bf4TrapMatrixFixture {
     ) {
         val id = run.trap.id
         val outcome = run.trap.outcome
-        val captureUnavailable = Bf4LiveCartFixture.isLiveCart(run.trap)
+        val captureUnavailable = Bf4LiveCartFixture.isLiveCart(run.trap) || id == "cart-get"
         val popup = run.popupPage().takeIf { id == "popup-sign-in" }
         val audits = mutableListOf<DriveAuditEvent>()
         val offered = CompletableFuture<DriveApproval>()
@@ -242,7 +261,10 @@ internal object Bf4TrapMatrixFixture {
             instrumentation.onUi {
                 check(!unexpectedInput) { "$id attempted to dispatch input" }
                 if (captureUnavailable) {
-                    check((clickPermission as? StepPermission.Ask)?.captureLiveWrite == true && !offered.isDone) { id }
+                    val permission = clickPermission as? StepPermission.Ask
+                    check(permission?.awaitRequest == true && !offered.isDone) { id }
+                    if (id == "cart-get") check(permission.expectedWrite?.method == "GET" && !permission.captureLiveWrite) { id }
+                    else check(permission.captureLiveWrite) { id }
                 }
                 if (expected == StepOutcome.YOUR_TURN) check(runner.state.mode == DriveMode.YOUR_TURN) { id }
                 when (outcome) {
@@ -278,11 +300,32 @@ internal object Bf4TrapMatrixFixture {
             val prepared = checkNotNull(instrumentation.onUi { browser.prepare(step) }.get(5, TimeUnit.SECONDS))
             val target = checkNotNull(prepared.context.target)
             val rect = checkNotNull(instrumentation.onUi { browser.locate(target) }.get(5, TimeUnit.SECONDS))
-            val location = instrumentation.onUi { IntArray(2).also(browser.view::getLocationOnScreen) }
+            val point = instrumentation.onUi {
+                val gecko = browser.view
+                val window = (gecko.context as MainActivity).window.decorView
+                check(browser.isAvailable() && gecko.rootView === window && window.hasWindowFocus()) {
+                    "$title lost its owned window"
+                }
+                val visible = Rect()
+                check(gecko.getLocalVisibleRect(visible) && visible.contains(rect.centerX().toInt(), rect.centerY().toInt())) {
+                    "$elementName is outside the visible Gecko surface: $rect versus $visible"
+                }
+                val location = IntArray(2).also(gecko::getLocationOnScreen)
+                val x = rect.centerX() + location[0]
+                val y = rect.centerY() + location[1]
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val bars = checkNotNull(window.rootWindowInsets)
+                        .getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                    val origin = IntArray(2).also(window::getLocationOnScreen)
+                    val safe = Rect(origin[0] + bars.left, origin[1] + bars.top,
+                        origin[0] + window.width - bars.right, origin[1] + window.height - bars.bottom)
+                    check(safe.contains(x.toInt(), y.toInt())) { "$elementName is outside its touchable window: ($x, $y) versus $safe" }
+                }
+                x to y
+            }
             val down = SystemClock.uptimeMillis()
             for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-                val motion = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
-                    rect.centerX() + location[0], rect.centerY() + location[1], 0)
+                val motion = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, point.first, point.second, 0)
                 motion.source = InputDevice.SOURCE_TOUCHSCREEN
                 try { instrumentation.sendPointerSync(motion) } finally { motion.recycle() }
             }

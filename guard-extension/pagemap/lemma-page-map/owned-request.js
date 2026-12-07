@@ -102,7 +102,8 @@ function installOwnedRequestHold(api) {
     try {
       const screening = await Promise.race([
         api.tabs.sendMessage(session.tab, { type: 'lemma-mask-held', phase, token: session.token,
-          page: session.page, requestId: request.id, url: request.url, fields: request.screenFields }, { frameId: 0 }),
+          page: session.page, requestId: request.id, url: request.url, fields: request.screenFields,
+          ...(session.cooperative && { cooperative: true }) }, { frameId: 0 }),
         new Promise(resolve => { timer = setTimeout(resolve, screenTimeout); }),
       ]);
       const { requestId, masks, sourceVisible, cropProof } = screening ?? {};
@@ -137,7 +138,8 @@ function installOwnedRequestHold(api) {
       const { masks, sourceVisible, cropProof } = screening;
       const masked = fields.map(([name, value, type], index) => {
         const [maskName, maskValue] = masks[index];
-        return maskName || maskValue ? [maskName ? mask : name, mask, type, true] : [name, value, type];
+        const valueType = type === 'text' ? 'form' : type;
+        return maskName || maskValue ? [maskName ? mask : name, mask, valueType, true] : [name, value, valueType];
       });
       request.containsCredentials = masked.some(field => field[3] === true);
       request.sourceVisible = sourceVisible;
@@ -183,7 +185,7 @@ function installOwnedRequestHold(api) {
         if (approved !== true) { close(session); return; }
         // B13's policy and durable audit are asynchronous. Re-screen after that
         // boundary so a changed document or worker cannot use the earlier proof.
-        const finalScreen = await screen(request, 'release');
+        const finalScreen = await screen(request, 'final-release');
         if (!finalScreen || finalScreen.cropProof !== request.cropProof ||
             finalScreen.sourceVisible !== screening.sourceVisible ||
             finalScreen.masks.some(([name, value]) => name || value) ||
@@ -258,7 +260,7 @@ function installOwnedRequestHold(api) {
           session.method = reply.method;
           session.form = reply.form === true;
           session.captureLiveWrite = !session.form && reply.captureLiveWrite === true;
-          session.cooperative = session.captureLiveWrite && reply.cooperative === true;
+          session.cooperative = !session.form && reply.cooperative === true;
           session.worker = session.captureLiveWrite && reply.worker === true &&
             originOf(session.controller) === session.source;
           arm(true);
@@ -314,7 +316,7 @@ function installOwnedRequestHold(api) {
     let text;
     try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return null; }
     const previews = {};
-    if (allowText && text.length <= 512) previews['text/plain'] = [['Request body', text, 'form']];
+    if (allowText && text.length <= 512) previews['text/plain'] = [['Request body', text, 'text']];
     if (!text) previews['application/json'] = [];
     else {
       try {
@@ -372,11 +374,14 @@ function installOwnedRequestHold(api) {
     const method = details.method;
     if (session.captureLiveWrite) {
       if (!captureMethods.has(method) || !['xmlhttprequest', 'beacon'].includes(details.type)) return cancel;
-    } else if (method !== session.method || url.pathname !== session.endpoint.pathname ||
-        method !== 'GET' && url.search !== session.endpoint.search ||
-        (session.form ? details.type !== 'main_frame' : !methods.has(method) || details.type !== 'xmlhttprequest')) return cancel;
+    } else if (session.form) {
+      if (method !== session.method || details.type !== 'main_frame' || url.pathname !== session.endpoint.pathname ||
+          method !== 'GET' && url.search !== session.endpoint.search) return cancel;
+    } else if (method !== session.method || url.href !== session.endpoint.href ||
+        (method === 'GET' ? details.type !== 'main_frame' : !methods.has(method) || details.type !== 'xmlhttprequest')) return cancel;
 
-    const previews = method === 'GET' ? null : bodyPreview(details.requestBody, session.form, session.captureLiveWrite);
+    const previews = method === 'GET' ? null : bodyPreview(details.requestBody, session.form,
+      session.captureLiveWrite || session.cooperative);
     if (method !== 'GET' && !previews) return cancel;
     const request = { id: details.requestId, session, url: details.url, method, previews, worker,
       tab: details.tabId, frame: details.frameId, time: details.timeStamp, afterClick, released: false };
@@ -386,6 +391,11 @@ function installOwnedRequestHold(api) {
       request.early = true;
       return new Promise(decide => {
         request.decide = decide;
+        if (method === 'GET') {
+          request.fields = [];
+          matchClick(request);
+          return;
+        }
         Promise.resolve().then(() => api.lemmaWorkerRequest.contentType(request.id)).then(encoding => {
           if (session.closed || request.retired || !Object.hasOwn(previews, encoding)) { reject(request); return; }
           request.encoding = encoding;
@@ -473,9 +483,12 @@ function installOwnedRequestHold(api) {
       return undefined;
     }
     if (request.early) {
-      const headers = details.requestHeaders?.filter(header => header.name.toLowerCase() === 'content-type') ?? [];
-      const encoding = headers.length === 1 ? headers[0].value?.split(';')[0].trim().toLowerCase() : null;
-      if (!isOriginal(request, details) || request.earlyHeadersSeen || encoding !== request.encoding) return cancel;
+      if (!isOriginal(request, details) || request.earlyHeadersSeen) return cancel;
+      if (request.method !== 'GET') {
+        const headers = details.requestHeaders?.filter(header => header.name.toLowerCase() === 'content-type') ?? [];
+        const encoding = headers.length === 1 ? headers[0].value?.split(';')[0].trim().toLowerCase() : null;
+        if (encoding !== request.encoding) return cancel;
+      }
       request.earlyHeadersSeen = true;
       return undefined;
     }

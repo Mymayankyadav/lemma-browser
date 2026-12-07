@@ -10,6 +10,7 @@ import java.util.UUID
 import java.util.WeakHashMap
 import java.util.concurrent.CompletableFuture
 import org.lemma.browser.agent.OwnedWriteFence
+import org.lemma.browser.agent.RequestEndpoint
 import org.json.JSONArray
 import org.json.JSONObject
 import org.lemma.browser.rules.Decision
@@ -98,7 +99,7 @@ internal class NetworkGuard private constructor(
     /** Revoke this attachment's release authority while its owner handoff remains visible. */
     internal fun pauseDrive(): GeckoResult<Unit> = configure("stopped")
 
-    internal fun reserveOwnedWrite(page: URI, mayOwnWorker: Boolean): OwnedWriteFence? {
+    internal fun reserveOwnedWrite(page: URI, mayOwnWorker: Boolean, expected: RequestEndpoint? = null): OwnedWriteFence? {
         uiThread()
         val scope = driveScope ?: return null
         val revision = epoch
@@ -122,10 +123,10 @@ internal class NetworkGuard private constructor(
             } catch (_: RuntimeException) { result.complete(false) }
             return result
         }
-        fence = OwnedWriteFence(page, mayOwnWorker, ::current, ::evaluate) {
+        fence = OwnedWriteFence(page, mayOwnWorker, ::current, ::evaluate, {
             handler.removeCallbacks(deadline)
             if (ownedWrite === fence) ownedWrite = null
-        }
+        }, expected)
         deadline = Runnable { fence.cancel() }
         ownedWrite = fence
         handler.postDelayed(deadline, 140_000)
@@ -512,9 +513,11 @@ internal class NetworkGuard private constructor(
         private val owners = WeakHashMap<GeckoRuntime, GeckoResult<NetworkGuard>>()
         private val readyOwners = WeakHashMap<GeckoRuntime, NetworkGuard>()
 
-        internal fun ownedWrites(runtime: GeckoRuntime, page: URI, mayOwnWorker: Boolean): OwnedWriteFence? {
+        internal fun ownedWrites(
+            runtime: GeckoRuntime, page: URI, mayOwnWorker: Boolean, expected: RequestEndpoint? = null,
+        ): OwnedWriteFence? {
             uiThread()
-            return readyOwners[runtime]?.reserveOwnedWrite(page, mayOwnWorker)
+            return readyOwners[runtime]?.reserveOwnedWrite(page, mayOwnWorker, expected)
         }
 
         internal fun fullOwner(context: Context, runtime: GeckoRuntime, audit: AuditChannel): GeckoResult<NetworkGuard> {
