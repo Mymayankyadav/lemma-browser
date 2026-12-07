@@ -24,6 +24,7 @@ class Collector internal constructor(
     private val isAvailable: () -> Boolean,
     private val audit: CollectionAudit,
     private val sink: CollectionDraftSink,
+    private val currentPage: () -> CollectionPage?,
 ) {
     private val busy = AtomicBoolean(false)
 
@@ -35,10 +36,17 @@ class Collector internal constructor(
         }
 
         val rows = ArrayList<List<CollectionCell?>>(command.items.size)
+        val capturedItems = ArrayList<ItemSnapshot>(command.items.size)
         var document: URI? = null
-        fun requireAvailable() = check(!reply.isCancelled && isAvailable()) { "The collection session is unavailable" }
+        var source: CollectionPage? = null
+        fun requireAvailable() = check(!reply.isCancelled && isAvailable() && source != null && currentPage() == source) {
+            "The collection page or session changed"
+        }
 
-        var capture: CompletionStage<Unit> = CompletableFuture.completedFuture(Unit)
+        var capture: CompletionStage<Unit> = CompletableFuture.completedFuture(Unit).thenApply {
+            source = currentPage()
+            requireAvailable()
+        }
         for ((index, item) in command.items.withIndex()) {
             capture = capture.thenCompose {
                 requireAvailable()
@@ -50,8 +58,23 @@ class Collector internal constructor(
                     }
                     if (document == null) document = page.documentUrl
                     check(document == page.documentUrl) { "The collection page changed" }
+                    capturedItems.add(page.copy(entries = page.entries.toList()))
                     rows.add(extract(page, command.columns, index + 1))
                     Unit
+                }
+            }
+        }
+        // Recycled DOM nodes can retain a B12 ref without retaining their content.
+        // Revalidate the captured rows before publishing any part of the draft.
+        for ((index, item) in command.items.withIndex()) {
+            capture = capture.thenCompose {
+                requireAvailable()
+                readItem(item).thenApply { verified ->
+                    requireAvailable()
+                    val captured = capturedItems[index]
+                    check(verified.documentUrl == captured.documentUrl && verified.element == captured.element &&
+                        verified.id.substringBefore(':') == captured.id.substringBefore(':') && verified.entries == captured.entries
+                    ) { "The collection results changed" }
                 }
             }
         }

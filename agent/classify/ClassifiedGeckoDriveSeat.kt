@@ -21,6 +21,7 @@ import org.lemma.browser.agent.PageScope
 import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.collect.CollectionPage
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.DriveSetupRequest
 import org.lemma.browser.approvals.DriveSetupSelection
@@ -184,6 +185,8 @@ class ClassifiedGeckoDriveSeat internal constructor(
     }
 
     fun tabBadges(): List<Pair<String, View>> = runner.tabs().map { it.id to view.tabBadge(it) }
+    /** B19 binds the entire draft to this native selected tab, document and full navigation revision. */
+    fun collectionPage(): CollectionPage? = browser.readBinding()?.takeIf { runner.canRead(it.context) }?.let(::CollectionPage)
     fun setTabTray(tray: View?) = view.setTabTray(tray)
     fun onPictureInPictureModeChanged(active: Boolean) = lifecycle.onPictureInPictureModeChanged(active)
 

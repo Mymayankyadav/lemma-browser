@@ -10,9 +10,10 @@ import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 
-/** Pass the active Drive seat's audited read function and the app's ResultSink adapter. */
+/** Pass the active Drive seat's audited read, native collectionPage identity, and the app's ResultSink adapter. */
 fun pageMapCollector(
     read: (PageRead) -> CompletionStage<MappedPage>,
+    currentPage: () -> CollectionPage?,
     isAvailable: () -> Boolean,
     audit: CollectionAudit,
     sink: CollectionDraftSink,
@@ -41,7 +42,7 @@ fun pageMapCollector(
             ItemElement(row.getString("ref"), row.getString("role"), row.getString("name"), row.opt("href") as? String)
         })
     }
-}, isAvailable, audit, sink)
+}, isAvailable, audit, sink, currentPage)
 
 private fun MappedPage.snapshotContaining(ref: ElementRef, scope: PageScope): String? {
     check(data.opt("untrusted") == true && data.optString("scope") == scope.wireName && data.opt("sinceLast") == JSONObject.NULL)

@@ -10,6 +10,7 @@ import java.util.Base64
 import java.util.concurrent.CompletableFuture
 
 object CollectorCheck {
+    private val fixturePage = CollectionPage("fixture-document-navigation")
     private val columns = listOf(
         CollectionColumn("name", ColumnType.TEXT), CollectionColumn("price_inr", ColumnType.MONEY_INR),
         CollectionColumn("rating", ColumnType.NUMBER), CollectionColumn("in_stock", ColumnType.BOOLEAN),
@@ -94,7 +95,7 @@ object CollectorCheck {
         }, { true }, { check(it == 500) }, { checked ->
             written = checked.rows.size
             CompletableFuture.completedFuture(Unit)
-        })
+        }, { fixturePage })
         check(large.collect(CollectCommand("500 rows", columns, manyRefs)).join().rowCount == 500 && written == 500)
         check(runCatching { CollectCommand("Too many", columns, manyRefs + ElementRef(root, "e501")) }.isFailure)
         check(runCatching { CollectCommand("Duplicate", columns + columns.first(), refs) }.isFailure)
@@ -103,7 +104,7 @@ object CollectorCheck {
         val delayed = CompletableFuture<ItemSnapshot>()
         val cancel = Collector({ delayed }, { true }, { error("Cancelled collection reached audit") }, {
             error("Cancelled collection reached the sink")
-        })
+        }, { fixturePage })
         val pending = cancel.collect(command)
         check(cancel.collect(command).isCompletedExceptionally)
         check(pending.cancel(false))
@@ -117,7 +118,7 @@ object CollectorCheck {
                 check(delivered.rows.size == 2 && delivered.untrusted)
                 handoffs++
                 accepted
-            })
+            }, { fixturePage })
         val receipt = finishing.collect(command)
         check(handoffs == 1 && !receipt.isDone && !receipt.cancel(false))
         check(finishing.collect(command).isCompletedExceptionally)
@@ -127,6 +128,7 @@ object CollectorCheck {
         var unauditedDrafts = 0
         val deniedAudit = collector(items, { error("Audit unavailable") }) { unauditedDrafts++ }
         check(runCatching { deniedAudit.collect(command).join() }.isFailure && unauditedDrafts == 0)
+        revisionRegressions(command, items)
         println("Collection fixture, six column types, 500-row cap and atomic draft handoff passed")
     }
 
@@ -146,6 +148,31 @@ object CollectorCheck {
         return Collector({ CompletableFuture.completedFuture(byRef.getValue(it.ref)) }, { true }, audit, {
             accept(it)
             CompletableFuture.completedFuture(Unit)
-        })
+        }, { fixturePage })
+    }
+
+    private fun revisionRegressions(command: CollectCommand, items: List<ItemSnapshot>) {
+        var current = fixturePage
+        var reads = 0
+        var audits = 0
+        var drafts = 0
+        val navigated = Collector({ ref ->
+            if (++reads == 2) current = CollectionPage("same-document-replaceState-new-query")
+            // Both search revisions deliberately have the same redacted URL and reused node refs.
+            CompletableFuture.completedFuture(items.single { it.element == ref.ref })
+        }, { true }, { audits++ }, { drafts++; CompletableFuture.completedFuture(Unit) }, { current })
+        check(runCatching { navigated.collect(command).join() }.isFailure && audits == 0 && drafts == 0)
+
+        reads = 0
+        var firstChanged = false
+        val recycled = Collector({ ref ->
+            if (++reads == 2) firstChanged = true
+            val item = items.single { it.element == ref.ref }
+            val result = if (firstChanged && item.element == items[0].element) item.copy(entries = item.entries.map {
+                if (it.role == "heading") it.copy(name = "Replacement result") else it
+            }) else item
+            CompletableFuture.completedFuture(result)
+        }, { true }, { audits++ }, { drafts++; CompletableFuture.completedFuture(Unit) }, { fixturePage })
+        check(runCatching { recycled.collect(command).join() }.isFailure && audits == 0 && drafts == 0)
     }
 }
