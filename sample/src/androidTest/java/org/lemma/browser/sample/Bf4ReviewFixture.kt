@@ -21,6 +21,12 @@ import org.lemma.browser.agent.PageScope
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.classify.ClassifiedStepRunner
+import org.lemma.browser.agent.collect.CollectCommand
+import org.lemma.browser.agent.collect.CollectionCell
+import org.lemma.browser.agent.collect.CollectionColumn
+import org.lemma.browser.agent.collect.ColumnType
+import org.lemma.browser.agent.collect.DraftCollection
+import org.lemma.browser.agent.collect.pageMapCollector
 import org.lemma.browser.approvals.DriveSetupPreset
 import org.lemma.browser.approvals.DriveSetupRequest
 import org.lemma.browser.core.DriveRuntimeFixture
@@ -54,8 +60,43 @@ internal object Bf4ReviewFixture {
                 instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }
             }
             check(before.entries().none { it.optString("name") == "Review your order" })
+            instrumentation.onUi {
+                check(seat.collectionPage(before.getString("id")) == seat.collectionPage())
+                check(seat.collectionPage("not-a-published-snapshot") == null)
+            }
             check(before.getBoolean("truncated")) { "The ordinary listing must exercise the viewport review fallback" }
-            val steps = listOf(click(before, "Open summary"), click(before, "Mark fixture"))
+            val counted = instrumentation.onUi { seat.run(List(5) { click(before, "Count fixture") }) }.get(45, TimeUnit.SECONDS)
+            check(counted.map { it.outcome } == List(5) { StepOutcome.APPLIED }) { "Internal review reads evicted a valid batch ref: $counted" }
+            val current = snapshot("Classified Drive review fixture") {
+                instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }
+            }
+            check(current.entries().any { it.optString("name") == "Count: 5" })
+            val drafts = mutableListOf<DraftCollection>()
+            var collectedRows = 0
+            val collector = instrumentation.onUi {
+                pageMapCollector(seat::read, seat::collectionPage, { true }, { collectedRows += it }, { draft ->
+                    drafts.add(draft)
+                    CompletableFuture.completedFuture(Unit)
+                })
+            }
+            fun selected(page: JSONObject) = CollectCommand("Fixture items", listOf(CollectionColumn("name", ColumnType.TEXT)),
+                listOf(ElementRef(page.getString("id"), page.entries().single { it.optString("role") == "article" }.getString("ref"))))
+            val oldSelection = selected(current)
+            val replaced = instrumentation.onUi { seat.run(listOf(click(current, "Replace fixture"))) }.get(30, TimeUnit.SECONDS)
+            check(replaced.single().outcome == StepOutcome.APPLIED)
+            val staleCollection = instrumentation.onUi { collector.collect(oldSelection) }
+            check(runCatching { staleCollection.get(30, TimeUnit.SECONDS) }.isFailure)
+            check(collectedRows == 0 && drafts.isEmpty()) { "A result recycled before collection replaced the selected item" }
+            val fresh = snapshot("Classified Drive review fixture") {
+                instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }
+            }
+            check(instrumentation.onUi { collector.collect(selected(fresh)) }.get(30, TimeUnit.SECONDS).rowCount == 1)
+            check(collectedRows == 1 && drafts.single().untrusted && drafts.single().status == "draft")
+            check(drafts.single().rows == listOf(listOf(CollectionCell.Text("Replacement selected item"))))
+            val actionable = snapshot("Classified Drive review fixture") {
+                instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }
+            }
+            val steps = listOf(click(actionable, "Open summary"), click(actionable, "Mark fixture"))
             val previousAudits = instrumentation.onUi {
                 check(audits.last().outcome == StepOutcome.APPLIED && audits.last().kind == StepKind.READ_MAP)
                 audits.size

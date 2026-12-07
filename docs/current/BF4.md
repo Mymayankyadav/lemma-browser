@@ -7,8 +7,8 @@ PR #15 continues on `task/BF4-classifier-watch-collector`, based on merged `main
 | Member | Implementation and checks |
 | --- | --- |
 | [B16](B16.md) | Classification from redacted target/form/URL/site signals; guarded review checks before a batch and after applied steps; public native `ClassifiedGeckoDriveSeat`; 22 paired catalogue cases, 18 Kotlin host-rule replays, selected-tab audits, observation counters and an already-open WebSocket canary. New regressions cover ordinary order phrases, live unresolved links and a capped neutral full map. |
-| [B17](B17.md) | Four view operations, saved filters before first paint on YouTube/Amazon/Google, hidden-items chip and closed view-only schema. Native JSON transport preserves nulls and links. Private tabs are excluded; current per-origin read/view permissions gate attachment and commands. Hydration and recycled-card regressions accompany nine Chromium checks, five pure Node checks, a JVM access check and native fixtures. |
-| [B19](B19.md) | Typed extraction, at most 500 rows, native page-revision binding, row revalidation, audit before one untrusted draft handoff and receipt after app acknowledgment. Empty-heading, masked-root, mixed-search and recycled-content regressions accompany six column types, bounds and cancellation checks. |
+| [B17](B17.md) | Four view operations, saved filters before first paint on YouTube/Amazon/Google, hidden-items chip and closed view-only schema. Native JSON transport preserves nulls and links. Explicit manifest private exclusion and current per-origin read/view permission checks. Hydration, recycled-card and reconnect regressions accompany eleven Chromium checks, ten pure Node checks, a JVM access check and native fixtures. |
+| [B19](B19.md) | Typed extraction, at most 500 rows, original published-selection/native revision binding, row revalidation, audit before one untrusted draft handoff and receipt after app acknowledgment. Empty-heading, masked-root, mixed-search and pre-start recycled-content regressions accompany six column types, bounds, cancellation and native draft checks. |
 
 ## Tests run in this continuation
 
@@ -28,6 +28,8 @@ After pushing, `e2e-check` runs the hosted tests. Full-e2e at `308d386d352334085
 ## Self-review
 
 Fresh subagents review the complete diff against `origin/main` using the current `REVIEW.md`. The final round count, blocking findings fixed with regressions and any exact findings still open after the prescribed maximum of three rounds are recorded in the PR body.
+
+Round two fixes add safe renewal of initially admitted batch references after review reads rotate the cache, keep unknown Shorts pending, preserve visible dim/highlight effects, clear recycled effects after global snapshot invalidation, reconnect Watch on the same document, and bind Collector to the original selected snapshot. The JVM classifier/access and synthetic Collector checks and all ten pure Watch checks passed after these changes. The full run on a38bc37 passed every test except Watch's new private-access assertion; the pinned Gecko source established the manifest opt-out needed for built-ins, now covered by shipping/fixture manifest and native assertions. A third fresh whole-diff review and a new full emulator run are required before Ready.
 
 ## Exact integration boundaries
 

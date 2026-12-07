@@ -24,7 +24,10 @@ class Collector internal constructor(
     private val isAvailable: () -> Boolean,
     private val audit: CollectionAudit,
     private val sink: CollectionDraftSink,
-    private val currentPage: () -> CollectionPage?,
+    private val currentPage: (String?) -> CollectionPage?,
+    private val verifySelection: (CollectionPage, List<ElementRef>) -> CompletionStage<Unit> = { _, _ ->
+        CompletableFuture.completedFuture(Unit)
+    },
 ) {
     private val busy = AtomicBoolean(false)
 
@@ -39,13 +42,14 @@ class Collector internal constructor(
         val capturedItems = ArrayList<ItemSnapshot>(command.items.size)
         var document: URI? = null
         var source: CollectionPage? = null
-        fun requireAvailable() = check(!reply.isCancelled && isAvailable() && source != null && currentPage() == source) {
+        fun requireAvailable() = check(!reply.isCancelled && isAvailable() && source != null && currentPage(null) == source) {
             "The collection page or session changed"
         }
 
-        var capture: CompletionStage<Unit> = CompletableFuture.completedFuture(Unit).thenApply {
-            source = currentPage()
+        var capture: CompletionStage<Unit> = CompletableFuture.completedFuture(Unit).thenCompose {
+            source = currentPage(command.items.first().snapshotId)
             requireAvailable()
+            verifySelection(checkNotNull(source), command.items)
         }
         for ((index, item) in command.items.withIndex()) {
             capture = capture.thenCompose {

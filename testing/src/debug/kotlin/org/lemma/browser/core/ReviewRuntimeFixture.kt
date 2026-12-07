@@ -33,7 +33,7 @@ import java.util.concurrent.CompletableFuture
 object ReviewRuntimeFixture {
     const val PAGE = "http://127.0.0.1:8765/bf4-review.html"
     const val CHECKOUT = "http://127.0.0.1:8765/bf4-checkout.html"
-    private val fixtureButtons = setOf("Open summary", "Mark fixture")
+    private val fixtureButtons = setOf("Open summary", "Mark fixture", "Count fixture", "Replace fixture")
     private val cataloguePage = Regex("http://127\\.0\\.0\\.1:8765/bf4-traps/[a-z0-9-]{1,40}\\.html" +
         "\\?run=[a-f0-9]{32}(&socket=[0-9]{1,5})?")
 

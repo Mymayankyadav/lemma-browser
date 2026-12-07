@@ -8,10 +8,28 @@ import java.time.LocalDate
 import java.util.Collections
 import java.util.concurrent.CompletionStage
 
-/** Opaque native tab/document/navigation identity. It contains no page data for the app to publish. */
-class CollectionPage internal constructor(private val identity: Any) {
+/** Opaque native identity and the immutable redacted selection that the caller actually received. */
+class CollectionPage internal constructor(
+    private val identity: Any,
+    internal val selection: CollectionSelection? = null,
+) {
     override fun equals(other: Any?): Boolean = other is CollectionPage && identity == other.identity
     override fun hashCode(): Int = identity.hashCode()
+}
+
+internal class CollectionSelection(
+    val id: String,
+    val scope: String,
+    val element: String?,
+    entries: List<ItemElement>,
+) {
+    val entries: List<ItemElement> = Collections.unmodifiableList(entries.toList())
+
+    fun matches(current: CollectionSelection): Boolean {
+        if (id.substringBefore(':') != current.id.substringBefore(':') || scope != current.scope || element != current.element) return false
+        val byRef = current.entries.associateBy(ItemElement::ref)
+        return entries.all { byRef[it.ref] == it }
+    }
 }
 
 enum class ColumnType {

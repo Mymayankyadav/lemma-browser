@@ -129,6 +129,7 @@ object CollectorCheck {
         val deniedAudit = collector(items, { error("Audit unavailable") }) { unauditedDrafts++ }
         check(runCatching { deniedAudit.collect(command).join() }.isFailure && unauditedDrafts == 0)
         revisionRegressions(command, items)
+        selectionRegressions(command, items)
         println("Collection fixture, six column types, 500-row cap and atomic draft handoff passed")
     }
 
@@ -174,5 +175,37 @@ object CollectorCheck {
             CompletableFuture.completedFuture(result)
         }, { true }, { audits++ }, { drafts++; CompletableFuture.completedFuture(Unit) }, { fixturePage })
         check(runCatching { recycled.collect(command).join() }.isFailure && audits == 0 && drafts == 0)
+    }
+
+    private fun selectionRegressions(command: CollectCommand, items: List<ItemSnapshot>) {
+        var reads = 0
+        var audits = 0
+        var drafts = 0
+        val original = CollectionPage("original-query")
+        val later = CollectionPage("query-changed-before-collect")
+        val switched = Collector({ ref ->
+            reads++
+            CompletableFuture.completedFuture(items.single { it.element == ref.ref })
+        }, { true }, { audits++ }, { drafts++; CompletableFuture.completedFuture(Unit) }, { snapshot ->
+            if (snapshot == command.items.first().snapshotId) original else later
+        })
+        check(runCatching { switched.collect(command).join() }.isFailure && reads == 0 && audits == 0 && drafts == 0)
+
+        val entries = items.flatMap(ItemSnapshot::entries)
+        val selection = CollectionSelection(command.items.first().snapshotId, "viewport", null, entries)
+        val refreshedId = command.items.first().snapshotId.substringBefore(':') + ":999"
+        check(selection.matches(CollectionSelection(refreshedId, "viewport", null, entries)))
+        val replacement = entries.map { if (it.role == "heading") it.copy(name = "Replacement before collect") else it }
+        val changed = CollectionSelection(refreshedId, "viewport", null, replacement)
+        check(!selection.matches(changed))
+        val selected = CollectionPage("unchanged-native-location", selection)
+        val recycled = Collector({ ref ->
+            reads++
+            CompletableFuture.completedFuture(items.single { it.element == ref.ref })
+        }, { true }, { audits++ }, { drafts++; CompletableFuture.completedFuture(Unit) }, { selected }, { source, _ ->
+            check(checkNotNull(source.selection).matches(changed)) { "The selected results changed" }
+            CompletableFuture.completedFuture(Unit)
+        })
+        check(runCatching { recycled.collect(command).join() }.isFailure && reads == 0 && audits == 0 && drafts == 0)
     }
 }

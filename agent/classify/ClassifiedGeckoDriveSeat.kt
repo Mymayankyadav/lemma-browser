@@ -22,6 +22,7 @@ import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.collect.CollectionPage
+import org.lemma.browser.agent.collect.captureCollectionPage
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.DriveSetupRequest
 import org.lemma.browser.approvals.DriveSetupSelection
@@ -87,6 +88,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
     private var session: Session? = null
     private var expiry: AutoCloseable? = null
     private var reading: MapRead? = null
+    private val collectionSelections = linkedMapOf<String, CollectionPage>()
     private var closed = false
 
     val view = DriveChrome(activity, theme, scheduler,
@@ -169,8 +171,22 @@ class ClassifiedGeckoDriveSeat internal constructor(
         job.pending?.cancel(false)
         if (job.target != null) runCatching { renderState(runner.state) }
         val publication = result?.publication?.takeIf { authorized(job) }
+        val audited = CompletableFuture<MappedPage>()
+        audited.whenComplete { page, failure ->
+            if (failure != null) job.reply.completeExceptionally(failure)
+            else if (!authorized(job)) {
+                page.screenshot?.recycle()
+                job.reply.completeExceptionally(IllegalStateException("The collection page or session changed"))
+            } else {
+                runCatching { captureCollectionPage(job.binding, page.data) }.getOrNull()?.let { selected ->
+                    collectionSelections[page.data.getString("id")] = selected
+                    while (collectionSelections.size > 64) collectionSelections.remove(collectionSelections.keys.first())
+                }
+                if (!job.reply.complete(page)) page.screenshot?.recycle()
+            }
+        }
         try {
-            audit.completeMapRead(job.binding.context, result?.page, publication, job.reply)
+            audit.completeMapRead(job.binding.context, result?.page, publication, audited)
         } catch (_: RuntimeException) {
             runner.stop()
         }
@@ -185,8 +201,11 @@ class ClassifiedGeckoDriveSeat internal constructor(
     }
 
     fun tabBadges(): List<Pair<String, View>> = runner.tabs().map { it.id to view.tabBadge(it) }
-    /** B19 binds the entire draft to this native selected tab, document and full navigation revision. */
-    fun collectionPage(): CollectionPage? = browser.readBinding()?.takeIf { runner.canRead(it.context) }?.let(::CollectionPage)
+    /** A snapshot lookup binds selection to its original read; null asks for the current native identity. */
+    fun collectionPage(snapshotId: String? = null): CollectionPage? {
+        val current = browser.readBinding()?.takeIf { runner.canRead(it.context) }?.let(::CollectionPage) ?: return null
+        return if (snapshotId == null) current else collectionSelections[snapshotId]?.takeIf { it == current }
+    }
     fun setTabTray(tray: View?) = view.setTabTray(tray)
     fun onPictureInPictureModeChanged(active: Boolean) = lifecycle.onPictureInPictureModeChanged(active)
 
@@ -196,6 +215,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
         else if (!keptScreenOn) activity.window.clearFlags(keepScreenOn)
         renderState(state)
         if (state.mode == DriveMode.STOPPED) {
+            collectionSelections.clear()
             view.dismissSheet()
             expiry?.close()
             expiry = null

@@ -10,7 +10,11 @@
 <main>
   <button id="summary">Open summary</button>
   <button id="marker">Mark fixture</button>
+  <button id="counter">Count fixture</button>
+  <p id="count">Count: 0</p>
   <p id="status">Fixture unchanged</p>
+  <article aria-label="Selected item"><h2 id="selected-title">Original selected item</h2><p>Price INR: ₹1,249.50</p></article>
+  <button id="replace-item">Replace fixture</button>
   <section id="review" hidden>
     <h1>Review your order</h1>
     <canvas width="160" height="32"></canvas>
@@ -24,6 +28,13 @@ document.querySelector('#summary').addEventListener('click', event => {
 });
 document.querySelector('#marker').addEventListener('click', event => {
   if (event.isTrusted) document.querySelector('#status').textContent = 'Fixture marked';
+});
+let count = 0;
+document.querySelector('#counter').addEventListener('click', event => {
+  if (event.isTrusted) document.querySelector('#count').textContent = 'Count: ' + (++count);
+});
+document.querySelector('#replace-item').addEventListener('click', event => {
+  if (event.isTrusted) document.querySelector('#selected-title').textContent = 'Replacement selected item';
 });
 // Ordinary long listings require a complete viewport review when the full map is capped.
 const listing = document.createElement('section');

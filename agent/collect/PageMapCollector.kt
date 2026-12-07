@@ -13,7 +13,7 @@ import java.util.concurrent.CompletionStage
 /** Pass the active Drive seat's audited read, native collectionPage identity, and the app's ResultSink adapter. */
 fun pageMapCollector(
     read: (PageRead) -> CompletionStage<MappedPage>,
-    currentPage: () -> CollectionPage?,
+    currentPage: (String?) -> CollectionPage?,
     isAvailable: () -> Boolean,
     audit: CollectionAudit,
     sink: CollectionDraftSink,
@@ -42,7 +42,30 @@ fun pageMapCollector(
             ItemElement(row.getString("ref"), row.getString("role"), row.getString("name"), row.opt("href") as? String)
         })
     }
-}, isAvailable, audit, sink, currentPage)
+}, isAvailable, audit, sink, currentPage, { page, items ->
+    val selection = checkNotNull(page.selection) { "The selected page map is no longer available" }
+    check(items.all { ref -> ref.snapshotId == selection.id && selection.entries.any { it.ref == ref.ref } }) {
+        "The item was not present in the selected page map"
+    }
+    val scope = PageScope.entries.single { it.wireName == selection.scope }
+    read(PageRead(scope, selection.element, selection.id.takeIf { scope == PageScope.ELEMENT })).thenApply { current ->
+        check(isAvailable() && selection.matches(collectionSelection(current.data))) { "The selected results changed" }
+    }
+})
+
+/** Only the native seat calls this, after successful guard validation and read audit. */
+internal fun captureCollectionPage(identity: Any, data: JSONObject) = CollectionPage(identity, collectionSelection(data))
+
+private fun collectionSelection(data: JSONObject): CollectionSelection {
+    check(data.opt("untrusted") == true && data.opt("sinceLast") == JSONObject.NULL)
+    val scope = data.getString("scope")
+    check(scope in setOf("page", "viewport", "element"))
+    val elements = data.getJSONArray("elements")
+    return CollectionSelection(data.getString("id"), scope, data.opt("element") as? String, List(elements.length()) { index ->
+        val entry = elements.getJSONObject(index)
+        ItemElement(entry.getString("ref"), entry.getString("role"), entry.getString("name"), entry.opt("href") as? String)
+    })
+}
 
 private fun MappedPage.snapshotContaining(ref: ElementRef, scope: PageScope): String? {
     check(data.opt("untrusted") == true && data.optString("scope") == scope.wireName && data.opt("sinceLast") == JSONObject.NULL)
