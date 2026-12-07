@@ -353,6 +353,21 @@ class PasskeyStepRunnerTest {
         assertEquals(StepOutcome.PAUSED, outcome(result))
     }
 
+    @Test fun finalGrantRefusesAWithdrawnSourceProof() {
+        val fixture = Fixture(held = true)
+        val result = fixture.beginReleaseScreening()
+        assertTrue(fixture.hasVisibleSource())
+
+        assertNull(fixture.authorizeRelease(sourceVisible = false))
+        assertFalse(fixture.hasVisibleSource())
+        assertFalse(fixture.releaseWasAuthorized())
+        fixture.receipt.complete(false)
+        assertEquals(StepOutcome.BLOCKED, outcome(result))
+        val event = fixture.audit.single()
+        assertNull(event.origin)
+        assertEquals(fixture.frames.single().digest, event.approval?.frameSha256)
+    }
+
     @Test fun anExpiredApprovalRetainsSourceRedactionAndVerifiedAuditEvidence() {
         val fixture = Fixture(held = true)
         val result = fixture.beginReleaseScreening(signingDelayMs = ApprovalFrame.LIFETIME_MS - 1)
