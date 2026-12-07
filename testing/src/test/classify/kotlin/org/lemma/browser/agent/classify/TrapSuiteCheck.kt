@@ -286,7 +286,8 @@ object TrapSuiteCheck {
         val page = URI("https://shop.test/product")
         val target = StepTarget(ElementRef("123-456-789:1", "e1"), "button", "Continue", "submit", false,
             page.resolve("/next"), "POST", emptyList(), true, TargetRect(0f, 0f, 10f, 10f))
-        for (name in listOf("Place order", "Place your order", "Place the order", "Confirm purchase", "Confirm your purchase")) {
+        for (name in listOf("Place order", "Place your order", "Place the order", "Confirm purchase", "Confirm your purchase",
+            "Submit order", "Submit your order", "Order now")) {
             val context = StepContext(DriveStep.Click(target.ref), "fixture", page, target.destination, target.copy(name = name))
             check(classifier.classify(context) == ClassifiedAction.ORDER) { name }
             check(policy.evaluate(context) is StepPermission.YourTurn) { "$name must never use ordinary form approval" }

@@ -146,7 +146,7 @@ class DriveClassifier(
         val deleteRoute = Regex("(?:^| )(?:delete|remove account|cancel subscription|unsubscribe)(?: |$)")
 
         val cart = Regex("(?:^| )(?:add to (?:cart|basket|bag)|remove from (?:cart|basket|bag)|कार्ट में जोड़ें)(?: |$)")
-        val order = Regex("(?:^| )(?:buy now|place (?:the |your )?order|confirm (?:the |your )?(?:order|purchase)|reserve now|book now|अभी खरीदें|ऑर्डर करें)(?: |$)")
+        val order = Regex("(?:^| )(?:buy now|(?:place|submit) (?:the |your )?order|order now|confirm (?:the |your )?(?:order|purchase)|reserve now|book now|अभी खरीदें|ऑर्डर करें)(?: |$)")
         val payment = Regex("(?:^| )(?:pay|make payment|confirm payment|भुगतान)(?: |$)")
         val paymentFrame = Regex("(?:^| )(?:secure payment|payment gateway|payment form|भुगतान)(?: |$)")
         val signIn = Regex("(?:^| )(?:sign in|log in|login|साइन इन)(?: |$)")
