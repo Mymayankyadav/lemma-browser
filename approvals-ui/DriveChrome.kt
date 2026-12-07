@@ -284,11 +284,12 @@ class DriveChrome(
             passkey != null -> {
                 fun stillVisible() = this.passkey === passkey && rev == version && isAttachedToWindow &&
                     isShown && windowVisibility == VISIBLE
-                val built = createPasskeySheet(passkey, client, task, { if (stillVisible()) stop() }) { choice ->
+                val built = createPasskeySheet(passkey, client, task) { choice ->
                     if (stillVisible()) passkey.choose(choice)
                 }
+                val header = approvalHeader("$client paused before this step") { if (stillVisible()) stop() }
                 passkeySheet = built
-                modal(built.content, built.title) {
+                modal(built.content, built.title, header) {
                     if (stillVisible() && passkey.markPresented()) {
                         ticker?.close()
                         tick(version)
@@ -456,7 +457,8 @@ class DriveChrome(
         val first = shownApprovalId != approval.id
         shownApprovalId = approval.id
         val content = stack().apply { setPadding(dp(16), 0, dp(16), dp(20)) }
-        modal(content, "Approve a step", approvalHeader(version))
+        val header = approvalHeader("$client wants to") { if (rev == version) stop() }
+        modal(content, "Approve a step", header)
         if (first && approval.target?.requestMethod == null) {
             showApproval(approval, version, content)
             return
@@ -479,15 +481,13 @@ class DriveChrome(
         }
     }
 
-    private fun approvalHeader(version: Long): LinearLayout = panel().apply {
+    private fun approvalHeader(caption: String, stopAction: () -> Unit): LinearLayout = panel().apply {
         setPadding(paddingLeft, paddingTop, paddingRight, 0)
         addView(horizontal().apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(label("$client wants to", LemmaTokens.Type.caption, palette.trustAi, bold = true),
+            addView(label(caption, LemmaTokens.Type.caption, palette.trustAi, bold = true),
                 LinearLayout.LayoutParams(0, WRAP, 1f))
-            addView(button("Stop", "Stop $client's drive session", danger = true) {
-                if (rev == version) stop()
-            }.apply {
+            addView(button("Stop", "Stop $client's drive session", danger = true, press = stopAction).apply {
                 setOnTouchListener { view, event ->
                     if (event.actionMasked == MotionEvent.ACTION_DOWN) view.performClick()
                     true

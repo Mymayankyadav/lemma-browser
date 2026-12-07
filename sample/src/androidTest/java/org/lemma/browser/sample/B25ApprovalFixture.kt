@@ -6,7 +6,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
+import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveScheduler
@@ -50,7 +52,8 @@ internal object B25ApprovalFixture {
             ).passkey
             fun offer(summary: ApprovalSummary, proofAuthority: ApprovalAuthority = authority) =
                 checkNotNull(PasskeyPrompt.open(summary, requirement(summary), proofAuthority, scheduler))
-            val chrome = DriveChrome(activity, palette, scheduler, {}, {}, {}, { _, _ -> false },
+            var stops = 0
+            val chrome = DriveChrome(activity, palette, scheduler, {}, {}, { stops++ }, { _, _ -> false },
                 { CompletableFuture.completedFuture(null) }, { CompletableFuture.completedFuture(null) })
             chrome.setBrowserView(View(activity).apply {
                 setBackgroundColor(palette.surfacePage.toInt())
@@ -125,6 +128,21 @@ internal object B25ApprovalFixture {
                     check(result.getNow(null) == PasskeyReply.YourTurn && frames.size == before)
                 }
             }
+            val longOrder = offer(ApprovalSummary("session-1", "long-order", "t1", origin,
+                ElementRef("123-456-789:1", "e1"),
+                ApprovalDetails.Order(List(40) { "Fixture item ${it + 1}" }, "₹1,234.50", "UPI", "Home")))
+            chrome.update(waiting, "Claude", task, 1_800_000L, longOrder)
+            screenshotHas(chrome, widthDp = 320, heightDp = 420)
+            val stop = Bf2ApprovalFixture.approvalStop(chrome)
+            val position = IntArray(2).also(stop::getLocationOnScreen)
+            val scroll = chrome.descendants().filterIsInstance<ScrollView>().single()
+            scroll.scrollTo(0, scroll.getChildAt(0).height)
+            check(scroll.scrollY > 0)
+            check(IntArray(2).also(stop::getLocationOnScreen).contentEquals(position))
+            check(stop.createAccessibilityNodeInfo().isVisibleToUser && stop.isEnabled)
+            check(!chrome.buttonStartingWith("Approve with passkey").isEnabled)
+            check(stop.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null) && stops == 1)
+
             val pending = offer(ApprovalSummary("session-1", "step-2", "t1", origin,
                 ElementRef("123-456-789:1", "e2"), ApprovalDetails.Password))
             chrome.update(waiting, "Claude", task, 1_800_000L, pending)
@@ -174,10 +192,10 @@ internal object B25ApprovalFixture {
         }
     }
 
-    private fun screenshotHas(root: View, vararg colors: Long) {
+    private fun screenshotHas(root: View, vararg colors: Long, widthDp: Int = 390, heightDp: Int = 844) {
         val density = root.resources.displayMetrics.density
-        val width = (390 * density).roundToInt()
-        val height = (844 * density).roundToInt()
+        val width = (widthDp * density).roundToInt()
+        val height = (heightDp * density).roundToInt()
         root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
         root.layout(0, 0, width, height)
