@@ -7,10 +7,13 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.MediaSession
+import org.mozilla.geckoview.WebResponse
 
 /** One rendered session. Create and close the page on the UI thread. */
 class BrowserPage private constructor(
@@ -20,8 +23,19 @@ class BrowserPage private constructor(
     initialLocation: String?,
 ) : AutoCloseable {
     interface Events {
+        val promptDelegate: GeckoSession.PromptDelegate? get() = null
+        val permissionDelegate: GeckoSession.PermissionDelegate? get() = null
+        val mediaSessionDelegate: MediaSession.Delegate? get() = null
+
         fun onTitle(title: String)
         fun onLocation(location: String) {}
+        fun onPageStart(location: String) {}
+        fun onPageStop(success: Boolean) {}
+        fun onFullScreen(fullScreen: Boolean) {}
+        fun onLoadRequest(request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? = null
+
+        /** Return true to take responsibility for closing the response body. */
+        fun onExternalResponse(response: WebResponse): Boolean = false
 
         /** Call create once to host and return a new window in the opener's profile. */
         fun onPopup(location: String, create: (Events) -> BrowserPage): BrowserPage? = null
@@ -44,7 +58,12 @@ class BrowserPage private constructor(
         this(context, profile, events, uri)
 
     private val session = BrowserRuntime.newSession(context, profile)
-    private val geckoView = GeckoView(context)
+    private val geckoView = GeckoView(context).apply {
+        val personal = profile === BrowserProfile.Personal
+        importantForAutofill = if (personal) View.IMPORTANT_FOR_AUTOFILL_YES
+            else View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        setAutofillEnabled(personal)
+    }
     val view: View get() = geckoView
     private var closed = false
     private var popupHandoffs = 0
@@ -53,6 +72,9 @@ class BrowserPage private constructor(
 
     init {
         try {
+            events.promptDelegate?.let(session::setPromptDelegate)
+            events.permissionDelegate?.let(session::setPermissionDelegate)
+            events.mediaSessionDelegate?.let(session::setMediaSessionDelegate)
             session.contentDelegate = object : GeckoSession.ContentDelegate {
                 override fun onTitleChange(session: GeckoSession, title: String?) {
                     if (!closed) title?.let(events::onTitle)
@@ -61,8 +83,31 @@ class BrowserPage private constructor(
                 override fun onCloseRequest(session: GeckoSession) {
                     if (!closed) events.onCloseRequest()
                 }
+
+                override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+                    if (!closed) events.onFullScreen(fullScreen)
+                }
+
+                override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                    if (closed || !events.onExternalResponse(response)) runCatching { response.body?.close() }
+                }
+            }
+            session.progressDelegate = object : GeckoSession.ProgressDelegate {
+                override fun onPageStart(session: GeckoSession, url: String) {
+                    if (!closed) events.onPageStart(url)
+                }
+
+                override fun onPageStop(session: GeckoSession, success: Boolean) {
+                    if (!closed) events.onPageStop(success)
+                }
             }
             session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+                override fun onLoadRequest(
+                    session: GeckoSession,
+                    request: GeckoSession.NavigationDelegate.LoadRequest,
+                ): GeckoResult<AllowOrDeny>? = if (closed) GeckoResult.fromValue(AllowOrDeny.DENY)
+                    else events.onLoadRequest(request)
+
                 override fun onLocationChange(
                     session: GeckoSession,
                     url: String?,
@@ -141,6 +186,11 @@ class BrowserPage private constructor(
     fun reload() {
         BrowserRuntime.requireUiThread()
         if (!closed) session.reload()
+    }
+
+    fun exitFullScreen() {
+        BrowserRuntime.requireUiThread()
+        if (!closed) session.exitFullScreen()
     }
 
     fun setDesktopSite(enabled: Boolean) {

@@ -33,12 +33,15 @@ data class DriveSetupRequest(
 
 data class DriveSetupSelection(val preset: String, val minutes: Int, val historySearch: Boolean, val task: String)
 
+internal class DriveSetupPanel(val view: LinearLayout, val selection: () -> DriveSetupSelection)
+
 internal fun DriveChrome.createDriveSetup(
     request: DriveSetupRequest,
+    draft: DriveSetupSelection,
     start: (DriveSetupSelection) -> Unit,
-): LinearLayout {
-    var preset = request.presets.first { it.id == request.selectedPreset }
-    var duration = request.minutes
+): DriveSetupPanel {
+    var preset = request.presets.first { it.id == draft.preset }
+    var duration = draft.minutes
     val layout = panel()
     layout.addView(label("${request.client} asks to drive your browser", LemmaTokens.Type.caption, palette.trustAi, bold = true))
     layout.addView(label("Let ${request.client} drive", LemmaTokens.Type.headline, palette.textPrimary).apply {
@@ -51,7 +54,7 @@ internal fun DriveChrome.createDriveSetup(
         hint = "Your task"
         contentDescription = "Task · in your words"
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-        setText(request.task)
+        setText(draft.task)
         textSize = LemmaTokens.Type.body
         setTextColor(palette.textPrimary.toInt())
         setHintTextColor(palette.textSecondary.toInt())
@@ -141,16 +144,17 @@ internal fun DriveChrome.createDriveSetup(
         typeface = context.resources.getFont(R.font.lemma_drive_body_regular)
         thumbTintList = ColorStateList.valueOf(palette.actionBg.toInt())
         trackTintList = ColorStateList.valueOf(palette.surfaceTrack.toInt())
-        isChecked = request.historySearch
+        isChecked = draft.historySearch
         minHeight = dp(LemmaTokens.Shape.button)
     }
     layout.addView(history)
+    fun selection() = DriveSetupSelection(preset.id, duration, history.isChecked, task.text.toString())
     layout.addView(button("Start", "Start ${request.client}'s drive session", primary = true) {
-        val selection = DriveSetupSelection(preset.id, duration, history.isChecked, task.text.toString())
-        startAfterEditing(task) { start(selection) }
+        val chosen = selection()
+        startAfterEditing(task) { start(chosen) }
     }, LinearLayout.LayoutParams(DriveChrome.MATCH, DriveChrome.WRAP))
     layout.addView(label("Touch the page at any time to take over.", LemmaTokens.Type.caption, palette.textSecondary).apply {
         setPadding(0, dp(8), 0, 0)
     })
-    return layout
+    return DriveSetupPanel(layout, ::selection)
 }

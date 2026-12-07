@@ -382,6 +382,54 @@ class B25ApprovalTest {
         assertFalse(masked.canonicalJson.contains("\"value\""))
     }
 
+    @Test fun reviewDetailsRejectFullCardNumbersAndKeepOnlySafePaymentLabels() {
+        for (number in listOf("4111 1111 1111 1111", "４１１１-１１１１-１１１１-１１１１", "٤١١١ ١١١١ ١١١١ ١١١١")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                ApprovalDetails.Order(listOf("Fixture mug"), "₹320.00", "Visa $number", "Home")
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                ApprovalDetails.Send(listOf("to@fixture.invalid"), emptyList(), emptyList(), "Fixture", "Card: $number")
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                ApprovalDetails.AccountChange.visible("Payment label", number)
+            }
+        }
+        val safe = summary(ApprovalDetails.Order(listOf("Fixture mug"), "₹320.00", "Visa •••• 1111", "Home"))
+        assertTrue(safe.canonicalJson.contains("Visa •••• 1111"))
+    }
+
+    @Test fun reviewDetailsScreenAllVariationSelectorsBeforeCardChecks() {
+        for (point in listOf(0x180B, 0x180D, 0x180F, 0xFE00, 0xFE0F, 0xE0100, 0xE01EF)) {
+            val selector = String(Character.toChars(point))
+            val number = "4111 1111${selector}1111 1111"
+            assertThrows(IllegalArgumentException::class.java) {
+                ApprovalDetails.Order(listOf("Fixture mug"), "₹320.00", "Visa $number", "Home")
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                ApprovalDetails.Send(listOf("to@fixture.invalid"), emptyList(), emptyList(), "Fixture", "Card: $number")
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                ApprovalDetails.AccountChange.visible("Payment label", number)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                ApprovalDetails.Delete(listOf("4111 1111$selector", "1111 1111"))
+            }
+            val safeLabel = "Visa •••• 1111$selector"
+            assertEquals(safeLabel, ApprovalDetails.Order(listOf("Fixture mug"), "₹320.00", safeLabel, "Home").paymentLabel)
+        }
+    }
+
+    @Test fun reviewRowsRejectCardNumbersReassembledAcrossItemsIncludingAfterTheOldScanLimit() {
+        for (parts in listOf(listOf("4111 1111", "1111 1111"), listOf("４１１１", "１１１１", "１１１１", "１１１１"),
+            List(17) { "Fixture " + "x".repeat(504) } + listOf("4111 1111", "1111 1111"))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                ApprovalDetails.Order(parts, "₹320.00", "Visa •••• 1111", "Home")
+            }
+            assertThrows(IllegalArgumentException::class.java) { ApprovalDetails.Delete(parts) }
+        }
+        assertEquals(40, ApprovalDetails.Delete(List(40) { "Fixture " + "x".repeat(504) }).objects.size)
+    }
+
     private fun order(total: String) = summary(ApprovalDetails.Order(listOf("Fixture mug"), total, "UPI", "Home"))
     private fun send(to: String) = summary(ApprovalDetails.Send(listOf(to), emptyList(), emptyList(), "Hello", "Body"))
 

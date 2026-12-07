@@ -7,6 +7,7 @@ import java.time.Duration
 plugins {
     id 'java'
 }
+apply plugin: 'org.jetbrains.kotlin.jvm'
 
 java {
     toolchain.languageVersion.set(JavaLanguageVersion.of(21))
@@ -14,11 +15,34 @@ java {
 
 sourceSets {
     main.resources.srcDir('fixtures')
+    main.resources.srcDir(rootProject.file('tests/payment/fixtures'))
     main.resources.srcDir(rootProject.file('spikes/b3/fixtures'))
     fixtureTest {
         compileClasspath += main.output
         runtimeClasspath += main.output
     }
+    guardFixtureTest {
+        kotlin.srcDir(rootProject.file('guard-extension/guard/src/androidTest/kotlin/org/lemma/browser/guard/fixture'))
+        kotlin.srcDir('guard/kotlin')
+    }
+    recipeTest {
+        kotlin.srcDir(rootProject.file('guard-extension/guard/src/policy/kotlin'))
+        kotlin.srcDir(rootProject.file('lookups/src/recipes/kotlin'))
+        kotlin.srcDir('src/test/recipe/kotlin')
+    }
+    paymentTest {
+        kotlin.srcDirs(rootProject.file('agent'), 'src/test/payment/kotlin')
+        kotlin.include('DriveStep.kt', 'StepRunner.kt', 'RequestApprovalLease.kt', 'payment/PaymentHandover.kt',
+            'payment/PaymentProvenance.kt', 'payment/PendingGatewayNotices.kt',
+            'approval/**', '**/PaymentLinksCheck.kt')
+    }
+}
+
+// These shared runner sources use the rule types already present in the host-test classpath.
+configurations.paymentTestImplementation.extendsFrom(configurations.recipeTestImplementation)
+
+dependencies {
+    recipeTestImplementation project(':rules')
 }
 
 def fixturePort = providers.gradleProperty('fixturePort')
@@ -52,8 +76,67 @@ def fixtureServerTest = tasks.register('fixtureServerTest', JavaExec) {
     timeout.set(Duration.ofSeconds(20))
 }
 
+// Allow both DevTools deadlines and Chromium cleanup to run before Gradle stops Node.
+def browserFixtureTimeout = Duration.ofSeconds(60)
+
+def networkGuardTest = tasks.register('networkGuardTest', Exec) {
+    group = 'verification'
+    description = 'Checks the blocking WebExtension listener against synthetic network traps.'
+    commandLine 'node', '--test', 'guard/network-guard.test.mjs', 'guard/trap-pages.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
+def guardLoopbackFixtureTest = tasks.register('guardLoopbackFixtureTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks the Android guard fixture against idle and incomplete connections on the JVM.'
+    classpath = sourceSets.guardFixtureTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.guard.fixture.LoopbackFixtureCheck')
+    timeout.set(Duration.ofSeconds(20))
+}
+
+def paymentFixtureTest = tasks.register('paymentFixtureTest', Exec) {
+    group = 'verification'
+    description = 'Exercises payment checkout fixtures and the guarded gateway redirect.'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', 'tests/payment/payment.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
+def paymentLinksTest = tasks.register('paymentLinksTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks payment URI validation and strips Android intent overrides.'
+    classpath = sourceSets.paymentTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.agent.payment.PaymentLinksCheck')
+    timeout.set(Duration.ofSeconds(20))
+}
+
+def lookupGuardTest = tasks.register('lookupGuardTest', Exec) {
+    group = 'verification'
+    description = 'Checks the GET-only listener and closed lookup schema.'
+    commandLine 'node', '--test', 'lookup/lookup-guard.test.mjs', 'lookup/document-reader.test.mjs',
+        'lookup/profile-boundary.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
+def recipeRuntimeTest = tasks.register('recipeRuntimeTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the production recipe policy with synthetic documents and a controlled clock.'
+    classpath = sourceSets.recipeTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.lookups.RecipeRuntimeCheck')
+    timeout.set(Duration.ofSeconds(20))
+}
+
+def guardRuleTest = tasks.register('guardRuleTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks the Kotlin network host against the real rule engine and the hold budget.'
+    classpath = sourceSets.recipeTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.guard.GuardRuleCheck')
+    timeout.set(Duration.ofSeconds(20))
+}
+
 tasks.named('check') {
-    dependsOn(fixtureServerTest)
+    dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
+        recipeRuntimeTest, paymentFixtureTest, paymentLinksTest)
 }
 
 // Exercise the browser kit on its normal AAR and sample instrumentation entry points.

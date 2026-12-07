@@ -30,6 +30,7 @@ class ApprovalFrame(val summary: ApprovalSummary, val nonce: String, val issuedA
         "type" to "lemma.browser.step-approval",
         "version" to 1,
     ))
+    val digest: String = sha256(canonicalJson)
 
     fun bytes(): ByteArray = canonicalJson.toByteArray(Charsets.UTF_8)
 
@@ -80,6 +81,12 @@ object P256ApprovalVerifier : ApprovalVerifier {
 
 class SignedApproval(val frame: ApprovalFrame, val signature: ApprovalSignature)
 
+/** Audit evidence never retains review text, origins, or the nonce from the transient signed frame. */
+class VerifiedApprovalProof internal constructor(approval: SignedApproval) {
+    val frameSha256: String = approval.frame.digest
+    val signature = ApprovalSignature(approval.signature.bytes())
+}
+
 /** One authority belongs to the trusted Drive host and uses the currently enrolled device key. */
 class ApprovalAuthority(
     private val signer: ApprovalSigner,
@@ -89,8 +96,29 @@ class ApprovalAuthority(
     private val monotonicMillis: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private class Issued(val frame: ApprovalFrame, val elapsedAtIssue: Long, val stillActive: () -> Boolean)
+    private class Dispatch(
+        val issued: Issued,
+        val approval: SignedApproval,
+        val enrollment: ByteArray,
+        var releasing: Boolean = false,
+    )
+
+    /** The original nonce was used at dispatch. Only this live continuation can release its request. */
+    internal class DispatchProof internal constructor(private val authority: ApprovalAuthority) {
+        fun isCurrent(current: ApprovalSummary, currentRequirement: () -> PasskeyRequirement?): Boolean =
+            authority.recheckDispatch(this, current, currentRequirement)
+
+        fun verifyForRelease(current: ApprovalSummary, currentRequirement: () -> PasskeyRequirement?): ReleaseAuthorization? =
+            authority.verifyForRelease(this, current, currentRequirement)
+
+        fun discard() = authority.discardDispatch(this)
+    }
+
+    internal class ReleaseAuthorization(val expiresAtMs: Long, val remainingMs: Long)
+
     private val random = SecureRandom()
     private val issued = mutableMapOf<String, Issued>()
+    private val dispatched = mutableMapOf<DispatchProof, Dispatch>()
 
     /** Call from the native approval action, after checking the tap guard. */
     fun requestSignature(summary: ApprovalSummary): CompletionStage<SignedApproval?> = requestSignature(summary) { true }
@@ -128,24 +156,111 @@ class ApprovalAuthority(
         approval: SignedApproval,
         current: ApprovalSummary,
         currentRequirement: () -> PasskeyRequirement?,
-    ): Boolean {
+    ): Boolean = consume(approval, current, currentRequirement) != null
+
+    @Synchronized
+    internal fun verifyForDispatch(
+        approval: SignedApproval,
+        current: ApprovalSummary,
+        currentRequirement: () -> PasskeyRequirement?,
+    ): DispatchProof? {
+        val record = consume(approval, current, currentRequirement) ?: return null
+        return DispatchProof(this).also { dispatched[it] = record }
+    }
+
+    private fun consume(
+        approval: SignedApproval,
+        current: ApprovalSummary,
+        currentRequirement: () -> PasskeyRequirement?,
+    ): Dispatch? {
         val frame = approval.frame
         val now = clock.millis()
         retireExpired(now, monotonicMillis())
-        val record = issued[frame.nonce] ?: return false
-        if (record.frame !== frame) return false
-        issued.remove(frame.nonce)
-        if (frame.summary.digest != current.digest || !current.isCodeCurrent(now)) return false
-        val verified = try {
-            val key = enrolledPublicKey() ?: return false
-            val enrollment = key.encoded?.copyOf() ?: return false
-            verifier.verify(frame, approval.signature, key) && current.matches(currentRequirement()) &&
-                enrolledPublicKey()?.encoded?.contentEquals(enrollment) == true
+        val record = issued[frame.nonce] ?: return null
+        if (record.frame !== frame || !issued.remove(frame.nonce, record)) return null
+        if (frame.summary.digest != current.digest || frame.summary.requestOrigin != current.requestOrigin ||
+            !current.isCodeCurrent(now)
+        ) return null
+        val enrollment = try {
+            val key = enrolledPublicKey() ?: return null
+            val encoded = key.encoded?.copyOf() ?: return null
+            if (!verifier.verify(frame, approval.signature, key) || !current.matches(currentRequirement()) ||
+                !enrollmentMatches(encoded)
+            ) return null
+            encoded
+        } catch (_: RuntimeException) {
+            return null
+        }
+        return Dispatch(record, approval, enrollment).takeIf {
+            record.stillActive() && record.withinLifetime(clock.millis(), monotonicMillis())
+        }
+    }
+
+    @Synchronized
+    private fun recheckDispatch(
+        proof: DispatchProof,
+        current: ApprovalSummary,
+        currentRequirement: () -> PasskeyRequirement?,
+    ): Boolean {
+        val record = dispatched[proof]?.takeUnless { it.releasing } ?: return false
+        val valid = checkDispatch(proof, record, current, currentRequirement, verifySignature = false)
+        if (!valid) dispatched.remove(proof)
+        return valid
+    }
+
+    @Synchronized
+    private fun verifyForRelease(
+        proof: DispatchProof,
+        current: ApprovalSummary,
+        currentRequirement: () -> PasskeyRequirement?,
+    ): ReleaseAuthorization? {
+        val record = dispatched[proof]?.takeUnless { it.releasing } ?: return null
+        record.releasing = true
+        return try {
+            if (current.requestCommitment == null ||
+                !checkDispatch(proof, record, current, currentRequirement, verifySignature = true)
+            ) return null
+            val issued = record.issued
+            val now = clock.millis()
+            val elapsed = monotonicMillis()
+            if (!issued.withinLifetime(now, elapsed)) return null
+            val expiresAt = issued.frame.expiresAtMs
+            val remaining = minOf(expiresAt - now, ApprovalFrame.LIFETIME_MS - (elapsed - issued.elapsedAtIssue))
+            ReleaseAuthorization(expiresAt, remaining)
+        } finally {
+            dispatched.remove(proof)
+        }
+    }
+
+    private fun checkDispatch(
+        proof: DispatchProof,
+        record: Dispatch,
+        current: ApprovalSummary,
+        currentRequirement: () -> PasskeyRequirement?,
+        verifySignature: Boolean,
+    ): Boolean {
+        fun matchesLifetime() = record.issued.withinLifetime(clock.millis(), monotonicMillis())
+        if (record.issued.frame.summary.digest != current.digest ||
+            record.issued.frame.summary.requestOrigin != current.requestOrigin || !matchesLifetime()
+        ) return false
+        return try {
+            val signatureValid = !verifySignature || enrolledPublicKey()?.let { key ->
+                key.encoded?.contentEquals(record.enrollment) == true &&
+                    verifier.verify(record.approval.frame, record.approval.signature, key)
+            } == true
+            signatureValid && current.matches(currentRequirement()) && enrollmentMatches(record.enrollment) &&
+                dispatched[proof] === record && matchesLifetime()
         } catch (_: RuntimeException) {
             false
         }
-        val afterVerification = clock.millis()
-        return verified && record.isCurrent(afterVerification, monotonicMillis()) && current.isCodeCurrent(afterVerification)
+    }
+
+    private fun enrollmentMatches(encoded: ByteArray): Boolean =
+        enrolledPublicKey()?.encoded?.contentEquals(encoded) == true
+
+    @Synchronized
+    private fun discardDispatch(proof: DispatchProof) {
+        dispatched.remove(proof)
     }
 
     @Synchronized
@@ -154,13 +269,15 @@ class ApprovalAuthority(
     }
 
     private fun retireExpired(now: Long, elapsed: Long) {
-        issued.values.removeAll { !it.isCurrent(now, elapsed) }
+        issued.values.removeAll { !it.withinLifetime(now, elapsed) || !it.stillActive() }
+        dispatched.values.removeAll { !it.issued.withinLifetime(now, elapsed) }
     }
 
     internal fun nowMillis(): Long = clock.millis()
 
-    private fun Issued.isCurrent(now: Long, elapsed: Long): Boolean =
-        now in frame.issuedAtMs until frame.expiresAtMs && elapsed - elapsedAtIssue in 0 until ApprovalFrame.LIFETIME_MS && stillActive()
+    private fun Issued.withinLifetime(now: Long, elapsed: Long): Boolean =
+        now in frame.issuedAtMs until frame.expiresAtMs && elapsed - elapsedAtIssue in 0 until ApprovalFrame.LIFETIME_MS &&
+            frame.summary.isCodeCurrent(now)
 
     private fun ApprovalSummary.isCodeCurrent(now: Long): Boolean =
         details !is ApprovalDetails.Code || now in details.receivedAtMs until details.expiresAtMs

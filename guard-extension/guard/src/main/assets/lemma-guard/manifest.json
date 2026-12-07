@@ -1,0 +1,28 @@
+{
+  "manifest_version": 2,
+  "name": "Lemma network guard",
+  "version": "1.0",
+  "browser_specific_settings": {"gecko": {"id": "network-guard@lemma.invalid"}},
+  "background": {"page": "background.html", "persistent": true},
+  "content_scripts": [{
+    "matches": ["https://*/*"],
+    "js": ["document-reader.js"],
+    "run_at": "document_start"
+  }, {
+    "matches": ["http://*/*", "https://*/*"],
+    "js": ["payment.js"],
+    "run_at": "document_start",
+    "all_frames": true,
+    "match_about_blank": true
+  }],
+  "permissions": [
+    "webRequest",
+    "webRequestBlocking",
+    "storage",
+    "unlimitedStorage",
+    "nativeMessaging",
+    "nativeMessagingFromContent",
+    "geckoViewAddons",
+    "<all_urls>"
+  ]
+}

@@ -5,7 +5,11 @@ import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+import org.lemma.browser.securefill.SecureCodeReceipt
+import org.lemma.browser.securefill.SecureReconnectProof
+import org.lemma.browser.securefill.SecureRendererTracker
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -13,6 +17,17 @@ import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
 import java.util.concurrent.CompletableFuture
+
+/** The extension sends JSON text so GeckoBundle preserves nested arrays and mixed field types. */
+internal fun decodeGeckoPortMessage(message: Any): JSONObject? {
+    if (message !is String) return null
+    return try { JSONObject(message) } catch (_: JSONException) { null }
+}
+
+/** GeckoView 145 also shuts down the dispatcher when a peer disconnect is already queued. */
+internal fun WebExtension.Port.requestPeerClose() {
+    runCatching { postMessage(JSONObject().put("type", "close-port")) }
+}
 
 enum class PageScope(val wireName: String) { VIEWPORT("viewport"), PAGE("page"), ELEMENT("element") }
 
@@ -26,6 +41,7 @@ data class PageRead(
 
 /** The JSON is untrusted page data. The optional bitmap contains only the redacted thumbnail. */
 data class MappedPage(val data: JSONObject, val screenshot: Bitmap? = null) {
+    internal var snapshotProof: PageMapper.SnapshotProof? = null
     internal var sourceProof: DisplayOriginProof? = null
     internal fun displayOrigin(page: URI): String? = sourceProof?.origin?.takeIf { it == page.screenedDriveOrigin() }
     internal fun tabLabel(page: URI): String {
@@ -50,10 +66,23 @@ class PageMapper(
     private val allowsDocument: (URI) -> Boolean,
     private val currentDocument: (() -> URI?)? = null,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
+    internal class SnapshotProof(val snapshot: String, val document: String, val epoch: Long, val mapper: Any)
+    internal class ReadPublication(val snapshot: SnapshotProof, val sourceProof: DisplayOriginProof?)
+    internal class SecureDelivery(
+        val source: WebExtension.Port, val ticket: Int, documentKey: String, finalCodeDigit: Boolean,
+    ) {
+        val settled = CompletableFuture<Unit>()
+        val completion = SecureCodeReceipt(source, finalCodeDigit)
+        val reconnect = SecureReconnectProof(source, documentKey)
+        var connected = true
+        var rendererWatch: AutoCloseable? = null
+    }
+
     companion object {
         private const val EXTENSION_ID = "page-map@lemma.invalid"
         private const val NATIVE_APP = "lemma.page_map"
         private const val TIMEOUT_MS = 3_000L
+        private val SECURE_EFFECTS = setOf("secure-start", "secure-prove", "secure-password", "secure-commit")
 
         fun install(runtime: GeckoRuntime): GeckoResult<WebExtension> {
             val controller = runtime.webExtensionController
@@ -64,15 +93,27 @@ class PageMapper(
     }
 
     private data class Pending(val result: CompletableFuture<JSONObject>, val timeout: Runnable)
+    private data class SecureReceipt(
+        val delivery: SecureDelivery, val port: WebExtension.Port, val requiresClear: Boolean,
+    )
     private val handler = Handler(Looper.getMainLooper())
     private val pending = mutableMapOf<Int, Pending>()
+    private val secureDeliveries = mutableSetOf<SecureDelivery>()
+    private val secureReceipts = mutableMapOf<Int, SecureReceipt>()
     private val editorInvalidations = mutableMapOf<Int, () -> Unit>()
+    private val mapperIdentity = Any()
     private var sequence = 0
     private var port: WebExtension.Port? = null
+    private var secureDocumentKey: String? = null
+    private val secureRenderers = SecureRendererReceipts.tracker
     private var closed = false
+    private var receiverClosed = false
+    // The debug fixture observes proof stages without retaining page data, pixels or input.
+    internal var onProofResult: ((String, String) -> Unit)? = null
 
-    val isReady: Boolean get() = port != null
+    val isReady: Boolean get() = !closed && port != null
     private var originProof: DisplayOriginProof? = null
+    internal var secureFillEnabled = false
     internal var documentEpoch = 0L
         private set
 
@@ -83,16 +124,38 @@ class PageMapper(
 
     fun read(request: PageRead = PageRead(), view: GeckoView? = null): CompletableFuture<MappedPage> {
         val active = port ?: return failed("No active page map")
+        val epoch = documentEpoch
         val options = JSONObject().put("scope", request.scope.wireName)
             .put("element", request.element).put("snapshot", request.snapshot).put("sinceLast", request.sinceLast)
+            .put("secureFill", secureFillEnabled)
         return send(active, "read", options).whenComplete { _, failure ->
             if (failure != null && port === active) updateOrigin(null)
         }.thenCompose { reply ->
             val data = reply.getJSONObject("data")
-            val proof = updateOrigin(URI(reply.getString("document")).screenedDriveOrigin(data.optBoolean("originVisible")))
-            fun mapped(bitmap: Bitmap?) = MappedPage(data, bitmap).also { it.sourceProof = proof }
+            val document = reply.getString("document")
+            val proof = SnapshotProof(data.getString("id"), document, epoch, mapperIdentity)
+            updateOrigin(URI(document).screenedDriveOrigin(data.opt("originVisible") == true))
+            fun mapped(bitmap: Bitmap?) = MappedPage(data, bitmap).also { it.snapshotProof = proof }
             if (!request.screenshot || view == null) CompletableFuture.completedFuture(mapped(null))
-            else capture(active, view).thenApply(::mapped)
+            else capture(active, view, JSONObject().put("readSnapshot", proof.snapshot)).thenApply(::mapped)
+        }
+    }
+
+    internal fun validateRead(page: MappedPage): CompletableFuture<ReadPublication?> {
+        val active = port ?: return CompletableFuture.completedFuture(null)
+        val proof = page.snapshotProof ?: return CompletableFuture.completedFuture(null)
+        if (proof.mapper !== mapperIdentity || proof.epoch != documentEpoch || page.data.opt("id") != proof.snapshot) {
+            return CompletableFuture.completedFuture(null)
+        }
+        return send(active, "read-validate", JSONObject().put("snapshot", proof.snapshot)).handle { reply, failure ->
+            val data = reply?.optJSONObject("data")
+            val visible = data?.opt("originVisible") as? Boolean
+            if (failure != null || port !== active || proof.epoch != documentEpoch || reply?.opt("document") != proof.document ||
+                data?.opt("snapshot") != proof.snapshot || visible == null || page.data.opt("originVisible") != visible
+            ) {
+                if (port === active) updateOrigin(null)
+                null
+            } else ReadPublication(proof, updateOrigin(URI(proof.document).screenedDriveOrigin(visible)))
         }
     }
 
@@ -106,56 +169,185 @@ class PageMapper(
         return originProof
     }
 
-    internal fun input(operation: String, options: JSONObject): CompletableFuture<JSONObject> {
-        val active = port ?: return failed("No active page map")
-        return send(active, "input-$operation", options)
+    internal fun input(
+        operation: String, options: JSONObject, delivery: SecureDelivery? = null,
+    ): CompletableFuture<JSONObject> {
+        require(delivery == null || operation in SECURE_EFFECTS)
+        val active = port
+        if (active == null || delivery != null && delivery.source !== active) {
+            // This commit has not been sent to any renderer.
+            delivery?.let(::settleSecureDelivery)
+            return failed("No active page map")
+        }
+        val proof = originProof
+        return send(active, "input-$operation", options, delivery).thenApply { reply ->
+            if (operation == "secure-prepare") {
+                reply.optJSONObject("data")?.let { data ->
+                    val key = documentKey(data.opt("secureDocument"))
+                    check(port === active && key != null && bindSecureDocument(key)) { "Unbound secure editor document" }
+                }
+            }
+            reply
+        }.whenComplete { _, failure ->
+            if (failure != null) {
+                // An input request can change the origin's privacy before its reply arrives.
+                if (port === active) updateOrigin(null)
+                proof?.revoke()
+            }
+        }
     }
 
-    internal fun holdRequest(token: String): CompletableFuture<Boolean> {
+    internal fun trackSecureDelivery(ticket: Int, renderer: String, finalCodeDigit: Boolean = false): SecureDelivery? {
+        if (closed) return null
+        val source = port ?: return null
+        val documentKey = secureDocumentKey ?: return null
+        val delivery = SecureDelivery(source, ticket, documentKey, finalCodeDigit)
+        val watch = secureRenderers.watch(renderer) {
+            delivery.connected = false
+            if (port === source) invalidateDocument()
+            settleSecureDelivery(delivery)
+        } ?: return null
+        delivery.rendererWatch = watch
+        secureDeliveries.add(delivery)
+        return delivery
+    }
+
+    internal fun revokeSecureInput(ticket: Int, epoch: Long, delivery: SecureDelivery?) {
+        val outstanding = delivery?.takeIf(secureDeliveries::contains)
+        if (outstanding != null) {
+            requestSecureRetirement(outstanding)
+            return
+        }
+        val source = delivery?.source ?: port?.takeIf { documentEpoch == epoch } ?: return
+        if (!closed && source === port) requestSecureClear(source, ticket, null)
+    }
+
+    private fun requestSecureRetirement(delivery: SecureDelivery) {
+        val active = port
+        val key = secureDocumentKey
+        if (active != null && key != null && delivery.reconnect.authenticates(active, active, key)) {
+            requestSecureClear(active, delivery.ticket, delivery)
+        } else if (delivery.connected) requestSecureClear(delivery.source, delivery.ticket, delivery)
+    }
+
+    private fun documentKey(value: Any?): String? = (value as? String)?.takeIf(SecureRendererTracker::valid)
+
+    private fun bindSecureDocument(key: String): Boolean {
+        if (secureDocumentKey != null && secureDocumentKey != key) return false
+        secureDocumentKey = key
+        return true
+    }
+
+    private fun requestSecureClear(source: WebExtension.Port, ticket: Int, delivery: SecureDelivery?) {
+        if (delivery != null && secureReceipts.values.any {
+                it.delivery === delivery && it.port === source && it.requiresClear
+            }) return
+        // Keep retirement independent of the ordinary request limit and reply timeout.
+        val id = ++sequence
+        val options = JSONObject().put("ticket", ticket)
+        if (delivery != null) secureReceipts[id] = SecureReceipt(delivery, source, requiresClear = true)
+        runCatching {
+            source.postMessage(JSONObject().put("request", id).put("operation", "input-secure-clear").put("options", options))
+        }.onFailure { secureReceipts.remove(id) }
+    }
+
+    internal fun settleSecureDelivery(delivery: SecureDelivery) {
+        if (!secureDeliveries.remove(delivery)) return
+        delivery.rendererWatch?.close()
+        delivery.rendererWatch = null
+        secureReceipts.values.removeAll { it.delivery === delivery }
+        val source = delivery.source
+        if (delivery.connected && source !== port && secureDeliveries.none { it.source === source }) source.requestPeerClose()
+        closeReceiverIfDrained()
+        delivery.settled.complete(Unit)
+    }
+
+    internal fun holdRequest(token: String, target: StepTarget): CompletableFuture<Boolean> {
         val active = port ?: return CompletableFuture.completedFuture(false)
-        return send(active, "hold-request", JSONObject().put("token", token)).thenApply { it.optBoolean("data") }
+        val display = JSONObject().put("ref", target.ref.ref).put("snapshot", target.ref.snapshotId).put("name", target.name)
+        return send(active, "hold-request", JSONObject().put("token", token).put("target", display)).thenApply { it.optBoolean("data") }
     }
 
-    internal fun crop(view: GeckoView, target: ElementRef, rect: TargetRect): CompletableFuture<Bitmap?> {
+    internal fun crop(view: GeckoView, target: ElementRef, rect: TargetRect, request: RequestApprovalLease? = null): CompletableFuture<Bitmap?> {
         val active = port ?: return CompletableFuture.completedFuture(null)
         val coordinates = JSONArray(listOf(rect.left, rect.top, rect.right, rect.bottom))
         val crop = JSONObject().put("ref", target.ref).put("snapshot", target.snapshotId).put("rect", coordinates)
-        return capture(active, view, JSONObject().put("crop", crop)) { mask, bitmap -> mask.crop(bitmap, rect) }
+        val options = JSONObject().put("crop", crop).put("requestCrop", request != null)
+        return capture(active, view, options, retries = if (request != null) 2 else 0) { mask, bitmap, proof ->
+            mask.crop(bitmap, rect)?.let { image ->
+                if (request == null || request.bindPreviewCrop(proof)) image else {
+                    image.recycle()
+                    null
+                }
+            }
+        }
     }
 
     private fun capture(
         active: WebExtension.Port,
         view: GeckoView,
         options: JSONObject = JSONObject(),
-        transform: (ScreenshotMask, Bitmap) -> Bitmap? = ScreenshotMask::blur,
-    ): CompletableFuture<Bitmap?> =
-        send(active, "capture-begin", options).thenCompose { before ->
+        retries: Int = 0,
+        transform: (ScreenshotMask, Bitmap, String) -> Bitmap? = { mask, bitmap, _ -> mask.blur(bitmap) },
+    ): CompletableFuture<Bitmap?> {
+        var invalidated = false
+        fun current() = !closed && port === active && view.session === session && view.isShown
+        return send(active, "capture-begin", options).thenCompose { before ->
             val plan = before.optJSONObject("data")
             val mask = plan?.let(ScreenshotMask::parse)
             val id = plan?.optString("id").orEmpty()
-            if (mask == null || !id.matches(Regex("[0-9-]{7,43}")) || port !== active ||
-                view.session !== session || !view.isShown
-            ) {
+            if (mask == null || !id.matches(Regex("[0-9-]{7,43}")) || !current()) {
                 return@thenCompose CompletableFuture.completedFuture(null)
             }
-            val raw = CompletableFuture<Bitmap?>()
-            view.capturePixels().accept({ raw.complete(it) }, { raw.complete(null) })
-            raw.thenCompose { bitmap ->
+            paintedFrame(active, view, mask).thenCompose { bitmap ->
                 send(active, "capture-end", JSONObject().put("id", id)).thenApply { after ->
-                    if (bitmap != null && view.session === session && view.isShown && after.optBoolean("data") &&
-                        mask.isPaintedIn(bitmap)
-                    ) transform(mask, bitmap) else null
+                    invalidated = after.opt("data") == false
+                    if (bitmap != null && current() && after.optBoolean("data")) transform(mask, bitmap, id) else null
                 }.whenComplete { _, _ -> bitmap?.recycle() }
             }
-        }.exceptionally { null }
+        }.exceptionally { null }.thenCompose { image ->
+            if (invalidated && retries > 0 && current()) capture(active, view, options, retries - 1, transform)
+            else CompletableFuture.completedFuture(image)
+        }
+    }
+
+    private fun paintedFrame(active: WebExtension.Port, view: GeckoView, mask: ScreenshotMask): CompletableFuture<Bitmap?> {
+        val result = CompletableFuture<Bitmap?>()
+        fun capture(attemptsLeft: Int) {
+            if (closed || port !== active || view.session !== session || !view.isShown) {
+                result.complete(null)
+                return
+            }
+            try {
+                view.capturePixels().accept({ frame ->
+                    val painted = frame != null && runCatching { mask.isPaintedIn(frame) }.getOrDefault(false)
+                    onProofResult?.invoke("capture-pixels", if (painted) "painted" else "missing")
+                    if (painted) result.complete(frame)
+                    else {
+                        frame?.recycle()
+                        // Gecko's compositor can still return the previous frame after content's
+                        // animation callback. Keep the same live mask and one-use witness.
+                        if (frame != null && attemptsLeft > 1) handler.postDelayed({ capture(attemptsLeft - 1) }, 32)
+                        else result.complete(null)
+                    }
+                }, { result.complete(null) })
+            } catch (_: RuntimeException) {
+                result.complete(null)
+            }
+        }
+        capture(4)
+        return result
+    }
+
+    private fun trustedSender(sender: WebExtension.MessageSender): Boolean {
+        val uri = runCatching { URI(sender.url) }.getOrNull()
+        return sender.session === session && sender.webExtension.id == EXTENSION_ID && sender.isTopLevel &&
+            sender.environmentType == WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT &&
+            uri?.scheme in setOf("https", "http") && uri?.host != null && uri.rawUserInfo == null && allowsDocument(uri)
+    }
 
     override fun onConnect(port: WebExtension.Port) {
-        val sender = port.sender
-        val uri = runCatching { URI(sender.url) }.getOrNull()
-        if (closed || sender.session !== session || sender.webExtension.id != EXTENSION_ID ||
-            sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT || !sender.isTopLevel ||
-            uri?.scheme !in setOf("https", "http") || uri?.host == null || uri.rawUserInfo != null || !allowsDocument(uri)
-        ) {
+        if (receiverClosed || closed && secureDeliveries.isEmpty() || !trustedSender(port.sender)) {
             port.disconnect()
             return
         }
@@ -164,32 +356,82 @@ class PageMapper(
         port.setDelegate(this)
     }
 
+    override fun onMessage(nativeApp: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
+        if (nativeApp != NATIVE_APP || receiverClosed || !trustedSender(sender)) return null
+        val receipt = decodeGeckoPortMessage(message) ?: return null
+        if (receipt.optString("event") != "secure-document-retired") return null
+        val key = documentKey(receipt.opt("secureDocument")) ?: return null
+        val ticket = receipt.opt("ticket") as? Int ?: return null
+        // The hiding sandbox can acknowledge its own exact ticket independently
+        // of a disconnected port or a successor's same URL in the same renderer.
+        val retired = secureDeliveries.filter { it.ticket == ticket && it.reconnect.identifiesDocument(key) }
+        if (retired.isEmpty()) return null
+        retired.forEach(::settleSecureDelivery)
+        return GeckoResult.fromValue<Any>(true)
+    }
+
     internal fun onEditorInvalidated(ticket: Int, callback: () -> Unit): AutoCloseable {
         editorInvalidations[ticket] = callback
         return AutoCloseable { if (editorInvalidations[ticket] === callback) editorInvalidations.remove(ticket) }
     }
 
     override fun onPortMessage(message: Any, port: WebExtension.Port) {
-        if (port !== this.port || message !is JSONObject) return
-        val reported = runCatching { URI(message.getString("document")) }.getOrNull()
+        val reply = decodeGeckoPortMessage(message) ?: return
+        if (reply.optString("event") == "secure-document") {
+            val key = documentKey(reply.opt("secureDocument")) ?: return
+            if (port !== this.port || !bindSecureDocument(key)) return
+            for (delivery in secureDeliveries.toList()) {
+                if (delivery.reconnect.authenticates(this.port, port, key)) {
+                    requestSecureClear(port, delivery.ticket, delivery)
+                }
+            }
+            return
+        }
+        if (reply.optString("event") == "secure-editor-retired") {
+            val ticket = reply.optInt("ticket", -1)
+            if (ticket < 1) return
+            if (port === this.port) detach()
+            secureDeliveries.filter { it.source === port && it.ticket == ticket }.forEach(::settleSecureDelivery)
+            return
+        }
+        val id = reply.optInt("request", -1)
+        val receipt = secureReceipts[id]
+        val completedCode = receipt != null && !receipt.requiresClear &&
+            receipt.delivery.completion.acknowledges(this.port, port, reply.opt("ok"), reply.opt("data"))
+        if (receipt != null && receipt.port === port && reply.opt("ok") is Boolean) {
+            secureReceipts.remove(id)
+            // An original send or an authenticated recovery clear can settle the edit
+            // even after its URI changed. Only the original send can report success.
+            if (!receipt.requiresClear || reply.opt("ok") == true && reply.opt("data") == true) {
+                settleSecureDelivery(receipt.delivery)
+            }
+        }
+        if (closed || port !== this.port) return
+        val reported = runCatching { URI(reply.getString("document")) }.getOrNull()
         val matchesDocument = currentDocument == null || reported != null && reported == currentDocument.invoke()
-        if (message.optString("event") == "origin-visibility") {
+        if (reply.optString("event") == "origin-visibility") {
             // This active port may always withdraw its proof, even during a same-document URI change.
-            if (!message.optBoolean("visible")) updateOrigin(null)
+            if (!reply.optBoolean("visible")) updateOrigin(null)
             else if (matchesDocument) updateOrigin(reported?.screenedDriveOrigin())
             return
         }
-        if (message.optString("event") == "editor-invalidated") {
-            editorInvalidations.remove(message.optInt("ticket", -1))?.invoke()
+        if (reply.optString("event") == "editor-invalidated") {
+            editorInvalidations.remove(reply.optInt("ticket", -1))?.invoke()
             return
         }
-        val request = pending.remove(message.optInt("request", -1)) ?: return
+        val request = pending.remove(id) ?: return
         handler.removeCallbacks(request.timeout)
-        if (matchesDocument && message.optBoolean("ok")) request.result.complete(message)
+        if (completedCode) {
+            if (!matchesDocument) updateOrigin(null)
+            // Export only the exact final edit's Boolean receipt, never the changed URI.
+            request.result.complete(JSONObject().put("data", true))
+        } else if (matchesDocument && reply.optBoolean("ok")) request.result.complete(reply)
         else request.result.completeExceptionally(IllegalStateException("Page map request refused"))
     }
 
     override fun onDisconnect(port: WebExtension.Port) {
+        secureReceipts.values.removeAll { it.port === port }
+        secureDeliveries.filter { it.source === port }.forEach { it.connected = false }
         if (port === this.port) detach()
     }
 
@@ -197,21 +439,43 @@ class PageMapper(
     fun invalidateDocument() {
         val previous = port
         detach()
-        previous?.disconnect()
+        if (previous != null && secureDeliveries.none { it.source === previous }) previous.requestPeerClose()
     }
 
     override fun close() {
         if (closed) return
         closed = true
-        invalidateDocument()
-        session.webExtensionController.setMessageDelegate(extension, null, NATIVE_APP)
+        if (secureDeliveries.isEmpty()) invalidateDocument() else {
+            // Keep the trusted receiver alive while closing, so Stop can retire an
+            // already-admitted edit even when its original port has disconnected.
+            detach(keepRecoveryPort = true)
+            secureDeliveries.toList().forEach(::requestSecureRetirement)
+        }
+        closeReceiverIfDrained()
     }
 
-    private fun detach() {
-        documentEpoch++
-        // Navigation starts a new document. A previously public source may still be audited.
-        originProof = null
+    internal fun closeAfterSecureDelivery(onDrained: () -> Unit) {
+        close()
+        CompletableFuture.allOf(*secureDeliveries.map { it.settled }.toTypedArray()).thenRun(onDrained)
+    }
+
+    private fun closeReceiverIfDrained() {
+        if (!closed || receiverClosed || secureDeliveries.isNotEmpty()) return
+        receiverClosed = true
+        val previous = port
         port = null
+        secureDocumentKey = null
+        previous?.requestPeerClose()
+        runCatching { session.webExtensionController.setMessageDelegate(extension, null, NATIVE_APP) }
+    }
+
+    private fun detach(keepRecoveryPort: Boolean = false) {
+        documentEpoch++
+        updateOrigin(null)
+        if (!keepRecoveryPort) {
+            port = null
+            secureDocumentKey = null
+        }
         val invalidations = editorInvalidations.values.toList()
         editorInvalidations.clear()
         invalidations.forEach { it() }
@@ -227,10 +491,42 @@ class PageMapper(
         active: WebExtension.Port,
         operation: String,
         options: JSONObject = JSONObject(),
+        delivery: SecureDelivery? = null,
     ): CompletableFuture<JSONObject> {
-        if (port !== active || pending.size >= 8) return failed("Page map unavailable")
+        if (closed || port !== active || pending.size >= 8) {
+            // The local preflight refused the commit before it could reach Gecko.
+            delivery?.let(::settleSecureDelivery)
+            return failed("Page map unavailable")
+        }
         val id = ++sequence
         val future = CompletableFuture<JSONObject>()
+        if (delivery != null) {
+            // Keep this witness separate from the page request timeout so a late
+            // authenticated receipt can still settle an interrupted edit.
+            secureReceipts[id] = SecureReceipt(delivery, active, requiresClear = false)
+        }
+        onProofResult?.let { observe ->
+            future.whenComplete { reply, failure ->
+                val status = when (val data = reply?.opt("data")) {
+                    is JSONObject -> when {
+                        data.opt("eligible") == false -> "ineligible"
+                        data.optBoolean("focusedEditor") -> "focused"
+                        data.optBoolean("switchingEditor") -> "switching"
+                        data.optString("waiting") in setOf("pointer", "release", "settling", "revoked", "focus") -> data.getString("waiting")
+                        else -> "proved"
+                    }
+                    true -> "yes"
+                    false -> when (val reason = reply.optString("captureReason")) {
+                        "cleared", "mutation", "deadline", "beforetoggle", "fullscreenchange", "selectionchange",
+                        "scroll", "resize", "input", "change", "pointerdown", "keydown", "plan", "ended", "replaced" -> reason
+                        else -> "no"
+                    }
+                    "sensitive" -> "sensitive"
+                    else -> if (failure == null) "absent" else "unavailable"
+                }
+                observe(operation, status)
+            }
+        }
         val deadline = Runnable {
             pending.remove(id)?.result?.completeExceptionally(IllegalStateException("Page map timed out"))
         }

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Secure fill fixture</title>
+<style>
+  input { font: 18px sans-serif; }
+  input:focus { outline: none; }
+  #explicit { background: #ff00ff; }
+  #boxes input, #eight input { width: 24px; }
+</style>
+<p><label>Confirmation <input id="explicit" autocomplete="one-time-code"></label></p>
+<p><label>Code <input id="english" type="number"></label></p>
+<p><label lang="hi">एक बार का कोड <input id="hindi" inputmode="numeric"></label></p>
+<p><label>OTP <input id="masked-english" type="password" inputmode="numeric" maxlength="6"></label></p>
+<p><label lang="hi">एक बार का कोड <input id="masked-hindi" type="password" inputmode="numeric" maxlength="6"></label></p>
+<p><label>Security code <input id="card-security" inputmode="numeric" autocomplete="cc-csc"></label></p>
+<p><label>Password <input id="password" name="password" type="password" autocomplete="current-password"></label></p>
+<p><label>Darkroom code <input id="ordinary" type="text"></label></p>
+<p><label>Postal code <input id="postal" inputmode="numeric"></label></p>
+<div id="boxes" role="group" aria-label="Verification">
+  <input id="first" inputmode="numeric" maxlength="1" aria-label="Digit 1">
+  <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+  <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+  <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+</div>
+<div id="eight" role="group" aria-label="One-time code">
+  <input inputmode="numeric" maxlength="1"><input inputmode="numeric" maxlength="1">
+  <input inputmode="numeric" maxlength="1"><input inputmode="numeric" maxlength="1">
+  <input inputmode="numeric" maxlength="1"><input inputmode="numeric" maxlength="1">
+  <input inputmode="numeric" maxlength="1"><input inputmode="numeric" maxlength="1">
+</div>
+<p id="receipt"></p>
+<script>
+  const explicit = document.querySelector('#explicit');
+  const password = document.querySelector('#password');
+  const syntheticPassword = 'SyntheticFixturePassword';
+  let preEditSecret = false;
+  if (['/editor-invalidated', '/final-fragment'].includes(location.pathname)) {
+    for (const type of ['beforeinput', 'textInput']) {
+      explicit.addEventListener(type, event => {
+        if (event.isTrusted && event.data) preEditSecret = true;
+      });
+    }
+  }
+  if (location.pathname === '/password-closed') {
+    const swatches = document.createElement('div');
+    const host = document.createElement('div');
+    const marker = document.createElement('div');
+    // Both swatches are large enough to survive screenshot downsampling.
+    const swatchSize = 'box-sizing: border-box; width: min(240px, 36vw); height: 170px;';
+    swatches.style.cssText = 'display: flex; align-items: flex-start; gap: 24px;';
+    marker.style.cssText = swatchSize + 'background: #00ff00;';
+    password.style.cssText = swatchSize + 'background: #ff0000;';
+    password.value = syntheticPassword;
+    const row = password.closest('p');
+    const form = document.createElement('form');
+    form.append(password);
+    host.attachShadow({ mode: 'closed' }).append(form);
+    swatches.append(marker, host);
+    row.replaceWith(swatches);
+  }
+  if (location.pathname === '/password-retry') {
+    // Refuse the first consumed Add callback before native authorization, while
+    // preserving an empty password field for a new, separately bound approval.
+    password.addEventListener('lemma-autofill-route', () => { password.name = 'renewed-password'; }, { once: true });
+  }
+  if (['/password-native', '/password-retry', '/password-consumed'].includes(location.pathname)) {
+    window.addEventListener('beforeinput', event => {
+      if (event.isTrusted && event.composedPath().includes(password)) password.name = 'revoked-during-pre-edit';
+    }, true);
+    password.addEventListener('input', event => {
+      if (!event.isTrusted) return;
+      event.stopImmediatePropagation();
+      const expectedName = location.pathname === '/password-retry' ? 'renewed-password' : 'password';
+      const accepted = password.name === expectedName && password.value === syntheticPassword;
+      if (location.pathname === '/password-consumed') {
+        document.querySelector('#receipt').textContent = 'Entered ' + password.value;
+        password.value = '';
+        password.remove();
+      }
+      void fetch('/password-delivered?ok=' + accepted);
+    });
+  }
+  if (location.pathname === '/password-invalidated') {
+    password.addEventListener('focus', async () => {
+      await fetch('/wait-for-password-change');
+      password.name = 'revoked-before-delivery';
+      void fetch('/password-invalidated?empty=' + (password.value === ''));
+    }, { once: true });
+  }
+  if (location.pathname === '/editor-invalidated') {
+    explicit.addEventListener('lemma-code-route', () => {
+      explicit.name = 'changed-before-edit';
+      setTimeout(() => {
+        void fetch('/edit-done?private=' + (explicit.name === 'changed-before-edit' && explicit.value === '' && !preEditSecret));
+      }, 0);
+    }, { once: true });
+  }
+  explicit.addEventListener('input', event => {
+    if (!event.isTrusted) return;
+    document.querySelector('#receipt').textContent = 'Entered ' + explicit.value;
+    if (location.pathname === '/final-fragment' && explicit.value.length === 4) {
+      history.replaceState(null, '', '#verified');
+      void fetch('/code-complete?ok=' + (explicit.value === '5937' && !preEditSecret));
+    }
+    if ((location.pathname === '/code-consumed' && explicit.value.length === 4) ||
+        (location.pathname === '/code-consumed-early' && explicit.value.length === 1)) {
+      const expected = location.pathname === '/code-consumed' ? '5937' : '5';
+      const accepted = explicit.value === expected;
+      explicit.value = '';
+      void fetch('/code-consumed-receipt?ok=' + (accepted && explicit.value === ''));
+    }
+    if (location.pathname === '/fragment-change' && explicit.value.length === 1) {
+      history.replaceState(null, '', '#changed-while-filling');
+      document.querySelector('#ordinary').focus({ preventScroll: true });
+    }
+    if (location.pathname === '/document-replacement' && explicit.value.length === 1) {
+      // Change the binding immediately while Gecko loads the replacement document.
+      history.replaceState(null, '', '#replacing-after-write');
+      location.replace('/continued-after-code');
+    }
+  });
+</script>

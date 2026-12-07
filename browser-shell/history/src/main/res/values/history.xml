@@ -1,0 +1,15 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="history_visits">History</string>
+    <string name="history_bookmarks">Bookmarks</string>
+    <string name="history_save_bookmark">Bookmark this page</string>
+    <string name="history_bookmark_saved">Bookmark saved</string>
+    <string name="history_bookmarked_label">Bookmark · %1$s</string>
+    <string name="history_search_visits">Search history</string>
+    <string name="history_search_bookmarks">Search bookmarks</string>
+    <string name="history_clear">Clear history</string>
+    <string name="history_clear_confirmation">Clear all browsing history?</string>
+    <string name="history_open">Open bookmark</string>
+    <string name="history_remove">Remove bookmark</string>
+    <string name="history_unavailable">Browsing history storage is unavailable.</string>
+</resources>

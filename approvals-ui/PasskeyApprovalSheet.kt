@@ -45,7 +45,6 @@ internal fun DriveChrome.createPasskeySheet(
     prompt: PasskeyPrompt,
     client: String,
     task: String,
-    stop: () -> Unit,
     choose: (PasskeyChoice) -> Unit,
 ): PasskeySheet {
     val details = prompt.summary.details
@@ -60,13 +59,7 @@ internal fun DriveChrome.createPasskeySheet(
         is ApprovalDetails.Code -> "Code needed for $site"
         ApprovalDetails.Password -> "Sign in to $site"
     }
-    val content = panel()
-    content.addView(horizontal().apply {
-        gravity = android.view.Gravity.CENTER_VERTICAL
-        addView(label("$client paused before this step", LemmaTokens.Type.caption, palette.trustAi, bold = true),
-            LinearLayout.LayoutParams(0, DriveChrome.WRAP, 1f))
-        addView(button("Stop", "Stop $client's drive session", danger = true, press = stop))
-    })
+    val content = stack().apply { setPadding(dp(16), 0, dp(16), dp(20)) }
     content.addView(heading(title).apply { setPadding(0, dp(10), 0, dp(10)) })
 
     val fields = stack().apply {
@@ -78,6 +71,9 @@ internal fun DriveChrome.createPasskeySheet(
             setPadding(dp(0), dp(7), dp(0), dp(7))
         }
     } else null
+    prompt.summary.requestOrigin?.takeIf { it != prompt.summary.origin }?.let {
+        fieldRow(fields, "Request destination", it.value)
+    }
     when (details) {
         is ApprovalDetails.Order -> {
             fieldRow(fields, "Items", details.items.joinToString("\n"))
