@@ -147,6 +147,7 @@ class Collector internal constructor(
         }
         var title: String? = null
         var link: String? = null
+        var maskedName = false
         for (entry in page.entries) {
             val previousLabel = pendingLabel
             pendingLabel = null
@@ -157,7 +158,12 @@ class Collector internal constructor(
                 text.substring(0, separator).trim().lowercase(Locale.ROOT).replace(labelSeparator, "_")
             } else null
             if (redacted(text)) {
-                if (key != null && key in fieldLabels) labels.add(key)
+                if (key != null && key in fieldLabels) {
+                    labels.add(key)
+                    if (key in nameColumns) maskedName = true
+                } else if (entry.role == "text" && previousLabel?.first in nameColumns) {
+                    maskedName = true
+                }
                 continue
             }
             if (title == null && entry.role == "heading") title = text
@@ -165,15 +171,11 @@ class Collector internal constructor(
             val canSupplyName = when {
                 key != null -> {
                     val value = text.substring(separator + 1).trim()
-                    // A colon can be part of a caption. Declared and standard fields still start their own values.
-                    val caption = key !in fieldLabels && value.isNotEmpty() && !value.startsWith('₹')
-                    if (caption && entry.role == "text" && previousLabel != null && previousLabel.first in nameColumns) {
-                        record(previousLabel.first, text, previousLabel.second, entry)
-                        continue
-                    }
                     labels.add(key)
                     if (value.isEmpty()) pendingLabel = key to entry else record(key, value, entry)
-                    previousLabel == null && caption
+                    // A standalone caption can contain a colon. A separate entry after a label
+                    // could also be another field, so it cannot supply that label's value.
+                    previousLabel == null && key !in fieldLabels && value.isNotEmpty() && !value.startsWith('₹')
                 }
                 previousLabel != null -> {
                     // A split label owns only its immediate readable value, never another
@@ -204,7 +206,8 @@ class Collector internal constructor(
             val priceFallback = column.name !in labels && column.name in priceColumns && column.type == ColumnType.MONEY_INR
             check(!priceFallback || prices.size <= 1) { "Row $row has an ambiguous value for ${column.name}" }
             val text = labelled ?: when (column.name) {
-                "name", "title" -> title ?: root?.name?.trim()?.takeIf { it.isNotEmpty() && !redacted(it) } ?: plainName
+                "name", "title" -> if (maskedName) null
+                    else title ?: root?.name?.trim()?.takeIf { it.isNotEmpty() && !redacted(it) } ?: plainName
                 "link", "url" -> link
                 else -> if (priceFallback) prices.singleOrNull() else null
             }

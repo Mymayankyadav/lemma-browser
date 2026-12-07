@@ -265,12 +265,15 @@ object CollectorCheck {
             CollectionSelection(root, "page", null, entries))
         fun command(fields: List<CollectionColumn>, rows: List<ItemSnapshot>) =
             CollectCommand("Labelled fields", fields, rows.map { ElementRef(root, it.element) })
-        fun collect(fields: List<CollectionColumn>, rows: List<ItemSnapshot>, expected: List<List<CollectionCell?>>) {
+        fun collect(
+            fields: List<CollectionColumn>, rows: List<ItemSnapshot>, expected: List<List<CollectionCell?>>,
+            source: CollectionPage = selected(),
+        ) {
             var audited = false
             val collector = collector(rows, { count ->
                 check(count == rows.size)
                 audited = true
-            }, selected()) { draft ->
+            }, source) { draft ->
                 check(audited && draft.untrusted && draft.status == "draft" && draft.rows == expected) { draft.rows.toString() }
             }
             check(collector.collect(command(fields, rows)).join() == CollectionReceipt(rows.size))
@@ -279,18 +282,24 @@ object CollectorCheck {
         val title = CollectionColumn("title", ColumnType.TEXT)
         val name = CollectionColumn("name", ColumnType.TEXT)
         val summary = CollectionColumn("summary", ColumnType.TEXT)
-        val inlineAndSplit = items.take(2)
         val physics = CollectionCell.Text("Physics: An Introduction")
-        collect(listOf(title), inlineAndSplit, listOf(listOf(physics), listOf(physics)))
+        collect(listOf(title), listOf(items.first()), listOf(listOf(physics)))
 
-        val split = listOf(items[1])
+        val ambiguousTitle = items[1]
+        val ambiguousRow = listOf(ambiguousTitle)
+        assertRefused(command(listOf(title), ambiguousRow), ambiguousRow,
+            "A separate colon-bearing entry does not establish a split title", selected())
+        val (label, colonValue) = ambiguousTitle.entries.filter { it.role == "text" }
+        val value = colonValue.copy(name = "Physics An Introduction")
+        val split = listOf(ambiguousTitle.copy(entries = ambiguousTitle.entries.map { if (it == colonValue) value else it }))
+        val published = selectedEntries.map { if (it == colonValue) value else it }
+        collect(listOf(title), split, listOf(listOf(CollectionCell.Text(value.name))), selected(published))
         val splitCommand = command(listOf(title), split)
-        val (label, value) = split.single().entries.filter { it.role == "text" }
         for (entry in listOf(label, value)) {
             assertRefused(splitCommand, split, "Both split title entries must be in the published selection",
-                selected(selectedEntries - entry))
+                selected(published - entry))
         }
-        val reordered = selectedEntries.toMutableList()
+        val reordered = published.toMutableList()
         Collections.swap(reordered, reordered.indexOf(label), reordered.indexOf(value))
         assertRefused(splitCommand, split, "The published selection must pair the split title entries in order",
             selected(reordered))
@@ -298,6 +307,8 @@ object CollectorCheck {
         val nextDeclaredField = listOf(items[2])
         assertRefused(command(listOf(title, summary), nextDeclaredField), nextDeclaredField,
             "A declared field cannot supply the preceding split title", selected())
+        assertRefused(command(listOf(title), nextDeclaredField), nextDeclaredField,
+            "An unrequested field cannot supply the preceding split title", selected())
         collect(listOf(title.copy(optional = true), summary), nextDeclaredField,
             listOf(listOf(null, CollectionCell.Text("Public description"))))
 
@@ -316,6 +327,18 @@ object CollectorCheck {
             assertRefused(command(listOf(name), row), row, "A masked explicit name cannot use a public description", selected())
         }
         collect(listOf(name.copy(optional = true)), masked, listOf(listOf(null), listOf(null)))
+        for (item in masked) {
+            val headed = item.copy(entries = item.entries + ItemElement("e9909", "heading", "Public description"))
+            val named = item.copy(entries = item.entries.map { entry ->
+                if (entry.ref == item.element) entry.copy(name = "Public description") else entry
+            })
+            for (candidate in listOf(headed, named)) {
+                val row = listOf(candidate)
+                val source = selected(candidate.entries)
+                assertRefused(command(listOf(name), row), row, "A masked name cannot borrow an item heading or label", source)
+                collect(listOf(name.copy(optional = true)), row, listOf(listOf(null)), source)
+            }
+        }
     }
 
     private fun collector(
