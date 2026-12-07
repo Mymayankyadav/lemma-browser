@@ -15,15 +15,21 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.Principal
+import java.security.PrivateKey
+import java.security.cert.X509Certificate
+import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
-import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509KeyManager
 import javax.security.auth.x500.X500Principal
 import kotlin.concurrent.thread
 
@@ -33,24 +39,22 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
 
     private val alias = "bf4-passkey-${UUID.randomUUID()}"
     private val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    private val certificate: String
+    private val certificate: X509Certificate
     private val listener: ServerSocket
 
     init {
         try {
-            val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore")
-            generator.initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
-                .setKeySize(2048)
+            val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+            generator.initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                 .setCertificateSubject(X500Principal("CN=$HOST"))
-                .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
-                .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1, KeyProperties.SIGNATURE_PADDING_RSA_PSS)
+                // Android 35 Conscrypt signs its already-hashed TLS transcript with NONEwithECDSA.
+                .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
                 .build())
-            generator.generateKeyPair()
-            certificate = Base64.getEncoder().encodeToString(keyStore.getCertificate(alias).encoded)
+            val key = generator.generateKeyPair().private
+            certificate = keyStore.getCertificate(alias) as X509Certificate
             listener = SSLContext.getInstance("TLS").apply {
-                val managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
-                managers.init(keyStore, null)
-                init(managers.keyManagers, null, null)
+                init(arrayOf(fixtureKeyManager(key)), null, null)
             }.serverSocketFactory.createServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         } catch (failure: Exception) {
             runCatching { keyStore.deleteEntry(alias) }
@@ -68,15 +72,17 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
     private val worker = thread(name = "BF4 passkey HTTPS fixture", isDaemon = true) {
         while (!listener.isClosed) {
             try {
-                listener.accept().use { connection ->
+                (listener.accept() as SSLSocket).use { connection ->
                     client = connection
                     mark("accepted")
+                    connection.soTimeout = 5_000
+                    connection.startHandshake()
+                    mark("tls-established")
                     connection.soTimeout = 2_000
                     serve(connection)
                 }
-            } catch (_: SSLException) {
-                // The test certificate's first connection is rejected before the temporary exception.
-                mark("tls-failed")
+            } catch (failure: SSLException) {
+                mark("tls-failed-${tlsFailure(failure)}")
             } catch (_: SocketTimeoutException) {
                 // Speculative connections may open without an HTTP request.
                 mark("socket-timeout")
@@ -85,6 +91,51 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
             } finally {
                 client = null
             }
+        }
+    }
+
+    /** Diagnose platform TLS signing failures before opening the Gecko navigation. */
+    fun verifyHandshake() {
+        try {
+            val trust = KeyStore.getInstance("PKCS12").apply {
+                load(null, null)
+                setCertificateEntry(alias, certificate)
+            }
+            val managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(trust) }
+            val factory = SSLContext.getInstance("TLS").apply { init(null, managers.trustManagers, null) }.socketFactory
+            (factory.createSocket("127.0.0.1", listener.localPort) as SSLSocket).use { probe ->
+                probe.soTimeout = 5_000
+                probe.startHandshake()
+                check(probe.session.peerCertificates.single().encoded.contentEquals(certificate.encoded))
+            }
+            mark("pinned-probe-established")
+        } catch (failure: Exception) {
+            val reason = if (failure is SSLException) tlsFailure(failure) else failure.javaClass.simpleName
+            error("Passkey fixture TLS probe failed ($reason): ${diagnostics()}")
+        }
+    }
+
+    private fun fixtureKeyManager(key: PrivateKey) = object : X509KeyManager {
+        override fun getClientAliases(keyType: String?, issuers: Array<out Principal>?): Array<String>? = null
+        override fun chooseClientAlias(keyType: Array<out String>?, issuers: Array<out Principal>?, socket: Socket?): String? = null
+        override fun getServerAliases(keyType: String?, issuers: Array<out Principal>?): Array<String>? =
+            chooseServerAlias(keyType, issuers, null)?.let { arrayOf(it) }
+        override fun chooseServerAlias(keyType: String?, issuers: Array<out Principal>?, socket: Socket?) =
+            alias.takeIf { keyType == KeyProperties.KEY_ALGORITHM_EC }
+        override fun getCertificateChain(selected: String?): Array<X509Certificate>? =
+            certificate.takeIf { selected == alias }?.let { arrayOf(it) }
+        override fun getPrivateKey(selected: String?) = key.takeIf { selected == alias }
+    }
+
+    private fun tlsFailure(failure: SSLException): String {
+        val causes = generateSequence<Throwable>(failure) { it.cause }.take(6)
+            .joinToString(" ") { it.message.orEmpty().lowercase() }
+        return when {
+            listOf("unknown ca", "bad certificate", "certificate unknown", "certificate verify").any(causes::contains) ->
+                "certificate-rejected"
+            listOf("private key", "signature", "keystore").any(causes::contains) -> "signing"
+            listOf("no shared cipher", "handshake failure", "protocol version").any(causes::contains) -> "negotiation"
+            else -> "other"
         }
     }
 
@@ -113,16 +164,17 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
         var offered = false
         session.navigationDelegate = object : GeckoSession.NavigationDelegate by navigation {
             override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
-                if (uri == page.toASCIIString()) mark("load-error")
+                if (uri == page.toASCIIString()) mark("load-error-${error.code}")
                 if (offered || uri != page.toASCIIString() || error.code != WebRequestError.ERROR_SECURITY_BAD_CERT) {
                     return navigation.onLoadError(session, uri, error)
                 }
                 offered = true
                 mark("test-certificate-error-page")
                 // GeckoView exposes the failed certificate only to the error document, which is test-owned here.
+                val encoded = Base64.getEncoder().encodeToString(certificate.encoded)
                 val html = """<!doctype html><script>
                     const failed = document.getFailedCertSecurityInfo();
-                    if (failed?.errorIsOverridable && failed.certChainStrings[0] === "$certificate") {
+                    if (failed?.errorIsOverridable && failed.certChainStrings[0] === "$encoded") {
                       document.addCertException(true).then(() => location.reload());
                     }
                     </script>""".trimIndent()
