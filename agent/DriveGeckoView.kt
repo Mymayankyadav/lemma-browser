@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent
+
+import android.app.Activity
+import android.app.Application
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.PointF
+import android.graphics.Rect
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ViewTreeObserver
+import android.view.WindowInsets
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityNodeProvider
+import android.widget.FrameLayout
+import org.mozilla.geckoview.GeckoView
+
+class AndroidDriveScheduler : DriveScheduler {
+    private val handler = Handler(Looper.getMainLooper())
+    override fun nowMillis(): Long = SystemClock.elapsedRealtime()
+
+    override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
+        val task = Runnable(action)
+        handler.postDelayed(task, delayMillis)
+        return AutoCloseable { handler.removeCallbacks(task) }
+    }
+
+    override fun dispatch(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) action() else handler.post(action)
+    }
+}
+
+/** Owner input enters through dispatch. The runner uses the owned Gecko input path below dispatch. */
+class DriveGeckoView(context: Context) : GeckoView(context) {
+    internal var ownerAction: ((PauseReason) -> Unit)? = null
+    internal var lifecycleAction: ((PauseReason) -> Unit)? = null
+    private var keyboardMode = DriveMode.YOU_ARE_DRIVING
+    private var handOffInput = false
+
+    internal val ownerKeyboardAllowed: Boolean get() = when (keyboardMode) {
+        DriveMode.DRIVING, DriveMode.WAITING_FOR_YOU -> false
+        DriveMode.YOUR_TURN -> handOffInput
+        DriveMode.YOU_ARE_DRIVING, DriveMode.STOPPED -> true
+    }
+
+    internal fun updateKeyboardMode(mode: DriveMode) {
+        keyboardMode = mode
+        handOffInput = false
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) handOffInput = true
+        ownerAction?.invoke(PauseReason.TOUCH)
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_SCROLL) ownerAction?.invoke(PauseReason.TOUCH)
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) handOffInput = true
+        ownerAction?.invoke(PauseReason.KEY)
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) handOffInput = true
+        ownerAction?.invoke(PauseReason.KEY)
+        return super.onKeyPreIme(keyCode, event)
+    }
+
+    override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider? {
+        val provider = super.getAccessibilityNodeProvider() ?: return null
+        if (keyboardMode != DriveMode.YOUR_TURN || handOffInput) return provider
+        // TalkBack and Switch Access can activate a Gecko virtual editor without a touch or key.
+        return object : AccessibilityNodeProvider() {
+            override fun performAction(id: Int, action: Int, args: Bundle?): Boolean {
+                val handled = provider.performAction(id, action, args)
+                if (handled) when (action) {
+                    AccessibilityNodeInfo.ACTION_FOCUS, AccessibilityNodeInfo.ACTION_CLICK,
+                    AccessibilityNodeInfo.ACTION_LONG_CLICK, AccessibilityNodeInfo.ACTION_SET_TEXT,
+                    AccessibilityNodeInfo.ACTION_PASTE -> handOffInput = true
+                }
+                return handled
+            }
+            override fun createAccessibilityNodeInfo(id: Int) = provider.createAccessibilityNodeInfo(id)
+            override fun findAccessibilityNodeInfosByText(text: String?, id: Int) = provider.findAccessibilityNodeInfosByText(text, id)
+            override fun findFocus(focus: Int) = provider.findFocus(focus)
+            override fun addExtraDataToAccessibilityNodeInfo(id: Int, info: AccessibilityNodeInfo, key: String, args: Bundle?) =
+                provider.addExtraDataToAccessibilityNodeInfo(id, info, key, args)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) lifecycleAction?.invoke(PauseReason.LEFT)
+    }
+
+    override fun onDetachedFromWindow() {
+        lifecycleAction?.invoke(PauseReason.LEFT)
+        super.onDetachedFromWindow()
+    }
+
+    internal fun touch(downTime: Long, action: Int, point: PointF): Boolean {
+        val location = IntArray(2)
+        getLocationOnScreen(location)
+        val event = MotionEvent.obtain(
+            downTime, SystemClock.uptimeMillis(), action, point.x + location[0], point.y + location[1], 0,
+        )
+        event.source = InputDevice.SOURCE_TOUCHSCREEN
+        event.offsetLocation(-location[0].toFloat(), -location[1].toFloat())
+        return try {
+            super.onTouchEvent(event)
+        } finally {
+            event.recycle()
+        }
+    }
+
+    internal fun focusEditorAt(point: PointF): Boolean {
+        // Touch targeting can reach the previous editor's caret handle over a neighboring
+        // field. Gecko routes a native mouse button to the proved point without touch adjustment.
+        val pointer = MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_MOUSE
+        }
+        val coords = MotionEvent.PointerCoords().apply {
+            x = point.x
+            y = point.y
+        }
+        val down = SystemClock.uptimeMillis()
+        fun dispatch(action: Int, buttons: Int): Boolean {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1, arrayOf(pointer),
+                arrayOf(coords), 0, buttons, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0)
+            return try { super.onTouchEvent(event) } finally { event.recycle() }
+        }
+        return dispatch(MotionEvent.ACTION_DOWN, MotionEvent.BUTTON_PRIMARY) && dispatch(MotionEvent.ACTION_UP, 0)
+    }
+
+    internal fun keyboardVisible(): Boolean {
+        val insets = rootWindowInsets ?: return false
+        if (Build.VERSION.SDK_INT >= 30) return insets.isVisible(WindowInsets.Type.ime())
+        val visible = Rect()
+        getWindowVisibleDisplayFrame(visible)
+        val root = rootView
+        return root.height - visible.height() - insets.stableInsetTop - insets.stableInsetBottom >
+            100 * resources.displayMetrics.density
+    }
+}
+
+/** Routes input aimed at owner chrome through the same gate as input aimed at Gecko. */
+class DriveInputFrame(
+    context: Context,
+    private val ownerAction: (PauseReason) -> Unit,
+    private val touchCommand: (MotionEvent) -> Boolean = { false },
+    private val keyCommand: (KeyEvent) -> Boolean = { false },
+) : FrameLayout(context) {
+    private var handledGesture = false
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            handledGesture = touchCommand(event)
+            if (!handledGesture) ownerAction(PauseReason.TOUCH)
+        }
+        if (handledGesture) {
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                handledGesture = false
+            }
+            return true
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_SCROLL) ownerAction(PauseReason.TOUCH)
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (keyCommand(event)) return true
+            ownerAction(PauseReason.KEY)
+        }
+        return super.dispatchKeyEvent(event)
+    }
+}
+
+/** Bind to the browser activity. Close with the owned seat. PiP also pauses on loss of focus. */
+class DriveLifecycle(
+    private val activity: Activity,
+    private val view: DriveGeckoView,
+    private val pause: (PauseReason) -> Unit,
+) : Application.ActivityLifecycleCallbacks, AutoCloseable {
+    private var resumed = activity.hasWindowFocus()
+    private var closed = false
+    private var keyboard = view.keyboardVisible()
+    private val keyguard = activity.getSystemService(KeyguardManager::class.java)
+    private val power = activity.getSystemService(PowerManager::class.java)
+    private val keyboardObserver = ViewTreeObserver.OnGlobalLayoutListener {
+        val visible = view.keyboardVisible()
+        if (visible && !keyboard) pause(PauseReason.KEYBOARD)
+        keyboard = visible
+    }
+    private val lockObserver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) pause(PauseReason.LOCKED)
+        }
+    }
+
+    init {
+        activity.application.registerActivityLifecycleCallbacks(this)
+        activity.registerReceiver(lockObserver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        activity.window.decorView.viewTreeObserver.addOnGlobalLayoutListener(keyboardObserver)
+        view.ownerAction = pause
+        view.lifecycleAction = {
+            pause(when {
+                activity.isInPictureInPictureMode -> PauseReason.PICTURE_IN_PICTURE
+                !power.isInteractive || keyguard.isKeyguardLocked -> PauseReason.LOCKED
+                else -> it
+            })
+        }
+    }
+
+    fun isAvailable(): Boolean = !closed && resumed && !activity.isFinishing && !activity.isDestroyed &&
+        !activity.isInPictureInPictureMode && power.isInteractive && !keyguard.isKeyguardLocked &&
+        view.isAttachedToWindow && view.isShown && view.isEnabled && view.hasWindowFocus() && !view.keyboardVisible()
+
+    /** Forward the activity's PiP callback for immediate state and the specific reason. */
+    fun onPictureInPictureModeChanged(inPip: Boolean) {
+        if (inPip) pause(PauseReason.PICTURE_IN_PICTURE)
+    }
+
+    override fun onActivityResumed(activity: Activity) {
+        if (activity === this.activity) resumed = true
+    }
+
+    override fun onActivityPaused(activity: Activity) {
+        if (activity !== this.activity) return
+        resumed = false
+        pause(if (activity.isInPictureInPictureMode) PauseReason.PICTURE_IN_PICTURE else PauseReason.LEFT)
+    }
+
+    override fun onActivityDestroyed(activity: Activity) {
+        if (activity === this.activity) close()
+    }
+
+    override fun onActivityStarted(activity: Activity) = Unit
+    override fun onActivityStopped(activity: Activity) = Unit
+    override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+    override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        pause(PauseReason.LEFT)
+        view.ownerAction = null
+        view.lifecycleAction = null
+        activity.window.decorView.viewTreeObserver.removeOnGlobalLayoutListener(keyboardObserver)
+        activity.unregisterReceiver(lockObserver)
+        activity.application.unregisterActivityLifecycleCallbacks(this)
+    }
+}

@@ -1,0 +1,28 @@
+{
+  "manifest_version": 2,
+  "name": "Lemma Page Map",
+  "version": "1.10",
+  "browser_specific_settings": { "gecko": { "id": "page-map@lemma.invalid" } },
+  "permissions": ["geckoViewAddons", "nativeMessaging", "nativeMessagingFromContent", "webRequest",
+    "webRequestBlocking", "http://*/*", "https://*/*"],
+  "experiment_apis": {
+    "lemmaNativeEditor": {
+      "schema": "native-editor-api.json",
+      "parent": { "scopes": ["addon_parent"], "paths": [["lemmaNativeEditor"]], "script": "native-editor-api.js" }
+    }
+  },
+  "background": { "scripts": ["input-boundary-registry.js", "owned-request.js"] },
+  "content_scripts": [{
+    "matches": ["http://*/*", "https://*/*"],
+    "all_frames": true,
+    "match_about_blank": true,
+    "match_origin_as_fallback": true,
+    "run_at": "document_start",
+    "js": ["input-boundary.js"]
+  }, {
+    "matches": ["http://*/*", "https://*/*"],
+    "all_frames": false,
+    "run_at": "document_idle",
+    "js": ["privacy.js", "page-map.js", "page-capture.js", "page-input.js", "bridge.js"]
+  }]
+}

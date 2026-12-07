@@ -1,0 +1,729 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { fixtureBrowser } from '../browser-fixture.mjs';
+
+const root = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
+const scripts = [
+  // The CDP fixture does not have Gecko's add-on DOM accessor.
+  `Object.defineProperty(Element.prototype, 'openOrClosedShadowRoot', { get() { return this.shadowRoot; } });`,
+  ...await Promise.all(['input-boundary.js', 'privacy.js', 'page-map.js', 'page-input.js'].map(
+    file => readFile(new URL(file, root), 'utf8'),
+  )),
+];
+const html = await readFile(new URL('../../testing/fixtures/bf2-input.html', import.meta.url), 'utf8');
+
+test('a tab input lease locks the live frame set and keeps new documents locked until release', async () => {
+  let register, check;
+  const browser = { runtime: {
+    onConnect: { addListener: listener => { register = listener; } },
+    onMessage: { addListener: listener => { check = listener; } },
+  } };
+  const registry = await readFile(new URL('input-boundary-registry.js', root), 'utf8');
+  runInNewContext(registry, { browser, setTimeout, clearTimeout });
+  function connect(tab, frameId, relay = true) {
+    let disconnect, receive;
+    const status = [];
+    register({ name: 'lemma-input-boundary', sender: { tab: { id: tab }, frameId },
+      postMessage: message => status.push(message.blocked),
+      onMessage: { addListener: listener => { receive = listener; } },
+      onDisconnect: { addListener: listener => { disconnect = listener; } } });
+    receive({ type: 'ready', relay });
+    return { disconnect, status, acknowledge: token => receive({ type: 'locked', token }) };
+  }
+  const fence = (tab, frames, token, frameId = 0) => check(
+    { type: 'lemma-input-fence', frames, token }, { tab: { id: tab }, frameId },
+  );
+  const first = connect(7, 9);
+  const target = connect(7, 13);
+  const elsewhere = connect(8, 15);
+  assert.equal(await fence(7, [9, 15], 'external'), false);
+  assert.equal(await fence(7, [9], 'child', 13), false);
+  const armed = fence(7, [9, 13], 'owned');
+  assert.deepEqual(first.status, [false, true]);
+  assert.deepEqual(target.status, [false, false]);
+  assert.deepEqual(elsewhere.status, [false]);
+  const newDocument = connect(7, 17, false);
+  assert.deepEqual(newDocument.status, [true]);
+  first.acknowledge('owned');
+  target.acknowledge('owned');
+  assert.equal(await armed, true);
+  const replacement = connect(7, 13);
+  target.disconnect();
+  assert.deepEqual(replacement.status, [true]);
+  assert.equal(await check({ type: 'lemma-input-release', token: 'owned' }, { tab: { id: 7 }, frameId: 0 }), true);
+  assert.deepEqual(newDocument.status, [true, false]);
+  assert.deepEqual(replacement.status, [true, false]);
+});
+
+test('input proofs reject stale and sensitive targets and distinguish actual browser input from script effects', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, { '/': html }, [...scripts, 'const editorEvents = [];']);
+  await browser.load('/');
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)},${JSON.stringify(options)}, e => editorEvents.push(e))`, true,
+  );
+  const page = async () => browser.evaluate("lemmaPageMap.read({scope: 'page'})", true);
+  const awaitRef = async name => {
+    const snapshot = await page();
+    const node = snapshot.elements.find(entry => entry.name === name && entry.role !== 'text');
+    assert.ok(node, name);
+    return { node, snapshot: snapshot.id };
+  };
+  async function prepare(name, action, options = {}) {
+    const { node, snapshot } = await awaitRef(name);
+    const result = await call('input-prepare', { action, snapshot, ref: node.ref, ...options });
+    assert.ok(result, name);
+    return result;
+  }
+  async function tap(proof) {
+    const [left, top, right, bottom] = proof.rect;
+    const x = (left + right) / 2;
+    const y = (top + bottom) / 2;
+    await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', x, y, clickCount: 1 });
+    await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x, y, clickCount: 1 });
+  }
+
+  const sensitive = await prepare('Sensitive field', 'type', { text: 'Public catalogue search' });
+  assert.equal(sensitive.sensitive, true);
+  assert.equal(sensitive.eligible, false);
+  assert.equal(await call('input-validate', { ticket: sensitive.ticket }), null);
+  assert.equal(JSON.stringify(sensitive).includes('OnlyFixtureKnows'), false);
+  const privateText = await prepare('Shelf', 'type', { text: 'Search for OnlyFixtureKnows' });
+  assert.equal(privateText.sensitive, true);
+  assert.equal(privateText.eligible, false);
+  assert.equal(await call('input-validate', { ticket: privateText.ticket }), null);
+  assert.doesNotMatch(JSON.stringify(privateText), /OnlyFixtureKnows/);
+  const stale = await prepare('Activate result', 'click');
+  await browser.evaluate("document.querySelector('#click').style.marginLeft = '48px'");
+  assert.equal(await call('input-validate', { ticket: stale.ticket }), null);
+  await browser.evaluate("document.querySelector('#click').style.marginLeft = ''");
+
+  const click = await prepare('Activate result', 'click');
+  const clickTicket = { ticket: click.ticket };
+  const clickProof = await call('input-validate', { ...clickTicket, requestClick: true });
+  await browser.evaluate("document.querySelector('#click').click()");
+  assert.deepEqual(await browser.evaluate('editorEvents', true), []);
+  assert.deepEqual(await call('input-effect', clickTicket), { effective: false });
+  await tap(clickProof);
+  assert.deepEqual(await call('input-effect', clickTicket), { effective: true });
+  const [requestClick] = await browser.evaluate('editorEvents.splice(0)', true);
+  assert.equal(requestClick.event, 'request-click');
+  assert.ok(Math.abs(requestClick.time - Date.now()) < 5_000);
+
+  const type = await prepare('Shelf', 'type', { text: 'Science' });
+  const typeTicket = { ticket: type.ticket };
+  const typeProof = await call('input-validate', typeTicket);
+  assert.equal(await call('input-editor', typeTicket), null);
+  await tap(typeProof);
+  assert.equal(await call('input-editor', typeTicket), null);
+  await new Promise(resolve => setTimeout(resolve, 425));
+  assert.deepEqual(await call('input-editor', typeTicket), { focused: true });
+  await browser.evaluate("document.querySelector('#plain').setAttribute('autocomplete','current-password')");
+  assert.equal(await call('input-editor', typeTicket), null);
+  assert.equal(await call('input-commit', { ...typeTicket, text: 'Science' }), 'sensitive');
+  assert.equal(await browser.evaluate("document.querySelector('#plain').value"), '');
+  assert.deepEqual(await browser.evaluate('editorEvents', true), [
+    { event: 'editor-invalidated', ticket: type.ticket },
+  ]);
+  await browser.evaluate("document.querySelector('#plain').removeAttribute('autocomplete')");
+  assert.equal(await call('input-editor', typeTicket), null);
+
+  const editable = await prepare('Shelf', 'type', { text: 'Gecko fixture text' });
+  const editableTicket = { ticket: editable.ticket };
+  await tap(await call('input-validate', editableTicket));
+  await new Promise(resolve => setTimeout(resolve, 425));
+  assert.deepEqual(await call('input-editor', editableTicket), { focused: true });
+  const nonce = randomUUID();
+  const edit = { ...editableTicket, nonce, text: 'Gecko fixture text' };
+  assert.equal(await call('input-prove', { ...editableTicket, nonce }), 'sensitive');
+  assert.equal(await call('input-commit', edit), 'sensitive');
+  assert.equal(await call('input-commit', edit), false);
+  assert.equal(await call('input-validate', editableTicket), null);
+  assert.deepEqual(await call('input-effect', edit), { effective: false });
+  assert.deepEqual(await browser.evaluate("[document.querySelector('#plain').value, state.input]"), ['', 0]);
+
+  const switched = await prepare('Switch focused editor', 'type', { text: 'Library' });
+  const switchedTicket = { ticket: switched.ticket };
+  await tap(await call('input-validate', switchedTicket));
+  await new Promise(resolve => setTimeout(resolve, 425));
+  assert.deepEqual(await call('input-editor', switchedTicket), { focused: true });
+  await browser.evaluate("document.querySelector('#next-editor').hidden = false; document.querySelector('#next-editor').focus()");
+  assert.equal(await call('input-commit', { ...switchedTicket, text: 'Library' }), 'sensitive');
+  assert.equal(await browser.evaluate("document.activeElement.id"), 'next-editor');
+  assert.equal(await browser.evaluate("document.querySelector('#next-editor').value"), '');
+
+  const check = await prepare('Mark fixture', 'check', { checked: true });
+  const checkTicket = { ticket: check.ticket };
+  await tap(await call('input-validate', checkTicket));
+  assert.deepEqual(await call('input-effect', checkTicket), { effective: true });
+  assert.equal(await browser.evaluate("document.querySelector('#check').checked"), true);
+
+  const { node, snapshot } = await awaitRef('Section');
+  assert.deepEqual(node.options.map(option => option.name), ['Red', 'Green']);
+  const green = node.options.find(option => option.name === 'Green');
+  const select = await call('input-prepare', { action: 'select', snapshot, ref: node.ref, option: green.ref });
+  assert.equal(select.choice, 'Green');
+  assert.equal(select.eligible, true);
+  await browser.evaluate("document.querySelector('#choice').options[2].value = 'replacement'");
+  assert.equal(await call('input-validate', { ticket: select.ticket }), null);
+  const replacement = await call('input-prepare', { action: 'select', snapshot, ref: node.ref, option: green.ref });
+  await browser.evaluate("document.querySelector('#choice').disabled = true");
+  assert.equal(await call('input-validate', { ticket: replacement.ticket }), null);
+
+  const edition = await awaitRef('Edition');
+  const [print, digital] = edition.node.options;
+  assert.equal(print.name, digital.name);
+  const duplicate = await call('input-prepare', {
+    action: 'select', snapshot: edition.snapshot, ref: edition.node.ref, option: digital.ref,
+  });
+  assert.equal(duplicate.eligible, true);
+  assert.equal(duplicate.choiceId, '2');
+  assert.equal(duplicate.already, false);
+
+  const download = await prepare('Download fixture', 'download');
+  assert.equal(download.eligible, true);
+  assert.match(download.destination, /\/bf2-download\.txt$/);
+  const element = await awaitRef('Activate result');
+  const readTarget = await call('input-locate', { ref: element.node.ref, describe: true });
+  assert.equal(readTarget.name, 'Activate result');
+  assert.equal(readTarget.snapshot, element.snapshot);
+});
+
+test('an approval caption needs a live privacy proof even when its bounds stay fixed', { timeout: 30_000 }, async t => {
+  const caption = 'Review fixture catalogue';
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><button id="target" aria-label="${caption}">${caption}</button>
+      <input id="credential" type="password" hidden><script>
+        window.valueEvents = [];
+        for (const type of ['input', 'change']) document.addEventListener(type, () => valueEvents.push(type));
+      </script>`,
+  }, scripts);
+  await browser.load('/');
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true,
+  );
+  const page = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  const target = page.elements.find(element => element.name === caption);
+  assert.ok(target);
+  const ref = { snapshot: page.id, ref: target.ref };
+  const prep = await call('input-prepare', { action: 'click', ...ref });
+  assert.ok(prep?.eligible);
+  const ticket = { ticket: prep.ticket };
+  const geometry = await call('input-locate', ref);
+  assert.ok(geometry?.rect);
+  const describe = () => call('input-locate', { ...ref, describe: true });
+  const description = { ...geometry, role: 'button', name: caption, snapshot: page.id };
+  assert.deepEqual(await describe(), description);
+  assert.equal(await call('input-screen', ticket), true);
+  assert.equal(await call('input-screen', { ticket: prep.ticket + 1 }), false);
+
+  await browser.evaluate(`document.querySelector('#credential').value = ${JSON.stringify(caption)}`);
+  assert.deepEqual(await browser.evaluate('window.valueEvents'), []);
+  assert.equal(await browser.evaluate("document.querySelector('#target').textContent"), caption);
+  assert.deepEqual(await call('input-locate', ref), geometry);
+  assert.equal(await call('input-screen', ticket), false);
+  assert.deepEqual(await describe(), { ...description, name: '••••' });
+
+  await browser.evaluate("const target = document.querySelector('#target'); target.replaceWith(target.cloneNode(true));");
+  assert.equal(await call('input-locate', ref), null);
+  assert.equal(await describe(), null);
+  assert.equal(await call('input-screen', ticket), false);
+});
+
+test('a live input fence stops a replaced hit before page capture listeners or controls', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>button { position:fixed;left:40px;top:40px;width:160px;height:42px }</style>
+      <button id="intended">Verified control</button><button id="stray" hidden>Different control</button>
+      <script>
+        window.strayEvents = [];
+        for (const type of ['pointerdown','pointerup','mousedown','mouseup','click']) {
+          window.addEventListener(type, e => { if (e.target.id === 'stray') strayEvents.push(type); }, true);
+        }
+      </script>`,
+  }, scripts);
+  await browser.load('/');
+  const map = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  const target = map.elements.find(entry => entry.name === 'Verified control');
+  const call = (name, args) => browser.evaluate(`lemmaPageInput.handle(${JSON.stringify(name)}, ${JSON.stringify(args)})`, true);
+  const prepare = () => call('input-prepare', { action: 'click', ref: target.ref, snapshot: map.id });
+  const ticket = { ticket: (await prepare()).ticket };
+  const valid = await call('input-validate', ticket);
+  const [left, top, right, bottom] = valid.rect;
+  const x = (left + right) / 2, y = (top + bottom) / 2;
+  await browser.evaluate("document.querySelector('#intended').style.left = '240px'; document.querySelector('#stray').hidden = false;");
+  await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', x, y, clickCount: 1 });
+  await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x, y, clickCount: 1 });
+  assert.deepEqual(await browser.evaluate('strayEvents'), []);
+  assert.equal(await call('input-hit', ticket), null);
+  assert.deepEqual(await call('input-effect', ticket), { effective: false });
+});
+
+test('the input fence covers a sibling frame loaded after validation and permits a verified frame target', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><button style="position:fixed;left:40px;top:40px;width:160px;height:42px">Verified control</button>`,
+    '/frame': `<!doctype html><button style="width:100%;height:80px">Frame control</button>
+      <script>
+        window.trustedEvents = [];
+        for (const type of ['pointerdown','mousedown','click']) {
+          window.addEventListener(type, e => { if (e.isTrusted) trustedEvents.push(type); }, true);
+        }
+      </script>`,
+  }, scripts);
+  await browser.load('/');
+  const call = (name, args) => browser.evaluate(`lemmaPageInput.handle(${JSON.stringify(name)}, ${JSON.stringify(args)})`, true);
+  async function validate(name) {
+    const map = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+    const target = map.elements.find(entry => entry.name === name);
+    const { ticket } = await call('input-prepare', { action: 'click', ref: target.ref, snapshot: map.id });
+    return { ticket, proof: await call('input-validate', { ticket }) };
+  }
+  async function tap({ rect: [left, top, right, bottom] }) {
+    const point = { button: 'left', x: (left + right) / 2, y: (top + bottom) / 2, clickCount: 1 };
+    await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+    await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+  }
+  const top = await validate('Verified control');
+  await browser.evaluate(`new Promise(resolve => {
+    const frame = document.createElement('iframe');
+    frame.src = '/frame';
+    frame.style.cssText = 'position:fixed;left:36px;top:30px;width:175px;height:110px;z-index:1;border:0';
+    frame.onload = resolve;
+    document.body.append(frame);
+  })`);
+  await tap(top.proof);
+  const frameEvents = () => browser.evaluate("document.querySelector('iframe').contentWindow.trustedEvents");
+  assert.deepEqual(await frameEvents(), []);
+  assert.equal(await browser.evaluate("document.querySelector('iframe').inert"), false);
+  const framed = await validate('Frame control');
+  await tap(framed.proof);
+  assert.deepEqual(await frameEvents(), ['pointerdown', 'mousedown', 'click']);
+  assert.deepEqual(await call('input-effect', { ticket: framed.ticket }), { effective: true });
+});
+
+test('a sandboxed frame cannot take trusted input from an armed element and regains owner input after clear', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><button style="position:fixed;left:40px;top:40px;width:160px;height:42px">Verified control</button>
+      <script>
+        window.embeddedEvents = [];
+        window.addEventListener('message', event => {
+          if (event.source === document.querySelector('iframe')?.contentWindow) embeddedEvents.push(event.data);
+        });
+      </script>`,
+    '/opaque': `<!doctype html><button style="width:100%;height:80px">Opaque control</button>
+      <script>
+        for (const type of ['pointerdown','mousedown','click']) {
+          window.addEventListener(type, event => { if (event.isTrusted) parent.postMessage(type, '*'); }, true);
+        }
+      </script>`,
+  }, scripts);
+  await browser.load('/');
+  const map = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  const target = map.elements.find(entry => entry.name === 'Verified control');
+  const call = (name, args) => browser.evaluate(`lemmaPageInput.handle(${JSON.stringify(name)}, ${JSON.stringify(args)})`, true);
+  const { ticket } = await call('input-prepare', { action: 'click', ref: target.ref, snapshot: map.id });
+  const proof = await call('input-validate', { ticket });
+  const [left, top, right, bottom] = proof.rect;
+  const point = { button: 'left', x: (left + right) / 2, y: (top + bottom) / 2, clickCount: 1 };
+  await browser.evaluate(`new Promise(resolve => {
+    document.querySelector('button').style.left = '300px';
+    const frame = document.createElement('iframe');
+    frame.src = '/opaque';
+    frame.sandbox.add('allow-scripts');
+    frame.style.cssText = 'position:fixed;left:36px;top:30px;width:175px;height:110px;z-index:1;border:0';
+    frame.onload = resolve;
+    document.body.append(frame);
+  })`);
+  assert.equal(await browser.evaluate("document.querySelector('iframe').inert"), true);
+  await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+  await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+  assert.deepEqual(await browser.evaluate('embeddedEvents'), []);
+  assert.equal(await call('input-hit', { ticket }), null);
+  await call('input-clear', { ticket });
+  assert.equal(await browser.evaluate("document.querySelector('iframe').inert"), false);
+  await browser.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+  await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+  const ownerEvents = await browser.evaluate('new Promise(resolve => setTimeout(() => resolve(embeddedEvents), 50))');
+  assert.deepEqual(ownerEvents, ['pointerdown', 'mousedown', 'click']);
+});
+
+test('a new embedded document waits for its isolated input status before receiving a trusted tap', { timeout: 30_000 }, async t => {
+  const runtime = `if (window !== window.top) {
+    globalThis.browser = { runtime: { connect: () => ({
+      onMessage: { addListener(listener) {
+        window.addEventListener('message', event => {
+          if (event.source === parent && event.data === 'fixture-unlocked') listener({blocked:false});
+        });
+      } }, onDisconnect: { addListener() {} }, postMessage() {}, disconnect() {},
+    }) } };
+  }`;
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><div id="panel"></div><script>
+      window.observed = [];
+      window.addEventListener('message', e => { if (e.source === window.embedded) observed.push(e.data); });
+    </script>`,
+    '/embedded': `<!doctype html><button style="width:180px;height:72px">Embedded fixture</button>
+      <script>addEventListener('pointerdown', e => { if (e.isTrusted) parent.postMessage('pressed','*'); }, true);</script>`,
+  }, [runtime, ...scripts]);
+  await browser.load('/');
+  await browser.evaluate(`new Promise(resolve => {
+    const root = document.querySelector('#panel').attachShadow({mode:'closed'});
+    const frame = document.createElement('iframe');
+    frame.src = '/embedded';
+    frame.sandbox.add('allow-scripts');
+    frame.onload = resolve;
+    root.append(frame);
+    window.embedded = frame.contentWindow;
+  })`);
+  async function tap() {
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await browser.command('Input.dispatchMouseEvent', { type, button: 'left', x: 80, y: 43, clickCount: 1 });
+    }
+    return browser.evaluate('new Promise(resolve => setTimeout(() => resolve(observed), 50))');
+  }
+  assert.deepEqual(await tap(), []);
+  await browser.evaluate("embedded.postMessage('fixture-unlocked', '*')");
+  assert.deepEqual(await tap(), ['pressed']);
+});
+
+test('approval proofs show actual hidden payload controls and revoke on a hidden nonce change', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><form action="/submit" method="post">
+      <input type="hidden" name="quantity" value="2">
+      <input type="hidden" name="action" value="catalogue">
+      <input type="hidden" name="method" value="standard">
+      <input type="hidden" name="elements" value="selected">
+      <input type="hidden" name="ownerDocument" value="synthetic">
+      <input type="hidden" name="nonce" value="FixtureNonce">
+      <button name="intent" value="add">Review item</button>
+    </form><a href="/submit">Ordinary link</a>`,
+  }, scripts);
+  await browser.load('/');
+  const page = await browser.evaluate("lemmaPageMap.read({scope: 'viewport'})", true);
+  const button = page.elements.find(entry => entry.name === 'Review item');
+  const link = page.elements.find(entry => entry.name === 'Ordinary link');
+  assert.match(button.form.action, /\/submit$/);
+  assert.equal(button.form.method, 'post');
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)},${JSON.stringify(options)})`, true,
+  );
+  const options = { snapshot: page.id, ref: button.ref, action: 'click' };
+  const prepared = await call('input-prepare', options);
+  assert.equal(prepared.eligible, true);
+  assert.match(prepared.form.uri, /\/submit$/);
+  assert.equal(prepared.form.method, 'post');
+  assert.deepEqual(prepared.form.fields, [
+    { name: 'quantity', value: '2', masked: false },
+    { name: 'action', value: 'catalogue', masked: false },
+    { name: 'method', value: 'standard', masked: false },
+    { name: 'elements', value: 'selected', masked: false },
+    { name: 'ownerDocument', value: 'synthetic', masked: false },
+    { name: 'nonce', value: '••••', masked: true },
+    { name: 'intent', value: 'add', masked: false },
+  ]);
+  assert.equal(JSON.stringify(prepared).includes('FixtureNonce'), false);
+  await browser.evaluate("document.querySelector('[name=nonce]').value = 'DifferentNonce'");
+  assert.equal(await call('input-validate', { ticket: prepared.ticket }), null);
+  const current = await call('input-prepare', options);
+  await browser.evaluate("document.querySelector('[name=quantity]').value = '5'");
+  assert.equal(await call('input-validate', { ticket: current.ticket }), null);
+  const arbitrary = await call('input-prepare', { snapshot: page.id, ref: link.ref, action: 'download' });
+  assert.equal(arbitrary.eligible, false);
+});
+
+test('form preparation masks an entire card-pattern field and hands it to the owner', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><form action="/submit">
+      <input type="hidden" name="shelf-123456" value="fiction">
+      <input type="hidden" name="fixture[0000-0000-0000-0000]" value="paper">
+      <input type="hidden" name="reference" value="0000 0000 0000 0000">
+      <button>Review catalogue</button></form>`,
+  }, scripts);
+  await browser.load('/');
+  const map = await browser.evaluate("lemmaPageMap.read({scope:'page'})", true);
+  const options = { action: 'click', snapshot: map.id, ref: map.elements.find(x => x.name === 'Review catalogue').ref };
+  const proof = await browser.evaluate(`lemmaPageInput.handle('input-prepare', ${JSON.stringify(options)})`, true);
+  assert.equal(proof.eligible, false);
+  assert.equal(proof.sensitive, true);
+  assert.deepEqual(proof.form.fields, [
+    { name: 'shelf-123456', value: 'fiction', masked: false },
+    { name: '••••', value: '••••', masked: true },
+    { name: 'reference', value: '••••', masked: true },
+  ]);
+});
+
+test('overlapping exact credentials are masked in map titles and attribute names', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><title>Catalogue OrchidGlassCanary</title>
+      <input type="password" value="OrchidGlass" hidden>
+      <input type="password" value="GlassCanary" hidden>
+      <button aria-label="Open OrchidGlassCanary">Open details</button>
+      <button aria-label="Browse shelves">Browse shelves</button>`,
+  }, scripts);
+  await browser.load('/');
+  for (const scope of ['page', 'viewport']) {
+    const map = await browser.evaluate(`lemmaPageMap.read({scope:'${scope}'})`, true);
+    assert.equal(map.title, 'Catalogue ••••');
+    assert.deepEqual(map.elements.filter(entry => entry.role === 'button').map(entry => entry.name).sort(),
+      ['Browse shelves', 'Open ••••']);
+  }
+});
+
+test('IDNA hostnames stay out of displayed URLs and approval addresses', { timeout: 30_000 }, async t => {
+  const unicode = 'https://shelf.café.fixture.test/catalogue';
+  const idn = new URL(unicode).href;
+  const publicUrl = 'https://public.fixture.test/catalogue';
+  const page = `<!doctype html><link rel="icon" href="data:,"><title>Fixture catalogue</title>
+    <input type="password" value="café" hidden>
+    <a href="${unicode}">IDN shelf</a><a href="${publicUrl}">Public shelf</a>`;
+  const browser = await fixtureBrowser(t, { '/': page }, scripts);
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true);
+  async function verify(sourceVisible) {
+    const current = await browser.evaluate('location.href');
+    const map = await browser.evaluate("lemmaPageMap.read({scope:'page'})", true);
+    assert.equal(map.url, sourceVisible ? current : null);
+    assert.equal(map.originVisible, sourceVisible);
+    assert.deepEqual(await call('input-origins', { destination: idn }), { source: sourceVisible, destination: false });
+    assert.deepEqual(await call('input-origins', { destination: publicUrl }), { source: sourceVisible, destination: true });
+    for (const [name, destination, display] of [['IDN shelf', idn, null], ['Public shelf', publicUrl, publicUrl]]) {
+      const link = map.elements.find(entry => entry.role === 'link' && entry.name === name);
+      assert.equal(link.href, display);
+      const target = await call('input-prepare', { action: 'click', snapshot: map.id, ref: link.ref });
+      assert.equal(target.destination, destination);
+      assert.equal(target.displayAddress, display);
+      assert.equal(target.displaySource, sourceVisible ? new URL('/', current).href : null);
+    }
+  }
+  await browser.load('/');
+  await verify(true);
+
+  // Fulfill the synthetic IDN navigation locally, while retaining its real browser origin.
+  await browser.command('Fetch.enable', { patterns: [{ urlPattern: idn, resourceType: 'Document' }] });
+  const paused = browser.event('Fetch.requestPaused');
+  const loaded = browser.event('Page.loadEventFired');
+  const navigating = browser.command('Page.navigate', { url: idn });
+  const { requestId, request } = await paused;
+  assert.equal(request.url, idn);
+  await browser.command('Fetch.fulfillRequest', { requestId, responseCode: 200,
+    responseHeaders: [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }],
+    body: Buffer.from(page).toString('base64') });
+  await Promise.all([loaded, navigating]);
+  assert.equal(await browser.evaluate('location.href'), idn);
+  await verify(false);
+});
+
+test('variation selectors cannot expose codes or passwords in maps, typing and form previews', { timeout: 30_000 }, async t => {
+  const password = 'For\u{e0100}est-Key';
+  const code = '381\u180f642';
+  const ordinary = 'forest-key';
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><title>Catalogue ${code}</title>
+      <input type="password" value="Forest-Key" hidden>
+      <input autocomplete="one-time-code" value="381642" hidden>
+      <p>Echo ${password}</p><p>Public\u{e01ef} catalogue</p>
+      <button aria-label="Details ${code}">Details</button>
+      <input aria-label="Shelf search">
+      <form action="/submit" method="post">
+        <input type="hidden" name="note" value="${password}">
+        <input type="hidden" name="${code}" value="catalogue">
+        <input type="hidden" name="series" value="${ordinary}">
+        <button>Review fields</button>
+      </form>`,
+  }, scripts);
+  await browser.load('/');
+  const read = scope => browser.evaluate(`lemmaPageMap.read({scope:'${scope}'})`, true);
+  const map = await read('page');
+  for (const snapshot of [map, await read('viewport')]) {
+    assert.equal(snapshot.title, 'Catalogue ••••');
+    assert.doesNotMatch(JSON.stringify(snapshot.elements), /\p{Variation_Selector}|Forest-Key|381642/u);
+    assert.ok(snapshot.elements.some(entry => entry.role === 'text' && entry.name === '••••'));
+    assert.ok(snapshot.elements.some(entry => entry.role === 'text' && entry.name === 'Public catalogue'));
+    assert.ok(snapshot.elements.some(entry => entry.role === 'button' && entry.name === 'Details ••••'));
+  }
+  const prepare = (name, action, options = {}) => browser.evaluate(`lemmaPageInput.handle('input-prepare',
+    ${JSON.stringify({ action, snapshot: map.id, ref: map.elements.find(entry => entry.name === name).ref, ...options })})`, true);
+  for (const text of [password, code]) {
+    const target = await prepare('Shelf search', 'type', { text });
+    assert.equal(target.sensitive, true);
+    assert.equal(target.eligible, false);
+  }
+  assert.equal((await prepare('Shelf search', 'type', { text: ordinary })).eligible, true);
+  const form = await prepare('Review fields', 'click');
+  assert.equal(form.sensitive, true);
+  assert.equal(form.eligible, false);
+  assert.deepEqual(form.form.fields, [
+    { name: 'note', value: '••••', masked: true },
+    { name: '••••', value: '••••', masked: true },
+    { name: 'series', value: ordinary, masked: false },
+  ]);
+});
+
+test('known grouped codes are masked in maps, capture, typing and form previews', { timeout: 30_000 }, async t => {
+  const groupedCode = '٣٨١–٦٤٢';
+  const mixedCode = '३８१ ‑ ٦४٢';
+  const ordinaryNumber = '٣٨١–٦٤٣';
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><title>Catalogue ${groupedCode}</title>
+      <input id="code" autocomplete="one-time-code" value="381642" hidden>
+      <p id="hint">Catalogue code ${mixedCode}</p><p id="ordinary">Shelf number ${ordinaryNumber}</p>
+      <button aria-labelledby="hint">Details</button>
+      <input aria-label="Shelf search" autocomplete="section-381-642 off">
+      <input aria-label="Public reference" autocomplete="section-381-643 off">
+      <form action="/submit" method="post">
+        <input type="hidden" name="note" value="${groupedCode}">
+        <input type="hidden" name="${mixedCode}" value="catalogue">
+        <input type="hidden" name="order" value="${ordinaryNumber}">
+        <button>Review fields</button>
+      </form>`,
+  }, [...scripts, 'globalThis.browser = { dom: { openOrClosedShadowRoot: element => element.shadowRoot } };']);
+  await browser.load('/');
+  const read = scope => browser.evaluate(`lemmaPageMap.read({scope:${JSON.stringify(scope)}})`, true);
+  const map = await read('page');
+  for (const snapshot of [map, await read('viewport')]) {
+    assert.equal(snapshot.title, 'Catalogue ••••');
+    const elements = JSON.stringify(snapshot.elements);
+    for (const display of ['381-642', groupedCode, mixedCode]) assert.ok(!elements.includes(display), display);
+    assert.ok(snapshot.elements.some(entry => entry.role === 'button' && entry.name === '••••'));
+    assert.ok(snapshot.elements.some(entry => entry.role === 'text' && entry.name === `Shelf number ${ordinaryNumber}`));
+    assert.equal(snapshot.elements.find(entry => entry.name === 'Shelf search').autocomplete, 'off');
+    assert.equal(snapshot.elements.find(entry => entry.name === 'Public reference').autocomplete, 'section-381-643 off');
+  }
+  const covered = await browser.evaluate(`(() => {
+    const plan = lemmaPageMap.screenshotMask();
+    if (!plan) return null;
+    const covers = id => {
+      const range = document.createRange();
+      range.selectNodeContents(document.getElementById(id));
+      const rect = range.getBoundingClientRect();
+      return plan.rectangles.some(([left, top, right, bottom]) =>
+        left <= rect.left && top <= rect.top && right >= rect.right && bottom >= rect.bottom);
+    };
+    return [covers('hint'), covers('ordinary')];
+  })()`, true);
+  assert.deepEqual(covered, [true, false]);
+
+  const prepare = (name, action, options = {}) => browser.evaluate(`lemmaPageInput.handle('input-prepare',
+    ${JSON.stringify({ action, snapshot: map.id, ref: map.elements.find(entry => entry.name === name).ref, ...options })})`, true);
+  const privateText = await prepare('Shelf search', 'type', { text: mixedCode });
+  assert.equal(privateText.sensitive, true);
+  assert.equal(privateText.eligible, false);
+  assert.equal((await prepare('Shelf search', 'type', { text: ordinaryNumber })).eligible, true);
+  const form = await prepare('Review fields', 'click');
+  assert.equal(form.sensitive, true);
+  assert.equal(form.eligible, false);
+  assert.deepEqual(form.form.fields, [
+    { name: 'note', value: '••••', masked: true },
+    { name: '••••', value: '••••', masked: true },
+    { name: 'order', value: ordinaryNumber, masked: false },
+  ]);
+});
+
+test('card numbers beside numeric metadata are hidden in maps and captures and refused in typing and form previews', { timeout: 30_000 }, async t => {
+  const hyphenated = '0000‑0000‑0000‑0000';
+  const mixed = '0000 ‑ 0000 ‑ 0000 ‑ 0000';
+  const fullwidth = '００００－００００－００００－００００';
+  const compact = '4111111111111111 2026';
+  const grouped = '4111 1111 1111 1111 2026';
+  const short = '123456789012';
+  const long = '12345678901234567890';
+  const capture = await readFile(new URL('page-capture.js', root), 'utf8');
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><title>Library ${grouped}</title>
+      <p id="hint">Catalogue reference ${fullwidth}</p><button aria-labelledby="hint">Details</button>
+      <p id="compact">Card ${compact}</p><p id="grouped">Card ${grouped}</p>
+      <p>Item ${short}</p><p id="inventory">Inventory ${long}</p><input aria-label="Shelf search">
+      <form action="/submit" method="post">
+        <input type="hidden" name="record[${hyphenated}]" value="catalogue">
+        <input type="hidden" name="reference" value="${compact}">
+        <input type="hidden" name="batch[${grouped}]" value="fixture">
+        <input type="hidden" name="item" value="${short}"><button>Review item</button>
+      </form>`,
+  }, [...scripts, capture]);
+  await browser.load('/');
+  assert.deepEqual(await browser.evaluate('lemmaPageMap.redactionSecrets(true)', true), []);
+  const read = scope => browser.evaluate(`lemmaPageMap.read({scope:${JSON.stringify(scope)}})`, true);
+  const map = await read('page');
+  for (const snapshot of [map, await read('viewport')]) {
+    assert.equal(snapshot.title, 'Library ••••');
+    assert.doesNotMatch(snapshot.elements.map(entry => entry.name).join('\n'), /0000‑0000|００００－００００|4111/);
+    assert.ok(snapshot.elements.some(entry => entry.role === 'button' && entry.name === '••••'));
+    assert.ok(snapshot.elements.some(entry => entry.name === `Item ${short}`));
+    assert.ok(snapshot.elements.some(entry => entry.name === `Inventory ${long}`));
+  }
+  const plan = await browser.evaluate('lemmaPageCapture.begin()', true);
+  assert.ok(plan);
+  const { data } = await browser.command('Page.captureScreenshot', { format: 'png' });
+  const covered = await browser.evaluate(`(async () => {
+    const image = new Image();
+    image.src = 'data:image/png;base64,${data}';
+    await image.decode();
+    const context = new OffscreenCanvas(image.width, image.height).getContext('2d');
+    context.drawImage(image, 0, 0);
+    const { color, view } = ${JSON.stringify(plan)};
+    const sx = image.width / view.width, sy = image.height / view.height;
+    return ['compact', 'grouped', 'inventory'].map(id => {
+      const range = document.createRange();
+      range.selectNodeContents(document.getElementById(id));
+      const { left, top, right, bottom } = range.getBoundingClientRect();
+      const x = Math.ceil((left - view.left) * sx), y = Math.ceil((top - view.top) * sy);
+      const width = Math.floor((right - view.left) * sx) - x, height = Math.floor((bottom - view.top) * sy) - y;
+      const pixels = context.getImageData(x, y, width, height).data;
+      return pixels.every((channel, index) => channel === (index % 4 === 3 ? 255 : color[index % 4]));
+    });
+  })()`);
+  assert.equal(await browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(plan.id)})`, true), true);
+  assert.deepEqual(covered, [true, true, false]);
+
+  const prepare = (name, action, options = {}) => browser.evaluate(`lemmaPageInput.handle('input-prepare',
+    ${JSON.stringify({ action, snapshot: map.id, ref: map.elements.find(entry => entry.name === name).ref, ...options })})`, true);
+  for (const text of [hyphenated, mixed, fullwidth, compact, grouped]) {
+    const checkout = await prepare('Shelf search', 'type', { text });
+    assert.equal(checkout.sensitive, true);
+    assert.equal(checkout.eligible, false);
+  }
+  for (const text of [short, long]) assert.equal((await prepare('Shelf search', 'type', { text })).eligible, true);
+  const form = await prepare('Review item', 'click');
+  assert.equal(form.sensitive, true);
+  assert.equal(form.eligible, false);
+  assert.deepEqual(form.form.fields, [
+    { name: '••••', value: '••••', masked: true },
+    { name: 'reference', value: '••••', masked: true },
+    { name: '••••', value: '••••', masked: true },
+    { name: 'item', value: short, masked: false },
+  ]);
+});
+
+test('the held request sees fields added by the browser formdata event', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html>
+      <form action="/submitted"><input name="query" value="fiction"><button>Search catalogue</button></form>
+      <script>document.querySelector('form').addEventListener('formdata', event =>
+        event.formData.append('sort', 'price'));</script>`,
+    '/submitted': '<!doctype html><title>Received</title>',
+  }, scripts);
+  await browser.load('/');
+  const page = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  const button = page.elements.find(entry => entry.name === 'Search catalogue');
+  const action = { snapshot: page.id, ref: button.ref, action: 'click' };
+  const prepared = await browser.evaluate(`lemmaPageInput.handle('input-prepare', ${JSON.stringify(action)})`, true);
+  assert.deepEqual(prepared.form.fields.map(({ name, value }) => [name, value]), [['query', 'fiction']]);
+  const proof = await browser.evaluate(`lemmaPageInput.handle('input-validate', {ticket:${prepared.ticket}})`, true);
+  const [left, top, right, bottom] = proof.rect;
+  const point = { button: 'left', clickCount: 1, x: (left + right) / 2, y: (top + bottom) / 2 };
+  await browser.command('Fetch.enable', { patterns: [{ urlPattern: '*/submitted*' }] });
+  const intercepted = browser.event('Fetch.requestPaused');
+  await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+  const released = browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+  const { requestId, request } = await intercepted;
+  assert.equal(request.method, 'GET');
+  assert.deepEqual([...new URL(request.url).searchParams], [['query', 'fiction'], ['sort', 'price']]);
+  assert.ok(!browser.requests.some(path => path.startsWith('/submitted')));
+  const didLoad = browser.event('Page.loadEventFired');
+  await browser.command('Fetch.continueRequest', { requestId });
+  await Promise.all([didLoad, released]);
+  assert.deepEqual(browser.requests.filter(path => path.startsWith('/submitted')), ['/submitted?query=fiction&sort=price']);
+});

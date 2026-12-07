@@ -1,0 +1,13 @@
+[
+  {
+    "namespace": "lemmaNativeEditor",
+    "functions": [
+      {
+        "name": "bind",
+        "type": "function",
+        "async": true,
+        "parameters": [{ "name": "tabId", "type": "integer" }]
+      }
+    ]
+  }
+]

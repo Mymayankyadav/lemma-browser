@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: MPL-2.0
+
+let lemmaNativePort = null;
+let shown = true;
+let canRetry = true;
+let requestHold = null;
+const requestHoldTimeout = 140_000;
+
+function forgetRequestHold(hold = requestHold) {
+  if (!hold || hold !== requestHold) return;
+  clearTimeout(hold.timer);
+  requestHold = null;
+}
+
+function ownsRequestHold(hold) {
+  return shown && requestHold === hold && hold.page === location.href && Date.now() < hold.expiresAt &&
+    hold.document === document && hold.root === document.documentElement && document.lemmaInputBoundary?.captures() === true;
+}
+
+function matchesHeldTarget(hold, target) {
+  return target?.ref === hold.target.ref && target.snapshot === hold.target.snapshot;
+}
+
+async function beginRequestCrop(crop) {
+  const hold = requestHold;
+  if (!hold || hold.crop || hold.clicked || !matchesHeldTarget(hold, crop) || !ownsRequestHold(hold)) return null;
+  const plan = await lemmaPageCapture.begin(crop, hold.target.snapshot);
+  if (!plan) return null;
+  if (!ownsRequestHold(hold)) {
+    lemmaPageCapture.end(plan.id);
+    return null;
+  }
+  hold.crop = { id: plan.id, verified: false };
+  return plan;
+}
+
+function endCapture(id) {
+  const verified = lemmaPageCapture.end(id);
+  const hold = requestHold;
+  if (!hold?.crop || hold.crop.id !== id) return verified;
+  if (hold.crop.verified) return false;
+  hold.crop.verified = verified && ownsRequestHold(hold);
+  // An invalidated frame never authorized a click. Only a fresh plan for
+  // this same held target can establish a new witness.
+  if (!hold.crop.verified && !hold.clicked) {
+    hold.crop = null;
+    return false;
+  }
+  return hold.crop.verified;
+}
+
+function postPageMessage(port, message) {
+  // GeckoBundle cannot carry nested arrays such as a capture's mask rectangles.
+  port.postMessage(JSON.stringify(message));
+}
+
+function reportOrigin(port, visible) {
+  if (port && shown && lemmaNativePort === port) {
+    postPageMessage(port, { event: 'origin-visibility', visible, document: location.href });
+  }
+}
+
+function requestSecrets(snapshot) {
+  try {
+    const secrets = pagePrivacy.canInspectShadows() && (snapshot === undefined
+      ? lemmaPageMap.redactionSecrets() : lemmaPageMap.heldRedactionSecrets(snapshot));
+    if (secrets) {
+      reportOrigin(lemmaNativePort, Boolean(pagePrivacy.safeUrl(location.origin, null, secrets)));
+      return secrets;
+    }
+  } catch { /* The request and its origin require redaction evidence. */ }
+  reportOrigin(lemmaNativePort, false);
+  return null;
+}
+
+browser.runtime.onMessage.addListener((message, sender) => {
+  if (sender.id !== browser.runtime.id || sender.tab) return undefined;
+  const hold = requestHold;
+  if (!hold || hold.token !== message?.token || hold.page !== message.page) return undefined;
+  if (message.type === 'lemma-clear-held') {
+    forgetRequestHold(hold);
+    return undefined;
+  }
+  if (message.type !== 'lemma-mask-held' || !hold.clicked || !ownsRequestHold(hold)) return undefined;
+  const { phase, requestId, url, fields } = message;
+  if (typeof requestId !== 'string' || requestId.length < 1 || requestId.length > 128 || typeof url !== 'string' ||
+      url.length > 65_536 || !Array.isArray(fields) || fields.length > 40 || fields.some(field => !Array.isArray(field) ||
+      field.length !== 3 || typeof field[0] !== 'string' || field[0].length > 160 ||
+      typeof field[1] !== 'string' || field[1].length > 512 || typeof field[2] !== 'string' || field[2].length > 7)) {
+    return undefined;
+  }
+  try {
+    const address = new URL(url);
+    if (address.origin.length + address.pathname.length > 8_192) return undefined;
+    const binding = JSON.stringify([requestId, url, fields]);
+    if (phase === 'preview' && !hold.binding) hold.binding = binding;
+    else if (phase === 'release' && hold.binding === binding && !hold.releaseChecked) hold.releaseChecked = true;
+    else if (phase !== 'redisplay' || hold.binding !== binding || hold.releaseChecked) return undefined;
+    // A new credential can be present in the previously captured pixels even
+    // when the outgoing fields are public. The capture used this read snapshot.
+    if (!hold.crop?.verified) return undefined;
+    const secrets = requestSecrets(hold.target.snapshot);
+    if (!secrets || !pagePrivacy.safeUrl(url, null, secrets) || !ownsRequestHold(hold)) return undefined;
+    const matchesSecret = value => pagePrivacy.containsCredential(value, secrets);
+    if (matchesSecret(hold.target.name)) return undefined;
+    if (phase === 'redisplay') {
+      const item = lemmaPageMap.currentTarget(hold.target.ref, hold.target.snapshot);
+      if (!item || pagePrivacy.sensitive(item.node) || !lemmaPageMap.redactionSecrets('map')) return undefined;
+      const role = lemmaPageMap.roleOf(item.node);
+      if (lemmaPageMap.liveNames(secrets)(item.node, role, false) !== hold.target.name || !ownsRequestHold(hold)) {
+        return undefined;
+      }
+    }
+    const masks = fields.map(([name, value, type]) => [
+      matchesSecret(name), matchesSecret(value) || type === 'string' && matchesSecret(JSON.parse(value)),
+    ]);
+    const sourceVisible = Boolean(pagePrivacy.safeUrl(location.origin, null, secrets));
+    return Promise.resolve({ requestId, phase, masks, sourceVisible, cropProof: hold.crop.id });
+  } catch { return undefined; }
+});
+
+function connectLemmaPage() {
+  if (!shown || lemmaNativePort) return;
+  const port = browser.runtime.connectNative('lemma.page_map');
+  lemmaNativePort = port;
+  const refreshOrigin = () => {
+    if (!shown || lemmaNativePort !== port) return;
+    try {
+      const secrets = lemmaPageMap.redactionSecrets();
+      reportOrigin(port, Boolean(secrets && pagePrivacy.safeUrl(location.origin, null, secrets)));
+    } catch { reportOrigin(port, false); }
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', refreshOrigin, { once: true });
+  } else refreshOrigin();
+  document.addEventListener('input', refreshOrigin, true);
+  const detached = () => {
+    document.removeEventListener('input', refreshOrigin, true);
+    if (lemmaNativePort !== port) return;
+    lemmaPageCapture.clear();
+    lemmaPageInput.retire();
+    // A verified sender can still screen an assembled form request until its document leaves.
+    if (!requestHold?.clicked) forgetRequestHold();
+    lemmaNativePort = null;
+    if (shown && canRetry) {
+      canRetry = false;
+      setTimeout(connectLemmaPage, 75);
+    }
+  };
+  port.onDisconnect.addListener(detached);
+  port.onMessage.addListener(async message => {
+    if (!shown || lemmaNativePort !== port) return;
+    if (message?.type === 'close-port') {
+      detached();
+      port.disconnect();
+      return;
+    }
+    if (!Number.isSafeInteger(message?.request) || message.request < 1) return;
+    const { request, operation, options } = message;
+    try {
+      let data;
+      if (operation === 'read') data = await lemmaPageMap.read(options);
+      else if (operation === 'read-validate') data = lemmaPageMap.validateRead(options.snapshot);
+      else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
+      else if (operation === 'capture-begin') data = options.requestCrop === true ? await beginRequestCrop(options.crop) :
+        await lemmaPageCapture.begin(options.crop, options.readSnapshot);
+      else if (operation === 'capture-end') data = endCapture(options.id);
+      else if (operation === 'hold-request') {
+        const target = options.target;
+        const hold = { token: options.token, target, page: location.href, document, root: document.documentElement,
+          clicked: false, expiresAt: Date.now() + requestHoldTimeout };
+        forgetRequestHold();
+        requestHold = hold;
+        data = typeof target?.name === 'string' && target.name.length <= 160 &&
+          Boolean(lemmaPageMap.currentTarget(target.ref, target.snapshot)) && ownsRequestHold(hold) && Boolean(requestSecrets());
+        if (data) {
+          hold.timer = setTimeout(() => forgetRequestHold(hold), requestHoldTimeout);
+          data = await browser.runtime.sendMessage({ type: 'lemma-hold-request', token: hold.token, page: hold.page });
+          data = data === true && ownsRequestHold(hold);
+        }
+        if (!data) forgetRequestHold(hold);
+      } else if (operation.startsWith('input-')) {
+        const hold = requestHold;
+        if (typeof exportFunction === 'function' && !globalThis.lemmaNativeWidgetBounds &&
+            (operation === 'input-prepare' || operation === 'input-locate')) {
+          await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }).catch(() => false);
+        }
+        if (operation === 'input-prove' && !await lemmaPageInput.bindNativeEditor(options.ticket)) {
+          data = 'sensitive';
+        } else data = lemmaPageInput.handle(operation, options, event => {
+          if (!shown || lemmaNativePort !== port) return;
+          if (event.event === 'request-click') {
+            if (!hold?.crop?.verified || hold.clicked || !matchesHeldTarget(hold, event) ||
+                !ownsRequestHold(hold) || !requestSecrets()) return;
+            hold.clicked = true;
+            void browser.runtime.sendMessage({ type: 'lemma-request-click', token: hold.token, page: hold.page, time: event.time })
+              .catch(() => {});
+          } else postPageMessage(port, { ...event, document: location.href });
+        });
+        if (operation === 'input-validate' && data && !data.already) {
+          // Give Gecko a paint after the embedded hit-test surfaces were disabled.
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          data = await lemmaPageInput.fenceEmbeddedInput(options.ticket) ? lemmaPageInput.handle('input-hit', options) : null;
+        }
+        if (data?.rect && data.view && globalThis.lemmaNativeWidgetBounds) {
+          const projected = globalThis.lemmaNativeWidgetBounds(...data.rect);
+          if (projected) data.widget = JSON.parse(projected);
+        }
+        if (operation === 'input-origins') reportOrigin(port, data?.source === true);
+        else if (operation === 'input-prepare' || operation === 'input-hit' || operation === 'input-validate') {
+          reportOrigin(port, Boolean(data?.displaySource));
+        } else if (operation === 'input-effect' || operation === 'input-commit') {
+          refreshOrigin();
+        }
+      }
+      else return;
+      const captureReason = operation === 'capture-end' && data === false ? lemmaPageCapture.endReason(options.id) : undefined;
+      if (shown && lemmaNativePort === port) postPageMessage(port, { request, ok: true, data, captureReason, document: location.href });
+    } catch {
+      if (shown && lemmaNativePort === port) postPageMessage(port, { request, ok: false, document: location.href });
+    }
+  });
+}
+
+window.addEventListener('pagehide', event => {
+  if (!event.isTrusted) return;
+  shown = false;
+  lemmaPageMap.retire();
+  lemmaPageCapture.clear();
+  lemmaPageInput.retire();
+  forgetRequestHold();
+  const port = lemmaNativePort;
+  lemmaNativePort = null;
+  port?.disconnect();
+});
+
+window.addEventListener('pageshow', event => {
+  if (!event.isTrusted || !event.persisted) return;
+  shown = true;
+  canRetry = true;
+  connectLemmaPage();
+});
+
+connectLemmaPage();
