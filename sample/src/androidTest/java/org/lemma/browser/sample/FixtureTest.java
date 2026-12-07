@@ -134,15 +134,19 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testB24GatewayRetryFromLiveOwnerCheckout() {
-        B24PaymentFixture.runGateway(getActivity(), getInstrumentation(), true, true);
+        B24PaymentFixture.runGateway(getActivity(), getInstrumentation(), B24PaymentFixture.GatewayEntry.OPEN_TAB, true);
+    }
+
+    public void testB24GatewayRetryFromSameTab() {
+        B24PaymentFixture.runGateway(getActivity(), getInstrumentation(), B24PaymentFixture.GatewayEntry.NAVIGATE, true);
     }
 
     public void testB24OwnerCanFollowGatewayRedirect() {
-        B24PaymentFixture.runGateway(getActivity(), getInstrumentation(), false, true);
+        B24PaymentFixture.runGateway(getActivity(), getInstrumentation(), B24PaymentFixture.GatewayEntry.OWNER_TAP, true);
     }
 
     public void testB24OwnerGatewayRespectsHostNavigationPolicy() {
-        B24PaymentFixture.runGateway(getActivity(), getInstrumentation(), false, false);
+        B24PaymentFixture.runGateway(getActivity(), getInstrumentation(), B24PaymentFixture.GatewayEntry.OWNER_TAP, false);
     }
 
     public void testBf2WarmPaperApprovalScreenshotAndTalkBack() {

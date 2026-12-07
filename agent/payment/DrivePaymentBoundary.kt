@@ -113,6 +113,8 @@ internal class DrivePaymentBoundary(
         var gatewayAmountTrusted = true
     }
 
+    private class NavigationAttempt(val tab: Tab, val destination: URI)
+
     private class Checkout(val tab: Tab, val notice: PaymentNotice, var retry: URI?) {
         var navigation: GatewayNavigation? = null
         var hosted: URI? = null
@@ -138,7 +140,7 @@ internal class DrivePaymentBoundary(
     private var touch: Touch? = null
     private var tap: Tap? = null
     private var opening: Opening? = null
-    private var departure: Any? = null
+    private var navigating: NavigationAttempt? = null
     private var checkout: Checkout? = null
     private val ownerTab get() = checkout?.tab
     private val slop = ViewConfiguration.get(activity).scaledTouchSlop.toFloat()
@@ -212,7 +214,7 @@ internal class DrivePaymentBoundary(
                 session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest,
             ): GeckoResult<AllowOrDeny>? {
                 val (path, destination) = trackOwnerNavigation(tab, request)
-                    ?: return paymentNavigation(tab, request) ?: navigation.onLoadRequest(session, request)
+                    ?: return paymentNavigation(tab, request, topLevel = true) ?: navigation.onLoadRequest(session, request)
                 val approval = navigation.onLoadRequest(session, request) ?: return GeckoResult.deny()
                 return approval.map { decision ->
                     val current = publishedCheckout()
@@ -269,9 +271,9 @@ internal class DrivePaymentBoundary(
     }
 
     private fun paymentNavigation(
-        tab: Tab, request: GeckoSession.NavigationDelegate.LoadRequest,
+        tab: Tab, request: GeckoSession.NavigationDelegate.LoadRequest, topLevel: Boolean = false,
     ): GeckoResult<AllowOrDeny>? {
-        val denied = denyPayment(tab, request.uri) ?: return null
+        val denied = denyPayment(tab, request.uri, topLevel) ?: return null
         val physical = if (selected === tab) currentTap(tab.document) else null
         if (physical != null && request.hasUserGesture && !request.isDirectNavigation && !request.isRedirect) {
             val trigger = documentUri(request.triggerUri, top = false)
@@ -315,9 +317,9 @@ internal class DrivePaymentBoundary(
         SystemClock.uptimeMillis() - it.started in 0..GATEWAY_NAVIGATION_MS
     }
 
-    private fun denyPayment(tab: Tab, uri: String): GeckoResult<AllowOrDeny>? {
+    private fun denyPayment(tab: Tab, uri: String, topLevel: Boolean = false): GeckoResult<AllowOrDeny>? {
         if (network.isPaymentGateway(uri)) {
-            if (network.reportPaymentDenial("payment-gateway")) markGateway(tab)
+            if (network.reportPaymentDenial("payment-gateway")) markGateway(tab, topLevel = topLevel)
             return GeckoResult.deny()
         }
         if (!PaymentLink.isPayment(uri)) return null
@@ -402,14 +404,14 @@ internal class DrivePaymentBoundary(
         }
     }
 
-    fun gatewayRequest(networkId: Int, origin: String?) {
+    fun gatewayRequest(networkId: Int, origin: String?, topLevel: Boolean) {
         if (closed || stopped) return
         if (networkId == -1) {
             markWorkerGateway(origin)
             return
         }
         val tab = tabForNetworkId(networkId)
-        if (tab != null) markGateway(tab)
+        if (tab != null) markGateway(tab, topLevel = topLevel)
         else if (hasUnboundTab() && !pendingGateways.remember(networkId)) onAttributionFailure()
     }
 
@@ -445,7 +447,7 @@ internal class DrivePaymentBoundary(
         }
     }
 
-    private fun markGateway(tab: Tab, showAmount: Boolean = true) {
+    private fun markGateway(tab: Tab, showAmount: Boolean = true, topLevel: Boolean = false) {
         tab.document.gateway = true
         if (!showAmount) tab.document.gatewayAmountTrusted = false
         tab.document.protected = true
@@ -458,7 +460,8 @@ internal class DrivePaymentBoundary(
             if (!showAmount) pending.gatewayAmountTrusted = false
             return
         }
-        offer(tab, explicitAttempt = true)
+        val retry = navigating?.takeIf { topLevel && it.tab === tab }?.destination
+        offer(tab, explicitAttempt = true, retry = retry)
         if (ownerTab === tab) {
             tab.document.ports.keys.firstOrNull { it.sender.isTopLevel }?.let { sendMode(tab, it) }
         }
@@ -541,7 +544,7 @@ internal class DrivePaymentBoundary(
         prompt = null
         checkout = null
         opening = null
-        departure = null
+        navigating = null
         pendingGateways.clear()
         tabs.values.toList().forEach { it.waitingForNetwork?.complete(false) }
         revokeTouch()
@@ -614,7 +617,7 @@ internal class DrivePaymentBoundary(
             val finish: (Boolean) -> Unit = { applied -> finishOpening(attached, applied) }
             finish
         }
-        is DriveStep.Navigate -> beginDeparture(step.uri)
+        is DriveStep.Navigate -> beginNavigation(step.uri)
         else -> { _ -> }
     }
 
@@ -630,17 +633,22 @@ internal class DrivePaymentBoundary(
         }
     }
 
-    private fun beginDeparture(uri: URI): (Boolean) -> Unit {
-        val tab = selected?.takeIf(::privacyRestricted) ?: return { _ -> }
-        provenance.protect(tab.provenance, tab.page)
-        provenance.beginDeparture(tab.provenance, uri)
-        val departing = Any()
-        departure = departing
+    private fun beginNavigation(uri: URI): (Boolean) -> Unit {
+        val tab = selected ?: return { _ -> }
+        val wasRestricted = privacyRestricted(tab)
+        if (wasRestricted) {
+            provenance.protect(tab.provenance, tab.page)
+            provenance.beginDeparture(tab.provenance, uri)
+        }
+        val attempt = NavigationAttempt(tab, uri)
+        navigating = attempt
         return finish@{ applied ->
-            if (departure !== departing) return@finish
-            departure = null
-            provenance.finishDeparture(tab.provenance, tab.page, applied && selected === tab && prompt == null)
-            tab.document.protected = tab.provenance.restricted
+            if (navigating !== attempt) return@finish
+            navigating = null
+            if (wasRestricted) {
+                provenance.finishDeparture(tab.provenance, tab.page, applied && selected === tab && prompt == null)
+                tab.document.protected = tab.provenance.restricted
+            }
         }
     }
 

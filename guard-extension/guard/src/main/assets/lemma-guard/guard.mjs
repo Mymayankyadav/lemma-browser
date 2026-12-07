@@ -285,6 +285,7 @@ export function installGuard(api, {
     function denyPayment() {
       const notice = { type: 'payment-request', epoch: scope.epoch, tabId: details.tabId };
       if (details.tabId === -1) notice.origin = event.initiator ?? originOf(details.documentUrl);
+      else if (details.type === 'main_frame') notice.topLevel = true;
       try {
         connection.port.postMessage(notice);
       } catch {

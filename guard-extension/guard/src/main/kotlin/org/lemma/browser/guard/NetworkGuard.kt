@@ -70,7 +70,7 @@ internal class NetworkGuard private constructor(
     private var configuration = JSONObject()
     private var pending: GeckoResult<Unit>? = null
     private var onGuardFailure: (() -> Unit)? = null
-    private var onPaymentRequest: ((Int, String?) -> Unit)? = null
+    private var onPaymentRequest: ((Int, String?, Boolean) -> Unit)? = null
     private var onOwnerPayment: ((Int, String, String?) -> Any?)? = null
     private var paymentOwnerTabId: Int? = null
     private val watchesPayments get() = mode == "drive" || mode == "watch-payment"
@@ -225,7 +225,7 @@ internal class NetworkGuard private constructor(
                 if (acknowledged == epoch && raw.opt("epoch") == epoch.toString() && watchesPayments) onPaymentRequest?.let { request ->
                     val tabId = raw.optInt("tabId", -2)
                     if (tabId >= -1 && reportPaymentDenial("payment-handover")) {
-                        request(tabId, raw.string("origin")?.let { networkOrigin(it, WEB_SCHEMES) })
+                        request(tabId, raw.string("origin")?.let { networkOrigin(it, WEB_SCHEMES) }, raw.opt("topLevel") == true)
                     }
                 }
             }
@@ -542,7 +542,7 @@ internal class NetworkGuard private constructor(
     }
 
     internal fun observePayments(
-        onRequest: (Int, String?) -> Unit, owner: (Int, String, String?) -> Any?, onFailure: () -> Unit,
+        onRequest: (Int, String?, Boolean) -> Unit, owner: (Int, String, String?) -> Any?, onFailure: () -> Unit,
     ): AutoCloseable {
         uiThread()
         check(onPaymentRequest == null)

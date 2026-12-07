@@ -383,7 +383,7 @@ test('gateway redirect is refused and the native notice carries only its classif
     await page.command('Fetch.failRequest', { requestId: gateway.requestId, errorReason: 'BlockedByClient' });
   }
   assert.deepEqual(guard.eventsToHost.find(event => event.type === 'payment-request'),
-    { type: 'payment-request', epoch: '1', tabId: 1 });
+    { type: 'payment-request', epoch: '1', tabId: 1, topLevel: true });
   const audit = guard.audits().at(-1);
   assert.equal(audit.reason, 'payment-gateway');
   assert.equal(audit.auditRoute, 'fixture');

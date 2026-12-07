@@ -36,6 +36,8 @@ import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
 
 internal object B24PaymentFixture {
+    enum class GatewayEntry { OPEN_TAB, NAVIGATE, OWNER_TAP }
+
     @JvmStatic
     fun run(activity: MainActivity, instrumentation: Instrumentation) {
         val initial = URI("http://127.0.0.1:8765/b24-upi.html?show&launch&shadow")
@@ -139,8 +141,13 @@ internal object B24PaymentFixture {
     }
 
     @JvmStatic
-    fun runGateway(activity: MainActivity, instrumentation: Instrumentation, failedOpening: Boolean, allowHosted: Boolean) {
-        val merchant = URI("http://127.0.0.1:8765/b24-redirect.html" + if (failedOpening) "" else "?owner")
+    fun runGateway(activity: MainActivity, instrumentation: Instrumentation, entry: GatewayEntry, allowHosted: Boolean) {
+        val query = when (entry) {
+            GatewayEntry.OPEN_TAB -> ""
+            GatewayEntry.NAVIGATE -> "?no-checkout"
+            GatewayEntry.OWNER_TAP -> "?owner"
+        }
+        val merchant = URI("http://127.0.0.1:8765/b24-redirect.html$query")
         val gateway = URI("http://localhost:8765/b24-hosted.html")
         val events = LinkedBlockingQueue<String>()
         val networkEvents = LinkedBlockingQueue<NetworkDecision>()
@@ -167,7 +174,12 @@ internal object B24PaymentFixture {
         try {
             val detail = { instrumentation.onUi(checkout::trace) + " audits=" + networkEvents.map { "${it.phase}/${it.reason}" } }
             until("the merchant checkout is ready", detail) { instrumentation.onUi(checkout::start) }
-            val step = if (failedOpening) DriveStep.OpenTab(merchant.resolve("/b24/gateway-hop")) else DriveStep.Navigate(gateway)
+            val redirect = merchant.resolve("/b24/gateway-hop")
+            val step = when (entry) {
+                GatewayEntry.OPEN_TAB -> DriveStep.OpenTab(redirect)
+                GatewayEntry.NAVIGATE -> DriveStep.Navigate(redirect)
+                GatewayEntry.OWNER_TAP -> DriveStep.Navigate(gateway)
+            }
             val result = instrumentation.onUi { checkout.run(step) }.get(18, TimeUnit.SECONDS)
             check(result.single().outcome != StepOutcome.APPLIED)
             check(events.poll(5, TimeUnit.SECONDS) == "audit")
@@ -175,7 +187,7 @@ internal object B24PaymentFixture {
             check(instrumentation.onUi(checkout::selectedTab) == "t1") { "Checkout did not return to the original tab. ${detail()}" }
             check(launches.isEmpty() && networkEvents.none { it.reason == "owner-payment-gateway" })
 
-            if (failedOpening) instrumentation.onUi {
+            if (entry != GatewayEntry.OWNER_TAP) instrumentation.onUi {
                 checkNotNull(checkout.view.find { it.contentDescription == "Continue checkout" }).performClick()
             } else tapCheckout(instrumentation, checkout.view, 75f)
             if (!allowHosted) {
