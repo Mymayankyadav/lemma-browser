@@ -217,6 +217,21 @@ test('reusing a result card invalidates its old Watch ref before a command can a
   assert.equal(observed.effect, null);
 });
 
+test('an Amazon sponsored-kind filter hides a card while its ad label is still hydrating', { timeout: 15_000 }, async t => {
+  const browser = await fixtureBrowser(t, fixtures, watchScripts);
+  await browser.load('/amazon');
+  await browser.evaluate(`provide([{ site: 'amazon', field: 'kind', contains: 'sponsored', effect: 'hide' }])`, true);
+  await browser.evaluate(frames, true);
+  const before = await browser.evaluate(`(() => {
+    const card = document.querySelector('#saved');
+    return [card.getAttribute('data-lemma-watch-effect'), getComputedStyle(card).opacity, chip().name];
+  })()`);
+  assert.deepEqual(before, ['pending', '0', '4 hidden · Show']);
+  await browser.evaluate(`document.querySelector('#saved').insertAdjacentHTML('beforeend', '<span class="puis-sponsored-label-text">Sponsored</span>')`);
+  await browser.evaluate(frames, true);
+  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#saved")).display'), 'none');
+});
+
 test('saved filters also apply to results beyond the Watch snapshot limit', { timeout: 15_000 }, async t => {
   const earlierResults = Array.from({ length: 500 }, (_, i) => card('amazon', 'earlier-' + i, 'Other result')).join('');
   const html = fixtures['/amazon'].replace(structures.amazon[0], structures.amazon[0] + earlierResults);

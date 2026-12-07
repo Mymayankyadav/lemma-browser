@@ -101,6 +101,7 @@ function mutationFixture(filters = [], withChip = false, options = {}) {
     removeAttribute: name => attrs.delete(name),
     querySelector: selector => selector === 'a[href^="/shorts/"]' ? (card.kind === 'short' ? {} : null) :
       selector === 'a[href^="/watch"]' ? (card.kind === 'video' ? {} : null) :
+      selector.startsWith('.puis-sponsored-label-text') ? (card.kind === 'sponsored' ? {} : null) :
       selector === 'h2' || selector.includes('h3') ? { textContent: card.name } :
       card.source === null ? null : { textContent: card.source },
     matches: () => false,
@@ -214,6 +215,17 @@ test('unknown Shorts metadata stays hidden until the generic lockup identifies i
   fixture.card.kind = 'video';
   fixture.mutate();
   assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
+});
+
+test('an Amazon card stays pending until its sponsored-kind label hydrates', async () => {
+  const fixture = mutationFixture([{ site: 'amazon', field: 'kind', contains: 'sponsored', effect: 'hide' }], true);
+  await fixture.send({ type: 'start' });
+  await fixture.send({ type: 'read', request: 1 });
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'pending');
+  assert.equal(fixture.chip().textContent, '1 hidden · Show');
+  fixture.card.kind = 'sponsored';
+  fixture.mutate();
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'hide');
 });
 
 test('a missing field for dim or highlight does not make a result invisible', async () => {

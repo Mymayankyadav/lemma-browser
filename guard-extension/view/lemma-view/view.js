@@ -16,7 +16,7 @@ const lemmaWatchView = (() => {
       site: 'amazon', hosts: ['www.amazon.com', 'www.amazon.in', 'www.amazon.co.uk'], path: /^\/s\/?$/,
       cards: '.s-main-slot [data-component-type="s-search-result"]',
       title: 'h2', source: '[data-cy="brand-recipe"]',
-      kind: node => node.querySelector('.puis-sponsored-label-text,[aria-label="Sponsored" i]') ? 'sponsored' : 'product',
+      kind: node => node.querySelector('.puis-sponsored-label-text,[aria-label="Sponsored" i]') ? 'sponsored' : null,
     },
     {
       site: 'google', hosts: ['www.google.com', 'www.google.co.in', 'www.google.co.uk'], path: /^\/search\/?$/,
