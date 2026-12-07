@@ -17,4 +17,5 @@ lemmaWatchView.start(
   () => new URL('https://www.amazon.in/s?k=fixture'),
   () => browser.runtime.connectNative('lemma.watch_view'),
   () => Promise.all([browser.runtime.sendMessage('watch-saved-filters'), firstFrames]).then(([filters]) => filters),
+  acquireWatchLease,
 );

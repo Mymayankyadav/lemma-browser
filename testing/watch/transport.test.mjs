@@ -12,10 +12,13 @@ const [manifest, fixtureManifest, view, schema] = await Promise.all([
   readFile(new URL('../../agent/watch/watch-command.schema.json', import.meta.url), 'utf8').then(JSON.parse),
 ]);
 
-test('the installed Watch extension excludes private tabs, including an upgrade from version 1.0', () => {
+const availableGuard = async () => ({ active: true, finish: async () => true });
+const update = () => new Promise(resolve => setImmediate(resolve));
+
+test('the installed Watch extension excludes private tabs and upgrades the saved-filter-only version', () => {
   for (const extension of [manifest, fixtureManifest]) {
     assert.equal(extension.incognito, 'not_allowed');
-    assert.equal(extension.version, '1.1');
+    assert.equal(extension.version, '1.2');
   }
 });
 
@@ -24,8 +27,9 @@ test('Watch schema and content adapter expose the same closed view vocabulary', 
   assert.deepEqual(schema.required, ['op', 'snapshot', 'items']);
   assert.deepEqual(schema.properties.op.enum, ['hide', 'dim', 'highlight', 'reorder']);
   assert.equal(schema.properties.items.uniqueItems, true);
-  assert.deepEqual(manifest.background.scripts, ['settings.js']);
-  assert.deepEqual(manifest.permissions, ['geckoViewAddons', 'nativeMessaging', 'nativeMessagingFromContent']);
+  assert.deepEqual(manifest.background, { page: 'background.html', persistent: true });
+  assert.deepEqual(manifest.permissions, ['geckoViewAddons', 'nativeMessaging', 'nativeMessagingFromContent',
+    'webRequest', 'webRequestBlocking', '<all_urls>']);
   const { validCommand } = runInNewContext(view + '\nlemmaWatchView');
   const positive = { op: 'reorder', snapshot: '123-456-789:2', items: ['e2', 'e1'] };
   const probe = [positive,
@@ -68,7 +72,7 @@ test('Watch port serializes mixed fields and clears the chat view before peer cl
     onDisconnect: { addListener() {} },
     postMessage: message => { messages.push(message); },
     disconnect: () => { disconnected = true; },
-  }), async () => []);
+  }), async () => [], availableGuard);
   await receive({ type: 'start' });
   await receive({ type: 'read', request: 1 });
   assert.equal(typeof messages[0], 'string');
@@ -79,15 +83,18 @@ test('Watch port serializes mixed fields and clears the chat view before peer cl
     ],
   } });
 
-  const apply = { type: 'apply', request: 2, command: { op: 'dim', snapshot: '123-456-789:2', items: ['e1'] } };
-  await receive(apply);
-  assert.deepEqual(JSON.parse(messages[1]), { request: 2, data: true });
+  const prepare = { type: 'prepare-view', request: 2, command: { op: 'dim', snapshot: '123-456-789:2', items: ['e1'] } };
+  await receive(prepare);
+  assert.deepEqual(JSON.parse(messages[1]), { request: 2, type: 'guard-armed' });
+  assert.equal(heading.getAttribute('data-lemma-watch-effect'), null);
+  await receive({ type: 'dispatch-view', request: 2 });
+  assert.deepEqual(JSON.parse(messages[2]), { request: 2, type: 'guard-settled', data: true });
   assert.equal(heading.getAttribute('data-lemma-watch-effect'), 'dim');
   await receive({ type: 'close-port' });
   assert.equal(disconnected, true);
   assert.equal(heading.getAttribute('data-lemma-watch-effect'), null);
-  await receive(apply);
-  assert.equal(messages.length, 2);
+  await receive(prepare);
+  assert.equal(messages.length, 3);
 });
 
 function mutationFixture(filters = [], withChip = false, options = {}) {
@@ -159,18 +166,91 @@ function mutationFixture(filters = [], withChip = false, options = {}) {
       currentTarget: ref => ({ node: cards[Number(ref.slice(1)) - 1] }),
     },
   });
-  start(() => new URL(options.site === 'youtube' ? 'https://www.youtube.com/results' : 'https://www.amazon.in/s'), () => {
+  let url = new URL(options.site === 'youtube' ? 'https://www.youtube.com/results' : 'https://www.amazon.in/s');
+  start(() => url, () => {
     connections++;
     return {
     onMessage: { addListener: callback => { receive = callback; } }, onDisconnect: { addListener() {} },
-    postMessage: wire => { const message = JSON.parse(wire); messages.set(message.request, message.data); },
+    postMessage: wire => { const message = JSON.parse(wire); messages.set(message.request, message); },
     disconnect() {},
-  }; }, async () => filters);
-  return { card, cards, records, mutate: (target = card) => observer([{ target }]), connections: () => connections,
-    reconnect: () => { const [id, callback] = timers.entries().next().value; timers.delete(id); callback(); },
+  }; }, async () => filters, options.acquireGuard ?? availableGuard);
+  return { card, cards, records, async mutate(target = card) {
+    observer([{ target }]);
+    await update();
+  }, connections: () => connections,
+    navigate(next) { url = new URL(next, url); },
+    runNextTimer: () => { const [id, callback] = timers.entries().next().value; timers.delete(id); callback(); },
     paintReady: () => rootAttrs.has('data-lemma-watch-ready'), chip: () => chip,
-    async send(message) { await receive(message); return messages.get(message.request); } };
+    async send(message) {
+      messages.delete(message.request);
+      if (message.type === 'apply') {
+        await receive({ ...message, type: 'prepare-view' });
+        const type = messages.get(message.request)?.type;
+        if (type === 'guard-refused') return false;
+        if (type !== 'guard-armed') return undefined;
+        await receive({ type: 'dispatch-view', request: message.request });
+      } else await receive(message);
+      return messages.get(message.request)?.data;
+    } };
 }
+
+test('plain and formatted titles match plain and spaced saved filters', async () => {
+  for (const contains of ['First rendered result', '  FIRST   rendered  result ']) {
+    const fixture = mutationFixture([{ site: 'amazon', field: 'title', contains, effect: 'hide' }], true, { twoCards: true });
+    fixture.cards[1].name = 'First\n    rendered\tresult';
+    await fixture.send({ type: 'start' });
+    await fixture.send({ type: 'read', request: 1 });
+    assert.deepEqual(fixture.cards.map(card => card.getAttribute('data-lemma-watch-effect')), ['hide', 'hide']);
+    assert.equal(fixture.chip().textContent, '2 hidden · Show');
+  }
+});
+
+test('a refused or late lease cannot start a view action', async () => {
+  let resolveArm;
+  let arm = () => null;
+  const fixture = mutationFixture([], false, { acquireGuard: async () => arm() });
+  await fixture.send({ type: 'start' });
+  const snapshot = await fixture.send({ type: 'read', request: 1 });
+  const command = { op: 'dim', snapshot: snapshot.snapshot, items: ['e1'] };
+  assert.equal(await fixture.send({ type: 'apply', request: 2, command }), false);
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
+
+  arm = () => new Promise(resolve => { resolveArm = resolve; });
+  const pending = fixture.send({ type: 'apply', request: 3, command });
+  await update();
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
+  await fixture.send({ type: 'pause' });
+  const canceled = [];
+  resolveArm({ active: true, async finish(used) { canceled.push(used); return true; } });
+  assert.equal(await pending, undefined);
+  assert.deepEqual(canceled, [false]);
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
+});
+
+test('pause, peer close and a changed history URL wait for a restoration lease', async () => {
+  for (const reason of ['pause', 'close-port', 'new-url']) {
+    let resolveRestore;
+    const fixture = mutationFixture([], false, { acquireGuard: async restoring => restoring
+      ? new Promise(resolve => { resolveRestore = resolve; }) : availableGuard() });
+    await fixture.send({ type: 'start' });
+    const snapshot = await fixture.send({ type: 'read', request: 1 });
+    const command = { op: 'dim', snapshot: snapshot.snapshot, items: ['e1'] };
+    assert.equal(await fixture.send({ type: 'apply', request: 2, command }), true);
+    let cleanup;
+    if (reason === 'new-url') {
+      fixture.navigate('?k=next');
+      fixture.runNextTimer();
+    } else cleanup = fixture.send({ type: reason });
+    await update();
+    assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'dim');
+    const covered = [];
+    resolveRestore({ active: true, async finish(used) { covered.push(used); return true; } });
+    await cleanup;
+    await update();
+    assert.deepEqual(covered, [true]);
+    assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
+  }
+});
 
 test('a pending hydration field stays hidden until the saved filter can decide', async () => {
   const fixture = mutationFixture([{ site: 'amazon', field: 'source', contains: 'seller', effect: 'hide' }]);
@@ -178,10 +258,10 @@ test('a pending hydration field stays hidden until the saved filter can decide',
   await fixture.send({ type: 'read', request: 1 });
   assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'pending');
   fixture.card.source = 'Fixture seller';
-  fixture.mutate();
+  await fixture.mutate();
   assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'hide');
   fixture.card.source = 'Different source';
-  fixture.mutate();
+  await fixture.mutate();
   assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
 });
 
@@ -217,10 +297,10 @@ test('unknown Shorts metadata stays hidden until the generic lockup identifies i
   assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'pending');
   assert.equal(fixture.chip().textContent, '1 hidden · Show');
   fixture.card.kind = 'short';
-  fixture.mutate();
+  await fixture.mutate();
   assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'hide');
   fixture.card.kind = 'video';
-  fixture.mutate();
+  await fixture.mutate();
   assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
 });
 
@@ -231,7 +311,7 @@ test('an Amazon card stays pending until its sponsored-kind label hydrates', asy
   assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'pending');
   assert.equal(fixture.chip().textContent, '1 hidden · Show');
   fixture.card.kind = 'sponsored';
-  fixture.mutate();
+  await fixture.mutate();
   assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'hide');
 });
 
@@ -246,7 +326,7 @@ test('Amazon Sponsored filters keep complete organic cards visible beside an amb
   assert.equal(fixture.cards[1].getAttribute('data-lemma-watch-effect'), 'pending');
   assert.equal(fixture.chip().textContent, '1 hidden · Show');
   fixture.cards[1].kind = 'sponsored';
-  fixture.mutate(fixture.cards[1]);
+  await fixture.mutate(fixture.cards[1]);
   assert.equal(fixture.cards[1].getAttribute('data-lemma-watch-effect'), 'hide');
   assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
 });
@@ -277,19 +357,19 @@ test('Amazon organic kind waits for matching ASIN and same-store title metadata'
     await fixture.send({ type: 'read', request: 1 });
     assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'pending');
     fixture.card.setAttribute('data-asin', 'B0FAKE0001');
-    fixture.mutate();
+    await fixture.mutate();
     assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
     fixture.card.setAttribute('aria-busy', 'true');
-    fixture.mutate();
+    await fixture.mutate();
     assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'pending');
     fixture.card.setAttribute('aria-busy', 'false');
-    fixture.mutate();
+    await fixture.mutate();
     assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
     fixture.card.titleHref = 'https://unrelated.invalid/dp/B0FAKE0001/ref=sr_1_1';
-    fixture.mutate();
+    await fixture.mutate();
     assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'pending');
     fixture.card.titleHref = '/Fixture-product/dp/B0FAKE0002/ref=sr_1_1';
-    fixture.mutate();
+    await fixture.mutate();
     assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'pending');
   }
 });
@@ -332,10 +412,10 @@ test('effects on other cards remain bound after the snapshot was already invalid
   assert.equal(await fixture.send({ type: 'apply', request: 2,
     command: { op: 'dim', snapshot: snapshot.snapshot, items: ['e2'] } }), true);
   fixture.card.name = 'Changed first result';
-  fixture.mutate();
+  await fixture.mutate();
   assert.equal(fixture.cards[1].getAttribute('data-lemma-watch-effect'), 'dim');
   fixture.cards[1].name = 'Replacement second result';
-  fixture.mutate(fixture.cards[1]);
+  await fixture.mutate(fixture.cards[1]);
   assert.equal(fixture.cards[1].getAttribute('data-lemma-watch-effect'), null);
 });
 
@@ -345,7 +425,7 @@ test('Watch can reconnect and start a fresh owner session on the same document',
   await fixture.send({ type: 'read', request: 1 });
   await fixture.send({ type: 'close-port' });
   assert.equal(fixture.connections(), 1);
-  fixture.reconnect();
+  fixture.runNextTimer();
   assert.equal(fixture.connections(), 2);
   assert.equal(fixture.paintReady(), true);
   await fixture.send({ type: 'start' });

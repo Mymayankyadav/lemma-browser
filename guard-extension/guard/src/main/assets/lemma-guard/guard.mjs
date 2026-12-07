@@ -7,6 +7,7 @@ const ALLOW = Object.freeze({ cancel: false });
 const OFFLINE = Object.freeze({ mode: 'stopped', epoch: '0' });
 const AUDIT_PREFIX = 'pending-audit:';
 const validAuditRoute = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(value);
+const requestMethod = value => /^[A-Z]{1,16}$/.test(value) ? value : null;
 const GATEWAYS = [
   'razorpay.com', 'payu.in', 'payu.com', 'cashfree.com', 'juspay.in', 'juspay.com',
   'billdesk.com', 'ccavenue.com', 'paytm.com', 'phonepe.com', 'stripe.com', 'paypal.com',
@@ -46,6 +47,10 @@ function originOf(value) {
 function fromSite(details, site) {
   return originOf(details.originUrl) === site &&
     (details.documentUrl == null || originOf(details.documentUrl) === site);
+}
+
+function blockRequests(api, listener) {
+  api.webRequest.onBeforeRequest.addListener(listener, { urls: ['<all_urls>'] }, ['blocking']);
 }
 
 function normalizePolicy(message) {
@@ -242,7 +247,7 @@ export function installGuard(api, {
       epoch: scope.epoch,
       auditRoute: scope.auditRoute ?? lastAuditRoute,
       id: String(++sequence),
-      method: /^[A-Z]{1,16}$/.test(details.method) ? details.method : null,
+      method: requestMethod(details.method),
       source: (details.tabId === -1 ? 'no-tab' : 'tab'),
       initiator: originOf(details.originUrl),
       destination: originOf(details.url),
@@ -328,7 +333,7 @@ export function installGuard(api, {
         ? finish(false, 'unattributed') : finish(allow, reason));
   }
 
-  api.webRequest.onBeforeRequest.addListener(beforeRequest, { urls: ['<all_urls>'] }, ['blocking']);
+  blockRequests(api, beforeRequest);
   api.webRequest.onHeadersReceived.addListener(details => {
     const request = documents.get(details.requestId);
     if (!request) return undefined;
@@ -423,4 +428,56 @@ export function installGuard(api, {
 
   void drainAudits();
   connect();
+}
+
+// Watch uses the owner runtime. A view change needs no network access, so its
+// lease cancels requests from that tab and requests Gecko cannot assign to a tab.
+export function installWatchGuard(api, after = setTimeout) {
+  const leases = new Set();
+  let sequence = 0;
+  blockRequests(api, details => {
+    const hasTab = Number.isInteger(details.tabId) && details.tabId >= 0;
+    let scope;
+    for (const lease of leases) if (!hasTab || lease.tab === details.tabId) scope = lease;
+    if (!scope) return undefined;
+    const denial = { type: 'audit-denial', epoch: scope.id, id: String(++sequence),
+      method: requestMethod(details.method), source: hasTab ? 'tab' : 'no-tab', reason: scope.reason };
+    try { void api.runtime.sendNativeMessage('lemma.watch_settings', denial).catch(() => {}); }
+    catch { /* The native peer may have exited. The request is still canceled. */ }
+    return CANCEL;
+  });
+
+  api.runtime.onConnect.addListener(port => {
+    const reason = {
+      'lemma-watch-view': 'watch-view',
+      'lemma-watch-restore': 'watch-restoration',
+    }[port.name];
+    const sender = port.sender;
+    const tab = sender?.tab;
+    if (!['watch-view', 'watch-restoration'].includes(reason) || sender?.id !== api.runtime.id ||
+        sender.frameId !== 0 || tab?.incognito !== false || !Number.isInteger(tab.id) || tab.id < 0 ||
+        !originOf(sender.url)) return;
+
+    const lease = { tab: tab.id, id: String(++sequence), reason };
+    leases.add(lease);
+    let finishing = false;
+    function settle() {
+      leases.delete(lease);
+      try { port.postMessage('settled'); }
+      catch { /* The lease stays through the post-action window after disconnect. */ }
+    }
+    function finish(used) {
+      if (finishing) return;
+      finishing = true;
+      if (used) after(settle, 3_000);
+      else settle();
+    }
+    port.onMessage.addListener(message => {
+      if (message === 'finished') finish(true);
+      if (message === 'unused') finish(false);
+    });
+    port.onDisconnect.addListener(() => finish(true));
+    try { port.postMessage('armed'); }
+    catch { finish(true); }
+  });
 }

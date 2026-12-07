@@ -8,6 +8,7 @@ import org.lemma.browser.agent.watch.SavedWatchFilter
 import org.lemma.browser.agent.watch.WatchAudit
 import org.lemma.browser.agent.watch.WatchSession
 import org.lemma.browser.agent.watch.WatchPolicy
+import org.lemma.browser.guard.NetworkAudit
 import org.lemma.browser.rules.Origin
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -17,16 +18,19 @@ import java.net.URI
 object WatchRuntimeFixture {
     const val PAGE = "http://127.0.0.1:8765/bf4-watch.html"
 
-    fun install(runtime: GeckoRuntime) = WatchSession.install(
-        runtime, listOf(SavedWatchFilter(ResultsSite.AMAZON, FilterField.TITLE, "Saved fixture exclusion", FilterEffect.HIDE)),
-        "resource://android/assets/lemma-view-fixture/",
+    fun install(runtime: GeckoRuntime, audit: NetworkAudit = NetworkAudit { }) = WatchSession.install(
+        runtime, listOf(SavedWatchFilter(ResultsSite.AMAZON, FilterField.TITLE, "  Saved   fixture exclusion ", FilterEffect.HIDE)),
+        "resource://android/assets/lemma-view-fixture/", audit,
     )
 
     fun attach(
         session: GeckoSession, extension: WebExtension, isWatching: () -> Boolean,
         policy: WatchPolicy = WatchPolicy { _, _ -> true }, audit: WatchAudit,
     ) = WatchSession(session, extension, isWatching, audit, policy) {
-        Origin.parse("https://watch.fixture.invalid").takeIf { _ -> it == URI(PAGE) }
+        val page = URI(PAGE)
+        Origin.parse("https://watch.fixture.invalid").takeIf { _ ->
+            it.scheme == page.scheme && it.rawAuthority == page.rawAuthority && it.rawPath == page.rawPath
+        }
     }
 
     @JvmStatic

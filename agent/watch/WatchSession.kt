@@ -6,6 +6,9 @@ import android.os.Looper
 import org.json.JSONObject
 import org.lemma.browser.agent.decodeGeckoPortMessage
 import org.lemma.browser.agent.requestPeerClose
+import org.lemma.browser.guard.NetworkAudit
+import org.lemma.browser.guard.NetworkAuditPhase
+import org.lemma.browser.guard.NetworkDecision
 import org.lemma.browser.rules.Origin
 import org.mozilla.gecko.util.GeckoBundle
 import org.mozilla.geckoview.GeckoResult
@@ -33,7 +36,15 @@ class WatchSession internal constructor(
     constructor(session: GeckoSession, extension: WebExtension, isWatching: () -> Boolean, audit: WatchAudit, policy: WatchPolicy) :
         this(session, extension, isWatching, audit, policy, ::watchOrigin)
 
-    private class Pending(val id: Long, val audit: WatchAuditEvent, val reply: CompletableFuture<Any>, val timeout: Runnable)
+    private class Pending(
+        val id: Long,
+        val audit: WatchAuditEvent,
+        val dispatch: WatchDispatch?,
+        val completed: (Any) -> Unit,
+        val failed: (Throwable) -> Unit,
+        val canceled: () -> Boolean,
+        val timeout: Runnable,
+    )
     private val handler = Handler(Looper.getMainLooper())
     private var port: WebExtension.Port? = null
     private var documentOrigin: Origin? = null
@@ -63,14 +74,15 @@ class WatchSession internal constructor(
 
     fun pause() {
         checkMainThread()
-        pauseControls()
+        started = false
         port?.let { send(it, JSONObject().put("type", "pause")) }
+        failPending("Watch paused")
     }
 
     /** Returns B12 item refs and redacted names. Values are untrusted page content. */
-    fun read(): CompletableFuture<JSONObject> = request("read", null).thenApply { it as JSONObject }
+    fun read(): CompletableFuture<JSONObject> = request(null) { it as JSONObject }
 
-    fun apply(command: WatchCommand): CompletableFuture<Boolean> = request("apply", command).thenApply { it == true }
+    fun apply(command: WatchCommand): CompletableFuture<Boolean> = request(command) { it == true }
 
     fun apply(raw: JSONObject): CompletableFuture<Boolean> = apply(WatchCommand.parse(raw))
 
@@ -112,29 +124,43 @@ class WatchSession internal constructor(
         }
         val job = pending ?: return
         if (response.optLong("request", -1) != job.id) return
-        if (!started || !isWatching() || !permitted(if (job.audit.operation == null) WatchAction.READ else WatchAction.VIEW)) {
+        val authorized = !job.canceled() && started && isWatching() &&
+            permitted(if (job.dispatch == null) WatchAction.READ else WatchAction.VIEW)
+        if (!authorized) {
             pause()
             return
         }
-        val value = response.opt("data")
-        val count = if (job.audit.operation == null) {
-            val snapshot = value as? JSONObject
-            val items = snapshot?.optJSONArray("items")
-            if (snapshot?.opt("untrusted") != true || items == null || items.length() > 500) {
-                failPending("Invalid Watch snapshot")
-                return
+        val dispatch = job.dispatch
+        if (dispatch != null) {
+            when (response.opt("type")) {
+                "guard-armed" -> if (!dispatch.arm(authorized) {
+                    send(candidate, JSONObject().put("type", "dispatch-view").put("request", job.id))
+                }) pause()
+                "guard-refused" -> if (dispatch.refuse()) complete(job, false, job.audit.count)
+                "guard-settled" -> if (dispatch.finish()) complete(job, response.opt("data") == true, job.audit.count)
+                "guard-lost" -> pause()
             }
-            items.length()
-        } else job.audit.count
+            return
+        }
+        val snapshot = response.optJSONObject("data")
+        val items = snapshot?.optJSONArray("items")
+        if (snapshot?.opt("untrusted") != true || items == null || items.length() > 500) {
+            failPending("Invalid Watch snapshot")
+            return
+        }
+        complete(job, snapshot, items.length())
+    }
+
+    private fun complete(job: Pending, value: Any, count: Int) {
         pending = null
         handler.removeCallbacks(job.timeout)
         try {
-            val applied = job.audit.operation == null || value == true
+            val applied = job.dispatch == null || value == true
             audit.record(job.audit.copy(count = count, applied = applied))
-            job.reply.complete(if (job.audit.operation == null) checkNotNull(value) else value == true)
+            job.completed(value)
         } catch (error: RuntimeException) {
             pause()
-            job.reply.completeExceptionally(error)
+            job.failed(error)
         }
     }
 
@@ -142,17 +168,18 @@ class WatchSession internal constructor(
         checkMainThread()
         if (closed) return
         closed = true
-        pauseControls()
+        started = false
         session.webExtensionController.setMessageDelegate(extension, null, NATIVE_APP)
         val old = port
         port = null
         documentOrigin = null
         old?.requestPeerClose()
+        failPending("Watch closed")
     }
 
-    private fun request(type: String, command: WatchCommand?): CompletableFuture<Any> {
+    private fun <T> request(command: WatchCommand?, decode: (Any) -> T): CompletableFuture<T> {
         checkMainThread()
-        val reply = CompletableFuture<Any>()
+        val reply = CompletableFuture<T>()
         val current = port
         if (closed || current == null || !started || !isWatching() || pending != null ||
             !permitted(if (command == null) WatchAction.READ else WatchAction.VIEW)) {
@@ -161,9 +188,14 @@ class WatchSession internal constructor(
         }
         val id = ++sequence
         val timeout = Runnable { if (pending?.id == id) pause() }
-        pending = Pending(id, WatchAuditEvent(command?.operation, command?.items?.size ?: 0, applied = false), reply, timeout)
-        handler.postDelayed(timeout, 2_000)
-        val message = JSONObject().put("type", type).put("request", id)
+        val dispatch = command?.let { WatchDispatch() }
+        pending = Pending(id, WatchAuditEvent(command?.operation, command?.items?.size ?: 0, applied = false), dispatch,
+            { reply.complete(decode(it)) }, { reply.completeExceptionally(it) }, { reply.isCancelled }, timeout)
+        reply.whenComplete { _, _ ->
+            if (reply.isCancelled) handler.post { if (pending?.id == id) pause() }
+        }
+        handler.postDelayed(timeout, if (dispatch == null) 2_000 else 6_000)
+        val message = JSONObject().put("type", if (dispatch == null) "read" else "prepare-view").put("request", id)
         command?.let { message.put("command", it.toJson()) }
         if (!send(current, message)) pause()
         return reply
@@ -173,7 +205,8 @@ class WatchSession internal constructor(
         val job = pending ?: return
         pending = null
         handler.removeCallbacks(job.timeout)
-        job.reply.completeExceptionally(IllegalStateException(reason))
+        job.dispatch?.cancel()
+        job.failed(IllegalStateException(reason))
     }
 
     private fun pauseControls() {
@@ -192,10 +225,15 @@ class WatchSession internal constructor(
         private const val SETTINGS_APP = "lemma.watch_settings"
 
         /** Installs runtime-wide saved filters. Ordinary tabs can read them without attaching Watch. */
-        fun install(runtime: GeckoRuntime, filters: List<SavedWatchFilter> = emptyList()): GeckoResult<WebExtension> =
-            install(runtime, filters, "resource://android/assets/lemma-view/")
+        fun install(
+            runtime: GeckoRuntime,
+            filters: List<SavedWatchFilter> = emptyList(),
+            networkAudit: NetworkAudit = NetworkAudit { },
+        ): GeckoResult<WebExtension> = install(runtime, filters, "resource://android/assets/lemma-view/", networkAudit)
 
-        internal fun install(runtime: GeckoRuntime, filters: List<SavedWatchFilter>, asset: String): GeckoResult<WebExtension> {
+        internal fun install(
+            runtime: GeckoRuntime, filters: List<SavedWatchFilter>, asset: String, networkAudit: NetworkAudit,
+        ): GeckoResult<WebExtension> {
             checkMainThread()
             require(filters.size <= 64)
             val saved = filters.toList()
@@ -208,7 +246,7 @@ class WatchSession internal constructor(
                         val extension = checkNotNull(installed)
                         // Built-ins regain this permission on reload unless the manifest forbids it.
                         check(!extension.metaData.allowedInPrivateBrowsing) { "Watch must not run in private tabs" }
-                        extension.setMessageDelegate(SettingsDelegate(saved), SETTINGS_APP)
+                        extension.setMessageDelegate(SettingsDelegate(saved, networkAudit), SETTINGS_APP)
                         result.complete(extension)
                     } catch (failure: RuntimeException) {
                         result.completeExceptionally(failure)
@@ -220,13 +258,26 @@ class WatchSession internal constructor(
             return result
         }
 
-        private class SettingsDelegate(private val filters: List<SavedWatchFilter>) : WebExtension.MessageDelegate {
+        private class SettingsDelegate(
+            private val filters: List<SavedWatchFilter>, private val audit: NetworkAudit,
+        ) : WebExtension.MessageDelegate {
             override fun onMessage(nativeApp: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
                 val request = message as? JSONObject ?: return null
                 if (nativeApp != SETTINGS_APP || sender.webExtension.id != EXTENSION_ID || sender.session != null ||
-                    sender.environmentType != WebExtension.MessageSender.ENV_TYPE_EXTENSION || request.opt("type") != "read-filters"
+                    sender.environmentType != WebExtension.MessageSender.ENV_TYPE_EXTENSION
                 ) return null
-                return GeckoResult.fromValue(settingsReply(filters))
+                return when (request.opt("type")) {
+                    "read-filters" -> GeckoResult.fromValue(settingsReply(filters))
+                    "audit-denial" -> {
+                        val reason = request.optString("reason")
+                        val source = request.optString("source")
+                        if (reason !in setOf("watch-view", "watch-restoration") || source !in setOf("tab", "no-tab")) return null
+                        audit.record(NetworkDecision(request.optString("epoch"), request.optString("id"),
+                            request.opt("method") as? String, source, null, null, NetworkAuditPhase.DENIAL, reason, 0))
+                        GeckoResult.fromValue(GeckoBundle(0))
+                    }
+                    else -> null
+                }
             }
         }
 

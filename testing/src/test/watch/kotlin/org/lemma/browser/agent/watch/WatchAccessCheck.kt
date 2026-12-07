@@ -27,6 +27,43 @@ object WatchAccessCheck {
         check(!policy.permits(site, false, WatchAction.READ) && !policy.permits(site, false, WatchAction.VIEW))
         val failed = WatchPolicy { _, _ -> error("Rules unavailable") }
         check(!failed.permits(site, false, WatchAction.READ))
-        println("Watch private-tab exclusion and current per-origin read/view decisions passed")
+        checkGuardedDispatch()
+        println("Watch origin rules and guard dispatch order, refusal and cancellation passed")
+    }
+
+    private fun checkGuardedDispatch() {
+        val events = mutableListOf<String>()
+        val allowed = WatchDispatch()
+        check(!allowed.finish()) { "A reply without a lease and dispatch cannot publish a view result" }
+        events += "armed"
+        check(allowed.arm(true) { events.add("dispatch") })
+        check(!allowed.arm(true) { error("Duplicate mutation") })
+        check(allowed.finish())
+        events += "settled"
+        check(events == listOf("armed", "dispatch", "settled"))
+        check(!allowed.finish())
+
+        val unavailable = WatchDispatch()
+        check(unavailable.refuse())
+        check(!unavailable.arm(true) { error("Denial must never dispatch") })
+        check(!unavailable.finish())
+
+        val revoked = WatchDispatch()
+        check(!revoked.arm(false) { error("A lease cannot replace current view permission") })
+        check(!revoked.arm(true) { error("A revoked command must not be resumed") })
+        check(!revoked.finish())
+
+        val takenOver = WatchDispatch()
+        takenOver.cancel()
+        check(!takenOver.arm(true) { error("A late lease after Stop must never dispatch") })
+
+        val oldDocument = WatchDispatch()
+        check(oldDocument.arm(true) { true })
+        oldDocument.cancel()
+        check(!oldDocument.finish()) { "Late settlement from the previous document must not publish" }
+
+        val disconnected = WatchDispatch()
+        check(!disconnected.arm(true) { false })
+        check(!disconnected.finish())
     }
 }

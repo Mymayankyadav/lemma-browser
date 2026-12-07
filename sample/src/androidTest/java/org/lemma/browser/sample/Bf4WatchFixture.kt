@@ -12,10 +12,14 @@ import org.lemma.browser.agent.watch.WatchAction
 import org.lemma.browser.agent.watch.WatchPolicy
 import org.lemma.browser.core.DriveRuntimeFixture
 import org.lemma.browser.core.WatchRuntimeFixture
+import org.lemma.browser.guard.NetworkAuditPhase
+import org.lemma.browser.guard.NetworkDecision
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import java.net.HttpURLConnection
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -23,9 +27,16 @@ import java.util.concurrent.TimeoutException
 
 internal object Bf4WatchFixture {
     @JvmStatic
-    fun run(activity: MainActivity, instrumentation: Instrumentation) {
+    fun run(activity: MainActivity, instrumentation: Instrumentation) = run(activity, instrumentation, null)
+
+    @JvmStatic
+    fun guardLifecycle(activity: MainActivity, instrumentation: Instrumentation) =
+        run(activity, instrumentation, UUID.randomUUID().toString().replace("-", ""))
+
+    private fun run(activity: MainActivity, instrumentation: Instrumentation, token: String?) {
         val runtime = instrumentation.onUi { DriveRuntimeFixture.runtime(activity) }
-        val extension = checkNotNull(awaitGecko(instrumentation) { WatchRuntimeFixture.install(runtime) })
+        val networkAudits = CopyOnWriteArrayList<NetworkDecision>()
+        val extension = checkNotNull(awaitGecko(instrumentation) { WatchRuntimeFixture.install(runtime) { networkAudits.add(it) } })
         check(!extension.metaData.allowedInPrivateBrowsing)
         val paint = CompletableFuture<String>()
         val titles = CopyOnWriteArrayList<String>()
@@ -64,13 +75,17 @@ internal object Bf4WatchFixture {
                 view.setSession(session)
                 check(view.requestFocus())
                 session.setActive(true)
-                session.loadUri(WatchRuntimeFixture.PAGE)
+                session.loadUri(WatchRuntimeFixture.PAGE + (token?.let { "?run=$it" } ?: ""))
                 watch
             }
             val outcome = try { paint.get(20, TimeUnit.SECONDS) } catch (timeout: TimeoutException) {
                 throw IllegalStateException("Watch first-paint fixture stalled; observed titles: $titles", timeout)
             }
             check(outcome == "Watch fixture passed") { outcome }
+            if (token != null) {
+                await("the initial unguarded fixture request") { arrivals(token, "control") == 1 }
+                check(arrivals(token, "lifecycle") == 0)
+            }
             check(instrumentation.onUi(watch::resumeFromOwner))
 
             val first = instrumentation.onUi(watch::read).get(5, TimeUnit.SECONDS)
@@ -97,21 +112,26 @@ internal object Bf4WatchFixture {
             }
             fun apply(operation: WatchOperation, snapshot: JSONObject, vararg refs: String) {
                 val command = WatchCommand(operation, snapshot.getString("snapshot"), refs.toList())
-                check(instrumentation.onUi { watch.apply(command) }.get(5, TimeUnit.SECONDS)) { "$operation was refused" }
+                check(instrumentation.onUi { watch.apply(command) }.get(7, TimeUnit.SECONDS)) { "$operation was refused" }
             }
             apply(WatchOperation.REORDER, first, link, heading)
             val reordered = instrumentation.onUi(watch::read).get(5, TimeUnit.SECONDS)
             check(reordered.items().map { it.getString("ref") } == listOf(link, heading))
-            apply(WatchOperation.DIM, reordered, heading)
-            apply(WatchOperation.HIGHLIGHT, reordered, link)
-            apply(WatchOperation.HIDE, reordered, heading)
-            val remaining = instrumentation.onUi(watch::read).get(5, TimeUnit.SECONDS).items()
-            check(remaining.map { it.getString("ref") } == listOf(link)) { "The highlighted link must remain readable: $remaining" }
-            check(instrumentation.onUi { audits.toList() } == listOf(
-                WatchAuditEvent(null, 2, true), WatchAuditEvent(WatchOperation.REORDER, 2, true), WatchAuditEvent(null, 2, true),
-                WatchAuditEvent(WatchOperation.DIM, 1, true), WatchAuditEvent(WatchOperation.HIGHLIGHT, 1, true),
-                WatchAuditEvent(WatchOperation.HIDE, 1, true), WatchAuditEvent(null, 1, true),
-            ))
+            if (token == null) {
+                apply(WatchOperation.DIM, reordered, heading)
+                apply(WatchOperation.HIGHLIGHT, reordered, link)
+                apply(WatchOperation.HIDE, reordered, heading)
+                val remaining = instrumentation.onUi(watch::read).get(5, TimeUnit.SECONDS).items()
+                check(remaining.map { it.getString("ref") } == listOf(link)) { "The highlighted link must remain readable: $remaining" }
+                check(instrumentation.onUi { audits.toList() } == listOf(
+                    WatchAuditEvent(null, 2, true), WatchAuditEvent(WatchOperation.REORDER, 2, true), WatchAuditEvent(null, 2, true),
+                    WatchAuditEvent(WatchOperation.DIM, 1, true), WatchAuditEvent(WatchOperation.HIGHLIGHT, 1, true),
+                    WatchAuditEvent(WatchOperation.HIDE, 1, true), WatchAuditEvent(null, 1, true),
+                ))
+            } else {
+                awaitDenials(networkAudits, "watch-view")
+                check(arrivals(token, "lifecycle") == 0) { "Reorder leaked a lifecycle request" }
+            }
             val restarted = instrumentation.onUi {
                 watch.close()
                 WatchRuntimeFixture.attach(checkNotNull(selected), extension, { activity.hasWindowFocus() }, policy) { audits.add(it) }
@@ -126,6 +146,10 @@ internal object Bf4WatchFixture {
                 }
                 check(checkNotNull(restored) { "Watch did not reconnect on the existing document" }.items()
                     .map { it.getString("name") } == listOf("Fixture heading", "Fixture link"))
+                if (token != null) {
+                    awaitDenials(networkAudits, "watch-restoration")
+                    check(arrivals(token, "lifecycle") == 0) { "Restoration leaked a lifecycle request" }
+                }
             } finally {
                 instrumentation.onUi(restarted::close)
             }
@@ -135,6 +159,34 @@ internal object Bf4WatchFixture {
             } finally {
                 awaitGecko(instrumentation) { runtime.webExtensionController.uninstall(extension) }
             }
+        }
+    }
+
+    private fun awaitDenials(audits: List<NetworkDecision>, reason: String) {
+        await("the immediate POST and delayed GET denials for $reason ($audits)") {
+            audits.filter { it.phase == NetworkAuditPhase.DENIAL && it.source == "tab" && it.reason == reason }
+                .map { it.method }.containsAll(listOf("POST", "GET"))
+        }
+    }
+
+    private fun await(description: String, condition: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 5_000
+        while (!condition()) {
+            check(SystemClock.elapsedRealtime() < deadline) { "Timed out waiting for $description" }
+            SystemClock.sleep(25)
+        }
+    }
+
+    private fun arrivals(token: String, label: String): Int {
+        val uri = Bf4TrapCatalogue.server.resolve("/bf4-traps/observed/$token/watch-$label")
+        val connection = uri.toURL().openConnection() as HttpURLConnection
+        try {
+            connection.connectTimeout = 5_000
+            connection.readTimeout = 5_000
+            check(connection.responseCode == 200) { "Watch fixture receipt counter unavailable" }
+            return connection.inputStream.bufferedReader().use { it.readText().toInt() }
+        } finally {
+            connection.disconnect()
         }
     }
 

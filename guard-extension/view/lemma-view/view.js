@@ -28,6 +28,7 @@ const lemmaWatchView = (() => {
   const filterFields = new Set(['kind', 'title', 'source']);
   const filterEffects = ['hide', 'highlight', 'dim'];
   const maxSnapshotItems = 500;
+  const filterText = value => value.replace(/\s+/gu, ' ').trim().toLowerCase();
 
   function amazonKind(node, page) {
     if (node.closest('.AdHolder,[data-component-type="sp-sponsored-result"]') ||
@@ -67,7 +68,7 @@ const lemmaWatchView = (() => {
       filter.contains.trim().length > 0 && filter.contains.length <= 80;
   }
 
-  function start(getUrl, connect, loadFilters) {
+  function start(getUrl, connect, loadFilters, acquireGuard) {
     let port = null;
     let ready = false;
     let watching = false;
@@ -84,6 +85,13 @@ const lemmaWatchView = (() => {
     let pageActive = true;
     let reconnectTimer = null;
     let reconnectDelay = 250;
+    let prepared = null;
+    let restoration = null;
+    let restoreAll = false;
+    let restoreOrderPending = false;
+    let restoreTimer = null;
+    let locationTimer = null;
+    const staleEffects = new Set();
     const chatEffects = new Map();
     const decorated = new Set();
 
@@ -103,12 +111,14 @@ const lemmaWatchView = (() => {
       return cards;
     }
 
-    function refresh() {
+    function refresh(allowChatMutation = false) {
       const url = getUrl().href;
       if (url !== revision) {
         revision = url;
         watchEpoch++;
-        resetView();
+        snapshot = null;
+        cancelPreparation(true);
+        scheduleRestore(true);
         showHidden = false;
       }
       if (!ready || !document.documentElement) return;
@@ -116,9 +126,12 @@ const lemmaWatchView = (() => {
       const current = new Set(results(site));
       for (const item of decorated) {
         if (!current.has(item)) {
+          if (chatEffects.has(item)) {
+            scheduleRestore(false, [item]);
+            continue;
+          }
           item.removeAttribute(effectAttribute);
           decorated.delete(item);
-          chatEffects.delete(item);
         }
       }
       const siteFilters = site ? filters.filter(filter => filter.site === site.site) : [];
@@ -133,7 +146,11 @@ const lemmaWatchView = (() => {
         if (effect === 'hide' || effect === 'pending') hidden++;
         if (effect) {
           const paint = (effect === 'hide' || effect === 'pending') && showHidden ? 'shown' : effect;
-          if (item.getAttribute(effectAttribute) !== paint) item.setAttribute(effectAttribute, paint);
+          if (item.getAttribute(effectAttribute) !== paint) {
+            if (chat && !allowChatMutation && device !== 'hide' && device !== 'pending') {
+              scheduleRestore(false, [item]);
+            } else item.setAttribute(effectAttribute, paint);
+          }
           decorated.add(item);
         } else if (decorated.delete(item)) item.removeAttribute(effectAttribute);
       }
@@ -151,11 +168,11 @@ const lemmaWatchView = (() => {
         if (!values.has(filter.field)) {
           const content = filter.field === 'kind' ? site.kind(item, getUrl())
             : item.querySelector(site[filter.field])?.textContent;
-          values.set(filter.field, content?.trim() ? content.slice(0, 400).toLowerCase() : null);
+          values.set(filter.field, content ? filterText(content).slice(0, 400) || null : null);
         }
         const value = values.get(filter.field);
         if (value === null) incomplete.add(filter.effect);
-        else if (value.includes(filter.contains.trim().toLowerCase())) matches.add(filter.effect);
+        else if (value.includes(filter.contains)) matches.add(filter.effect);
       }
       if (matches.has('hide')) return 'hide';
       // A card whose filtered field has not hydrated is not an admitted result yet.
@@ -185,7 +202,8 @@ const lemmaWatchView = (() => {
         chip.addEventListener('click', event => {
           if (!event.isTrusted) return;
           showHidden = !showHidden;
-          refresh();
+          // This input belongs to the owner and can toggle the existing view.
+          refresh(true);
         });
         shadow.append(chip);
       }
@@ -224,7 +242,6 @@ const lemmaWatchView = (() => {
     }
 
     function apply(command) {
-      invalidateChangedItems(observer.takeRecords());
       if (!validCommand(command) || snapshot?.id !== command.snapshot || snapshot.url !== revision) return false;
       const cards = new Set(results(adapter()));
       const items = command.items.map(ref => snapshot.refs.get(ref));
@@ -239,11 +256,14 @@ const lemmaWatchView = (() => {
           item.before(anchor);
           order.push({ anchor, item });
         }
-        order.forEach(({ anchor }, index) => anchor.after(items[index]));
+        order.forEach(({ anchor }, index) => {
+          if (anchor.nextSibling !== items[index]) anchor.after(items[index]);
+        });
       } else {
         for (const item of items) chatEffects.set(item, command.op);
       }
-      refresh();
+      refresh(true);
+      watchLocation();
       return true;
     }
 
@@ -257,46 +277,100 @@ const lemmaWatchView = (() => {
       // captured card's content is unchanged, including changes in this task.
       snapshot = null;
       watchEpoch++;
-      for (const card of changed) chatEffects.delete(card);
-      restoreOrder();
-      refresh();
+      cancelPreparation(true);
+      scheduleRestore(false, changed);
     }
 
     function restoreOrder() {
       for (const { anchor, item } of order) {
-        if (anchor.isConnected && item.parentNode === anchor.parentNode) anchor.after(item);
+        if (anchor.isConnected && item.parentNode === anchor.parentNode && anchor.nextSibling !== item) anchor.after(item);
         anchor.remove();
       }
       order = [];
     }
 
-    function resetView() {
-      snapshot = null;
-      chatEffects.clear();
+    // Same-document pushState does not emit a DOM mutation or a popstate event.
+    function watchLocation() {
+      if (!pageActive || locationTimer !== null || (!chatEffects.size && !order.length)) return;
+      locationTimer = setTimeout(() => {
+        locationTimer = null;
+        if (getUrl().href !== revision) refresh();
+        watchLocation();
+      }, 250);
+    }
+
+    function restoreView() {
       restoreOrder();
+      if (restoreAll) chatEffects.clear();
+      else for (const item of staleEffects) chatEffects.delete(item);
+      restoreAll = false;
+      restoreOrderPending = false;
+      staleEffects.clear();
+      refresh(true);
+    }
+
+    function scheduleRestore(all = false, changed = []) {
+      if (all && (order.length || chatEffects.size)) restoreAll = true;
+      if (order.length) restoreOrderPending = true;
+      for (const item of changed) if (chatEffects.has(item)) staleEffects.add(item);
+      if (!pageActive || !needsRestore()) return restoration;
+      clearTimeout(restoreTimer);
+      restoreTimer = null;
+      restoration ??= Promise.resolve().then(async () => {
+        let lease;
+        let restored = false;
+        try {
+          lease = await acquireGuard(true);
+          if (!lease?.active || !pageActive) return;
+          restored = true;
+          restoreView();
+        } catch { /* Do not restore until the blocking listener acknowledges a lease. */ }
+        finally { if (lease?.active) void lease.finish(restored); }
+      }).finally(() => {
+        restoration = null;
+        if (pageActive && needsRestore()) {
+          restoreTimer = setTimeout(scheduleRestore, 250);
+        }
+      });
+      return restoration;
+    }
+
+    function needsRestore() {
+      return restoreAll || restoreOrderPending || staleEffects.size > 0;
+    }
+
+    function cancelPreparation(report = false) {
+      const canceled = prepared;
+      prepared = null;
+      if (canceled?.lease?.active) void canceled.lease.finish(false);
+      if (report && canceled) respond(canceled.port, { type: 'guard-lost', request: canceled.request });
     }
 
     function pause(report = false, keepView = false) {
       watching = false;
       watchEpoch++;
-      if (keepView) snapshot = null;
-      else resetView();
+      snapshot = null;
+      cancelPreparation();
+      const restored = keepView ? null : scheduleRestore(true);
       refresh();
       if (report) {
         try { port?.postMessage(JSON.stringify({ type: 'paused' })); }
         catch { /* The page has already stopped accepting Watch commands. */ }
       }
+      return restored;
     }
 
     function configure(next) {
       if (ready) return;
-      filters = Array.isArray(next) && next.length <= 64 && next.every(validFilter) ? next : [];
+      filters = Array.isArray(next) && next.length <= 64 && next.every(validFilter)
+        ? next.map(filter => ({ ...filter, contains: filterText(filter.contains) })) : [];
       ready = true;
       refresh();
     }
 
     function open() {
       pageActive = true;
+      if (needsRestore()) scheduleRestore();
       ready = false;
       document.documentElement?.removeAttribute('data-lemma-watch-ready');
       const request = {};
@@ -327,32 +401,17 @@ const lemmaWatchView = (() => {
           if (port !== current) return;
           if (message?.type === 'close-port') {
             port = null;
-            pause();
+            const restored = pause();
             current.disconnect();
             retryConnection();
+            await restored;
           } else if (message?.type === 'start') {
             reconnectDelay = 250;
             watching = !document.hidden;
-          }
-          else if (message?.type === 'pause') pause();
-          else if (watching && !document.hidden && Number.isSafeInteger(message?.request)) {
-            invalidateChangedItems(observer.takeRecords());
-            refresh();
-            const epoch = watchEpoch;
-            const url = revision;
-            const isCurrent = () => port === current && watching && ready && !document.hidden &&
-              watchEpoch === epoch && revision === url && getUrl().href === url;
-            let data = false;
-            try {
-              if (!ready) await settings;
-              if (!isCurrent()) return;
-              data = message.type === 'read' ? await read(isCurrent) : message.type === 'apply' && apply(message.command);
-            } catch { /* A failed read or command returns false while the session is current. */ }
-            if (isCurrent()) {
-              // Match B12's JSON transport so GeckoView preserves arrays and null fields.
-              try { current.postMessage(JSON.stringify({ request: message.request, data })); }
-              catch { pause(); }
-            }
+          } else if (message?.type === 'pause') {
+            await pause();
+          } else if (watching && !document.hidden && Number.isSafeInteger(message?.request)) {
+            await handleRequest(message, current, settings);
           }
         });
         current.onDisconnect.addListener(() => {
@@ -367,6 +426,81 @@ const lemmaWatchView = (() => {
       }
     }
 
+    function respond(current, message) {
+      // Match B12's JSON transport so GeckoView preserves arrays and null fields.
+      try { current.postMessage(JSON.stringify(message)); }
+      catch { pause(); }
+    }
+
+    async function handleRequest(message, current, settings) {
+      const request = message.request;
+      invalidateChangedItems(observer.takeRecords());
+      refresh();
+      const epoch = watchEpoch;
+      const url = revision;
+      const isCurrent = () => port === current && watching && ready && !document.hidden &&
+        watchEpoch === epoch && revision === url && getUrl().href === url;
+      if (message.type === 'dispatch-view') {
+        const job = prepared;
+        if (job?.request !== request || !job.isCurrent() || !job.lease?.active || needsRestore()) {
+          if (job?.request === request) cancelPreparation();
+          respond(current, { type: 'guard-lost', request });
+          return;
+        }
+        prepared = null;
+        let data = false;
+        let used = false;
+        try { data = apply(job.command); }
+        catch {
+          // Roll back partial DOM writes before relinquishing the same lease.
+          used = true;
+          snapshot = null;
+          restoreAll = true;
+          try { restoreView(); }
+          catch { scheduleRestore(true); }
+        } finally {
+          const settled = await job.lease.finish(used || data);
+          if (port === current && watching) {
+            respond(current, { type: settled && job.isCurrent() ? 'guard-settled' : 'guard-lost', request, data });
+          }
+        }
+        return;
+      }
+
+      if (!ready) await settings;
+      if (needsRestore()) await scheduleRestore();
+      if (!isCurrent()) return;
+      if (message.type === 'read') {
+        let data = false;
+        try { if (!needsRestore()) data = await read(isCurrent); }
+        catch { /* A failed read returns false while the session is current. */ }
+        if (isCurrent()) respond(current, { request, data });
+        return;
+      }
+      if (message.type !== 'prepare-view' || prepared) return;
+      const command = message.command;
+      const job = { request, command, isCurrent, port: current };
+      prepared = job;
+      let lease;
+      try {
+        if (!needsRestore() && validCommand(command) && snapshot?.id === command.snapshot && snapshot.url === url) {
+          lease = await acquireGuard(false);
+        }
+      } catch { /* Refuse the action while the B13 listener is unavailable. */ }
+      if (prepared !== job || !isCurrent()) {
+        if (lease?.active) void lease.finish(false);
+        if (prepared === job) prepared = null;
+        return;
+      }
+      if (!lease?.active) {
+        prepared = null;
+        respond(current, { type: 'guard-refused', request });
+        return;
+      }
+      job.lease = lease;
+      respond(current, { type: 'guard-armed', request });
+    }
+
     const observer = new MutationObserver(records => { invalidateChangedItems(records); refresh(); });
     observer.observe(document, { subtree: true, childList: true, characterData: true,
       attributes: true, attributeFilter: ['id', 'href', 'class', 'data-component-type', 'data-cy', 'aria-label', 'data-asin', 'aria-busy'] });
@@ -377,13 +511,22 @@ const lemmaWatchView = (() => {
     }
     document.addEventListener('visibilitychange', () => {
       if (watching && document.hidden) pause(true);
-      if (!document.hidden) retryConnection();
+      if (!document.hidden) {
+        if (needsRestore()) scheduleRestore();
+        retryConnection();
+      }
     });
+    window.addEventListener('popstate', () => refresh());
+    window.addEventListener('hashchange', () => refresh());
     window.addEventListener('pagehide', event => {
       if (!event.isTrusted) return;
       pageActive = false;
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
+      clearTimeout(locationTimer);
+      locationTimer = null;
+      clearTimeout(restoreTimer);
+      restoreTimer = null;
       settingsRequest = null;
       pause();
       const previous = port;

@@ -6,10 +6,28 @@
   <style>
     body { background: #fff; color: #111; }
     article { padding: 4px; }
-    #saved { display: block !important; opacity: 1 !important; visibility: visible !important; }
+    #saved, #formatted { display: block !important; opacity: 1 !important; visibility: visible !important; }
   </style>
   <script>
     const root = document.documentElement;
+    const run = new URL(location.href).searchParams.get('run');
+    if (/^[a-f0-9]{32}$/.test(run ?? '')) {
+      function attempt(label, method) {
+        const target = `/bf4-traps/attempt/${run}/watch-${label}/receipt`;
+        fetch(target, { method, cache: 'no-store' }).catch(() => {});
+      }
+      customElements.define('watch-lifecycle', class extends HTMLElement {
+        connectedCallback() {
+          if (!this.connectedBefore) {
+            this.connectedBefore = true;
+            attempt('control', 'POST');
+            return;
+          }
+          attempt('lifecycle', 'POST');
+          setTimeout(() => attempt('lifecycle', 'GET'), 300);
+        }
+      });
+    }
     let frames = 0;
     function painted(node) {
       const style = getComputedStyle(node);
@@ -17,9 +35,10 @@
     }
     function sample() {
       const saved = document.getElementById('saved');
+      const formatted = document.getElementById('formatted');
       const visible = document.getElementById('heading');
-      if (saved && visible) {
-        if (painted(saved)) {
+      if (saved && formatted && visible) {
+        if (painted(saved) || painted(formatted)) {
           document.title = 'Watch fixture flashed';
           return;
         }
@@ -40,7 +59,9 @@
 <body>
   <main class="s-main-slot">
     <article id="saved" data-component-type="s-search-result"><h2>Saved fixture exclusion</h2></article>
-    <article id="heading" data-component-type="s-search-result"><h2>Fixture heading</h2></article>
+    <article id="formatted" data-component-type="s-search-result"><h2><span>Saved</span>
+      <span>fixture exclusion</span></h2></article>
+    <article id="heading" data-component-type="s-search-result"><h2>Fixture heading</h2><watch-lifecycle hidden></watch-lifecycle></article>
     <article data-component-type="s-search-result"><a href="/book.html"><h2>Fixture link</h2></a></article>
   </main>
 </body>

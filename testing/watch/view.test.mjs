@@ -25,14 +25,20 @@ function card(site, id, title) {
   return structures[site][1].replace('%id%', id).replace('%title%', '<span style="visibility:visible">' + title + '</span>');
 }
 
+function formattedCard(site) {
+  const title = '<span style="visibility:visible">Saved</span>\n    <span>blocked formatted item</span>';
+  return structures[site][1].replace('%id%', 'formatted').replace('%title%', title);
+}
+
 // The synthetic YouTube elements need the block layout of search results.
 const fixtureCss = css + '\nytd-search, ytd-video-renderer, yt-lockup-view-model { display: block; }';
 const fixtures = Object.fromEntries(Object.keys(structures).map(site => ['/' + site,
   '<!doctype html><style>' + fixtureCss + '</style><script>' +
-  'window.framesSeen = []; function sample() { const item = document.querySelector("#saved");' +
-  'if (item) { const style = getComputedStyle(item); framesSeen.push([style.display, style.opacity,' +
-  'getComputedStyle(item.querySelector("span")).visibility]); }' +
-  'if (framesSeen.length < 90) requestAnimationFrame(sample); } requestAnimationFrame(sample);</script>' +
+  'window.framesSeen = { saved: [], formatted: [] }; let frame = 0; function sample() {' +
+  'for (const id of Object.keys(framesSeen)) { const item = document.getElementById(id);' +
+  'if (item) { const style = getComputedStyle(item); framesSeen[id].push([style.display, style.opacity,' +
+  'getComputedStyle(item.querySelector("span")).visibility]); } }' +
+  'if (++frame < 90) requestAnimationFrame(sample); } requestAnimationFrame(sample);</script>' +
   structures[site][0] + card(site, 'saved', 'Saved blocked item') + card(site, 'first', 'First result') +
   card(site, 'second', 'Second result') + card(site, 'third', 'Third result') + structures[site][2],
 ]));
@@ -62,14 +68,21 @@ const native = `
       postMessage: payload => {
         const message = JSON.parse(payload);
         if (message.type === 'paused') paused++;
-        else responses.set(message.request, message.data);
+        else responses.set(message.request, message);
       } };
   }
-  function watch(message) {
+  async function guard() { return { active: true, finish: () => Promise.resolve(true) }; }
+  async function watch(message) {
     responses.delete(message.request);
-    const handled = listener(message);
-    const response = () => responses.get(message.request) ?? null;
-    return message.type === 'read' ? Promise.resolve(handled).then(response) : response();
+    if (message.type === 'apply') {
+      await listener({ ...message, type: 'prepare-view' });
+      const prepared = responses.get(message.request)?.type;
+      if (prepared === 'guard-refused') return false;
+      if (prepared !== 'guard-armed') return null;
+      responses.delete(message.request);
+      await listener({ type: 'dispatch-view', request: message.request });
+    } else await listener(message);
+    return responses.get(message.request)?.data ?? null;
   }
   function chip() {
     for (const child of document.body.children) {
@@ -85,7 +98,7 @@ const native = `
     '/amazon': 'https://www.amazon.in/s?k=example', '/google': 'https://www.google.com/search?q=example' };
 `;
 
-const start = `lemmaWatchView.start(() => new URL(urls[location.pathname]), connect, getSettings);`;
+const start = `lemmaWatchView.start(() => new URL(urls[location.pathname]), connect, getSettings, guard);`;
 const watchScripts = [native, settings, privacy, map, view, start];
 const frames = `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`;
 
@@ -93,25 +106,33 @@ test('saved results filters hide existing and newly inserted cards before paint 
   assert.equal(manifest.content_scripts[0].run_at, 'document_start');
   assert.equal(manifest.content_scripts[0].css_origin, 'user');
   assert.deepEqual(manifest.content_scripts[0].css, ['view.css']);
-  const browser = await fixtureBrowser(t, fixtures, watchScripts);
+  const paintedFixtures = Object.fromEntries(Object.keys(structures).map(site => [
+    '/' + site, fixtures['/' + site].replace(card(site, 'first', 'First result'),
+      formattedCard(site) + card(site, 'first', 'First result')),
+  ]));
+  const browser = await fixtureBrowser(t, paintedFixtures, watchScripts);
   for (const site of Object.keys(structures)) {
     await browser.load('/' + site);
-    const filter = { site, field: 'title', contains: 'saved blocked', effect: 'hide' };
+    const filter = { site, field: 'title', contains: '  SaVeD   blocked  ', effect: 'hide' };
     await browser.evaluate(`(async () => {
       await new Promise(resolve => setTimeout(resolve, 500));
       provide([${JSON.stringify(filter)}]);
     })()`, true);
     const sample = await browser.evaluate(`(async () => { await ${frames}; return framesSeen; })()`);
-    assert.ok(sample.length >= 3, site);
-    assert.ok(sample.every(([display, opacity, descendant]) => display === 'none' || opacity === '0' || descendant === 'hidden'), site);
+    for (const [id, frames] of Object.entries(sample)) {
+      assert.ok(frames.length >= 3, `${site} ${id}`);
+      assert.ok(frames.every(([display, opacity, descendant]) =>
+        display === 'none' || opacity === '0' || descendant === 'hidden'), `${site} ${id}`);
+    }
     assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).visibility'), 'visible');
     assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#saved")).display'), 'none');
+    assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#formatted")).display'), 'none');
     await browser.evaluate(`document.querySelector('#second').insertAdjacentHTML('afterend',
       ${JSON.stringify(card(site, 'late', 'Saved blocked async result'))})`);
     const late = await browser.evaluate(`(async () => { await ${frames};
       return getComputedStyle(document.querySelector('#late')).display; })()`);
     assert.equal(late, 'none', site);
-    assert.equal((await browser.evaluate('chip()', true)).name, '2 hidden · Show');
+    assert.equal((await browser.evaluate('chip()', true)).name, '3 hidden · Show');
     const shown = await browser.evaluate(`watch({ type: 'start' }); watch({ type: 'read', request: 1 })`, true);
     assert.deepEqual(shown.items.map(item => item.name), ['First result', 'Second result', 'Third result']);
   }
@@ -309,7 +330,7 @@ test('visible results beyond a truncated full map have Watch refs', { timeout: 1
     const page = await lemmaPageMap.read({ scope: 'page' });
     const snapshot = await watch({ type: 'read', request: 1 });
     const item = snapshot.items.find(entry => entry.name === 'First result');
-    const applied = watch({ type: 'apply', request: 2,
+    const applied = await watch({ type: 'apply', request: 2,
       command: { op: 'hide', snapshot: snapshot.snapshot, items: [item.ref] } });
     return { truncated: page.truncated, applied, inFullMap: page.elements.some(entry => entry.name === item.name) };
   })()`, true);
@@ -345,7 +366,7 @@ test('Watch awaits asynchronous B12 maps and discards a read across pause and re
     releaseMap();
     const late = await old;
     const first = fresh.items.find(item => item.name === 'First result');
-    const applied = watch({ type: 'apply', request: 4,
+    const applied = await watch({ type: 'apply', request: 4,
       command: { op: 'hide', snapshot: fresh.snapshot, items: [first.ref] } });
     return { original: original.items.length, late, applied };
   })()`, true);
@@ -362,7 +383,7 @@ test('highlight keeps the original Watch ref and label on all three results layo
     assert.ok(original, site);
     const command = { op: 'highlight', snapshot: before.snapshot, items: [original.ref] };
     const after = await browser.evaluate(`(async () => {
-      const applied = watch({ type: 'apply', request: 2, command: ${JSON.stringify(command)} });
+      const applied = await watch({ type: 'apply', request: 2, command: ${JSON.stringify(command)} });
       const card = document.getElementById('second');
       const boxes = card.getClientRects().length;
       const border = getComputedStyle(card).borderInlineStartWidth;

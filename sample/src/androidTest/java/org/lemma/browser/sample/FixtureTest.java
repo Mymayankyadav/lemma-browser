@@ -158,6 +158,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         Bf4WatchFixture.run(getActivity(), getInstrumentation());
     }
 
+    public void testBf4WatchGuardsLifecycleRequests() {
+        Bf4WatchFixture.guardLifecycle(getActivity(), getInstrumentation());
+    }
+
     public void testB24PaymentHandoverOpensChooserOnlyFromOwnerTap() {
         B24PaymentFixture.run(getActivity(), getInstrumentation());
     }
