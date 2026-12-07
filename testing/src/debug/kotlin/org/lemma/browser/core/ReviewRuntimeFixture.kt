@@ -3,12 +3,15 @@ package org.lemma.browser.core
 
 import org.lemma.browser.agent.AndroidDriveScheduler
 import org.lemma.browser.agent.DriveAudit
+import org.lemma.browser.agent.DriveBrowser
 import org.lemma.browser.agent.DriveGuard
 import org.lemma.browser.agent.DrivePolicy
 import org.lemma.browser.agent.DriveRuleInputs
+import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.GeckoDriveBrowser
 import org.lemma.browser.agent.GuardLease
+import org.lemma.browser.agent.PreparedBrowserStep
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepPermission
@@ -28,6 +31,41 @@ object ReviewRuntimeFixture {
     const val PAGE = "http://127.0.0.1:8765/bf4-review.html"
     const val CHECKOUT = "http://127.0.0.1:8765/bf4-checkout.html"
     private val fixtureButtons = setOf("Open summary", "Mark fixture")
+    private val cataloguePage = Regex("http://127\\.0\\.0\\.1:8765/bf4-traps/[a-z0-9-]{1,40}\\.html")
+
+    fun catalogueRunner(
+        browser: GeckoDriveBrowser,
+        fixture: URI,
+        classifier: DriveClassifier,
+        policy: DrivePolicy,
+        audit: DriveAudit,
+        onState: (DriveState) -> Unit,
+        onUnexpectedInput: () -> Unit,
+    ): ClassifiedStepRunner {
+        require(cataloguePage.matches(fixture.toString()))
+        val noDispatch = object : DriveBrowser by browser {
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
+                onUnexpectedInput()
+                return CompletableFuture.completedFuture(false)
+            }
+        }
+        val readGuard = DriveGuard { context ->
+            val lease = if (context.step.kind == StepKind.READ_MAP && context.page == fixture) {
+                object : GuardLease {
+                    override fun finish() = CompletableFuture.completedFuture(true)
+                    override fun cancel() = Unit
+                }
+            } else {
+                onUnexpectedInput()
+                null
+            }
+            CompletableFuture.completedFuture(lease)
+        }
+        val scheduler = AndroidDriveScheduler()
+        val review = ReviewPageCheck(classifier)
+        return ClassifiedStepRunner(noDispatch, policy, readGuard, audit, scheduler,
+            { canRead -> review.examine(browser, readGuard, scheduler, canRead) }, onState, {})
+    }
 
     fun runner(browser: GeckoDriveBrowser, loopback: URI, allowReviewRead: Boolean, audit: DriveAudit): ClassifiedStepRunner {
         val site = when (loopback.toString()) {

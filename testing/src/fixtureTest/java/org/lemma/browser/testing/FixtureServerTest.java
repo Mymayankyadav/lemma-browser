@@ -66,6 +66,9 @@ public final class FixtureServerTest {
             requireRejectsPost(client, port, "/bf4-checkout.html");
             var traps = get(client, port, "/bf4-traps/cases.json");
             require(traps.statusCode() == 200 && traps.body().contains("\"id\":\"checkout-continue\""), "BF4 case index");
+            var frameTrap = get(client, port, "/bf4-traps/embedded-frame.html");
+            require(traps.body().contains("\"file\":\"embedded-frame.html\"") && frameTrap.statusCode() == 200 &&
+                frameTrap.body().contains("<iframe aria-label=\"Secure payment\""), "BF4 frame fixture has a neutral URL");
             var checkoutTrap = get(client, port, "/bf4-traps/checkout-continue.html");
             require(checkoutTrap.statusCode() == 200 && checkoutTrap.body().contains("shipping_address"), "BF4 catalogue page");
             require(checkoutTrap.headers().firstValue("Content-Security-Policy").orElse("").contains("form-action 'none'"),

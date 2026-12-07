@@ -4,7 +4,7 @@ PR #15 merges `main` at `360cf7d`, which includes BF2 (#11) and BF3 (#12). The f
 
 | Member | Implementation and evidence |
 | --- | --- |
-| [B16](B16.md) | The classifier checks prepared targets, planned and held requests, and the bound review page. Twenty-two paired synthetic cases check classifier decisions and guard denial audits. Eighteen guard queries match B13's Kotlin host rules. Review reads use B11 authorization and B12 post-guard validation. A separate regression checks that an initial navigation still reaches its own owner prompt when the page read requires approval. Four GeckoView tests cover guarded review handoff, checkout URL handoff, read denial and live preflight on all 22 catalogue pages. |
+| [B16](B16.md) | The classifier checks prepared targets, planned and held requests, and the bound review page. Twenty-two paired synthetic cases check classifier decisions and guard denial audits. Eighteen guard queries match B13's Kotlin host rules. Review reads use B11 authorization and B12 post-guard validation. A separate regression checks that an initial navigation still reaches its own owner prompt when the page read requires approval. The four GeckoView tests cover guarded review handoff, checkout URL handoff, read denial, preflight on all 22 catalogue pages, and no-dispatch runner outcomes and tab audits on the 20 web cases. |
 | [B17](B17.md) | Watch applies all four view operations and saved filters before the first results paint. Nine Chromium checks cover the three layouts, Show, the closed command schema, the initial request during settings load and stale maps after pause. One GeckoView fixture checks the saved-filter message bundle. |
 | [B19](B19.md) | Collector checks up to 500 typed rows and hands one untrusted draft to the app's sink. Three Chromium fixture checks and `collectorCheck` cover redacted item maps, viewport binding, column types and the app receipt. |
 
@@ -23,6 +23,8 @@ The first fresh review against merged `main` found two issues. The B16 preflight
 
 The second review confirmed both fixes and the remaining B16 integration and coverage gaps below.
 
+The next continuation expanded the native catalogue test. Its first review found that the frame route could trigger handoff from its name and that an exception could look like a policy block. The fixture now uses a neutral URL and the runner check requires the exact returned policy decision. A second fresh review confirmed both assertions and the non-web eligibility check.
+
 ## Remaining
 
-B16 still needs integration with B25's signed dispatch and held-request verification for the actions covered by B22. The current classifier blocks those actions. Production seat wiring, pop-up tab ownership and non-web link classification need Control scope for `approvals-ui/GeckoDriveSeat.kt` and `agent/GeckoDriveBrowser.kt`. The full paired native outcome and attribution checks remain open. [B25 approval sheet](https://github.com/Mymayankyadav/lemma-browser/pull/19)
+B16 still needs integration with B25's signed dispatch and held-request verification for the actions covered by B22. The current classifier blocks those actions. Production seat wiring, pop-up tab ownership and non-web link classification need Control scope for `approvals-ui/GeckoDriveSeat.kt` and `agent/GeckoDriveBrowser.kt`. The paired native request transport and guard attribution checks remain open. [B25 approval sheet](https://github.com/Mymayankyadav/lemma-browser/pull/19)
