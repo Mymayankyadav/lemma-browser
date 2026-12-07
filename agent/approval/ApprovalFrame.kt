@@ -30,6 +30,7 @@ class ApprovalFrame(val summary: ApprovalSummary, val nonce: String, val issuedA
         "type" to "lemma.browser.step-approval",
         "version" to 1,
     ))
+    val digest: String = sha256(canonicalJson)
 
     fun bytes(): ByteArray = canonicalJson.toByteArray(Charsets.UTF_8)
 
@@ -79,6 +80,12 @@ object P256ApprovalVerifier : ApprovalVerifier {
 }
 
 class SignedApproval(val frame: ApprovalFrame, val signature: ApprovalSignature)
+
+/** Audit evidence never retains review text, origins, or the nonce from the transient signed frame. */
+class VerifiedApprovalProof internal constructor(approval: SignedApproval) {
+    val frameSha256: String = approval.frame.digest
+    val signature = ApprovalSignature(approval.signature.bytes())
+}
 
 /** One authority belongs to the trusted Drive host and uses the currently enrolled device key. */
 class ApprovalAuthority(

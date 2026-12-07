@@ -35,8 +35,8 @@ class PasskeyStepRunnerTest {
         assertEquals(listOf("sign"), fixture.events)
         val observed = result.thenApply {
             val proof = checkNotNull(fixture.audit.single().approval)
-            assertSame(fixture.frames.single(), proof.frame)
-            assertTrue(P256ApprovalVerifier.verify(proof.frame, proof.signature, fixture.enrolledKey!!))
+            assertEquals(fixture.frames.single().digest, proof.frameSha256)
+            assertTrue(verifyAuditProof(proof, fixture.enrolledKey!!))
             it.single().outcome
         }
 
@@ -91,13 +91,22 @@ class PasskeyStepRunnerTest {
         assertNull(fixture.audit.single().approval)
     }
 
+    @Test fun unsupportedScriptFormMetadataNeverPromptsSignsOrDispatches() {
+        val fixture = Fixture(held = true).apply { plannedBody = listOf(RequestField("value", "fixture")) }
+        assertEquals(StepOutcome.BLOCKED, outcome(fixture.run()))
+        assertNull(fixture.runner.state.passkeyApproval)
+        assertTrue(fixture.frames.isEmpty())
+        assertFalse(fixture.events.contains("native"))
+        assertNull(fixture.audit.single().approval)
+    }
+
     @Test fun aConsumedNonceAndAPreviousFramesSignatureCannotAuthorizeAnotherClick() {
         val fixture = Fixture()
         val first = fixture.run()
         fixture.approve()
         val original = fixture.completeSigning()
         assertEquals(StepOutcome.APPLIED, outcome(first))
-        val used = checkNotNull(fixture.audit.single().approval)
+        val used = SignedApproval(fixture.frames.single(), checkNotNull(fixture.audit.single().approval).signature)
         assertFalse(fixture.authority.verifyAndConsume(used, used.frame.summary) {
             fixture.requirement(used.frame.summary)
         })
@@ -212,21 +221,21 @@ class PasskeyStepRunnerTest {
         assertFalse(result.isDone)
         assertTrue(fixture.audit.isEmpty())
         val observed = result.thenApply {
-            assertSame(fixture.frames.single(), fixture.audit.single().approval?.frame)
+            assertEquals(fixture.frames.single().digest, fixture.audit.single().approval?.frameSha256)
             it.single().outcome
         }
         fixture.receipt.complete(true)
         assertFalse(result.isDone)
         fixture.checked.complete(true)
         assertEquals(StepOutcome.APPLIED, observed.get(1, TimeUnit.SECONDS))
-        assertFalse(checkNotNull(fixture.audit.single().approval).frame.canonicalJson.contains("fixture-private"))
+        assertTrue(verifyAuditProof(checkNotNull(fixture.audit.single().approval), fixture.enrolledKey!!))
     }
 
     @Test fun heldRequestRejectsRawMaskedValueAndBodyChangesBeforeRelease() {
         val mutations = listOf<(List<RequestField>) -> List<RequestField>>(
-            { it.map { field -> if (field.name == "value") field.copy(value = "fixture-private-changed") else field } },
-            { it.map { field -> if (field.name == "csrfToken") field.copy(value = "changed-csrf") else field } },
-            { it.map { field -> if (field.name == "value") field.copy(type = PreviewValueType.JSON_STRING) else field } },
+            { it.map { field -> if (field.name == "value") field.copy(value = "\"fixture-private-changed\"") else field } },
+            { it.map { field -> if (field.name == "csrfToken") field.copy(value = "\"changed-csrf\"") else field } },
+            { it.map { field -> if (field.name == "value") field.copy(type = PreviewValueType.FORM) else field } },
             { it.reversed() },
         )
         for (mutate in mutations) {
@@ -238,7 +247,7 @@ class PasskeyStepRunnerTest {
             assertEquals(StepOutcome.BLOCKED, outcome(result))
             assertEquals(1, fixture.events.count { it == "native" })
             assertFalse(fixture.events.contains("check"))
-            assertSame(fixture.frames.single(), fixture.audit.single().approval?.frame)
+            assertEquals(fixture.frames.single().digest, fixture.audit.single().approval?.frameSha256)
         }
     }
 
@@ -260,7 +269,7 @@ class PasskeyStepRunnerTest {
             assertEquals(if (revocation == "pause") StepOutcome.PAUSED else StepOutcome.BLOCKED, outcome(result))
             assertEquals(2, fixture.events.count { it == "verify" })
             assertFalse(fixture.events.contains("check"))
-            assertSame(fixture.frames.single(), fixture.audit.single().approval?.frame)
+            assertEquals(fixture.frames.single().digest, fixture.audit.single().approval?.frameSha256)
         }
     }
 
@@ -276,8 +285,33 @@ class PasskeyStepRunnerTest {
             assertTrue(fixture.audit.isEmpty())
             fixture.receipt.complete(delivered)
             assertEquals(if (delivered) StepOutcome.APPLIED else StepOutcome.PAUSED, outcome(result))
-            assertSame(fixture.frames.single(), fixture.audit.single().approval?.frame)
+            assertEquals(fixture.frames.single().digest, fixture.audit.single().approval?.frameSha256)
             assertEquals(DriveMode.STOPPED, fixture.runner.state.mode)
+        }
+    }
+
+    @Test fun auditKeepsAVerifiableSignatureWithoutTheFrameWhenSourcePrivacyIsWithdrawn() {
+        for (withdrawAtCapture in listOf(false, true)) {
+            val fixture = Fixture(held = true)
+            val result = fixture.run()
+            fixture.approve()
+            fixture.completeSigning()
+            if (withdrawAtCapture) {
+                fixture.sourceVisible = false
+                assertFalse(fixture.submit().get(1, TimeUnit.SECONDS))
+            } else {
+                assertTrue(fixture.submit().get(1, TimeUnit.SECONDS))
+                fixture.sourceVisible = false
+                assertTrue(fixture.recordReleaseSource(false))
+                fixture.receipt.complete(true)
+                fixture.checked.complete(true)
+            }
+            assertEquals(if (withdrawAtCapture) StepOutcome.BLOCKED else StepOutcome.APPLIED, outcome(result))
+            val event = fixture.audit.single()
+            val proof = checkNotNull(event.approval)
+            assertNull(event.origin)
+            assertEquals(fixture.frames.single().digest, proof.frameSha256)
+            assertTrue(verifyAuditProof(proof, fixture.enrolledKey!!))
         }
     }
 
@@ -299,11 +333,13 @@ class PasskeyStepRunnerTest {
         val signReplies = mutableListOf<CompletableFuture<ApprovalSignature?>>()
         val receipt = CompletableFuture<Boolean>()
         val checked = CompletableFuture<Boolean>()
-        val body = listOf(RequestField("value", "fixture-private"), RequestField("csrfToken", "fixture-csrf"))
+        val body = listOf(RequestField("value", "\"fixture-private\"", PreviewValueType.JSON_STRING),
+            RequestField("csrfToken", "\"fixture-csrf\"", PreviewValueType.JSON_STRING))
         var plannedBody = body
         var metadataDetails: (() -> ApprovalDetails)? = null
         var available = true
         var screened = true
+        var sourceVisible = true
         var preset = Preset.STANDARD
         var enrolledKey: PublicKey? = key.public
         var onState: (DriveState) -> Unit = {}
@@ -388,7 +424,9 @@ class PasskeyStepRunnerTest {
         }
 
         fun submit(fields: List<RequestField> = body) =
-            lease.hold("t1", "POST", destination, fields, sourceVisible = true).toCompletableFuture()
+            lease.hold("t1", "POST", destination, fields, sourceVisible = sourceVisible).toCompletableFuture()
+
+        fun recordReleaseSource(visible: Boolean) = lease.recordReleaseSource(visible)
 
         override fun isAvailable() = available
 
@@ -398,6 +436,8 @@ class PasskeyStepRunnerTest {
             CompletableFuture.completedFuture(object : PreparedBrowserStep {
                 override val context get() = StepContext(step, "t1", page, target = target)
                 override fun screenPresentation() = CompletableFuture.completedFuture(screened)
+                override val auditOrigin get() = origin.value.takeIf { sourceVisible }
+                override fun screenAuditOrigin() = CompletableFuture.completedFuture(auditOrigin)
             })
 
         override fun holdRequest(
@@ -452,6 +492,12 @@ class PasskeyStepRunnerTest {
     }
 
     private companion object {
+        fun verifyAuditProof(proof: VerifiedApprovalProof, key: PublicKey): Boolean = Signature.getInstance("NONEwithECDSA").run {
+            initVerify(key)
+            update(proof.frameSha256.chunked(2).map { it.toInt(16).toByte() }.toByteArray())
+            verify(proof.signature.bytes())
+        }
+
         fun outcome(result: CompletableFuture<List<StepResult>>) = result.get(1, TimeUnit.SECONDS).single().outcome
 
         fun order(total: String) = ApprovalDetails.Order(listOf("Fixture mug"), total, "Pay on delivery", "Home")

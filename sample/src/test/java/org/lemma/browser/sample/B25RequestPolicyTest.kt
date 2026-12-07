@@ -38,16 +38,16 @@ import org.lemma.browser.rules.ScopedRule
 import java.net.URI
 
 class B25RequestPolicyTest {
-    @Test fun commitmentCoversMethodUrlTypedValuesAndRepeatedFieldsBeforePreviewMasking() {
+    @Test fun commitmentCoversMethodUrlTypedValuesAndFieldsBeforePreviewMasking() {
         val fixture = PolicyFixture()
         val body = listOf(
-            RequestField("csrfToken", "fixture-private"),
-            RequestField("account", "one"),
-            RequestField("account", "two"),
+            jsonField("csrfToken", "fixture-private"),
+            jsonField("account", "one"),
+            RequestField("count", "2", PreviewValueType.JSON_NUMBER),
         )
         fixture.request = ApprovalRequest("POST", fixture.endpoint, body)
         val planned = fixture.passkey()
-        val encoded = """{"body":[["csrfToken","form","fixture-private"],["account","form","one"],["account","form","two"]],"method":"POST","url":"https://general.fixture.invalid/update?mode=fixture"}"""
+        val encoded = """{"body":[["csrfToken","string","\"fixture-private\""],["account","string","\"one\""],["count","number","2"]],"method":"POST","url":"https://general.fixture.invalid/update?mode=fixture"}"""
         assertEquals(fixture.binder.commit(encoded.encodeToByteArray()), planned.summary.requestCommitment)
         assertEquals(RequestEndpoint("POST", fixture.endpoint), planned.expectedWrite)
         assertEquals(planned.summary.digest, planned.requirement.stepSummaryDigest)
@@ -57,10 +57,10 @@ class B25RequestPolicyTest {
             ApprovalRequest("PATCH", fixture.endpoint, body),
             ApprovalRequest("POST", fixture.endpoint.resolve("/other?mode=fixture"), body),
             ApprovalRequest("POST", fixture.endpoint.resolve("/update?mode=changed"), body),
-            ApprovalRequest("POST", fixture.endpoint, body.map { it.copy(type = PreviewValueType.JSON_STRING) }),
+            ApprovalRequest("POST", fixture.endpoint, listOf(body[0], body[1], jsonField("count", "2"))),
             ApprovalRequest("POST", fixture.endpoint, body.dropLast(1)),
             ApprovalRequest("POST", fixture.endpoint, listOf(body[0], body[2], body[1])),
-            ApprovalRequest("POST", fixture.endpoint, listOf(body[0].copy(value = "changed"), body[1], body[2])),
+            ApprovalRequest("POST", fixture.endpoint, listOf(jsonField("csrfToken", "changed"), body[1], body[2])),
         )
         for (changed in changes) {
             fixture.request = changed
@@ -93,7 +93,7 @@ class B25RequestPolicyTest {
 
     @Test fun aProtectedRequestNeedsCurrentMatchingPolicyAtBothOrigins() {
         val fixture = PolicyFixture()
-        fixture.request = ApprovalRequest("POST", fixture.destination, listOf(RequestField("public", "fixture")))
+        fixture.request = ApprovalRequest("POST", fixture.destination, listOf(jsonField("public", "fixture")))
         val context = fixture.disclosedContext(fixture.destination)
         val allowed = fixture.passkey(context)
         assertEquals(fixture.source, allowed.summary.origin)
@@ -119,7 +119,7 @@ class B25RequestPolicyTest {
 
     @Test fun disabledMissingOrUnsafeMetadataCannotOfferPasskey() {
         val fixture = PolicyFixture()
-        fixture.request = ApprovalRequest("DELETE", fixture.endpoint, listOf(RequestField("object", "fixture")))
+        fixture.request = ApprovalRequest("DELETE", fixture.endpoint, listOf(jsonField("object", "fixture")))
         fixture.action = ActionClass.DELETE
         fixture.details = ApprovalDetails.Delete(listOf("Synthetic account"))
         assertEquals(ActionClass.DELETE, fixture.passkey().requirement.action)
@@ -136,11 +136,11 @@ class B25RequestPolicyTest {
         fixture.action = ActionClass.DELETE
 
         val unsafe = listOf(
-            ApprovalRequest("DELETE", fixture.endpoint, listOf(RequestField("password", "synthetic-password"))),
-            ApprovalRequest("DELETE", fixture.endpoint, listOf(RequestField("memo", "••••", knownCredential = true))),
-            ApprovalRequest("DELETE", fixture.endpoint.resolve("/update?otp=135790")),
-            ApprovalRequest("DELETE", fixture.endpoint, listOf(RequestField("memo", "４１１１-１１１１-１１１１-１１１１"))),
-            ApprovalRequest("DELETE", fixture.endpoint.resolve("/update#fragment")),
+            ApprovalRequest("DELETE", fixture.endpoint, listOf(jsonField("password", "synthetic-password"))),
+            ApprovalRequest("DELETE", fixture.endpoint, listOf(jsonField("memo", "••••").copy(knownCredential = true))),
+            ApprovalRequest("DELETE", fixture.endpoint.resolve("/update?otp=135790"), listOf(jsonField("object", "fixture"))),
+            ApprovalRequest("DELETE", fixture.endpoint, listOf(jsonField("memo", "４１１１-１１１１-１１１１-１１１１"))),
+            ApprovalRequest("DELETE", fixture.endpoint.resolve("/update#fragment"), listOf(jsonField("object", "fixture"))),
             ApprovalRequest("delete", fixture.endpoint),
         )
         for (request in unsafe) {
@@ -166,7 +166,7 @@ class B25RequestPolicyTest {
 
     @Test fun displayedDestinationIsDerivedFromTheBoundRequestAndCannotBeDetachedAtVerification() {
         val fixture = PolicyFixture()
-        fixture.request = ApprovalRequest("POST", fixture.destination, listOf(RequestField("public", "fixture")))
+        fixture.request = ApprovalRequest("POST", fixture.destination, listOf(jsonField("public", "fixture")))
         val offered = fixture.passkey(fixture.disclosedContext(fixture.destination))
         val summary = offered.summary
         val clock = ApprovalClock()
@@ -178,7 +178,7 @@ class B25RequestPolicyTest {
         assertTrue(prompt.choose(PasskeyChoice.APPROVE))
         val signed = (prompt.result.toCompletableFuture().join() as PasskeyReply.Signed).approval
 
-        val raw = """{"body":[["public","form","fixture"]],"method":"POST","url":"https://destination.fixture.invalid:8443/update"}"""
+        val raw = """{"body":[["public","string","\"fixture\""]],"method":"POST","url":"https://destination.fixture.invalid:8443/update"}"""
         val detached = ApprovalSummary(summary.sessionId, summary.stepId, summary.tabId, summary.origin, summary.element,
             summary.details, fixture.binder.commit(raw.encodeToByteArray()))
         assertEquals(summary.digest, detached.digest) // A18's v1 canonical schema remains unchanged.
@@ -186,7 +186,7 @@ class B25RequestPolicyTest {
         assertEquals(null, detached.requestOrigin)
         assertFalse(authority.verifyAndConsume(signed, detached) { offered.requirement })
 
-        fixture.request = ApprovalRequest("POST", fixture.endpoint, listOf(RequestField("public", "fixture")))
+        fixture.request = ApprovalRequest("POST", fixture.endpoint, listOf(jsonField("public", "fixture")))
         val changed = fixture.passkey()
         assertEquals(fixture.source, changed.summary.requestOrigin)
         assertNotEquals(summary.digest, changed.summary.digest)
@@ -195,7 +195,7 @@ class B25RequestPolicyTest {
 
     @Test fun aCrossOriginSheetRequiresTheLivePagesDestinationDisclosureProof() {
         val fixture = PolicyFixture("https://otp-937281.destination.fixture.invalid:8443")
-        fixture.request = ApprovalRequest("POST", fixture.destination, listOf(RequestField("public", "fixture")))
+        fixture.request = ApprovalRequest("POST", fixture.destination, listOf(jsonField("public", "fixture")))
         val disclosed = fixture.disclosedContext(fixture.destination)
         assertEquals(fixture.destinationOrigin, fixture.passkey(disclosed).summary.requestOrigin)
         val target = checkNotNull(disclosed.target)
@@ -245,6 +245,17 @@ class B25RequestPolicyTest {
         assertEquals(StepPermission.Block, fixture.policy.evaluate(fixture.context))
     }
 
+    @Test fun scriptWritesRequireTheTypedJsonRepresentationGeckoActuallyCaptures() {
+        val fixture = PolicyFixture()
+        for (body in listOf(listOf(RequestField("value", "fixture")),
+            listOf(jsonField("value", "one"), jsonField("value", "two")))) {
+            fixture.request = ApprovalRequest("POST", fixture.endpoint, body)
+            assertEquals(StepPermission.Block, fixture.policy.evaluate(fixture.context))
+        }
+        fixture.request = ApprovalRequest("POST", fixture.endpoint, listOf(jsonField("value", "fixture")))
+        assertEquals(ActionClass.ACCOUNT_CHANGE, fixture.passkey().requirement.action)
+    }
+
     @Test fun theOwnerCannotStartSigningAfterBrowserAvailabilityIsLost() {
         val fixture = PolicyFixture()
         val plan = fixture.passkey()
@@ -275,7 +286,7 @@ class B25RequestPolicyTest {
             true, TargetRect(0f, 0f, 10f, 10f), displaySourceOrigin = source.value)
         val context = StepContext(DriveStep.Click(ref), "t1", URI(source.value).resolve("/inbox"), target = target,
             approvalStepId = "step-1", approvalRequestBinder = binder)
-        var request: ApprovalRequest? = ApprovalRequest("POST", endpoint, listOf(RequestField("recovery", "masked-fixture")))
+        var request: ApprovalRequest? = ApprovalRequest("POST", endpoint, listOf(jsonField("recovery", "masked-fixture")))
         var action = ActionClass.ACCOUNT_CHANGE
         var details: ApprovalDetails = ApprovalDetails.AccountChange.masked("Recovery address")
         var preset = Preset.STANDARD
@@ -305,5 +316,10 @@ class B25RequestPolicyTest {
         fun disclosedContext(destination: URI) = context.copy(destination = destination,
             displayDestinationOrigin = URI(destination.scheme, null, destination.host, destination.port, null, null, null).toASCIIString(),
             target = checkNotNull(context.target).copy(destination = destination, displayAddress = destination))
+    }
+
+    private companion object {
+        fun jsonField(name: String, value: String) = RequestField(name,
+            "\"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\"", PreviewValueType.JSON_STRING)
     }
 }

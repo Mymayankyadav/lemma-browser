@@ -7,6 +7,7 @@ import org.lemma.browser.agent.approval.ApprovalRequestCommitment
 import org.lemma.browser.agent.approval.PasskeyPrompt
 import org.lemma.browser.agent.approval.PasskeyReply
 import org.lemma.browser.agent.approval.SignedApproval
+import org.lemma.browser.agent.approval.VerifiedApprovalProof
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -68,7 +69,7 @@ class StepRunner(
         var offered: StepPermission.Ask? = null
         var approvalBinding: ApprovalBinding? = null
         var passkey: PasskeyAttempt? = null
-        var auditApproval: SignedApproval? = null
+        var auditApproval: VerifiedApprovalProof? = null
         var approvalRefresh = 0L
         var heldRequest: HeldRequest? = null
         var reviewedRequest: StepContext? = null
@@ -621,7 +622,7 @@ class StepRunner(
                     if (batch.prepared === prepared) finish(batch, StepOutcome.BLOCKED)
                     return
                 }
-                batch.auditApproval = passkey?.signed
+                batch.auditApproval = passkey?.signed?.let(::VerifiedApprovalProof)
                 dispatchPrepared(batch, prepared, approved, remember, lease, request, authorized)
             } catch (_: RuntimeException) {
                 finish(batch, StepOutcome.FAILED)

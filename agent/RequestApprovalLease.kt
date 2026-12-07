@@ -33,6 +33,9 @@ class ApprovalRequest(val method: String, val destination: URI, body: List<Reque
             method != "GET" && fields.isEmpty()
         ) return null
         if (nativeForm && method != "GET" && !preservesFormOrder(fields)) return null
+        if (!nativeForm && (fields.any { it.type == PreviewValueType.FORM } ||
+                fields.map(RequestField::name).distinct().size != fields.size)
+        ) return null
         val query = queryFields(destination.rawQuery) ?: return null
         val all = query + fields
         if (!displayableFields(all) || all.any(RequestField::containsCredential)) return null

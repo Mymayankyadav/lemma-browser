@@ -4,7 +4,7 @@ package org.lemma.browser.agent
 import org.lemma.browser.agent.approval.ApprovalRequestCommitment
 import org.lemma.browser.agent.approval.ApprovalSummary
 import org.lemma.browser.agent.approval.PasskeyPrompt
-import org.lemma.browser.agent.approval.SignedApproval
+import org.lemma.browser.agent.approval.VerifiedApprovalProof
 import org.lemma.browser.rules.Origin
 import org.lemma.browser.rules.PasskeyRequirement
 import java.net.URI
@@ -169,7 +169,7 @@ data class DriveAuditEvent(
     val tabId: String?,
     val origin: String?,
     val outcome: StepOutcome,
-    val approval: SignedApproval? = null,
+    val approval: VerifiedApprovalProof? = null,
 )
 
 /** Record synchronously before the corresponding result can leave the runner. */

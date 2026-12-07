@@ -31,6 +31,7 @@ import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.GuardLease
 import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.PreparedBrowserStep
+import org.lemma.browser.agent.PreviewValueType
 import org.lemma.browser.agent.RequestField
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepOutcome
@@ -117,7 +118,7 @@ internal object B25ApprovalFixture {
                             site, action, Preset.STANDARD))
                     }, approvalMetadata = {
                         DriveApprovalMetadata(details, ApprovalRequest("POST", URI("https://transaction.fixture.invalid/order"),
-                            listOf(RequestField("item", "fixture"))))
+                            listOf(RequestField("item", "\"fixture\"", PreviewValueType.JSON_STRING))))
                     }, passkeyEnabled = true) { details.action }
                     val target = StepTarget(plainSummary.element, "button", "Place order", "button", false, null, null,
                         emptyList(), true, TargetRect(0f, 0f, 10f, 10f),
@@ -361,7 +362,7 @@ internal object B25ApprovalFixture {
             }
             check(approved.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
             instrumentation.onUi {
-                check(dispatches == 1 && audit.last().approval?.frame?.nonce == signed.frame.nonce)
+                check(dispatches == 1 && audit.last().approval?.frameSha256 == signed.frame.digest)
             }
 
             val guardReply = CompletableFuture<GuardLease?>()
