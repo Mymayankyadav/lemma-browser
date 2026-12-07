@@ -237,6 +237,118 @@ class PasskeyStepRunnerTest {
         assertTrue(verifyAuditProof(checkNotNull(fixture.audit.single().approval), fixture.enrolledKey!!))
     }
 
+    @Test fun aNativeGetFormNeedsTheSignedQueryInItsOriginalOrderForAReleaseGrant() {
+        for (exact in listOf(true, false)) {
+            val fixture = Fixture(held = true)
+            val formAction = fixture.destination.resolve("/change")
+            fixture.target = fixture.target.copy(destination = formAction, formMethod = "get")
+            fixture.plannedMethod = "GET"
+            fixture.plannedDestination = formAction.resolve("/change?item=one&item=two")
+            fixture.plannedBody = emptyList()
+
+            val result = fixture.run()
+            fixture.approve()
+            fixture.completeSigning()
+            fixture.bindReleaseScreening()
+            val actual = if (exact) fixture.plannedDestination else formAction.resolve("/change?item=two&item=one")
+            val held = fixture.submit(emptyList(), PREVIEW_CROP, actual)
+            assertEquals(exact, held.get(1, TimeUnit.SECONDS))
+            assertFalse(fixture.releaseWasAuthorized())
+
+            if (exact) {
+                assertNotNull(fixture.authorizeRelease())
+                assertNull(fixture.authorizeRelease())
+                assertTrue(fixture.releaseWasAuthorized())
+                fixture.receipt.complete(true)
+                assertFalse(result.isDone)
+                fixture.checked.complete(true)
+            } else {
+                assertNull(fixture.authorizeRelease())
+            }
+            assertEquals(if (exact) StepOutcome.APPLIED else StepOutcome.BLOCKED, outcome(result))
+            assertEquals(if (exact) 2 else 1, fixture.events.count { it == "verify" })
+            assertEquals(fixture.frames.single().digest, fixture.audit.single().approval?.frameSha256)
+        }
+    }
+
+    @Test fun aSignedNativePostBindsTheExactPreparedActionWithoutItsFragment() {
+        val fixture = Fixture(held = true)
+        fixture.plannedDestination = URI("https://general.fixture.invalid/change?item=one%23two&item=three")
+        fixture.target = fixture.target.copy(destination = URI(fixture.plannedDestination.toASCIIString() + "#confirm"),
+            formMethod = "post")
+        fixture.plannedBody = listOf(RequestField("visibility", "private"), RequestField("label", "Synthetic fixture"))
+
+        val result = fixture.run()
+        fixture.approve()
+        fixture.completeSigning()
+        assertEquals(listOf("sign", "arm", "bind", "verify", "native"), fixture.events)
+        fixture.bindReleaseScreening()
+        assertTrue(fixture.submit(fixture.plannedBody, PREVIEW_CROP, fixture.plannedDestination).get(1, TimeUnit.SECONDS))
+        assertFalse(fixture.releaseWasAuthorized())
+        assertNotNull(fixture.authorizeRelease())
+        assertNull(fixture.authorizeRelease())
+        fixture.receipt.complete(true)
+        assertFalse(result.isDone)
+        fixture.checked.complete(true)
+        assertEquals(StepOutcome.APPLIED, outcome(result))
+    }
+
+    @Test fun aSignedNativePostUsesTheScreenedHeldSourceAfterThePageMapRetires() {
+        val fixture = Fixture(held = true).apply { useNativePost() }
+        val result = fixture.run()
+        fixture.approve()
+        fixture.completeSigning()
+        fixture.bindReleaseScreening()
+        assertEquals(listOf("sign", "arm", "bind", "verify", "native"), fixture.events)
+
+        fixture.startSourceNavigation(URI(fixture.destination.toASCIIString() + "#confirm"))
+        assertTrue(fixture.submit(fixture.plannedBody, PREVIEW_CROP).get(1, TimeUnit.SECONDS))
+        assertFalse(fixture.releaseWasAuthorized())
+        assertTrue(fixture.recordPreAuditScreening())
+        assertNull(fixture.authorizeRelease(requestId = "foreign-request"))
+        assertNotNull(fixture.authorizeRelease())
+        assertNull(fixture.authorizeRelease())
+        fixture.receipt.complete(true)
+        fixture.checked.complete(true)
+
+        assertEquals(StepOutcome.APPLIED, outcome(result))
+        assertNull(fixture.audit.single().origin)
+        assertEquals(fixture.frames.single().digest, fixture.audit.single().approval?.frameSha256)
+    }
+
+    @Test fun pendingNativePostCannotRestoreUnprovedOrWithdrawnSourceOrChangeTheSignedBody() {
+        for (change in listOf("different navigation query", "second navigation", "source hidden before navigation",
+            "source hidden in preview", "body changed", "source hidden before audit", "source hidden after audit")
+        ) {
+            val fixture = Fixture(held = true).apply { useNativePost() }
+            val result = fixture.run()
+            fixture.approve()
+            fixture.completeSigning()
+            fixture.bindReleaseScreening()
+
+            fixture.sourceVisible = change != "source hidden before navigation"
+            val navigation = if (change == "different navigation query") URI(fixture.destination.toASCIIString() + "&other=yes")
+                else fixture.destination
+            fixture.startSourceNavigation(navigation)
+            if (change == "second navigation") fixture.startSourceNavigation(fixture.destination.resolve("/other"))
+            fixture.sourceVisible = change != "source hidden in preview"
+            val fields = if (change == "body changed") {
+                fixture.plannedBody.map { it.copy(value = "Changed fixture") }
+            } else fixture.plannedBody
+            val screened = change in setOf("source hidden before audit", "source hidden after audit")
+            assertEquals(change, screened, fixture.submit(fields, PREVIEW_CROP).get(1, TimeUnit.SECONDS))
+            if (screened) {
+                assertTrue(fixture.recordPreAuditScreening(sourceVisible = change != "source hidden before audit"))
+                // An earlier withdrawal wins even if the final screening reports public.
+                assertNull(fixture.authorizeRelease(sourceVisible = change == "source hidden before audit"))
+                fixture.receipt.complete(false)
+            }
+            assertFalse(change, fixture.releaseWasAuthorized())
+            assertEquals(change, StepOutcome.BLOCKED, outcome(result))
+            assertNull(fixture.audit.single().origin)
+        }
+    }
+
     @Test fun heldRequestRejectsRawMaskedValueAndBodyChangesBeforeRelease() {
         val mutations = listOf<(List<RequestField>) -> List<RequestField>>(
             { it.map { field -> if (field.name == "value") field.copy(value = "\"fixture-private-changed\"") else field } },
@@ -432,7 +544,7 @@ class PasskeyStepRunnerTest {
         private val engine = RuleEngine(defaults, passkeyEnabled = true)
         private val origin = checkNotNull(Origin.parse("https://general.fixture.invalid"))
         private val page = URI(origin.value + "/settings")
-        private val destination = page.resolve("/change?source=fixture")
+        val destination = page.resolve("/change?source=fixture")
         private val ref = ElementRef("100-200-300:1", "e1")
         private val click = DriveStep.Click(ref)
         private val key = newApprovalKey()
@@ -445,11 +557,14 @@ class PasskeyStepRunnerTest {
         val checked = CompletableFuture<Boolean>()
         val body = listOf(RequestField("value", "\"fixture-private\"", PreviewValueType.JSON_STRING),
             RequestField("csrfToken", "\"fixture-csrf\"", PreviewValueType.JSON_STRING))
+        var plannedMethod = "POST"
+        var plannedDestination = destination
         var plannedBody = body
         var metadataDetails: (() -> ApprovalDetails)? = null
         var available = true
         var screened = true
         var sourceVisible = true
+        private var sourceMapAvailable = true
         var preset = Preset.STANDARD
         var enrolledKey: PublicKey? = key.public
         var onState: (DriveState) -> Unit = {}
@@ -474,7 +589,9 @@ class PasskeyStepRunnerTest {
 
         private val policy: DrivePolicy = if (held) DriveRulePolicy(engine,
             { site, action -> DriveRuleInputs(request(site, action)) },
-            approvalMetadata = { DriveApprovalMetadata(metadataDetails?.invoke() ?: details, ApprovalRequest("POST", destination, plannedBody)) },
+            approvalMetadata = {
+                DriveApprovalMetadata(metadataDetails?.invoke() ?: details, ApprovalRequest(plannedMethod, plannedDestination, plannedBody))
+            },
             passkeyEnabled = true,
         ) { details.action } else DrivePolicy { context ->
             val id = checkNotNull(context.approvalStepId)
@@ -533,16 +650,32 @@ class PasskeyStepRunnerTest {
             return signature
         }
 
-        fun submit(fields: List<RequestField> = body, cropProof: String? = null) =
-            lease.hold("t1", "POST", destination, fields, sourceVisible = sourceVisible, cropProof = cropProof).toCompletableFuture()
+        fun submit(fields: List<RequestField> = body, cropProof: String? = null, destination: URI = this.destination) =
+            lease.hold("t1", plannedMethod, destination, fields, sourceVisible = sourceVisible, cropProof = cropProof).toCompletableFuture()
+
+        fun useNativePost() {
+            target = target.copy(destination = destination, formMethod = "post")
+            plannedBody = listOf(RequestField("visibility", "private"), RequestField("label", "Synthetic fixture"))
+        }
+
+        fun startSourceNavigation(url: URI) {
+            PasskeyReleaseFixture.sourceNavigationStarted(lease, url.toASCIIString(), origin.value.takeIf {
+                sourceMapAvailable && sourceVisible
+            })
+            sourceMapAvailable = false
+        }
+
+        fun bindReleaseScreening() {
+            assertTrue(lease.bindPreviewCrop(PREVIEW_CROP))
+            assertTrue(PasskeyReleaseFixture.bind(lease, HELD_REQUEST_ID))
+        }
 
         fun beginReleaseScreening(signingDelayMs: Long = 0): CompletableFuture<List<StepResult>> {
             val result = run()
             approve()
             clock.advance(signingDelayMs)
             completeSigning()
-            assertTrue(lease.bindPreviewCrop(PREVIEW_CROP))
-            assertTrue(PasskeyReleaseFixture.bind(lease, HELD_REQUEST_ID))
+            bindReleaseScreening()
             assertTrue(submit(cropProof = PREVIEW_CROP).get(1, TimeUnit.SECONDS))
             assertFalse(releaseWasAuthorized())
             assertFalse(result.isDone)
@@ -554,6 +687,9 @@ class PasskeyStepRunnerTest {
             cropProof: String = PREVIEW_CROP,
             sourceVisible: Boolean = this.sourceVisible,
         ) = PasskeyReleaseFixture.authorize(lease, requestId, sourceVisible, cropProof)
+
+        fun recordPreAuditScreening(sourceVisible: Boolean = this.sourceVisible) =
+            PasskeyReleaseFixture.recordPreAuditScreening(lease, HELD_REQUEST_ID, sourceVisible, PREVIEW_CROP)
 
         fun releaseWasAuthorized() = PasskeyReleaseFixture.wasAuthorized(lease)
 
@@ -567,9 +703,9 @@ class PasskeyStepRunnerTest {
 
         override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> =
             CompletableFuture.completedFuture(object : PreparedBrowserStep {
-                override val context get() = StepContext(step, "t1", page, target = target)
+                override val context get() = StepContext(step, "t1", page, target.destination, target)
                 override fun screenPresentation() = CompletableFuture.completedFuture(screened)
-                override val auditOrigin get() = origin.value.takeIf { sourceVisible }
+                override val auditOrigin get() = origin.value.takeIf { sourceVisible && sourceMapAvailable }
                 override fun screenAuditOrigin() = CompletableFuture.completedFuture(auditOrigin)
             })
 
@@ -580,7 +716,11 @@ class PasskeyStepRunnerTest {
             armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
         ): CompletionStage<RequestApprovalLease?> {
             events.add("bind")
-            assertEquals(RequestEndpoint("POST", destination), expected)
+            val plannedEndpoint = when (step.context.target?.formMethod) {
+                null, "post" -> RequestEndpoint(plannedMethod, plannedDestination)
+                else -> null
+            }
+            assertEquals(plannedEndpoint, expected)
             lease = RequestApprovalLease(step.context, network, expected, delivery = receipt, settleCancellation = true)
             return CompletableFuture.completedFuture(lease)
         }

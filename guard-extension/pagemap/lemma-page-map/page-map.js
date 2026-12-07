@@ -30,9 +30,10 @@ const lemmaPageMap = (() => {
     button: 'button', checkbox: 'checkbox', image: 'button', radio: 'radio', range: 'slider',
     reset: 'button', search: 'searchbox', submit: 'button', number: 'spinbutton',
   };
+  const nativeContainerRoles = { article: 'article', li: 'listitem', ol: 'list', ul: 'list' };
   const knownRoles = new Set([
-    ...Object.values(nativeRoles), ...Object.values(inputRoles),
-    'alert', 'article', 'dialog', 'grid', 'list', 'listbox', 'listitem', 'main',
+    ...Object.values(nativeRoles), ...Object.values(inputRoles), ...Object.values(nativeContainerRoles),
+    'alert', 'dialog', 'grid', 'listbox', 'main',
     'menu', 'menuitem', 'navigation', 'progressbar', 'region', 'status', 'switch',
     'tab', 'tabpanel', 'textbox', 'tree', 'treeitem',
   ]);
@@ -249,7 +250,10 @@ const lemmaPageMap = (() => {
     if (explicit) return explicit;
     if (element.localName === 'input') return inputRoles[element.type] ?? 'textbox';
     if (element.localName === 'a' && !element.hasAttribute('href')) return null;
-    return nativeRoles[element.localName] ?? (element.isContentEditable ? 'textbox' : null);
+    const native = nativeRoles[element.localName];
+    if (native) return native;
+    if (element.isContentEditable) return 'textbox';
+    return element.namespaceURI === HTML_NAMESPACE ? nativeContainerRoles[element.localName] ?? null : null;
   }
 
   function textRange(node, includeWhitespace = false) {
@@ -1542,7 +1546,7 @@ const lemmaPageMap = (() => {
     });
   }
 
-  function readMap({ scope = 'viewport', element, sinceLast, snapshot } = {}) {
+  function readMap({ scope = 'viewport', element, sinceLast, snapshot, semanticOnly = false } = {}) {
     // Capture fresh glyph evidence even after an asynchronous visibility probe.
     glyphInk.clear();
     if (!['viewport', 'page', 'element'].includes(scope)) throw new Error('invalid-scope');
@@ -1565,7 +1569,8 @@ const lemmaPageMap = (() => {
     };
     // Reserve space for the false/true truncation change and separators.
     let used = tokens(JSON.stringify(map)) + 2;
-    for (const item of mappedItems(subtree?.nodes ?? nodes, secrets, runs, scope, view)) {
+    for (const item of semanticOnly ? nodes : mappedItems(subtree?.nodes ?? nodes, secrets, runs, scope, view)) {
+      if (semanticOnly && !item.role) continue;
       if (item.node.nodeType !== Node.TEXT_NODE && !item.role && item !== anchor && item.node !== anchor?.node) continue;
       if (item.node.nodeType !== Node.TEXT_NODE && (!visiblePageRect(item.node, item.frames) ||
           scope === 'viewport' && !viewportRect(item.node, item.frames, view))) continue;
@@ -1589,10 +1594,10 @@ const lemmaPageMap = (() => {
     }
     const serialized = new Map(map.elements.map(entry => [entry.ref, JSON.stringify(entry)]));
     const baseline = snapshots.get(sinceLast);
-    snapshots.set(map.id, { scope, element: map.element, serialized, targets,
+    snapshots.set(map.id, { scope, semanticOnly, element: map.element, serialized, targets,
       root: document.documentElement, url: location.href, historyRevision, liveRevision });
     if (snapshots.size > MAX_SNAPSHOTS) snapshots.delete(snapshots.keys().next().value);
-    if (baseline?.scope === scope && baseline.element === map.element) {
+    if (baseline?.scope === scope && baseline.element === map.element && baseline.semanticOnly === semanticOnly) {
       const delta = {
         ...map, sinceLast,
         elements: map.elements.filter(entry => baseline.serialized.get(entry.ref) !== serialized.get(entry.ref)),
@@ -1844,6 +1849,7 @@ const lemmaPageMap = (() => {
     liveSecrets.clear();
   }
 
-  return { read, validateRead, heldRedactionSecrets, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, liveNames,
+  const review = () => read({ scope: 'page', semanticOnly: true });
+  return { read, review, validateRead, heldRedactionSecrets, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, liveNames,
     confirmedChoiceName, redactionSecrets, parentOf, retire };
 })();

@@ -29,6 +29,7 @@ import org.mozilla.geckoview.PanZoomController
 import org.mozilla.geckoview.ScreenLength
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebResponse
+import org.lemma.browser.guard.NetworkGuard
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -47,9 +48,22 @@ class GeckoDriveBrowser(
     private val foreground: () -> Boolean,
     private val allowsUri: (URI) -> Boolean,
     private val receiveDownload: (WebResponse) -> Boolean,
+    private val allowOwnedPopups: Boolean,
     private val onTabSession: (String, GeckoSession) -> Unit = { _, _ -> },
 ) : DriveBrowser, AutoCloseable {
-    private inner class Tab(val id: String, val chat: Boolean, val session: GeckoSession, val mapper: PageMapper) {
+    constructor(
+        view: DriveGeckoView,
+        runtime: GeckoRuntime,
+        extension: WebExtension,
+        foreground: () -> Boolean,
+        allowsUri: (URI) -> Boolean,
+        receiveDownload: (WebResponse) -> Boolean,
+        onTabSession: (String, GeckoSession) -> Unit = { _, _ -> },
+    ) : this(view, runtime, extension, foreground, allowsUri, receiveDownload, false, onTabSession)
+
+    private inner class Tab(
+        val id: String, val chat: Boolean, val session: GeckoSession, val mapper: PageMapper, val opener: Tab?,
+    ) {
         var uri: URI? = null
         var navigation = 0L
         var location = 0L
@@ -268,7 +282,7 @@ class GeckoDriveBrowser(
     private data class StagedRequest(val step: Prepared, val lease: RequestApprovalLease)
     private class ElementOperation(val cancel: () -> Unit)
 
-    private data class Touch(val point: PointF, val downAt: Long)
+    private class Touch(val point: PointF, val downAt: Long)
     private data class Download(
         val tabId: String,
         val uri: URI,
@@ -279,6 +293,7 @@ class GeckoDriveBrowser(
     private val scheduler = AndroidDriveScheduler()
     override fun observeSecurePromptFocus(ownsFocus: () -> Boolean) { view.securePromptOwnsFocus = ownsFocus }
     private val tabs = linkedMapOf<String, Tab>()
+    private val popups = GeckoPopupHandoff()
     private val profile = "lemma-drive-${UUID.randomUUID()}"
     private var tabSequence = 0
     private var activeId: String? = null
@@ -293,6 +308,7 @@ class GeckoDriveBrowser(
     private var formCrop: FormCrop? = null
     private var stagedRequest: StagedRequest? = null
     private val requestTransports = mutableMapOf<RequestApprovalLease, Tab>()
+    private var mode = DriveMode.YOU_ARE_DRIVING
     private var closed = false
     private var secureFillEnabled = false
     private val fillExposure = FillExposureBoundary()
@@ -315,10 +331,11 @@ class GeckoDriveBrowser(
     fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> =
         readBinding()?.let { read(it, request) } ?: unavailablePage()
 
-    internal fun read(binding: ReadBinding, request: PageRead): CompletableFuture<MappedPage> {
+    internal fun read(binding: ReadBinding, request: PageRead, reviewOnly: Boolean = false): CompletableFuture<MappedPage> {
         val tab = tabs[activeId]
         if (tab == null || readBinding() != binding) return unavailablePage()
-        return tab.mapper.read(request, view).thenApply {
+        val read = if (reviewOnly) tab.mapper.readReview() else tab.mapper.read(request, view)
+        return read.thenApply {
             if (readBinding() != binding) {
                 it.screenshot?.recycle()
                 throw IllegalStateException("The page changed while reading")
@@ -435,6 +452,7 @@ class GeckoDriveBrowser(
             view.isShown && view.hasWindowFocus() && !view.keyboardVisible()
 
     override fun onDriveModeChanged(mode: DriveMode) {
+        this.mode = mode
         view.updateKeyboardMode(mode)
     }
 
@@ -536,11 +554,37 @@ class GeckoDriveBrowser(
         network: GuardLease,
         expected: RequestEndpoint?,
         armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
+    ): CompletionStage<RequestApprovalLease?> = holdRequest(step, network, expected, false, armRedirect)
+
+    override fun holdLiveWrite(
+        step: PreparedBrowserStep,
+        network: GuardLease,
+        armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
+    ): CompletionStage<RequestApprovalLease?> = holdRequest(step, network, null, true, armRedirect)
+
+    private fun holdRequest(
+        step: PreparedBrowserStep,
+        network: GuardLease,
+        expected: RequestEndpoint?,
+        captureLiveWrite: Boolean,
+        armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
     ): CompletionStage<RequestApprovalLease?> {
         val prepared = step as? Prepared ?: return done(null)
-        if (!isAvailable() || tabs[activeId] !== prepared.source || prepared.context.target == null) return done(null)
+        val target = prepared.context.target ?: return done(null)
+        if (!isAvailable() || tabs[activeId] !== prepared.source) return done(null)
         fun ownsTab() = isAvailable() && tabs[activeId] === prepared.source
-        return GeckoRequestGate.arm(extension, prepared.source.mapper, prepared.context, network, allowsUri, expected) { from, to ->
+        // Gecko does not give a service-worker fetch a tab ID. Admit that channel only when this
+        // private context has had one tab, and independently verify the real registration in Gecko.
+        val mayOwnWorker = captureLiveWrite && tabSequence == 1
+        // Native POST and DELETE use the joined hold only on an exact configured route.
+        val signedRoute = expected?.method == "DELETE" ||
+            expected?.method == "POST" && target.formMethod != null
+        val fence = if (captureLiveWrite || expected != null) {
+            NetworkGuard.ownedWrites(runtime, prepared.context.page, mayOwnWorker, expected, requiresPasskey = signedRoute)
+        } else null
+        if (captureLiveWrite && fence == null) return done(null)
+        return GeckoRequestGate.arm(extension, prepared.source.mapper, prepared.context, network, allowsUri, expected,
+            captureLiveWrite, mayOwnWorker, fence) { from, to ->
             if (!ownsTab()) done(null)
             else armRedirect(from, to).thenApply { redirect ->
                 if (ownsTab()) redirect else {
@@ -641,6 +685,10 @@ class GeckoDriveBrowser(
         fun clearFence() {
             if (tab.mapper.isReady && tab.mapper.documentEpoch == documentEpoch) tab.mapper.input("clear", args)
         }
+        // A request can finish without a click (for example when release capture
+        // rejects a document replacement). Retire its exact ticket once its
+        // transport closes; the epoch and JS ticket check protect later input.
+        request?.transportClosed?.whenComplete { _, _ -> scheduler.dispatch { clearFence() } }
         val operation = ElementOperation {
             prepared.revokeAuditOrigin()
             clearFence()
@@ -648,18 +696,32 @@ class GeckoDriveBrowser(
         elementOperation = operation
         val validationStarted = SystemClock.uptimeMillis()
         fun current() = elementOperation === operation && before() && tab.mapper.documentEpoch == documentEpoch
-        fun gestureCurrent() = current() && SystemClock.uptimeMillis() - validationStarted < 2_500
+        fun elapsed() = SystemClock.uptimeMillis() - validationStarted
+        fun refuse(reason: String): Boolean {
+            tab.mapper.onProofResult?.invoke("input-dispatch", "$reason/${elapsed()}ms")
+            return false
+        }
+        fun gestureCurrent(traceRefusal: Boolean = false): Boolean {
+            val reason = when {
+                !current() -> "revoked"
+                elapsed() >= 2_500 -> "preflight-expired"
+                else -> return true
+            }
+            if (traceRefusal) refuse(reason)
+            return false
+        }
         fun running() = elementOperation === operation && authorized()
         // The JS viewport can update before Gecko publishes the compositor transform.
-        val aligned = if (toSurface(tab, data) != null) done(true) else poll(::gestureCurrent, 2_000L) {
+        val aligned = if (toSurface(tab, data) != null) done(true) else poll({ gestureCurrent() }, 2_000L) {
             done(toSurface(tab, data) != null)
         }
         return aligned.thenCompose { ready ->
-            if (ready && gestureCurrent()) tab.mapper.input("validate", args) else done(JSONObject())
+            if (ready && gestureCurrent(traceRefusal = true)) tab.mapper.input("validate", args) else done(JSONObject())
         }.thenCompose { response ->
             val proof = response.optJSONObject("data") ?: return@thenCompose done(false)
-            val point = toSurface(tab, proof)?.let { PointF(it.centerX(), it.centerY()) }
-            if (!gestureCurrent() || point == null) return@thenCompose done(false)
+            if (!gestureCurrent(traceRefusal = true)) return@thenCompose done(false)
+            val bounds = toSurface(tab, proof) ?: return@thenCompose done(refuse("surface-unavailable"))
+            val point = PointF(bounds.centerX(), bounds.centerY())
             if (proof.optBoolean("already")) return@thenCompose done(true)
             if (step is DriveStep.Select) installChoice(tab, args, proof, ::current)
             val downloads = if (step is DriveStep.Download) {
@@ -668,23 +730,38 @@ class GeckoDriveBrowser(
             } else null
             if (step is DriveStep.Type) editor = tab.session
             agentLoad = tab.session
-            val checkRelease = {
-                val dispatch = request?.openDispatch()?.toCompletableFuture() ?: done(true)
-                dispatch.thenCompose { open ->
-                    if (!open || !gestureCurrent()) done(false)
+            fun checkRelease(): CompletableFuture<Boolean> {
+                // The validate reply already includes a fresh hit and the durable capture
+                // after Gecko has fenced embedded frames. Only a held dispatch adds a wait.
+                if (request == null) {
+                    return if (proof.optBoolean("durableCapture")) done(true) else done(refuse("no-durable-capture"))
+                }
+                return request.openDispatch().toCompletableFuture().thenCompose { open ->
+                    if (!open || !gestureCurrent(traceRefusal = true)) done(false)
                     else tab.mapper.input("hit", args).thenApply { reply ->
                         val live = reply.optJSONObject("data")
-                        gestureCurrent() && live != null && toSurface(tab, live)?.contains(point.x, point.y) == true
+                        when {
+                            !gestureCurrent(traceRefusal = true) -> false
+                            live == null || !live.optBoolean("durableCapture") -> refuse("no-durable-capture")
+                            toSurface(tab, live)?.contains(point.x, point.y) != true -> refuse("target-moved")
+                            else -> true
+                        }
                     }
                 }
             }
             val gesture = when {
                 step is DriveStep.Type && proof.optBoolean("focusedEditor") -> done(view.isFocused && gestureCurrent())
                 step is DriveStep.Type && proof.optBoolean("switchingEditor") -> checkRelease().thenApply { checked ->
-                    checked && gestureCurrent() && view.focusEditorAt(point)
+                    checked && gestureCurrent(traceRefusal = true) && view.focusEditorAt(point)
                 }
-                else -> tap(point, ::gestureCurrent, checkRelease) {
-                    toSurface(tab, proof)?.contains(point.x, point.y) == true
+                else -> checkRelease().thenCompose { checked ->
+                    if (!checked || !gestureCurrent(traceRefusal = true)) done(false)
+                    // Gecko's browser-owned capture survives document.open() and
+                    // checks the live release before any page handler. Do not hold
+                    // an Android press across a WebExtension message round trip.
+                    else tap(point, ::current,
+                        { toSurface(tab, proof)?.contains(point.x, point.y) == true },
+                        { status -> tab.mapper.onProofResult?.invoke("native-tap", status) })
                 }
             }
             gesture.thenCompose { ready ->
@@ -712,7 +789,7 @@ class GeckoDriveBrowser(
                 prepared.revokeAuditOrigin()
             }
             if (elementOperation === operation) {
-                if (request == null) clearFence()
+                if (request == null || applied != true || failure != null) clearFence()
                 clearNativeInput()
             }
         }
@@ -779,40 +856,61 @@ class GeckoDriveBrowser(
     private fun tap(
         point: PointF,
         authorized: () -> Boolean,
-        beforeRelease: () -> CompletionStage<Boolean>,
         positionValid: () -> Boolean,
+        trace: (String) -> Unit,
     ): CompletableFuture<Boolean> {
         val result = CompletableFuture<Boolean>()
+        if (view.session == null) {
+            trace("no-session")
+            return done(false)
+        }
         val gesture = Touch(point, SystemClock.uptimeMillis())
         touch = gesture
-        if (!view.touch(gesture.downAt, MotionEvent.ACTION_DOWN, point)) {
+        val pressed = try {
+            view.touch(gesture.downAt, MotionEvent.ACTION_DOWN, point)
+        } catch (failure: RuntimeException) {
             touch = null
+            trace("down-failed")
+            throw failure
+        }
+        if (!pressed) {
+            touch = null
+            trace("down-not-delivered")
             return done(false)
         }
         fun release(ready: Boolean) {
             if (touch !== gesture) {
+                trace("revoked-before-release")
                 result.complete(false)
             } else {
                 touch = null
-                val allowed = ready && authorized() && positionValid()
-                val delivered = view.touch(gesture.downAt, if (allowed) MotionEvent.ACTION_UP else MotionEvent.ACTION_CANCEL, point)
-                result.complete(allowed && delivered)
-            }
-        }
-        scheduler.after(24) {
-            if (touch !== gesture || !authorized() || !positionValid()) {
-                release(false)
-            } else {
-                try {
-                    beforeRelease().whenComplete { ready, error ->
-                        scheduler.dispatch { release(ready == true && error == null) }
-                    }
-                } catch (_: RuntimeException) {
-                    release(false)
+                val applied = try {
+                    // Stay below Gecko's 500 ms long-press threshold without its
+                    // thread-sensitive APZ toggle. A delayed callback only cancels.
+                    val age = SystemClock.uptimeMillis() - gesture.downAt
+                    val reason = try {
+                        when {
+                            !ready -> "cancelled"
+                            age >= 350 -> "press-expired"
+                            !authorized() -> "revoked"
+                            !positionValid() -> "moved"
+                            else -> "release"
+                        }
+                    } catch (_: RuntimeException) { "unavailable" }
+                    val allowed = reason == "release"
+                    val delivered = view.touch(gesture.downAt,
+                        if (allowed) MotionEvent.ACTION_UP else MotionEvent.ACTION_CANCEL, point)
+                    trace("$reason/${age}ms/${if (delivered) "delivered" else "detached"}")
+                    allowed && delivered
+                } catch (failure: RuntimeException) {
+                    result.completeExceptionally(failure)
+                    return
                 }
+                result.complete(applied)
             }
         }
-        val deadline = scheduler.after(2_500) { if (touch === gesture) release(false) }
+        scheduler.after(24) { release(true) }
+        val deadline = scheduler.after(350) { if (touch === gesture) release(false) }
         return result.whenComplete { _, _ -> deadline.close() }
     }
 
@@ -902,14 +1000,14 @@ class GeckoDriveBrowser(
         return result
     }
 
-    private fun createTab(id: String, chat: Boolean): Tab {
+    private fun createTab(id: String, chat: Boolean, opener: Tab? = null): Tab {
         check(Looper.myLooper() == Looper.getMainLooper() && !closed && tabs.size < StepRunner.MAX_TABS)
         check(id == "t${++tabSequence}")
         val session = GeckoSession(GeckoSessionSettings.Builder().usePrivateMode(true).contextId(profile).build())
         lateinit var tab: Tab
         val mapper = PageMapper(session, extension, allowsUri) { tab.uri }
         mapper.secureFillEnabled = secureFillEnabled
-        tab = Tab(id, chat, session, mapper)
+        tab = Tab(id, chat, session, mapper, opener)
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(
                 session: GeckoSession,
@@ -926,10 +1024,25 @@ class GeckoDriveBrowser(
                 session: GeckoSession,
                 request: GeckoSession.NavigationDelegate.LoadRequest,
             ): GeckoResult<AllowOrDeny> =
-                GeckoResult.fromValue(if (parseUri(request.uri)?.let(allowsUri) == true) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
+                GeckoResult.fromValue(if (!closed && tabs[id] === tab && parseUri(request.uri)?.let(allowsUri) == true) {
+                    AllowOrDeny.ALLOW
+                } else AllowOrDeny.DENY)
+
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+                if (!allowOwnedPopups) return null
+                return popups.handOff(session) {
+                    if (!isAvailable() || tabs[activeId] !== tab || tabs.size >= StepRunner.MAX_TABS ||
+                        mode !in setOf(DriveMode.YOUR_TURN, DriveMode.YOU_ARE_DRIVING) || requestTransports.isNotEmpty() ||
+                        parseUri(uri)?.let(allowsUri) != true
+                    ) null else createTab("t${tabSequence + 1}", false, tab).session
+                }
+            }
         }
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
+                stagedRequest?.takeIf { it.step.source === tab }?.let { request ->
+                    request.lease.sourceNavigationStarted(url, request.step.auditOrigin.takeIf { agentLoad === session })
+                }
                 if (tab.id == activeId) seatEpoch++
                 tab.navigation++
                 tab.loading = true
@@ -954,6 +1067,12 @@ class GeckoDriveBrowser(
             }
         }
         session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onCloseRequest(session: GeckoSession) {
+                val parent = tab.opener ?: return
+                if (tabs[id] !== tab || tabs.size == 1) return
+                if (activeId == id) select(parent.takeIf { tabs[it.id] === it } ?: tabs.values.first { it !== tab })
+                closeTab(tab)
+            }
             override fun onCrash(session: GeckoSession) { tab.mapper.invalidateDocument() }
             override fun onKill(session: GeckoSession) { tab.mapper.invalidateDocument() }
 
@@ -973,7 +1092,7 @@ class GeckoDriveBrowser(
             }
         })
         onTabSession(id, session)
-        session.open(runtime)
+        if (opener == null) session.open(runtime)
         tabs[id] = tab
         select(tab)
         return tab
@@ -992,7 +1111,7 @@ class GeckoDriveBrowser(
         tabs.remove(tab.id)
         requestTransports.filterValues { it === tab }.keys.forEach { lease -> runCatching { lease.cancel() } }
         tab.mapper.closeAfterSecureDelivery {
-            if (tab.session.isOpen) tab.session.close()
+            popups.close(tab.session)
         }
     }
 
@@ -1023,8 +1142,11 @@ class GeckoDriveBrowser(
 
     private fun clearNativeInput() {
         elementOperation = null
-        touch?.let { view.touch(it.downAt, MotionEvent.ACTION_CANCEL, it.point) }
+        val gesture = touch
         touch = null
+        if (gesture != null) {
+            view.touch(gesture.downAt, MotionEvent.ACTION_CANCEL, gesture.point)
+        }
         choiceCleanup?.invoke()
         choiceCleanup = null
         editor = null

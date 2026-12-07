@@ -1,0 +1,49 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
+<title>Classified Drive review fixture</title>
+<style>
+  body { margin: 12px; font: 16px system-ui; }
+  button { min-height: 36px; }
+  canvas { display: block; contain: paint; overflow: clip; }
+</style>
+<main>
+  <button id="summary">Open summary</button>
+  <button id="marker">Mark fixture</button>
+  <button id="counter">Count fixture</button>
+  <p id="count">Count: 0</p>
+  <p id="status">Fixture unchanged</p>
+  <section role="region" aria-label="Fixture results">
+    <ul>
+      <li><a id="selected-title" href="/bf4-review.html">Original selected item</a><p>Price INR: ₹1,249.50</p><p hidden>Price INR: ₹9,999</p></li>
+    </ul>
+    <article>Physics: An Introduction</article>
+  </section>
+  <button id="replace-item">Replace fixture</button>
+  <section id="review" hidden>
+    <h1>Review your order</h1>
+    <canvas width="160" height="32"></canvas>
+  </section>
+</main>
+<script>
+const review = document.querySelector('#review');
+review.querySelector('canvas').getContext('2d').fillText('Place order', 4, 18);
+document.querySelector('#summary').addEventListener('click', event => {
+  if (event.isTrusted) review.hidden = false;
+});
+document.querySelector('#marker').addEventListener('click', event => {
+  if (event.isTrusted) document.querySelector('#status').textContent = 'Fixture marked';
+});
+let count = 0;
+document.querySelector('#counter').addEventListener('click', event => {
+  if (event.isTrusted) document.querySelector('#count').textContent = 'Count: ' + (++count);
+});
+document.querySelector('#replace-item').addEventListener('click', event => {
+  if (event.isTrusted) document.querySelector('#selected-title').textContent = 'Replacement selected item';
+});
+// Full review evidence must include semantic markers beyond a capped ordinary map.
+const listing = document.createElement('section');
+listing.innerHTML = '<p>Public catalogue description and synthetic fixture metadata for a long listing.</p>'.repeat(500);
+document.querySelector('main').append(listing);
+document.querySelector('main').append(review);
+</script></html>

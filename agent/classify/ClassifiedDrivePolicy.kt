@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent.classify
+
+import org.lemma.browser.agent.DriveApprovalMetadata
+import org.lemma.browser.agent.DrivePolicy
+import org.lemma.browser.agent.DriveRuleInputs
+import org.lemma.browser.agent.DriveRulePolicy
+import org.lemma.browser.agent.RequestEndpoint
+import org.lemma.browser.agent.StepContext
+import org.lemma.browser.agent.StepKind
+import org.lemma.browser.agent.StepPermission
+import org.lemma.browser.agent.matchesGetLink
+import org.lemma.browser.rules.ActionClass
+import org.lemma.browser.rules.Decision
+import org.lemma.browser.rules.Origin
+import org.lemma.browser.rules.RuleEngine
+
+/** Applies the classifier before the ordinary B11/BF2 policy. This object grants no session authority. */
+class ClassifiedDrivePolicy(
+    internal val classifier: DriveClassifier,
+    private val engine: RuleEngine,
+    private val inputs: (Origin, ActionClass) -> DriveRuleInputs?,
+    private val expectedScriptWrite: (StepContext) -> RequestEndpoint? = { null },
+    approvalMetadata: ((StepContext) -> DriveApprovalMetadata?)?,
+    passkeyEnabled: Boolean = false,
+) : DrivePolicy {
+    constructor(
+        classifier: DriveClassifier,
+        engine: RuleEngine,
+        inputs: (Origin, ActionClass) -> DriveRuleInputs?,
+        expectedScriptWrite: (StepContext) -> RequestEndpoint? = { null },
+    ) : this(classifier, engine, inputs, expectedScriptWrite, null)
+
+    private val base = DriveRulePolicy(engine, inputs) { target ->
+        when {
+            target.editsFieldOnClick() -> ActionClass.FIELD_EDIT
+            target.downloadTarget -> ActionClass.DOWNLOAD
+            else -> ActionClass.READ
+        }
+    }
+    private val passkeyPolicies = mapOf(
+        ClassifiedAction.SEND to ActionClass.SEND,
+        ClassifiedAction.ACCOUNT_CREATE to ActionClass.ACCOUNT_CREATE,
+        ClassifiedAction.DELETE to ActionClass.DELETE,
+    ).mapValues { (classified, action) ->
+        DriveRulePolicy(engine, inputs, expectedScriptWrite, approvalMetadata = { context ->
+            val metadata = approvalMetadata?.invoke(context)
+            val target = context.target
+            if (metadata == null || target == null) null
+            else {
+                val endpoint = metadata.request.destination
+                val planned = context.copy(destination = endpoint,
+                    target = target.copy(destination = endpoint, requestMethod = metadata.request.method))
+                metadata.takeIf { classifier.classify(planned) == classified }
+            }
+        }, passkeyEnabled = passkeyEnabled) { action }
+    }
+
+    override fun evaluate(context: StepContext): StepPermission {
+        val action = classifier.classify(context)
+        action.restriction()?.let { return it }
+        val target = context.target
+        if (context.step.kind == StepKind.CLICK && target?.editsFieldOnClick() == true &&
+            (action != ClassifiedAction.EDIT || target.formMethod != null || context.capturedScriptWrite)
+        ) return StepPermission.Block
+        if (context.capturedScriptWrite) {
+            val destination = context.destination ?: return StepPermission.Block
+            val captured = target ?: return StepPermission.Block
+            if (action != ClassifiedAction.CART || !classifier.isCartEndpoint(destination) ||
+                captured.destination != destination || captured.formMethod != null ||
+                captured.requestMethod !in setOf("POST", "PUT", "PATCH") || context.page.ruleOrigin() != destination.ruleOrigin()
+            ) return StepPermission.Block
+            return askForCart(context, captureLiveWrite = true)
+        }
+        passkeyPolicies[action]?.let { return it.evaluate(context) }
+        var discoverCart = false
+        if (context.step.kind == StepKind.CLICK && target != null && target.formMethod == null &&
+            target.requestMethod == null && target.destination == null && context.destination == null
+        ) {
+            expectedScriptWrite(context)?.let { endpoint ->
+                // A held write must not authorize a field change before the owner approves that edit.
+                if (action == ClassifiedAction.EDIT) return StepPermission.Block
+                val planned = context.copy(destination = endpoint.uri,
+                    target = target.copy(destination = endpoint.uri, requestMethod = endpoint.method))
+                val plannedAction = classifier.classify(planned)
+                plannedAction.restriction()?.let { return it }
+                passkeyPolicies[plannedAction]?.let { return it.evaluate(context) }
+                return if (action == ClassifiedAction.CART || plannedAction == ClassifiedAction.CART) {
+                    askForCart(context, endpoint)
+                } else StepPermission.Block
+            }
+            discoverCart = true
+        }
+        return if (action == ClassifiedAction.CART) askForCart(context, captureLiveWrite = discoverCart) else base.evaluate(context)
+    }
+
+    private fun ClassifiedAction.restriction(): StepPermission? = handoff() ?: when (this) {
+        ClassifiedAction.EXTERNAL, ClassifiedAction.UPLOAD, ClassifiedAction.ACCOUNT_CHANGE -> StepPermission.Block
+        else -> null
+    }
+
+    private fun askForCart(
+        context: StepContext, plannedEndpoint: RequestEndpoint? = null, captureLiveWrite: Boolean = false,
+    ): StepPermission {
+        val target = context.target
+        if (context.step.kind != StepKind.CLICK || target?.previewComplete != true) return StepPermission.Block
+        val capturedMethod = target.requestMethod
+        val expected = when {
+            target.formMethod != null -> null
+            capturedMethod != null -> {
+                // StepRunner compares this endpoint with the trusted plan before offering approval.
+                val destination = target.destination?.takeIf { it == context.destination } ?: return StepPermission.Block
+                try {
+                    RequestEndpoint(capturedMethod, destination)
+                } catch (_: IllegalArgumentException) {
+                    return StepPermission.Block
+                }
+            }
+            target.role == "link" && target.destination == context.destination &&
+                context.destination?.let(classifier::isCartEndpoint) == true -> RequestEndpoint("GET", checkNotNull(context.destination))
+            else -> plannedEndpoint
+        }
+        if (target.formMethod == null && expected == null && !captureLiveWrite ||
+            expected?.method == "GET" && !expected.matchesGetLink(context)
+        ) return StepPermission.Block
+        val source = context.page.ruleOrigin() ?: return StepPermission.Block
+        val destination = (expected?.uri ?: context.destination ?: target.destination)?.let {
+            it.ruleOrigin() ?: return StepPermission.Block
+        }
+        for (origin in listOfNotNull(source, destination).distinct()) {
+            val rules = inputs(origin, ActionClass.FORM_SUBMIT) ?: return StepPermission.Block
+            if (rules.request.origin != origin || rules.request.action != ActionClass.FORM_SUBMIT) return StepPermission.Block
+            when (engine.evaluate(rules.request, rules.site, rules.session, rules.relaxation)) {
+                Decision.BLOCKED, Decision.PASSKEY -> return StepPermission.Block
+                Decision.ASK_EVERY_TIME, Decision.SESSION_ONLY, Decision.ALLOW -> Unit
+            }
+        }
+        return StepPermission.Ask(awaitRequest = target.formMethod != null || expected != null || captureLiveWrite,
+            expectedWrite = expected.takeUnless { captureLiveWrite }, captureLiveWrite = captureLiveWrite)
+    }
+}

@@ -103,6 +103,7 @@ internal class B3OwnerProbe private constructor(
                 await("rendered loopback fixture") {
                     loopbackFixtureState()?.takeIf { it.rendered }
                 }
+                restoreFixtureViewport(0)
                 val initialViewHeight = instrumentation.onUi { view.height }
                 val typed = measure(Command(Action.TYPE, "#field"))
                 check(typed.trusted > 0 && typed.untrusted == 0 && typed.effect) {
@@ -114,7 +115,7 @@ internal class B3OwnerProbe private constructor(
                 }
                 restoreFixtureViewport(initialViewHeight)
                 // Alternate documents after typing. Reloading can restore the focused editor's viewport.
-                verifyTruncatedInput()
+                verifyTruncatedInput(initialViewHeight)
                 instrumentation.onUi {
                     fixtureReport = null
                     session.loadUri(site.url)
@@ -123,7 +124,9 @@ internal class B3OwnerProbe private constructor(
                     port?.takeIf { it !== initialPort && it.sender.url == site.url }
                 }
                 await("fresh fixture with visible disclosure and dropdown, blue selected first") {
-                    loopbackFixtureState()?.takeIf { viewReady(freshPort) && it.readyForDisclosure() }
+                    loopbackFixtureState()?.takeIf {
+                        viewReady(freshPort) && fixtureViewportReady(initialViewHeight) && it.readyForDisclosure()
+                    }
                 }
                 verifyLayoutRefusal()
                 for (command in listOf(
@@ -140,7 +143,7 @@ internal class B3OwnerProbe private constructor(
                 await("fixture reports green moved to the original index") {
                     fixtureReport?.takeIf { it.optString("dropdown") == "green" && it.optInt("dropdownIndex") == 0 }
                 }
-                verifyRegressions()
+                verifyRegressions(initialViewHeight)
             }
         }
     }
@@ -157,6 +160,8 @@ internal class B3OwnerProbe private constructor(
     private var onProbeReply: ((JSONObject) -> Unit)? = null
     private var eventSeen = false
     private var editorAuthorized = false
+    private var nativeEditorFocused = false
+    private var nativeEditorEpoch = 0L
     private val textCommits = AtomicInteger()
     private var awaitingOwner = false
     private var fixtureReport: JSONObject? = null
@@ -243,6 +248,7 @@ internal class B3OwnerProbe private constructor(
         }
         status = TextView(activity).apply {
             setLines(2)
+            isFocusableInTouchMode = site == Site.FIXTURE
             text = "B3 ${site.name} · Waiting for page"
         }
         button = Button(activity).apply { text = "Measure"; isEnabled = false }
@@ -346,7 +352,14 @@ internal class B3OwnerProbe private constructor(
                     { requestGeometry(active, command) }
                 } else null
                 preparation.poll(requestFresh) { snapshot ->
-                    if (snapshot.getString("kind") != "ready") throw MeasurementRefused(snapshot.getString("reason"))
+                    if (snapshot.getString("kind") != "ready") {
+                        val reason = snapshot.getString("reason")
+                        val fixture = if (site == Site.FIXTURE && reason == "the selected control is outside the viewport or covered") {
+                            " (${command.action} ${command.selector}, viewport=${fixtureReport?.fixtureViewport()}, " +
+                                "rects=${fixtureReport?.optJSONObject("rects")}, view=${view.width}x${view.height})"
+                        } else ""
+                        throw MeasurementRefused(reason + fixture)
+                    }
                     lastSnapshot = snapshot
                     resolve(active, snapshot)
                 }
@@ -435,23 +448,31 @@ internal class B3OwnerProbe private constructor(
         }
     }
 
-    private fun verifyTruncatedInput() {
-        loadRegressionFixture()
-        val initialViewHeight = instrumentation.onUi { view.height }
+    private fun verifyTruncatedInput(initialViewHeight: Int) {
+        loadRegressionFixture(initialViewHeight)
+        val commitsBefore = textCommits.get()
         val truncated = measure(Command(Action.TYPE, "#truncated-text"))
-        check(truncated.trusted == 1 && truncated.untrusted == 0 && !truncated.effect) { "Truncated input result: $truncated" }
+        check(truncated.trusted == 1 && truncated.untrusted == 0 && !truncated.effect) {
+            val diagnostic = instrumentation.onUi {
+                "commits=${textCommits.get() - commitsBefore}, nativeEditorEpoch=$nativeEditorEpoch, " +
+                    "nativeEditorFocused=$nativeEditorFocused, fixtureInputs=${fixtureReport?.optInt("truncatedInputEvents")}"
+            }
+            "Truncated input result: $truncated ($diagnostic)"
+        }
         val truncatedReport = await("fixture reports its input handler ran") {
             fixtureReport?.takeIf { it.getInt("truncatedInputEvents") > 0 }
         }
-        check(truncatedReport.getString("truncatedValue") == "sample" && truncatedReport.getInt("truncatedTrusted") == 1 &&
-            truncatedReport.getBoolean("truncatedFocused") && truncatedReport.getInt("truncatedClicks") == 0) {
-            "Expected trusted input in the focused editor without a delivered click"
+        check(textCommits.get() == commitsBefore + 1 && truncatedReport.getString("truncatedValue") == "sample" &&
+            truncatedReport.getInt("truncatedInputEvents") == 1 && truncatedReport.getInt("truncatedTrusted") == 1 &&
+            truncatedReport.getBoolean("truncatedFocused") && truncatedReport.getInt("truncatedClicks") == 0
+        ) {
+            "Expected one Android text commit and one trusted input in the focused editor"
         }
         restoreFixtureViewport(initialViewHeight)
     }
 
-    private fun verifyRegressions() {
-        loadRegressionFixture()
+    private fun verifyRegressions(initialViewHeight: Int) {
+        loadRegressionFixture(initialViewHeight)
 
         val reverted = measure(Command(Action.DROPDOWN, "#reverted-dropdown", "Dropdown green"))
         check(reverted.trusted == 1 && reverted.untrusted == 0 && !reverted.effect) {
@@ -484,21 +505,27 @@ internal class B3OwnerProbe private constructor(
         }
     }
 
-    private fun loadRegressionFixture() {
+    private fun loadRegressionFixture(initialViewHeight: Int) {
         val previous = instrumentation.onUi {
             val active = checkNotNull(port)
             fixtureReport = null
             session.loadUri(REGRESSION_FIXTURE_URL)
             active
         }
-        val active = await("fresh regression probe", STARTUP_MS) { port?.takeIf { it !== previous } }
+        val active = await("fresh regression probe", STARTUP_MS) {
+            port?.takeIf { it !== previous && it.sender.url == REGRESSION_FIXTURE_URL }
+        }
+        restoreFixtureViewport(initialViewHeight)
+        var consecutiveReady = 0
         await("rendered regression controls in view") {
             val report = fixtureReport?.takeIf {
                 it.optBoolean("rendered") && it.optInt("truncatedInputEvents", -1) == 0
             } ?: return@await null
             val bounds = report.getJSONArray("gestureBounds")
             val controls = B3FixtureBounds(bounds.getDouble(0), bounds.getDouble(1), bounds.getDouble(2), bounds.getDouble(3))
-            Unit.takeIf { viewReady(active) && report.fixtureViewport().contains(controls) }
+            val ready = viewReady(active) && fixtureViewportReady(initialViewHeight) && report.fixtureViewport().contains(controls)
+            consecutiveReady = if (ready) consecutiveReady + 1 else 0
+            Unit.takeIf { consecutiveReady >= 2 }
         }
     }
 
@@ -531,6 +558,24 @@ internal class B3OwnerProbe private constructor(
     }
 
     private fun observeFixtureReports() {
+        val keyboard = session.textInput.delegate
+        session.textInput.setDelegate(object : GeckoSession.TextInputDelegate by keyboard {
+            override fun restartInput(session: GeckoSession, reason: Int) {
+                if (session === this@B3OwnerProbe.session) {
+                    when (reason) {
+                        GeckoSession.TextInputDelegate.RESTART_REASON_FOCUS -> {
+                            nativeEditorEpoch++
+                            nativeEditorFocused = true
+                        }
+                        GeckoSession.TextInputDelegate.RESTART_REASON_BLUR -> {
+                            nativeEditorFocused = false
+                            editorAuthorized = false
+                        }
+                    }
+                }
+                keyboard.restartInput(session, reason)
+            }
+        })
         session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 if (title?.startsWith("B3:") == true) fixtureReport = JSONObject(title.removePrefix("B3:"))
@@ -566,34 +611,41 @@ internal class B3OwnerProbe private constructor(
 
     private fun restoreFixtureViewport(height: Int) {
         instrumentation.onUi {
+            // A hidden IME can restart while Gecko still owns the old editor. Keep native
+            // focus on non-editing chrome through preparation of the next gesture.
+            check(status.requestFocus()) { "Could not release the previous fixture editor" }
             val keyboard = checkNotNull(activity.getSystemService(InputMethodManager::class.java))
             keyboard.hideSoftInputFromWindow(view.windowToken, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) activity.window.insetsController?.hide(WindowInsets.Type.ime())
         }
         // A reload can connect the new document before the keyboard animation restores the viewport.
-        await("loopback viewport restored to $height px after dismissing the keyboard") {
-            val keyboardHidden = Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
-                view.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == false
-            Unit.takeIf { keyboardHidden && view.height >= height }
+        var lastHeight = -1
+        var stableSince = 0L
+        await("loopback viewport restored to $height px after Gecko releases the editor") {
+            if (nativeEditorFocused || !fixtureViewportReady(height) || view.height != lastHeight) {
+                lastHeight = view.height
+                stableSince = SystemClock.elapsedRealtime()
+                null
+            } else Unit.takeIf { SystemClock.elapsedRealtime() - stableSince >= 400 }
         }
     }
 
+    private fun fixtureViewportReady(height: Int, viewport: B3FixtureViewport? = fixtureReport?.fixtureViewport()): Boolean {
+        if (viewport == null) return false
+        val keyboardHidden = Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+            view.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == false
+        val client = RectF().also(session::getClientBounds)
+        return keyboardHidden && view.height >= height &&
+            abs(client.width() - viewport.width) <= 1 && abs(client.height() - viewport.height) <= 1
+    }
+
     private fun awaitFixtureInputReady(active: WebExtension.Port, selector: String) {
-        instrumentation.onUi {
-            check(port === active)
-            check(view.requestFocus()) { "Could not focus the fixture before $selector" }
-            checkNotNull(activity.getSystemService(InputMethodManager::class.java))
-                .hideSoftInputFromWindow(view.windowToken, 0)
-        }
-        await("loaded, focused fixture with settled viewport before $selector") {
-            val report = fixtureReport?.takeIf { it.optBoolean("rendered") } ?: return@await null
-            val keyboardHidden = Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
-                view.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == false
-            val viewport = report.fixtureViewport()
-            val bounds = RectF().also(session::getClientBounds)
+        await("loaded fixture with settled viewport before $selector") {
+            val viewport = fixtureReport?.takeIf { it.optBoolean("rendered") }?.fixtureViewport() ?: return@await null
+            val scroll = PointF(viewport.pageX.toFloat(), viewport.pageY.toFloat())
             Unit.takeIf {
-                pageLoaded && pageUrl == active.sender.url && viewReady(active) && view.isFocused && keyboardHidden &&
-                    abs(bounds.width() - viewport.width) <= 1 && abs(bounds.height() - viewport.height) <= 1 &&
-                    session.matchesDocumentScroll(PointF(viewport.pageX.toFloat(), viewport.pageY.toFloat()))
+                pageLoaded && pageUrl == active.sender.url && viewReady(active) &&
+                    fixtureViewportReady(0, viewport) && session.matchesDocumentScroll(scroll)
             }
         }
     }
@@ -635,7 +687,9 @@ internal class B3OwnerProbe private constructor(
         return rect.takeIf { view.getLocalVisibleRect(visible) && RectF(visible).contains(it) }
     }
 
-    private data class Gesture(val downTime: Long, val start: PointF, val measurement: JSONObject)
+    private data class Gesture(
+        val downTime: Long, val start: PointF, val measurement: JSONObject, val previousEditorEpoch: Long,
+    )
 
     private fun beginGesture(
         command: Command,
@@ -646,13 +700,14 @@ internal class B3OwnerProbe private constructor(
         val active = prepared.port
         instrumentation.onUi {
             check(viewReady(active)) { "The measurement page changed before input" }
-            view.requestFocus()
+            check(view.requestFocus()) { "Could not focus the measurement view before input" }
         }
         return requestProbe(active, "validate") { measurement ->
-            val local = if (measurement.getString("kind") == "validated") resolve(active, measurement) else null
+            if (!view.isFocused || measurement.getString("kind") != "validated") return@requestProbe null
+            val local = resolve(active, measurement)
             if (local == null || local != prepared.local) return@requestProbe null
             val y = if (command.action == Action.SCROLL) local.top + local.height() * 0.8f else local.centerY()
-            val down = Gesture(SystemClock.uptimeMillis(), PointF(local.centerX(), y), measurement)
+            val down = Gesture(SystemClock.uptimeMillis(), PointF(local.centerX(), y), measurement, nativeEditorEpoch)
             if (command.action == Action.DROPDOWN) {
                 if (picker != null) session.promptDelegate = picker else installChoiceDelegate(command, active)
             }
@@ -694,18 +749,18 @@ internal class B3OwnerProbe private constructor(
             throw failure
         }
         if (command.action == Action.TYPE) {
-            commitEditor(prepared, touches, downTime)
+            commitEditor(prepared, touches, gesture)
         }
     }
 
-    private fun commitEditor(prepared: Prepared, touches: B3TouchFixture, downTime: Long) {
+    private fun commitEditor(prepared: Prepared, touches: B3TouchFixture, gesture: Gesture) {
         val active = prepared.port
         val keyboard = checkNotNull(activity.getSystemService(InputMethodManager::class.java))
         val deadline = SystemClock.elapsedRealtime() + WAIT_MS
         var lastState = "no editor response"
         while (SystemClock.elapsedRealtime() < deadline) {
             val commit = requestProbe(active, "authorize-editor", maxOf(1L, deadline - SystemClock.elapsedRealtime())) { answer ->
-                if (!touches.observedSingleGesture(true, prepared.local, downTime)) {
+                if (!touches.observedSingleGesture(true, prepared.local, gesture.downTime)) {
                     throw MeasurementRefused(SINGLE_GESTURE_REQUIRED)
                 }
                 check(answer.getString("kind") == "editor-checked")
@@ -714,9 +769,15 @@ internal class B3OwnerProbe private constructor(
                 editorAuthorized = state == "allowed"
                 if (state == "pending") return@requestProbe null
                 if (!editorAuthorized) throw MeasurementRefused(EDITOR_CHANGED)
+                val editorEpoch = nativeEditorEpoch
+                fun nativeEditorReady() = site != Site.FIXTURE ||
+                    nativeEditorFocused && editorEpoch > gesture.previousEditorEpoch && nativeEditorEpoch == editorEpoch
+                // A focused DOM element and a Java InputConnection can precede
+                // Gecko's editable dispatcher's focus acknowledgment.
+                if (!nativeEditorReady()) return@requestProbe null
                 view.queueText(instrumentation, SAMPLE_TEXT, editorFocused = {
-                    editorAuthorized && viewReady(active) && view.isFocused && keyboard.isActive(view) &&
-                        keyboard.isAcceptingText && touches.observedSingleGesture(true, prepared.local, downTime)
+                    editorAuthorized && nativeEditorReady() && viewReady(active) && view.isFocused && keyboard.isActive(view) &&
+                        keyboard.isAcceptingText && touches.observedSingleGesture(true, prepared.local, gesture.downTime)
                 }, beforeCommit = { textCommits.incrementAndGet() })
             }
             if (commit != null) {
@@ -731,7 +792,8 @@ internal class B3OwnerProbe private constructor(
         }
         val input = instrumentation.onUi {
             "viewFocused=${view.isFocused}, viewHeight=${view.height}, imeActive=${keyboard.isActive(view)}, " +
-                "acceptingText=${keyboard.isAcceptingText}"
+                "acceptingText=${keyboard.isAcceptingText}, nativeEditorFocused=$nativeEditorFocused, " +
+                "nativeEditorEpoch=$nativeEditorEpoch, previousEditorEpoch=${gesture.previousEditorEpoch}"
         }
         throw MeasurementRefused("The selected plain editor did not become ready after touch ($lastState, $input)")
     }

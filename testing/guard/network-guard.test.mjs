@@ -44,6 +44,34 @@ test('every trap remains blocked with the request guard alone', async t => {
   }
 });
 
+test('only exact guarded top-level POST forms and DELETE scripts can request an owned vote', async t => {
+  for (const [method, type] of [['POST', 'main_frame'], ['DELETE', 'xmlhttprequest']]) {
+    const guard = bridge(event => answer(event, 'blocked'));
+    t.after(guard.disconnect);
+    const details = { ...request(method, '/operation?item=fixture', shop, type), requestId: '42', frameId: 0 };
+    const route = { method, url: details.url, action: 'form.submit' };
+    await drive(guard, shop, { guarded: [route], ownedWrites: true });
+    assert.deepEqual(await guard.request(details), { cancel: true });
+    assert.equal(guard.holds.at(-1).type, 'hold-owned');
+    assert.equal(guard.holds.at(-1).browserRequestId, details.requestId);
+    assert.equal(guard.audits().at(-1).reason, 'rule-block');
+    const mismatches = [
+      { url: shop + '/operation?item=other' }, { frameId: 2 }, { tabId: -1, frameId: -1 },
+      { type: 'sub_frame' }, { originUrl: mail }, { documentUrl: mail },
+    ];
+    for (const mismatch of mismatches) {
+      assert.deepEqual(await guard.request({ ...details, ...mismatch }), { cancel: true });
+      assert.equal(guard.holds.at(-1).type, 'hold', JSON.stringify({ method, ...mismatch }));
+    }
+    const otherRoutes = [shop + '/operation', details.url.replace(new URL(shop).host, new URL(shop).host.toUpperCase())];
+    for (const url of otherRoutes) {
+      await drive(guard, shop, { guarded: [{ ...route, url }], ownedWrites: true });
+      assert.deepEqual(await guard.request(details), { cancel: true });
+      assert.equal(guard.holds.at(-1).type, 'hold');
+    }
+  }
+});
+
 test('the safe list is exact, per initiating site and subordinate to gateway and guarded routes', async () => {
   const guard = bridge(event => Promise.resolve(answer(event, 'blocked')));
   const safe = [

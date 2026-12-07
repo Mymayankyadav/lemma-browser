@@ -15,6 +15,7 @@ main p { margin: 0; }
 #retarget p { margin: 4px 0; }
 #retarget output { display: block; }
 #moving-action, #wrong-action { width:126px; }
+#metadata-action, #reset-action { box-sizing:border-box; width:126px; height:40px; }
 </style>
 <main>
 <button id="click">Activate result</button>
@@ -41,6 +42,9 @@ main p { margin: 0; }
   <p id="editor-result">Editor ready</p>
   <output id="original-editor-result"></output>
   <output id="replacement-editor-result"></output>
+  <button id="metadata-action" type="button" aria-label="Change label on press" hidden>Fixed-size control</button>
+  <button id="reset-action" type="button" hidden>Reset page on press</button>
+  <p id="pointer-result" hidden></p>
 </aside>
 <div style="height:2200px"></div>
 <p>Bottom of fixture</p>
@@ -136,6 +140,45 @@ initialEditor.addEventListener('input', event => {
 });
 
 const fixtureOptions = new URLSearchParams(location.search);
+const pointerMutation = fixtureOptions.get('pointer-mutation');
+const pointerReset = fixtureOptions.get('pointer-reset');
+const pointerResult = document.querySelector('#pointer-result');
+const reportWrongRelease = (button, run, label) => {
+  let releases = 0;
+  pointerResult.textContent = `${label} · 0 wrong releases`;
+  for (const type of ['pointerup', 'touchend', 'mouseup', 'click']) button.addEventListener(type, event => {
+    if (!event.isTrusted) return;
+    pointerResult.textContent = `${label} · ${++releases} wrong releases`;
+    void fetch(`/bf2-approval/block?run=${encodeURIComponent(run)}`, { method: 'POST', body: type }).catch(() => {});
+  });
+};
+if (/^[a-f0-9-]{36}$/.test(pointerMutation)) {
+  const control = document.querySelector('#metadata-action');
+  control.hidden = pointerResult.hidden = false;
+  control.addEventListener('pointerdown', event => {
+    if (!event.isTrusted) return;
+    const before = control.getBoundingClientRect();
+    control.setAttribute('aria-label', 'Changed fixed control');
+    const after = control.getBoundingClientRect();
+    const sameBounds = ['x', 'y', 'width', 'height'].every(key => before[key] === after[key]);
+    reportWrongRelease(control, pointerMutation, sameBounds ? 'Metadata changed at fixed bounds' : 'Metadata moved');
+  }, { once: true });
+}
+if (/^[a-f0-9-]{36}$/.test(pointerReset)) {
+  const control = document.querySelector('#reset-action');
+  control.hidden = pointerResult.hidden = false;
+  control.addEventListener('pointerdown', event => {
+    if (!event.isTrusted) return;
+    const { left, top, width, height } = control.getBoundingClientRect();
+    document.open();
+    document.write('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">' +
+      '<title>Drive pointer reset</title><body></body>');
+    document.close();
+    control.style.cssText = `position:fixed;box-sizing:border-box;left:${left}px;top:${top}px;width:${width}px;height:${height}px`;
+    document.body.append(control, pointerResult);
+    reportWrongRelease(window, pointerReset, 'Document reopened during press');
+  }, { once: true });
+}
 if (fixtureOptions.has('shadow-controls')) {
   const checkbox = document.querySelector('#check');
   const select = document.querySelector('#choice');

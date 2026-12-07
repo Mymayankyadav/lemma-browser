@@ -688,6 +688,123 @@ class StepRunnerTest {
         }
     }
 
+    @Test fun anExplicitGetWithoutItsExactPreparedLinkNeverPromptsOrDispatches() {
+        val cases = listOf<Pair<String, (ExactGetFixture) -> Unit>>(
+            "no endpoint" to { it.permission = StepPermission.Ask(awaitRequest = true) },
+            "no hold" to { it.permission = StepPermission.Ask(expectedWrite = it.endpoint) },
+            "different path" to { it.redirectTarget("/cart/remove?item=one&item=two") },
+            "different query" to { it.redirectTarget("/cart/add?item=two&item=one") },
+            "different method" to { it.changeTarget { copy(requestMethod = "POST") } },
+            "different ref" to { it.changeTarget { copy(ref = ref.copy(ref = "e2")) } },
+            "different snapshot" to { it.changeTarget { copy(ref = ref.copy(snapshotId = "100-200-300:2")) } },
+            "script button" to { it.changeTarget { copy(role = "button", type = "button") } },
+            "incomplete preview" to { it.changeTarget { copy(previewComplete = false) } },
+            "failed live screening" to { it.browser.screenTarget = { CompletableFuture.completedFuture(false) } },
+        )
+        for ((name, mutate) in cases) {
+            val fixture = ExactGetFixture().also(mutate)
+            val result = fixture.runner.run(listOf(fixture.click))
+            assertEquals(name, StepOutcome.BLOCKED, result.get(1, TimeUnit.SECONDS).single().outcome)
+            assertTrue(name, fixture.browser.applied.isEmpty())
+            assertTrue(name, fixture.approvals.isEmpty())
+            assertEquals(name, StepOutcome.BLOCKED, fixture.audit.single().outcome)
+        }
+    }
+
+    @Test fun aHeldGetCannotPresentAnUnprovedCropSourceOrLocator() {
+        val cases = listOf(Triple(false, true, "/cart/add"), Triple(true, false, "/cart/add"),
+            Triple(true, true, "/cart/remove"))
+        for ((bindCrop, visible, locator) in cases) {
+            val fixture = ExactGetFixture()
+            val result = fixture.runner.run(listOf(fixture.click))
+            if (bindCrop) assertTrue(fixture.lease.bindPreviewCrop(fixture.crop))
+            val held = fixture.hold(display = fixture.browser.uri.resolve(locator), sourceVisible = visible,
+                cropProof = fixture.crop.takeIf { bindCrop })
+            assertFalse(held.get(1, TimeUnit.SECONDS))
+            assertEquals(StepOutcome.BLOCKED, result.get(1, TimeUnit.SECONDS).single().outcome)
+            assertTrue(fixture.approvals.isEmpty())
+        }
+    }
+
+    @Test fun anExactHeldGetShowsItsOrderedQueryAndWaitsForGuardAndAudit() {
+        val fixture = ExactGetFixture()
+        val result = fixture.runner.run(listOf(fixture.click))
+        assertTrue(fixture.approvals.isEmpty())
+        assertTrue(fixture.lease.bindPreviewCrop(fixture.crop))
+        // The browser can retire its page-map proof after it stages the top-level GET.
+        fixture.browser.auditedOrigin = { null }
+        val wrongPath = fixture.browser.uri.resolve("/cart/remove?item=one&item=two")
+        val wrongQuery = fixture.browser.uri.resolve("/cart/add?item=two&item=one")
+        assertFalse(fixture.hold(destination = wrongPath).get(1, TimeUnit.SECONDS))
+        assertFalse(fixture.hold(destination = wrongQuery).get(1, TimeUnit.SECONDS))
+        assertFalse(fixture.hold(method = "POST").get(1, TimeUnit.SECONDS))
+        assertFalse(fixture.hold(cropProof = "100-200-999").get(1, TimeUnit.SECONDS))
+        assertTrue(fixture.approvals.isEmpty())
+
+        val held = fixture.hold()
+        val approval = fixture.approvals.single()
+        assertEquals(fixture.display.toASCIIString(), approval.displayAddress)
+        assertEquals(listOf(PreviewField("item", "one", false), PreviewField("item", "two", false)), approval.target?.fields)
+        assertNull(approval.target?.displaySourceOrigin)
+        assertFalse(held.isDone)
+        fixture.clock.advance(StepRunner.APPROVAL_TAP_GUARD_MS)
+        assertTrue(fixture.runner.decide(approval.id, ApprovalChoice.ALLOW_ONCE))
+        assertTrue(held.get(1, TimeUnit.SECONDS))
+        assertFalse(result.isDone)
+        assertTrue(fixture.audit.isEmpty())
+
+        val observed = result.thenApply {
+            assertEquals(StepOutcome.APPLIED, fixture.audit.single().outcome)
+            assertNull(fixture.audit.single().origin)
+            it.single().outcome
+        }
+        fixture.checked.complete(true)
+        assertEquals(StepOutcome.APPLIED, observed.get(1, TimeUnit.SECONDS))
+    }
+
+    private class ExactGetFixture {
+        val browser = Browser()
+        val clock = Clock()
+        val display = browser.uri.resolve("/cart/add")
+        val endpoint = RequestEndpoint("GET", browser.uri.resolve("/cart/add?item=one&item=two"))
+        val crop = "100-200-300"
+        val click = DriveStep.Click(ElementRef("100-200-300:1", "e1"))
+        val approvals = mutableListOf<DriveApproval>()
+        val audit = mutableListOf<DriveAuditEvent>()
+        val checked = CompletableFuture<Boolean>()
+        var permission = StepPermission.Ask(awaitRequest = true, expectedWrite = endpoint)
+        lateinit var lease: RequestApprovalLease
+        val runner = StepRunner(browser, { permission }, { context ->
+            val network = object : GuardLease {
+                override fun finish() = checked
+                override fun cancel() = Unit
+            }
+            lease = RequestApprovalLease(context, network, endpoint)
+            CompletableFuture.completedFuture(lease)
+        }, audit::add, clock, onState = { state -> state.approval?.let(approvals::add) })
+
+        init {
+            browser.target = StepTarget(click.target, "link", "Add to cart", "a", false, endpoint.uri, null, emptyList(),
+                true, TargetRect(0f, 0f, 20f, 20f), displayAddress = display, displaySourceOrigin = browser.uri.toASCIIString())
+            assertTrue(runner.giveBack())
+        }
+
+        fun changeTarget(update: StepTarget.() -> StepTarget) {
+            browser.target = checkNotNull(browser.target).update()
+        }
+
+        fun redirectTarget(path: String) = changeTarget { copy(destination = browser.uri.resolve(path)) }
+
+        fun hold(
+            method: String = endpoint.method,
+            destination: URI = endpoint.uri,
+            display: URI = this.display,
+            sourceVisible: Boolean = true,
+            cropProof: String? = crop,
+        ) = lease.hold("t1", method, destination, displayAddress = display,
+            sourceVisible = sourceVisible, cropProof = cropProof).toCompletableFuture()
+    }
+
     @Test fun onlyTheBoundCropCanOpenAHeldApprovalAndTheCaptionIsNotRepublishedOnAllow() {
         val browser = Browser()
         val click = browser.form("post")

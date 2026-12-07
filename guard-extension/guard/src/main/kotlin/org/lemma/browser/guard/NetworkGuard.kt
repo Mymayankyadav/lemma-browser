@@ -8,11 +8,15 @@ import java.net.URI
 import java.util.Locale
 import java.util.UUID
 import java.util.WeakHashMap
+import java.util.concurrent.CompletableFuture
+import org.lemma.browser.agent.OwnedWriteFence
+import org.lemma.browser.agent.RequestEndpoint
 import org.json.JSONArray
 import org.json.JSONObject
 import org.lemma.browser.rules.Decision
 import org.mozilla.gecko.util.GeckoBundle
 import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
@@ -44,6 +48,7 @@ fun interface NetworkAudit {
 internal class DriveScope(
     val configuration: JSONObject,
     val audit: AuditChannel,
+    val observeOwnedHold: ((method: String, source: String, stage: String) -> Unit)? = null,
     val evaluate: (String?, String?, String?) -> GeckoResult<Decision>,
 )
 
@@ -60,6 +65,8 @@ internal class NetworkGuard private constructor(
     private var port: WebExtension.Port? = null
     private var registered = false
     private var epoch = 0L
+    private var prepared = 0L
+    private var workerFetchReady = 0L
     private var activated = 0L
     private var acknowledged = 0L
     private var mode = "stopped"
@@ -76,6 +83,8 @@ internal class NetworkGuard private constructor(
     private val watchesPayments get() = mode == "drive" || mode == "watch-payment"
     private var paymentOnly = false
     private var documentAudit: GeckoResult<Unit>? = null
+    private var ownedWrite: OwnedWriteFence? = null
+    private val workerFetch = geckoWorkerFetchPreference()
     private val unsavedAudits = ArrayDeque<Pair<String, NetworkDecision>>()
     private val nativeAuditInFlight = mutableSetOf<String>()
     private var nativeAuditScheduled = false
@@ -91,6 +100,54 @@ internal class NetworkGuard private constructor(
     /** Wait for acknowledgment before granting AI control or issuing a step. */
     internal fun drive(scope: DriveScope): GeckoResult<Unit> =
         configure("drive", JSONObject(scope.configuration.toString()), scope, scope.audit)
+
+    /** Revoke this attachment's release authority while its owner handoff remains visible. */
+    internal fun pauseDrive(): GeckoResult<Unit> = configure("stopped")
+
+    internal fun reserveOwnedWrite(
+        page: URI, mayOwnWorker: Boolean, expected: RequestEndpoint? = null, requiresPasskey: Boolean = false,
+    ): OwnedWriteFence? {
+        uiThread()
+        val scope = driveScope ?: return null
+        val revision = epoch
+        if (mode != "drive" || acknowledged != revision || port == null || ownedWrite != null ||
+            scope.configuration.opt("ownedWrites") != true ||
+            networkOrigin(page.toASCIIString(), WEB_SCHEMES) != scope.configuration.optString("site")) return null
+        if (requiresPasskey) {
+            val endpoint = expected ?: return null
+            val routes = scope.configuration.optJSONArray("guarded") ?: return null
+            if ((0 until routes.length()).none { index ->
+                val route = routes.optJSONObject(index)
+                route != null && route.optString("method") == endpoint.method && route.optString("url") == endpoint.uri.toASCIIString() &&
+                    route.optString("action") == "form.submit"
+            }) return null
+        }
+        lateinit var fence: OwnedWriteFence
+        lateinit var deadline: Runnable
+        fun current() = ownedWrite === fence && driveScope === scope && mode == "drive" &&
+            epoch == revision && acknowledged == revision && port != null
+        fun evaluate(): CompletableFuture<Boolean> {
+            val result = CompletableFuture<Boolean>()
+            val timeout = Runnable { result.complete(false) }
+            handler.postDelayed(timeout, 600)
+            result.whenComplete { _, _ -> handler.removeCallbacks(timeout) }
+            try {
+                val site = scope.configuration.getString("site")
+                scope.evaluate(site, site, "form.submit").accept({ value ->
+                    result.complete(current() && value in setOf(Decision.ALLOW, Decision.ASK_EVERY_TIME, Decision.SESSION_ONLY))
+                }, { result.complete(false) })
+            } catch (_: RuntimeException) { result.complete(false) }
+            return result
+        }
+        fence = OwnedWriteFence(page, mayOwnWorker, ::current, ::evaluate, {
+            handler.removeCallbacks(deadline)
+            if (ownedWrite === fence) ownedWrite = null
+        }, expected, requiresPasskey)
+        deadline = Runnable { fence.cancel() }
+        ownedWrite = fence
+        handler.postDelayed(deadline, 140_000)
+        return fence
+    }
 
     internal fun watchPaymentGateways(hosts: Set<String>, sink: AuditChannel = initialAudit): GeckoResult<Unit> {
         check(paymentOnly)
@@ -170,6 +227,7 @@ internal class NetworkGuard private constructor(
         auditChannel: AuditChannel = audit,
     ): GeckoResult<Unit> {
         uiThread()
+        ownedWrite?.cancel()
         val old = pending
         val oldDocument = documentAudit
         documentAudit = null
@@ -180,14 +238,26 @@ internal class NetworkGuard private constructor(
         audit = auditChannel
         auditChannels[audit.route] = audit
         epoch += 1
-        configuration = data.put("type", "configure").put("mode", mode).put("epoch", epoch.toString())
+        val revision = epoch
+        configuration = data.put("type", "configure").put("mode", mode).put("epoch", revision.toString())
             .put("auditRoute", audit.route)
+        val preference = workerFetch.configure(mode == "drive" && data.opt("ownedWrites") == true)
         scheduleNativeAudits()
         handler.removeCallbacks(timeout)
         handler.postDelayed(timeout, CONFIGURATION_MS)
         old?.completeExceptionally(IllegalStateException("Guard configuration replaced"))
         oldDocument?.completeExceptionally(IllegalStateException("Guard document changed"))
-        sendConfiguration()
+        if (pending === result) sendConfiguration()
+        preference.whenComplete { _, error ->
+            if (pending !== result || epoch != revision) return@whenComplete
+            if (error != null) {
+                failPending("Could not configure worker channel provenance", error)
+                onGuardFailure?.invoke()
+            } else {
+                workerFetchReady = revision
+                port?.let { activateConfiguration(it, revision.toString()) }
+            }
+        }
         return result
     }
 
@@ -211,7 +281,12 @@ internal class NetworkGuard private constructor(
                 registered = true
                 sendConfiguration()
             }
-            "prepared" -> activateConfiguration(candidate, raw.string("epoch") ?: return)
+            "prepared" -> {
+                val revision = raw.string("epoch") ?: return
+                if (!registered || revision != epoch.toString() || pending == null) return
+                prepared = epoch
+                activateConfiguration(candidate, revision)
+            }
             "configured" -> {
                 if (!registered || activated != epoch || raw.opt("epoch") != epoch.toString()) return
                 val result = pending ?: return
@@ -234,6 +309,7 @@ internal class NetworkGuard private constructor(
 
     override fun onDisconnect(candidate: WebExtension.Port) {
         if (candidate !== port) return
+        ownedWrite?.cancel()
         port = null
         registered = false
         acknowledged = 0L
@@ -254,10 +330,52 @@ internal class NetworkGuard private constructor(
         val route = raw.string("auditRoute") ?: return null
         if (!REQUEST_ID.matches(id) || !REQUEST_ID.matches(revision)) return null
         val current = acknowledged == epoch && revision == epoch.toString() && route == audit.route
+        if (current && mode == "drive" && raw.opt("type") == "hold-owned") {
+            val result = GeckoResult<Any>()
+            fun finish(allowed: Boolean) = result.complete(GeckoBundle(3).apply {
+                putString("id", id); putString("epoch", revision)
+                putString("decision", if (allowed) Decision.ALLOW.wireName else Decision.BLOCKED.wireName)
+            })
+            val fence = ownedWrite
+            val browserId = raw.string("browserRequestId")
+            val method = raw.string("method")
+            val address = raw.string("url")?.let { runCatching { URI(it) }.getOrNull() }
+            val rawTab = (raw.opt("tab") as? Number)?.toDouble()
+            val tab = rawTab?.toInt()
+            val source = if (tab == -1) "no-tab" else "tab"
+            if (browserId == null || method == null || address == null || tab == null ||
+                tab < -1 || tab.toDouble() != rawTab || raw.string("action") != "form.submit" ||
+                raw.string("source") != source
+            ) {
+                finish(false)
+                return result
+            }
+            val observer = driveScope?.observeOwnedHold?.takeIf { method in OWNED_HOLD_METHODS }
+            fun observe(stage: String) {
+                if (observer != null) runCatching { observer(method, source, stage) }
+            }
+            observe("arrived")
+            val vote = fence?.observe(OwnedWriteFence.Request(browserId, method, address, tab), id)
+                ?: CompletableFuture.completedFuture(false)
+            if (!vote.isDone) observe("held")
+            vote.whenComplete { allowed, error ->
+                val release = error == null && allowed == true
+                finish(release)
+                observe(if (release) "vote-allow" else "vote-deny")
+            }
+            return result
+        }
         val phase = raw.auditPhase()
         if (phase != null) {
             if (phase == NetworkAuditPhase.PRE_RELEASE) {
                 if (!current) return null
+                if (raw.string("reason") == "owned-write") {
+                    val fence = ownedWrite?.takeIf { it.mayAudit(id) } ?: return null
+                    return record(raw, revision, id, phase, audit) { fence.mayAudit(id) }?.map { reply ->
+                        fence.auditCompleted(id, (reply as? GeckoBundle)?.getBoolean("audited") == true)
+                        reply
+                    }
+                }
                 if (raw.string("reason") == OWNER_PAYMENT_GATEWAY) {
                     val rawTab = (raw.opt("paymentTabId") as? Number)?.toDouble() ?: return null
                     val tab = rawTab.toInt()
@@ -290,7 +408,9 @@ internal class NetworkGuard private constructor(
     }
 
     private fun activateConfiguration(candidate: WebExtension.Port, revision: String) {
-        if (candidate !== port || !registered || pending == null || activated == epoch) return
+        if (candidate !== port || !registered || pending == null || activated == epoch ||
+            prepared != epoch || workerFetchReady != epoch || revision != epoch.toString()
+        ) return
         // Configuration replacement and the durable checkpoint run on the same main thread.
         // Only the current prepared configuration may claim ownership for a later restart.
         try {
@@ -332,11 +452,14 @@ internal class NetworkGuard private constructor(
             .put("tabId", paymentOwnerTabId ?: -1))
     }
 
-    private fun failPending(message: String) {
+    private fun failPending(message: String, cause: Throwable? = null) {
         handler.removeCallbacks(timeout)
         val result = pending
         pending = null
-        result?.completeExceptionally(IllegalStateException(message))
+        mode = "stopped"
+        driveScope = null
+        workerFetch.configure(false)
+        result?.completeExceptionally(IllegalStateException(message, cause))
     }
 
     private fun record(
@@ -441,7 +564,29 @@ internal class NetworkGuard private constructor(
         private val REASON = Regex("[a-z-]{1,32}")
         private val WEB_SCHEMES = setOf("http", "https")
         private val AUDIT_SCHEMES = WEB_SCHEMES + setOf("ws", "wss")
+        private val OWNED_HOLD_METHODS = setOf("GET", "POST", "PUT", "PATCH", "DELETE")
         private val owners = WeakHashMap<GeckoRuntime, GeckoResult<NetworkGuard>>()
+        private val readyOwners = WeakHashMap<GeckoRuntime, NetworkGuard>()
+
+        internal fun ownedWrites(
+            runtime: GeckoRuntime, page: URI, mayOwnWorker: Boolean, expected: RequestEndpoint? = null,
+            requiresPasskey: Boolean = false,
+        ): OwnedWriteFence? {
+            uiThread()
+            return readyOwners[runtime]?.reserveOwnedWrite(page, mayOwnWorker, expected, requiresPasskey)
+        }
+
+        internal fun fullOwner(context: Context, runtime: GeckoRuntime, audit: AuditChannel): GeckoResult<NetworkGuard> {
+            uiThread()
+            val existing = owners[runtime]
+            return (existing ?: install(context, runtime, audit, "lemma-drive-delivery.sqlite")).map { installed ->
+                checkNotNull(installed).also {
+                    check(!it.paymentOnly && it.mode == "stopped" && it.onGuardFailure == null) {
+                        "Drive needs an idle dedicated guarded runtime"
+                    }
+                }
+            }
+        }
         // Also recognized by the WebExtension's standalone lookup guard.
         private val PAYMENT_GATEWAYS = setOf(
             "razorpay.com", "payu.in", "payu.com", "cashfree.com", "juspay.in", "juspay.com",
@@ -485,6 +630,7 @@ internal class NetworkGuard private constructor(
             val fail = GeckoResult.Consumer<Throwable> { error ->
                 main.post {
                     owners.remove(runtime)
+                    readyOwners.remove(runtime)
                     result.completeExceptionally(error ?: IllegalStateException("Guard installation failed"))
                 }
             }
@@ -503,6 +649,7 @@ internal class NetworkGuard private constructor(
                         extension.setMessageDelegate(guard, NATIVE_APP)
                         stopped.accept({
                             guard.scheduleNativeAudits()
+                            readyOwners[runtime] = guard
                             result.complete(guard)
                         }, { error ->
                             main.post {
@@ -562,6 +709,28 @@ internal class NetworkGuard private constructor(
             }
         }
     }
+}
+
+@Suppress("UnsafeOptInUsageError")
+private fun geckoWorkerFetchPreference(): WorkerFetchPreference {
+    // Gecko 145's parent Fetch IPC drops the service-worker bypass flag. The
+    // older worker fetch path carries it on the HTTP channel for the proof.
+    val name = "dom.workers.pFetch.enabled"
+    return WorkerFetchPreference(
+        read = {
+            GeckoPreferenceController.getGeckoPref(name).asFuture().thenApply { pref ->
+                WorkerFetchPreference.Value(checkNotNull(pref?.defaultValue as? Boolean), pref?.userValue as? Boolean)
+            }
+        },
+        writeDefault = { value ->
+            GeckoPreferenceController.setGeckoPref(name, value, GeckoPreferenceController.PREF_BRANCH_DEFAULT)
+                .asFuture().thenApply { Unit }
+        },
+    )
+}
+
+private fun <T> GeckoResult<T>.asFuture(): CompletableFuture<T?> = CompletableFuture<T?>().also { result ->
+    accept({ result.complete(it) }, { result.completeExceptionally(it ?: IllegalStateException("Gecko preference failed")) })
 }
 
 private fun JSONObject.string(key: String): String? = opt(key) as? String

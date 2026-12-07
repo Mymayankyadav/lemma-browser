@@ -7,6 +7,7 @@ const lemmaPageInput = (() => {
   const EDITOR_PROOF_MS = 1_500;
   const EDITOR_NONCE = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
   const EMBEDDED_SURFACE = 'iframe,frame,object,embed';
+  const RELEASE_EVENTS = ['pointerup', 'touchend', 'mouseup', 'click', 'auxclick', 'dblclick'];
   const lifecycleElements = new WeakMap();
   const disconnectActions = new WeakMap();
   let preparation;
@@ -16,6 +17,11 @@ const lemmaPageInput = (() => {
     if (!active || active.effect) return;
     active.beforeInput?.preventDefault();
     active.textInput?.preventDefault();
+  }
+
+  function revokeGesture(active) {
+    cancelNativeEdit(active);
+    active.gestureRevoked = true;
   }
 
   function clear() {
@@ -237,10 +243,7 @@ const lemmaPageInput = (() => {
     const docs = [document];
     for (const frame of active.item.frames) docs.push(frame.contentDocument);
     if (!document.lemmaInputBoundary || docs.some(doc => !doc)) return false;
-    const reject = () => {
-      cancelNativeEdit(active);
-      active.gestureRevoked = true;
-    };
+    const reject = () => revokeGesture(active);
     // Embedded documents get their own event path. Only the verified route may
     // receive input while the gesture is armed, including during frame creation.
     const removeGuards = [];
@@ -266,13 +269,23 @@ const lemmaPageInput = (() => {
     }
     active.documents = docs;
     active.stopWatchingDocuments = stopWatchingDocuments;
-    const clearBoundary = document.lemmaInputBoundary.arm((path, doc) => {
+    const clearBoundary = document.lemmaInputBoundary.arm((path, doc, eventType) => {
       if (active.gestureRevoked || doc !== owner) return false;
       const item = map.currentTarget(active.options.ref, active.options.snapshot);
       if (item?.node !== active.item.node) return false;
       const view = map.viewport();
       const rect = map.viewportRect(item.node, item.frames, view);
       if (!rect || rect.some((value, index) => value !== proof.rect[index]) || !validHit(item, rect, view)) return false;
+      if (['pointerup', 'touchend', 'mouseup'].includes(eventType)) {
+        // Recheck after page DOWN handlers, in trusted capture before release
+        // reaches any page listener. Do this before checkbox/radio pre-activation
+        // at click, which intentionally changes the checked-state fingerprint.
+        // A native select picker can already cover its underlying caption at
+        // release. Reuse the private, picker-aware fingerprint used by the
+        // native choice confirmation; public maps still reject that backdrop.
+        const fresh = inspect(item, active.options, { confirmChoice: active.options.action === 'select' });
+        if (!embeddedCaptureReady(active) || !fresh?.description.eligible || fresh.proof !== active.proof) return false;
+      }
       for (const member of path) {
         if (member === item.node) return true;
         if (member.nodeType === Node.ELEMENT_NODE && member.matches(
@@ -283,10 +296,14 @@ const lemmaPageInput = (() => {
     }, reject, active.options.action === 'type' ? (event, path, doc) => checkEdit(active, event, path, owner, doc) : null);
     const deadline = setTimeout(() => {
       reject();
-      active.disarm();
+      // An Android release can already be queued. Keep the chrome fence
+      // rejecting it until the host clears this ticket or the actor retires.
+      if (!active.releaseNativeFence) active.disarm();
     }, 3_000);
     active.disarm = () => {
       clearTimeout(deadline);
+      try { active.releaseNativeFence?.(); } catch { /* The chrome window may have retired. */ }
+      active.releaseNativeFence = null;
       clearBoundary();
       restoreFrames();
       if (active.lease) {
@@ -295,6 +312,16 @@ const lemmaPageInput = (() => {
       }
     };
     return true;
+  }
+
+  function armNativeInput(active) {
+    const arm = Object.getOwnPropertyDescriptor(globalThis, 'lemmaNativeInputFence')?.value;
+    if (typeof arm !== 'function' || !active.documents) return false;
+    active.releaseNativeFence?.();
+    active.releaseNativeFence = arm([...active.item.frames, active.item.node], active.documents, eventType =>
+      preparation === active && !active.gestureRevoked && embeddedCaptureReady(active) &&
+        (!RELEASE_EVENTS.includes(eventType) || active.pointer !== null), () => revokeGesture(active));
+    return typeof active.releaseNativeFence === 'function';
   }
 
   async function fenceEmbeddedInput(ticket) {
@@ -714,6 +741,13 @@ const lemmaPageInput = (() => {
           active.initialEditor = editorSelection(node);
           watchEditor(active, notify);
         }
+      }
+      if (operation === 'input-hit' && !fresh.description.already && typeof exportFunction === 'function') {
+        if (!armNativeInput(active)) {
+          revokeGesture(active);
+          return null;
+        }
+        fresh.description.durableCapture = true;
       }
       if (Number.isFinite(active.focusedAt)) {
         if (active.editorRevoked || !editorFocused(active)) return null;

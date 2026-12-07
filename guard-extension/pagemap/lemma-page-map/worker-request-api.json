@@ -1,0 +1,24 @@
+[
+  {
+    "namespace": "lemmaWorkerRequest",
+    "functions": [
+      {
+        "name": "contentType",
+        "type": "function",
+        "async": true,
+        "parameters": [{ "name": "requestId", "type": "string" }]
+      },
+      {
+        "name": "prove",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          { "name": "requestId", "type": "string" },
+          { "name": "tabId", "type": "integer" },
+          { "name": "page", "type": "string" },
+          { "name": "controller", "type": "string" }
+        ]
+      }
+    ]
+  }
+]

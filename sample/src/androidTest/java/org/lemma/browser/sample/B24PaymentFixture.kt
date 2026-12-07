@@ -4,6 +4,7 @@ package org.lemma.browser.sample
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
+import android.graphics.Color
 import android.graphics.Matrix
 import android.os.SystemClock
 import android.view.InputDevice
@@ -15,6 +16,7 @@ import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.DriveRulePolicy
@@ -37,6 +39,8 @@ import org.mozilla.geckoview.WebExtension
 
 internal object B24PaymentFixture {
     enum class GatewayEntry { OPEN_TAB, NAVIGATE, OWNER_TAP }
+
+    private const val HOSTED_OPTION_Y = 115f
 
     @JvmStatic
     fun run(activity: MainActivity, instrumentation: Instrumentation) {
@@ -208,10 +212,15 @@ internal object B24PaymentFixture {
             check(networkEvents.filter { it.reason == "owner-payment-gateway" }.all {
                 it.initiator == null && it.destination == null && it.method == null
             })
+            // The stylesheet moves the colored option to the tap point. Its request audit precedes paint.
+            until("the hosted payment option is painted at the tap point", detail) {
+                hostedOptionPainted(instrumentation, checkout.view)
+            }
             check(launches.isEmpty())
-            // The stylesheet moves the option to this point. Both it and the document must load.
-            tapCheckout(instrumentation, checkout.view, 115f)
-            val chooser = checkNotNull(launches.poll(8, TimeUnit.SECONDS)) { "Hosted checkout did not open the chooser" }
+            tapCheckout(instrumentation, checkout.view, HOSTED_OPTION_Y)
+            val chooser = checkNotNull(launches.poll(8, TimeUnit.SECONDS)) {
+                "Hosted checkout did not open the chooser. ${detail()}"
+            }
             @Suppress("DEPRECATION")
             val target = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
             check(target?.data?.scheme == "upi" && target.data?.getQueryParameter("pa") == "gateway@fixture.invalid")
@@ -239,13 +248,36 @@ internal object B24PaymentFixture {
         }
     }
 
+    private fun hostedOptionPainted(instrumentation: Instrumentation, chrome: View): Boolean {
+        val painted = instrumentation.onUi {
+            val gecko = checkNotNull(findGeckoView(chrome))
+            if (!gecko.isShown || !gecko.hasWindowFocus()) return@onUi null
+            val (pixelX, pixelY) = gecko.checkoutPoint(HOSTED_OPTION_Y)
+            val x = pixelX.toInt()
+            val y = pixelY.toInt()
+            CompletableFuture<Boolean>().also { result ->
+                gecko.capturePixels().accept({ frame ->
+                    val match = try {
+                        frame != null && x in 0 until frame.width && y in 0 until frame.height &&
+                            frame.getPixel(x, y) == Color.rgb(0, 85, 170)
+                    } finally {
+                        frame?.recycle()
+                    }
+                    result.complete(match)
+                }, { result.complete(false) })
+            }
+        } ?: return false
+        return try {
+            painted.get(1, TimeUnit.SECONDS)
+        } catch (_: TimeoutException) {
+            false
+        }
+    }
+
     private fun tapCheckout(instrumentation: Instrumentation, chrome: View, y: Float) {
         val screen = instrumentation.onUi {
-            val gecko = checkNotNull(chrome.find { it is GeckoView }) as GeckoView
-            val point = floatArrayOf(75f, y)
-            val matrix = Matrix()
-            checkNotNull(gecko.session).getClientToSurfaceMatrix(matrix)
-            matrix.mapPoints(point)
+            val gecko = checkNotNull(findGeckoView(chrome))
+            val point = gecko.checkoutPoint(y)
             val position = IntArray(2).also(gecko::getLocationOnScreen)
             point[0] += position[0]
             point[1] += position[1]
@@ -261,6 +293,12 @@ internal object B24PaymentFixture {
                 event.recycle()
             }
         }
+    }
+
+    private fun GeckoView.checkoutPoint(y: Float) = floatArrayOf(75f, y).also { point ->
+        val matrix = Matrix()
+        checkNotNull(session).getClientToSurfaceMatrix(matrix)
+        matrix.mapPoints(point)
     }
 
     private fun until(label: String, detail: () -> String = { "" }, test: () -> Boolean) {

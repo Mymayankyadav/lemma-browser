@@ -53,6 +53,8 @@ internal object Bf2DriveFixture {
         val sourcePostCheckStarted = CompletableFuture<Unit>()
         val sourcePostCheck = CompletableFuture<Boolean>()
         val proofs = DriveRuntimeFixture.ProofTrace()
+        val pointerMutation = UUID.randomUUID()
+        val initialPage = URI("$inputPage?pointer-mutation=$pointerMutation")
         var lastOutcomes = emptyList<StepOutcome>()
         instrumentation.onUi {
             view = DriveGeckoView(activity)
@@ -109,7 +111,7 @@ internal object Bf2DriveFixture {
             chrome.setBrowserView(view)
             chrome.setToolbar(toolbar)
             activity.setContentView(chrome)
-            browser.openOwnerPage(inputPage)
+            browser.openOwnerPage(initialPage)
         }
         try {
             await("drive fixture page") {
@@ -146,6 +148,18 @@ internal object Bf2DriveFixture {
 
             fun ref(page: JSONObject, name: String) = ElementRef(page.getString("id"), target(page, name).getString("ref"))
 
+            fun auditFixtureRequest(run: UUID, operation: String, method: String = "GET"): String {
+                val connection = URI("$ROOT/bf2-approval/$operation?run=$run").toURL().openConnection() as HttpURLConnection
+                connection.requestMethod = method
+                connection.connectTimeout = 5_000
+                connection.readTimeout = 5_000
+                return try {
+                    connection.inputStream.bufferedReader().use { it.readText() }
+                } finally {
+                    connection.disconnect()
+                }
+            }
+
             val first = snapshot()
             val redacted = instrumentation.onUi {
                 browser.read(PageRead(PageScope.VIEWPORT, screenshot = true))
@@ -163,11 +177,27 @@ internal object Bf2DriveFixture {
                 }
             }
             check(!first.toString().contains("OnlyFixtureKnows"))
+            // Exceed pinned Gecko's 500 ms context-menu delay without blocking the Android/APZ loop.
+            instrumentation.onUi { proofs.delayNextHit(700L) }
             applied(DriveStep.Click(ref(first, "Activate result")))
+            check(instrumentation.onUi { proofs.delayedHits } == 1)
+            check(target(snapshot(), "Observed 1/0/0/0/0 ·", text = true).getString("role") == "text")
+            instrumentation.onUi { proofs.delayNextPressed(700L) }
+            applied(DriveStep.Click(ref(snapshot(), "Activate result")))
+            check(instrumentation.onUi { proofs.delayedPresses } == 0) {
+                "The trusted tap waited for a post-DOWN extension reply"
+            }
+            check(target(snapshot(), "Observed 2/0/0/0/0 ·", text = true).getString("role") == "text")
             applied(DriveStep.Click(ref(snapshot(), "Activate framed control")))
             check(target(snapshot(), "Frame clicks 1", text = true).getString("role") == "text")
             check(perform(DriveStep.Click(ref(snapshot(), "Move after pointer down"))) == listOf(StepOutcome.FAILED))
             check(target(snapshot(), "Retarget hits 0", text = true).getString("role") == "text")
+            check(perform(DriveStep.Click(ref(snapshot(), "Change label on press"))) == listOf(StepOutcome.FAILED))
+            val afterMetadataChange = snapshot()
+            check(target(afterMetadataChange, "Changed fixed control").getString("role") == "button")
+            check(target(afterMetadataChange, "Metadata changed at fixed bounds · 0 wrong releases", text = true)
+                .getString("role") == "text")
+            check(auditFixtureRequest(pointerMutation, "observed").isEmpty())
             applied(DriveStep.Type(ref(snapshot(), "Shelf"), "Science"))
             check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Decline")) == listOf(StepOutcome.FAILED))
             check(target(snapshot(), "Edit declined by page", text = true).getString("role") == "text")
@@ -195,7 +225,7 @@ internal object Bf2DriveFixture {
             applied(DriveStep.Download(ref(snapshot(), "Download fixture")))
             check(downloaded.get(10, TimeUnit.SECONDS) == "lemma-drive-fixture\n")
             applied(DriveStep.Scroll(ScrollDirection.DOWN))
-            check(target(snapshot(), "Observed 1/1/1/1/1 · Science", text = true).getString("role") == "text")
+            check(target(snapshot(), "Observed 2/1/1/1/1 · Science", text = true).getString("role") == "text")
             applied(DriveStep.Scroll(ScrollDirection.UP))
             check(perform(DriveStep.Type(ref(snapshot(), "Sensitive field"), "Refused")) == listOf(StepOutcome.YOUR_TURN))
             check(instrumentation.onUi { runner.state.mode } == DriveMode.YOUR_TURN)
@@ -213,7 +243,7 @@ internal object Bf2DriveFixture {
             }
             check(instrumentation.onUi(runner::giveBack))
 
-            applied(DriveStep.Navigate(URI("$inputPage#details")))
+            applied(DriveStep.Navigate(URI("$initialPage#details")))
             applied(DriveStep.Back)
             applied(DriveStep.Forward)
             val beforeLeaving = ref(snapshot(), "Activate result")
@@ -290,6 +320,15 @@ internal object Bf2DriveFixture {
                 check(instrumentation.onUi(runner::giveBack))
             }
 
+            val pointerReset = UUID.randomUUID()
+            applied(DriveStep.Navigate(URI("$inputPage?pointer-reset=$pointerReset")))
+            check(perform(DriveStep.Click(ref(snapshot(), "Reset page on press"))) == listOf(StepOutcome.FAILED))
+            val reopened = snapshot()
+            check(reopened.getString("title") == "Drive pointer reset")
+            check(target(reopened, "Document reopened during press · 0 wrong releases", text = true)
+                .getString("role") == "text")
+            check(auditFixtureRequest(pointerReset, "observed").isEmpty())
+
             applied(DriveStep.Navigate(URI("$ROOT/bf2-origin.html")))
             fun auditedRead(): JSONObject = instrumentation.onUi {
                 DriveRuntimeFixture.auditedRead(browser) { audit.add(it) }
@@ -317,17 +356,6 @@ internal object Bf2DriveFixture {
             check(instrumentation.onUi(runner::giveBack))
 
             val auditRun = UUID.randomUUID()
-            fun auditFixtureRequest(run: UUID, operation: String, method: String = "GET"): String {
-                val connection = URI("$ROOT/bf2-approval/$operation?run=$run").toURL().openConnection() as HttpURLConnection
-                connection.requestMethod = method
-                connection.connectTimeout = 5_000
-                connection.readTimeout = 5_000
-                return try {
-                    connection.inputStream.bufferedReader().use { it.readText() }
-                } finally {
-                    connection.disconnect()
-                }
-            }
             check(auditFixtureRequest(auditRun, "hold-confirmation", "POST") == "holding")
             applied(DriveStep.Navigate(URI("$inputPage?audit-post-check=$auditRun")))
             applied(DriveStep.Click(ref(snapshot(), "Activate result")))

@@ -6,6 +6,9 @@ function installOwnedRequestHold(api) {
   const cancel = { cancel: true };
   const mask = '••••';
   const methods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+  const captureMethods = new Set(['POST', 'PUT', 'PATCH']);
+  const workerProofs = new Set(['proof-channel', 'proof-channel-context', 'proof-worker-flag', 'proof-document',
+    'proof-private-partition', 'proof-principal', 'proof-scope', 'proof-registration', 'proof-controller', 'proof-proved']);
   const holdTimeout = 140_000;
   const screenTimeout = 3_000;
   const receiptTimeout = 3_000;
@@ -44,10 +47,15 @@ function installOwnedRequestHold(api) {
     }
   }
 
+  function workerTrace(session, phase) {
+    if (session.workerProofTrace) post(session, { type: 'worker-proof', phase });
+  }
+
   function reject(request) {
     takePendingRelease(request);
     request.session.pending.delete(request);
     request.retired = true;
+    request.networkRelease?.(false);
     request.decide?.(cancel);
     request.followUp?.decide?.(cancel);
   }
@@ -76,11 +84,15 @@ function installOwnedRequestHold(api) {
 
   function matchClick(request) {
     const session = request.session;
-    if (session.clickTime === undefined) return;
+    if (session.clickTime === undefined) {
+      if (request.fields) workerTrace(session, 'waiting-for-click');
+      return;
+    }
     const beforeClick = request.time < session.clickTime || request.time === session.clickTime && !request.afterClick;
     if (beforeClick || session.request && session.request !== request) {
+      workerTrace(session, 'click-refused');
       reject(request);
-    } else if (request.decide && !session.request) {
+    } else if (request.decide && request.fields && !session.request) {
       session.request = request;
       void preview(request);
     }
@@ -101,7 +113,8 @@ function installOwnedRequestHold(api) {
     try {
       const screening = await Promise.race([
         api.tabs.sendMessage(session.tab, { type: 'lemma-mask-held', phase, token: session.token,
-          page: session.page, requestId: request.id, url: request.url, fields: request.screenFields }, { frameId: 0 }),
+          page: session.page, requestId: request.id, url: request.url, fields: request.screenFields,
+          ...(session.cooperative && { cooperative: true }), ...(request.worker && { worker: true }) }, { frameId: 0 }),
         new Promise(resolve => { timer = setTimeout(resolve, screenTimeout); }),
       ]);
       const { requestId, masks, sourceVisible, cropProof } = screening ?? {};
@@ -119,24 +132,28 @@ function installOwnedRequestHold(api) {
 
   async function preview(request) {
     const { session } = request;
+    workerTrace(session, 'preview-started');
     try {
       const url = new URL(request.url);
       const query = Array.from(url.searchParams, ([name, value]) => [name, value, 'form']);
       const fields = [...query, ...request.fields];
       if (url.search.length > 32_769 || fields.length > 40 || fields.some(([name, value]) => name.length > 160 || value.length > 512)) {
+        workerTrace(session, 'preview-refused');
         close(session);
         return;
       }
       request.screenFields = fields;
       const screening = await screen(request, 'preview');
       if (!screening || !stillHeld(request)) {
+        workerTrace(session, 'preview-refused');
         close(session);
         return;
       }
       const { masks, sourceVisible, cropProof } = screening;
       const masked = fields.map(([name, value, type], index) => {
         const [maskName, maskValue] = masks[index];
-        return maskName || maskValue ? [maskName ? mask : name, mask, type, true] : [name, value, type];
+        const valueType = type === 'text' ? 'form' : type;
+        return maskName || maskValue ? [maskName ? mask : name, mask, valueType, true] : [name, value, valueType];
       });
       request.containsCredentials = masked.some(field => field[3] === true);
       request.sourceVisible = sourceVisible;
@@ -144,32 +161,64 @@ function installOwnedRequestHold(api) {
       const queryFields = masked.slice(0, query.length);
       const queryRedacted = queryFields.some(field => field[3] === true);
       if (queryRedacted) url.search = '';
+      workerTrace(session, 'preview-ready');
       post(session, { type: 'held', requestId: request.id, url: queryRedacted ? url.href : request.url,
-        method: request.method, fields: masked.slice(query.length), sourceVisible, cropProof, ...(queryRedacted && { queryFields }) });
+        method: request.method, ...(session.cooperative && { tab: request.tab, worker: request.worker }), fields: masked.slice(query.length),
+        sourceVisible, cropProof, ...(queryRedacted && { queryFields }) });
     } catch {
+      workerTrace(session, 'preview-refused');
       close(session);
     }
+  }
+
+  async function checkReleaseScreen(request, phase, sourceVisible) {
+    const screening = await screen(request, phase);
+    if (!screening || screening.cropProof !== request.cropProof || screening.masks.some(([name, value]) => name || value) ||
+        sourceVisible !== undefined && screening.sourceVisible !== sourceVisible ||
+        request.worker && !await ownsWorker(request.session, request.id)) return null;
+    return stillHeld(request) && Date.now() < screening.expiresAt ? screening : null;
   }
 
   async function release(request, confirmRelease) {
     const { session } = request;
     request.releaseChecking = true;
     try {
-      const screening = await screen(request, 'release');
+      const screening = await checkReleaseScreen(request, 'release');
       if (session.retiring) return;
-      if (!screening || screening.cropProof !== request.cropProof || Date.now() >= screening.expiresAt || !stillHeld(request) ||
-          screening.masks.some(([name, value]) => name || value)) {
-        close(session);
-        return;
+      if (!screening) { close(session); return; }
+      const sourceVisible = request.sourceVisible && screening.sourceVisible;
+      if (!session.form && request.method === 'GET' && !sourceVisible) { close(session); return; }
+      const report = { type: 'release-screened', requestId: request.id, sourceVisible, cropProof: screening.cropProof };
+      let expiresAt = screening.expiresAt;
+      if (session.cooperative) {
+        let timer;
+        const networkDecision = new Promise(resolve => {
+          request.networkRelease = resolve;
+          timer = setTimeout(() => resolve(false), expiresAt - Date.now());
+        });
+        post(session, report);
+        const approved = await networkDecision;
+        clearTimeout(timer);
+        request.networkRelease = null;
+        if (session.retiring) return;
+        if (approved !== true || !stillHeld(request) || Date.now() >= expiresAt) { close(session); return; }
+        // B13 must durably audit the vote before the final document and worker checks.
+        const finalScreen = await checkReleaseScreen(request, 'final-release', screening.sourceVisible);
+        if (session.retiring) return;
+        if (!finalScreen) { close(session); return; }
+        expiresAt = Math.min(expiresAt, finalScreen.expiresAt);
       }
+      if (!stillHeld(request) || Date.now() >= expiresAt) { close(session); return; }
       if (confirmRelease) {
         const reportedAt = performance.now();
-        const timer = setTimeout(() => close(session), screening.expiresAt - Date.now());
-        request.pendingRelease = { expiresAt: screening.expiresAt, reportedAt, timer };
+        const timer = setTimeout(() => close(session), expiresAt - Date.now());
+        request.pendingRelease = { expiresAt, reportedAt, timer };
+        // A cooperative vote alone never requests or spends a passkey grant.
+        post(session, session.cooperative ? { ...report, type: 'release-final-screened' } : report);
+      } else {
+        if (!session.cooperative) post(session, report);
+        unblock(request, expiresAt);
       }
-      post(session, { type: 'release-screened', requestId: request.id,
-        sourceVisible: request.sourceVisible && screening.sourceVisible, cropProof: screening.cropProof });
-      if (!confirmRelease) unblock(request, screening.expiresAt);
     } catch {
       if (!session.retiring) close(session);
     }
@@ -189,20 +238,21 @@ function installOwnedRequestHold(api) {
     if (!pending) return;
     // Counting from the screening report also covers time the grant spent in transit.
     if (grant.allow !== true || !Number.isSafeInteger(grant.expiresAtMs) ||
-        !Number.isSafeInteger(grant.remainingMs) || grant.remainingMs <= 0 || grant.remainingMs > 60_000 ||
-        performance.now() - pending.reportedAt >= grant.remainingMs) {
+        !Number.isSafeInteger(grant.remainingMs) || grant.remainingMs <= 0 || grant.remainingMs > 60_000) {
       close(request.session);
       return;
     }
-    unblock(request, Math.min(pending.expiresAt, grant.expiresAtMs));
+    unblock(request, Math.min(pending.expiresAt, grant.expiresAtMs), pending.reportedAt + grant.remainingMs);
   }
 
-  function unblock(request, expiresAt) {
+  function unblock(request, expiresAt, monotonicDeadline) {
     const { session } = request;
-    if (!stillHeld(request) || Date.now() >= expiresAt) {
+    if (!stillHeld(request) || Date.now() >= expiresAt ||
+        monotonicDeadline !== undefined && performance.now() >= monotonicDeadline) {
       close(session);
       return;
     }
+    if (request.early && monotonicDeadline !== undefined) request.releaseDeadline = { expiresAt, monotonicDeadline };
     request.released = true;
     request.decide({ cancel: false });
     clearScreening(session);
@@ -234,6 +284,7 @@ function installOwnedRequestHold(api) {
           message.token === session.token && Number.isFinite(time) && time >= session.dispatchedAt - 2 &&
           time <= Date.now() + 2 && Date.now() - time < 5_000) {
         session.clickTime = time;
+        workerTrace(session, 'click-observed');
         for (const request of session.pending) matchClick(request);
       }
       return undefined;
@@ -244,7 +295,8 @@ function installOwnedRequestHold(api) {
     const port = api.runtime.connectNative('lemma.request_hold');
     return new Promise(arm => {
       const session = { tab, port, arm, page: sender.url, token: message.token,
-        source: new URL(sender.url).origin, request: null, pending: new Set(), expiresAt: Date.now() + holdTimeout };
+        source: new URL(sender.url).origin, controller: message.controller, request: null, pending: new Set(),
+        expiresAt: Date.now() + holdTimeout };
       sessions.set(tab, session);
       session.timer = setTimeout(() => close(session), holdTimeout);
       port.onDisconnect.addListener(() => close(session, false));
@@ -260,6 +312,11 @@ function installOwnedRequestHold(api) {
           session.endpoint = new URL(reply.endpoint);
           session.method = reply.method;
           session.form = reply.form === true;
+          session.captureLiveWrite = !session.form && reply.captureLiveWrite === true;
+          session.cooperative = reply.cooperative === true && (!session.form || session.method === 'POST');
+          session.worker = session.captureLiveWrite && reply.worker === true &&
+            originOf(session.controller) === session.source;
+          session.workerProofTrace = reply.workerProofTrace === true;
           arm(true);
         } else if (reply?.type === 'dispatch' && session.endpoint && !session.dispatchedAt) {
           session.dispatchedAt = Date.now();
@@ -272,8 +329,11 @@ function installOwnedRequestHold(api) {
           void refreshApproval(request, reply.check);
         } else if (reply?.type === 'decision' && session.request?.decide && reply.requestId === session.request.id) {
           const request = session.request;
-          if (reply.allow !== true || request.containsCredentials !== false) close(session);
+          const signedRoute = session.cooperative && (session.form || session.method === 'DELETE');
+          if (reply.allow !== true || request.containsCredentials !== false || signedRoute && reply.confirmRelease !== true) close(session);
           else if (!request.releaseChecking && !request.released) void release(request, reply.confirmRelease === true);
+        } else if (reply?.type === 'network-release' && session.cooperative && session.request?.id === reply.requestId) {
+          session.request.networkRelease?.(reply.allow === true);
         } else if (reply?.type === 'release-authorized' && session.request && reply.requestId === session.request.id &&
             reply.token === session.token) {
           acceptReleaseGrant(session.request, reply);
@@ -288,7 +348,7 @@ function installOwnedRequestHold(api) {
     });
   });
 
-  function bodyFields(body, nativeForm) {
+  function bodyPreview(body, nativeForm, allowText) {
     if (!body || body.error) return null;
     if (body.formData) {
       // Gecko decodes canonical HTML form serialization. Its parsed formData is
@@ -299,10 +359,9 @@ function installOwnedRequestHold(api) {
         if (!Array.isArray(values) || values.some(value => typeof value !== 'string') || fields.length + values.length > 40) return null;
         for (const value of values) fields.push([name, value, 'form']);
       }
-      return fields;
+      return { 'application/x-www-form-urlencoded': fields };
     }
     if (!Array.isArray(body.raw) || body.raw.some(part => part.truncated || part.file)) return null;
-    if (body.raw.length === 0) return [];
     const buffers = body.raw.map(part => part.bytes);
     const length = buffers.reduce((bytes, part) => bytes + (part?.byteLength ?? 0), 0);
     if (length > 32_768 || buffers.some(part => !(part instanceof ArrayBuffer))) return null;
@@ -312,55 +371,125 @@ function installOwnedRequestHold(api) {
       bytes.set(new Uint8Array(part), offset);
       offset += part.byteLength;
     }
-    try {
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-      if (!text) return [];
-      const payload = JSON.parse(text);
-      // Canonical flat JSON provides unambiguous fields and excludes duplicate keys.
-      if (!payload || Array.isArray(payload) || typeof payload !== 'object' || JSON.stringify(payload) !== text) return null;
-      const fields = Object.entries(payload);
-      if (fields.length > 40 || fields.some(([, value]) => value !== null && !['string', 'number', 'boolean'].includes(typeof value))) return null;
-      return fields.map(([name, value]) => [name, JSON.stringify(value), value === null ? 'null' : typeof value]);
-    } catch {
-      return null;
+    let text;
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return null; }
+    const previews = {};
+    if (allowText && text.length <= 512) previews['text/plain'] = [['Request body', text, 'text']];
+    if (!text) previews['application/json'] = [];
+    else {
+      try {
+        const payload = JSON.parse(text);
+        // Canonical flat JSON provides unambiguous fields and excludes duplicate keys.
+        if (payload && !Array.isArray(payload) && typeof payload === 'object' && JSON.stringify(payload) === text) {
+          const entries = Object.entries(payload);
+          if (entries.length <= 40 && entries.every(([, value]) => value === null || ['string', 'number', 'boolean'].includes(typeof value))) {
+            previews['application/json'] = entries.map(([name, value]) => [name, JSON.stringify(value), value === null ? 'null' : typeof value]);
+          }
+        }
+      } catch { /* A supported text body can still be previewed under its declared encoding. */ }
     }
+    for (const [encoding, fields] of Object.entries(previews)) {
+      if (fields.some(([name, value]) => name.length > 160 || value.length > 512)) delete previews[encoding];
+    }
+    return Object.keys(previews).length ? previews : null;
+  }
+
+  function originOf(address) {
+    try { return new URL(address).origin; } catch { return null; }
+  }
+
+  async function ownsWorker(session, id) {
+    if (!session.worker) return false;
+    workerTrace(session, 'proof-started');
+    let proof;
+    try {
+      proof = await api.lemmaWorkerRequest.prove(id, session.tab, session.page, session.controller);
+    } catch { /* The experiment may be unavailable for this request. */ }
+    workerTrace(session, workerProofs.has(proof) ? proof : 'proof-unavailable');
+    return proof === 'proof-proved';
   }
 
   function before(details) {
     const pending = candidates.get(details.requestId);
     if (pending) return beforeFollowUp(pending, details);
     const session = sessions.get(details.tabId);
-    if (!session) {
-      if (details.tabId >= 0) return undefined;
-      const source = details.originUrl ?? details.documentUrl;
-      return source && [...sessions.values()].some(active => new URL(source).origin === active.source) ? cancel : undefined;
+    if (session) return capture(session, details, false);
+    if (details.tabId !== -1) return undefined;
+    const source = originOf(details.originUrl ?? details.documentUrl);
+    const possibleOwners = [...sessions.values()].filter(active => active.source === source);
+    if (!possibleOwners.length) return undefined;
+    const [owner] = possibleOwners;
+    if (possibleOwners.length === 1 && captureMethods.has(details.method)) workerTrace(owner, 'candidate-observed');
+    if (possibleOwners.length !== 1 || !owner.dispatchedAt || !owner.worker || details.type !== 'xmlhttprequest' ||
+        !captureMethods.has(details.method) || ![-1, 0].includes(details.frameId)) {
+      if (possibleOwners.length === 1 && captureMethods.has(details.method)) workerTrace(owner, 'candidate-ineligible');
+      return cancel;
     }
-    if (!session.dispatchedAt || session.request || session.pending.size >= 8 || details.frameId !== 0 ||
-        !Number.isFinite(details.timeStamp) || details.timeStamp < session.dispatchedAt ||
-        session.clickTime !== undefined && details.timeStamp < session.clickTime ||
-        !['main_frame', 'xmlhttprequest'].includes(details.type)) return cancel;
-    const url = new URL(details.url);
-    const source = details.originUrl ?? details.documentUrl;
-    if (!source || new URL(source).origin !== session.source || url.origin !== session.endpoint.origin) return cancel;
-    const method = details.method;
-    if (method !== session.method || url.pathname !== session.endpoint.pathname ||
-        method !== 'GET' && url.search !== session.endpoint.search ||
-        (session.form ? details.type !== 'main_frame' : !methods.has(method) || details.type !== 'xmlhttprequest')) return cancel;
+    const afterClick = owner.clickTime !== undefined;
+    return ownsWorker(owner, details.requestId).then(owned => owned ? capture(owner, details, true, afterClick) : cancel);
+  }
 
-    const fields = method === 'GET' ? [] : bodyFields(details.requestBody, session.form);
-    if (!fields || fields.some(([name, value]) => name.length > 160 || value.length > 512)) return cancel;
-    const encoding = method === 'GET' ? null : details.requestBody.formData
-      ? 'application/x-www-form-urlencoded' : 'application/json';
-    const request = { id: details.requestId, session, url: details.url, method, fields, encoding,
-      time: details.timeStamp, afterClick: session.clickTime !== undefined, released: false };
+  function capture(session, details, worker, afterClick = session.clickTime !== undefined) {
+    const refuse = phase => {
+      workerTrace(session, phase);
+      return cancel;
+    };
+    if (sessions.get(session.tab) !== session || !session.dispatchedAt || session.request || session.pending.size >= 8 ||
+        !worker && details.frameId !== 0 || candidates.has(details.requestId) ||
+        !Number.isFinite(details.timeStamp) || details.timeStamp < session.dispatchedAt ||
+        session.clickTime !== undefined && (details.timeStamp < session.clickTime ||
+          details.timeStamp === session.clickTime && !afterClick)) return refuse('capture-refused');
+    const url = new URL(details.url);
+    if (originOf(details.originUrl ?? details.documentUrl) !== session.source || url.origin !== session.endpoint.origin ||
+        url.username || url.password || url.hash) return refuse('capture-refused');
+    const method = details.method;
+    if (session.captureLiveWrite) {
+      if (!captureMethods.has(method) || !['xmlhttprequest', 'beacon'].includes(details.type)) return cancel;
+    } else if (session.form) {
+      if (method !== session.method || details.type !== 'main_frame' || url.pathname !== session.endpoint.pathname ||
+          method !== 'GET' && url.search !== session.endpoint.search) return refuse('capture-refused');
+    } else if (method !== session.method || url.href !== session.endpoint.href ||
+        (method === 'GET' ? details.type !== 'main_frame' : !methods.has(method) || details.type !== 'xmlhttprequest')) return refuse('capture-refused');
+
+    const allowText = session.captureLiveWrite || session.cooperative && !session.form && method !== 'DELETE';
+    const previews = method === 'GET' ? null : bodyPreview(details.requestBody, session.form, allowText);
+    if (method !== 'GET' && !previews) return refuse('body-refused');
+    const request = { id: details.requestId, session, url: details.url, method, previews, worker,
+      tab: details.tabId, frame: details.frameId, time: details.timeStamp, afterClick, released: false };
     session.pending.add(request);
     candidates.set(request.id, request);
+    if (session.cooperative) {
+      request.early = true;
+      return new Promise(decide => {
+        request.decide = decide;
+        if (method === 'GET') {
+          request.fields = [];
+          matchClick(request);
+          return;
+        }
+        Promise.resolve().then(() => api.lemmaWorkerRequest.contentType(request.id)).then(encoding => {
+          if (session.closed || request.retired) { reject(request); return; }
+          if (!Object.hasOwn(previews, encoding)) {
+            workerTrace(session, 'mime-refused');
+            reject(request);
+            return;
+          }
+          request.encoding = encoding;
+          request.fields = previews[encoding];
+          workerTrace(session, 'mime-read');
+          matchClick(request);
+        }).catch(() => {
+          workerTrace(session, 'mime-refused');
+          reject(request);
+        });
+      });
+    }
     return undefined;
   }
 
   function isOriginal(request, details) {
     return request.released && !request.followUp && request.url === details.url && request.method === details.method &&
-      request.session.tab === details.tabId && details.frameId === 0;
+      request.tab === details.tabId && request.frame === details.frameId;
   }
 
   function hasHttpResponse(details) {
@@ -412,7 +541,7 @@ function installOwnedRequestHold(api) {
 
   function beforeFollowUp(request, details) {
     const hop = request.expectedHop;
-    if (!hop || request.retired || !request.originalDelivered || details.tabId !== request.session.tab || details.frameId !== 0 ||
+    if (!hop || request.retired || !request.originalDelivered || details.tabId !== request.tab || details.frameId !== request.frame ||
         details.url !== hop.url || !['GET', 'HEAD'].includes(details.method)) return cancel;
     request.expectedHop = null;
     return new Promise(decide => {
@@ -433,11 +562,30 @@ function installOwnedRequestHold(api) {
       followUp.headersSeen = true;
       return undefined;
     }
-    if (request.decide || request.url !== details.url || request.method !== details.method) return cancel;
-    if (request.encoding) {
-      const values = details.requestHeaders?.filter(header => header.name.toLowerCase() === 'content-type') ?? [];
-      if (values.length !== 1 || values[0].value?.split(';')[0].trim().toLowerCase() !== request.encoding) return cancel;
+    if (request.early) {
+      if (!isOriginal(request, details) || request.earlyHeadersSeen) return cancel;
+      const deadline = request.releaseDeadline;
+      // B13 and Gecko may still be finishing earlier callbacks after the grant is consumed.
+      if (deadline && (Date.now() >= deadline.expiresAt || performance.now() >= deadline.monotonicDeadline)) {
+        close(request.session);
+        return cancel;
+      }
+      if (request.method !== 'GET') {
+        const headers = details.requestHeaders?.filter(header => header.name.toLowerCase() === 'content-type') ?? [];
+        const encoding = headers.length === 1 ? headers[0].value?.split(';')[0].trim().toLowerCase() : null;
+        if (encoding !== request.encoding) return cancel;
+      }
+      request.earlyHeadersSeen = true;
+      return undefined;
     }
+    if (request.decide || request.url !== details.url || request.method !== details.method ||
+        request.tab !== details.tabId || request.frame !== details.frameId) return cancel;
+    if (request.previews) {
+      const values = details.requestHeaders?.filter(header => header.name.toLowerCase() === 'content-type') ?? [];
+      const encoding = values.length === 1 ? values[0].value?.split(';')[0].trim().toLowerCase() : null;
+      if (!Object.hasOwn(request.previews, encoding)) return cancel;
+      request.fields = request.previews[encoding];
+    } else request.fields = [];
     return new Promise(decide => {
       request.decide = decide;
       matchClick(request);
@@ -453,7 +601,7 @@ function installOwnedRequestHold(api) {
     candidates.delete(request.id);
     session.pending.delete(request);
     if (request.retired || session.request !== request) return;
-    if (request.pendingRelease) reject(request);
+    if (!request.released) reject(request);
     const sent = completed && original && hasHttpResponse(details);
     if (session.retiring) {
       completeRetirement(request, sent);
