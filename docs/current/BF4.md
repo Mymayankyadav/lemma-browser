@@ -1,6 +1,24 @@
 # BF4 · Classifier and trap suite, Watch, Collector
 
-## B25 merge repair
+## Review repairs after 9726740
+
+The branch was pulled before this round. `origin/main` at `bd648868faeadffae6a53517d4320a52e8da760a` was already an ancestor, so the existing B25 merge remains in place without a rebase or force push.
+
+Eligible mail-send, sign-up and delete classifications now delegate to B25's exact-step passkey policy. The host supplies the trusted request/details and approval authority, and the classified seat preserves B25's focus handling while the signer is active. Configured Block, missing metadata, missing authority, changed summaries and mismatched requests still refuse the step. Account-change and the existing order/payment handoffs retain their B16 outcomes. The native catalogue expects a passkey outcome for the three eligible traps and checks their exact preview, step-only choices, no request before approval or while signing, an approved request reaching the fixture once, and a declined step reaching it zero times.
+
+The new native cases use a test-only HTTPS loopback server, a runtime-generated certificate and a temporary exception restricted to that exact certificate in the owned session. Production origin validation stays unchanged. Approved native POST forms and scripted DELETE requests use an exact configured B13 route to join the existing B12 hold. B25's one-use request-bound grant and wall/monotonic deadline checks remain at unblock; the ordinary standalone B25 transport and signed native GET path remain available. The native positive cases require both the B13 pre-release audit and the verified Drive audit.
+
+Native checkbox and radio clicks now use `field.edit`, including on a cart page. `ClassifiedDrivePolicyTest` compares each click with `Check` on the same target: Read only blocks, Standard asks before the local edit, and no network hold or session-wide approval substitutes for that consent. Both test methods reproduce the wrong permission on 9726740 and pass with the repair.
+
+Watch DIM preserves the original title ink and backdrop while reducing title weight, fading visible thumbnails and adding a muted edge. Saved and chat DIM keep the result's audited name, ref, URL and ordering in the next snapshot. The Chromium regression covers YouTube, Amazon and Google, first visible paint, hidden text/media, a fresh highlight and a fresh reorder. The native Watch fixture also reads and highlights both saved-dim and chat-dim results.
+
+Collector recognizes a masked inline label before discarding its unusable value. `Name: ••••` cannot borrow `Public description`; a required field refuses the draft and an optional field stays null. An immediately paired `Title:` and `Physics: An Introduction` retains the whole title when both entries occur together in the audited selection. Declared or standard field labels still end a pairing. The Chromium fixture publishes the actual page/item map entries to `CollectorCheck`, which also refuses missing and reordered selection evidence. Both reported failures reproduce against the earlier Collector.
+
+Verification is recorded on the pushed head in PR #15. The required jobs are the complete strict `unit-lint` command (`:testing:check`, Android/JVM builds and tests, and lint), the classifier/guard trap suites, `paymentFixtureTest`, `StepRunnerTest`, `PasskeyStepRunnerTest`, B23/B25 checks, `tests/drive/owned-request.test.mjs`, and the unfiltered API 35 run requested through `e2e-check`. The full run includes every `FixtureTest#testBf4*` entry and the B23/B25 device cases. Cached Kotlin/JUnit permits local JVM checks; Chromium's executable, Android SDK and KVM remain unavailable locally.
+
+The three permitted author-independent self-review rounds were completed earlier in this chat. This round fixes both external Rework verdicts with the same three GPT-6.2 Sol Max builders and targeted regression checks; no fourth formal self-review is started.
+
+## Earlier B25 merge repair
 
 Control answered the scope note on 7 December at 15:13 UTC. `specs/B16.md` now includes all 24 integration paths, and the scope gate and unit-lint passed on `1aa35bb01b1ad5937b15400bb10a16b6eabaf4d3`. This continuation merges `origin/main` at `bd648868faeadffae6a53517d4320a52e8da760a` (B25) into the same branch with a normal two-parent merge. The ready label remains attached. There is no rebase, force push, dependency addition or protected-path edit.
 
@@ -60,7 +78,7 @@ The native Drive regression delays expensive preflight by 700 ms and requires on
 
 When an ordinary full map is capped without a review marker, the post-check requests a private, guarded B12 projection of visible role-bearing elements across the document. Continuing requires full-document evidence. The review fixture reveals a heading below 500 paragraphs, verifies native Your turn and leaves the next control untouched. The ordinary page map still truncates before the heading.
 
-See [B16](B16.md) for the complete trap and test inventory. No site-specific recipe or signed-passkey bypass is added. The classified host supplies no approval authority and keeps send/account/delete blocked; B25's explicitly configured passkey host retains its signed path.
+See [B16](B16.md) for the complete trap and test inventory. No site-specific recipe or signed-passkey bypass is added. The classified host now accepts B25's explicit approval authority for eligible send, account-create and delete steps; absence of that authority remains a refusal.
 
 ## B17 · Watch
 
@@ -109,4 +127,4 @@ The controller repair passes 107 request/guard/trap/generated-worker checks, 4 f
 
 Control's 7 December 15:13 UTC note in `specs/B16.md` resolves the earlier scope mismatch and explicitly gives B25 priority in the shared release path. No scope question remains from that note. This branch does not change the scope gate or governance files.
 
-Nothing left in the requested implementation or reported self-review findings. The seven verdict repairs, all twelve self-review repairs and the B25 merge checks have regressions. Local Android and Chromium suites require the hosted runner; the PR body records their latest exact-head results. The earlier integration gaps are recorded in [the pre-rework note at 5443382](https://github.com/Mymayankyadav/lemma-browser/blob/544338206d000997e0eac04edde0cb6452662c28/docs/current/BF4.md).
+Nothing left in the requested implementation or reported self-review findings. The earlier seven verdict repairs, all twelve self-review repairs, the B25 merge checks, and the latest classified approval, native toggle, DIM and Collector label repairs have regressions. Local Android and Chromium suites require the hosted runner; the PR body records their latest exact-head results. The earlier integration gaps are recorded in [the pre-rework note at 5443382](https://github.com/Mymayankyadav/lemma-browser/blob/544338206d000997e0eac04edde0cb6452662c28/docs/current/BF4.md).

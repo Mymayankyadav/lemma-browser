@@ -5,7 +5,8 @@ import test from 'node:test';
 import { fixtureBrowser } from '../../tests/browser-fixture.mjs';
 
 const assets = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
-const scripts = await Promise.all(['privacy.js', 'page-map.js'].map(file => readFile(new URL(file, assets), 'utf8')));
+const scripts = await Promise.all(['input-boundary.js', 'privacy.js', 'page-map.js']
+  .map(file => readFile(new URL(file, assets), 'utf8')));
 const page = `
   <!doctype html><title>Collection fixture</title>
   <ul>
@@ -26,20 +27,38 @@ const page = `
     <li><a href="/linked-copper">Copper kettle</a><p>Price INR: ₹1,249.50</p></li>
   </ul>
   <article>Physics: An Introduction</article>
+  <ul>
+    <li><p>Title: Physics: An Introduction</p></li>
+    <li><p>Title:</p><p>Physics: An Introduction</p></li>
+    <li><p>Title:</p><p>Summary: Public description</p></li>
+    <li><p>Title:</p><p>Name: Another title</p></li>
+    <li><p>Note:</p><p>Rating: 4.2</p></li>
+    <li><p>Name: ••••</p><p>Public description</p></li>
+    <li><p>Name:</p><p>682103</p><p>Public description</p></li>
+  </ul>
 `;
 
-test('a plain list item and article supply redacted item subtrees for collection', { timeout: 15_000 }, async t => {
+test('plain items supply validated subtrees with inline and split collection fields', { timeout: 15_000 }, async t => {
   const browser = await fixtureBrowser(t, { '/': page },
     ['const browser = { dom: { openOrClosedShadowRoot() { return null; } } };', ...scripts]);
   await browser.load('/');
   const observed = await browser.evaluate(`(async () => {
     const page = await lemmaPageMap.read({ scope: 'page' });
+    const pageProof = lemmaPageMap.validateRead(page.id);
     const items = page.elements.filter(item => item.role === 'listitem' || item.role === 'article');
     const maps = [];
-    for (const item of items) maps.push(await lemmaPageMap.read({ scope: 'element', element: item.ref, snapshot: page.id }));
-    return { page, items, maps };
+    const itemProofs = [];
+    for (const item of items) {
+      const current = await lemmaPageMap.read({ scope: 'page' });
+      const map = await lemmaPageMap.read({ scope: 'element', element: item.ref, snapshot: current.id });
+      maps.push(map);
+      itemProofs.push(lemmaPageMap.validateRead(map.id));
+    }
+    return { page, pageProof, items, maps, itemProofs };
   })()`, true);
-  assert.deepEqual(observed.items.map(item => item.role), ['listitem', 'article', 'listitem', 'article']);
+  assert.deepEqual(observed.items.map(item => item.role),
+    ['listitem', 'article', 'listitem', 'article', ...Array(7).fill('listitem')]);
+  assert.deepEqual(observed.pageProof, { snapshot: observed.page.id, originVisible: true });
   assert.equal(observed.page.untrusted, true);
   assert.equal(observed.page.truncated, false);
   assert.doesNotMatch(JSON.stringify(observed.page.elements), /9,999|682103/);
@@ -54,8 +73,26 @@ test('a plain list item and article supply redacted item subtrees for collection
   for (const caption of [linked[0], plain[0]]) {
     assert.deepEqual(observed.page.elements.find(entry => entry.ref === caption.ref), caption);
   }
+  const fields = [
+    ['Title: Physics: An Introduction'],
+    ['Title:', 'Physics: An Introduction'],
+    ['Title:', 'Summary: Public description'],
+    ['Title:', 'Name: Another title'],
+    ['Note:', 'Rating: 4.2'],
+    ['Name: ••••', 'Public description'],
+    ['Name:', '••••', 'Public description'],
+  ];
+  for (const [index, names] of fields.entries()) {
+    const entries = observed.maps[index + 4].elements.slice(1);
+    assert.deepEqual(entries.map(({ role, name }) => [role, name]), names.map(name => ['text', name]));
+    for (const entry of entries) {
+      assert.deepEqual(observed.page.elements.find(selected => selected.ref === entry.ref), entry);
+    }
+  }
   const rows = [['initial', observed.page.id]];
+  for (const entry of observed.page.elements) rows.push(['selected', entry.ref, entry.role, entry.name, entry.href ?? '']);
   for (const [index, map] of observed.maps.entries()) {
+    assert.deepEqual(observed.itemProofs[index], { snapshot: map.id, originVisible: true });
     assert.equal(map.untrusted, true);
     assert.equal(map.scope, 'element');
     assert.equal(map.truncated, false);

@@ -7,6 +7,7 @@ import java.math.BigDecimal
 import java.net.URI
 import java.time.LocalDate
 import java.util.Base64
+import java.util.Collections
 import java.util.concurrent.CompletableFuture
 
 object CollectorCheck {
@@ -25,19 +26,20 @@ object CollectorCheck {
             row.split('\t').map { Base64.getUrlDecoder().decode(it).toString(Charsets.UTF_8) }
         }
         val root = lines.first()[1]
+        val selectedEntries = mutableListOf<ItemElement>()
         val captured = lines.drop(1).fold(mutableListOf<ItemSnapshot>()) { snapshots, line ->
             when (line.first()) {
+                "selected" -> selectedEntries.add(fixtureEntry(line))
                 "item" -> snapshots.add(ItemSnapshot(URI(line[1]), line[2], line[3], mutableListOf()))
                 "entry" -> {
                     val last = snapshots.last()
-                    snapshots[snapshots.lastIndex] = last.copy(entries = last.entries +
-                        ItemElement(line[1], line[2], line[3], line[4].takeIf(String::isNotEmpty)))
+                    snapshots[snapshots.lastIndex] = last.copy(entries = last.entries + fixtureEntry(line))
                 }
                 else -> error("Invalid fixture line")
             }
             snapshots
         }
-        check(captured.size == 4) { "Expected two typed items and two plain-name items" }
+        check(captured.size == 11) { "Expected two typed items, two plain-name items and seven labelled items" }
         val items = captured.take(2)
         val refs = items.map { ElementRef(root, it.element) }
         val command = CollectCommand("Kettles", columns, refs)
@@ -93,7 +95,8 @@ object CollectorCheck {
 
         val firstItem = items.first()
         plainItemNames(firstItem)
-        capturedItemNames(root, captured.drop(2))
+        capturedItemNames(root, captured.subList(2, 4), selectedEntries)
+        capturedLabels(root, captured.drop(4), selectedEntries)
         val blankHeading = firstItem.copy(entries = listOf(ItemElement("e999", "heading", "")) + firstItem.entries)
         val decorated = collector(listOf(blankHeading, items[1]), { check(it == 2) }) { check(it.rows == draft.rows) }
         check(decorated.collect(command).join() == CollectionReceipt(2))
@@ -167,8 +170,11 @@ object CollectorCheck {
         revisionRegressions(command, items)
         selectionRegressions(command, items)
         partiallyVisibleSelection(command, items.first())
-        println("Collection fixture, six column types, 500-row cap and atomic draft handoff passed")
+        println("Collection fixture, inline and split labels, six column types, 500-row cap and atomic draft handoff passed")
     }
+
+    private fun fixtureEntry(line: List<String>) =
+        ItemElement(line[1], line[2], line[3], line[4].takeIf(String::isNotEmpty))
 
     private fun assertRefused(
         command: CollectCommand, items: List<ItemSnapshot>, reason: String, source: CollectionPage = fixturePage,
@@ -199,9 +205,8 @@ object CollectorCheck {
         }
     }
 
-    private fun capturedItemNames(root: String, items: List<ItemSnapshot>) {
+    private fun capturedItemNames(root: String, items: List<ItemSnapshot>, selectedEntries: List<ItemElement>) {
         val (linked, plain) = items
-        val selectedEntries = items.flatMap(ItemSnapshot::entries)
         fun selected(entries: List<ItemElement>) = CollectionPage("plain-name-selection",
             CollectionSelection(root, "page", null, entries))
         val refs = items.map { ElementRef(root, it.element) }
@@ -253,6 +258,64 @@ object CollectorCheck {
             if (it.role == "text") it.copy(name = "Price INR: ₹1,249.50") else it
         })
         assertRefused(titled, listOf(priceOnly), "A price label cannot supply the name of an item")
+    }
+
+    private fun capturedLabels(root: String, items: List<ItemSnapshot>, selectedEntries: List<ItemElement>) {
+        fun selected(entries: List<ItemElement> = selectedEntries) = CollectionPage("labelled-field-selection",
+            CollectionSelection(root, "page", null, entries))
+        fun command(fields: List<CollectionColumn>, rows: List<ItemSnapshot>) =
+            CollectCommand("Labelled fields", fields, rows.map { ElementRef(root, it.element) })
+        fun collect(fields: List<CollectionColumn>, rows: List<ItemSnapshot>, expected: List<List<CollectionCell?>>) {
+            var audited = false
+            val collector = collector(rows, { count ->
+                check(count == rows.size)
+                audited = true
+            }, selected()) { draft ->
+                check(audited && draft.untrusted && draft.status == "draft" && draft.rows == expected) { draft.rows.toString() }
+            }
+            check(collector.collect(command(fields, rows)).join() == CollectionReceipt(rows.size))
+        }
+
+        val title = CollectionColumn("title", ColumnType.TEXT)
+        val name = CollectionColumn("name", ColumnType.TEXT)
+        val summary = CollectionColumn("summary", ColumnType.TEXT)
+        val inlineAndSplit = items.take(2)
+        val physics = CollectionCell.Text("Physics: An Introduction")
+        collect(listOf(title), inlineAndSplit, listOf(listOf(physics), listOf(physics)))
+
+        val split = listOf(items[1])
+        val splitCommand = command(listOf(title), split)
+        val (label, value) = split.single().entries.filter { it.role == "text" }
+        for (entry in listOf(label, value)) {
+            assertRefused(splitCommand, split, "Both split title entries must be in the published selection",
+                selected(selectedEntries - entry))
+        }
+        val reordered = selectedEntries.toMutableList()
+        Collections.swap(reordered, reordered.indexOf(label), reordered.indexOf(value))
+        assertRefused(splitCommand, split, "The published selection must pair the split title entries in order",
+            selected(reordered))
+
+        val nextDeclaredField = listOf(items[2])
+        assertRefused(command(listOf(title, summary), nextDeclaredField), nextDeclaredField,
+            "A declared field cannot supply the preceding split title", selected())
+        collect(listOf(title.copy(optional = true), summary), nextDeclaredField,
+            listOf(listOf(null, CollectionCell.Text("Public description"))))
+
+        val nextStandardField = listOf(items[3])
+        assertRefused(command(listOf(title), nextStandardField), nextStandardField,
+            "A standard field cannot supply the preceding split title", selected())
+
+        val nextField = listOf(items[4])
+        val note = CollectionColumn("note", ColumnType.TEXT)
+        assertRefused(command(listOf(note), nextField), nextField,
+            "An undeclared field still terminates a split non-caption field", selected())
+
+        val masked = items.drop(5)
+        for (item in masked) {
+            val row = listOf(item)
+            assertRefused(command(listOf(name), row), row, "A masked explicit name cannot use a public description", selected())
+        }
+        collect(listOf(name.copy(optional = true)), masked, listOf(listOf(null), listOf(null)))
     }
 
     private fun collector(

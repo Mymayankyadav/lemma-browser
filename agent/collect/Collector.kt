@@ -126,6 +126,7 @@ class Collector internal constructor(
         val root = page.entries.firstOrNull { it.ref == page.element }
         check(root?.role in itemRoles) { "Row $row requires a page-map item container" }
         val wanted = columns.mapTo(hashSetOf(), CollectionColumn::name)
+        val fieldLabels = wanted + standardLabels
         val values = mutableMapOf<String, String>()
         val conflicts = mutableSetOf<String>()
         val labels = mutableSetOf<String>()
@@ -133,12 +134,16 @@ class Collector internal constructor(
         val nameCandidates = mutableMapOf<String, Boolean>()
         val selectedNameLabels = mutableSetOf<String>()
         var pendingLabel: Pair<String, ItemElement>? = null
-        fun wasSelected(entry: ItemElement) = selection == null || entry in selection.entries
+        fun wasSelected(entry: ItemElement, continuation: ItemElement = entry): Boolean {
+            val entries = selection?.entries ?: return true
+            val index = entries.indexOf(entry)
+            return index >= 0 && (entry == continuation || entries.getOrNull(index + 1) == continuation)
+        }
         fun record(key: String, value: String, label: ItemElement, valueEntry: ItemElement = label) {
             if (key !in wanted) return
             val old = values.put(key, value)
             if (old != null && old != value) conflicts.add(key)
-            if (key in nameColumns && wasSelected(label) && wasSelected(valueEntry)) selectedNameLabels.add(key)
+            if (key in nameColumns && wasSelected(label, valueEntry)) selectedNameLabels.add(key)
         }
         var title: String? = null
         var link: String? = null
@@ -146,19 +151,29 @@ class Collector internal constructor(
             val previousLabel = pendingLabel
             pendingLabel = null
             val text = entry.name.trim()
-            if (entry.role !in readableRoles || redacted(text) || text.isEmpty()) continue
+            if (entry.role !in readableRoles || text.isEmpty()) continue
+            val separator = text.indexOf(':')
+            val key = if (separator in 1..64 && !text.startsWith("http://", true) && !text.startsWith("https://", true)) {
+                text.substring(0, separator).trim().lowercase(Locale.ROOT).replace(labelSeparator, "_")
+            } else null
+            if (redacted(text)) {
+                if (key != null && key in fieldLabels) labels.add(key)
+                continue
+            }
             if (title == null && entry.role == "heading") title = text
             if (link == null && entry.role == "link") link = entry.href
-            val separator = text.indexOf(':')
             val canSupplyName = when {
-                separator in 1..64 && !text.startsWith("http://", true) && !text.startsWith("https://", true) -> {
-                    val key = text.substring(0, separator).trim().lowercase(Locale.ROOT).replace(labelSeparator, "_")
-                    labels.add(key)
+                key != null -> {
                     val value = text.substring(separator + 1).trim()
+                    // A colon can be part of a caption. Declared and standard fields still start their own values.
+                    val caption = key !in fieldLabels && value.isNotEmpty() && !value.startsWith('₹')
+                    if (caption && entry.role == "text" && previousLabel != null && previousLabel.first in nameColumns) {
+                        record(previousLabel.first, text, previousLabel.second, entry)
+                        continue
+                    }
+                    labels.add(key)
                     if (value.isEmpty()) pendingLabel = key to entry else record(key, value, entry)
-                    // A colon can be part of a caption. A declared or standard field still owns its value.
-                    previousLabel == null && key !in wanted && key !in standardLabels &&
-                        value.isNotEmpty() && !value.startsWith('₹')
+                    previousLabel == null && caption
                 }
                 previousLabel != null -> {
                     // A split label owns only its immediate readable value, never another
