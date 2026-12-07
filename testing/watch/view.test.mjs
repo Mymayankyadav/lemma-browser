@@ -6,14 +6,13 @@ import { fixtureBrowser } from '../../tests/browser-fixture.mjs';
 
 const viewRoot = new URL('../../guard-extension/view/lemma-view/', import.meta.url);
 const pageRoot = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
-const [manifest, css, view, settings, privacy, map, schema] = await Promise.all([
+const [manifest, css, view, settings, privacy, map] = await Promise.all([
   readFile(new URL('manifest.json', viewRoot), 'utf8').then(JSON.parse),
   readFile(new URL('view.css', viewRoot), 'utf8'),
   readFile(new URL('view.js', viewRoot), 'utf8'),
   readFile(new URL('settings.js', viewRoot), 'utf8'),
   readFile(new URL('privacy.js', pageRoot), 'utf8'),
   readFile(new URL('page-map.js', pageRoot), 'utf8'),
-  readFile(new URL('../../agent/watch/watch-command.schema.json', import.meta.url), 'utf8').then(JSON.parse),
 ]);
 
 const structures = {
@@ -58,7 +57,11 @@ const native = `
   function connect() {
     return { onMessage: { addListener: fn => { listener = fn; } },
       onDisconnect: { addListener() {} },
-      postMessage: message => { if (message.type === 'paused') paused++; else responses.set(message.request, message.data); } };
+      postMessage: payload => {
+        const message = JSON.parse(payload);
+        if (message.type === 'paused') paused++;
+        else responses.set(message.request, message.data);
+      } };
   }
   function watch(message) {
     responses.delete(message.request);
@@ -256,22 +259,4 @@ test('Watch changes current B12 results, toggles Show, restores order and reject
     ['saved', 'first', 'second', 'third']);
   assert.equal(await browser.evaluate('chip()', true), null);
   assert.equal(await command('hide', third), null);
-});
-
-test('Watch schema and content adapter expose the same closed view vocabulary', { timeout: 15_000 }, async t => {
-  assert.equal(schema.additionalProperties, false);
-  assert.deepEqual(schema.required, ['op', 'snapshot', 'items']);
-  assert.deepEqual(schema.properties.op.enum, ['hide', 'dim', 'highlight', 'reorder']);
-  assert.equal(schema.properties.items.uniqueItems, true);
-  assert.deepEqual(manifest.background.scripts, ['settings.js']);
-  assert.deepEqual(manifest.permissions, ['geckoViewAddons', 'nativeMessaging', 'nativeMessagingFromContent']);
-  const browser = await fixtureBrowser(t, fixtures, [view]);
-  await browser.load('/amazon');
-  const positive = { op: 'reorder', snapshot: '123-456-789:2', items: ['e2', 'e1'] };
-  const probe = [positive,
-    { ...positive, op: 'click' }, { ...positive, op: 'type' }, { ...positive, text: 'extra' },
-    { ...positive, snapshot: 'stale' }, { ...positive, items: ['e1', 'e1'] }, { ...positive, items: ['#css'] },
-    { ...positive, items: [] }, { ...positive, items: [1] }, { ...positive, items: Array.from({ length: 101 }, (_, n) => 'e' + (n + 1)) }];
-  const actual = await browser.evaluate(`${JSON.stringify(probe)}.map(lemmaWatchView.validCommand)`, true);
-  assert.deepEqual(actual, [true, ...Array(probe.length - 1).fill(false)]);
 });

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Watch fixture loading</title>
+  <style>
+    body { background: #fff; color: #111; }
+    article { padding: 4px; }
+    #saved { display: block !important; opacity: 1 !important; visibility: visible !important; }
+  </style>
+  <script>
+    const root = document.documentElement;
+    let frames = 0;
+    function painted(node) {
+      const style = getComputedStyle(node);
+      return style.display !== 'none' && style.visibility === 'visible' && style.opacity !== '0';
+    }
+    function sample() {
+      const saved = document.getElementById('saved');
+      const visible = document.getElementById('heading');
+      if (saved && visible) {
+        if (painted(saved)) {
+          document.title = 'Watch fixture flashed';
+          return;
+        }
+        if (painted(visible)) {
+          document.title = frames >= 3 ? 'Watch fixture passed' : 'Watch fixture opened too early';
+          return;
+        }
+        if (++frames === 3) root.setAttribute('data-fixture-sampled', '');
+      }
+      requestAnimationFrame(sample);
+    }
+    requestAnimationFrame(sample);
+  </script>
+</head>
+<body>
+  <main class="s-main-slot">
+    <article id="saved" data-component-type="s-search-result"><h2>Saved fixture exclusion</h2></article>
+    <article id="heading" data-component-type="s-search-result"><h2>Fixture heading</h2></article>
+    <article data-component-type="s-search-result"><a href="/book.html">Fixture link</a></article>
+  </main>
+</body>
+</html>

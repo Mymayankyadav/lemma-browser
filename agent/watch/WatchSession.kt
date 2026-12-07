@@ -4,6 +4,8 @@ package org.lemma.browser.agent.watch
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
+import org.lemma.browser.agent.decodeGeckoPortMessage
+import org.lemma.browser.agent.requestPeerClose
 import org.mozilla.gecko.util.GeckoBundle
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -19,12 +21,16 @@ fun interface WatchAudit {
 }
 
 /** Attach to the tab the owner chose for Watch. UI thread only. */
-class WatchSession(
+class WatchSession internal constructor(
     private val session: GeckoSession,
     private val extension: WebExtension,
     private val isWatching: () -> Boolean,
     private val audit: WatchAudit,
+    private val allowsDocument: (URI) -> Boolean,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
+    constructor(session: GeckoSession, extension: WebExtension, isWatching: () -> Boolean, audit: WatchAudit) :
+        this(session, extension, isWatching, audit, { it.scheme == "https" })
+
     private class Pending(val id: Long, val audit: WatchAuditEvent, val reply: CompletableFuture<Any>, val timeout: Runnable)
     private val handler = Handler(Looper.getMainLooper())
     private var port: WebExtension.Port? = null
@@ -67,8 +73,8 @@ class WatchSession(
         val sender = candidate.sender
         val uri = runCatching { URI(sender.url) }.getOrNull()
         if (closed || sender.session !== session || sender.webExtension.id != EXTENSION_ID || !sender.isTopLevel ||
-            sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT || uri?.scheme != "https" ||
-            uri.host == null || uri.rawUserInfo != null
+            sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT || uri?.host == null ||
+            uri.rawUserInfo != null || !allowsDocument(uri)
         ) {
             candidate.disconnect()
             return
@@ -76,10 +82,10 @@ class WatchSession(
         val old = port
         port = candidate
         failPending("Watch document changed")
-        old?.disconnect()
+        old?.requestPeerClose()
         if (port !== candidate) return
         candidate.setDelegate(this)
-        if (started && isWatching() && !send(candidate, JSONObject().put("type", "start"))) candidate.disconnect()
+        if (started && isWatching() && !send(candidate, JSONObject().put("type", "start"))) onDisconnect(candidate)
     }
 
     override fun onDisconnect(candidate: WebExtension.Port) {
@@ -89,19 +95,20 @@ class WatchSession(
     }
 
     override fun onPortMessage(message: Any, candidate: WebExtension.Port) {
-        if (port !== candidate || message !is JSONObject) return
-        if (message.opt("type") == "paused") {
+        if (port !== candidate) return
+        val response = decodeGeckoPortMessage(message) ?: return
+        if (response.opt("type") == "paused") {
             // The content script has already stopped accepting commands in this document.
             pauseControls()
             return
         }
         val job = pending ?: return
-        if (message.optLong("request", -1) != job.id) return
+        if (response.optLong("request", -1) != job.id) return
         if (!started || !isWatching()) {
             pause()
             return
         }
-        val value = message.opt("data")
+        val value = response.opt("data")
         val count = if (job.audit.operation == null) {
             val snapshot = value as? JSONObject
             val items = snapshot?.optJSONArray("items")
@@ -127,11 +134,11 @@ class WatchSession(
         checkMainThread()
         if (closed) return
         closed = true
-        pause()
+        pauseControls()
         session.webExtensionController.setMessageDelegate(extension, null, NATIVE_APP)
         val old = port
         port = null
-        old?.disconnect()
+        old?.requestPeerClose()
     }
 
     private fun request(type: String, command: WatchCommand?): CompletableFuture<Any> {
@@ -173,14 +180,17 @@ class WatchSession(
         private const val SETTINGS_APP = "lemma.watch_settings"
 
         /** Installs runtime-wide saved filters. Ordinary tabs can read them without attaching Watch. */
-        fun install(runtime: GeckoRuntime, filters: List<SavedWatchFilter> = emptyList()): GeckoResult<WebExtension> {
+        fun install(runtime: GeckoRuntime, filters: List<SavedWatchFilter> = emptyList()): GeckoResult<WebExtension> =
+            install(runtime, filters, "resource://android/assets/lemma-view/")
+
+        internal fun install(runtime: GeckoRuntime, filters: List<SavedWatchFilter>, asset: String): GeckoResult<WebExtension> {
             checkMainThread()
             require(filters.size <= 64)
             val saved = filters.toList()
             val controller = runtime.webExtensionController
             val result = GeckoResult<WebExtension>()
             val main = Handler(Looper.getMainLooper())
-            controller.ensureBuiltIn("resource://android/assets/lemma-view/", EXTENSION_ID).then {
+            controller.ensureBuiltIn(asset, EXTENSION_ID).then {
                 val extension = checkNotNull(it)
                 if (extension.metaData.allowedInPrivateBrowsing) GeckoResult.fromValue(extension)
                 else controller.setAllowedInPrivateBrowsing(extension, true)

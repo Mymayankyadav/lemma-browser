@@ -152,7 +152,7 @@ def classifierTrapsTest = tasks.register('classifierTrapsTest', JavaExec) {
 def watchViewTest = tasks.register('watchViewTest', Exec) {
     group = 'verification'
     description = 'Checks Watch command validation and first-paint filtering in Chromium.'
-    commandLine 'node', '--test', 'watch/view.test.mjs'
+    commandLine 'node', '--test', 'watch/view.test.mjs', 'watch/transport.test.mjs'
     timeout.set(Duration.ofSeconds(45))
 }
 
@@ -197,6 +197,22 @@ def watchAssets = tasks.register('watchAssets', Sync) {
     }
 }
 
+// The device fixture shares the production scripts and user-origin CSS, but its
+// loopback-only manifest and adapter start script never enter a release AAR.
+def watchFixtureAssetsDirectory = layout.buildDirectory.dir('watch-fixture-assets')
+def watchFixtureAssets = tasks.register('watchFixtureAssets', Sync) {
+    into(watchFixtureAssetsDirectory)
+    into('lemma-view-fixture') {
+        from(rootProject.file('guard-extension/view/lemma-view')) {
+            exclude 'manifest.json', 'start.js'
+        }
+        from(rootProject.file('guard-extension/pagemap/lemma-page-map')) {
+            include 'privacy.js', 'page-map.js'
+        }
+        from('watch/fixture-extension')
+    }
+}
+
 // Exercise the browser kit on its normal AAR and sample instrumentation entry points.
 // BF2 keeps the in-scope source and asset roots separate from the sample application.
 project(':browser-core').plugins.withId('com.android.library') {
@@ -210,7 +226,9 @@ project(':browser-core').plugins.withId('com.android.library') {
     project(':browser-core').tasks.named('preBuild') { dependsOn(watchAssets) }
     project(':browser-core').android.sourceSets.debug {
         java.srcDir(rootProject.file('testing/src/debug/kotlin'))
+        assets.srcDir(watchFixtureAssetsDirectory)
     }
+    project(':browser-core').tasks.matching { it.name == 'preDebugBuild' }.configureEach { dependsOn(watchFixtureAssets) }
 }
 
 project(':browser-core').dependencies {

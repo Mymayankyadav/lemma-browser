@@ -5,9 +5,24 @@ import org.lemma.browser.agent.watch.FilterEffect
 import org.lemma.browser.agent.watch.FilterField
 import org.lemma.browser.agent.watch.ResultsSite
 import org.lemma.browser.agent.watch.SavedWatchFilter
+import org.lemma.browser.agent.watch.WatchAudit
 import org.lemma.browser.agent.watch.WatchSession
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.WebExtension
+import java.net.URI
 
 object WatchRuntimeFixture {
+    const val PAGE = "http://127.0.0.1:8765/bf4-watch.html"
+
+    fun install(runtime: GeckoRuntime) = WatchSession.install(
+        runtime, listOf(SavedWatchFilter(ResultsSite.AMAZON, FilterField.TITLE, "Saved fixture exclusion", FilterEffect.HIDE)),
+        "resource://android/assets/lemma-view-fixture/",
+    )
+
+    fun attach(session: GeckoSession, extension: WebExtension, isWatching: () -> Boolean, audit: WatchAudit) =
+        WatchSession(session, extension, isWatching, audit) { it == URI(PAGE) }
+
     @JvmStatic
     fun verifySettingsReply() {
         val filters = listOf(

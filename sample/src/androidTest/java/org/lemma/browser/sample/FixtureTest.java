@@ -154,6 +154,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         WatchRuntimeFixture.verifySettingsReply();
     }
 
+    public void testBf4WatchFirstPaintAndNativeCommands() {
+        Bf4WatchFixture.run(getActivity(), getInstrumentation());
+    }
+
     public void testBf2WarmPaperApprovalScreenshotAndTalkBack() {
         Bf2ApprovalFixture.screenshot(getActivity(), getInstrumentation(), false);
     }

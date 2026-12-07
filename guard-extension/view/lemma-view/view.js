@@ -225,7 +225,10 @@ const lemmaWatchView = (() => {
       if (keepView) snapshot = null;
       else resetView();
       refresh();
-      if (report) port?.postMessage({ type: 'paused' });
+      if (report) {
+        try { port?.postMessage(JSON.stringify({ type: 'paused' })); }
+        catch { /* The page has already stopped accepting Watch commands. */ }
+      }
     }
 
     function configure(next) {
@@ -250,7 +253,11 @@ const lemmaWatchView = (() => {
         port = current;
         current.onMessage.addListener(async message => {
           if (port !== current) return;
-          if (message?.type === 'start') watching = !document.hidden;
+          if (message?.type === 'close-port') {
+            port = null;
+            pause();
+            current.disconnect();
+          } else if (message?.type === 'start') watching = !document.hidden;
           else if (message?.type === 'pause') pause();
           else if (watching && !document.hidden && Number.isSafeInteger(message?.request)) {
             refresh();
@@ -265,7 +272,8 @@ const lemmaWatchView = (() => {
               data = message.type === 'read' ? await read(isCurrent) : message.type === 'apply' && apply(message.command);
             } catch { /* A failed read or command returns false while the session is current. */ }
             if (isCurrent()) {
-              try { current.postMessage({ request: message.request, data }); }
+              // Match B12's JSON transport so GeckoView preserves arrays and null fields.
+              try { current.postMessage(JSON.stringify({ request: message.request, data })); }
               catch { pause(); }
             }
           }
