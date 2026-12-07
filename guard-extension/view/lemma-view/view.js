@@ -9,7 +9,8 @@ const lemmaWatchView = (() => {
         'ytm-search ytm-video-with-context-renderer,ytm-search ytm-shorts-lockup-view-model',
       title: '#video-title,h3', source: '#channel-name,ytm-channel-name',
       kind: node => node.matches('ytd-reel-shelf-renderer,ytm-shorts-lockup-view-model') ||
-        node.querySelector('a[href^="/shorts/"]') ? 'short' : 'video',
+        node.querySelector('a[href^="/shorts/"]') ? 'short' :
+        node.matches('ytd-video-renderer,ytm-video-with-context-renderer') || node.querySelector('a[href^="/watch"]') ? 'video' : null,
     },
     {
       site: 'amazon', hosts: ['www.amazon.com', 'www.amazon.in', 'www.amazon.co.uk'], path: /^\/s\/?$/,
@@ -55,6 +56,10 @@ const lemmaWatchView = (() => {
     let chipHost;
     let chip;
     let settingsRequest;
+    let settingsReady = Promise.resolve();
+    let pageActive = true;
+    let reconnectTimer = null;
+    let reconnectDelay = 250;
     const chatEffects = new Map();
     const decorated = new Set();
 
@@ -98,9 +103,9 @@ const lemmaWatchView = (() => {
         const device = savedEffect(site, siteFilters, item);
         const chat = chatEffects.get(item);
         const effect = device === 'pending' ? 'pending' : filterEffects.find(candidate => device === candidate || chat === candidate);
-        if (effect === 'hide') hidden++;
+        if (effect === 'hide' || effect === 'pending') hidden++;
         if (effect) {
-          const paint = effect === 'hide' && showHidden ? 'shown' : effect;
+          const paint = (effect === 'hide' || effect === 'pending') && showHidden ? 'shown' : effect;
           if (item.getAttribute(effectAttribute) !== paint) item.setAttribute(effectAttribute, paint);
           decorated.add(item);
         } else if (decorated.delete(item)) item.removeAttribute(effectAttribute);
@@ -114,7 +119,7 @@ const lemmaWatchView = (() => {
     function savedEffect(site, siteFilters, item) {
       const values = new Map();
       const matches = new Set();
-      let incomplete = false;
+      const incomplete = new Set();
       for (const filter of siteFilters) {
         if (!values.has(filter.field)) {
           const content = filter.field === 'kind' ? site.kind(item)
@@ -122,13 +127,13 @@ const lemmaWatchView = (() => {
           values.set(filter.field, content?.trim() ? content.slice(0, 400).toLowerCase() : null);
         }
         const value = values.get(filter.field);
-        if (value === null) incomplete = true;
+        if (value === null) incomplete.add(filter.effect);
         else if (value.includes(filter.contains.trim().toLowerCase())) matches.add(filter.effect);
       }
       if (matches.has('hide')) return 'hide';
       // A card whose filtered field has not hydrated is not an admitted result yet.
-      if (incomplete) return 'pending';
-      return filterEffects.find(effect => matches.has(effect));
+      if (incomplete.has('hide')) return 'pending';
+      return filterEffects.find(effect => matches.has(effect) || incomplete.has(effect));
     }
 
     function updateChip(hidden) {
@@ -216,8 +221,9 @@ const lemmaWatchView = (() => {
     }
 
     function invalidateChangedItems(records) {
-      if (!snapshot || !records.length) return;
-      const changed = new Set([...snapshot.refs.values()].filter(card => records.some(record =>
+      if (!records.length) return;
+      const bound = new Set([...(snapshot?.refs.values() ?? []), ...chatEffects.keys(), ...order.map(value => value.item)]);
+      const changed = new Set([...bound].filter(card => records.some(record =>
         record.target === card || card.contains(record.target))));
       if (!changed.size) return;
       // Result sites recycle card nodes. A ref remains valid only while the
@@ -263,15 +269,30 @@ const lemmaWatchView = (() => {
     }
 
     function open() {
+      pageActive = true;
       ready = false;
       document.documentElement?.removeAttribute('data-lemma-watch-ready');
       const request = {};
       settingsRequest = request;
-      const settings = Promise.resolve().then(loadFilters).then(next => {
+      settingsReady = Promise.resolve().then(loadFilters).then(next => {
         if (settingsRequest === request) configure(next);
       }, () => {
         if (settingsRequest === request) configure(filters);
       });
+      connectPort();
+    }
+
+    function retryConnection() {
+      if (!pageActive || document.hidden || port || reconnectTimer !== null) return;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (pageActive && !document.hidden && !port) connectPort();
+      }, reconnectDelay);
+      reconnectDelay = Math.min(5_000, reconnectDelay * 2);
+    }
+
+    function connectPort() {
+      const settings = settingsReady;
       try {
         const current = connect();
         port = current;
@@ -281,7 +302,11 @@ const lemmaWatchView = (() => {
             port = null;
             pause();
             current.disconnect();
-          } else if (message?.type === 'start') watching = !document.hidden;
+            retryConnection();
+          } else if (message?.type === 'start') {
+            reconnectDelay = 250;
+            watching = !document.hidden;
+          }
           else if (message?.type === 'pause') pause();
           else if (watching && !document.hidden && Number.isSafeInteger(message?.request)) {
             invalidateChangedItems(observer.takeRecords());
@@ -307,9 +332,11 @@ const lemmaWatchView = (() => {
           if (port !== current) return;
           port = null;
           pause();
+          retryConnection();
         });
       } catch {
         port = null;
+        retryConnection();
       }
     }
 
@@ -323,9 +350,13 @@ const lemmaWatchView = (() => {
     }
     document.addEventListener('visibilitychange', () => {
       if (watching && document.hidden) pause(true);
+      if (!document.hidden) retryConnection();
     });
     window.addEventListener('pagehide', event => {
       if (!event.isTrusted) return;
+      pageActive = false;
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
       settingsRequest = null;
       pause();
       const previous = port;

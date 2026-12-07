@@ -5,11 +5,19 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const viewRoot = new URL('../../guard-extension/view/lemma-view/', import.meta.url);
-const [manifest, view, schema] = await Promise.all([
+const [manifest, fixtureManifest, view, schema] = await Promise.all([
   readFile(new URL('manifest.json', viewRoot), 'utf8').then(JSON.parse),
+  readFile(new URL('fixture-extension/manifest.json', import.meta.url), 'utf8').then(JSON.parse),
   readFile(new URL('view.js', viewRoot), 'utf8'),
   readFile(new URL('../../agent/watch/watch-command.schema.json', import.meta.url), 'utf8').then(JSON.parse),
 ]);
+
+test('the installed Watch extension excludes private tabs, including an upgrade from version 1.0', () => {
+  for (const extension of [manifest, fixtureManifest]) {
+    assert.equal(extension.incognito, 'not_allowed');
+    assert.equal(extension.version, '1.1');
+  }
+});
 
 test('Watch schema and content adapter expose the same closed view vocabulary', () => {
   assert.equal(schema.additionalProperties, false);
@@ -43,6 +51,7 @@ test('Watch port serializes mixed fields and clears the chat view before peer cl
   const { start } = runInNewContext(view + '\nlemmaWatchView', {
     document: { documentElement: element(), hidden: false, querySelectorAll: () => [heading, link], addEventListener() {} },
     window: { addEventListener() {} },
+    setTimeout: () => 1, clearTimeout() {},
     MutationObserver: class { observe() {} takeRecords() { return []; } },
     lemmaPageMap: {
       read: ({ scope }) => ({ id: scope === 'viewport' ? '123-456-789:1' : '123-456-789:2', elements: [
@@ -81,29 +90,40 @@ test('Watch port serializes mixed fields and clears the chat view before peer cl
   assert.equal(messages.length, 2);
 });
 
-function mutationFixture(filters = [], withChip = false) {
-  const attrs = new Map();
+function mutationFixture(filters = [], withChip = false, options = {}) {
   const rootAttrs = new Map();
-  const card = {
-    name: 'First rendered result', source: null,
+  function makeCard(name) {
+    const attrs = new Map();
+    const card = {
+    name, source: null, kind: null,
     getAttribute: name => attrs.get(name) ?? null,
     setAttribute: (name, value) => attrs.set(name, value),
     removeAttribute: name => attrs.delete(name),
-    querySelector: selector => selector === 'h2' ? { textContent: card.name } :
+    querySelector: selector => selector === 'a[href^="/shorts/"]' ? (card.kind === 'short' ? {} : null) :
+      selector === 'a[href^="/watch"]' ? (card.kind === 'video' ? {} : null) :
+      selector === 'h2' || selector.includes('h3') ? { textContent: card.name } :
       card.source === null ? null : { textContent: card.source },
+    matches: () => false,
     closest: () => card,
     contains: node => node === card,
   };
+    return card;
+  }
+  const card = makeCard('First rendered result');
+  const cards = options.twoCards ? [card, makeCard('Second rendered result')] : [card];
   let observer, receive;
   let chip;
   const records = [];
   const messages = new Map();
   let sequence = 0;
+  let connections = 0;
+  const timers = new Map();
+  let timerSequence = 0;
   const { start } = runInNewContext(view + '\nlemmaWatchView', {
     document: { documentElement: {
       hasAttribute: name => rootAttrs.has(name), setAttribute: (name, value) => rootAttrs.set(name, value),
       removeAttribute: name => rootAttrs.delete(name),
-    }, hidden: false, querySelectorAll: () => [card], addEventListener() {},
+    }, hidden: false, querySelectorAll: () => cards, addEventListener() {},
     body: withChip ? { append: node => { node.isConnected = true; } } : undefined,
     createElement: name => {
       const styles = new Map();
@@ -117,6 +137,8 @@ function mutationFixture(filters = [], withChip = false) {
       return node;
     } },
     window: { addEventListener() {} },
+    setTimeout: callback => { const id = ++timerSequence; timers.set(id, callback); return id; },
+    clearTimeout: id => timers.delete(id),
     CSSStyleSheet: class { replaceSync() {} },
     MutationObserver: class {
       constructor(callback) { observer = callback; }
@@ -124,15 +146,20 @@ function mutationFixture(filters = [], withChip = false) {
       takeRecords() { return records.splice(0); }
     },
     lemmaPageMap: {
-      read: () => ({ id: '123-456-789:' + (++sequence), elements: [{ ref: 'e1', role: 'heading', name: card.name }] }),
-      currentTarget: () => ({ node: card }),
+      read: () => ({ id: '123-456-789:' + (++sequence), elements: cards.map((item, index) =>
+        ({ ref: 'e' + (index + 1), role: 'heading', name: item.name })) }),
+      currentTarget: ref => ({ node: cards[Number(ref.slice(1)) - 1] }),
     },
   });
-  start(() => new URL('https://www.amazon.in/s'), () => ({
+  start(() => new URL(options.site === 'youtube' ? 'https://www.youtube.com/results' : 'https://www.amazon.in/s'), () => {
+    connections++;
+    return {
     onMessage: { addListener: callback => { receive = callback; } }, onDisconnect: { addListener() {} },
     postMessage: wire => { const message = JSON.parse(wire); messages.set(message.request, message.data); },
-  }), async () => filters);
-  return { card, records, mutate: () => observer([{ target: card }]),
+    disconnect() {},
+  }; }, async () => filters);
+  return { card, cards, records, mutate: (target = card) => observer([{ target }]), connections: () => connections,
+    reconnect: () => { const [id, callback] = timers.entries().next().value; timers.delete(id); callback(); },
     paintReady: () => rootAttrs.has('data-lemma-watch-ready'), chip: () => chip,
     async send(message) { await receive(message); return messages.get(message.request); } };
 }
@@ -173,4 +200,55 @@ test('the hidden-items chip works when Gecko refuses adoptedStyleSheets through 
   assert.equal(fixture.paintReady(), true);
   assert.equal(fixture.chip().textContent, '1 hidden · Show');
   assert.deepEqual(fixture.chip().styles.get('min-height'), ['36px', 'important']);
+});
+
+test('unknown Shorts metadata stays hidden until the generic lockup identifies its video kind', async () => {
+  const fixture = mutationFixture([{ site: 'youtube', field: 'kind', contains: 'short', effect: 'hide' }], true, { site: 'youtube' });
+  await fixture.send({ type: 'start' });
+  await fixture.send({ type: 'read', request: 1 });
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'pending');
+  assert.equal(fixture.chip().textContent, '1 hidden · Show');
+  fixture.card.kind = 'short';
+  fixture.mutate();
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'hide');
+  fixture.card.kind = 'video';
+  fixture.mutate();
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
+});
+
+test('a missing field for dim or highlight does not make a result invisible', async () => {
+  for (const effect of ['dim', 'highlight']) {
+    const fixture = mutationFixture([{ site: 'amazon', field: 'source', contains: 'seller', effect }], true);
+    await fixture.send({ type: 'start' });
+    await fixture.send({ type: 'read', request: 1 });
+    assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), effect);
+    assert.equal(fixture.chip(), undefined);
+  }
+});
+
+test('effects on other cards remain bound after the snapshot was already invalidated', async () => {
+  const fixture = mutationFixture([], false, { twoCards: true });
+  await fixture.send({ type: 'start' });
+  const snapshot = await fixture.send({ type: 'read', request: 1 });
+  assert.equal(await fixture.send({ type: 'apply', request: 2,
+    command: { op: 'dim', snapshot: snapshot.snapshot, items: ['e2'] } }), true);
+  fixture.card.name = 'Changed first result';
+  fixture.mutate();
+  assert.equal(fixture.cards[1].getAttribute('data-lemma-watch-effect'), 'dim');
+  fixture.cards[1].name = 'Replacement second result';
+  fixture.mutate(fixture.cards[1]);
+  assert.equal(fixture.cards[1].getAttribute('data-lemma-watch-effect'), null);
+});
+
+test('Watch can reconnect and start a fresh owner session on the same document', async () => {
+  const fixture = mutationFixture();
+  await fixture.send({ type: 'start' });
+  await fixture.send({ type: 'read', request: 1 });
+  await fixture.send({ type: 'close-port' });
+  assert.equal(fixture.connections(), 1);
+  fixture.reconnect();
+  assert.equal(fixture.connections(), 2);
+  assert.equal(fixture.paintReady(), true);
+  await fixture.send({ type: 'start' });
+  assert.equal((await fixture.send({ type: 'read', request: 2 })).items[0].name, 'First rendered result');
 });

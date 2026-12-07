@@ -165,6 +165,41 @@ test('a source filter keeps unhydrated cards off screen through every frame', { 
     return getComputedStyle(document.querySelector('#first')).visibility; })()`), 'visible');
 });
 
+test('a generic Shorts lockup cannot flash before its link hydrates', { timeout: 15_000 }, async t => {
+  const lockup = '<yt-lockup-view-model id="first"><h3><a id="late-kind">First result</a></h3></yt-lockup-view-model>';
+  const html = fixtures['/youtube'].replace(card('youtube', 'first', 'First result'), lockup);
+  const browser = await fixtureBrowser(t, { '/youtube': html }, watchScripts);
+  await browser.load('/youtube');
+  await browser.evaluate(`provide([{ site: 'youtube', field: 'kind', contains: 'short', effect: 'hide' }])`, true);
+  const samples = await browser.evaluate(`(async () => {
+    const values = [];
+    for (let i = 0; i < 3; i++) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      values.push(getComputedStyle(document.querySelector('#first')).opacity);
+    }
+    return values;
+  })()`);
+  assert.deepEqual(samples, ['0', '0', '0']);
+  assert.equal((await browser.evaluate('chip()', true)).name, '1 hidden · Show');
+  await browser.evaluate('document.querySelector("#late-kind").href = "/shorts/fixture"');
+  assert.equal(await browser.evaluate(`(async () => { await ${frames};
+    return getComputedStyle(document.querySelector('#first')).display; })()`), 'none');
+});
+
+test('a source dim filter keeps cards without source metadata visible', { timeout: 15_000 }, async t => {
+  const browser = await fixtureBrowser(t, fixtures, watchScripts);
+  await browser.load('/amazon');
+  await browser.evaluate(`provide([{ site: 'amazon', field: 'source', contains: 'seller', effect: 'dim' }])`, true);
+  const observed = await browser.evaluate(`(async () => { await ${frames};
+    const style = getComputedStyle(document.querySelector('#first'));
+    return { display: style.display, visibility: style.visibility, opacity: style.opacity, chip: chip() };
+  })()`, true);
+  assert.notEqual(observed.display, 'none');
+  assert.equal(observed.visibility, 'visible');
+  assert.equal(observed.opacity, '0.4');
+  assert.equal(observed.chip, null);
+});
+
 test('reusing a result card invalidates its old Watch ref before a command can apply', { timeout: 15_000 }, async t => {
   const browser = await fixtureBrowser(t, fixtures, watchScripts);
   await browser.load('/amazon');

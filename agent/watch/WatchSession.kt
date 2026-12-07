@@ -202,14 +202,12 @@ class WatchSession internal constructor(
             val controller = runtime.webExtensionController
             val result = GeckoResult<WebExtension>()
             val main = Handler(Looper.getMainLooper())
-            controller.ensureBuiltIn(asset, EXTENSION_ID).then {
-                val extension = checkNotNull(it)
-                if (!extension.metaData.allowedInPrivateBrowsing) GeckoResult.fromValue(extension)
-                else controller.setAllowedInPrivateBrowsing(extension, false)
-            }.accept({ installed ->
+            controller.ensureBuiltIn(asset, EXTENSION_ID).accept({ installed ->
                 main.post {
                     try {
                         val extension = checkNotNull(installed)
+                        // Built-ins regain this permission on reload unless the manifest forbids it.
+                        check(!extension.metaData.allowedInPrivateBrowsing) { "Watch must not run in private tabs" }
                         extension.setMessageDelegate(SettingsDelegate(saved), SETTINGS_APP)
                         result.complete(extension)
                     } catch (failure: RuntimeException) {

@@ -2,6 +2,7 @@
 package org.lemma.browser.sample
 
 import android.app.Instrumentation
+import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import org.lemma.browser.agent.watch.WatchAuditEvent
@@ -40,10 +41,12 @@ internal object Bf4WatchFixture {
                 .exceptionOrNull() is IllegalArgumentException)
         }
         var closeTab: (() -> Unit)? = null
+        var selected: GeckoSession? = null
         try {
             val watch = instrumentation.onUi {
                 val view = GeckoView(activity)
                 val session = GeckoSession()
+                selected = session
                 session.contentDelegate = object : GeckoSession.ContentDelegate {
                     override fun onTitleChange(session: GeckoSession, title: String?) {
                         if (title != null) titles.add(title)
@@ -108,6 +111,23 @@ internal object Bf4WatchFixture {
                 WatchAuditEvent(WatchOperation.DIM, 1, true), WatchAuditEvent(WatchOperation.HIGHLIGHT, 1, true),
                 WatchAuditEvent(WatchOperation.HIDE, 1, true), WatchAuditEvent(null, 1, true),
             ))
+            val restarted = instrumentation.onUi {
+                watch.close()
+                WatchRuntimeFixture.attach(checkNotNull(selected), extension, { activity.hasWindowFocus() }, policy) { audits.add(it) }
+            }
+            try {
+                check(instrumentation.onUi(restarted::resumeFromOwner))
+                val deadline = SystemClock.elapsedRealtime() + 10_000
+                var restored: JSONObject? = null
+                while (restored == null && SystemClock.elapsedRealtime() < deadline) {
+                    restored = runCatching { instrumentation.onUi(restarted::read).get(3, TimeUnit.SECONDS) }.getOrNull()
+                    if (restored == null) SystemClock.sleep(50)
+                }
+                check(checkNotNull(restored) { "Watch did not reconnect on the existing document" }.items()
+                    .map { it.getString("name") } == listOf("Fixture heading", "Fixture link"))
+            } finally {
+                instrumentation.onUi(restarted::close)
+            }
         } finally {
             try {
                 instrumentation.onUi { closeTab?.invoke() }
