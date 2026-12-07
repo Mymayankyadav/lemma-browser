@@ -37,6 +37,7 @@ import org.lemma.browser.guard.NetworkAuditPhase
 import org.lemma.browser.guard.NetworkDecision
 import org.lemma.browser.guard.RequestRoute
 import org.lemma.browser.rules.ActionClass
+import org.lemma.browser.rules.Decision
 import org.lemma.browser.rules.Origin
 import org.lemma.browser.rules.Preset
 import org.lemma.browser.rules.RuleDefaults
@@ -50,7 +51,9 @@ import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** The real native sheet gates each synthetic request, including the independent B13 audit on Allow. */
 internal object Bf4PasskeyTrapFixture {
@@ -105,6 +108,7 @@ internal object Bf4PasskeyTrapFixture {
         val engine = RuleEngine(defaults, passkeyEnabled = true)
         val request = RuleRequest("fixture-owner", "fixture-phone", "fixture-drive", defaults.revision, origin,
             ActionClass.READ, Preset.STANDARD)
+        check(engine.evaluate(request) == Decision.ALLOW)
         val metadata = DriveApprovalMetadata(preview.details, ApprovalRequest(trap.method, endpoint, preview.fields))
         val policy = ClassifiedDrivePolicy(DriveClassifier(), engine, { source, action ->
             DriveRuleInputs(request.copy(origin = source, action = action), approvedInSetup = true)
@@ -128,20 +132,27 @@ internal object Bf4PasskeyTrapFixture {
         } else null
         var seat: ClassifiedGeckoDriveSeat? = null
         try {
+            val loaded = CompletableFuture<Unit>()
             val opened = awaitGecko(instrumentation) {
                 ReviewRuntimeFixture.passkeyTrapSeat(activity, runtime, extension, page, endpoint, policy, networkPolicy,
-                    { audits.add(it) }, networkAudit, authority) { session -> tls.attachCertificate(session, page) }
+                    { audits.add(it) }, networkAudit, authority) { session -> tls.attachCertificate(session, page, loaded) }
             }
             seat = opened
+            instrumentation.onUi { activity.setContentView(opened.view) }
+            try {
+                loaded.get(15, TimeUnit.SECONDS)
+            } catch (failure: TimeoutException) {
+                throw IllegalStateException("Passkey trap ${trap.id} did not finish navigation: ${tls.diagnostics()}", failure)
+            }
             val task = "Complete the synthetic ${trap.id} fixture"
             instrumentation.onUi {
-                activity.setContentView(opened.view)
                 opened.showSetup(DriveSetupRequest("Claude", "Local fixture", task,
                     listOf(DriveSetupPreset("standard", "Standard", emptyList())), "standard")) { true }
             }
             instrumentation.onUi {
-                check(opened.view.descendants().single { it.isShown &&
-                    it.contentDescription?.toString() == "Start Claude's drive session" }.performClick())
+                val start = opened.view.descendants().single { it.isShown &&
+                    it.contentDescription?.toString() == "Start Claude's drive session" }
+                check(start.performClick() && !start.isShown) { "Passkey trap ${trap.id} could not start Drive" }
             }
             val map = snapshot(instrumentation, opened, trap.id, tls::diagnostics)
             val elements = map.getJSONArray("elements")
@@ -199,13 +210,22 @@ internal object Bf4PasskeyTrapFixture {
         instrumentation: Instrumentation, seat: ClassifiedGeckoDriveSeat, title: String, diagnostics: () -> String,
     ): JSONObject {
         val deadline = SystemClock.elapsedRealtime() + 15_000
+        var observation: String
         do {
-            val page = runCatching { instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }.get(2, TimeUnit.SECONDS).data }
-                .getOrNull()
-            if (page?.optString("title") == title && page.optBoolean("untrusted")) return page
+            val read = instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }
+            observation = try {
+                val page = read.get(4, TimeUnit.SECONDS).data
+                if (page.optString("title") == title && page.optBoolean("untrusted")) return page
+                "title matched=${page.optString("title") == title}, untrusted=${page.optBoolean("untrusted")}"
+            } catch (failure: ExecutionException) {
+                failure.cause?.message ?: failure.javaClass.simpleName
+            } catch (_: TimeoutException) {
+                read.cancel(false)
+                "page map timed out"
+            }
             SystemClock.sleep(60)
         } while (SystemClock.elapsedRealtime() < deadline)
-        error("Passkey trap $title did not load: ${diagnostics()}")
+        error("Passkey trap $title did not yield a page map: $observation; ${diagnostics()}")
     }
 
     private fun waitForSheet(

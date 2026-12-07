@@ -22,6 +22,7 @@ import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -148,13 +149,31 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
         stages.computeIfAbsent(stage) { AtomicInteger() }.incrementAndGet()
     }
 
-    fun attachCertificate(session: GeckoSession, page: URI) {
+    fun attachCertificate(session: GeckoSession, page: URI, loaded: CompletableFuture<Unit>) {
+        val address = page.toASCIIString()
         val navigation = checkNotNull(session.navigationDelegate)
+        val progress = checkNotNull(session.progressDelegate)
+        var requestedPage = false
+        session.progressDelegate = object : GeckoSession.ProgressDelegate by progress {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                progress.onPageStart(session, url)
+                requestedPage = url == address
+                if (requestedPage) mark("page-start")
+            }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                progress.onPageStop(session, success)
+                if (requestedPage) {
+                    mark(if (success) "page-loaded" else "page-failed")
+                    if (success) loaded.complete(Unit)
+                }
+            }
+        }
         var offered = false
         session.navigationDelegate = object : GeckoSession.NavigationDelegate by navigation {
             override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
-                if (uri == page.toASCIIString()) mark("load-error-${error.category}-${error.code}")
-                if (offered || uri != page.toASCIIString() || error.code != WebRequestError.ERROR_SECURITY_BAD_CERT) {
+                if (uri == address) mark("load-error-${error.category}-${error.code}")
+                if (offered || uri != address || error.code != WebRequestError.ERROR_SECURITY_BAD_CERT) {
                     return navigation.onLoadError(session, uri, error)
                 }
                 offered = true
