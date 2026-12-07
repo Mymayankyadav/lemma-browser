@@ -128,7 +128,11 @@ internal class SecureFillRun(
     }
 
     private fun dispatch(request: RuleRequest, frame: ByteArray) {
-        fun allowed() = terminalOutcome == null && available() && !expired() && ruleStillMatches(request, frame)
+        fun allowed(): Boolean {
+            if (terminalOutcome != null || !available() || expired() || !ruleStillMatches(request, frame)) return false
+            // The host's policy callback can interrupt Drive on this same scheduler.
+            return terminalOutcome == null
+        }
         if (!allowed()) return denied()
         guard.arm(prepared.context).whenComplete { armed, failure ->
             scheduler.dispatch {
@@ -142,7 +146,11 @@ internal class SecureFillRun(
                     else current {
                         if (!allowed()) return@current denied()
                         val received = code
-                        fun remaining() = if (allowed()) inputBudget() else 0L
+                        fun remaining(): Long {
+                            if (!allowed()) return 0
+                            val budget = inputBudget()
+                            return if (terminalOutcome == null) budget else 0
+                        }
                         val input = SecureInput(::remaining) {
                             remaining().also { budget ->
                                 if (budget > 0) deliveryPossible = true
@@ -159,7 +167,7 @@ internal class SecureFillRun(
                             }, input, finishSignal)
                         }
                         fill.receive { filled ->
-                            if (filled == true && !expired() && ruleStillMatches(request, frame) && deliveryPossible) {
+                            if (filled == true && deliveryPossible && allowed()) {
                                 end(StepOutcome.FILLED)
                             } else denied()
                         }

@@ -6,7 +6,9 @@
   },
   "bridge.js": {
     "(operation === 'input-prepare' || operation === 'input-locate'))": "(operation === 'input-prepare' || operation === 'input-locate' || operation === 'input-secure-prepare'))",
-    "        if (operation === 'input-validate' && data && !data.already) {": "        if (operation === 'input-secure-clear') data = await data;\n        if (operation === 'input-validate' && data && !data.already) {"
+    "        if (operation === 'input-prove' && !await lemmaPageInput.bindNativeEditor(options.ticket)) {": "        if (operation === 'input-secure-prepare' && globalThis.lemmaNativePageRetirement?.(retireLemmaPage) !== true) {\n          data = null;\n        } else if (operation === 'input-prove' && !await lemmaPageInput.bindNativeEditor(options.ticket)) {",
+    "        if (operation === 'input-validate' && data && !data.already) {": "        if (operation === 'input-secure-clear' && data instanceof Promise) data = await data;\n        if (operation === 'input-validate' && data && !data.already) {",
+    "window.addEventListener('pagehide', event => {\n  if (!event.isTrusted) return;\n  shown = false;\n  lemmaPageMap.retire();\n  lemmaPageCapture.clear();\n  lemmaPageInput.retire();\n  forgetRequestHold();\n  const port = lemmaNativePort;\n  lemmaNativePort = null;\n  port?.disconnect();\n});": "function retireLemmaPage() {\n  if (!shown) return;\n  shown = false;\n  lemmaPageMap.retire();\n  lemmaPageCapture.clear();\n  const port = lemmaNativePort;\n  lemmaNativePort = null;\n  const settled = lemmaPageInput.retire(port && (ticket => {\n    try { postPageMessage(port, { event: 'secure-editor-retired', ticket }); } catch { /* Disconnected. */ }\n  }));\n  forgetRequestHold();\n  if (settled) void settled.then(() => port.disconnect());\n  else port?.disconnect();\n}\n\nwindow.addEventListener('pagehide', event => {\n  if (event.isTrusted) retireLemmaPage();\n});"
   },
   "native-editor-child.sys.mjs": {
     "const { ExtensionProcessScript }": "import { installSecureAutofill } from './native-autofill.sys.mjs';\n\nconst { ExtensionProcessScript }",

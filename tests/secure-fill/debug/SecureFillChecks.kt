@@ -85,6 +85,9 @@ object SecureFillChecks {
         var passNetwork = true
         var current = true
         var available = true
+        var preparation: CompletableFuture<PreparedBrowserStep?>? = null
+        var failPreparation = false
+        var onRuleEvaluation: () -> Unit = {}
         var promptHasFocus = false
         var operationFinished = false
         var guardWasArmed = false
@@ -143,6 +146,8 @@ object SecureFillChecks {
             override fun tabs() = emptyList<org.lemma.browser.agent.DriveTab>()
             override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> {
                 check(step is DriveStep.SecureFill)
+                check(!failPreparation) { "Fixture could not prepare the editor" }
+                preparation?.let { return it }
                 val target = StepTarget(field, "textbox", "Sensitive field", "", true, null, null, emptyList(), true,
                     TargetRect(0f, 0f, 20f, 20f))
                 return CompletableFuture.completedFuture(object : PreparedSecureFill {
@@ -180,6 +185,7 @@ object SecureFillChecks {
             override fun cancelInput() { sequence += "cancel" }
         }
         private val policy = DriveRulePolicy(RuleEngine(defaults, passkeyEnabled = passkeyEnabled), { at, action ->
+            onRuleEvaluation()
             policyActions += action
             DriveRuleInputs(RuleRequest("owner", "phone", session, defaults.revision, at, action, preset))
         }) { error("Secure fill does not use the ordinary target classifier") }
@@ -373,6 +379,35 @@ object SecureFillChecks {
         check(FillExposureBoundary().permits("t1", 5))
     }
 
+    fun preparationHandoffChecks() {
+        val missing = Fixture().apply { preparation = CompletableFuture.completedFuture(null) }
+        val failed = Fixture().apply { failPreparation = true }
+        val unavailable = Fixture().apply {
+            preparation = CompletableFuture<PreparedBrowserStep?>().apply {
+                completeExceptionally(IllegalStateException("Fixture port disconnected"))
+            }
+        }
+        val slow = Fixture().apply { preparation = CompletableFuture() }
+        val unbound = Fixture().apply { preparation = CompletableFuture() }
+        for (fixture in listOf(missing, failed, unavailable, slow, unbound)) {
+            val job = fixture.run()
+            when (fixture) {
+                slow -> {
+                    check(!job.isDone)
+                    fixture.clock.advance(15_000)
+                    fixture.preparation!!.complete(null)
+                }
+                unbound -> {
+                    fixture.available = false
+                    fixture.preparation!!.complete(null)
+                }
+            }
+            outcome(job, StepOutcome.YOUR_TURN)
+            check(fixture.runner.state.mode == DriveMode.YOUR_TURN && fixture.runner.state.handOff != null)
+            check(fixture.audit.size == 1 && "sheet" !in fixture.sequence && "guard" !in fixture.sequence)
+        }
+    }
+
     fun interruptedDeliveryChecks() {
         for (kind in FillKind.entries) {
             val partial = Fixture().apply {
@@ -382,7 +417,8 @@ object SecureFillChecks {
             }
             val job = partial.run(kind)
             partial.approve()
-            partial.edit!!.complete(false)
+            if (kind == FillKind.CODE) partial.edit!!.complete(false)
+            else partial.edit!!.completeExceptionally(IllegalStateException("Fixture lost the dataset reply"))
             check(partial.retirements == 1 && partial.guardWasArmed && !job.isDone && "post" !in partial.sequence)
             partial.retirement.complete(true)
             check(partial.sequence.count { it == "post" } == 1 && !job.isDone && partial.audit.isEmpty())
@@ -427,6 +463,16 @@ object SecureFillChecks {
         outcome(stoppedJob, StepOutcome.YOUR_TURN)
         check(stopped.runner.state.mode == DriveMode.STOPPED && stopped.audit.size == 1)
 
+        val stoppedDuringCheck = Fixture().apply { postCheck = CompletableFuture() }
+        val checkedJob = stoppedDuringCheck.run()
+        stoppedDuringCheck.approve()
+        check(stoppedDuringCheck.sequence.count { it == "post" } == 1 && stoppedDuringCheck.audit.isEmpty())
+        stoppedDuringCheck.runner.stop()
+        check(!checkedJob.isDone && stoppedDuringCheck.guardWasArmed)
+        stoppedDuringCheck.postCheck!!.complete(true)
+        outcome(checkedJob, StepOutcome.YOUR_TURN)
+        check(stoppedDuringCheck.runner.state.mode == DriveMode.STOPPED && stoppedDuringCheck.audit.size == 1)
+
         val disconnected = Fixture().apply {
             edit = CompletableFuture()
             retirement = CompletableFuture.completedFuture(false)
@@ -443,6 +489,17 @@ object SecureFillChecks {
         unsent.approve()
         outcome(unsentJob, StepOutcome.YOUR_TURN)
         check("post" !in unsent.sequence && !unsent.guardWasArmed)
+
+        val reentrant = Fixture().apply {
+            sendInput = false
+            edit = CompletableFuture()
+        }
+        val interruptedJob = reentrant.run()
+        reentrant.approve()
+        reentrant.onRuleEvaluation = reentrant.runner::stop
+        check(reentrant.input.beginDelivery() == 0L)
+        outcome(interruptedJob, StepOutcome.YOUR_TURN)
+        check(reentrant.retirements == 1 && "post" !in reentrant.sequence && reentrant.audit.size == 1)
     }
 
     fun lifecycleChecks() {

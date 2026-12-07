@@ -57,7 +57,6 @@ class GeckoDriveBrowser(
         var loaded = false
         var history: GeckoSession.HistoryDelegate.HistoryList? = null
         var scrollY = 0
-        var pendingSecureDelivery: CompletableFuture<Unit>? = null
 
         fun historyTarget(offset: Int): URI? {
             val entries = history ?: return null
@@ -120,10 +119,10 @@ class GeckoDriveBrowser(
         private val seat = seatEpoch
         private val document = tab.mapper.documentEpoch
         private var retirement: CompletableFuture<Boolean>? = null
-        private var lastDelivery: CompletableFuture<Unit>? = null
+        private var lastDelivery: PageMapper.SecureDelivery? = null
         override val targetBinding = "$seat/$document/$ticket"
 
-        private fun ownsEditor() = tabs[activeId] === tab && seatEpoch == seat && tab.uri == context.page &&
+        private fun ownsEditor() = retirement == null && tabs[activeId] === tab && seatEpoch == seat && tab.uri == context.page &&
             !tab.loading && tab.mapper.documentEpoch == document
 
         private fun command(operation: String, options: JSONObject = JSONObject()): CompletableFuture<JSONObject> =
@@ -138,23 +137,16 @@ class GeckoDriveBrowser(
         override fun revokeInput(): CompletableFuture<Boolean> {
             retirement?.let { return it }
             if (editor === tab.session) editor = null
-            val settled = CompletableFuture<Boolean>()
-            retirement = settled
             val delivery = lastDelivery
-            if (delivery == null) settled.complete(true) else delivery.thenRun { settled.complete(true) }
-            if (tab.mapper.documentEpoch == document && tab.mapper.isReady) {
-                val options = JSONObject().put("ticket", ticket)
-                tab.mapper.input("secure-clear", options, delivery?.takeUnless { it.isDone })
-            }
+            val settled = delivery?.settled?.thenApply { true } ?: done(true)
+            retirement = settled
+            tab.mapper.revokeSecureInput(ticket, document, delivery)
             return settled
         }
 
-        private fun deliveryReceipt(): CompletableFuture<Unit> {
-            val receipt = CompletableFuture<Unit>()
-            lastDelivery = receipt
-            tab.pendingSecureDelivery = receipt
-            receipt.thenRun { if (tab.pendingSecureDelivery === receipt) tab.pendingSecureDelivery = null }
-            return receipt
+        private fun deliveryReceipt(): PageMapper.SecureDelivery? {
+            if (!isAvailable() || !ownsEditor() || editor !== tab.session) return null
+            return tab.mapper.trackSecureDelivery(ticket)?.also { lastDelivery = it }
         }
 
         override fun typeCode(digits: CodeDigits, input: SecureInput): CompletableFuture<Boolean> {
@@ -173,7 +165,8 @@ class GeckoDriveBrowser(
                     if (remaining <= 0) return@thenCompose done(false)
                     val digit = digits.digitAt(index)
                     val commit = args.put("digit", digit).put("budgetMillis", remaining)
-                    tab.mapper.input("secure-commit", commit, deliveryReceipt()).thenCompose { result ->
+                    val delivery = deliveryReceipt() ?: return@thenCompose done(false)
+                    tab.mapper.input("secure-commit", commit, delivery).thenCompose { result ->
                         if (result.optBoolean("data")) type(index + 1) else done(false)
                     }
                 }
@@ -224,12 +217,12 @@ class GeckoDriveBrowser(
                                     if (!approved || !pending() || !canRequest() || !fillExposure.protect(tab.id, document) ||
                                         input.beginDelivery() <= 0
                                     ) return@thenCompose done(false)
-                                    val receipt = deliveryReceipt()
+                                    val receipt = deliveryReceipt() ?: return@thenCompose done(false)
                                     if (!applyValue()) {
-                                        receipt.complete(Unit)
+                                        tab.mapper.settleSecureDelivery(receipt)
                                         done(false)
                                     } else poll(::pending) { check("password-filled") }.thenApply { observed ->
-                                        if (observed) receipt.complete(Unit)
+                                        if (observed) tab.mapper.settleSecureDelivery(receipt)
                                         observed
                                     }
                                 }.whenComplete { observed, error -> applied.complete(error == null && observed == true) }
@@ -940,8 +933,8 @@ class GeckoDriveBrowser(
             }
         }
         session.contentDelegate = object : GeckoSession.ContentDelegate {
-            override fun onCrash(session: GeckoSession) { tab.pendingSecureDelivery?.complete(Unit) }
-            override fun onKill(session: GeckoSession) { tab.pendingSecureDelivery?.complete(Unit) }
+            override fun onCrash(session: GeckoSession) { tab.mapper.onRendererExited() }
+            override fun onKill(session: GeckoSession) { tab.mapper.onRendererExited() }
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 val pending = download

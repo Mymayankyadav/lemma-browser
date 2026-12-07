@@ -232,7 +232,7 @@ class StepRunner(
 
     private fun next(batch: Batch) {
         if (!canRun(batch)) {
-            finish(batch, StepOutcome.PAUSED)
+            finishUnpreparedStep(batch, StepOutcome.PAUSED)
             return
         }
         if (browser.needsOwnerAfterSecureFill()) {
@@ -255,17 +255,16 @@ class StepRunner(
             browser.prepare(step).deliver { prepared, error ->
                 if (active !== batch || batch.step !== step) return@deliver
                 if (!canRun(batch)) {
-                    finish(batch, StepOutcome.PAUSED)
+                    finishUnpreparedStep(batch, StepOutcome.PAUSED)
+                } else if (step is DriveStep.SecureFill) {
+                    if (error == null && prepared is PreparedSecureFill && prepared.context.step === step && securePolicy != null) {
+                        batch.prepared = prepared
+                        executeSecureFill(batch, prepared, securePolicy)
+                    } else handOff(null, SENSITIVE_HANDOFF)
                 } else if (error != null || prepared == null || prepared.context.step !== step) {
                     finish(batch, StepOutcome.BLOCKED)
                 } else {
                     batch.prepared = prepared
-                    if (step is DriveStep.SecureFill) {
-                        if (prepared is PreparedSecureFill && securePolicy != null) {
-                            executeSecureFill(batch, prepared, securePolicy)
-                        } else finish(batch, StepOutcome.YOUR_TURN)
-                        return@deliver
-                    }
                     when (val permission = permission(prepared.context)) {
                         StepPermission.Allow, is StepPermission.AllowRequest -> execute(batch, permission)
                         StepPermission.Block -> finish(batch, StepOutcome.BLOCKED)
@@ -285,7 +284,7 @@ class StepRunner(
                 }
             }
         } catch (_: RuntimeException) {
-            if (active === batch) finish(batch, StepOutcome.FAILED)
+            if (active === batch) finishUnpreparedStep(batch, StepOutcome.FAILED)
         }
     }
 
@@ -297,18 +296,24 @@ class StepRunner(
             if (active !== batch || batch.prepared !== prepared) return@result
             batch.secureFill = null
             batch.secureEvidence = evidence
-            if (outcome == StepOutcome.YOUR_TURN && state.mode == DriveMode.DRIVING) handOff(prepared.context, StepPermission.YourTurn(
-                "Enter sensitive information yourself", "Sensitive information stays in the browser.",
-            )) else finish(batch, outcome)
+            if (outcome == StepOutcome.YOUR_TURN && state.mode == DriveMode.DRIVING) {
+                handOff(prepared.context, SENSITIVE_HANDOFF)
+            } else finish(batch, outcome)
         }
         batch.secureFill = operation
         operation.start()
     }
 
-    private fun handOff(context: StepContext, permission: StepPermission.YourTurn) {
+    private fun handOff(context: StepContext?, permission: StepPermission.YourTurn) {
         interrupt(DriveState(DriveMode.YOUR_TURN, handOff = DriveHandOff(
-            permission.prompt, permission.explanation, context.target?.forDisplay(),
+            permission.prompt, permission.explanation, context?.target?.forDisplay(),
         )), StepOutcome.YOUR_TURN)
+    }
+
+    private fun finishUnpreparedStep(batch: Batch, outcome: StepOutcome) {
+        if (batch.step is DriveStep.SecureFill && securePolicy != null && state.mode == DriveMode.DRIVING) {
+            handOff(null, SENSITIVE_HANDOFF)
+        } else finish(batch, outcome)
     }
 
     private fun valid(step: DriveStep): Boolean = when (step) {
@@ -384,7 +389,7 @@ class StepRunner(
     private fun timeout(batch: Batch) {
         batch.deadline?.close()
         batch.deadline = scheduler.after(STEP_TIMEOUT_MS) {
-            if (active === batch) finish(batch, StepOutcome.FAILED)
+            if (active === batch) finishUnpreparedStep(batch, StepOutcome.FAILED)
         }
     }
 

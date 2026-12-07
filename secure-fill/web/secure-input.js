@@ -5,7 +5,8 @@
   const originalRead = map.read;
   const originalInput = lemmaPageInput.handle;
   const originalRetire = lemmaPageInput.retire;
-  let sequence = 0x40000000;
+  const FIRST_TICKET = 0x40000000;
+  let sequence = FIRST_TICKET;
   let active;
   const writes = new Map();
 
@@ -170,10 +171,13 @@
     const { node } = attempt.fields[0];
     const events = new AbortController();
     let frame;
-    function invalidate() {
-      if (attempt.passwordAccepted || attempt.revoked || focused(attempt, 0) && live(attempt)) return;
+    attempt.revokePassword = () => {
+      if (attempt.revoked) return;
       attempt.revoked = true;
       notify?.({ event: 'editor-invalidated', ticket: attempt.ticket });
+    };
+    function invalidate() {
+      if (!attempt.passwordAccepted && !attempt.revoked && !(focused(attempt, 0) && live(attempt))) attempt.revokePassword();
     }
     function tick() {
       invalidate();
@@ -210,7 +214,10 @@
     }, () => {
       lemmaFillFields.finishWrite(field.node);
       attempt.passwordAccepted = true;
-    }, () => finish());
+    }, () => {
+      finish?.();
+      if (active === attempt && !attempt.passwordAccepted) attempt.revokePassword();
+    });
     if (!identity || identity !== attempt.passwordIdentity) return false;
     attempt.passwordCommit = true;
     return true;
@@ -231,7 +238,7 @@
     }
     if (operation === 'input-secure-clear') {
       const ticket = options.ticket;
-      if (!Number.isSafeInteger(ticket) || ticket <= 0x40000000 || ticket > sequence) return null;
+      if (!Number.isSafeInteger(ticket) || ticket <= FIRST_TICKET || ticket > sequence) return null;
       if (active?.ticket === ticket) release();
       return writes.get(ticket) ?? true;
     }
@@ -283,8 +290,14 @@
 
   lemmaPageInput.handle = (operation, options, notify) =>
     operation.startsWith('input-secure-') ? handle(operation, options, notify) : originalInput(operation, options, notify);
-  lemmaPageInput.retire = () => {
+  lemmaPageInput.retire = notify => {
     release();
     originalRetire();
+    if (!notify) return null;
+    // A synchronous clear can retire the last ticket just before pagehide.
+    // Acknowledge that ticket as well as any edit still inside native dispatch.
+    if (sequence > FIRST_TICKET && !writes.has(sequence)) notify(sequence);
+    const pending = [...writes].map(([ticket, write]) => write.then(() => notify(ticket)));
+    return pending.length ? Promise.all(pending) : null;
   };
 })();

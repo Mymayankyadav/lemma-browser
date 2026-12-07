@@ -2,6 +2,7 @@
 package org.lemma.browser.sample
 
 import android.app.Instrumentation
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.SystemClock
 import android.test.ActivityInstrumentationTestCase2
@@ -28,9 +29,12 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
+private const val SYNTHETIC_PASSWORD = "SyntheticFixturePassword"
+
 @Suppress("DEPRECATION")
 class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(MainActivity::class.java) {
     private val editorStayedEmpty = CompletableFuture<Boolean>()
+    private val replacementRequested = CompletableFuture<Unit>()
     private val passwordDelivered = CompletableFuture<Boolean>()
     private val passwordInvalidated = CompletableFuture<Boolean>()
     private val invalidatePassword = CountDownLatch(1)
@@ -44,17 +48,11 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
         val result = mappedField(capture.data, "autocomplete", "one-time-code") ?: error("Missing code field")
         check(result.getJSONObject("states").getBoolean("filled") && result.getString("value") == "••••")
         check(!capture.data.toString().contains("5937"))
-        val bitmap = checkNotNull(capture.screenshot)
-        try {
-            val pixels = IntArray(bitmap.width * bitmap.height)
-            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-            check(pixels.contains(Color.rgb(108, 108, 108)))
-            check(pixels.none { Color.red(it) > 170 && Color.blue(it) > 170 && Color.green(it) < 60 })
-        } finally {
-            bitmap.recycle()
-        }
+        val pixels = checkNotNull(capture.screenshot).readAndRecycle()
+        check(pixels.contains(Color.rgb(108, 108, 108)))
+        check(pixels.none { Color.red(it) > 170 && Color.blue(it) > 170 && Color.green(it) < 60 })
         device.ui { checkNotNull(browser.view.session).loadUri(page.resolve("continuation/5937").toString()) }
-        await { device.ui(browser::needsOwnerAfterSecureFill) }
+        await("the owner handoff") { device.ui(browser::needsOwnerAfterSecureFill) }
         check(device.ui { browser.tabs().single().title.isEmpty() })
         check(runCatching { device.ui { browser.read() }.get(4, TimeUnit.SECONDS) }.isFailure)
     }
@@ -72,25 +70,31 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
         fun state() = runCatching {
             device.ui { browser.read(PageRead(PageScope.PAGE)) }.get(4, TimeUnit.SECONDS).data
         }.getOrNull()
-        await {
+        await("partial code entry") {
             val code = state()?.let { mappedField(it, "autocomplete", "one-time-code") }
             code?.getJSONObject("states")?.optBoolean("filled") == true
         }
         device.sendKeyDownUpSync(KeyEvent.KEYCODE_X)
-        await {
+        await("the owner's keyboard input") {
             val ownerField = state()?.let { mappedField(it, "name", "Darkroom code") }
             ownerField?.optJSONObject("states")?.optBoolean("filled") == true
         }
     }
 
+    fun testDocumentReplacementSettlesInterruptedNativeCodeEntry() =
+        withFixture("/document-replacement") { browser, _, field ->
+            val device = instrumentation
+            val outcome = device.ui { SecureFillGeckoFixture.typeSyntheticCodeSettled(browser, field) }
+            replacementRequested.get(10, TimeUnit.SECONDS)
+            val (filled, settled) = outcome.toCompletableFuture().get(20, TimeUnit.SECONDS)
+            check(!filled) { "The interrupted fill reported success" }
+            check(settled) { "Missing renderer settlement after the interrupted fill" }
+            await("the owner handoff after document replacement") { device.ui(browser::needsOwnerAfterSecureFill) }
+            check(runCatching { device.ui { browser.read() }.get(4, TimeUnit.SECONDS) }.isFailure)
+        }
+
     fun testAndroidAutofillWritesTheApprovedPasswordWithoutRunningThePreEditHandler() =
-        verifyAndroidAutofill("/password-native")
-
-    fun testAndroidAutofillReceivesTheWriteInAClosedShadowForm() =
-        verifyAndroidAutofill("/password-closed")
-
-    private fun verifyAndroidAutofill(path: String) =
-        withFixture(path, password = true) { browser, _, field ->
+        withFixture("/password-native", password = true) { browser, _, field ->
             val result = instrumentation.ui {
                 SecureFillGeckoFixture.requestSyntheticDataset(browser, field) { id, authorized ->
                     check(authorized())
@@ -104,7 +108,23 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
             val mapped = instrumentation.ui { browser.read(PageRead(PageScope.PAGE)) }.get(5, TimeUnit.SECONDS).data
             val target = checkNotNull(mappedField(mapped, "name", "Password field"))
             check(target.getJSONObject("states").getBoolean("filled") && target.getString("value") == "••••")
-            check(!mapped.toString().contains("SyntheticFixturePassword"))
+            check(!mapped.toString().contains(SYNTHETIC_PASSWORD))
+        }
+
+    fun testClosedShadowPasswordRemainsOpaqueAndMasked() =
+        withFixture("/password-closed") { browser, _, _ ->
+            val capture = instrumentation.ui { browser.read(PageRead(PageScope.PAGE, screenshot = true)) }
+                .get(10, TimeUnit.SECONDS)
+            val pixels = checkNotNull(capture.screenshot).readAndRecycle()
+            check(mappedField(capture.data, "name", "Password field") == null)
+            check(mappedField(capture.data, "autocomplete", "current-password") == null)
+            check(!capture.data.toString().contains(SYNTHETIC_PASSWORD))
+            check(pixels.any { Color.green(it) > 170 && Color.red(it) < 60 && Color.blue(it) < 60 }) {
+                "Missing the visible fixture marker"
+            }
+            check(pixels.none { Color.red(it) > 170 && Color.green(it) < 60 && Color.blue(it) < 60 }) {
+                "Closed password pixels escaped masking"
+            }
         }
 
     fun testAndroidAutofillRefusesARevokedPasswordTarget() =
@@ -136,7 +156,7 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
 
     private fun deliverDataset(browser: GeckoDriveBrowser, id: Int) {
         val values = SparseArray<AutofillValue>(1)
-        values.put(id, AutofillValue.forText("SyntheticFixturePassword"))
+        values.put(id, AutofillValue.forText(SYNTHETIC_PASSWORD))
         browser.view.autofill(values)
     }
 
@@ -156,6 +176,7 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
                             if (route.startsWith("/edit-done?empty=")) {
                                 editorStayedEmpty.complete(route == "/edit-done?empty=true")
                             }
+                            if (route == "/continued-after-code") replacementRequested.complete(Unit)
                             if (route == "/wait-for-password-change") invalidatePassword.await(8, TimeUnit.SECONDS)
                             if (route.startsWith("/password-delivered?ok=")) {
                                 passwordDelivered.complete(route == "/password-delivered?ok=true")
@@ -194,7 +215,8 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
                 }
                 try {
                     var target: ElementRef? = null
-                    await {
+                    val kind = if (password) "password" else "code"
+                    await("the mapped $kind field at $path") {
                         val snapshot = runCatching {
                             device.ui { browser.read(PageRead(PageScope.PAGE)) }.get(4, TimeUnit.SECONDS).data
                         }.getOrNull()
@@ -223,13 +245,19 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
             .firstOrNull { it.optString("role") == "textbox" && it.optString(key) == value }
     }
 
-    private fun await(ready: () -> Boolean) {
+    private fun await(stage: String, ready: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + 20_000
         do {
             if (ready()) return
             SystemClock.sleep(50)
         } while (SystemClock.elapsedRealtime() < deadline)
-        error("Timed out waiting for the secure fill fixture")
+        error("Timed out waiting for $stage")
+    }
+
+    private fun Bitmap.readAndRecycle(): IntArray = try {
+        IntArray(width * height).also { getPixels(it, 0, width, 0, 0, width, height) }
+    } finally {
+        recycle()
     }
 
     private fun <T> Instrumentation.ui(block: () -> T): T {

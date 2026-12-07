@@ -30,25 +30,32 @@
 <script>
   const explicit = document.querySelector('#explicit');
   const password = document.querySelector('#password');
-  const closedPassword = location.pathname === '/password-closed';
-  if (closedPassword) {
+  const syntheticPassword = 'SyntheticFixturePassword';
+  if (location.pathname === '/password-closed') {
+    const swatches = document.createElement('div');
     const host = document.createElement('div');
-    password.closest('p').replaceWith(host);
+    const marker = document.createElement('div');
+    // Both swatches are large enough to survive screenshot downsampling.
+    const swatchSize = 'box-sizing: border-box; width: min(240px, 36vw); height: 170px;';
+    swatches.style.cssText = 'display: flex; align-items: flex-start; gap: 24px;';
+    marker.style.cssText = swatchSize + 'background: #00ff00;';
+    password.style.cssText = swatchSize + 'background: #ff0000;';
+    password.value = syntheticPassword;
+    const row = password.closest('p');
     const form = document.createElement('form');
     form.append(password);
     host.attachShadow({ mode: 'closed' }).append(form);
-    password.addEventListener('beforeinput', event => {
-      if (event.isTrusted) password.name = 'revoked-during-pre-edit';
-    });
+    swatches.append(marker, host);
+    row.replaceWith(swatches);
   }
-  if (location.pathname === '/password-native' || closedPassword) {
+  if (location.pathname === '/password-native') {
     window.addEventListener('beforeinput', event => {
       if (event.isTrusted && event.composedPath().includes(password)) password.name = 'revoked-during-pre-edit';
     }, true);
     password.addEventListener('input', event => {
       if (!event.isTrusted) return;
       event.stopImmediatePropagation();
-      const accepted = password.name === 'password' && password.value === 'SyntheticFixturePassword';
+      const accepted = password.name === 'password' && password.value === syntheticPassword;
       void fetch('/password-delivered?ok=' + accepted);
     });
   }
@@ -71,6 +78,11 @@
     if (location.pathname === '/fragment-change' && explicit.value.length === 1) {
       history.replaceState(null, '', '#changed-while-filling');
       document.querySelector('#ordinary').focus({ preventScroll: true });
+    }
+    if (location.pathname === '/document-replacement' && explicit.value.length === 1) {
+      // Change the binding immediately while Gecko loads the replacement document.
+      history.replaceState(null, '', '#replacing-after-write');
+      location.replace('/continued-after-code');
     }
   });
 </script>

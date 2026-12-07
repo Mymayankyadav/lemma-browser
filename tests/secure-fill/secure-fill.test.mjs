@@ -54,6 +54,13 @@ const chromiumAutofill = `
   Object.defineProperty(window, 'windowRoot', { value: window, configurable: true });
   Object.defineProperty(Node.prototype, 'ownerGlobal', { get() { return this.ownerDocument?.defaultView; } });
   Object.defineProperty(Event.prototype, 'originalTarget', { get() { return this.composedPath()[0]; } });
+  Object.defineProperty(HTMLInputElement.prototype, 'editor', { get() { return { composing: false }; } });
+  const editType = Object.getOwnPropertyDescriptor(InputEvent.prototype, 'inputType').get;
+  let applyingDataset = false;
+  Object.defineProperty(InputEvent.prototype, 'inputType', { get() {
+    const type = editType.call(this);
+    return applyingDataset && type === 'insertText' ? 'insertReplacementText' : type;
+  } });
   window.addEventListener('focusin', event => {
     const field = event.target;
     if (field.type !== 'password' || fixtureActor._autofillInfos.has(field)) return;
@@ -64,6 +71,12 @@ const chromiumAutofill = `
   ${autofillActor}
   installSecureAutofill(globalThis, document);
   function acceptsFixtureDataset() { return Boolean(fixtureActor._autofillElements.get(fixtureUUID)?.get()); }
+  function applyFixtureDataset() {
+    if (!acceptsFixtureDataset()) return false;
+    applyingDataset = true;
+    try { return document.execCommand('insertText', false, 'SyntheticFixturePassword'); }
+    finally { applyingDataset = false; }
+  }
 `;
 
 async function fixture(t, pages = { '/': html }, asyncMap = false) {
@@ -396,8 +409,7 @@ test('the password callback needs a second live proof after the manager opens', 
   assert.equal(await op('password-dispatch', next), true);
   assert.equal(await op('password-prove', next), true);
   assert.equal(await op('password-commit', next), true);
-  assert.equal(await isolated('acceptsFixtureDataset()'), true);
-  await browser.command('Input.insertText', { text: 'SyntheticFixturePassword' });
+  assert.equal(await isolated('applyFixtureDataset()'), true);
   assert.equal(await op('password-filled', next), true);
   assert.equal(await op('clear', next), true);
   assert.doesNotMatch(JSON.stringify(await read()), /SyntheticFixturePassword/);
@@ -424,22 +436,23 @@ test('a pending Android dataset cannot follow its field into a different documen
 });
 
 test('renderer retirement waits for an admitted password input to finish', async t => {
-  const { browser, isolated, op, ref } = await fixture(t);
+  const { isolated, op, ref } = await fixture(t);
   const { ticket } = await op('prepare', await ref('#password'));
   assert.ok(await op('password', { ticket }));
   assert.equal(await op('password-dispatch', { ticket }), true);
   assert.equal(await op('password-prove', { ticket }), true);
   assert.equal(await op('password-commit', { ticket }), true);
-  assert.equal(await isolated('acceptsFixtureDataset()'), true);
-
-  let settled = false;
-  const retirement = op('clear', { ticket }).then(value => { settled = true; return value; });
+  await isolated(`document.querySelector('#password').addEventListener('input', event => {
+    if (!event.isTrusted) return;
+    globalThis.fixtureRetirement = lemmaPageInput.handle('input-secure-clear', {ticket: ${ticket}});
+    globalThis.fixtureWaited = fixtureRetirement instanceof Promise;
+    globalThis.fixtureReplayed = acceptsFixtureDataset();
+  }, {once: true})`);
+  assert.equal(await isolated('applyFixtureDataset()'), true);
+  assert.equal(await isolated('fixtureWaited'), true);
+  assert.equal(await isolated('fixtureReplayed'), false);
+  assert.equal(await isolated('fixtureRetirement'), true);
   assert.equal(await op('current', { ticket }), null);
-  assert.equal(settled, false);
-  assert.equal(await isolated('acceptsFixtureDataset()'), false);
-
-  await browser.command('Input.insertText', { text: 'SyntheticFixturePassword' });
-  assert.equal(await retirement, true);
 });
 
 test('password delivery requires the chrome pre-edit witness', async t => {

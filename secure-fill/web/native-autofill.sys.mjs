@@ -3,7 +3,8 @@
 const fencedEntries = new WeakSet();
 const CAPTURE = { capture: true, passive: false };
 const AFTER_PAGE = { mozSystemGroup: true };
-const PRE_EDIT = ['beforeinput', 'textInput', 'compositionend'];
+const PRE_EDIT = ['beforeinput', 'textInput', 'compositionstart', 'compositionupdate', 'compositionend',
+  'select', 'selectionchange', 'change'];
 
 function fenceEdit(target, wrote, settled) {
   const win = target.ownerGlobal;
@@ -18,9 +19,9 @@ function fenceEdit(target, wrote, settled) {
   const tail = event => {
     if (event === probe && event.originalTarget === target) completed = true;
   };
-  root.addEventListener(probe.type, witness, CAPTURE, true);
-  root.addEventListener(probe.type, tail, AFTER_PAGE, true);
   try {
+    root.addEventListener(probe.type, witness, CAPTURE, true);
+    root.addEventListener(probe.type, tail, AFTER_PAGE, true);
     target.dispatchEvent(probe);
   } finally {
     root.removeEventListener(probe.type, witness, CAPTURE);
@@ -31,24 +32,44 @@ function fenceEdit(target, wrote, settled) {
   // The chrome root sees the default event group before page listeners. Gecko
   // does not let those listeners cancel setUserInput, so keep them outside the
   // interval between the final authorization and the synchronous native write.
+  let observed = false;
+  let dispatching;
+  let deferred = false;
   const suppress = event => {
-    if (event.isTrusted && event.originalTarget === target) event.stopImmediatePropagation();
+    if (!observed && event.isTrusted) event.stopImmediatePropagation();
   };
-  let delivery;
   const observe = event => {
-    if (delivery || !event.isTrusted || event.originalTarget !== target) return;
-    delivery = event;
-    wrote();
+    if (observed || !event.isTrusted) return;
+    if (event.originalTarget !== target || event.inputType !== 'insertReplacementText' || event.isComposing) {
+      suppress(event);
+      return;
+    }
+    observed = true;
+    dispatching = event;
+    // Capture the equality proof before the page can replace or echo the value.
+    try { wrote(); } catch { /* Keep the field private if proof collection failed. */ }
   };
   const afterPage = event => {
-    if (event !== delivery) return;
-    clear();
-    settled();
+    if (event !== dispatching) return;
+    dispatching = null;
+    if (deferred) settleAfterEdit();
   };
   const clear = () => {
     for (const type of PRE_EDIT) root.removeEventListener(type, suppress, CAPTURE);
     root.removeEventListener('input', observe, CAPTURE);
     root.removeEventListener('input', afterPage, AFTER_PAGE);
+  };
+  const settleAfterEdit = () => {
+    // The pinned Add callback resolves the entry and calls setUserInput in one
+    // synchronous turn. This also retires an edit that throws or emits no input.
+    void Promise.resolve().then(() => {
+      // A modal page input listener can let Gecko process a nested checkpoint.
+      // Its system-group tail witnesses return from that listener.
+      if (dispatching) deferred = true;
+      else {
+        try { clear(); } finally { settled(); }
+      }
+    }).catch(() => { /* The destination context may have been destroyed. */ });
   };
   try {
     for (const type of PRE_EDIT) root.addEventListener(type, suppress, CAPTURE);
@@ -60,7 +81,7 @@ function fenceEdit(target, wrote, settled) {
     clear();
     throw error;
   }
-  return clear;
+  return { clear, settleAfterEdit };
 }
 
 // Gecko resolves this weak reference immediately before applying the Android dataset.
@@ -69,28 +90,66 @@ function guardAutofillTarget(actor, node, authorize, wrote, settled) {
   const uuid = actor?._autofillInfos?.get(node)?.uuid;
   const entries = actor?._autofillElements;
   const original = entries?.get(uuid);
-  if (typeof uuid !== 'string' || !original || fencedEntries.has(original) || original.get() !== node) return null;
+  if (typeof uuid !== 'string' || !original || fencedEntries.has(original) || node.type !== 'password' ||
+      original.get() !== node) return null;
   if (authorize === undefined) return uuid;
-  let check = authorize;
-  const guard = {
-    get() {
-      const allow = check;
-      check = null;
-      if (!allow || actor._autofillElements !== entries || entries.get(uuid) !== guard) return null;
-      if (original.get() !== node) return null;
-      const unfence = fenceEdit(node, wrote, settled);
-      if (!unfence) return null;
-      if (allow() === true) return node;
-      unfence();
+  let deliver = () => {
+    let fence;
+    let admitted = false;
+    try {
+      if (actor._autofillElements !== entries || entries.get(uuid) !== guard || original.get() !== node ||
+          node.type !== 'password' || node.disabled || !node.parentElement) return null;
+      fence = fenceEdit(node, wrote, settled);
+      if (!fence) return null;
+      // Gecko can synchronously commit an active IME composition before the
+      // replacement. Require an editor with no pending composition instead.
+      const editor = node.editor;
+      if (editor !== null && editor?.composing !== false) return null;
+      if (authorize() !== true) return null;
+      fence.settleAfterEdit();
+      admitted = true;
+      return node;
+    } catch {
       return null;
-    },
+    } finally {
+      if (!admitted) {
+        try {
+          fence?.clear();
+          settled();
+        } catch { /* The destination context may have been destroyed. */ }
+      }
+    }
   };
+  const guard = { get() {
+    const run = deliver;
+    deliver = null;
+    return run?.() ?? null;
+  } };
   fencedEntries.add(guard);
   entries.set(uuid, guard);
   return uuid;
 }
 
 export function installSecureAutofill(sandbox, document) {
+  let pagehide;
+  Cu.exportFunction(retire => {
+    if (pagehide) return true;
+    const window = document.defaultView;
+    const root = window?.windowRoot;
+    if (!root || window.document !== document) return false;
+    const retireDocument = event => {
+      // Gecko dispatches from the Window with the hiding Document as target.
+      if (!event.isTrusted || event.originalTarget !== document) return;
+      root.removeEventListener('pagehide', retireDocument, AFTER_PAGE);
+      pagehide = null;
+      try { retire(); } catch { /* The destination context may have been destroyed. */ }
+    };
+    // Content can stop the default event group, including a Window listener.
+    root.addEventListener('pagehide', retireDocument, AFTER_PAGE);
+    pagehide = retireDocument;
+    return true;
+  }, sandbox, { defineAs: 'lemmaNativePageRetirement' });
+
   Cu.exportFunction((route, documents, authorize, wrote, settled) => {
     try {
       const nodes = Array.from(route, node => Cu.unwaiveXrays(node));
