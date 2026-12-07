@@ -5,6 +5,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.lemma.browser.agent.*
 import org.lemma.browser.agent.approval.*
+import org.lemma.browser.core.PasskeyReleaseFixture
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Origin
 import org.lemma.browser.rules.Preset
@@ -278,6 +279,97 @@ class PasskeyStepRunnerTest {
         }
     }
 
+    @Test fun finalGrantRequiresTheHeldRequestAndCanOnlyBeIssuedOnce() {
+        val fixture = Fixture(held = true)
+        val result = fixture.beginReleaseScreening()
+
+        assertNull(fixture.authorizeRelease(requestId = "other-request"))
+        assertNull(fixture.authorizeRelease(cropProof = "999-888-777"))
+        assertFalse(fixture.releaseWasAuthorized())
+        assertEquals(1, fixture.events.count { it == "verify" })
+
+        fixture.clock.advance(250)
+        // A backwards wall adjustment must not extend the monotonic lifetime.
+        fixture.clock.wallOffset = -100
+        val grant = checkNotNull(fixture.authorizeRelease())
+        assertEquals(fixture.frames.single().expiresAtMs, grant.expiresAtMs)
+        assertEquals(ApprovalFrame.LIFETIME_MS - 250, grant.remainingMs)
+        assertTrue(fixture.releaseWasAuthorized())
+        assertNull(fixture.authorizeRelease())
+        assertEquals(2, fixture.events.count { it == "verify" })
+
+        fixture.receipt.complete(true)
+        assertFalse(result.isDone)
+        assertTrue(fixture.audit.isEmpty())
+        fixture.checked.complete(true)
+        assertEquals(StepOutcome.APPLIED, outcome(result))
+        assertEquals(fixture.frames.single().digest, fixture.audit.single().approval?.frameSha256)
+    }
+
+    @Test fun finalAuthorizationRechecksDeadlinePolicyKeyAndRequestAfterNativeAllow() {
+        for (change in listOf("wall expiry", "elapsed expiry", "policy", "enrolled key", "request metadata")) {
+            val fixture = Fixture(held = true)
+            val delay = if (change.endsWith("expiry")) ApprovalFrame.LIFETIME_MS - 1 else 0L
+            val result = fixture.beginReleaseScreening(signingDelayMs = delay)
+            when (change) {
+                "wall expiry" -> fixture.clock.wallOffset = 1
+                "elapsed expiry" -> {
+                    fixture.clock.wallOffset = -1
+                    fixture.clock.advance(1)
+                }
+                "policy" -> fixture.preset = Preset.READ_ONLY
+                "enrolled key" -> fixture.enrolledKey = newApprovalKey().public
+                "request metadata" -> fixture.plannedBody = fixture.body.dropLast(1)
+            }
+
+            assertNull(change, fixture.authorizeRelease())
+            assertFalse(change, fixture.releaseWasAuthorized())
+            fixture.receipt.complete(false)
+            assertEquals(change, StepOutcome.BLOCKED, outcome(result))
+            assertEquals(fixture.frames.single().digest, fixture.audit.single().approval?.frameSha256)
+        }
+    }
+
+    @Test fun finalGrantRefusesADeadlineReachedDuringSignatureVerification() {
+        val fixture = Fixture(held = true)
+        val result = fixture.beginReleaseScreening(signingDelayMs = ApprovalFrame.LIFETIME_MS - 1)
+        fixture.afterVerification = { fixture.clock.advance(1) }
+
+        assertNull(fixture.authorizeRelease())
+        assertEquals(2, fixture.events.count { it == "verify" })
+        assertFalse(fixture.releaseWasAuthorized())
+        fixture.receipt.complete(false)
+        assertEquals(StepOutcome.BLOCKED, outcome(result))
+    }
+
+    @Test fun cancellationDuringFinalSignatureVerificationCannotIssueAGrant() {
+        val fixture = Fixture(held = true)
+        val result = fixture.beginReleaseScreening()
+        fixture.afterVerification = { fixture.runner.pause(PauseReason.LEFT) }
+
+        assertNull(fixture.authorizeRelease())
+        assertEquals(2, fixture.events.count { it == "verify" })
+        assertFalse(fixture.releaseWasAuthorized())
+        assertEquals(StepOutcome.PAUSED, outcome(result))
+    }
+
+    @Test fun anExpiredApprovalRetainsSourceRedactionAndVerifiedAuditEvidence() {
+        val fixture = Fixture(held = true)
+        val result = fixture.beginReleaseScreening(signingDelayMs = ApprovalFrame.LIFETIME_MS - 1)
+        assertTrue(fixture.hasVisibleSource())
+        fixture.clock.advance(1)
+
+        assertNull(fixture.authorizeRelease(sourceVisible = false))
+        assertFalse(fixture.hasVisibleSource())
+        fixture.receipt.complete(false)
+        assertEquals(StepOutcome.BLOCKED, outcome(result))
+        val event = fixture.audit.single()
+        assertNull(event.origin)
+        val proof = checkNotNull(event.approval)
+        assertEquals(fixture.frames.single().digest, proof.frameSha256)
+        assertTrue(verifyAuditProof(proof, checkNotNull(fixture.enrolledKey)))
+    }
+
     @Test fun stopAfterReleaseWaitsForTheOriginalReceiptAndKeepsVerifiedAuditEvidence() {
         for (delivered in listOf(false, true)) {
             val fixture = Fixture(held = true)
@@ -328,9 +420,7 @@ class PasskeyStepRunnerTest {
         private val destination = page.resolve("/change?source=fixture")
         private val ref = ElementRef("100-200-300:1", "e1")
         private val click = DriveStep.Click(ref)
-        private val key = KeyPairGenerator.getInstance("EC").apply {
-            initialize(ECGenParameterSpec("secp256r1"))
-        }.generateKeyPair()
+        private val key = newApprovalKey()
         val clock = RuntimeClock()
         val events = mutableListOf<String>()
         val audit = mutableListOf<DriveAuditEvent>()
@@ -428,8 +518,31 @@ class PasskeyStepRunnerTest {
             return signature
         }
 
-        fun submit(fields: List<RequestField> = body) =
-            lease.hold("t1", "POST", destination, fields, sourceVisible = sourceVisible).toCompletableFuture()
+        fun submit(fields: List<RequestField> = body, cropProof: String? = null) =
+            lease.hold("t1", "POST", destination, fields, sourceVisible = sourceVisible, cropProof = cropProof).toCompletableFuture()
+
+        fun beginReleaseScreening(signingDelayMs: Long = 0): CompletableFuture<List<StepResult>> {
+            val result = run()
+            approve()
+            clock.advance(signingDelayMs)
+            completeSigning()
+            assertTrue(lease.bindPreviewCrop(PREVIEW_CROP))
+            assertTrue(PasskeyReleaseFixture.bind(lease, HELD_REQUEST_ID))
+            assertTrue(submit(cropProof = PREVIEW_CROP).get(1, TimeUnit.SECONDS))
+            assertFalse(releaseWasAuthorized())
+            assertFalse(result.isDone)
+            return result
+        }
+
+        fun authorizeRelease(
+            requestId: String = HELD_REQUEST_ID,
+            cropProof: String = PREVIEW_CROP,
+            sourceVisible: Boolean = this.sourceVisible,
+        ) = PasskeyReleaseFixture.authorize(lease, requestId, sourceVisible, cropProof)
+
+        fun releaseWasAuthorized() = PasskeyReleaseFixture.wasAuthorized(lease)
+
+        fun hasVisibleSource() = PasskeyReleaseFixture.hasVisibleSource(lease)
 
         fun recordReleaseSource(visible: Boolean) = lease.recordReleaseSource(visible)
 
@@ -497,6 +610,13 @@ class PasskeyStepRunnerTest {
     }
 
     private companion object {
+        const val HELD_REQUEST_ID = "held-fixture-request"
+        const val PREVIEW_CROP = "111-222-333"
+
+        fun newApprovalKey() = KeyPairGenerator.getInstance("EC").apply {
+            initialize(ECGenParameterSpec("secp256r1"))
+        }.generateKeyPair()
+
         fun verifyAuditProof(proof: VerifiedApprovalProof, key: PublicKey): Boolean = Signature.getInstance("NONEwithECDSA").run {
             initVerify(key)
             update(proof.frameSha256.chunked(2).map { it.toInt(16).toByte() }.toByteArray())

@@ -57,7 +57,8 @@ internal class HeldRequest(
 
 /**
  * Holds one assembled browser request while the host's ordinary request rules stay active.
- * A browser adapter must await [hold]'s decision before releasing the original request.
+ * A browser adapter awaits [hold]'s decision before releasing the original request. When it
+ * requires final release screening, a signed request also needs [authorizeScreenedRelease].
  * When [settleCancellation] is enabled, cancellation must settle [delivery] with the
  * original request's confirmed receipt or a failed delivery.
  */
@@ -70,6 +71,14 @@ class RequestApprovalLease(
     private val settleCancellation: Boolean = false,
     private val previewScreen: (() -> CompletionStage<Boolean>)? = null,
 ) : GuardLease {
+    private class PendingRelease(
+        val proof: ApprovalAuthority.DispatchProof,
+        val summary: ApprovalSummary,
+        val currentRequirement: () -> PasskeyRequirement?,
+    ) {
+        var verifying = false
+    }
+
     private val lock = Any()
     private var begun = false
     private var retired = false
@@ -77,6 +86,9 @@ class RequestApprovalLease(
     private var approvalBinder: ApprovalRequestCommitment.Binder? = null
     private var releaseHidesSource = false
     private var previewCrop: String? = null
+    private var releaseRequestId: String? = null
+    private var pendingRelease: PendingRelease? = null
+    private var releaseGranted = false
     internal val submission = CompletableFuture<HeldRequest?>()
     internal val transportClosed = CompletableFuture<Unit>()
 
@@ -102,23 +114,60 @@ class RequestApprovalLease(
             ?: blocked()
     }
 
+    /** Bind the Gecko request before handing its assembled request to [hold]. */
+    internal fun bindReleaseScreening(requestId: String): Boolean = synchronized(lock) {
+        if (!begun || retired || request != null || releaseRequestId != null) return@synchronized false
+        releaseRequestId = requestId
+        true
+    }
+
+    private fun requiresReleaseGrant() = releaseRequestId != null && approvalBinder != null
+
+    internal fun needsReleaseConfirmation(): Boolean = synchronized(lock) { requiresReleaseGrant() }
+
+    /** Recheck the signed approval after screening and authorize this held request once. */
+    internal fun authorizeScreenedRelease(
+        requestId: String,
+        visible: Boolean,
+        cropProof: String,
+    ): ApprovalAuthority.ReleaseAuthorization? {
+        val pending = synchronized(lock) {
+            if (retired || releaseRequestId != requestId || previewCrop != cropProof) return null
+            val release = pendingRelease ?: return null
+            if (release.verifying) return null
+            release.verifying = true
+            releaseHidesSource = releaseHidesSource || !visible
+            release
+        }
+        val authorization = pending.proof.verifyForRelease(pending.summary, pending.currentRequirement)
+        return synchronized(lock) {
+            if (pendingRelease !== pending) return@synchronized null
+            pendingRelease = null
+            if (authorization == null) return@synchronized null
+            releaseGranted = true
+            authorization
+        }
+    }
+
     /** Report the original document's source visibility before sending the permitted request. */
     fun recordReleaseSource(visible: Boolean): Boolean = synchronized(lock) {
-        if (retired && visible || request?.decision?.getNow(false) != true) return@synchronized false
+        if (retired && visible || !hasReleaseAuthorization()) return@synchronized false
         releaseHidesSource = releaseHidesSource || !visible
         true
     }
 
-    internal fun releaseWasAuthorized(): Boolean = synchronized(lock) { request?.decision?.getNow(false) == true }
+    private fun hasReleaseAuthorization() = request?.decision?.getNow(false) == true &&
+        (!requiresReleaseGrant() || releaseGranted)
+
+    internal fun releaseWasAuthorized(): Boolean = synchronized(lock) { hasReleaseAuthorization() }
 
     internal fun pendingCancellationReceipt(): CompletionStage<Boolean>? =
         delivery.takeIf { settleCancellation && releaseWasAuthorized() && !it.isDone }
 
     internal fun submissionDelivered(): Boolean = synchronized(lock) {
-        val held = request ?: return@synchronized false
         // A policy-approved form can change server state through GET too. This
         // lease represents its exact held submission, never an ordinary read.
-        held.decision.getNow(false) && runCatching { delivery.getNow(false) == true }.getOrDefault(false)
+        hasReleaseAuthorization() && runCatching { delivery.getNow(false) == true }.getOrDefault(false)
     }
 
     internal fun openDispatch(): CompletionStage<Boolean> = dispatch?.invoke() ?: CompletableFuture.completedFuture(true)
@@ -206,7 +255,8 @@ class RequestApprovalLease(
     }
 
     internal fun approvalCommitment(candidate: HeldRequest): ApprovalRequestCommitment? = synchronized(lock) {
-        candidate.approvalCommitment.takeIf { approvalBinder != null && canRelease(candidate) }
+        candidate.approvalCommitment.takeIf { approvalBinder != null && matchesRequest(candidate) &&
+            (!candidate.decision.isDone || pendingRelease != null) }
     }
 
     internal fun release(
@@ -216,22 +266,35 @@ class RequestApprovalLease(
         currentRequirement: () -> PasskeyRequirement?,
     ): Boolean {
         val commitment = approvalCommitment(candidate) ?: return false
-        if (commitment != current.requestCommitment || !proof.verifyForRelease(current, currentRequirement)) return false
+        if (commitment != current.requestCommitment) return false
+        if (needsReleaseConfirmation()) {
+            if (!proof.isCurrent(current, currentRequirement)) return false
+            return synchronized(lock) {
+                if (!canRelease(candidate)) return@synchronized false
+                pendingRelease = PendingRelease(proof, current, currentRequirement)
+                candidate.decision.complete(true)
+            }
+        }
+        if (proof.verifyForRelease(current, currentRequirement) == null) return false
         return synchronized(lock) { canRelease(candidate) && candidate.decision.complete(true) }
     }
 
-    private fun canRelease(candidate: HeldRequest) =
-        !retired && request === candidate && !candidate.containsCredentials && !candidate.decision.isDone
+    private fun matchesRequest(candidate: HeldRequest) = !retired && request === candidate && !candidate.containsCredentials
+
+    private fun canRelease(candidate: HeldRequest) = matchesRequest(candidate) && !candidate.decision.isDone
 
     override fun finish(): CompletionStage<Boolean> = network.finish()
 
     override fun cancel() {
-        val pending = synchronized(lock) {
+        val (held, proof) = synchronized(lock) {
             if (retired) return
             retired = true
-            request
+            val proof = pendingRelease?.proof
+            pendingRelease = null
+            request to proof
         }
-        pending?.decision?.complete(false)
+        proof?.discard()
+        held?.decision?.complete(false)
         try {
             network.cancel()
         } finally {

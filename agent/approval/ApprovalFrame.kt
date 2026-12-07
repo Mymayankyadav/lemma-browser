@@ -108,11 +108,13 @@ class ApprovalAuthority(
         fun isCurrent(current: ApprovalSummary, currentRequirement: () -> PasskeyRequirement?): Boolean =
             authority.recheckDispatch(this, current, currentRequirement)
 
-        fun verifyForRelease(current: ApprovalSummary, currentRequirement: () -> PasskeyRequirement?): Boolean =
+        fun verifyForRelease(current: ApprovalSummary, currentRequirement: () -> PasskeyRequirement?): ReleaseAuthorization? =
             authority.verifyForRelease(this, current, currentRequirement)
 
         fun discard() = authority.discardDispatch(this)
     }
+
+    internal class ReleaseAuthorization(val expiresAtMs: Long, val remainingMs: Long)
 
     private val random = SecureRandom()
     private val issued = mutableMapOf<String, Issued>()
@@ -211,11 +213,20 @@ class ApprovalAuthority(
         proof: DispatchProof,
         current: ApprovalSummary,
         currentRequirement: () -> PasskeyRequirement?,
-    ): Boolean {
-        val record = dispatched[proof]?.takeUnless { it.releasing } ?: return false
+    ): ReleaseAuthorization? {
+        val record = dispatched[proof]?.takeUnless { it.releasing } ?: return null
         record.releasing = true
         return try {
-            current.requestCommitment != null && checkDispatch(proof, record, current, currentRequirement, verifySignature = true)
+            if (current.requestCommitment == null ||
+                !checkDispatch(proof, record, current, currentRequirement, verifySignature = true)
+            ) return null
+            val issued = record.issued
+            val now = clock.millis()
+            val elapsed = monotonicMillis()
+            if (!issued.withinLifetime(now, elapsed)) return null
+            val expiresAt = issued.frame.expiresAtMs
+            val remaining = minOf(expiresAt - now, ApprovalFrame.LIFETIME_MS - (elapsed - issued.elapsedAtIssue))
+            ReleaseAuthorization(expiresAt, remaining)
         } finally {
             dispatched.remove(proof)
         }
