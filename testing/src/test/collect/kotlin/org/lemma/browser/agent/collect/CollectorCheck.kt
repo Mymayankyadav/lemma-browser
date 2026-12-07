@@ -90,6 +90,7 @@ object CollectorCheck {
         assertRefused(noteCommand, listOf(missingNote, items[1]), "A new label cannot become the previous field's value")
 
         val firstItem = items.first()
+        plainItemNames(firstItem)
         val blankHeading = firstItem.copy(entries = listOf(ItemElement("e999", "heading", "")) + firstItem.entries)
         val decorated = collector(listOf(blankHeading, items[1]), { check(it == 2) }) { check(it.rows == draft.rows) }
         check(decorated.collect(command).join() == CollectionReceipt(2))
@@ -171,6 +172,26 @@ object CollectorCheck {
         var drafts = 0
         val refused = collector(items, { audits++ }) { drafts++ }
         check(runCatching { refused.collect(command).join() }.isFailure && audits == 0 && drafts == 0) { reason }
+    }
+
+    private fun plainItemNames(template: ItemSnapshot) {
+        for (role in listOf("listitem", "article")) {
+            val plain = template.copy(entries = listOf(ItemElement(template.element, role, ""),
+                ItemElement("e9101", "text", "Mercury")))
+            val command = CollectCommand("Plain item", listOf(CollectionColumn("name", ColumnType.TEXT)),
+                listOf(ElementRef(template.id, template.element)))
+            var audited = false
+            var written = false
+            check(collector(listOf(plain), { check(it == 1); audited = true }) {
+                check(audited && it.untrusted && it.rows == listOf(listOf(CollectionCell.Text("Mercury"))))
+                written = true
+            }.collect(command).join() == CollectionReceipt(1) && written)
+            assertRefused(command, listOf(plain.copy(entries = plain.entries + ItemElement("e9102", "text", "Venus"))),
+                "Multiple unnamed text fields cannot be guessed as a name")
+            assertRefused(command, listOf(plain.copy(entries = listOf(plain.entries.first(),
+                ItemElement("e9103", "text", "Name:"), ItemElement("e9104", "text", "Sensitive field"),
+                ItemElement("e9105", "text", "Public description")))), "A redacted labelled name cannot use another field")
+        }
     }
 
     private fun collector(

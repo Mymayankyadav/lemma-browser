@@ -127,6 +127,7 @@ class Collector internal constructor(
         val conflicts = mutableSetOf<String>()
         val labels = mutableSetOf<String>()
         val prices = mutableSetOf<String>()
+        val unlabelledNames = mutableSetOf<String>()
         var pendingLabel: String? = null
         fun record(key: String, value: String) {
             if (key !in wanted) return
@@ -154,6 +155,8 @@ class Collector internal constructor(
                 if (entry.role == "text") record(previousLabel, text)
             } else if (entry.role == "text" && text.startsWith("₹") && convert(text, ColumnType.MONEY_INR) != null) {
                 prices.add(text)
+            } else if (entry.role == "text") {
+                unlabelledNames.add(text)
             }
         }
         return columns.map { column ->
@@ -162,6 +165,7 @@ class Collector internal constructor(
             check(!priceFallback || prices.size <= 1) { "Row $row has an ambiguous value for ${column.name}" }
             val text = values[column.name] ?: when (column.name) {
                 "name", "title" -> title ?: root?.name?.trim()?.takeIf { it.isNotEmpty() && !redacted(it) }
+                    ?: unlabelledNames.singleOrNull()?.takeIf { root?.name.isNullOrBlank() && column.name !in labels }
                 "link", "url" -> link
                 else -> if (priceFallback) prices.singleOrNull() else null
             }
