@@ -31,14 +31,14 @@
     return chain;
   }
 
-  function inspect(ref, snapshot, kind, currentSecrets) {
+  function inspect(ref, snapshot, kind, currentSecrets, approved) {
     const item = map.currentTarget(ref, snapshot);
     const field = item && lemmaFillFields.find(item.node);
     if (!field || field.kind !== kind || item.snapshotId !== snapshot ||
         !item.frames.every(frame => frame.contentDocument?.location.origin === location.origin) ||
         pagePrivacy.ownerDocument(item.node).location.origin !== location.origin
     ) return null;
-    const metadata = lemmaPageInput.describeSecureTarget(item, currentSecrets);
+    const metadata = lemmaPageInput.describeSecureTarget(item, currentSecrets, approved);
     if (!metadata) return null;
     const view = map.viewport();
     const owner = pagePrivacy.ownerDocument(item.node);
@@ -65,7 +65,7 @@
 
   function live(attempt) {
     if (location.href !== attempt.page || attempt.owner.location.href !== attempt.ownerPage) return null;
-    const found = inspect(attempt.ref, attempt.snapshot, attempt.kind, attempt.metadataSecrets);
+    const found = inspect(attempt.ref, attempt.snapshot, attempt.kind, attempt.metadataSecrets, attempt);
     return found && found.item.node === attempt.item.node && found.owner === attempt.owner &&
       JSON.stringify(found.metadata) === attempt.metadataProof &&
       found.item.frames.length === attempt.item.frames.length &&
@@ -158,7 +158,7 @@
   function commitDigit(attempt, options) {
     const proof = attempt.proof;
     attempt.proof = null;
-    if (!proof || options.nonce !== proof.nonce || options.index !== proof.index ||
+    if (attempt.revoked || !proof || options.nonce !== proof.nonce || options.index !== proof.index ||
         !Number.isInteger(options.digit) || options.digit < 0 || options.digit > 9 || !lemmaFillFields.hasProof()) return false;
     const field = attempt.fields[proof.box];
     const node = field.node;
@@ -300,6 +300,7 @@
       // or removed the field. Export still requires the separate live proof.
       return attempt.passwordAccepted === true && !writes.has(attempt.ticket);
     }
+    if (operation === 'input-secure-commit' && attempt.kind === 'code') return commitDigit(attempt, options);
     if (attempt.revoked || !lemmaFillFields.hasProof() || !live(attempt)) return null;
     if (operation === 'input-secure-current') return true;
     if (attempt.kind === 'code') {
@@ -312,7 +313,6 @@
       }
       if (!attempt.expectedDigits) return null;
       if (operation === 'input-secure-prove') return proveDigit(attempt, options);
-      if (operation === 'input-secure-commit') return commitDigit(attempt, options);
     }
     if (attempt.kind === 'password') {
       const field = attempt.fields[0];
