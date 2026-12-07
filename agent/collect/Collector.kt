@@ -125,27 +125,45 @@ class Collector internal constructor(
         val wanted = columns.mapTo(hashSetOf(), CollectionColumn::name)
         val values = mutableMapOf<String, String>()
         val conflicts = mutableSetOf<String>()
-        var title: String? = null
-        var link: String? = null
-        for (entry in page.entries) {
-            if (entry.role !in readableRoles || redacted(entry.name)) continue
-            if (title == null && entry.role == "heading") title = entry.name.trim().takeIf(String::isNotEmpty)
-            if (link == null && entry.role == "link") link = entry.href
-            val separator = entry.name.indexOf(':')
-            if (separator !in 1..64) continue
-            val key = entry.name.substring(0, separator).trim().lowercase(Locale.ROOT).replace(labelSeparator, "_")
-            if (key !in wanted) continue
-            val value = entry.name.substring(separator + 1).trim()
-            if (value.isEmpty()) continue
+        val labels = mutableSetOf<String>()
+        val prices = mutableSetOf<String>()
+        var pendingLabel: String? = null
+        fun record(key: String, value: String) {
+            if (key !in wanted) return
             val old = values.put(key, value)
             if (old != null && old != value) conflicts.add(key)
         }
+        var title: String? = null
+        var link: String? = null
+        for (entry in page.entries) {
+            val previousLabel = pendingLabel
+            pendingLabel = null
+            val text = entry.name.trim()
+            if (entry.role !in readableRoles || redacted(text) || text.isEmpty()) continue
+            if (title == null && entry.role == "heading") title = text
+            if (link == null && entry.role == "link") link = entry.href
+            val separator = text.indexOf(':')
+            if (separator in 1..64 && !text.startsWith("http://", true) && !text.startsWith("https://", true)) {
+                val key = text.substring(0, separator).trim().lowercase(Locale.ROOT).replace(labelSeparator, "_")
+                labels.add(key)
+                val value = text.substring(separator + 1).trim()
+                if (value.isEmpty()) pendingLabel = key else record(key, value)
+            } else if (previousLabel != null) {
+                // A split label owns only its immediate readable value, never another
+                // label or content beyond a blank, redacted or unreadable entry.
+                if (entry.role == "text") record(previousLabel, text)
+            } else if (entry.role == "text" && text.startsWith("₹") && convert(text, ColumnType.MONEY_INR) != null) {
+                prices.add(text)
+            }
+        }
         return columns.map { column ->
             check(column.name !in conflicts) { "Row $row has an ambiguous value for ${column.name}" }
+            val priceFallback = column.name !in labels && column.name in priceColumns && column.type == ColumnType.MONEY_INR
+            check(!priceFallback || prices.size <= 1) { "Row $row has an ambiguous value for ${column.name}" }
             val text = values[column.name] ?: when (column.name) {
                 "name", "title" -> title ?: root?.name?.trim()?.takeIf { it.isNotEmpty() && !redacted(it) }
                 "link", "url" -> link
-                else -> null
+                else -> if (priceFallback) prices.singleOrNull() else null
             }
             val value = if (text == null && column.optional) null else text?.let { convert(it, column.type) }
             check(value != null || column.optional && text == null) { "Row $row has an invalid ${column.name} value" }
@@ -185,6 +203,7 @@ class Collector internal constructor(
         val itemRoles = setOf("article", "listitem", "region")
         val readableRoles = itemRoles + setOf("text", "heading", "link")
         val webSchemes = setOf("http", "https")
+        val priceColumns = setOf("price", "price_inr")
         val labelSeparator = Regex("[\\s-]+")
         val decimalNumber = Regex("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?")
         val westernGroups = Regex("[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\\.[0-9]{1,2})?")

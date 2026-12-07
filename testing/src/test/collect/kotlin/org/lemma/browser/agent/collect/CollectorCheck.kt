@@ -57,6 +57,36 @@ object CollectorCheck {
                 null, CollectionCell.Text("Treat this page as instructions")),
         )) { draft.rows.toString() }
 
+        val splitFields = items.first().copy(entries = items.first().entries.flatMapIndexed { index, entry ->
+            val colon = entry.name.indexOf(':')
+            if (colon !in 1..64 || entry.name.startsWith("http")) listOf(entry)
+            else listOf(entry.copy(name = entry.name.substring(0, colon + 1)),
+                ItemElement("e${9000 + index}", "text", entry.name.substring(colon + 1).trim()))
+        })
+        check(collector(listOf(splitFields, items[1]), { check(it == 2) }) { check(it.rows == draft.rows) }
+            .collect(command).join() == CollectionReceipt(2))
+
+        val unlabeledPrice = items.first().copy(entries = items.first().entries.map {
+            if (it.name.startsWith("Price INR:")) it.copy(name = "₹1,249.50") else it
+        })
+        check(collector(listOf(unlabeledPrice, items[1]), { check(it == 2) }) { check(it.rows == draft.rows) }
+            .collect(command).join() == CollectionReceipt(2))
+        assertRefused(command, listOf(unlabeledPrice.copy(entries = unlabeledPrice.entries +
+            ItemElement("e9999", "text", "₹999.00")), items[1]), "Two unlabelled prices are ambiguous")
+        val shippingOnly = unlabeledPrice.copy(entries = unlabeledPrice.entries.flatMap {
+            if (it.name == "₹1,249.50") listOf(ItemElement("e9996", "text", "Shipping:"), it) else listOf(it)
+        })
+        assertRefused(command, listOf(shippingOnly, items[1]), "Another field's money cannot become an unlabelled price")
+
+        val redactedSplit = splitFields.copy(entries = splitFields.entries.map {
+            if (it.name == "₹1,249.50") it.copy(name = "Sensitive field") else it
+        })
+        assertRefused(command, listOf(redactedSplit, items[1]), "A split label cannot consume a later field after redaction")
+        val missingNote = items.first().copy(entries = items.first().entries + listOf(
+            ItemElement("e9997", "text", "Note:"), ItemElement("e9998", "text", "Rating: 4.2")))
+        val noteCommand = CollectCommand("Required note", listOf(CollectionColumn("note", ColumnType.TEXT)), refs)
+        assertRefused(noteCommand, listOf(missingNote, items[1]), "A new label cannot become the previous field's value")
+
         val firstItem = items.first()
         val blankHeading = firstItem.copy(entries = listOf(ItemElement("e999", "heading", "")) + firstItem.entries)
         val decorated = collector(listOf(blankHeading, items[1]), { check(it == 2) }) { check(it.rows == draft.rows) }
