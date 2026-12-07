@@ -71,6 +71,9 @@ internal fun DriveChrome.createPasskeySheet(
             setPadding(dp(0), dp(7), dp(0), dp(7))
         }
     } else null
+    prompt.summary.requestOrigin?.takeIf { it != prompt.summary.origin }?.let {
+        fieldRow(fields, "Request destination", it.value)
+    }
     when (details) {
         is ApprovalDetails.Order -> {
             fieldRow(fields, "Items", details.items.joinToString("\n"))

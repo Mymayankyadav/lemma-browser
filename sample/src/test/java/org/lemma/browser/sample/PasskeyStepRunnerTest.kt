@@ -71,6 +71,26 @@ class PasskeyStepRunnerTest {
         }
     }
 
+    @Test fun unsafeReviewMetadataNeverReachesTheSheetSignerOrAuditProof() {
+        val fixture = Fixture(held = true).apply {
+            metadataDetails = { ApprovalDetails.Order(listOf("Fixture mug"), "₹320.00", "Visa 4111 1111 1111 1111", "Home") }
+        }
+        assertEquals(StepOutcome.BLOCKED, outcome(fixture.run()))
+        assertNull(fixture.runner.state.passkeyApproval)
+        assertTrue(fixture.frames.isEmpty())
+        assertFalse(fixture.events.contains("native"))
+        assertNull(fixture.audit.single().approval)
+    }
+
+    @Test fun unsupportedEmptyWritesNeverOpenTheSheetOrDispatchNativeInput() {
+        val fixture = Fixture(held = true).apply { plannedBody = emptyList() }
+        assertEquals(StepOutcome.BLOCKED, outcome(fixture.run()))
+        assertNull(fixture.runner.state.passkeyApproval)
+        assertTrue(fixture.frames.isEmpty())
+        assertFalse(fixture.events.contains("native"))
+        assertNull(fixture.audit.single().approval)
+    }
+
     @Test fun aConsumedNonceAndAPreviousFramesSignatureCannotAuthorizeAnotherClick() {
         val fixture = Fixture()
         val first = fixture.run()
@@ -280,6 +300,8 @@ class PasskeyStepRunnerTest {
         val receipt = CompletableFuture<Boolean>()
         val checked = CompletableFuture<Boolean>()
         val body = listOf(RequestField("value", "fixture-private"), RequestField("csrfToken", "fixture-csrf"))
+        var plannedBody = body
+        var metadataDetails: (() -> ApprovalDetails)? = null
         var available = true
         var screened = true
         var preset = Preset.STANDARD
@@ -306,7 +328,7 @@ class PasskeyStepRunnerTest {
 
         private val policy: DrivePolicy = if (held) DriveRulePolicy(engine,
             { site, action -> DriveRuleInputs(request(site, action)) },
-            approvalMetadata = { DriveApprovalMetadata(details, ApprovalRequest("POST", destination, body)) },
+            approvalMetadata = { DriveApprovalMetadata(metadataDetails?.invoke() ?: details, ApprovalRequest("POST", destination, plannedBody)) },
         ) { details.action } else DrivePolicy { context ->
             val id = checkNotNull(context.approvalStepId)
             val summary = ApprovalSummary("session", id, context.tabId, origin, checkNotNull(context.target).ref, details)

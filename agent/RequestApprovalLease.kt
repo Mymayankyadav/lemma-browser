@@ -29,7 +29,8 @@ class ApprovalRequest(val method: String, val destination: URI, body: List<Reque
 
     internal fun commit(binder: ApprovalRequestCommitment.Binder): ApprovalRequestCommitment? {
         if (method !in approvalMethods || !destination.isWebUri() || destination.scheme != "https" ||
-            destination.rawFragment != null || method == "GET" && fields.isNotEmpty()
+            destination.rawFragment != null || method == "GET" && fields.isNotEmpty() ||
+            method != "GET" && fields.isEmpty()
         ) return null
         val query = queryFields(destination.rawQuery) ?: return null
         val all = query + fields
@@ -250,7 +251,8 @@ private fun commitRequest(
         "method" to method,
         "url" to destination.toASCIIString(),
     )
-    return binder.commit(canonicalJson(request).toByteArray(Charsets.UTF_8))
+    val origin = destination.httpsDriveOrigin() ?: return null
+    return binder.commit(canonicalJson(request).toByteArray(Charsets.UTF_8), origin)
 }
 
 private fun queryFields(raw: String?): List<RequestField>? {

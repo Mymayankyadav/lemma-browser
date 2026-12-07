@@ -169,7 +169,9 @@ class ApprovalAuthority(
         retireExpired(now, monotonicMillis())
         val record = issued[frame.nonce] ?: return null
         if (record.frame !== frame || !issued.remove(frame.nonce, record)) return null
-        if (frame.summary.digest != current.digest || !current.isCodeCurrent(now)) return null
+        if (frame.summary.digest != current.digest || frame.summary.requestOrigin != current.requestOrigin ||
+            !current.isCodeCurrent(now)
+        ) return null
         val enrollment = try {
             val key = enrolledPublicKey() ?: return null
             val encoded = key.encoded?.copyOf() ?: return null
@@ -220,7 +222,9 @@ class ApprovalAuthority(
         verifySignature: Boolean,
     ): Boolean {
         fun matchesLifetime() = record.issued.withinLifetime(clock.millis(), monotonicMillis())
-        if (record.issued.frame.summary.digest != current.digest || !matchesLifetime()) return false
+        if (record.issued.frame.summary.digest != current.digest ||
+            record.issued.frame.summary.requestOrigin != current.requestOrigin || !matchesLifetime()
+        ) return false
         return try {
             val signatureValid = !verifySignature || enrolledPublicKey()?.let { key ->
                 key.encoded?.contentEquals(record.enrollment) == true &&

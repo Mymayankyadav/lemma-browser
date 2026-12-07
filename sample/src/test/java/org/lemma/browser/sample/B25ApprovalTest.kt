@@ -382,6 +382,22 @@ class B25ApprovalTest {
         assertFalse(masked.canonicalJson.contains("\"value\""))
     }
 
+    @Test fun reviewDetailsRejectFullCardNumbersAndKeepOnlySafePaymentLabels() {
+        for (number in listOf("4111 1111 1111 1111", "４１１１-１１１１-１１１１-１１１１", "٤١١١ ١١١١ ١١١١ ١١١١")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                ApprovalDetails.Order(listOf("Fixture mug"), "₹320.00", "Visa $number", "Home")
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                ApprovalDetails.Send(listOf("to@fixture.invalid"), emptyList(), emptyList(), "Fixture", "Card: $number")
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                ApprovalDetails.AccountChange.visible("Payment label", number)
+            }
+        }
+        val safe = summary(ApprovalDetails.Order(listOf("Fixture mug"), "₹320.00", "Visa •••• 1111", "Home"))
+        assertTrue(safe.canonicalJson.contains("Visa •••• 1111"))
+    }
+
     private fun order(total: String) = summary(ApprovalDetails.Order(listOf("Fixture mug"), total, "UPI", "Home"))
     private fun send(to: String) = summary(ApprovalDetails.Send(listOf(to), emptyList(), emptyList(), "Hello", "Body"))
 

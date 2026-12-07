@@ -2,6 +2,7 @@
 package org.lemma.browser.agent.approval
 
 import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.containsCardNumber
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Origin
 import org.lemma.browser.rules.PasskeyRequirement
@@ -102,6 +103,9 @@ class ApprovalSummary(
     val details: ApprovalDetails,
     val requestCommitment: ApprovalRequestCommitment? = null,
 ) {
+    /** Derived from the same exact URI that the request commitment authenticates. */
+    val requestOrigin: Origin? get() = requestCommitment?.requestOrigin
+
     init {
         require(listOf(sessionId, stepId, tabId).all { it.matches(identity) })
         require(details !is ApprovalDetails.AccountChange || details.value != null || requestCommitment != null)
@@ -133,7 +137,7 @@ class ApprovalSummary(
     }
 }
 
-class ApprovalRequestCommitment private constructor(internal val hex: String) {
+class ApprovalRequestCommitment private constructor(internal val hex: String, internal val requestOrigin: Origin? = null) {
     override fun equals(other: Any?): Boolean = other is ApprovalRequestCommitment && hex == other.hex
     override fun hashCode(): Int = hex.hashCode()
 
@@ -144,9 +148,11 @@ class ApprovalRequestCommitment private constructor(internal val hex: String) {
 
         internal fun bindLease(): Boolean = claimed.compareAndSet(false, true)
 
-        fun commit(canonicalRequest: ByteArray): ApprovalRequestCommitment = Mac.getInstance("HmacSHA256").run {
+        fun commit(canonicalRequest: ByteArray): ApprovalRequestCommitment = commit(canonicalRequest, null)
+
+        internal fun commit(canonicalRequest: ByteArray, requestOrigin: Origin?): ApprovalRequestCommitment = Mac.getInstance("HmacSHA256").run {
             init(key)
-            ApprovalRequestCommitment(doFinal(canonicalRequest).hex())
+            ApprovalRequestCommitment(doFinal(canonicalRequest).hex(), requestOrigin)
         }
     }
 }
@@ -160,6 +166,7 @@ private fun reviewList(values: List<String>, allowEmpty: Boolean = false): List<
 
 private fun reviewText(value: String, limit: Int = 512, allowEmpty: Boolean = false, multiline: Boolean = false): String {
     require(value.length <= limit && (allowEmpty || value.isNotBlank()))
+    require(!value.containsCardNumber())
     require(value.codePoints().allMatch { point ->
         when (Character.getType(point)) {
             Character.CONTROL.toInt() -> multiline && point in setOf(10, 13)

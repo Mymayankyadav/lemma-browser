@@ -14,11 +14,15 @@ import android.widget.Button
 import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.agent.AndroidDriveScheduler
+import org.lemma.browser.agent.ApprovalRequest
+import org.lemma.browser.agent.DriveApprovalMetadata
 import org.lemma.browser.agent.DriveAuditEvent
 import org.lemma.browser.agent.DriveBrowser
 import org.lemma.browser.agent.DriveGeckoView
 import org.lemma.browser.agent.DriveLifecycle
 import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DriveRuleInputs
+import org.lemma.browser.agent.DriveRulePolicy
 import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.DriveStep
@@ -27,6 +31,7 @@ import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.GuardLease
 import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.PreparedBrowserStep
+import org.lemma.browser.agent.RequestField
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepPermission
@@ -84,7 +89,8 @@ internal object B25ApprovalFixture {
             activity.setContentView(chrome)
             val variants = listOf(
                 ApprovalDetails.Order(listOf("Travel mug × 2", "Notebook"), "₹1,234.50", "UPI", "Home") to
-                    listOf("Items, Travel mug × 2\nNotebook", "Payment method, UPI", "Delivery, Home", "Total, ₹1,234.50"),
+                    listOf("Request destination, https://transaction.fixture.invalid", "Items, Travel mug × 2\nNotebook",
+                        "Payment method, UPI", "Delivery, Home", "Total, ₹1,234.50"),
                 ApprovalDetails.Send(listOf("to@fixture.invalid"), listOf("cc@fixture.invalid"), listOf("bcc@fixture.invalid"),
                     "Fixture mail", "First line\nSecond line\nThird line\nOutside the preview") to
                     listOf("To, to@fixture.invalid", "Cc, cc@fixture.invalid", "Bcc, bcc@fixture.invalid", "Subject, Fixture mail",
@@ -100,11 +106,25 @@ internal object B25ApprovalFixture {
             val task = "Complete the fixture task"
             val waiting = DriveState(DriveMode.WAITING_FOR_YOU)
             for ((details, expectedLabels) in variants) {
-                val summary = ApprovalSummary("session-1", "step-1", "t1", origin,
+                val plainSummary = ApprovalSummary("session-1", "step-1", "t1", origin,
                     ElementRef("123-456-789:1", "e1"), details,
                     requestCommitment = if (details is ApprovalDetails.AccountChange) {
                         ApprovalRequestCommitment.Binder().commit("setting=recovery&value=fixture".encodeToByteArray())
                     } else null)
+                val summary = if (details is ApprovalDetails.Order) {
+                    val policy = DriveRulePolicy(engine, { site, action ->
+                        DriveRuleInputs(RuleRequest("fixture-owner", "fixture-phone", "session-1", defaults.revision,
+                            site, action, Preset.STANDARD))
+                    }, approvalMetadata = {
+                        DriveApprovalMetadata(details, ApprovalRequest("POST", URI("https://transaction.fixture.invalid/order"),
+                            listOf(RequestField("item", "fixture"))))
+                    }) { details.action }
+                    val target = StepTarget(plainSummary.element, "button", "Place order", "button", false, null, null,
+                        emptyList(), true, TargetRect(0f, 0f, 10f, 10f), displaySourceOrigin = origin.value)
+                    val context = StepContext(DriveStep.Click(target.ref), "t1", URI(origin.value + "/cart"), target = target,
+                        approvalStepId = "step-1", approvalRequestBinder = ApprovalRequestCommitment.Binder())
+                    (policy.evaluate(context) as StepPermission.Passkey).summary
+                } else plainSummary
                 val prompt = offer(summary)
                 val result = prompt.result.toCompletableFuture()
                 if (details is ApprovalDetails.Order) scheduler.advance(120_500)
@@ -135,6 +155,7 @@ internal object B25ApprovalFixture {
                     view.createAccessibilityNodeInfo()?.contentDescription?.toString()
                 }.toSet()
                 check(labels.containsAll(expectedLabels)) { "${details.action.wireName} missing ${expectedLabels - labels}" }
+                if (details !is ApprovalDetails.Order) check(labels.none { it.startsWith("Request destination,") })
                 check(labels.none { it.contains("Outside the preview") || it.contains("••••") })
                 check(labels.contains("Approval time left, 2 minutes 0 seconds"))
                 val page = chrome.descendants().first { it.contentDescription == "Fixture browser page" }

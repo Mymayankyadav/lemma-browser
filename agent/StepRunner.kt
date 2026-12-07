@@ -349,12 +349,15 @@ class StepRunner(
         val target = context.target ?: return false
         val summary = permission.summary
         val requiresRequest = target.formMethod != null || permission.expectedWrite != null
+        val destination = (permission.expectedWrite?.uri ?: context.destination)?.httpsDriveOrigin()
         return click === batch.step && target.ref == click.target && target.previewComplete &&
             summary.details !is ApprovalDetails.Code && summary.details !== ApprovalDetails.Password &&
             summary.stepId == batch.approvalBinding?.stepId && summary.tabId == context.tabId &&
             summary.element == target.ref && summary.origin == context.page.httpsDriveOrigin() &&
             context.displaySourceOrigin != null && context.displaySourceOrigin == context.page.screenedDriveOrigin() &&
             summary.matches(permission.requirement) && requiresRequest == (summary.requestCommitment != null) &&
+            (!requiresRequest || summary.requestOrigin != null && summary.requestOrigin == destination) &&
+            (context.requestCommitment == null || context.requestCommitment.requestOrigin == summary.requestOrigin) &&
             (context.requestCommitment == null || context.requestCommitment.hex == summary.requestCommitment?.hex)
     }
 

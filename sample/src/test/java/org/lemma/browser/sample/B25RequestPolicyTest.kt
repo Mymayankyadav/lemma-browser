@@ -22,6 +22,7 @@ import org.lemma.browser.agent.TargetRect
 import org.lemma.browser.agent.approval.ApprovalAuthority
 import org.lemma.browser.agent.approval.ApprovalDetails
 import org.lemma.browser.agent.approval.ApprovalRequestCommitment
+import org.lemma.browser.agent.approval.ApprovalSummary
 import org.lemma.browser.agent.approval.PasskeyChoice
 import org.lemma.browser.agent.approval.PasskeyPrompt
 import org.lemma.browser.agent.approval.PasskeyReply
@@ -95,6 +96,7 @@ class B25RequestPolicyTest {
         fixture.request = ApprovalRequest("POST", fixture.destination, listOf(RequestField("public", "fixture")))
         val allowed = fixture.passkey()
         assertEquals(fixture.source, allowed.summary.origin)
+        assertEquals(fixture.destinationOrigin, allowed.summary.requestOrigin)
         assertEquals("drive-session", allowed.summary.sessionId)
         assertEquals("t1", allowed.summary.tabId)
         assertEquals("step-1", allowed.summary.stepId)
@@ -116,7 +118,7 @@ class B25RequestPolicyTest {
 
     @Test fun disabledMissingOrUnsafeMetadataCannotOfferPasskey() {
         val fixture = PolicyFixture()
-        fixture.request = ApprovalRequest("DELETE", fixture.endpoint)
+        fixture.request = ApprovalRequest("DELETE", fixture.endpoint, listOf(RequestField("object", "fixture")))
         fixture.action = ActionClass.DELETE
         fixture.details = ApprovalDetails.Delete(listOf("Synthetic account"))
         assertEquals(ActionClass.DELETE, fixture.passkey().requirement.action)
@@ -146,6 +148,48 @@ class B25RequestPolicyTest {
         }
         fixture.request = null
         assertEquals(StepPermission.Block, fixture.policy.evaluate(fixture.context))
+    }
+
+    @Test fun emptyWriteMetadataIsRefusedBeforeOfferingAnUnfulfillableApproval() {
+        val fixture = PolicyFixture()
+        fixture.action = ActionClass.DELETE
+        fixture.details = ApprovalDetails.Delete(listOf("Synthetic account"))
+        for (method in listOf("POST", "PUT", "PATCH", "DELETE")) {
+            fixture.request = ApprovalRequest(method, fixture.endpoint)
+            assertEquals(StepPermission.Block, fixture.policy.evaluate(fixture.context))
+        }
+        fixture.request = ApprovalRequest("DELETE", fixture.endpoint,
+            listOf(RequestField("object", "\"fixture\"", PreviewValueType.JSON_STRING)))
+        assertEquals(ActionClass.DELETE, fixture.passkey().requirement.action)
+    }
+
+    @Test fun displayedDestinationIsDerivedFromTheBoundRequestAndCannotBeDetachedAtVerification() {
+        val fixture = PolicyFixture()
+        fixture.request = ApprovalRequest("POST", fixture.destination, listOf(RequestField("public", "fixture")))
+        val offered = fixture.passkey()
+        val summary = offered.summary
+        val clock = ApprovalClock()
+        val signer = TestApprovalSigner()
+        val authority = ApprovalAuthority(signer, { signer.publicKey }, clock = clock, monotonicMillis = clock::nowMillis)
+        val prompt = checkNotNull(PasskeyPrompt.open(summary, offered.requirement, authority, clock))
+        assertTrue(prompt.markPresented())
+        clock.advance(400)
+        assertTrue(prompt.choose(PasskeyChoice.APPROVE))
+        val signed = (prompt.result.toCompletableFuture().join() as PasskeyReply.Signed).approval
+
+        val raw = """{"body":[["public","form","fixture"]],"method":"POST","url":"https://destination.fixture.invalid:8443/update"}"""
+        val detached = ApprovalSummary(summary.sessionId, summary.stepId, summary.tabId, summary.origin, summary.element,
+            summary.details, fixture.binder.commit(raw.encodeToByteArray()))
+        assertEquals(summary.digest, detached.digest) // A18's v1 canonical schema remains unchanged.
+        assertEquals(fixture.destinationOrigin, summary.requestOrigin)
+        assertEquals(null, detached.requestOrigin)
+        assertFalse(authority.verifyAndConsume(signed, detached) { offered.requirement })
+
+        fixture.request = ApprovalRequest("POST", fixture.endpoint, listOf(RequestField("public", "fixture")))
+        val changed = fixture.passkey()
+        assertEquals(fixture.source, changed.summary.requestOrigin)
+        assertNotEquals(summary.digest, changed.summary.digest)
+        assertEquals(StepPermission.Block, fixture.policy.evaluate(fixture.context.copy(requestCommitment = summary.requestCommitment)))
     }
 
     @Test fun theOwnerCannotStartSigningAfterBrowserAvailabilityIsLost() {
