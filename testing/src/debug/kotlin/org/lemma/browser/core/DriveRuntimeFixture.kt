@@ -167,9 +167,26 @@ object DriveRuntimeFixture {
 
     class ProofTrace {
         private val stages = ArrayDeque<String>()
+        private var hitDelayMillis = 0L
+        var delayedHits = 0
+            private set
+
+        /** Emulate a slow native proof response while the production gesture remains down. */
+        fun delayNextHit(milliseconds: Long) {
+            require(milliseconds in 1L..1_500L)
+            hitDelayMillis = milliseconds
+        }
 
         fun attach(session: GeckoSession, extension: WebExtension) {
             val mapper = session.webExtensionController.getMessageDelegate(extension, "lemma.page_map") as PageMapper
+            mapper.proofReplyDelayMillis = { operation ->
+                if (operation == "input-hit" && hitDelayMillis > 0) {
+                    val delay = hitDelayMillis
+                    hitDelayMillis = 0
+                    delayedHits++
+                    delay
+                } else 0L
+            }
             mapper.onProofResult = { operation, status ->
                 if (operation != "input-locate" && operation != "read") {
                     val stage = "$operation=$status"

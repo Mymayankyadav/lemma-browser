@@ -109,7 +109,21 @@ class GeckoDriveBrowser(
     private data class StagedRequest(val step: Prepared, val lease: RequestApprovalLease)
     private class ElementOperation(val cancel: () -> Unit)
 
-    private data class Touch(val point: PointF, val downAt: Long)
+    private class Touch(val point: PointF, val downAt: Long, private val controller: PanZoomController) {
+        private var restored = false
+
+        init {
+            // The live hit proof crosses the Gecko/Java boundary while the pointer is down.
+            // A slow proof must not turn this owned click into a native long-press.
+            controller.setIsLongpressEnabled(false)
+        }
+
+        fun restoreOwnerGestures() {
+            if (restored) return
+            restored = true
+            controller.setIsLongpressEnabled(true)
+        }
+    }
     private data class Download(
         val tabId: String,
         val uri: URI,
@@ -578,10 +592,19 @@ class GeckoDriveBrowser(
         positionValid: () -> Boolean,
     ): CompletableFuture<Boolean> {
         val result = CompletableFuture<Boolean>()
-        val gesture = Touch(point, SystemClock.uptimeMillis())
+        val controller = view.session?.panZoomController ?: return done(false)
+        val gesture = Touch(point, SystemClock.uptimeMillis(), controller)
         touch = gesture
-        if (!view.touch(gesture.downAt, MotionEvent.ACTION_DOWN, point)) {
+        val pressed = try {
+            view.touch(gesture.downAt, MotionEvent.ACTION_DOWN, point)
+        } catch (failure: RuntimeException) {
             touch = null
+            gesture.restoreOwnerGestures()
+            throw failure
+        }
+        if (!pressed) {
+            touch = null
+            gesture.restoreOwnerGestures()
             return done(false)
         }
         fun release(ready: Boolean) {
@@ -589,22 +612,33 @@ class GeckoDriveBrowser(
                 result.complete(false)
             } else {
                 touch = null
-                val allowed = ready && authorized() && positionValid()
-                val delivered = view.touch(gesture.downAt, if (allowed) MotionEvent.ACTION_UP else MotionEvent.ACTION_CANCEL, point)
-                result.complete(allowed && delivered)
+                val applied = try {
+                    try {
+                        val allowed = ready && try { authorized() && positionValid() } catch (_: RuntimeException) { false }
+                        val delivered = view.touch(gesture.downAt,
+                            if (allowed) MotionEvent.ACTION_UP else MotionEvent.ACTION_CANCEL, point)
+                        allowed && delivered
+                    } finally {
+                        gesture.restoreOwnerGestures()
+                    }
+                } catch (failure: RuntimeException) {
+                    result.completeExceptionally(failure)
+                    return
+                }
+                result.complete(applied)
             }
         }
         scheduler.after(24) {
-            if (touch !== gesture || !authorized() || !positionValid()) {
-                release(false)
-            } else {
-                try {
+            try {
+                if (touch !== gesture || !authorized() || !positionValid()) {
+                    release(false)
+                } else {
                     beforeRelease().whenComplete { ready, error ->
                         scheduler.dispatch { release(ready == true && error == null) }
                     }
-                } catch (_: RuntimeException) {
-                    release(false)
                 }
+            } catch (_: RuntimeException) {
+                release(false)
             }
         }
         val deadline = scheduler.after(2_500) { if (touch === gesture) release(false) }
@@ -813,8 +847,15 @@ class GeckoDriveBrowser(
 
     private fun clearNativeInput() {
         elementOperation = null
-        touch?.let { view.touch(it.downAt, MotionEvent.ACTION_CANCEL, it.point) }
+        val gesture = touch
         touch = null
+        if (gesture != null) {
+            try {
+                view.touch(gesture.downAt, MotionEvent.ACTION_CANCEL, gesture.point)
+            } finally {
+                gesture.restoreOwnerGestures()
+            }
+        }
         choiceCleanup?.invoke()
         choiceCleanup = null
         editor = null

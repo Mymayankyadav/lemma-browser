@@ -89,6 +89,8 @@ class PageMapper(
     private var closed = false
     // The debug fixture observes proof stages without retaining page data, pixels or input.
     internal var onProofResult: ((String, String) -> Unit)? = null
+    // Debug fixtures can hold one reply without blocking Gecko's native gesture event loop.
+    internal var proofReplyDelayMillis: ((String) -> Long)? = null
 
     val isReady: Boolean get() = port != null
     private var originProof: DisplayOriginProof? = null
@@ -351,7 +353,12 @@ class PageMapper(
             pending.remove(id)
             future.completeExceptionally(error)
         }
-        return future
+        val delay = proofReplyDelayMillis?.invoke(operation) ?: 0L
+        return if (delay <= 0) future else future.thenCompose { reply ->
+            CompletableFuture<JSONObject>().also { delayed ->
+                handler.postDelayed({ delayed.complete(reply) }, delay)
+            }
+        }
     }
 
     private fun <T> failed(reason: String): CompletableFuture<T> =

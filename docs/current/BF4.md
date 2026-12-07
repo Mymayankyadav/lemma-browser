@@ -1,5 +1,13 @@
 # BF4 · Classifier and trap suite, Watch, Collector
 
+## Rework of 5443382
+
+The current round implements all seven findings in `codex-R-BF4-5443382-1`, as explicitly requested by the user, including the request/session/mapper integrations named in that brief. B16, B17 and B19 repairs stay in PR #15. Member notes and the PR body record their regressions as they are integrated.
+
+The Count failure reached the native hit proof but never delivered an ordinary click (`Count: 0`). The touchscreen stayed down while the live proof crossed Gecko and Java. In pinned Gecko 145, the long-tap timeout switches to a long-press release path without an ordinary tap. The browser now suppresses long-press recognition only for its owned synthetic gesture and restores owner gestures on release, cancellation or a failed dispatch. The hit check between down and up, event capture fence, deadlines and post-checks remain. The native Drive fixture deliberately delays one hit-proof reply by 700 ms on the event loop, beyond Gecko's 500 ms long-press timer, and still requires one trusted click; the classified fixture retains five `APPLIED` outcomes and `Count: 5`. Hosted API 35 is required to verify this fix.
+
+Sources for the native timing diagnosis: [pinned GestureEventListener](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_145_0_2_RELEASE/gfx/layers/apz/src/GestureEventListener.cpp) and [pinned PanZoomController](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_145_0_2_RELEASE/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/PanZoomController.java).
+
 PR #15 continues on `task/BF4-classifier-watch-collector`. The initial repair used merged `main` at `360cf7da9afbc98eba57df1a7f1caa77c95f3735`; this branch now also merges B24 from `origin/main` at `9d09f43da7661edcf8a522626d61bbab47a26292`. This session is `chat-188810#70g4`, continuing head `79ce7ad9884c38ecc5557d1dbbe2090bc4a6181b`. It read the current Builder rules, all three member specs, the PR description, hand-off and complete discussion/review history before changes. The member specs and relevant rules are unchanged in the latest fetched Control revision. Work remains in this single PR, with member commits ordered B16, B17, then B19.
 
 ## Member evidence

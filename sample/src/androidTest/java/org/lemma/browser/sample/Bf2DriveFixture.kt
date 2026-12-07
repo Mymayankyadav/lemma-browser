@@ -163,7 +163,11 @@ internal object Bf2DriveFixture {
                 }
             }
             check(!first.toString().contains("OnlyFixtureKnows"))
+            // Exceed pinned Gecko's 500 ms context-menu delay without blocking the Android/APZ loop.
+            instrumentation.onUi { proofs.delayNextHit(700L) }
             applied(DriveStep.Click(ref(first, "Activate result")))
+            check(instrumentation.onUi { proofs.delayedHits } == 1)
+            check(target(snapshot(), "Observed 1/0/0/0/0 ·", text = true).getString("role") == "text")
             applied(DriveStep.Click(ref(snapshot(), "Activate framed control")))
             check(target(snapshot(), "Frame clicks 1", text = true).getString("role") == "text")
             check(perform(DriveStep.Click(ref(snapshot(), "Move after pointer down"))) == listOf(StepOutcome.FAILED))
