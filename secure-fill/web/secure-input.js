@@ -8,10 +8,11 @@
   let sequence = 0x40000000;
   let active;
 
-  map.read = options => {
+  map.read = async options => {
     if (!lemmaFillFields.hasProof()) throw new Error('secure-field-redaction-unavailable');
     if (options?.secureFill === true) lemmaFillFields.enableDetection();
-    const result = originalRead(options);
+    const result = await originalRead(options);
+    if (!lemmaFillFields.hasProof()) throw new Error('secure-field-redaction-unavailable');
     if (options?.secureFill !== true) return result;
     for (const entry of result.elements) {
       if (entry.value !== pagePrivacy.MASK) continue;

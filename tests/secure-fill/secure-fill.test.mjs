@@ -63,16 +63,23 @@ const chromiumAutofill = `
   function acceptsFixtureDataset() { return Boolean(fixtureActor._autofillElements.get(fixtureUUID)?.get()); }
 `;
 
-async function fixture(t, pages = { '/': html }) {
-  const browser = await fixtureBrowser(t, pages, [shadowSupport, chromiumEditor, chromiumAutofill, ...scripts]);
+async function fixture(t, pages = { '/': html }, asyncMap = false) {
+  const pageScripts = [...scripts];
+  if (asyncMap) {
+    pageScripts.splice(-1, 0, `{
+      const read = lemmaPageMap.read;
+      lemmaPageMap.read = options => Promise.resolve().then(() => read(options));
+    }`);
+  }
+  const browser = await fixtureBrowser(t, pages, [shadowSupport, chromiumEditor, chromiumAutofill, ...pageScripts]);
   await browser.load('/');
   const isolated = expression => browser.evaluate(expression, true);
   function read(scope = 'page', enabled = true) {
     return isolated(`lemmaPageMap.read({scope:'${scope}',secureFill:${enabled}})`);
   }
   async function ref(selector) {
-    return isolated(`(() => {
-      const page = lemmaPageMap.read({scope:'page', secureFill:true});
+    return isolated(`(async () => {
+      const page = await lemmaPageMap.read({scope:'page', secureFill:true});
       const item = page.elements.find(entry => lemmaPageMap.currentTarget(entry.ref, page.id)?.node.matches(${JSON.stringify(selector)}));
       return item && { ref:item.ref, snapshot:page.id, kind:item.name === 'Password field' ? 'password' : 'code' };
     })()`);
@@ -118,6 +125,12 @@ test('the opted-in map identifies exact and English/Hindi numeric fields, and 4â
   assert.equal((await op('prepare', await ref('#password'))).boxes, 1);
   assert.equal(await op('prepare', await ref('#ordinary')), null);
   assert.equal(await op('prepare', await ref('#postal')), null);
+});
+
+test('an asynchronous page map still identifies and prepares secure fields', async t => {
+  const { read, ref, op } = await fixture(t, { '/': html }, true);
+  assert.ok((await read()).elements.some(entry => entry.name === 'One-time code' && entry.role === 'textbox'));
+  assert.equal((await op('prepare', await ref('#explicit'))).boxes, 1);
 });
 
 test('labelled split codes fill through field wrappers in document order', async t => {
