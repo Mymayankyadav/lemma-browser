@@ -3,6 +3,7 @@ package org.lemma.browser.sample
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebRequestError
@@ -154,7 +155,7 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
         val navigation = checkNotNull(session.navigationDelegate)
         val progress = checkNotNull(session.progressDelegate)
         var requestedPage = false
-        session.progressDelegate = object : GeckoSession.ProgressDelegate by progress {
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 progress.onPageStart(session, url)
                 requestedPage = url == address
@@ -170,7 +171,26 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
             }
         }
         var offered = false
-        session.navigationDelegate = object : GeckoSession.NavigationDelegate by navigation {
+        // GeckoView supplies Java default methods. Kotlin interface delegation does not forward them.
+        session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean,
+            ) {
+                navigation.onLocationChange(session, url, perms, hasUserGesture)
+                if (url == address) mark("registered-location")
+            }
+
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest,
+            ): GeckoResult<AllowOrDeny>? = navigation.onLoadRequest(session, request)
+
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? =
+                navigation.onNewSession(session, uri)
+
             override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
                 if (uri == address) mark("load-error-${error.category}-${error.code}")
                 if (offered || uri != address || error.code != WebRequestError.ERROR_SECURITY_BAD_CERT) {
