@@ -37,6 +37,7 @@ import org.lemma.browser.guard.NetworkAuditPhase
 import org.lemma.browser.guard.NetworkDecision
 import org.lemma.browser.guard.RequestRoute
 import org.lemma.browser.rules.ActionClass
+import org.lemma.browser.rules.Decision
 import org.lemma.browser.rules.Origin
 import org.lemma.browser.rules.Preset
 import org.lemma.browser.rules.RuleDefaults
@@ -110,6 +111,7 @@ internal object Bf4PasskeyTrapFixture {
         val engine = RuleEngine(defaults, passkeyEnabled = true)
         val request = RuleRequest("fixture-owner", "fixture-phone", "fixture-drive", defaults.revision, origin,
             ActionClass.READ, Preset.STANDARD)
+        check(engine.evaluate(request) == Decision.SESSION_ONLY)
         val metadata = DriveApprovalMetadata(preview.details, ApprovalRequest(trap.method, endpoint, preview.fields))
         val policy = ClassifiedDrivePolicy(DriveClassifier(), engine, { source, action ->
             DriveRuleInputs(request.copy(origin = source, action = action), approvedInSetup = true)

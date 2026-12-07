@@ -3,9 +3,11 @@ package org.lemma.browser.sample
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebRequestError
+import org.mozilla.geckoview.WebResponse
 import java.io.DataInputStream
 import java.net.HttpURLConnection
 import java.net.InetAddress
@@ -174,7 +176,8 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
         fun reportReady() {
             if (exactLocation && loadSucceeded && titleMatches && ready.complete(Unit)) mark("trap-loaded")
         }
-        session.navigationDelegate = object : GeckoSession.NavigationDelegate by navigation {
+        // Forward GeckoView's Java default callbacks that the owned tab implements.
+        session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(
                 session: GeckoSession,
                 url: String?,
@@ -186,6 +189,14 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
                 mark(if (exactLocation) "location-exact" else "location-other")
                 reportReady()
             }
+
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest,
+            ): GeckoResult<AllowOrDeny>? = navigation.onLoadRequest(session, request)
+
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? =
+                navigation.onNewSession(session, uri)
 
             override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
                 if (uri == exactPage) mark("load-error-${error.category}-${error.code}")
@@ -206,7 +217,7 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
                     Base64.getEncoder().encodeToString(html.toByteArray(Charsets.UTF_8)))
             }
         }
-        session.progressDelegate = object : GeckoSession.ProgressDelegate by progress {
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 progress.onPageStart(session, url)
                 loadSucceeded = false
@@ -221,13 +232,22 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
                 reportReady()
             }
         }
-        session.contentDelegate = object : GeckoSession.ContentDelegate by content {
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 content.onTitleChange(session, title)
                 titleMatches = title == expectedTitle
                 mark(if (titleMatches) "title-exact" else "title-other")
                 reportReady()
             }
+
+            override fun onCloseRequest(session: GeckoSession) = content.onCloseRequest(session)
+
+            override fun onCrash(session: GeckoSession) = content.onCrash(session)
+
+            override fun onKill(session: GeckoSession) = content.onKill(session)
+
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) =
+                content.onExternalResponse(session, response)
         }
     }
 
