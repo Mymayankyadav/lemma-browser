@@ -71,6 +71,7 @@ import org.lemma.browser.core.StrictPrivateEntry;
 import org.lemma.browser.core.StrictPrivateLifecycleFixture;
 import org.lemma.browser.core.StrictPrivateRequest;
 import org.lemma.browser.core.StrictPrivateResult;
+import org.lemma.browser.core.WatchRuntimeFixture;
 
 @SuppressWarnings("deprecation")
 public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> {
@@ -127,6 +128,62 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     public void testBf2HeldGeckoRequestApprovals() {
         Bf2HeldRequestFixture.run(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4ClassifiedReviewStopsTheNextStep() {
+        Bf4ReviewFixture.run(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4KnownCheckoutHandsOffWithoutReadApproval() {
+        Bf4ReviewFixture.checkout(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4RefusesReviewWhenTheGuardDeniesRead() {
+        Bf4ReviewFixture.guardDeniesRead(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4TrapsInGeckoWithOnlyTheNetworkGuard() {
+        Bf4GuardTrapFixture.run(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4LiveTrapClassificationAndReview() {
+        Bf4TrapMatrixFixture.run(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4LiveFetchCartApproval() {
+        Bf4LiveCartFixture.fetch(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4LiveBeaconCartApproval() {
+        Bf4LiveCartFixture.beacon(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4LiveWorkerCartApproval() {
+        Bf4LiveCartFixture.worker(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4LiveExplicitGetCartApproval() {
+        Bf4LiveCartFixture.explicitGet(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4LivePlannedPostCartApproval() {
+        Bf4LiveCartFixture.plannedPost(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4LiveClassifiedGatewayHandoff() {
+        Bf4LiveCartFixture.gatewayHandoff(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4WatchSettingsBundle() {
+        WatchRuntimeFixture.verifySettingsReply();
+    }
+
+    public void testBf4WatchFirstPaintAndNativeCommands() {
+        Bf4WatchFixture.run(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4WatchGuardsLifecycleRequests() {
+        Bf4WatchFixture.guardLifecycle(getActivity(), getInstrumentation());
     }
 
     public void testB24PaymentHandoverOpensChooserOnlyFromOwnerTap() {

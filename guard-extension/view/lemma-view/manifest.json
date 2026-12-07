@@ -1,0 +1,21 @@
+{
+  "manifest_version": 2,
+  "name": "Lemma Watch",
+  "version": "1.6",
+  "incognito": "not_allowed",
+  "browser_specific_settings": { "gecko": { "id": "watch-view@lemma.invalid" } },
+  "permissions": ["geckoViewAddons", "nativeMessaging", "nativeMessagingFromContent", "webRequest", "webRequestBlocking", "<all_urls>"],
+  "background": { "page": "background.html", "persistent": true },
+  "content_scripts": [{
+    "matches": [
+      "https://www.youtube.com/*", "https://m.youtube.com/*",
+      "https://www.amazon.com/*", "https://www.amazon.in/*", "https://www.amazon.co.uk/*",
+      "https://www.google.com/*", "https://www.google.co.in/*", "https://www.google.co.uk/*"
+    ],
+    "all_frames": false,
+    "run_at": "document_start",
+    "css_origin": "user",
+    "css": ["view.css"],
+    "js": ["privacy.js", "page-map.js", "lease.js", "view.js", "start.js"]
+  }]
+}

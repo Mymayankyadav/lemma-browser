@@ -42,7 +42,6 @@ abstract class SecureFillPageMapAssets extends DefaultTask {
             asset.setText(script, 'UTF-8')
         }
         def manifest = new JsonSlurper().parse(pageMapAssets.file('lemma-page-map/manifest.json').get().asFile)
-        manifest.version = '1.11'
         def top = manifest.content_scripts.find { !it.all_frames }.js
         top.add(top.indexOf('privacy.js') + 1, 'fill-fields.js')
         top.add(top.indexOf('bridge.js'), 'secure-input.js')

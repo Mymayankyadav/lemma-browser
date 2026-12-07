@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, webcrypto } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
@@ -15,6 +15,21 @@ const scripts = [
   )),
 ];
 const html = await readFile(new URL('../../testing/fixtures/bf2-input.html', import.meta.url), 'utf8');
+
+async function nativeEditorActor(extension) {
+  const source = await readFile(new URL('native-editor-child.sys.mjs', root), 'utf8');
+  return runInNewContext(source.replace('export class ', 'class ') + '\nLemmaNativeEditorChild;', {
+    JSWindowActorChild: class {},
+    ChromeUtils: { importESModule: () => ({ ExtensionProcessScript: { getExtensionChild: () => extension } }) },
+    Cu: {
+      waiveXrays: value => value, unwaiveXrays: value => value,
+      exportFunction: (fn, target, { defineAs } = {}) => {
+        if (defineAs) Object.defineProperty(target, defineAs, { value: fn });
+        return fn;
+      },
+    },
+  });
+}
 
 test('a tab input lease locks the live frame set and keeps new documents locked until release', async () => {
   let register, check;
@@ -57,6 +72,194 @@ test('a tab input lease locks the live frame set and keeps new documents locked 
   assert.equal(await check({ type: 'lemma-input-release', token: 'owned' }, { tab: { id: 7 }, frameId: 0 }), true);
   assert.deepEqual(newDocument.status, [true, false]);
   assert.deepEqual(replacement.status, [true, false]);
+});
+
+test('the privileged WindowRoot denies releases after capture loss until its lease is cleared', async () => {
+  class Event {
+    constructor(type) { this.type = type; }
+    preventDefault() { this.defaultPrevented = true; }
+    stopImmediatePropagation() { this.stopped = true; }
+  }
+  function surface() {
+    const listeners = [];
+    const root = {
+      addEventListener(type, fn, options, untrusted = false) {
+        assert.equal(options.capture, true);
+        assert.equal(options.mozSystemGroup, undefined);
+        listeners.push({ type, fn, untrusted });
+      },
+      removeEventListener(type, fn) {
+        const index = listeners.findIndex(item => item.type === type && item.fn === fn);
+        if (index >= 0) listeners.splice(index, 1);
+      },
+      dispatch(event, target) {
+        event.originalTarget = target;
+        for (const item of [...listeners]) {
+          if (item.type === event.type && (event.isTrusted || item.untrusted)) item.fn(event);
+          if (event.stopped) break;
+        }
+        return event;
+      },
+    };
+    const window = { Event, windowRoot: root };
+    const doc = { defaultView: window };
+    const surface = { captured: true, reachesRoot: true, win: window, doc };
+    window.document = doc;
+    window.sandbox = { lemmaAttestInputCapture: (_target, stamp, windowOnly) => {
+      assert.equal(windowOnly, true);
+      return surface.captured ? stamp : null;
+    } };
+    surface.node = {
+      ownerDocument: doc,
+      getRootNode: () => doc,
+      dispatchEvent: event => { if (surface.reachesRoot) root.dispatch(event, surface.node); },
+    };
+    surface.send = (type, isTrusted = true) => root.dispatch(Object.assign(new Event(type), { isTrusted }), surface.node);
+    return surface;
+  }
+  const main = surface();
+  main.win.top = main.win;
+  const frame = surface();
+  main.node.contentDocument = frame.doc;
+  const extension = { getContext: window => ({ sandbox: window.sandbox }) };
+  const Actor = await nativeEditorActor(extension);
+  const actor = new Actor();
+  actor.contentWindow = main.win;
+  assert.equal(actor.receiveMessage({ name: 'Bind', data: 'page-map@lemma.invalid' }), true);
+  const arm = main.win.sandbox.lemmaNativeInputFence;
+  let live = true;
+  let rejected = 0;
+  const install = () => arm([main.node, frame.node], [main.doc, frame.doc],
+    () => live, () => { rejected++; });
+  frame.reachesRoot = false;
+  assert.equal(install(), null);
+  frame.reachesRoot = true;
+  const release = install();
+  assert.equal(typeof release, 'function');
+  assert.equal(frame.send('pointerdown').stopped, undefined);
+  assert.equal(frame.send('pointerup').stopped, undefined);
+  assert.equal(main.send('pointerup').stopped, true);
+
+  // The frame keeps the original document and target. Its Window capture has
+  // been removed, as when document.open() puts that same node back in its tree.
+  frame.captured = false;
+  assert.equal(frame.send('touchend', false).stopped, undefined);
+  assert.equal(frame.send('touchend').defaultPrevented, true);
+  assert.equal(frame.send('click').stopped, true);
+  assert.equal(rejected, 3);
+  release();
+  assert.equal(frame.send('click').stopped, undefined);
+  frame.captured = true;
+  const clear = install();
+  assert.equal(typeof clear, 'function');
+  live = false;
+  assert.equal(frame.send('pointerup').defaultPrevented, true);
+  assert.equal(frame.send('mouseup').stopped, true);
+  actor.didDestroy();
+  assert.equal(frame.send('click').stopped, undefined);
+  assert.equal(main.send('click').stopped, undefined);
+});
+
+test('the privileged actor reads the native worker controller only for the current top document', async () => {
+  const scriptURL = 'https://fixture.test/worker.js';
+  const worker = { scriptURL };
+  const document = {};
+  const sandbox = { navigator: {} };
+  const native = {
+    document, sandbox, navigator: { serviceWorker: { controller: worker } },
+    wrappedJSObject: { navigator: { serviceWorker: { controller: { scriptURL: 'https://fixture.test/other.js' } } } },
+  };
+  document.defaultView = native;
+  native.top = native;
+  const extension = { getContext: window => ({ sandbox: window.sandbox }) };
+  const Actor = await nativeEditorActor(extension);
+  const actor = new Actor();
+  const bind = { name: 'Bind', data: 'page-map@lemma.invalid' };
+  actor.contentWindow = native;
+  assert.equal(actor.receiveMessage(bind), true);
+  assert.equal(sandbox.navigator.serviceWorker, undefined);
+  const controller = sandbox.lemmaNativeWorkerController;
+  assert.equal(controller(), scriptURL);
+  assert.equal(actor.receiveMessage(bind), true);
+  assert.equal(sandbox.lemmaNativeWorkerController, controller);
+
+  native.navigator.serviceWorker.controller = null;
+  assert.equal(controller(), null);
+  native.navigator.serviceWorker.controller = worker;
+  const child = { ...native, sandbox: {}, top: native };
+  native.top = child;
+  assert.equal(controller(), null);
+  native.top = native;
+  actor.contentWindow = child;
+  assert.equal(controller(), null);
+  assert.equal(actor.receiveMessage(bind), false);
+  assert.equal(child.sandbox.lemmaNativeWorkerController, undefined);
+  actor.contentWindow = native;
+  native.document = {};
+  assert.equal(controller(), null);
+  native.document = document;
+  native.sandbox = { lemmaNativeEditor() {}, lemmaNativeInputFence() {} };
+  assert.equal(actor.receiveMessage(bind), false);
+});
+
+test('clearing an expired held-input ticket removes its fence and preserves a newer ticket', () => {
+  const location = new URL('https://fixture.test/');
+  const root = { prepend(element) { element.isConnected = true; element.parentNode = this; } };
+  const doc = {
+    location, documentElement: root, addEventListener() {}, querySelectorAll: () => [],
+    defaultView: { customElements: { define() {} }, HTMLElement: class {} },
+    createElement: () => ({ style: { setProperty() {} }, remove() { this.isConnected = false; } }),
+    lemmaInputBoundary: { captures: () => true, arm: () => () => {} },
+  };
+  const node = {
+    localName: 'button', baseURI: location.href, matches: () => false, getAttribute: () => null,
+    getRootNode: () => doc,
+  };
+  doc.elementFromPoint = () => node;
+  const item = { node, frames: [] };
+  const timers = new Set();
+  const leases = new Set();
+  const input = runInNewContext(scripts.at(-1) + '\nlemmaPageInput;', {
+    document: doc, location, AbortController, crypto: webcrypto, exportFunction() {},
+    Node: { ELEMENT_NODE: 1 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    setTimeout(callback) { timers.add(callback); return callback; },
+    clearTimeout(callback) { timers.delete(callback); },
+    lemmaPageMap: {
+      currentTarget: () => item, viewport: () => ({ left: 0, top: 0 }), viewportRect: () => [10, 10, 40, 40],
+      roleOf: () => 'button', redactionSecrets: () => [], liveNames: () => () => 'Update cart',
+    },
+    pagePrivacy: { ownerDocument: () => doc, sensitive: () => false, safeUrl: address => address },
+    lemmaNativeInputFence(_route, _documents, usable) {
+      leases.add(usable);
+      return () => leases.delete(usable);
+    },
+  });
+  const prepare = () => {
+    const { ticket } = input.handle('input-prepare', { action: 'click', ref: 'b', snapshot: 'page' });
+    assert.ok(input.handle('input-validate', { ticket, requestClick: true }));
+    assert.equal(input.handle('input-hit', { ticket }).durableCapture, true);
+    assert.equal(leases.size, 1);
+    return ticket;
+  };
+  const held = prepare();
+  const [deadline] = timers;
+  const [heldFence] = leases;
+  assert.equal(heldFence('pointerdown'), true);
+  deadline();
+  assert.equal(heldFence('pointerdown'), false);
+  assert.equal(leases.size, 1);
+  input.handle('input-clear', { ticket: held });
+  assert.equal(leases.size, 0);
+
+  const superseded = prepare();
+  const current = prepare();
+  const [currentFence] = leases;
+  input.handle('input-clear', { ticket: superseded });
+  assert.deepEqual([...leases], [currentFence]);
+  assert.equal(currentFence('pointerdown'), true);
+  input.handle('input-clear', { ticket: current });
+  assert.equal(leases.size, 0);
 });
 
 test('input proofs reject stale and sensitive targets and distinguish actual browser input from script effects', { timeout: 30_000 }, async t => {
@@ -233,6 +436,34 @@ test('an approval caption needs a live privacy proof even when its bounds stay f
   assert.equal(await call('input-screen', ticket), false);
 });
 
+test('a trusted native select keeps its private choice proof through picker-covered release', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': '<!doctype html><label>Section <select><option>Red</option><option>Green</option></select></label>',
+  }, scripts);
+  await browser.load('/');
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true,
+  );
+  const page = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  const select = page.elements.find(entry => entry.role === 'combobox');
+  assert.ok(select);
+  const green = select.options.find(option => option.name === 'Green');
+  const prepared = await call('input-prepare', { action: 'select', snapshot: page.id, ref: select.ref, option: green.ref });
+  const ticket = { ticket: prepared.ticket };
+  const valid = await call('input-validate', ticket);
+  assert.ok(await call('input-hit', ticket));
+  const [left, top, right, bottom] = valid.rect;
+  const point = { button: 'left', x: (left + right) / 2, y: (top + bottom) / 2, clickCount: 1 };
+  await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+  await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+  assert.equal(await browser.evaluate("document.querySelector('select').matches(':open')"), true);
+  assert.deepEqual(await call('input-confirm-choice', ticket), { choiceId: prepared.choiceId });
+  await browser.evaluate("document.querySelector('select').options[1].value = 'different'");
+  assert.equal(await call('input-confirm-choice', ticket), null);
+  await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+});
+
 test('a live input fence stops a replaced hit before page capture listeners or controls', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><style>button { position:fixed;left:40px;top:40px;width:160px;height:42px }</style>
@@ -259,6 +490,48 @@ test('a live input fence stops a replaced hit before page capture listeners or c
   assert.deepEqual(await browser.evaluate('strayEvents'), []);
   assert.equal(await call('input-hit', ticket), null);
   assert.deepEqual(await call('input-effect', ticket), { effective: false });
+});
+
+test('post-press metadata changes are denied in release capture with unchanged hit geometry', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>button { position:fixed;left:40px;top:40px;width:180px;height:42px }</style>
+      <form action="/initial" method="post"><input name="item" value="one"><button id="target">Read details</button></form>
+      <script>
+        window.events = [];
+        const button = document.querySelector('#target');
+        button.addEventListener('pointerdown', event => {
+          if (!event.isTrusted) return;
+          events.push('down');
+          if (location.search === '?case=name') button.textContent = 'Confirm order';
+          else if (location.search === '?case=field') button.form.elements.namedItem('item').value = 'different';
+          else button.form.action = '/changed';
+        });
+        for (const type of ['pointerup', 'mouseup', 'click', 'submit']) window.addEventListener(type, event => {
+          if (event.isTrusted) events.push(type);
+          event.preventDefault();
+        }, true);
+      </script>`,
+  }, scripts);
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true,
+  );
+  for (const mutation of ['action', 'name', 'field']) {
+    await browser.load('/?case=' + mutation);
+    const page = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+    const target = page.elements.find(entry => entry.name === 'Read details' && entry.role === 'button');
+    assert.ok(target);
+    const prep = await call('input-prepare', { action: 'click', ref: target.ref, snapshot: page.id });
+    const ticket = { ticket: prep.ticket };
+    const valid = await call('input-validate', ticket);
+    assert.ok(await call('input-hit', ticket));
+    const [left, top, right, bottom] = valid.rect;
+    const point = { button: 'left', x: (left + right) / 2, y: (top + bottom) / 2, clickCount: 1 };
+    await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+    assert.deepEqual(await browser.evaluate('events'), ['down'], mutation);
+    await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+    assert.deepEqual(await browser.evaluate('events'), ['down'], mutation);
+    assert.deepEqual(await call('input-effect', ticket), { effective: false });
+  }
 });
 
 test('the input fence covers a sibling frame loaded after validation and permits a verified frame target', { timeout: 30_000 }, async t => {

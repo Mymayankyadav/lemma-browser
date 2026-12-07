@@ -91,6 +91,18 @@ class B25RequestPolicyTest {
         assertEquals(StepPermission.Block, fixture.policy.evaluate(prepared))
     }
 
+    @Test fun aScriptedGetCannotUseAPasskeyEvenWithAnExactEndpointFromTheHost() {
+        val fixture = PolicyFixture()
+        val endpoint = RequestEndpoint("GET", fixture.endpoint)
+        fixture.request = ApprovalRequest(endpoint.method, endpoint.uri)
+        val disclosed = fixture.disclosedContext(endpoint.uri)
+        val link = checkNotNull(disclosed.target).copy(role = "link", type = "a")
+
+        val policy = fixture.createPolicy(true, expectedScriptWrite = endpoint)
+        assertEquals(StepPermission.Block, policy.evaluate(fixture.context))
+        assertEquals(StepPermission.Block, policy.evaluate(disclosed.copy(target = link)))
+    }
+
     @Test fun aProtectedRequestNeedsCurrentMatchingPolicyAtBothOrigins() {
         val fixture = PolicyFixture()
         fixture.request = ApprovalRequest("POST", fixture.destination, listOf(jsonField("public", "fixture")))
@@ -299,17 +311,21 @@ class B25RequestPolicyTest {
         )
         val policy = createPolicy(true)
 
-        fun createPolicy(enabled: Boolean) = DriveRulePolicy(RuleEngine(defaults, passkeyEnabled = enabled), { origin, action ->
-            val session = if (origin == destinationOrigin) destinationSession else "drive-session"
-            DriveRuleInputs(
-                RuleRequest("owner", "phone", session, defaults.revision, origin, action, preset),
-                site = ScopedRule("owner", origin, action, RuleScope.SITE, null, Decision.BLOCKED)
-                    .takeIf { origin == blockedOrigin },
-                approvedInSetup = true,
-            )
-        }, approvalMetadata = { request?.let { DriveApprovalMetadata(details, it) } }, passkeyEnabled = enabled) {
-            action
-        }
+        fun createPolicy(enabled: Boolean, expectedScriptWrite: RequestEndpoint? = null) = DriveRulePolicy(
+            RuleEngine(defaults, passkeyEnabled = enabled),
+            { origin, action ->
+                val session = if (origin == destinationOrigin) destinationSession else "drive-session"
+                DriveRuleInputs(
+                    RuleRequest("owner", "phone", session, defaults.revision, origin, action, preset),
+                    site = ScopedRule("owner", origin, action, RuleScope.SITE, null, Decision.BLOCKED)
+                        .takeIf { origin == blockedOrigin },
+                    approvedInSetup = true,
+                )
+            },
+            expectedScriptWrite = { expectedScriptWrite },
+            approvalMetadata = { request?.let { DriveApprovalMetadata(details, it) } },
+            passkeyEnabled = enabled,
+        ) { action }
 
         fun passkey(context: StepContext = this.context) = policy.evaluate(context) as StepPermission.Passkey
 

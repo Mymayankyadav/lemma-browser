@@ -59,10 +59,10 @@ data class PreviewField(
     val type: PreviewValueType = PreviewValueType.FORM,
 )
 
-/** Exact HTTP endpoint supplied by trusted policy for a script-backed write. */
+/** Exact HTTP endpoint supplied by trusted policy for a held write or a state-changing link. */
 data class RequestEndpoint(val method: String, val uri: URI) {
     init {
-        require(method in setOf("POST", "PUT", "PATCH", "DELETE") && uri.isWebUri() && uri.rawFragment == null)
+        require(method in setOf("GET", "POST", "PUT", "PATCH", "DELETE") && uri.isWebUri() && uri.rawFragment == null)
     }
 }
 
@@ -96,7 +96,18 @@ data class StepContext(
     val approvalStepId: String? = null,
     val requestCommitment: ApprovalRequestCommitment? = null,
     val approvalRequestBinder: ApprovalRequestCommitment.Binder? = null,
+    /** Set by the runner after the browser has suspended and screened a discovered write. */
+    val capturedScriptWrite: Boolean = false,
 )
+
+internal fun RequestEndpoint.matchesGetLink(context: StepContext): Boolean {
+    val click = context.step as? DriveStep.Click ?: return false
+    val target = context.target ?: return false
+    val address = uri.toASCIIString()
+    return method == "GET" && target.ref == click.target && target.role == "link" && target.formMethod == null &&
+        target.previewComplete && (target.requestMethod == null || target.requestMethod == method) &&
+        context.destination?.toASCIIString() == address && target.destination?.toASCIIString() == address
+}
 
 interface PreparedBrowserStep {
     val context: StepContext
@@ -126,6 +137,12 @@ interface DriveBrowser {
         expected: RequestEndpoint?,
         armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
     ): CompletionStage<RequestApprovalLease?> = CompletableFuture.completedFuture(network as? RequestApprovalLease)
+    /** Capture one same-origin script write for a fresh policy check before presenting an Ask. */
+    fun holdLiveWrite(
+        step: PreparedBrowserStep,
+        network: GuardLease,
+        armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
+    ): CompletionStage<RequestApprovalLease?> = CompletableFuture.completedFuture(null)
     fun cancelInput()
 }
 
@@ -152,6 +169,7 @@ sealed interface StepPermission {
         val sessionOrigins: List<String> = emptyList(),
         val awaitRequest: Boolean = false,
         val expectedWrite: RequestEndpoint? = null,
+        val captureLiveWrite: Boolean = false,
     ) : StepPermission
     data class Passkey(
         val summary: ApprovalSummary,

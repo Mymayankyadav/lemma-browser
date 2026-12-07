@@ -70,6 +70,7 @@ class RequestApprovalLease(
     private val delivery: CompletableFuture<Boolean> = CompletableFuture(),
     private val settleCancellation: Boolean = false,
     private val previewScreen: (() -> CompletionStage<Boolean>)? = null,
+    private val captureLiveWrite: Boolean = false,
 ) : GuardLease {
     private class PendingRelease(
         val proof: ApprovalAuthority.DispatchProof,
@@ -85,6 +86,7 @@ class RequestApprovalLease(
     private var request: HeldRequest? = null
     private var approvalBinder: ApprovalRequestCommitment.Binder? = null
     private var releaseHidesSource = false
+    private var pendingPostSource: String? = null
     private var previewCrop: String? = null
     private var releaseRequestId: String? = null
     private var pendingRelease: PendingRelease? = null
@@ -108,6 +110,48 @@ class RequestApprovalLease(
         !retired && previewCrop != null && held != null && !held.containsCredentials && !held.decision.isDone
     }
 
+    /** Gecko retires the page map when the native form's top-level load starts. */
+    internal fun sourceNavigationStarted(url: String, visibleOrigin: String?) = synchronized(lock) {
+        val expected = endpoint
+        pendingPostSource = visibleOrigin?.takeIf { source ->
+            begun && !retired && approvalBinder != null && previewCrop != null &&
+                expected?.method == "POST" && context.target?.formMethod.equals("post", ignoreCase = true) &&
+                expected.uri.toASCIIString() == url.substringBefore('#') &&
+                source == context.displaySourceOrigin && source == context.target?.displaySourceOrigin &&
+                source == context.page.screenedDriveOrigin() && source == expected.uri.screenedDriveOrigin()
+        }
+    }
+
+    /** Only the screened, signed hold can confirm the original source once that map is gone. */
+    internal fun screenedPendingPostSource(candidate: HeldRequest): String? = synchronized(lock) {
+        pendingPostSource?.takeIf {
+            requiresReleaseGrant() && matchesRequest(candidate) && candidate.approvalCommitment != null &&
+                candidate.method == "POST" && candidate.destination.toASCIIString() == endpoint?.uri?.toASCIIString() &&
+                candidate.sourceVisible && !releaseHidesSource && (!candidate.decision.isDone || pendingRelease != null)
+        }
+    }
+
+    /** A top-level GET can retire the page map while the original link's channel is still held. */
+    internal fun screenedPendingGetAddress(candidate: HeldRequest): URI? {
+        val expected = endpoint ?: return null
+        val target = context.target ?: return null
+        val source = context.displaySourceOrigin ?: return null
+        val address = candidate.displayAddress ?: return null
+        val exactDestination = expected.uri.toASCIIString()
+        val displayAddress = address.toASCIIString()
+        if (!expected.matchesGetLink(context) || candidate.method != "GET" ||
+            candidate.destination.toASCIIString() != exactDestination ||
+            target.displaySourceOrigin != source || context.page.screenedDriveOrigin() != source ||
+            address.screenedDriveOrigin() != source || displayAddress != target.displayAddress?.toASCIIString() ||
+            displayAddress != exactDestination.substringBefore('?').take(240) ||
+            address.rawQuery != null || address.rawFragment != null ||
+            !candidate.sourceVisible || candidate.containsCredentials
+        ) return null
+        return synchronized(lock) {
+            address.takeIf { !retired && request === candidate && previewCrop != null && !candidate.decision.isDone }
+        }
+    }
+
     internal fun screenPreview(): CompletionStage<Boolean> {
         if (!hasPendingPreview()) return blocked()
         return previewScreen?.invoke()?.handle { safe, error -> safe == true && error == null && hasPendingPreview() }
@@ -124,6 +168,15 @@ class RequestApprovalLease(
     private fun requiresReleaseGrant() = releaseRequestId != null && approvalBinder != null
 
     internal fun needsReleaseConfirmation(): Boolean = synchronized(lock) { requiresReleaseGrant() }
+
+    /** Start the separate network audit while retaining the one-use signed continuation. */
+    internal fun recordPreAuditScreening(requestId: String, visible: Boolean, cropProof: String): Boolean = synchronized(lock) {
+        if (retired || releaseRequestId != requestId || previewCrop != cropProof ||
+            request?.decision?.getNow(false) != true || requiresReleaseGrant() && pendingRelease == null
+        ) return@synchronized false
+        releaseHidesSource = releaseHidesSource || !visible
+        true
+    }
 
     /** Recheck the signed approval after screening and authorize this held request once. */
     internal fun authorizeScreenedRelease(
@@ -198,15 +251,20 @@ class RequestApprovalLease(
         cropProof: String? = null,
     ): CompletionStage<Boolean> {
         val target = context.target ?: return blocked()
-        val planned = endpoint?.uri ?: context.destination ?: return blocked()
-        val expected = endpoint?.method ?: target.formMethod ?: return blocked()
+        val planned = if (captureLiveWrite) context.page else endpoint?.uri ?: context.destination ?: return blocked()
         if (tabId != context.tabId || !destination.isWebUri() || destination.rawFragment != null ||
             destination.scheme != planned.scheme || !destination.host.equals(planned.host, ignoreCase = true) ||
             port(destination) != port(planned)
         ) return blocked()
-        if (!method.equals(expected, ignoreCase = true) || path(destination) != path(planned) ||
-            maskedQuery == null && method != "GET" && destination.rawQuery != planned.rawQuery
-        ) return blocked()
+        if (captureLiveWrite) {
+            if (endpoint != null || target.formMethod != null || method !in capturedMethods) return blocked()
+        } else {
+            val expected = endpoint?.method ?: target.formMethod ?: return blocked()
+            if (!method.equals(expected, ignoreCase = true) || path(destination) != path(planned) ||
+                maskedQuery == null && (endpoint != null || method != "GET") && destination.rawQuery != planned.rawQuery
+            ) return blocked()
+        }
+        if (endpoint?.method == "GET" && !body.isNullOrEmpty()) return blocked()
         if (maskedQuery != null && (destination.rawQuery != null || maskedQuery.none(RequestField::knownCredential) ||
                 maskedQuery.any { it.type != PreviewValueType.FORM })
         ) return blocked()
@@ -366,6 +424,7 @@ private fun RequestField.containsCredential(): Boolean = name.containsCardNumber
 
 private const val MASK = "••••"
 private val approvalMethods = setOf("GET", "POST", "PUT", "PATCH", "DELETE")
+private val capturedMethods = setOf("POST", "PUT", "PATCH")
 private val acronymBoundary = Regex("([A-Z])([A-Z][a-z])")
 private val camelBoundary = Regex("([a-z0-9])([A-Z])")
 private val fieldSeparator = Regex("[^A-Za-z0-9]+")

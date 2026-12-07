@@ -29,7 +29,7 @@
         if (!active.checkEdit) return;
         allowed = active.checkEdit(event, path, owner);
       } else {
-        allowed = active.check(path, owner);
+        allowed = event.type !== 'contextmenu' && active.check(path, owner, event.type);
       }
     } catch { /* Deny when the live hit cannot be verified. */ }
     if (allowed) return;
@@ -77,11 +77,11 @@
   }
 
   for (const type of [...types, ...editTypes, probeType]) window.addEventListener(type, intercept, { capture: true, passive: false });
-  // The browser-owned edit gate uses the isolated sandbox of each document.
+  // The browser-owned input gates use the isolated sandbox of each document.
   // A surviving document or node does not attest that its listeners survived.
-  Object.defineProperty(globalThis, 'lemmaAttestEditorCapture', { value(node, nonce) {
+  Object.defineProperty(globalThis, 'lemmaAttestInputCapture', { value(node, nonce, windowOnly) {
     return typeof nonce === 'string' && window.document === attachedDocument && node.ownerDocument === attachedDocument &&
-      node.getRootNode({ composed: true }) === attachedDocument && captures(node) ? nonce : null;
+      node.getRootNode({ composed: true }) === attachedDocument && captures(windowOnly ? window : node) ? nonce : null;
   } });
   if (inTop) {
     // Gecko keeps Xray expandos private to one frame's sandbox. This immutable

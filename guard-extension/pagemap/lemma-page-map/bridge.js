@@ -17,6 +17,10 @@ function ownsRequestHold(hold) {
     hold.document === document && hold.root === document.documentElement && document.lemmaInputBoundary?.captures() === true;
 }
 
+function nativeWorkerController() {
+  try { return globalThis.lemmaNativeWorkerController?.() ?? null; } catch { return null; }
+}
+
 function matchesHeldTarget(hold, target) {
   return target?.ref === hold.target.ref && target.snapshot === hold.target.snapshot;
 }
@@ -82,8 +86,9 @@ browser.runtime.onMessage.addListener((message, sender) => {
     return undefined;
   }
   if (message.type !== 'lemma-mask-held' || !hold.clicked || !ownsRequestHold(hold)) return undefined;
-  const { phase, requestId, url, fields } = message;
-  if (typeof requestId !== 'string' || requestId.length < 1 || requestId.length > 128 || typeof url !== 'string' ||
+  const { phase, requestId, url, fields, cooperative = false, worker = false } = message;
+  if (typeof cooperative !== 'boolean' || typeof worker !== 'boolean' || typeof requestId !== 'string' || requestId.length < 1 ||
+      requestId.length > 128 || typeof url !== 'string' ||
       url.length > 65_536 || !Array.isArray(fields) || fields.length > 40 || fields.some(field => !Array.isArray(field) ||
       field.length !== 3 || typeof field[0] !== 'string' || field[0].length > 160 ||
       typeof field[1] !== 'string' || field[1].length > 512 || typeof field[2] !== 'string' || field[2].length > 7)) {
@@ -92,10 +97,13 @@ browser.runtime.onMessage.addListener((message, sender) => {
   try {
     const address = new URL(url);
     if (address.origin.length + address.pathname.length > 8_192) return undefined;
-    const binding = JSON.stringify([requestId, url, fields]);
+    if (worker && (!hold.controller || nativeWorkerController() !== hold.controller)) return undefined;
+    const binding = JSON.stringify([requestId, url, fields, cooperative, worker]);
     if (phase === 'preview' && !hold.binding) hold.binding = binding;
-    else if (phase === 'release' && hold.binding === binding && !hold.releaseChecked) hold.releaseChecked = true;
-    else if (phase !== 'redisplay' || hold.binding !== binding || hold.releaseChecked) return undefined;
+    else if (hold.binding !== binding) return undefined;
+    else if (phase === 'release' && hold.screenStage === 'previewed') hold.screenStage = 'releasing';
+    else if (phase === 'final-release' && cooperative && hold.screenStage === 'release-checked') hold.screenStage = 'finalized';
+    else if (phase !== 'redisplay' || hold.screenStage !== 'previewed') return undefined;
     // A new credential can be present in the previously captured pixels even
     // when the outgoing fields are public. The capture used this read snapshot.
     if (!hold.crop?.verified) return undefined;
@@ -112,9 +120,15 @@ browser.runtime.onMessage.addListener((message, sender) => {
       }
     }
     const masks = fields.map(([name, value, type]) => [
-      matchesSecret(name), matchesSecret(value) || type === 'string' && matchesSecret(JSON.parse(value)),
+      matchesSecret(name), matchesSecret(value) || type === 'string' && matchesSecret(JSON.parse(value)) ||
+        // An opaque text body can declare a credential even if its value was never in the DOM.
+        type === 'text' && pagePrivacy.credentialLabel(value),
     ]);
     const sourceVisible = Boolean(pagePrivacy.safeUrl(location.origin, null, secrets));
+    if (phase === 'preview') hold.screenStage = 'previewed';
+    else if (phase === 'release' && cooperative && masks.every(([name, value]) => !name && !value)) {
+      hold.screenStage = 'release-checked';
+    }
     return Promise.resolve({ requestId, phase, masks, sourceVisible, cropProof: hold.crop.id });
   } catch { return undefined; }
 });
@@ -160,6 +174,7 @@ function connectLemmaPage() {
     try {
       let data;
       if (operation === 'read') data = await lemmaPageMap.read(options);
+      else if (operation === 'read-review') data = await lemmaPageMap.review();
       else if (operation === 'read-validate') data = lemmaPageMap.validateRead(options.snapshot);
       else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
       else if (operation === 'capture-begin') data = options.requestCrop === true ? await beginRequestCrop(options.crop) :
@@ -175,13 +190,22 @@ function connectLemmaPage() {
           Boolean(lemmaPageMap.currentTarget(target.ref, target.snapshot)) && ownsRequestHold(hold) && Boolean(requestSecrets());
         if (data) {
           hold.timer = setTimeout(() => forgetRequestHold(hold), requestHoldTimeout);
-          data = await browser.runtime.sendMessage({ type: 'lemma-hold-request', token: hold.token, page: hold.page });
+          // Gecko hides service-worker bindings from the add-on's expanded principal.
+          if (typeof exportFunction === 'function' && typeof globalThis.lemmaNativeWorkerController !== 'function') {
+            await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }).catch(() => false);
+          }
+          if (ownsRequestHold(hold)) {
+            hold.controller = nativeWorkerController();
+            data = await browser.runtime.sendMessage({ type: 'lemma-hold-request', token: hold.token, page: hold.page,
+              controller: hold.controller });
+          }
           data = data === true && ownsRequestHold(hold);
         }
         if (!data) forgetRequestHold(hold);
       } else if (operation.startsWith('input-')) {
         const hold = requestHold;
-        if (typeof exportFunction === 'function' && !globalThis.lemmaNativeWidgetBounds &&
+        if (typeof exportFunction === 'function' &&
+            (!globalThis.lemmaNativeWidgetBounds || !globalThis.lemmaNativeInputFence) &&
             (operation === 'input-prepare' || operation === 'input-locate')) {
           await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }).catch(() => false);
         }

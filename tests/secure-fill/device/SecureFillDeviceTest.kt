@@ -18,16 +18,13 @@ import org.lemma.browser.agent.PageMapper
 import org.lemma.browser.agent.PageRead
 import org.lemma.browser.agent.PageScope
 import org.lemma.browser.core.DriveRuntimeFixture
+import org.lemma.browser.securefill.SecureFillFixtureServer
 import org.lemma.browser.securefill.SecureFillGeckoFixture
 import org.mozilla.geckoview.WebExtension
-import java.io.IOException
-import java.net.InetAddress
-import java.net.ServerSocket
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import kotlin.concurrent.thread
 
 private const val SYNTHETIC_PASSWORD = "SyntheticFixturePassword"
 
@@ -259,42 +256,26 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
         val owner = activity
         val device = instrumentation
         val html = device.context.assets.open("fill.html").use { it.readBytes() }
-        ServerSocket(0, 10, InetAddress.getByName("127.0.0.1")).use { server ->
-            val responder = thread(name = "B23 loopback fixture") {
-                while (!server.isClosed) {
-                    try {
-                        server.accept().use { client ->
-                            client.soTimeout = 3_000
-                            val headers = client.getInputStream().bufferedReader(Charsets.US_ASCII)
-                            val route = headers.readLine()?.split(' ')?.getOrNull(1).orEmpty()
-                            while (!headers.readLine().isNullOrEmpty()) continue
-                            if (route.startsWith("/edit-done?private=")) {
-                                editorRefusedPrivately.complete(route == "/edit-done?private=true")
-                            }
-                            if (route == "/continued-after-code") replacementRequested.complete(Unit)
-                            if (route.startsWith("/code-consumed-receipt?ok=")) {
-                                codeConsumed.complete(route == "/code-consumed-receipt?ok=true")
-                            }
-                            if (route.startsWith("/code-complete?ok=")) codeConsumed.complete(route == "/code-complete?ok=true")
-                            if (route == "/wait-for-password-change") invalidatePassword.await(8, TimeUnit.SECONDS)
-                            if (route.startsWith("/password-delivered?ok=")) {
-                                passwordDelivered.complete(route == "/password-delivered?ok=true")
-                            }
-                            if (route.startsWith("/password-invalidated?empty=")) {
-                                passwordInvalidated.complete(route == "/password-invalidated?empty=true")
-                            }
-                            val out = client.getOutputStream()
-                            out.write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
-                                "Connection: close\r\nContent-Length: ${html.size}\r\n\r\n").toByteArray(Charsets.US_ASCII))
-                            out.write(html)
-                        }
-                    } catch (_: IOException) {
-                        if (server.isClosed) return@thread
-                    }
-                }
+        val fixture = SecureFillFixtureServer(html) { route ->
+            if (route.startsWith("/edit-done?private=")) {
+                editorRefusedPrivately.complete(route == "/edit-done?private=true")
             }
+            if (route == "/continued-after-code") replacementRequested.complete(Unit)
+            if (route.startsWith("/code-consumed-receipt?ok=")) {
+                codeConsumed.complete(route == "/code-consumed-receipt?ok=true")
+            }
+            if (route.startsWith("/code-complete?ok=")) codeConsumed.complete(route == "/code-complete?ok=true")
+            if (route == "/wait-for-password-change") invalidatePassword.await(8, TimeUnit.SECONDS)
+            if (route.startsWith("/password-delivered?ok=")) {
+                passwordDelivered.complete(route == "/password-delivered?ok=true")
+            }
+            if (route.startsWith("/password-invalidated?empty=")) {
+                passwordInvalidated.complete(route == "/password-invalidated?empty=true")
+            }
+        }
+        fixture.use { server ->
             try {
-                val page = URI("http://127.0.0.1:${server.localPort}$path")
+                val page = URI("http://127.0.0.1:${server.port}$path")
                 val runtime = device.ui { DriveRuntimeFixture.runtime(owner) }
                 val installed = CompletableFuture<WebExtension>()
                 device.ui {
@@ -332,8 +313,6 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
                 }
             } finally {
                 invalidatePassword.countDown()
-                server.close()
-                responder.join(3_000)
             }
         }
     }

@@ -7,6 +7,7 @@ const ALLOW = Object.freeze({ cancel: false });
 const OFFLINE = Object.freeze({ mode: 'stopped', epoch: '0' });
 const AUDIT_PREFIX = 'pending-audit:';
 const validAuditRoute = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(value);
+const requestMethod = value => /^[A-Z]{1,16}$/.test(value) ? value : null;
 const GATEWAYS = [
   'razorpay.com', 'payu.in', 'payu.com', 'cashfree.com', 'juspay.in', 'juspay.com',
   'billdesk.com', 'ccavenue.com', 'paytm.com', 'phonepe.com', 'stripe.com', 'paypal.com',
@@ -48,9 +49,15 @@ function fromSite(details, site) {
     (details.documentUrl == null || originOf(details.documentUrl) === site);
 }
 
+function blockRequests(api, listener) {
+  api.webRequest.onBeforeRequest.addListener(listener, { urls: ['<all_urls>'] }, ['blocking']);
+}
+
 function normalizePolicy(message) {
   if (message.mode !== 'drive') return message;
-  const normalizeRoutes = routes => routes.map(route => ({ ...route, url: new URL(route.url).href }));
+  const normalizeRoutes = routes => routes.map(route => ({
+    ...route, configuredUrl: route.url, url: new URL(route.url).href,
+  }));
   const guarded = normalizeRoutes(message.guarded);
   if (new Set(guarded.map(route => route.method + ' ' + route.url)).size !== guarded.length) {
     throw new Error('Duplicate guarded route');
@@ -196,9 +203,10 @@ export function installGuard(api, {
     }
   }
 
-  async function hold(port, scope, event, action, started) {
+  async function hold(port, scope, event, action, started, owned) {
     if (pending >= 16) return [false, 'hold-capacity'];
-    const remaining = HOLD_MS - (now() - started);
+    const limit = owned ? 140_000 : HOLD_MS;
+    const remaining = limit - (now() - started);
     if (remaining <= 0) return [false, 'hold-timeout'];
     pending += 1;
     const signal = scope.abort.signal;
@@ -212,12 +220,12 @@ export function installGuard(api, {
       });
       const reply = await Promise.race([
         deadline,
-        api.runtime.sendNativeMessage(NATIVE_APP, { ...event, type: 'hold', action }),
+        api.runtime.sendNativeMessage(NATIVE_APP, { ...event, type: owned ? 'hold-owned' : 'hold', action, ...owned }),
       ]);
       if (signal.aborted || active?.port !== port) return [false, 'scope-ended'];
-      if (now() - started >= HOLD_MS || reply === null) return [false, 'hold-timeout'];
+      if (now() - started >= limit || reply === null) return [false, 'hold-timeout'];
       if (reply?.id !== event.id || reply?.epoch !== event.epoch) return [false, 'invalid-rule-reply'];
-      if (reply.decision === 'allow') return [true, 'rule-allow'];
+      if (reply.decision === 'allow') return [true, owned ? 'owned-write' : 'rule-allow'];
       if (reply.decision === 'ask-every-time') return [false, 'rule-ask'];
       if (reply.decision === 'session-only') return [false, 'rule-session-only'];
       return [false, 'rule-block'];
@@ -242,7 +250,7 @@ export function installGuard(api, {
       epoch: scope.epoch,
       auditRoute: scope.auditRoute ?? lastAuditRoute,
       id: String(++sequence),
-      method: /^[A-Z]{1,16}$/.test(details.method) ? details.method : null,
+      method: requestMethod(details.method),
       source: (details.tabId === -1 ? 'no-tab' : 'tab'),
       initiator: originOf(details.originUrl),
       destination: originOf(details.url),
@@ -264,7 +272,8 @@ export function installGuard(api, {
         message.destination = null;
       }
       if (allow) {
-        const acknowledged = await acknowledgedAudit(message, started);
+        // Human consent is the only extended wait. The durable release audit keeps its own B13 budget.
+        const acknowledged = await acknowledgedAudit(message, reason === 'owned-write' ? now() : started);
         if (scope !== active?.scope || scope.abort.signal.aborted) return finish(false, 'scope-ended');
         if (owner && (!acknowledged || owner !== connection.paymentOwner)) return denyPayment();
         return acknowledged ? ALLOW : finish(false, 'audit-unavailable');
@@ -322,13 +331,27 @@ export function installGuard(api, {
     if (scope.mode !== 'drive') return finish(false, 'stopped');
     const [decision, value] = decideDrive(details, url, scope);
     if (decision === 'allow' || decision === 'block') return finish(decision === 'allow', value);
+    const topLevel = Number.isInteger(details.tabId) && details.tabId >= 0 && details.frameId === 0;
+    const signedRoute = topLevel && routes.length === 1 && routes[0].configuredUrl === url.href &&
+      (details.documentUrl == null || originOf(details.documentUrl) === scope.site) &&
+      (event.method === 'POST' && details.type === 'main_frame' ||
+        event.method === 'DELETE' && details.type === 'xmlhttprequest');
+    const cooperative = scope.ownedWrites === true && value === 'form.submit' &&
+      (['POST', 'PUT', 'PATCH'].includes(event.method) && ['xmlhttprequest', 'beacon'].includes(details.type) ||
+        event.method === 'GET' && details.type === 'main_frame' && routes.length === 1 || signedRoute) &&
+      (topLevel || details.tabId === -1 && [-1, 0].includes(details.frameId)) &&
+      originOf(details.originUrl ?? details.documentUrl) === scope.site && url.origin === scope.site;
+    if (cooperative) {
+      return hold(connection.port, scope, event, value, started,
+        { browserRequestId: details.requestId, tab: details.tabId, url: url.href }).then(([allow, reason]) => finish(allow, reason));
+    }
     const ruleEvent = decision === 'hold' ? event : { ...event, initiator: null };
     return hold(connection.port, scope, ruleEvent, value, started).then(([allow, reason]) =>
       decision === 'hold-unattributed' && reason.startsWith('rule-') && reason !== 'rule-unavailable'
         ? finish(false, 'unattributed') : finish(allow, reason));
   }
 
-  api.webRequest.onBeforeRequest.addListener(beforeRequest, { urls: ['<all_urls>'] }, ['blocking']);
+  blockRequests(api, beforeRequest);
   api.webRequest.onHeadersReceived.addListener(details => {
     const request = documents.get(details.requestId);
     if (!request) return undefined;
@@ -423,4 +446,56 @@ export function installGuard(api, {
 
   void drainAudits();
   connect();
+}
+
+// Watch uses the owner runtime. A view change needs no network access, so its
+// lease cancels requests from that tab and requests Gecko cannot assign to a tab.
+export function installWatchGuard(api, after = setTimeout) {
+  const leases = new Set();
+  let sequence = 0;
+  blockRequests(api, details => {
+    const hasTab = Number.isInteger(details.tabId) && details.tabId >= 0;
+    let scope;
+    for (const lease of leases) if (!hasTab || lease.tab === details.tabId) scope = lease;
+    if (!scope) return undefined;
+    const denial = { type: 'audit-denial', epoch: scope.id, id: String(++sequence),
+      method: requestMethod(details.method), source: hasTab ? 'tab' : 'no-tab', reason: scope.reason };
+    try { void api.runtime.sendNativeMessage('lemma.watch_settings', denial).catch(() => {}); }
+    catch { /* The native peer may have exited. The request is still canceled. */ }
+    return CANCEL;
+  });
+
+  api.runtime.onConnect.addListener(port => {
+    const reason = {
+      'lemma-watch-view': 'watch-view',
+      'lemma-watch-restore': 'watch-restoration',
+    }[port.name];
+    const sender = port.sender;
+    const tab = sender?.tab;
+    if (!['watch-view', 'watch-restoration'].includes(reason) || sender?.id !== api.runtime.id ||
+        sender.frameId !== 0 || tab?.incognito !== false || !Number.isInteger(tab.id) || tab.id < 0 ||
+        !originOf(sender.url)) return;
+
+    const lease = { tab: tab.id, id: String(++sequence), reason };
+    leases.add(lease);
+    let finishing = false;
+    function settle() {
+      leases.delete(lease);
+      try { port.postMessage('settled'); }
+      catch { /* The lease stays through the post-action window after disconnect. */ }
+    }
+    function finish(used) {
+      if (finishing) return;
+      finishing = true;
+      if (used) after(settle, 3_000);
+      else settle();
+    }
+    port.onMessage.addListener(message => {
+      if (message === 'finished') finish(true);
+      if (message === 'unused') finish(false);
+    });
+    port.onDisconnect.addListener(() => finish(true));
+    try { port.postMessage('armed'); }
+    catch { finish(true); }
+  });
 }
