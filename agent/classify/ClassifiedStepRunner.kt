@@ -20,7 +20,6 @@ import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepRunner
 import java.net.URI
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.CompletionStage
 
 data class ReviewPage(val url: URI, val action: ClassifiedAction) {
     init { require(action.handoff() != null) }
@@ -38,7 +37,7 @@ class ClassifiedStepRunner internal constructor(
     guard: DriveGuard,
     private val audit: DriveAudit,
     private val scheduler: DriveScheduler,
-    private val review: ((StepContext) -> Boolean) -> CompletionStage<ReviewPage?>,
+    private val review: ((StepContext) -> Boolean) -> CompletableFuture<ReviewPage?>,
     private val onState: (DriveState) -> Unit,
     onBlocked: (StepKind) -> Unit,
 ) {
@@ -49,6 +48,7 @@ class ClassifiedStepRunner internal constructor(
         var checking = false
         var alreadyApplied = false
         var timer: AutoCloseable? = null
+        var reading: CompletableFuture<ReviewPage?>? = null
     }
 
     private var reviewState: DriveState? = null
@@ -129,8 +129,14 @@ class ClassifiedStepRunner internal constructor(
         val reading = runCatching { review(runner::canRead) }.getOrElse { failure ->
             CompletableFuture<ReviewPage?>().apply { completeExceptionally(failure) }
         }
+        if (batch !== job || !job.checking) {
+            reading.cancel(false)
+            return
+        }
+        job.reading = reading
         reading.whenComplete { evidence, failure -> scheduler.dispatch {
-            if (batch !== job) return@dispatch
+            if (batch !== job || job.reading !== reading) return@dispatch
+            job.reading = null
             job.timer?.close()
             if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) finishReview(job, StepOutcome.PAUSED)
             else if (failure is IncompleteReview || failure?.cause is IncompleteReview) reviewFailed(job)
@@ -158,6 +164,7 @@ class ClassifiedStepRunner internal constructor(
     }
 
     private fun reviewFailed(job: Batch) {
+        cancelReading(job)
         if (recordCheck(job, null, StepOutcome.BLOCKED)) {
             try {
                 runner.pause(PauseReason.TAKE_OVER)
@@ -188,6 +195,7 @@ class ClassifiedStepRunner internal constructor(
     }
 
     private fun finishReview(job: Batch, outcome: StepOutcome) {
+        cancelReading(job)
         if (outcome == StepOutcome.PAUSED && !job.alreadyApplied && !recordCheck(job, null, outcome)) return
         // The effect has its own audit record. A later handover or failed check must never invite a retry.
         val stepOutcome = if (job.alreadyApplied) StepOutcome.APPLIED else outcome
@@ -210,6 +218,12 @@ class ClassifiedStepRunner internal constructor(
         job.timer?.close()
         batch = null
         job.result.completeExceptionally(failure)
+    }
+
+    private fun cancelReading(job: Batch) {
+        val reading = job.reading
+        job.reading = null
+        reading?.cancel(false)
     }
 
     private companion object {

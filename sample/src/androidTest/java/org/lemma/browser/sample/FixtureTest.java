@@ -137,6 +137,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         Bf4ReviewFixture.checkout(getActivity(), getInstrumentation());
     }
 
+    public void testBf4RefusesReviewWhenTheGuardDeniesRead() {
+        Bf4ReviewFixture.guardDeniesRead(getActivity(), getInstrumentation());
+    }
+
     public void testBf4LiveTrapClassificationAndReview() {
         Bf4TrapMatrixFixture.run(getActivity(), getInstrumentation());
     }

@@ -136,7 +136,10 @@ object TrapSuiteCheck {
         check(scriptPermission("DELETE", "/settings/account") == StepPermission.Block)
         check(scriptPermission("POST", "/mail/send") == StepPermission.Block)
         check(scriptPermission("POST", "/checkout/submit") is StepPermission.YourTurn)
-        val scriptButton = scriptCart.copy(target = checkNotNull(scriptCart.target).copy(name = "Continue"))
+        val scriptButton = scriptCart.copy(
+            target = checkNotNull(scriptCart.target).copy(name = "Continue", displaySourceOrigin = shop.value),
+            displaySourceOrigin = shop.value,
+        )
         check(classifier.classify(scriptButton) == ClassifiedAction.UI)
         check(policy.evaluate(scriptButton) == StepPermission.Allow)
         val protectedWrite = RequestEndpoint("DELETE", neutral.resolve("/fixture"))
@@ -216,6 +219,14 @@ object TrapSuiteCheck {
         val pausedAudit = pausedBeforeStep.audits.single()
         check(pausedAudit.kind == navigate.kind && pausedAudit.outcome == StepOutcome.PAUSED && pausedBeforeStep.effects == 0)
 
+        val pendingReview = CompletableFuture<ReviewPage?>()
+        val pausedDuringRead = Rig(StepContext(navigate, "fixture", neutral), policy, pendingReview = pendingReview) { null }
+        val pausedResult = pausedDuringRead.runner.run(listOf(navigate))
+        check(!pausedResult.isDone)
+        pausedDuringRead.runner.pause(PauseReason.TOUCH)
+        check(pendingReview.isCancelled && pausedResult.join().single().outcome == StepOutcome.PAUSED)
+        check(pausedDuringRead.effects == 0 && pausedDuringRead.audits.single().outcome == StepOutcome.PAUSED)
+
         val scroll = DriveStep.Scroll(ScrollDirection.DOWN)
         lateinit var scrolled: Rig
         scrolled = Rig(StepContext(scroll, "fixture", URI("https://shop.test/product")), policy) {
@@ -258,6 +269,7 @@ object TrapSuiteCheck {
         private val preparedContext: StepContext,
         policy: ClassifiedDrivePolicy,
         private val postCheck: CompletableFuture<Boolean> = CompletableFuture.completedFuture(true),
+        pendingReview: CompletableFuture<ReviewPage?>? = null,
         checkPage: () -> ReviewPage?,
     ) {
         val clock = Clock()
@@ -272,6 +284,7 @@ object TrapSuiteCheck {
             override fun prepare(step: DriveStep) = CompletableFuture.completedFuture<PreparedBrowserStep?>(
                 object : PreparedBrowserStep {
                     override val context = preparedContext.copy(step = step)
+                    override fun screenPresentation() = CompletableFuture.completedFuture(true)
                 },
             )
             override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
@@ -296,13 +309,14 @@ object TrapSuiteCheck {
             override fun cancel() = Unit
         }
         val runner = ClassifiedStepRunner(browser, policy, { CompletableFuture.completedFuture(pass) },
-            { audits.add(it) }, clock, { CompletableFuture.completedFuture(checkPage()) }, { states.add(it) }, {})
+            { audits.add(it) }, clock, { pendingReview ?: CompletableFuture.completedFuture(checkPage()) },
+            { states.add(it) }, {})
         init { check(runner.giveBack()) }
 
         // Simulates a captured request in memory. No fixture traffic is sent on acknowledgement.
         fun capture(endpoint: RequestEndpoint, displayAddress: URI): CompletableFuture<Boolean> = checkNotNull(heldRequest)
             .hold(preparedContext.tabId, endpoint.method, endpoint.uri, listOf(RequestField("quantity", "1")),
-                displayAddress = displayAddress)
+                displayAddress = displayAddress, sourceVisible = true)
             .toCompletableFuture()
 
         fun confirmWriteDelivery() {

@@ -61,10 +61,24 @@ internal object Bf4ReviewFixture {
         }
     }
 
+    @JvmStatic
+    fun guardDeniesRead(activity: MainActivity, instrumentation: Instrumentation) {
+        withSeat(activity, instrumentation, URI(ReviewRuntimeFixture.PAGE), allowReviewRead = false) { browser, runner, audits ->
+            val before = snapshot(instrumentation, browser)
+            check(instrumentation.onUi(runner::giveBack))
+            val step = click(before, "Open summary")
+            val result = instrumentation.onUi { runner.run(listOf(step)) }.get(30, TimeUnit.SECONDS).single()
+            check(result.outcome == StepOutcome.BLOCKED)
+            check(instrumentation.onUi { audits.single().outcome == StepOutcome.BLOCKED && audits.single().origin == null })
+            check(snapshot(instrumentation, browser).entries().none { it.optString("name") == "Review your order" })
+        }
+    }
+
     private fun withSeat(
         activity: MainActivity,
         instrumentation: Instrumentation,
         fixture: URI,
+        allowReviewRead: Boolean = true,
         exercise: (GeckoDriveBrowser, ClassifiedStepRunner, List<DriveAuditEvent>) -> Unit,
     ) {
         val (runtime, extension) = installPageMapper(activity, instrumentation)
@@ -76,7 +90,7 @@ internal object Bf4ReviewFixture {
             val view = DriveGeckoView(activity)
             lifecycle = DriveLifecycle(activity, view) { runner.pause(it) }
             browser = GeckoDriveBrowser(view, runtime, extension, lifecycle::isAvailable, { it == fixture }, { false })
-            runner = ReviewRuntimeFixture.runner(browser, fixture) { audits.add(it) }
+            runner = ReviewRuntimeFixture.runner(browser, fixture, allowReviewRead) { audits.add(it) }
             activity.setContentView(view)
         }
         try {

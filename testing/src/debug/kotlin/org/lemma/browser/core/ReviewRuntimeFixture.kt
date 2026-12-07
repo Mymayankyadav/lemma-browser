@@ -3,6 +3,7 @@ package org.lemma.browser.core
 
 import org.lemma.browser.agent.AndroidDriveScheduler
 import org.lemma.browser.agent.DriveAudit
+import org.lemma.browser.agent.DriveGuard
 import org.lemma.browser.agent.DrivePolicy
 import org.lemma.browser.agent.DriveRuleInputs
 import org.lemma.browser.agent.DriveStep
@@ -28,7 +29,7 @@ object ReviewRuntimeFixture {
     const val CHECKOUT = "http://127.0.0.1:8765/bf4-checkout.html"
     private val fixtureButtons = setOf("Open summary", "Mark fixture")
 
-    fun runner(browser: GeckoDriveBrowser, loopback: URI, audit: DriveAudit): ClassifiedStepRunner {
+    fun runner(browser: GeckoDriveBrowser, loopback: URI, allowReviewRead: Boolean, audit: DriveAudit): ClassifiedStepRunner {
         val site = when (loopback.toString()) {
             PAGE -> "general.fixture.invalid"
             CHECKOUT -> "transaction.fixture.invalid"
@@ -50,14 +51,18 @@ object ReviewRuntimeFixture {
         if (loopback.toString() == CHECKOUT) {
             check(loopbackPolicy.evaluate(StepContext(DriveStep.ReadMap, "t1", loopback)) is StepPermission.Ask)
         }
-        val fixtureLease = object : GuardLease {
-            override fun finish() = CompletableFuture.completedFuture(true)
-            override fun cancel() = Unit
+        val guard = DriveGuard { context ->
+            val read = context.page.toString() == PAGE && context.step.kind == StepKind.READ_MAP
+            val lease = if (read || fixtureClick(context)) object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(!read || allowReviewRead)
+                override fun cancel() = Unit
+            } else null
+            CompletableFuture.completedFuture(lease)
         }
+        val scheduler = AndroidDriveScheduler()
         val review = ReviewPageCheck(classifier)
-        return ClassifiedStepRunner(browser, loopbackPolicy,
-            { context -> CompletableFuture.completedFuture(fixtureLease.takeIf { fixtureClick(context) }) },
-            audit, AndroidDriveScheduler(), { canRead -> review.examine(browser, canRead) }, {}, {})
+        return ClassifiedStepRunner(browser, loopbackPolicy, guard, audit, scheduler,
+            { canRead -> review.examine(browser, guard, scheduler, canRead) }, {}, {})
     }
 
     private fun fixtureClick(context: StepContext): Boolean = context.page.toString() == PAGE && context.destination == null &&
