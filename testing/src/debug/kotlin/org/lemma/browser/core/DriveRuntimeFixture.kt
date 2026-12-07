@@ -42,6 +42,7 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebRequestError
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -74,9 +75,30 @@ object DriveRuntimeFixture {
         private val gecko = DriveGeckoView(activity)
         private lateinit var boundary: DrivePaymentBoundary
         private val stepAudit = PaymentStepAudit()
+        private val navigationStages = ArrayDeque<String>()
         private val browser = GeckoDriveBrowser(gecko, runtime, extension, { true }, {
             it.scheme == "http" && it.host == merchant.host && it.port == merchant.port
-        }, { false }) { _, session -> boundary.bind(session) }
+        }, { false }) { id, session ->
+            val progress = checkNotNull(session.progressDelegate)
+            session.progressDelegate = object : GeckoSession.ProgressDelegate by progress {
+                override fun onPageStart(session: GeckoSession, url: String) {
+                    stage("$id start ${url.substringBefore('?')}")
+                    progress.onPageStart(session, url)
+                }
+                override fun onPageStop(session: GeckoSession, success: Boolean) {
+                    stage("$id stop $success")
+                    progress.onPageStop(session, success)
+                }
+            }
+            val navigation = checkNotNull(session.navigationDelegate)
+            session.navigationDelegate = object : GeckoSession.NavigationDelegate by navigation {
+                override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
+                    stage("$id error ${error.code} ${uri?.substringBefore('?')}")
+                    return navigation.onLoadError(session, uri, error)
+                }
+            }
+            boundary.bind(session)
+        }
         private val runner = StepRunner(paymentBrowser(browser) { boundary }, { context ->
             if (context.destination?.let { it.scheme == "http" && it.host == merchant.host && it.port == merchant.port } == true) {
                 StepPermission.Allow
@@ -102,6 +124,14 @@ object DriveRuntimeFixture {
         fun start() = browser.readBinding() != null && runner.giveBack()
         fun run(step: DriveStep): CompletableFuture<List<StepResult>> = stepAudit.track { runner.run(listOf(step)) }
         fun selectedTab() = runner.tabs().single().takeIf(DriveTab::selected)?.id
+        fun trace() = "available=${browser.isAvailable()} attached=${gecko.isAttachedToWindow} shown=${gecko.isShown} " +
+            "focus=${gecko.hasWindowFocus()} size=${gecko.width}x${gecko.height} read=${browser.readBinding() != null} " +
+            "mode=${runner.state.mode} " + navigationStages.joinToString(" | ")
+
+        private fun stage(value: String) {
+            if (navigationStages.size == 12) navigationStages.removeFirst()
+            navigationStages.addLast(value)
+        }
 
         private fun display() {
             if (runner.state.mode == DriveMode.STOPPED) boundary.stop() else boundary.updateMode()

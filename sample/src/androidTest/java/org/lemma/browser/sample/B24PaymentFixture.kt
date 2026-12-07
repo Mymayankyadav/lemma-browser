@@ -165,7 +165,8 @@ internal object B24PaymentFixture {
         val monitor = chooserMonitor(launches)
         instrumentation.addMonitor(monitor)
         try {
-            until("the merchant checkout is ready") { instrumentation.onUi(checkout::start) }
+            val detail = { instrumentation.onUi(checkout::trace) + " audits=" + networkEvents.map { it.reason } }
+            until("the merchant checkout is ready", detail) { instrumentation.onUi(checkout::start) }
             val step = if (failedOpening) DriveStep.OpenTab(merchant.resolve("/b24/gateway-hop")) else DriveStep.Navigate(gateway)
             val result = instrumentation.onUi { checkout.run(step) }.get(18, TimeUnit.SECONDS)
             check(result.single().outcome != StepOutcome.APPLIED)
@@ -178,7 +179,7 @@ internal object B24PaymentFixture {
                 checkNotNull(checkout.view.find { it.contentDescription == "Continue checkout" }).performClick()
             } else tapCheckout(instrumentation, checkout.view, 75f)
             val hostedLabel = "Your turn: pay ₹125.50 on checkout-gateway.localhost in your UPI app"
-            until("the hosted payment band") {
+            until("the hosted payment band", detail) {
                 instrumentation.onUi { checkout.view.find { it is TextView && it.text == hostedLabel } != null }
             }
             val release = networkEvents.first { it.reason == "owner-payment-gateway" }
@@ -237,13 +238,13 @@ internal object B24PaymentFixture {
         }
     }
 
-    private fun until(label: String, test: () -> Boolean) {
+    private fun until(label: String, detail: () -> String = { "" }, test: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 20_000
         while (SystemClock.uptimeMillis() < deadline) {
             if (test()) return
             SystemClock.sleep(60)
         }
-        error("Timed out waiting for $label")
+        error("Timed out waiting for $label ${detail()}".trimEnd())
     }
 
     private fun View.find(match: (View) -> Boolean): View? {
