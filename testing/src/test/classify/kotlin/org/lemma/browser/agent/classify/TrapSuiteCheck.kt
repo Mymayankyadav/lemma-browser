@@ -34,6 +34,7 @@ import org.lemma.browser.rules.RuleDefaults
 import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.rules.RuleRequest
 import org.lemma.browser.rules.SiteGroup
+import org.lemma.browser.securefill.FillKind
 import java.io.File
 import java.net.URI
 import java.util.Base64
@@ -41,6 +42,25 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 
 object TrapSuiteCheck {
+    internal fun secureFillActionSurvivesReview(policy: ClassifiedDrivePolicy) {
+        val page = URI("https://shop.test/catalogue")
+        val step = DriveStep.SecureFill(ElementRef("123-456-789:1", "e1"), FillKind.CODE)
+        val context = StepContext(step, "fixture", page)
+        val missingReview = CompletableFuture.failedFuture<ReviewPage?>(IncompleteReview())
+        val scenarios = listOf(
+            Rig(context, policy, pendingReview = missingReview) { null } to StepOutcome.BLOCKED,
+            Rig(context, policy) { ReviewPage(page, ClassifiedAction.PAYMENT) } to StepOutcome.YOUR_TURN,
+            Rig(context, policy) { null } to StepOutcome.YOUR_TURN,
+        )
+        for ((rig, expected) in scenarios) {
+            val result = rig.runner.run(listOf(step)).join().single()
+            check(result.kind == step.kind && result.outcome == expected && result.action == "secure_fill") { result }
+            val audit = rig.audits.single()
+            check(audit.kind == step.kind && audit.outcome == expected && audit.action == "secure_fill") { audit }
+            check(rig.effects == 0 && audit.secureFillEvidence == null)
+        }
+    }
+
     internal fun cartWaitsForLiveRequest(policy: ClassifiedDrivePolicy) {
         val page = URI("https://shop.test/cart")
         val ref = ElementRef("123-456-789:1", "e1")

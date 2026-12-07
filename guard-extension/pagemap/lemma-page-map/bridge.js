@@ -193,7 +193,8 @@ function connectLemmaPage() {
         if (!data) forgetRequestHold(hold);
       } else if (operation.startsWith('input-')) {
         const hold = requestHold;
-        if (typeof exportFunction === 'function' && !globalThis.lemmaNativeWidgetBounds &&
+        if (typeof exportFunction === 'function' &&
+            (!globalThis.lemmaNativeWidgetBounds || !globalThis.lemmaNativeInputFence) &&
             (operation === 'input-prepare' || operation === 'input-locate')) {
           await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }).catch(() => false);
         }

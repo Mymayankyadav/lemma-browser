@@ -684,6 +684,10 @@ class GeckoDriveBrowser(
         fun clearFence() {
             if (tab.mapper.isReady && tab.mapper.documentEpoch == documentEpoch) tab.mapper.input("clear", args)
         }
+        // A request can finish without a click (for example when release capture
+        // rejects a document replacement). Retire its exact ticket once its
+        // transport closes; the epoch and JS ticket check protect later input.
+        request?.transportClosed?.whenComplete { _, _ -> scheduler.dispatch { clearFence() } }
         val operation = ElementOperation {
             prepared.revokeAuditOrigin()
             clearFence()
@@ -762,7 +766,7 @@ class GeckoDriveBrowser(
                 prepared.revokeAuditOrigin()
             }
             if (elementOperation === operation) {
-                if (request == null) clearFence()
+                if (request == null || applied != true || failure != null) clearFence()
                 clearNativeInput()
             }
         }

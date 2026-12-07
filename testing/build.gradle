@@ -32,8 +32,10 @@ sourceSets {
     }
     agentTest {
         kotlin.srcDirs(rootProject.file('agent'), rootProject.file('guard-extension/guard/src/policy/kotlin'),
+            rootProject.file('secure-fill/src/main/kotlin'),
             'src/test/classify/kotlin', 'src/test/collect/kotlin', 'src/test/watch/kotlin')
         kotlin.include 'DriveStep.kt', 'DriveRulePolicy.kt', 'RequestApprovalLease.kt', 'OwnedWriteFence.kt', 'StepRunner.kt',
+            'SecureFill.kt', 'SecureFillRun.kt',
             'classify/ClassifiedDrivePolicy.kt', 'classify/ClassifiedStepRunner.kt', 'classify/DriveClassifier.kt',
             'classify/ReviewReferences.kt',
             'collect/CollectionDraft.kt', 'collect/Collector.kt', 'watch/WatchAccess.kt', 'watch/WatchDispatch.kt',
@@ -154,7 +156,8 @@ def trapSignals = layout.buildDirectory.file('traps/signals.tsv')
 def trapPagesTest = tasks.register('trapPagesTest', Exec) {
     group = 'verification'
     description = 'Checks redacted trap pages and exercises the blocking request listener independently.'
-    commandLine 'node', '--test', 'traps/guard-decisions.test.mjs', 'traps/trap-pages.test.mjs'
+    commandLine 'node', '--test', 'traps/guard-decisions.test.mjs', 'traps/trap-pages.test.mjs',
+        'traps/device-worker.test.mjs'
     outputs.file(trapSignals)
     outputs.upToDateWhen { false }
     doFirst {

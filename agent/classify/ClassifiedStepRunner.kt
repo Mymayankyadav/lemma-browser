@@ -257,9 +257,9 @@ class ClassifiedStepRunner internal constructor(
     private fun recordCheck(job: Batch, evidence: ReviewPage?, outcome: StepOutcome): Boolean {
         job.checking = false
         return try {
-            val kind = if (job.alreadyApplied) StepKind.READ_MAP else job.current.kind
-            audit.record(DriveAuditEvent(kind, browser.tabs().singleOrNull { it.selected }?.id,
-                evidence?.originForAudit?.invoke(), outcome))
+            val step = if (job.alreadyApplied) DriveStep.ReadMap else job.current
+            audit.record(DriveAuditEvent(step.kind, browser.tabs().singleOrNull { it.selected }?.id,
+                evidence?.originForAudit?.invoke(), outcome, action = step.action))
             true
         } catch (failure: RuntimeException) {
             try {
@@ -285,7 +285,8 @@ class ClassifiedStepRunner internal constructor(
     private fun finishStep(job: Batch, outcome: StepOutcome, continueBatch: Boolean = outcome == StepOutcome.APPLIED) {
         job.timer?.close()
         job.checking = false
-        job.outcomes += StepResult(job.current.kind, outcome)
+        val step = job.current
+        job.outcomes += StepResult(step.kind, outcome, action = step.action)
         if (continueBatch && job.outcomes.size < job.steps.size) {
             job.timer = scheduler.after(0) { next(job) }
         } else {

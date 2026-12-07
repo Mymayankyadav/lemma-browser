@@ -317,6 +317,19 @@ test('the content bridge consumes one exact cooperative release sequence', async
   assert.equal(await refused.screen({ ...base, phase: 'final-release' }), undefined);
 });
 
+test('retiring a dispatched click with no request closes its transport and screening', async t => {
+  const client = fixture(t);
+  await client.arm();
+  client.dispatch();
+  client.events.reply({ type: 'close-port' });
+  assert.deepEqual(client.cleared, [{ type: 'lemma-clear-held', token, page }]);
+  assert.equal(client.port.disconnects, 1);
+  assert.deepEqual(client.sent, []);
+  client.events.reply({ type: 'close-port' });
+  assert.equal(client.cleared.length, 1);
+  assert.equal(client.port.disconnects, 1);
+});
+
 test('a cooperative request rechecks document and worker proofs after the B13 audit wait', async t => {
   for (const change of ['credentials', 'crop', 'source', 'worker', 'audit-timeout', 'retired']) {
     let changed = false;
