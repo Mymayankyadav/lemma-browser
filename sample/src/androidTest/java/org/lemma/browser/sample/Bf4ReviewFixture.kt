@@ -77,7 +77,9 @@ internal object Bf4ReviewFixture {
             check(counted.map { it.outcome } == List(5) { StepOutcome.APPLIED }) {
                 val elapsed = SystemClock.uptimeMillis() - countStarted
                 val detail = instrumentation.onUi {
-                    "$proofs; audits=${audits.drop(countAuditStart).map { it.kind to it.outcome }}"
+                    "$proofs; validations=${proofs.validations}, hitRequests=${proofs.hitRequests}, " +
+                        "delayedHits=${proofs.delayedHits}, delayedPresses=${proofs.delayedPresses}; " +
+                        "audits=${audits.drop(countAuditStart).map { it.kind to it.outcome }}"
                 }
                 // Observe the counter after failure without retrying or refreshing the asserted batch.
                 val counter = runCatching {
@@ -86,8 +88,11 @@ internal object Bf4ReviewFixture {
                 }.fold({ it.toString() }, { "unavailable (${it.javaClass.simpleName})" })
                 "Five-click same-snapshot batch failed after ${elapsed}ms: $counted; $detail; fresh counter=$counter"
             }
-            check(instrumentation.onUi { proofs.delayedHits == 1 && proofs.delayedPresses == 0 }) {
-                "The first Count must finish its delayed proof before a bounded local tap"
+            check(instrumentation.onUi {
+                proofs.validations == counted.size && proofs.hitRequests == 0 &&
+                    proofs.delayedHits == 1 && proofs.delayedPresses == 0
+            }) {
+                "Each Count needs one validated hit before its local tap, including the first delayed proof"
             }
             val current = snapshot("Classified Drive review fixture") {
                 instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }

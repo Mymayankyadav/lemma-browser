@@ -695,18 +695,32 @@ class GeckoDriveBrowser(
         elementOperation = operation
         val validationStarted = SystemClock.uptimeMillis()
         fun current() = elementOperation === operation && before() && tab.mapper.documentEpoch == documentEpoch
-        fun gestureCurrent() = current() && SystemClock.uptimeMillis() - validationStarted < 2_500
+        fun elapsed() = SystemClock.uptimeMillis() - validationStarted
+        fun refuse(reason: String): Boolean {
+            tab.mapper.onProofResult?.invoke("input-dispatch", "$reason/${elapsed()}ms")
+            return false
+        }
+        fun gestureCurrent(traceRefusal: Boolean = false): Boolean {
+            val reason = when {
+                !current() -> "revoked"
+                elapsed() >= 2_500 -> "preflight-expired"
+                else -> return true
+            }
+            if (traceRefusal) refuse(reason)
+            return false
+        }
         fun running() = elementOperation === operation && authorized()
         // The JS viewport can update before Gecko publishes the compositor transform.
-        val aligned = if (toSurface(tab, data) != null) done(true) else poll(::gestureCurrent, 2_000L) {
+        val aligned = if (toSurface(tab, data) != null) done(true) else poll({ gestureCurrent() }, 2_000L) {
             done(toSurface(tab, data) != null)
         }
         return aligned.thenCompose { ready ->
-            if (ready && gestureCurrent()) tab.mapper.input("validate", args) else done(JSONObject())
+            if (ready && gestureCurrent(traceRefusal = true)) tab.mapper.input("validate", args) else done(JSONObject())
         }.thenCompose { response ->
             val proof = response.optJSONObject("data") ?: return@thenCompose done(false)
-            val point = toSurface(tab, proof)?.let { PointF(it.centerX(), it.centerY()) }
-            if (!gestureCurrent() || point == null) return@thenCompose done(false)
+            if (!gestureCurrent(traceRefusal = true)) return@thenCompose done(false)
+            val bounds = toSurface(tab, proof) ?: return@thenCompose done(refuse("surface-unavailable"))
+            val point = PointF(bounds.centerX(), bounds.centerY())
             if (proof.optBoolean("already")) return@thenCompose done(true)
             if (step is DriveStep.Select) installChoice(tab, args, proof, ::current)
             val downloads = if (step is DriveStep.Download) {
@@ -715,24 +729,32 @@ class GeckoDriveBrowser(
             } else null
             if (step is DriveStep.Type) editor = tab.session
             agentLoad = tab.session
-            val checkRelease = {
-                val dispatch = request?.openDispatch()?.toCompletableFuture() ?: done(true)
-                dispatch.thenCompose { open ->
-                    if (!open || !gestureCurrent()) done(false)
+            fun checkRelease(): CompletableFuture<Boolean> {
+                // The validate reply already includes a fresh hit and the durable capture
+                // after Gecko has fenced embedded frames. Only a held dispatch adds a wait.
+                if (request == null) {
+                    return if (proof.optBoolean("durableCapture")) done(true) else done(refuse("no-durable-capture"))
+                }
+                return request.openDispatch().toCompletableFuture().thenCompose { open ->
+                    if (!open || !gestureCurrent(traceRefusal = true)) done(false)
                     else tab.mapper.input("hit", args).thenApply { reply ->
                         val live = reply.optJSONObject("data")
-                        gestureCurrent() && live != null && live.optBoolean("durableCapture") &&
-                            toSurface(tab, live)?.contains(point.x, point.y) == true
+                        when {
+                            !gestureCurrent(traceRefusal = true) -> false
+                            live == null || !live.optBoolean("durableCapture") -> refuse("no-durable-capture")
+                            toSurface(tab, live)?.contains(point.x, point.y) != true -> refuse("target-moved")
+                            else -> true
+                        }
                     }
                 }
             }
             val gesture = when {
                 step is DriveStep.Type && proof.optBoolean("focusedEditor") -> done(view.isFocused && gestureCurrent())
                 step is DriveStep.Type && proof.optBoolean("switchingEditor") -> checkRelease().thenApply { checked ->
-                    checked && gestureCurrent() && view.focusEditorAt(point)
+                    checked && gestureCurrent(traceRefusal = true) && view.focusEditorAt(point)
                 }
                 else -> checkRelease().thenCompose { checked ->
-                    if (!checked || !gestureCurrent()) done(false)
+                    if (!checked || !gestureCurrent(traceRefusal = true)) done(false)
                     // Gecko's browser-owned capture survives document.open() and
                     // checks the live release before any page handler. Do not hold
                     // an Android press across a WebExtension message round trip.
@@ -837,21 +859,27 @@ class GeckoDriveBrowser(
         trace: (String) -> Unit,
     ): CompletableFuture<Boolean> {
         val result = CompletableFuture<Boolean>()
-        if (view.session == null) return done(false)
+        if (view.session == null) {
+            trace("no-session")
+            return done(false)
+        }
         val gesture = Touch(point, SystemClock.uptimeMillis())
         touch = gesture
         val pressed = try {
             view.touch(gesture.downAt, MotionEvent.ACTION_DOWN, point)
         } catch (failure: RuntimeException) {
             touch = null
+            trace("down-failed")
             throw failure
         }
         if (!pressed) {
             touch = null
+            trace("down-not-delivered")
             return done(false)
         }
         fun release(ready: Boolean) {
             if (touch !== gesture) {
+                trace("revoked-before-release")
                 result.complete(false)
             } else {
                 touch = null

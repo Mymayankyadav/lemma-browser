@@ -169,12 +169,16 @@ object DriveRuntimeFixture {
         private val stages = ArrayDeque<String>()
         private var hitDelayMillis = 0L
         private var pressedDelayMillis = 0L
+        var validations = 0
+            private set
+        var hitRequests = 0
+            private set
         var delayedHits = 0
             private set
         var delayedPresses = 0
             private set
 
-        /** Emulate an expensive proof before the production gesture is pressed. */
+        /** Delay the validated hit proof before the production gesture is pressed. */
         fun delayNextHit(milliseconds: Long) {
             require(milliseconds in 1L..1_500L)
             hitDelayMillis = milliseconds
@@ -189,7 +193,9 @@ object DriveRuntimeFixture {
         fun attach(session: GeckoSession, extension: WebExtension) {
             val mapper = session.webExtensionController.getMessageDelegate(extension, "lemma.page_map") as PageMapper
             mapper.proofReplyDelayMillis = { operation ->
-                if (operation == "input-hit" && hitDelayMillis > 0) {
+                if (operation == "input-validate") validations++
+                if (operation == "input-hit") hitRequests++
+                if (operation == "input-validate" && hitDelayMillis > 0) {
                     val delay = hitDelayMillis
                     hitDelayMillis = 0
                     delayedHits++
