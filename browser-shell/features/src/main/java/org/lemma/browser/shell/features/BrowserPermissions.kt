@@ -14,7 +14,6 @@ import org.mozilla.geckoview.GeckoSession.PermissionDelegate
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate.MediaSource
 import java.net.URI
-import java.net.URISyntaxException
 
 internal class BrowserPermissions(private val activity: Activity, private val owner: OwnerInteraction) : PermissionDelegate {
     override fun onAndroidPermissionsRequest(
@@ -47,7 +46,12 @@ internal class BrowserPermissions(private val activity: Activity, private val ow
         val origin = contentPermissionOrigin(permission.uri, permission.thirdPartyOrigin)
             ?: return GeckoResult.fromValue(ContentPermission.VALUE_PROMPT)
         val result = GeckoResult<Int>()
-        ask(origin, kind, { result.complete(ContentPermission.VALUE_DENY) }) {
+        ask(
+            origin,
+            kind,
+            cancel = { result.complete(ContentPermission.VALUE_PROMPT) },
+            deny = { result.complete(ContentPermission.VALUE_DENY) },
+        ) {
             result.complete(ContentPermission.VALUE_ALLOW)
         }
         return result
@@ -77,12 +81,12 @@ internal class BrowserPermissions(private val activity: Activity, private val ow
         ask(origin, kind, callback::reject) { callback.grant(camera, microphone) }
     }
 
-    private fun ask(origin: String, kind: Int, reject: () -> Unit, grant: () -> Unit) {
-        val request = owner.begin(reject) ?: return
+    private fun ask(origin: String, kind: Int, cancel: () -> Unit, deny: () -> Unit = cancel, grant: () -> Unit) {
+        val request = owner.begin(cancel) ?: return
         request.show(AlertDialog.Builder(activity)
             .setTitle(R.string.browser_site_permission)
             .setMessage(activity.getString(R.string.browser_permission_description, origin, activity.getString(kind)))
-            .setNegativeButton(R.string.browser_deny, null)
+            .setNegativeButton(R.string.browser_deny) { _, _ -> request.finish(deny) }
             .setPositiveButton(R.string.browser_allow) { _, _ -> request.finish(grant) }
             .create())
     }
@@ -102,14 +106,6 @@ internal fun contentPermissionOrigin(pageUri: String?, requestingOrigin: String?
 }
 
 internal fun browserOrigin(raw: String?): String? {
-    if (raw == null) return null
-    return try {
-        val uri = URI(raw)
-        val scheme = uri.scheme?.lowercase()
-        val host = uri.host ?: return null
-        if (scheme !in setOf("https", "http") || uri.rawUserInfo != null || uri.port !in -1..65535) return null
-        URI(scheme, null, host, uri.port, null, null, null).toASCIIString()
-    } catch (_: URISyntaxException) {
-        null
-    }
+    val uri = raw?.let { geckoWebAddress(it) } ?: return null
+    return URI(uri.scheme.lowercase(), null, uri.host, uri.port, null, null, null).toASCIIString()
 }

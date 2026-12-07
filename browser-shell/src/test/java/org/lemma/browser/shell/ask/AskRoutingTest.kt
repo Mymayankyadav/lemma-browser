@@ -4,6 +4,8 @@ package org.lemma.browser.shell.ask
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.lemma.browser.shell.features.geckoWebAddress
+import java.net.URI
 
 class AskRoutingTest {
     @Test fun webAddressesAndLocalDevHostsNavigate() {
@@ -14,19 +16,46 @@ class AskRoutingTest {
     }
 
     @Test fun bareIntranetAddressesNavigateWithoutSendingAnOwnerMessage() {
-        for (location in listOf("intranet/manual", "intranet?view=mobile", "intranet#top")) {
+        for (location in listOf("intranet.", "intranet/manual", "intranet?view=mobile", "intranet#top")) {
             val route = addressBarInput(location)
             assertEquals(AddressBarInput.Web("https://$location"), route)
             assertNull(ownerMessage("fixture-chat", route))
         }
-        assertEquals(AddressBarInput.Ask("intranet"), addressBarInput("intranet"))
-        assertEquals(AddressBarInput.Ask("Orchids?"), addressBarInput("Orchids?"))
+    }
+
+    @Test fun internationalizedAddressesNavigateWithoutSendingAnOwnerMessage() {
+        val canonicalize: (String) -> URI? = { address ->
+            geckoWebAddress(address) { host ->
+                assertEquals("bücher.example.invalid", host)
+                "xn--bcher-kva.example.invalid"
+            }
+        }
+        val raw = "bücher.example.invalid:8443/books%20for%20spring"
+        val expected = AddressBarInput.Web("https://xn--bcher-kva.example.invalid:8443/books%20for%20spring")
+        val go = addressBarInput(raw, navigateSingleLabel = true, canonicalize = canonicalize)
+        assertEquals(expected, go)
+        assertNull(ownerMessage("fixture-chat", go))
+        assertEquals(expected, addressBarInput("https://$raw", canonicalize = canonicalize))
+    }
+
+    @Test fun goNavigatesSingleLabelHostsWhileExplicitAskCanSendTheSameText() {
+        for (text in listOf("intranet", "Orchids?")) {
+            val submission = addressBarSubmission(text)
+            assertEquals(AddressBarInput.Web("https://$text"), submission)
+            assertNull(ownerMessage("fixture-chat", submission))
+
+            val explicitAsk = addressBarInput(text)
+            assertEquals(AddressBarInput.Ask(text), explicitAsk)
+            assertEquals(OwnerMessagePayload(text), ownerMessage("fixture-chat", explicitAsk)?.payload)
+        }
     }
 
     @Test fun questionsAreOfferedForWordsAndSentences() {
         assertEquals(AddressBarInput.Ask("Orchids"), addressBarInput("Orchids"))
         assertEquals(AddressBarInput.Ask("When do orchids bloom?"), addressBarInput("When do orchids bloom?"))
         assertEquals(AddressBarInput.Ask("What is on https://example.invalid?"), addressBarInput("What is on https://example.invalid?"))
+        val leadingUrl = "https://example.invalid What flowers are shown here?"
+        assertEquals(AddressBarInput.Ask(leadingUrl), addressBarInput(leadingUrl))
         val urlWithAtInPath = "What is on https://example.invalid/people//owner@example.invalid?"
         assertEquals(AddressBarInput.Ask(urlWithAtInPath), addressBarInput(urlWithAtInPath))
         assertEquals(AddressBarInput.Ask("What is an alias for owner@example.invalid?"),
@@ -38,17 +67,22 @@ class AskRoutingTest {
         val inputs = listOf(
             "sample-user:sample-pass@example.invalid",
             "sample-user%3Asample-pass@example.invalid",
+            "sample-user:sample pass@example.invalid",
             "//sample-user:sample-pass@example.invalid",
+            "//sample-user:sample pass@example.invalid",
             "https://sample-user:sample-pass@example.invalid/",
+            "https://sample-user:sample pass@example.invalid/",
             "What about (https://sample-user:sample-pass@example.invalid/)?",
             "What about https://sample-user@example.invalid/?",
             "What about **https://sample-user:sample-pass@example.invalid/**?",
             "What about [this site](https://sample-user:sample-pass@example.invalid/)?",
+            "What about [this site](https://sample-user:sample pass@example.invalid/)?",
             "What about [this site](//sample-user:sample-pass@example.invalid/)?",
         )
         for (input in inputs) {
             val route = addressBarInput(input)
             assertEquals(AddressBarInput.Invalid, route)
+            assertEquals(AddressBarInput.Invalid, addressBarSubmission(input))
             assertNull(ownerMessage("fixture-chat", route))
         }
     }
@@ -60,18 +94,29 @@ class AskRoutingTest {
         assertEquals(AddressBarInput.Invalid, addressBarInput("intent://fixture"))
     }
 
+    @Test fun goDoesNotSendAddressesWithUnescapedSpacesToChat() {
+        for (location in listOf("https://example.invalid/Team Notes", "example.invalid/Team Notes")) {
+            val submission = addressBarSubmission(location)
+            assertEquals(AddressBarInput.Invalid, submission)
+            assertNull(ownerMessage("fixture-chat", submission))
+        }
+    }
+
     @Test fun providerDraftsPercentEncodeAQuestionAsAQueryValue() {
         val prompt = "Mars & Venus? + café #🌿"
         val encoded = "Mars%20%26%20Venus%3F%20%2B%20caf%C3%A9%20%23%F0%9F%8C%BF"
         assertEquals("https://claude.ai/new?q=$encoded", AskProvider.CLAUDE.draft(prompt))
-        assertEquals("https://chatgpt.com/?hints=search&q=$encoded", AskProvider.CHATGPT.draft(prompt))
+        assertEquals("https://chatgpt.com/?prompt=$encoded", AskProvider.CHATGPT.draft(prompt))
     }
 
     @Test fun attachedQuestionsBecomeOwnerMessageRows() {
-        val event = ownerMessage("fixture-chat", addressBarInput("Which orchid is blue?"))!!
+        val question = "Which orchid is blue?"
+        val submission = addressBarSubmission(question)
+        assertEquals(AddressBarInput.Ask(question), submission)
+        val event = ownerMessage("fixture-chat", submission)!!
         assertEquals("fixture-chat", event.sessionId)
         assertEquals("owner_message", event.kind)
-        assertEquals(OwnerMessagePayload("Which orchid is blue?"), event.payload)
+        assertEquals(OwnerMessagePayload(question), event.payload)
         assertNull(ownerMessage("fixture-chat", addressBarInput("https://example.invalid")))
     }
 

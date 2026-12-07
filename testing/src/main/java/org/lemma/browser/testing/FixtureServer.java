@@ -32,6 +32,7 @@ public final class FixtureServer {
         final List<String> requests = new CopyOnWriteArrayList<>();
         final CountDownLatch delayedWrite = new CountDownLatch(1);
         final CountDownLatch interruptedWrite = new CountDownLatch(1);
+        final CountDownLatch browserObservedReceipt = new CountDownLatch(1);
         volatile CountDownLatch confirmation;
     }
 
@@ -109,6 +110,7 @@ public final class FixtureServer {
                 case "/b9/download" -> {
                     exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=lemma-fixture.txt");
                     send(exchange, "application/octet-stream", "Synthetic fixture file\n".getBytes(StandardCharsets.UTF_8));
+                    System.out.println("Served the B9 download attachment");
                 }
                 case "/b9/auth" -> auth(exchange);
                 case "/b6/seed-personal" -> seedCookie(exchange, "personal");
@@ -122,6 +124,21 @@ public final class FixtureServer {
                 case "/bf2-input.html" -> send(exchange, HTML, drive);
                 case "/bf2-input-frame.html" -> send(exchange, HTML, driveFrame);
                 case "/bf2-approval.html" -> send(exchange, HTML, approval);
+                case "/bf2-origin.html" -> send(exchange, HTML, """
+                        <!doctype html><input type="password" id="secret" value="bf2-origin">
+                        <button onclick="document.getElementById('secret').value=location.hostname">Hide fixture host</button>
+                        <button data-private-source="failed">Fail with private source</button>
+                        <a data-private-source="navigate" href="/book.html">Navigate with private source</a>
+                        <a data-private-source="download" download href="/bf2-download.txt">Download with private source</a>
+                        <script>
+                        window.addEventListener('click', event => {
+                          const operation = event.target.dataset.privateSource;
+                          if (!event.isTrusted || !operation) return;
+                          document.getElementById('secret').value = location.hostname;
+                          if (operation === 'failed') event.stopImmediatePropagation();
+                        }, true);
+                        </script>
+                        """.getBytes(StandardCharsets.UTF_8));
                 case "/bf2-hold.html" -> {
                     try {
                         Thread.sleep(2500);
@@ -153,13 +170,14 @@ public final class FixtureServer {
 
     private static byte[] tone() {
         int rate = 8000;
-        int size = rate * Short.BYTES;
+        int samples = rate * 4; // Long enough to activate Gecko media controls.
+        int size = samples * Short.BYTES;
         ByteBuffer wav = ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN);
         wav.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(36 + size);
         wav.put("WAVEfmt ".getBytes(StandardCharsets.US_ASCII)).putInt(16).putShort((short) 1).putShort((short) 1);
         wav.putInt(rate).putInt(rate * Short.BYTES).putShort((short) Short.BYTES).putShort((short) 16);
         wav.put("data".getBytes(StandardCharsets.US_ASCII)).putInt(size);
-        for (int i = 0; i < rate; i++) {
+        for (int i = 0; i < samples; i++) {
             wav.putShort((short) (1800 * Math.sin(2 * Math.PI * 440 * i / rate)));
         }
         return wav.array();
@@ -223,6 +241,21 @@ public final class FixtureServer {
                 send(exchange, TEXT, String.join("\n", trial.requests).getBytes(StandardCharsets.UTF_8));
                 return;
             }
+            if (operation.equals("late-receipt-observed") && method.equals("GET")) {
+                trial.browserObservedReceipt.countDown();
+                send(exchange, TEXT, "observed".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            if (operation.equals("wait-late-receipt") && method.equals("GET")) {
+                try {
+                    String proof = trial.browserObservedReceipt.await(3, TimeUnit.SECONDS) ? "observed" : "pending";
+                    send(exchange, TEXT, proof.getBytes(StandardCharsets.UTF_8));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    exchange.sendResponseHeaders(503, -1);
+                }
+                return;
+            }
             if (method.equals("POST") && operation.equals("hold-confirmation")) {
                 trial.confirmation = new CountDownLatch(1);
                 send(exchange, TEXT, "holding".getBytes(StandardCharsets.UTF_8));
@@ -250,7 +283,7 @@ public final class FixtureServer {
             }
             boolean form = operation.equals("form") && method.equals("GET");
             boolean write = List.of("allow", "allow-string", "block", "expire", "delayed-write", "interrupted-write",
-                "known-credential").contains(operation) && method.equals("POST");
+                "known-credential", "late-preview", "late-receipt").contains(operation) && method.equals("POST");
             boolean confirmation = operation.equals("blocked-confirmation") && method.equals("GET");
             if (!form && !write && !confirmation) {
                 exchange.sendResponseHeaders(405, -1);
@@ -267,6 +300,8 @@ public final class FixtureServer {
                 sendWriteResponse(exchange, 200, trial.delayedWrite, false);
             } else if (operation.equals("interrupted-write")) {
                 sendWriteResponse(exchange, 201, trial.interruptedWrite, true);
+            } else if (operation.equals("late-receipt")) {
+                sendWriteResponse(exchange, 201, null, false);
             } else send(exchange, TEXT, "received".getBytes(StandardCharsets.UTF_8));
         }
     }

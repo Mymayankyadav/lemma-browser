@@ -8,7 +8,7 @@ import { fixtureBrowser } from '../browser-fixture.mjs';
 const b12 = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
 const secure = new URL('../../secure-fill/web/', import.meta.url);
 const scripts = await Promise.all([
-  [secure, 'secure-key-boundary.js'], [b12, 'privacy.js'], [secure, 'fill-fields.js'],
+  [b12, 'input-boundary.js'], [secure, 'secure-key-boundary.js'], [b12, 'privacy.js'], [secure, 'fill-fields.js'],
   [b12, 'page-map.js'], [b12, 'page-capture.js'], [b12, 'page-input.js'], [secure, 'secure-input.js'],
 ].map(([root, file]) => readFile(new URL(file, root), 'utf8')));
 
@@ -192,6 +192,27 @@ test('an altered or cleared approved field closes every page-data export', async
   assert.equal(await isolated('lemmaPageCapture.begin()'), null);
   await browser.evaluate("document.querySelector('#explicit').remove()");
   await assert.rejects(read(), /secure-field-redaction-unavailable/);
+});
+
+test('an in-flight digit invalidates previously screened reads and held requests', async t => {
+  const { isolated, read, op, arm, ref } = await fixture(t);
+  const { ticket } = await op('prepare', await ref('#explicit'));
+  const snapshot = JSON.stringify((await read()).id);
+  assert.ok(await isolated(`lemmaPageMap.validateRead(${snapshot})`));
+  assert.ok(await isolated(`lemmaPageMap.heldRedactionSecrets(${snapshot})`));
+  await arm(ticket);
+  assert.equal(await op('digit', { ticket, index: 0, count: 0 }), true);
+  assert.equal(await isolated(`lemmaPageMap.validateRead(${snapshot})`), null);
+  assert.equal(await isolated(`lemmaPageMap.heldRedactionSecrets(${snapshot})`), null);
+});
+
+test('an opted-in capture still requires the credential state of its read snapshot', async t => {
+  const { browser, isolated, read } = await fixture(t);
+  const snapshot = JSON.stringify((await read()).id);
+  assert.ok(await isolated(`lemmaPageMap.screenshotMask(undefined, ${snapshot})`));
+  await browser.evaluate("document.querySelector('#password').value = 'SyntheticFixturePassword'");
+  assert.equal(await isolated(`lemmaPageMap.screenshotMask(undefined, ${snapshot})`), null);
+  assert.ok(await isolated('lemmaPageMap.screenshotMask()'));
 });
 
 test('a changed prefix cannot be continued or accepted as the approved code', async t => {

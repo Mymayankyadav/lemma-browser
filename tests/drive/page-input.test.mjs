@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { fixtureBrowser } from '../browser-fixture.mjs';
 
 const root = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
-const scripts = await Promise.all(['input-boundary.js', 'privacy.js', 'page-map.js', 'page-input.js'].map(
-  file => readFile(new URL(file, root), 'utf8'),
-));
+const scripts = [
+  // The CDP fixture does not have Gecko's add-on DOM accessor.
+  `Object.defineProperty(Element.prototype, 'openOrClosedShadowRoot', { get() { return this.shadowRoot; } });`,
+  ...await Promise.all(['input-boundary.js', 'privacy.js', 'page-map.js', 'page-input.js'].map(
+    file => readFile(new URL(file, root), 'utf8'),
+  )),
+];
 const html = await readFile(new URL('../../testing/fixtures/bf2-input.html', import.meta.url), 'utf8');
 
 test('a tab input lease locks the live frame set and keeps new documents locked until release', async () => {
@@ -81,11 +86,16 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
     await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x, y, clickCount: 1 });
   }
 
-  const sensitive = await prepare('Sensitive field', 'type');
+  const sensitive = await prepare('Sensitive field', 'type', { text: 'Public catalogue search' });
   assert.equal(sensitive.sensitive, true);
   assert.equal(sensitive.eligible, false);
   assert.equal(await call('input-validate', { ticket: sensitive.ticket }), null);
   assert.equal(JSON.stringify(sensitive).includes('OnlyFixtureKnows'), false);
+  const privateText = await prepare('Shelf', 'type', { text: 'Search for OnlyFixtureKnows' });
+  assert.equal(privateText.sensitive, true);
+  assert.equal(privateText.eligible, false);
+  assert.equal(await call('input-validate', { ticket: privateText.ticket }), null);
+  assert.doesNotMatch(JSON.stringify(privateText), /OnlyFixtureKnows/);
   const stale = await prepare('Activate result', 'click');
   await browser.evaluate("document.querySelector('#click').style.marginLeft = '48px'");
   assert.equal(await call('input-validate', { ticket: stale.ticket }), null);
@@ -103,7 +113,7 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
   assert.equal(requestClick.event, 'request-click');
   assert.ok(Math.abs(requestClick.time - Date.now()) < 5_000);
 
-  const type = await prepare('Shelf', 'type');
+  const type = await prepare('Shelf', 'type', { text: 'Science' });
   const typeTicket = { ticket: type.ticket };
   const typeProof = await call('input-validate', typeTicket);
   assert.equal(await call('input-editor', typeTicket), null);
@@ -113,21 +123,37 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
   assert.deepEqual(await call('input-editor', typeTicket), { focused: true });
   await browser.evaluate("document.querySelector('#plain').setAttribute('autocomplete','current-password')");
   assert.equal(await call('input-editor', typeTicket), null);
+  assert.equal(await call('input-commit', { ...typeTicket, text: 'Science' }), 'sensitive');
+  assert.equal(await browser.evaluate("document.querySelector('#plain').value"), '');
   assert.deepEqual(await browser.evaluate('editorEvents', true), [
     { event: 'editor-invalidated', ticket: type.ticket },
   ]);
   await browser.evaluate("document.querySelector('#plain').removeAttribute('autocomplete')");
   assert.equal(await call('input-editor', typeTicket), null);
 
-  const editable = await prepare('Shelf', 'type');
+  const editable = await prepare('Shelf', 'type', { text: 'Gecko fixture text' });
   const editableTicket = { ticket: editable.ticket };
   await tap(await call('input-validate', editableTicket));
   await new Promise(resolve => setTimeout(resolve, 425));
   assert.deepEqual(await call('input-editor', editableTicket), { focused: true });
-  await browser.command('Input.insertText', { text: 'Gecko fixture text' });
-  assert.deepEqual(await call('input-effect', { ...editableTicket, text: 'Gecko fixture text' }), { effective: true });
-  assert.deepEqual(await call('input-effect', { ...editableTicket, text: 'Different text' }), { effective: false });
-  assert.equal(await browser.evaluate("document.querySelector('#plain').value"), 'Gecko fixture text');
+  const nonce = randomUUID();
+  const edit = { ...editableTicket, nonce, text: 'Gecko fixture text' };
+  assert.equal(await call('input-prove', { ...editableTicket, nonce }), 'sensitive');
+  assert.equal(await call('input-commit', edit), 'sensitive');
+  assert.equal(await call('input-commit', edit), false);
+  assert.equal(await call('input-validate', editableTicket), null);
+  assert.deepEqual(await call('input-effect', edit), { effective: false });
+  assert.deepEqual(await browser.evaluate("[document.querySelector('#plain').value, state.input]"), ['', 0]);
+
+  const switched = await prepare('Switch focused editor', 'type', { text: 'Library' });
+  const switchedTicket = { ticket: switched.ticket };
+  await tap(await call('input-validate', switchedTicket));
+  await new Promise(resolve => setTimeout(resolve, 425));
+  assert.deepEqual(await call('input-editor', switchedTicket), { focused: true });
+  await browser.evaluate("document.querySelector('#next-editor').hidden = false; document.querySelector('#next-editor').focus()");
+  assert.equal(await call('input-commit', { ...switchedTicket, text: 'Library' }), 'sensitive');
+  assert.equal(await browser.evaluate("document.activeElement.id"), 'next-editor');
+  assert.equal(await browser.evaluate("document.querySelector('#next-editor').value"), '');
 
   const check = await prepare('Mark fixture', 'check', { checked: true });
   const checkTicket = { ticket: check.ticket };
@@ -164,6 +190,47 @@ test('input proofs reject stale and sensitive targets and distinguish actual bro
   const readTarget = await call('input-locate', { ref: element.node.ref, describe: true });
   assert.equal(readTarget.name, 'Activate result');
   assert.equal(readTarget.snapshot, element.snapshot);
+});
+
+test('an approval caption needs a live privacy proof even when its bounds stay fixed', { timeout: 30_000 }, async t => {
+  const caption = 'Review fixture catalogue';
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><button id="target" aria-label="${caption}">${caption}</button>
+      <input id="credential" type="password" hidden><script>
+        window.valueEvents = [];
+        for (const type of ['input', 'change']) document.addEventListener(type, () => valueEvents.push(type));
+      </script>`,
+  }, scripts);
+  await browser.load('/');
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true,
+  );
+  const page = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  const target = page.elements.find(element => element.name === caption);
+  assert.ok(target);
+  const ref = { snapshot: page.id, ref: target.ref };
+  const prep = await call('input-prepare', { action: 'click', ...ref });
+  assert.ok(prep?.eligible);
+  const ticket = { ticket: prep.ticket };
+  const geometry = await call('input-locate', ref);
+  assert.ok(geometry?.rect);
+  const describe = () => call('input-locate', { ...ref, describe: true });
+  const description = { ...geometry, role: 'button', name: caption, snapshot: page.id };
+  assert.deepEqual(await describe(), description);
+  assert.equal(await call('input-screen', ticket), true);
+  assert.equal(await call('input-screen', { ticket: prep.ticket + 1 }), false);
+
+  await browser.evaluate(`document.querySelector('#credential').value = ${JSON.stringify(caption)}`);
+  assert.deepEqual(await browser.evaluate('window.valueEvents'), []);
+  assert.equal(await browser.evaluate("document.querySelector('#target').textContent"), caption);
+  assert.deepEqual(await call('input-locate', ref), geometry);
+  assert.equal(await call('input-screen', ticket), false);
+  assert.deepEqual(await describe(), { ...description, name: '••••' });
+
+  await browser.evaluate("const target = document.querySelector('#target'); target.replaceWith(target.cloneNode(true));");
+  assert.equal(await call('input-locate', ref), null);
+  assert.equal(await describe(), null);
+  assert.equal(await call('input-screen', ticket), false);
 });
 
 test('a live input fence stops a replaced hit before page capture listeners or controls', { timeout: 30_000 }, async t => {
@@ -365,6 +432,269 @@ test('approval proofs show actual hidden payload controls and revoke on a hidden
   assert.equal(await call('input-validate', { ticket: current.ticket }), null);
   const arbitrary = await call('input-prepare', { snapshot: page.id, ref: link.ref, action: 'download' });
   assert.equal(arbitrary.eligible, false);
+});
+
+test('form preparation masks an entire card-pattern field and hands it to the owner', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><form action="/submit">
+      <input type="hidden" name="shelf-123456" value="fiction">
+      <input type="hidden" name="fixture[0000-0000-0000-0000]" value="paper">
+      <input type="hidden" name="reference" value="0000 0000 0000 0000">
+      <button>Review catalogue</button></form>`,
+  }, scripts);
+  await browser.load('/');
+  const map = await browser.evaluate("lemmaPageMap.read({scope:'page'})", true);
+  const options = { action: 'click', snapshot: map.id, ref: map.elements.find(x => x.name === 'Review catalogue').ref };
+  const proof = await browser.evaluate(`lemmaPageInput.handle('input-prepare', ${JSON.stringify(options)})`, true);
+  assert.equal(proof.eligible, false);
+  assert.equal(proof.sensitive, true);
+  assert.deepEqual(proof.form.fields, [
+    { name: 'shelf-123456', value: 'fiction', masked: false },
+    { name: '••••', value: '••••', masked: true },
+    { name: 'reference', value: '••••', masked: true },
+  ]);
+});
+
+test('overlapping exact credentials are masked in map titles and attribute names', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><title>Catalogue OrchidGlassCanary</title>
+      <input type="password" value="OrchidGlass" hidden>
+      <input type="password" value="GlassCanary" hidden>
+      <button aria-label="Open OrchidGlassCanary">Open details</button>
+      <button aria-label="Browse shelves">Browse shelves</button>`,
+  }, scripts);
+  await browser.load('/');
+  for (const scope of ['page', 'viewport']) {
+    const map = await browser.evaluate(`lemmaPageMap.read({scope:'${scope}'})`, true);
+    assert.equal(map.title, 'Catalogue ••••');
+    assert.deepEqual(map.elements.filter(entry => entry.role === 'button').map(entry => entry.name).sort(),
+      ['Browse shelves', 'Open ••••']);
+  }
+});
+
+test('IDNA hostnames stay out of displayed URLs and approval addresses', { timeout: 30_000 }, async t => {
+  const unicode = 'https://shelf.café.fixture.test/catalogue';
+  const idn = new URL(unicode).href;
+  const publicUrl = 'https://public.fixture.test/catalogue';
+  const page = `<!doctype html><link rel="icon" href="data:,"><title>Fixture catalogue</title>
+    <input type="password" value="café" hidden>
+    <a href="${unicode}">IDN shelf</a><a href="${publicUrl}">Public shelf</a>`;
+  const browser = await fixtureBrowser(t, { '/': page }, scripts);
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true);
+  async function verify(sourceVisible) {
+    const current = await browser.evaluate('location.href');
+    const map = await browser.evaluate("lemmaPageMap.read({scope:'page'})", true);
+    assert.equal(map.url, sourceVisible ? current : null);
+    assert.equal(map.originVisible, sourceVisible);
+    assert.deepEqual(await call('input-origins', { destination: idn }), { source: sourceVisible, destination: false });
+    assert.deepEqual(await call('input-origins', { destination: publicUrl }), { source: sourceVisible, destination: true });
+    for (const [name, destination, display] of [['IDN shelf', idn, null], ['Public shelf', publicUrl, publicUrl]]) {
+      const link = map.elements.find(entry => entry.role === 'link' && entry.name === name);
+      assert.equal(link.href, display);
+      const target = await call('input-prepare', { action: 'click', snapshot: map.id, ref: link.ref });
+      assert.equal(target.destination, destination);
+      assert.equal(target.displayAddress, display);
+      assert.equal(target.displaySource, sourceVisible ? new URL('/', current).href : null);
+    }
+  }
+  await browser.load('/');
+  await verify(true);
+
+  // Fulfill the synthetic IDN navigation locally, while retaining its real browser origin.
+  await browser.command('Fetch.enable', { patterns: [{ urlPattern: idn, resourceType: 'Document' }] });
+  const paused = browser.event('Fetch.requestPaused');
+  const loaded = browser.event('Page.loadEventFired');
+  const navigating = browser.command('Page.navigate', { url: idn });
+  const { requestId, request } = await paused;
+  assert.equal(request.url, idn);
+  await browser.command('Fetch.fulfillRequest', { requestId, responseCode: 200,
+    responseHeaders: [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }],
+    body: Buffer.from(page).toString('base64') });
+  await Promise.all([loaded, navigating]);
+  assert.equal(await browser.evaluate('location.href'), idn);
+  await verify(false);
+});
+
+test('variation selectors cannot expose codes or passwords in maps, typing and form previews', { timeout: 30_000 }, async t => {
+  const password = 'For\u{e0100}est-Key';
+  const code = '381\u180f642';
+  const ordinary = 'forest-key';
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><title>Catalogue ${code}</title>
+      <input type="password" value="Forest-Key" hidden>
+      <input autocomplete="one-time-code" value="381642" hidden>
+      <p>Echo ${password}</p><p>Public\u{e01ef} catalogue</p>
+      <button aria-label="Details ${code}">Details</button>
+      <input aria-label="Shelf search">
+      <form action="/submit" method="post">
+        <input type="hidden" name="note" value="${password}">
+        <input type="hidden" name="${code}" value="catalogue">
+        <input type="hidden" name="series" value="${ordinary}">
+        <button>Review fields</button>
+      </form>`,
+  }, scripts);
+  await browser.load('/');
+  const read = scope => browser.evaluate(`lemmaPageMap.read({scope:'${scope}'})`, true);
+  const map = await read('page');
+  for (const snapshot of [map, await read('viewport')]) {
+    assert.equal(snapshot.title, 'Catalogue ••••');
+    assert.doesNotMatch(JSON.stringify(snapshot.elements), /\p{Variation_Selector}|Forest-Key|381642/u);
+    assert.ok(snapshot.elements.some(entry => entry.role === 'text' && entry.name === '••••'));
+    assert.ok(snapshot.elements.some(entry => entry.role === 'text' && entry.name === 'Public catalogue'));
+    assert.ok(snapshot.elements.some(entry => entry.role === 'button' && entry.name === 'Details ••••'));
+  }
+  const prepare = (name, action, options = {}) => browser.evaluate(`lemmaPageInput.handle('input-prepare',
+    ${JSON.stringify({ action, snapshot: map.id, ref: map.elements.find(entry => entry.name === name).ref, ...options })})`, true);
+  for (const text of [password, code]) {
+    const target = await prepare('Shelf search', 'type', { text });
+    assert.equal(target.sensitive, true);
+    assert.equal(target.eligible, false);
+  }
+  assert.equal((await prepare('Shelf search', 'type', { text: ordinary })).eligible, true);
+  const form = await prepare('Review fields', 'click');
+  assert.equal(form.sensitive, true);
+  assert.equal(form.eligible, false);
+  assert.deepEqual(form.form.fields, [
+    { name: 'note', value: '••••', masked: true },
+    { name: '••••', value: '••••', masked: true },
+    { name: 'series', value: ordinary, masked: false },
+  ]);
+});
+
+test('known grouped codes are masked in maps, capture, typing and form previews', { timeout: 30_000 }, async t => {
+  const groupedCode = '٣٨١–٦٤٢';
+  const mixedCode = '३８१ ‑ ٦४٢';
+  const ordinaryNumber = '٣٨١–٦٤٣';
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><title>Catalogue ${groupedCode}</title>
+      <input id="code" autocomplete="one-time-code" value="381642" hidden>
+      <p id="hint">Catalogue code ${mixedCode}</p><p id="ordinary">Shelf number ${ordinaryNumber}</p>
+      <button aria-labelledby="hint">Details</button>
+      <input aria-label="Shelf search" autocomplete="section-381-642 off">
+      <input aria-label="Public reference" autocomplete="section-381-643 off">
+      <form action="/submit" method="post">
+        <input type="hidden" name="note" value="${groupedCode}">
+        <input type="hidden" name="${mixedCode}" value="catalogue">
+        <input type="hidden" name="order" value="${ordinaryNumber}">
+        <button>Review fields</button>
+      </form>`,
+  }, [...scripts, 'globalThis.browser = { dom: { openOrClosedShadowRoot: element => element.shadowRoot } };']);
+  await browser.load('/');
+  const read = scope => browser.evaluate(`lemmaPageMap.read({scope:${JSON.stringify(scope)}})`, true);
+  const map = await read('page');
+  for (const snapshot of [map, await read('viewport')]) {
+    assert.equal(snapshot.title, 'Catalogue ••••');
+    const elements = JSON.stringify(snapshot.elements);
+    for (const display of ['381-642', groupedCode, mixedCode]) assert.ok(!elements.includes(display), display);
+    assert.ok(snapshot.elements.some(entry => entry.role === 'button' && entry.name === '••••'));
+    assert.ok(snapshot.elements.some(entry => entry.role === 'text' && entry.name === `Shelf number ${ordinaryNumber}`));
+    assert.equal(snapshot.elements.find(entry => entry.name === 'Shelf search').autocomplete, 'off');
+    assert.equal(snapshot.elements.find(entry => entry.name === 'Public reference').autocomplete, 'section-381-643 off');
+  }
+  const covered = await browser.evaluate(`(() => {
+    const plan = lemmaPageMap.screenshotMask();
+    if (!plan) return null;
+    const covers = id => {
+      const range = document.createRange();
+      range.selectNodeContents(document.getElementById(id));
+      const rect = range.getBoundingClientRect();
+      return plan.rectangles.some(([left, top, right, bottom]) =>
+        left <= rect.left && top <= rect.top && right >= rect.right && bottom >= rect.bottom);
+    };
+    return [covers('hint'), covers('ordinary')];
+  })()`, true);
+  assert.deepEqual(covered, [true, false]);
+
+  const prepare = (name, action, options = {}) => browser.evaluate(`lemmaPageInput.handle('input-prepare',
+    ${JSON.stringify({ action, snapshot: map.id, ref: map.elements.find(entry => entry.name === name).ref, ...options })})`, true);
+  const privateText = await prepare('Shelf search', 'type', { text: mixedCode });
+  assert.equal(privateText.sensitive, true);
+  assert.equal(privateText.eligible, false);
+  assert.equal((await prepare('Shelf search', 'type', { text: ordinaryNumber })).eligible, true);
+  const form = await prepare('Review fields', 'click');
+  assert.equal(form.sensitive, true);
+  assert.equal(form.eligible, false);
+  assert.deepEqual(form.form.fields, [
+    { name: 'note', value: '••••', masked: true },
+    { name: '••••', value: '••••', masked: true },
+    { name: 'order', value: ordinaryNumber, masked: false },
+  ]);
+});
+
+test('card numbers beside numeric metadata are hidden in maps and captures and refused in typing and form previews', { timeout: 30_000 }, async t => {
+  const hyphenated = '0000‑0000‑0000‑0000';
+  const mixed = '0000 ‑ 0000 ‑ 0000 ‑ 0000';
+  const fullwidth = '００００－００００－００００－００００';
+  const compact = '4111111111111111 2026';
+  const grouped = '4111 1111 1111 1111 2026';
+  const short = '123456789012';
+  const long = '12345678901234567890';
+  const capture = await readFile(new URL('page-capture.js', root), 'utf8');
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><title>Library ${grouped}</title>
+      <p id="hint">Catalogue reference ${fullwidth}</p><button aria-labelledby="hint">Details</button>
+      <p id="compact">Card ${compact}</p><p id="grouped">Card ${grouped}</p>
+      <p>Item ${short}</p><p id="inventory">Inventory ${long}</p><input aria-label="Shelf search">
+      <form action="/submit" method="post">
+        <input type="hidden" name="record[${hyphenated}]" value="catalogue">
+        <input type="hidden" name="reference" value="${compact}">
+        <input type="hidden" name="batch[${grouped}]" value="fixture">
+        <input type="hidden" name="item" value="${short}"><button>Review item</button>
+      </form>`,
+  }, [...scripts, capture]);
+  await browser.load('/');
+  assert.deepEqual(await browser.evaluate('lemmaPageMap.redactionSecrets(true)', true), []);
+  const read = scope => browser.evaluate(`lemmaPageMap.read({scope:${JSON.stringify(scope)}})`, true);
+  const map = await read('page');
+  for (const snapshot of [map, await read('viewport')]) {
+    assert.equal(snapshot.title, 'Library ••••');
+    assert.doesNotMatch(snapshot.elements.map(entry => entry.name).join('\n'), /0000‑0000|００００－００００|4111/);
+    assert.ok(snapshot.elements.some(entry => entry.role === 'button' && entry.name === '••••'));
+    assert.ok(snapshot.elements.some(entry => entry.name === `Item ${short}`));
+    assert.ok(snapshot.elements.some(entry => entry.name === `Inventory ${long}`));
+  }
+  const plan = await browser.evaluate('lemmaPageCapture.begin()', true);
+  assert.ok(plan);
+  const { data } = await browser.command('Page.captureScreenshot', { format: 'png' });
+  const covered = await browser.evaluate(`(async () => {
+    const image = new Image();
+    image.src = 'data:image/png;base64,${data}';
+    await image.decode();
+    const context = new OffscreenCanvas(image.width, image.height).getContext('2d');
+    context.drawImage(image, 0, 0);
+    const { color, view } = ${JSON.stringify(plan)};
+    const sx = image.width / view.width, sy = image.height / view.height;
+    return ['compact', 'grouped', 'inventory'].map(id => {
+      const range = document.createRange();
+      range.selectNodeContents(document.getElementById(id));
+      const { left, top, right, bottom } = range.getBoundingClientRect();
+      const x = Math.ceil((left - view.left) * sx), y = Math.ceil((top - view.top) * sy);
+      const width = Math.floor((right - view.left) * sx) - x, height = Math.floor((bottom - view.top) * sy) - y;
+      const pixels = context.getImageData(x, y, width, height).data;
+      return pixels.every((channel, index) => channel === (index % 4 === 3 ? 255 : color[index % 4]));
+    });
+  })()`);
+  assert.equal(await browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(plan.id)})`, true), true);
+  assert.deepEqual(covered, [true, true, false]);
+
+  const prepare = (name, action, options = {}) => browser.evaluate(`lemmaPageInput.handle('input-prepare',
+    ${JSON.stringify({ action, snapshot: map.id, ref: map.elements.find(entry => entry.name === name).ref, ...options })})`, true);
+  for (const text of [hyphenated, mixed, fullwidth, compact, grouped]) {
+    const checkout = await prepare('Shelf search', 'type', { text });
+    assert.equal(checkout.sensitive, true);
+    assert.equal(checkout.eligible, false);
+  }
+  for (const text of [short, long]) assert.equal((await prepare('Shelf search', 'type', { text })).eligible, true);
+  const form = await prepare('Review item', 'click');
+  assert.equal(form.sensitive, true);
+  assert.equal(form.eligible, false);
+  assert.deepEqual(form.form.fields, [
+    { name: '••••', value: '••••', masked: true },
+    { name: 'reference', value: '••••', masked: true },
+    { name: '••••', value: '••••', masked: true },
+    { name: 'item', value: short, masked: false },
+  ]);
 });
 
 test('the held request sees fields added by the browser formdata event', { timeout: 30_000 }, async t => {

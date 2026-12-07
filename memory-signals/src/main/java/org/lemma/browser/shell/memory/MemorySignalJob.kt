@@ -18,7 +18,7 @@ import java.io.FileNotFoundException
 import java.util.concurrent.Executors
 
 class MemorySignalJob : JobService() {
-    private var running: JobParameters? = null
+    @Volatile private var running: JobParameters? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
         running = params
@@ -38,7 +38,10 @@ class MemorySignalJob : JobService() {
                     return@recent
                 }
                 BrowserMemoryRuntime.run({
-                    memory.propose(MemorySignals.analyze(history.getOrThrow(), selected, now))
+                    if (running === params) {
+                        val proposals = MemorySignals.analyze(history.getOrThrow(), selected, now)
+                        if (running === params) memory.propose(proposals)
+                    }
                 }) { finish(params, it.isFailure) }
             }
         }
@@ -46,7 +49,7 @@ class MemorySignalJob : JobService() {
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
-        if (running === params) running = null
+        if (running?.jobId == params.jobId) running = null
         return true
     }
 

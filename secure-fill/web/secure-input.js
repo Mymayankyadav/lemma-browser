@@ -3,6 +3,8 @@
 (() => {
   const map = lemmaPageMap;
   const originalRead = map.read;
+  const originalValidate = map.validateRead;
+  const originalHeldSecrets = map.heldRedactionSecrets;
   const originalSecrets = map.redactionSecrets;
   const originalMask = map.screenshotMask;
   const originalInput = lemmaPageInput.handle;
@@ -24,8 +26,10 @@
     }
     return result;
   };
-  map.redactionSecrets = () => lemmaFillFields.hasProof() ? originalSecrets() : null;
-  map.screenshotMask = crop => lemmaFillFields.hasProof() ? originalMask(crop) : null;
+  map.validateRead = snapshot => lemmaFillFields.hasProof() ? originalValidate(snapshot) : null;
+  map.heldRedactionSecrets = snapshot => lemmaFillFields.hasProof() ? originalHeldSecrets(snapshot) : null;
+  map.redactionSecrets = paint => lemmaFillFields.hasProof() ? originalSecrets(paint) : null;
+  map.screenshotMask = (crop, snapshot) => lemmaFillFields.hasProof() ? originalMask(crop, snapshot) : null;
 
   function ancestors(node) {
     const chain = [];

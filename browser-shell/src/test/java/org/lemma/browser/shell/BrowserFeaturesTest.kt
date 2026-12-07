@@ -9,8 +9,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.lemma.browser.shell.features.MediaPlaybackSessions
+import org.lemma.browser.shell.features.Playback
 import org.lemma.browser.shell.features.browserOrigin
 import org.lemma.browser.shell.features.contentPermissionOrigin
+import org.lemma.browser.shell.features.geckoWebAddress
+import org.lemma.browser.shell.features.isHttpScheme
 import org.lemma.browser.shell.features.permissionsGranted
 import org.lemma.browser.shell.features.pickerDateBounds
 import org.lemma.browser.shell.features.pickerDateStepMatches
@@ -20,6 +24,7 @@ import org.lemma.browser.shell.features.pickerTimeStepMatches
 import org.lemma.browser.shell.features.safeFileName
 import org.w3c.dom.Element
 import java.io.File
+import java.net.URI
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.temporal.ChronoUnit
@@ -49,10 +54,47 @@ class BrowserFeaturesTest {
         assertEquals("clip_.mp4", safeFileName("clip\u202e.mp4"))
     }
 
+    @Test fun playbackFallsBackToTheTabThatIsStillPlaying() {
+        val sessions = MediaPlaybackSessions<String>()
+        val audio = Playback("audio", "Fixture audio", true)
+        val video = Playback("video", "Fixture video", true)
+        sessions.play(audio)
+        sessions.play(video)
+        assertEquals(video, sessions.current)
+
+        sessions.update(video.copy(playing = false))
+        assertEquals(audio, sessions.current)
+        sessions.play(video)
+        sessions.remove(video.engine)
+        assertEquals(audio, sessions.current)
+
+        val paused = audio.copy(playing = false)
+        sessions.update(paused)
+        assertEquals(paused, sessions.current)
+        sessions.remove(audio.engine)
+        sessions.update(audio)
+        assertNull(sessions.current)
+    }
+
     @Test fun permissionPromptShowsTheOriginWithoutThePageAddress() {
         assertEquals("https://example.invalid:443", browserOrigin("https://example.invalid:443/page?session=sample"))
         assertNull(browserOrigin("https://trusted.invalid@other.invalid/"))
         assertNull(browserOrigin("javascript:alert(1)"))
+    }
+
+    @Test fun geckoDisplayUrlKeepsItsWebSchemeAndCanonicalizesOnlyTheHost() {
+        val address = "https://bücher.example.invalid:8443/a%2Fb?tag=%26#chapter"
+        val asciiHost = "xn--bcher-kva.example.invalid"
+        assertTrue(isHttpScheme(URI(address).scheme))
+        assertNull(webAddress(address))
+
+        val canonical = geckoWebAddress(address) { host ->
+            assertEquals("bücher.example.invalid", host)
+            asciiHost
+        }
+        assertEquals("https://$asciiHost:8443/a%2Fb?tag=%26#chapter", canonical?.toASCIIString())
+        assertNull(geckoWebAddress("https://login@bücher.example.invalid/"))
+        assertNull(geckoWebAddress("https://bücher.example.invalid:65536/") { asciiHost })
     }
 
     @Test fun contentPermissionsPromptOnlyForTheSameOrigin() {

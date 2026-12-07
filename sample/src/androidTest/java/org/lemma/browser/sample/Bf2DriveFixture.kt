@@ -17,8 +17,11 @@ import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.core.DriveRuntimeFixture
 import org.mozilla.geckoview.WebExtension
+import java.net.HttpURLConnection
 import java.net.URI
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 
 internal object Bf2DriveFixture {
@@ -46,6 +49,11 @@ internal object Bf2DriveFixture {
         val palette = LemmaTokens.warmPaper
         val downloaded = CompletableFuture<String>()
         val audit = mutableListOf<DriveAuditEvent>()
+        val typeApprovals = mutableListOf<String?>()
+        val sourcePostCheckStarted = CompletableFuture<Unit>()
+        val sourcePostCheck = CompletableFuture<Boolean>()
+        val proofs = DriveRuntimeFixture.ProofTrace()
+        var lastOutcomes = emptyList<StepOutcome>()
         instrumentation.onUi {
             view = DriveGeckoView(activity)
             lifecycle = DriveLifecycle(activity, view) { runner.pause(it) }
@@ -58,15 +66,22 @@ internal object Bf2DriveFixture {
                         .onSuccess(downloaded::complete).onFailure(downloaded::completeExceptionally)
                 }.start()
                 true
-            })
+            }, onTabSession = { _, session -> proofs.attach(session, extension) })
             runner = StepRunner(browser, { context ->
-                if (context.target?.name == "Complete fixture handoff") {
-                    StepPermission.YourTurn("Complete the fixture", "The owner finishes this step.")
-                } else StepPermission.Allow
+                when {
+                    context.target?.name == "Complete fixture handoff" ->
+                        StepPermission.YourTurn("Complete the fixture", "The owner finishes this step.")
+                    context.page.rawQuery == "known-text" && context.step is DriveStep.Type -> StepPermission.Ask()
+                    else -> StepPermission.Allow
+                }
             }, { context ->
                 check(context.page.host == "127.0.0.1" && context.destination?.host in setOf(null, "127.0.0.1"))
                 CompletableFuture.completedFuture(object : GuardLease {
-                    override fun finish() = CompletableFuture.completedFuture(true)
+                    override fun finish(): CompletableFuture<Boolean> {
+                        if (context.target?.name != "Hide source during post-check") return CompletableFuture.completedFuture(true)
+                        sourcePostCheckStarted.complete(Unit)
+                        return sourcePostCheck
+                    }
                     override fun cancel() = Unit
                 })
             }, {
@@ -78,11 +93,14 @@ internal object Bf2DriveFixture {
                     }
                 }
             }, scheduler, onState = {
+                it.approval?.takeIf { approval -> approval.kind == StepKind.TYPE }?.let { approval ->
+                    typeApprovals.add(approval.textToEnter)
+                }
                 chrome.update(it, "Claude", "Catalogue fixture", SystemClock.elapsedRealtime() + 600_000)
             })
             chrome = DriveChrome(activity, palette, scheduler, { runner.pause(PauseReason.TAKE_OVER) },
                 { runner.giveBack() }, { runner.stop() }, { id, choice -> runner.decide(id, choice) },
-                browser::crop, browser::locate, runner::pause)
+                browser::crop, browser::locate, runner::pause, browser::locateForDisplay, { browser.refreshApproval(runner, it) })
             toolbar = Button(activity).apply {
                 text = "Fixture toolbar"
                 isFocusableInTouchMode = true
@@ -102,6 +120,7 @@ internal object Bf2DriveFixture {
             instrumentation.waitForIdleSync()
             fun perform(vararg steps: DriveStep): List<StepOutcome> =
                 instrumentation.onUi { runner.run(steps.toList()) }.get(35, TimeUnit.SECONDS).map { it.outcome }
+                    .also { lastOutcomes = it }
 
             fun applied(step: DriveStep) {
                 val result = perform(step)
@@ -120,7 +139,9 @@ internal object Bf2DriveFixture {
 
             fun target(page: JSONObject, name: String, text: Boolean = false): JSONObject {
                 val elements = page.getJSONArray("elements")
-                return (0 until elements.length()).map(elements::getJSONObject).first { it.optString("name") == name && (it.optString("role") == "text") == text }
+                return (0 until elements.length()).map(elements::getJSONObject).firstOrNull {
+                    it.optString("name") == name && (it.optString("role") == "text") == text
+                } ?: error("Missing ${if (text) "text" else "control"} '$name' in the fixture map")
             }
 
             fun ref(page: JSONObject, name: String) = ElementRef(page.getString("id"), target(page, name).getString("ref"))
@@ -148,6 +169,18 @@ internal object Bf2DriveFixture {
             check(perform(DriveStep.Click(ref(snapshot(), "Move after pointer down"))) == listOf(StepOutcome.FAILED))
             check(target(snapshot(), "Retarget hits 0", text = true).getString("role") == "text")
             applied(DriveStep.Type(ref(snapshot(), "Shelf"), "Science"))
+            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Decline")) == listOf(StepOutcome.FAILED))
+            check(target(snapshot(), "Edit declined by page", text = true).getString("role") == "text")
+            check(target(snapshot(), "Original editor · original value · 0 inputs", text = true).getString("role") == "text")
+            // The page transfers focus inside Gecko’s trusted beforeinput, after the editor proof.
+            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Science")) == listOf(StepOutcome.FAILED))
+            val afterFocusChange = snapshot()
+            check(target(afterFocusChange, "Original editor · original value · 0 inputs", text = true).getString("role") == "text")
+            check(target(afterFocusChange, "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
+            check(target(afterFocusChange, "Replacement editor").optString("value").isEmpty())
+            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Reclassify")) == listOf(StepOutcome.YOUR_TURN))
+            check(target(snapshot(), "Editor classification changed", text = true).getString("role") == "text")
+            check(instrumentation.onUi(runner::giveBack))
 
             val choiceMap = snapshot()
             val choice = target(choiceMap, "Section").getJSONArray("options").getJSONObject(1)
@@ -192,7 +225,20 @@ internal object Bf2DriveFixture {
             applied(DriveStep.Forward)
             check(snapshot().getString("title") == nextTitle)
             applied(DriveStep.Reload)
-            applied(DriveStep.OpenTab(inputPage))
+            applied(DriveStep.OpenTab(URI("$inputPage?shadow-editors")))
+            // The page stops beforeinput and switches between two controls inside one open shadow root.
+            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Science")) == listOf(StepOutcome.FAILED))
+            val afterShadowFocus = snapshot()
+            check(target(afterShadowFocus, "Original editor · original value · 0 inputs", text = true).getString("role") == "text")
+            check(target(afterShadowFocus, "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
+            check(perform(DriveStep.Type(ref(snapshot(), "Switch focused editor"), "Change input kind")) == listOf(StepOutcome.YOUR_TURN))
+            val afterShadowReclassification = snapshot()
+            check(target(afterShadowReclassification, "Stopped propagation after changing editor classification", text = true).getString("role") == "text")
+            check(target(afterShadowReclassification, "Original editor · original value · 0 inputs", text = true).getString("role") == "text")
+            check(target(afterShadowReclassification, "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
+            check(instrumentation.onUi(runner::giveBack))
+            applied(DriveStep.Type(ref(snapshot(), "Replacement editor"), "Shelf A"))
+            check(target(snapshot(), "Replacement editor · 7 characters · 1 inputs", text = true).getString("role") == "text")
             val tabs = instrumentation.onUi(runner::tabs)
             val owner = tabs.single { !it.openedByChat }
             val chat = tabs.single { it.openedByChat }
@@ -200,6 +246,221 @@ internal object Bf2DriveFixture {
             applied(DriveStep.SwitchTab(owner.id))
             applied(DriveStep.CloseTab(chat.id))
             check(instrumentation.onUi(runner::tabs).single().id == owner.id)
+
+            applied(DriveStep.Navigate(URI("$inputPage?shadow-controls")))
+            applied(DriveStep.Check(ref(snapshot(), "Mark fixture")))
+            check(audit.last() == DriveAuditEvent(StepKind.CHECK, owner.id, ROOT, StepOutcome.APPLIED))
+            val shadowChoices = snapshot()
+            val green = target(shadowChoices, "Section").getJSONArray("options").getJSONObject(1)
+            check(green.getString("name") == "Green")
+            applied(DriveStep.Select(ref(shadowChoices, "Section"), ElementRef(shadowChoices.getString("id"), green.getString("ref"))))
+            check(audit.last() == DriveAuditEvent(StepKind.SELECT, owner.id, ROOT, StepOutcome.APPLIED))
+            check(target(snapshot(), "Shadow changes 1/1 · checked · Green", text = true).getString("role") == "text")
+
+            applied(DriveStep.Navigate(URI("$inputPage?origin-editor")))
+            val duringType = ref(snapshot(), "Switch focused editor")
+            check(perform(DriveStep.Type(duringType, "Change input kind")) == listOf(StepOutcome.YOUR_TURN))
+            check(audit.last() == DriveAuditEvent(StepKind.TYPE, owner.id, null, StepOutcome.YOUR_TURN))
+            check(target(snapshot(), "Original editor · original value · 0 inputs", text = true).getString("role") == "text")
+            check(target(snapshot(), "Replacement editor · 0 characters · 0 inputs", text = true).getString("role") == "text")
+            check(instrumentation.onUi(runner::giveBack))
+
+            for (editor in listOf("input", "textarea")) {
+                applied(DriveStep.Navigate(URI("$inputPage?nested-reopen=$editor")))
+                val outcome = perform(DriveStep.Type(ref(snapshot(), "Nested reset editor"), "Synthetic"))
+                check(outcome == listOf(StepOutcome.YOUR_TURN)) { "$editor nested reset: $outcome" }
+                var report = emptySet<String>()
+                await("the $editor nested reset report") {
+                    val reset = snapshot()
+                    check(reset.optString("title") == "Drive editor reset") { "$editor reset did not run" }
+                    val classified = target(reset, "Sensitive field")
+                    check(classified.getString("autocomplete") == "one-time-code" && classified.getString("value") == "••••")
+                    val elements = reset.getJSONArray("elements")
+                    report = (0 until elements.length()).map(elements::getJSONObject)
+                        .filter { it.optString("role") == "text" }
+                        .map { it.getString("name") }.filter { it.startsWith("Nested reset ") }.toSet()
+                    report.isNotEmpty()
+                }
+                check(report == setOf(
+                    "Nested reset 2 · editable OTP",
+                    "Nested reset value preserved · 0 inputs",
+                    "Nested reset selection preserved",
+                    "Nested reset replacement · 0 characters · 0 inputs",
+                )) { "$editor nested reset report: $report" }
+                check(instrumentation.onUi(runner::giveBack))
+            }
+
+            applied(DriveStep.Navigate(URI("$ROOT/bf2-origin.html")))
+            fun auditedRead(): JSONObject = instrumentation.onUi {
+                DriveRuntimeFixture.auditedRead(browser) { audit.add(it) }
+            }.get(10, TimeUnit.SECONDS).data
+            fun listedTitle() = instrumentation.onUi {
+                DriveRuntimeFixture.auditedTabs(browser, runner) { audit.add(it) }
+            }.get(10, TimeUnit.SECONDS).single().title
+            await("a readable untitled tab") { runCatching { listedTitle() }.getOrNull() == "127.0.0.1" }
+            val publicHost = auditedRead()
+            check(publicHost.getString("title").isEmpty() && publicHost.isNull("url"))
+            check(listedTitle() == "127.0.0.1")
+            check(audit.last() == DriveAuditEvent(StepKind.READ_MAP, owner.id, ROOT, StepOutcome.APPLIED))
+            applied(DriveStep.Click(ref(publicHost, "Hide fixture host")))
+            check(audit.last() == DriveAuditEvent(StepKind.CLICK, owner.id, null, StepOutcome.APPLIED))
+            check(listedTitle().isEmpty())
+            val privateHost = auditedRead()
+            check(privateHost.isNull("url") && !privateHost.getBoolean("originVisible"))
+            check(listedTitle().isEmpty())
+            check(audit.last() == DriveAuditEvent(StepKind.READ_MAP, owner.id, null, StepOutcome.APPLIED))
+            applied(DriveStep.Navigate(nextPage))
+            check(audit.last() == DriveAuditEvent(StepKind.NAVIGATE, owner.id, null, StepOutcome.APPLIED))
+            await("the active tab's guarded title") { runCatching { listedTitle() }.getOrNull() == nextTitle }
+            instrumentation.onUi { runner.pause(PauseReason.TAKE_OVER) }
+            check(runCatching { listedTitle() }.isFailure)
+            check(instrumentation.onUi(runner::giveBack))
+
+            val auditRun = UUID.randomUUID()
+            fun auditFixtureRequest(run: UUID, operation: String, method: String = "GET"): String {
+                val connection = URI("$ROOT/bf2-approval/$operation?run=$run").toURL().openConnection() as HttpURLConnection
+                connection.requestMethod = method
+                connection.connectTimeout = 5_000
+                connection.readTimeout = 5_000
+                return try {
+                    connection.inputStream.bufferedReader().use { it.readText() }
+                } finally {
+                    connection.disconnect()
+                }
+            }
+            check(auditFixtureRequest(auditRun, "hold-confirmation", "POST") == "holding")
+            applied(DriveStep.Navigate(URI("$inputPage?audit-post-check=$auditRun")))
+            applied(DriveStep.Click(ref(snapshot(), "Activate result")))
+            check(audit.last() == DriveAuditEvent(StepKind.CLICK, owner.id, ROOT, StepOutcome.APPLIED))
+            val hideSource = ref(snapshot(), "Hide source during post-check")
+            val priorAuditCount = instrumentation.onUi { audit.size }
+            val hideResult = instrumentation.onUi { runner.run(listOf(DriveStep.Click(hideSource))) }
+            sourcePostCheckStarted.get(7, TimeUnit.SECONDS)
+            check(auditFixtureRequest(auditRun, "release-confirmation", "POST") == "released")
+            await("the page's silent source update") {
+                auditFixtureRequest(auditRun, "observed").lineSequence().any { it == "blocked-confirmation" }
+            }
+            check(instrumentation.onUi { audit.size == priorAuditCount && !hideResult.isDone })
+            sourcePostCheck.complete(true)
+            check(hideResult.get(5, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
+            check(audit.last() == DriveAuditEvent(StepKind.CLICK, owner.id, null, StepOutcome.APPLIED))
+
+            for (readCase in listOf("stable-map", "changed-map", "stable-tabs", "changed-tabs")) {
+                val run = UUID.randomUUID()
+                val changed = readCase.startsWith("changed-")
+                check(auditFixtureRequest(run, "hold-confirmation", "POST") == "holding")
+                applied(DriveStep.Navigate(URI("$inputPage?read-post-check=$run&read-case=$readCase")))
+                val auditsBeforeRead = instrumentation.onUi { audit.size }
+                val checkingRead = CompletableFuture<Unit>()
+                val checked = CompletableFuture<Boolean>()
+                val canceled = CompletableFuture<Unit>()
+                val readGuard = DriveGuard { context ->
+                    check(context.step.kind == StepKind.READ_MAP)
+                    CompletableFuture.completedFuture(object : GuardLease {
+                        override fun finish(): CompletableFuture<Boolean> {
+                            checkingRead.complete(Unit)
+                            return checked
+                        }
+                        override fun cancel() { canceled.complete(Unit) }
+                    })
+                }
+                fun finishReadPostCheck(result: CompletableFuture<*>) {
+                    check(auditFixtureRequest(run, "release-confirmation", "POST") == "released")
+                    await("the $readCase page's confirmation") {
+                        auditFixtureRequest(run, "observed").lineSequence().any { it == "blocked-confirmation" }
+                    }
+                    check(instrumentation.onUi { audit.size == auditsBeforeRead && !result.isDone })
+                    checked.complete(true)
+                }
+                fun checkBlocked(result: CompletableFuture<*>) {
+                    val failure = runCatching { result.get(5, TimeUnit.SECONDS) }.exceptionOrNull()
+                    check(failure is ExecutionException && failure.cause?.message == "Page map was blocked") { readCase }
+                }
+                if (readCase.endsWith("-tabs")) {
+                    val tabsResult = instrumentation.onUi {
+                        DriveRuntimeFixture.auditedTabs(browser, runner, readGuard) { audit.add(it) }
+                    }
+                    checkingRead.get(7, TimeUnit.SECONDS)
+                    finishReadPostCheck(tabsResult)
+                    if (changed) checkBlocked(tabsResult)
+                    else check(tabsResult.get(5, TimeUnit.SECONDS).single().title == "127.0.0.1")
+                } else {
+                    val captured = CompletableFuture<Bitmap?>()
+                    val mapResult = instrumentation.onUi {
+                        DriveRuntimeFixture.auditedRead(browser, PageRead(PageScope.PAGE, screenshot = true), readGuard,
+                            { captured.complete(it) }) { audit.add(it) }
+                    }
+                    checkingRead.get(7, TimeUnit.SECONDS)
+                    val bitmap = checkNotNull(captured.get(1, TimeUnit.SECONDS))
+                    check(!bitmap.isRecycled)
+                    finishReadPostCheck(mapResult)
+                    if (changed) {
+                        checkBlocked(mapResult)
+                        check(bitmap.isRecycled)
+                    } else {
+                        val stable = mapResult.get(5, TimeUnit.SECONDS)
+                        check(stable.screenshot === bitmap && !bitmap.isRecycled)
+                        bitmap.recycle()
+                        check(stable.data.getString("title") == "Fixture catalogue detail")
+                        target(stable.data, "Fixture catalogue detail", text = true)
+                    }
+                }
+                val expected = if (changed) DriveAuditEvent(StepKind.READ_MAP, owner.id, null, StepOutcome.BLOCKED)
+                    else DriveAuditEvent(StepKind.READ_MAP, owner.id, ROOT, StepOutcome.APPLIED)
+                check(instrumentation.onUi { audit.size == auditsBeforeRead + 1 && audit.last() == expected }) { readCase }
+                check(canceled.isDone == changed) { readCase }
+            }
+
+            applied(DriveStep.Navigate(URI("$inputPage?known-text")))
+            val beforeTypeApprovals = instrumentation.onUi { typeApprovals.size }
+            val knownShelf = ref(snapshot(), "Shelf")
+            val knownText = instrumentation.onUi { runner.run(listOf(DriveStep.Type(knownShelf, "FixtureKnownText"))) }
+            await("the known text handoff or approval") {
+                knownText.isDone || instrumentation.onUi { runner.state.approval != null }
+            }
+            check(knownText.isDone) { "Known text was offered in an approval" }
+            check(knownText.get(1, TimeUnit.SECONDS).single().outcome == StepOutcome.YOUR_TURN)
+            check(instrumentation.onUi { typeApprovals.size == beforeTypeApprovals && runner.state.approval == null })
+            val afterRefusal = snapshot()
+            check(!target(afterRefusal, "Shelf").getJSONObject("states").getBoolean("filled"))
+            target(afterRefusal, "Known text editor · 0 inputs", text = true)
+            check(instrumentation.onUi(runner::giveBack))
+
+            val ordinaryShelf = ref(snapshot(), "Shelf")
+            val ordinaryText = instrumentation.onUi { runner.run(listOf(DriveStep.Type(ordinaryShelf, "Garden books"))) }
+            await("an ordinary text approval") {
+                ordinaryText.isDone || instrumentation.onUi { runner.state.approval != null }
+            }
+            val approval = instrumentation.onUi { checkNotNull(runner.state.approval) }
+            check(approval.textToEnter == "Garden books")
+            val approved = CompletableFuture<Boolean>()
+            instrumentation.onUi {
+                scheduler.after(StepRunner.APPROVAL_TAP_GUARD_MS) {
+                    approved.complete(runner.decide(approval.id, ApprovalChoice.ALLOW_ONCE))
+                }
+            }
+            check(approved.get(5, TimeUnit.SECONDS))
+            check(ordinaryText.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
+            val afterOrdinaryText = snapshot()
+            check(target(afterOrdinaryText, "Shelf").getJSONObject("states").getBoolean("filled"))
+            target(afterOrdinaryText, "Known text editor · 1 inputs · ordinary text present", text = true)
+            check(instrumentation.onUi { typeApprovals.drop(beforeTypeApprovals) == listOf("Garden books") })
+
+            for (action in listOf("failed", "navigate", "download")) {
+                applied(DriveStep.Navigate(URI("$ROOT/bf2-origin.html")))
+                val source = snapshot()
+                check(source.getBoolean("originVisible"))
+                val label = when (action) {
+                    "failed" -> "Fail with private source"
+                    "navigate" -> "Navigate with private source"
+                    else -> "Download with private source"
+                }
+                val step = if (action == "download") DriveStep.Download(ref(source, label)) else DriveStep.Click(ref(source, label))
+                val outcome = if (action == "failed") StepOutcome.FAILED else StepOutcome.APPLIED
+                check(perform(step) == listOf(outcome))
+                check(audit.last() == DriveAuditEvent(step.kind, owner.id, null, outcome))
+                if (action == "navigate") check(snapshot().getString("title") == nextTitle)
+            }
 
             // The same View.dispatch path used by a real pointer pauses an unfinished batch.
             val pending = instrumentation.onUi {
@@ -260,12 +521,9 @@ internal object Bf2DriveFixture {
             check(instrumentation.onUi { runner.state.pauseReason } == PauseReason.TOUCH)
 
             check(instrumentation.onUi(runner::giveBack))
-            val interruptedOpen = instrumentation.onUi {
-                val future = runner.run(listOf(DriveStep.OpenTab(URI("$ROOT/bf2-hold.html"))))
-                check(runner.tabs().size == 2)
-                scheduler.after(150) { runner.pause(PauseReason.TOUCH) }
-                future
-            }
+            val interruptedOpen = instrumentation.onUi { runner.run(listOf(DriveStep.OpenTab(URI("$ROOT/bf2-hold.html")))) }
+            await("a pending navigation in a newly opened tab") { instrumentation.onUi { runner.tabs().size == 2 } }
+            instrumentation.onUi { runner.pause(PauseReason.TOUCH) }
             check(interruptedOpen.get(5, TimeUnit.SECONDS).single().outcome == StepOutcome.PAUSED)
             check(instrumentation.onUi { runner.tabs().single().id == owner.id && runner.tabs().single().selected })
             // The slow fixture deliberately retains its server connection until the response would have been sent.
@@ -286,6 +544,10 @@ internal object Bf2DriveFixture {
             check(instrumentation.onUi { runner.state.mode } == DriveMode.STOPPED)
             SystemClock.sleep(2_750)
             check(snapshot().getString("title") == beforeStop)
+        } catch (failure: Exception) {
+            val detail = instrumentation.onUi { "${runner.state.mode}/${runner.state.pauseReason}, $proofs" }
+            val location = failure.stackTrace.firstOrNull { it.fileName == "Bf2DriveFixture.kt" }
+            throw AssertionError("Driving fixture at ${location?.lineNumber} after $lastOutcomes ($detail)", failure)
         } finally {
             instrumentation.onUi {
                 runner.stop()

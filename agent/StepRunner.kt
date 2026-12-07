@@ -5,6 +5,7 @@ import org.lemma.browser.securefill.PreparedSecureFill
 import org.lemma.browser.securefill.SecureFillRun
 import java.net.URI
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 import java.util.concurrent.CompletionStage
 
 /** Serial UI-thread coordinator. Only native owner controls call the decision and lifecycle methods. */
@@ -22,7 +23,10 @@ class StepRunner(
         const val MAX_BATCH = 5
         const val APPROVAL_TAP_GUARD_MS = 400L
         const val APPROVAL_TIMEOUT_MS = 120_000L
+        internal const val APPROVAL_PREVIEW_TIMEOUT_MS = 4_000L
         private const val STEP_TIMEOUT_MS = 15_000L
+        private val SENSITIVE_HANDOFF =
+            StepPermission.YourTurn("Enter sensitive information yourself", "Sensitive information stays in the browser.")
     }
 
     private class Batch(val steps: List<DriveStep>) {
@@ -33,11 +37,16 @@ class StepRunner(
         var guard: GuardLease? = null
         var deadline: AutoCloseable? = null
         var offered: StepPermission.Ask? = null
+        var approvalRefresh = 0L
         var heldRequest: HeldRequest? = null
         var reviewedRequest: StepContext? = null
+        var requiresHeldSource = false
+        var awaitingReceipt = false
         var secureFill: SecureFillRun? = null
         var secureEvidence: SecureFillEvidence? = null
         var postCheckPending = false
+        var postCheckPassed = false
+        var appliedAndChecked = false
     }
 
     private val sessionApprovals = mutableSetOf<String>()
@@ -47,13 +56,31 @@ class StepRunner(
     private var approvalSequence = 0L
     private var redirectEpoch = 0L
     var state = DriveState(DriveMode.YOU_ARE_DRIVING)
-        private set
+        private set(next) {
+            val previous = field.mode
+            field = next
+            if (next.mode != previous) browser.onDriveModeChanged(next.mode)
+        }
 
     init {
         if (securePolicy != null) browser.enableSecureFill()
     }
 
-    fun tabs(): List<DriveTab> = browser.tabs()
+    fun tabs(): List<DriveTab> = browser.tabs().map { it.copy(title = "") }
+
+    internal fun readTabs(
+        context: StepContext, bound: () -> Boolean, readLabel: () -> CompletableFuture<String>,
+    ): CompletableFuture<List<DriveTab>> {
+        val current = state
+        fun permitted() = state === current && bound() && canRead(context)
+        if (!permitted()) return CompletableFuture<List<DriveTab>>().apply {
+            completeExceptionally(IllegalStateException("Drive cannot read the tab list"))
+        }
+        return readLabel().thenApply { label ->
+            check(permitted()) { "The tab read is no longer authorized" }
+            browser.tabs().map { tab -> tab.copy(title = if (tab.selected && tab.id == context.tabId) label else "") }
+        }
+    }
 
     internal fun canRead(context: StepContext): Boolean {
         if (active != null || state.mode != DriveMode.DRIVING || !browser.isAvailable()) return false
@@ -113,21 +140,27 @@ class StepRunner(
             return false
         }
         if (now - approval.shownAt < APPROVAL_TAP_GUARD_MS) return false
-        if (choice == ApprovalChoice.ALLOW_FOR_SESSION && !approval.allowForSession) return false
+        val remember = choice == ApprovalChoice.ALLOW_FOR_SESSION
+        if (remember && !approval.allowForSession) return false
         if (choice == ApprovalChoice.BLOCK) {
             interrupt(DriveState(DriveMode.DRIVING), StepOutcome.BLOCKED)
             return true
         }
+        val prepared = batch.prepared ?: return false
+        val reviewed = batch.reviewedRequest
+        val held = batch.heldRequest
+        val reviewedSource = held?.let { heldSourceOrigin(prepared, it.sourceVisible) }
+        if (remember && held != null && reviewedSource == null && prepared.context.page.driveOrigin() in approval.sessionOrigins) {
+            return false
+        }
         try {
-            publish(DriveState(DriveMode.DRIVING, activeTarget = batch.prepared?.context?.target?.forDisplay()))
+            publish(DriveState(DriveMode.DRIVING))
         } catch (failure: RuntimeException) {
             if (active === batch) runCatching { interrupt(DriveState(DriveMode.YOU_ARE_DRIVING), StepOutcome.BLOCKED) }
             throw failure
         }
-        val prepared = batch.prepared ?: return false
+        if (active !== batch || batch.prepared !== prepared) return false
         val current = permission(prepared.context)
-        val reviewed = batch.reviewedRequest
-        val held = batch.heldRequest
         if (current !is StepPermission.Ask || current != batch.offered ||
             reviewed != null && permission(reviewed) != current
         ) {
@@ -135,11 +168,55 @@ class StepRunner(
         } else if (held != null) {
             val lease = batch.guard as? RequestApprovalLease
             if (lease == null) finish(batch, StepOutcome.BLOCKED)
-            else releaseRequest(batch, prepared, lease, held, current, remember = choice == ApprovalChoice.ALLOW_FOR_SESSION)
+            else releaseRequest(batch, prepared, lease, held, current, remember = remember)
         } else {
-            execute(batch, current, remember = choice == ApprovalChoice.ALLOW_FOR_SESSION)
+            execute(batch, current, remember = remember)
         }
         return true
+    }
+
+    /** Revalidate the displayed approval before native chrome rebuilds its contents. */
+    fun refreshApproval(approval: DriveApproval): CompletableFuture<Boolean> =
+        refreshApproval(approval, RequestApprovalLease::screenPreview)
+
+    internal fun refreshApproval(
+        approval: DriveApproval,
+        screenHeld: (RequestApprovalLease) -> CompletionStage<Boolean>,
+    ): CompletableFuture<Boolean> {
+        val result = CompletableFuture<Boolean>()
+        val batch = active
+        val prepared = batch?.prepared
+        if (state.approval !== approval || batch == null || prepared == null) {
+            result.complete(false)
+            return result
+        }
+        val generation = ++batch.approvalRefresh
+        val expiresAt = minOf(approval.expiresAt, scheduler.nowMillis() + APPROVAL_PREVIEW_TIMEOUT_MS)
+        fun complete(safe: Boolean) {
+            if (active !== batch || state.approval !== approval || batch.approvalRefresh != generation) {
+                result.complete(false)
+                return
+            }
+            val offered = batch.offered
+            val reviewed = batch.reviewedRequest
+            val approved = safe && browser.isAvailable() && offered != null &&
+                scheduler.nowMillis() < expiresAt && permission(prepared.context) == offered &&
+                (reviewed == null || permission(reviewed) == offered)
+            try {
+                if (!approved) expire(batch, approval)
+            } finally {
+                result.complete(approved)
+            }
+        }
+        try {
+            val proof = if (batch.heldRequest != null) (batch.guard as? RequestApprovalLease)?.let(screenHeld)
+                else prepared.screenPresentation()
+            if (proof == null) complete(false)
+            else proof.deliver { safe, error -> complete(safe == true && error == null) }
+        } catch (_: RuntimeException) {
+            complete(false)
+        }
+        return result
     }
 
     fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> {
@@ -191,7 +268,7 @@ class StepRunner(
                         return@deliver
                     }
                     when (val permission = permission(prepared.context)) {
-                        StepPermission.Allow -> execute(batch, permission)
+                        StepPermission.Allow, is StepPermission.AllowRequest -> execute(batch, permission)
                         StepPermission.Block -> finish(batch, StepOutcome.BLOCKED)
                         is StepPermission.Ask -> {
                             if (prepared.context.target?.formMethod != null || permission.awaitRequest ||
@@ -199,7 +276,7 @@ class StepRunner(
                             ) {
                                 execute(batch, permission)
                             } else {
-                                ask(batch, prepared.context, permission)
+                                askPrepared(batch, prepared, permission)
                             }
                         }
                         is StepPermission.YourTurn -> {
@@ -245,13 +322,31 @@ class StepRunner(
     }
 
     private fun permission(context: StepContext): StepPermission {
-        if (context.target?.sensitive == true) return StepPermission.YourTurn(
-            "Enter sensitive information yourself", "Sensitive information stays in the browser.",
-        )
+        val typed = context.step as? DriveStep.Type
+        if (context.target?.sensitive == true || typed?.text?.containsCardNumber() == true) {
+            return SENSITIVE_HANDOFF
+        }
         return try {
             policy.evaluate(context)
         } catch (_: RuntimeException) {
             StepPermission.Block
+        }
+    }
+
+    private fun askPrepared(batch: Batch, prepared: PreparedBrowserStep, offered: StepPermission.Ask) {
+        if (prepared.context.target == null) {
+            ask(batch, prepared.context, offered)
+            return
+        }
+        try {
+            prepared.screenPresentation().deliver { safe, error ->
+                if (active !== batch || batch.prepared !== prepared) return@deliver
+                if (safe == true && error == null && canRun(batch) && permission(prepared.context) == offered) {
+                    ask(batch, prepared.context, offered)
+                } else finish(batch, StepOutcome.BLOCKED)
+            }
+        } catch (_: RuntimeException) {
+            finish(batch, StepOutcome.BLOCKED)
         }
     }
 
@@ -260,11 +355,19 @@ class StepRunner(
         val now = scheduler.nowMillis()
         batch.offered = permission
         val target = context.target
-        val address = if (target == null) (context.destination ?: context.page).driveOrigin()
-            else target.displayAddress?.toASCIIString()
+        val address = when {
+            target != null -> target.displayAddress?.toASCIIString()
+            context.destination != null -> context.displayDestinationOrigin
+            else -> context.displaySourceOrigin
+        }
         val origins = permission.sessionOrigins.ifEmpty { listOf(context.page.driveOrigin()) }
-        val screenedOrigins = listOfNotNull(target?.displaySourceOrigin, target?.displayAddress?.driveOrigin())
-        val canRemember = permission.sessionKey != null && (target == null || origins.all { it in screenedOrigins })
+        val screenedOrigins = if (target == null) listOfNotNull(context.displaySourceOrigin, context.displayDestinationOrigin)
+            else listOfNotNull(context.displaySourceOrigin, target.displayAddress?.screenedDriveOrigin())
+        val sourceOrigin = context.page.driveOrigin()
+        val sourceConfirmed = !batch.requiresHeldSource || context.displaySourceOrigin != null
+        val canRemember = permission.sessionKey != null && origins.all { origin ->
+            origin in screenedOrigins && (sourceConfirmed || origin != sourceOrigin)
+        }
         val approval = DriveApproval(++approvalSequence, context.step.kind, target?.forDisplay(), address, canRemember,
             now, now + APPROVAL_TIMEOUT_MS, origins.takeIf { canRemember }.orEmpty(),
             (context.step as? DriveStep.Type)?.text, (context.step as? DriveStep.Check)?.checked)
@@ -286,21 +389,24 @@ class StepRunner(
     }
 
     private fun canRun(batch: Batch): Boolean =
-        active === batch && state.mode == DriveMode.DRIVING && browser.isAvailable()
+        active === batch && !batch.awaitingReceipt && state.mode == DriveMode.DRIVING && browser.isAvailable()
 
     private fun execute(batch: Batch, approved: StepPermission, remember: Boolean = false) {
         val prepared = batch.prepared ?: return
+        val form = prepared.context.target?.formMethod != null
+        val expected = when (approved) {
+            is StepPermission.AllowRequest -> approved.expectedWrite
+            is StepPermission.Ask -> approved.expectedWrite
+            else -> null
+        }
+        val requiresRequest = form || approved is StepPermission.AllowRequest || approved is StepPermission.Ask && approved.awaitRequest
+        batch.requiresHeldSource = requiresRequest
         fun authorized() = canRun(batch) && batch.prepared === prepared && permission(prepared.context) == approved
         if (!authorized()) {
             finish(batch, StepOutcome.BLOCKED)
             return
         }
-        val target = prepared.context.target?.forDisplay()
-        if (state.activeTarget != target) publish(state.copy(activeTarget = target))
         timeout(batch)
-        val form = prepared.context.target?.formMethod != null
-        val requiresRequest = form || approved is StepPermission.Ask && approved.awaitRequest
-        val expected = (approved as? StepPermission.Ask)?.expectedWrite
         if (requiresRequest && !form && expected == null) {
             finish(batch, StepOutcome.BLOCKED)
             return
@@ -329,12 +435,46 @@ class StepRunner(
                             return@binding
                         }
                         batch.guard = heldLease
-                        dispatchPrepared(batch, prepared, approved, remember, heldLease, heldLease, ::authorized)
+                        presentAndDispatch(batch, prepared, approved, remember, heldLease, heldLease, ::authorized)
                     }
-                } else dispatchPrepared(batch, prepared, approved, remember, lease, null, ::authorized)
+                } else presentAndDispatch(batch, prepared, approved, remember, lease, null, ::authorized)
             }
         } catch (_: RuntimeException) {
             finish(batch, StepOutcome.FAILED)
+        }
+    }
+
+    private fun presentAndDispatch(
+        batch: Batch,
+        prepared: PreparedBrowserStep,
+        approved: StepPermission,
+        remember: Boolean,
+        lease: GuardLease,
+        request: RequestApprovalLease?,
+        authorized: () -> Boolean,
+    ) {
+        fun proceed(target: StepTarget?) {
+            if (!authorized()) {
+                if (batch.prepared === prepared) finish(batch, StepOutcome.BLOCKED)
+                return
+            }
+            try {
+                if (target != null) publish(state.copy(activeTarget = target.forDisplay()))
+                if (authorized()) dispatchPrepared(batch, prepared, approved, remember, lease, request, authorized)
+                else if (batch.prepared === prepared) finish(batch, StepOutcome.BLOCKED)
+            } catch (_: RuntimeException) {
+                finish(batch, StepOutcome.FAILED)
+            }
+        }
+        val target = prepared.context.target
+        if (target == null) {
+            proceed(null)
+        } else {
+            try {
+                prepared.screenPresentation().deliver { safe, error -> proceed(target.takeIf { safe == true && error == null }) }
+            } catch (_: RuntimeException) {
+                proceed(null)
+            }
         }
     }
 
@@ -377,7 +517,9 @@ class StepRunner(
             browser.perform(prepared, authorized).deliver effect@{ applied, failure ->
                 if (active !== batch || batch.prepared !== prepared) return@effect
                 val succeeded = applied == true && failure == null
-                if (request == null) completeGuarded(batch, prepared, lease, succeeded, approved, remember)
+                val refusal = (failure as? CompletionException)?.cause ?: failure
+                if (request == null) completeGuarded(batch, prepared, lease, succeeded, approved, remember,
+                    prepared.context.step is DriveStep.Type && refusal is SensitiveEditorRefusal)
                 else if (succeeded) awaitRequest(batch, prepared, request, approved)
                 else finish(batch, StepOutcome.FAILED)
             }
@@ -398,9 +540,13 @@ class StepRunner(
                 finish(batch, StepOutcome.BLOCKED)
                 return@deliver
             }
-            val captured = prepared.context.copy(destination = held.destination, target = prepared.context.target?.copy(
+            val sourceOrigin = heldSourceOrigin(prepared, held.sourceVisible)
+            val displayAddress = heldDisplayAddress(prepared.context, held.displayAddress, sourceOrigin)
+            val captured = prepared.context.copy(destination = held.destination, displaySourceOrigin = sourceOrigin,
+                displayDestinationOrigin = displayAddress?.screenedDriveOrigin(), target = prepared.context.target?.copy(
                 destination = held.destination, requestMethod = held.method,
-                fields = held.fields, sensitive = held.containsCredentials, displayAddress = held.displayAddress,
+                fields = held.fields, sensitive = held.containsCredentials, displayAddress = displayAddress,
+                displaySourceOrigin = sourceOrigin,
             ))
             val current = permission(captured)
             when {
@@ -415,6 +561,12 @@ class StepRunner(
             }
         }
     }
+
+    private fun heldSourceOrigin(step: PreparedBrowserStep, sourceVisible: Boolean): String? =
+        step.auditOrigin?.takeIf { sourceVisible && it == step.context.displaySourceOrigin }
+
+    private fun heldDisplayAddress(context: StepContext, address: URI?, sourceOrigin: String?): URI? =
+        address?.takeUnless { sourceOrigin == null && it.screenedDriveOrigin() == context.page.screenedDriveOrigin() }
 
     private fun releaseRequest(
         batch: Batch,
@@ -439,6 +591,7 @@ class StepRunner(
         applied: Boolean,
         approved: StepPermission,
         remember: Boolean,
+        refusedEditor: Boolean = false,
     ) {
         try {
             val checked = lease.finish()
@@ -450,11 +603,33 @@ class StepRunner(
                     else runCatching { lease.cancel() }
                 }
                 if (active !== batch || batch.prepared !== prepared) return@deliver
+                batch.postCheckPassed = safe == true && error == null
+                if (batch.awaitingReceipt) return@deliver
                 if (error != null || safe != true) {
                     finish(batch, StepOutcome.BLOCKED)
+                } else if (refusedEditor) {
+                    val context = prepared.context
+                    val field = context.target?.copy(name = "Sensitive field", sensitive = true,
+                        fields = emptyList(), displayAddress = null, displaySourceOrigin = null)
+                    handOff(context.copy(target = field), SENSITIVE_HANDOFF)
                 } else if (applied) {
-                    if (remember && approved is StepPermission.Ask) approved.sessionKey?.let(sessionApprovals::add)
-                    finish(batch, StepOutcome.APPLIED)
+                    if (remember && approved is StepPermission.Ask) {
+                        val request = (lease as? RequestApprovalLease)?.takeIf { batch.requiresHeldSource }
+                        val includesSource = approved.sessionOrigins.isEmpty() || prepared.context.page.driveOrigin() in approved.sessionOrigins
+                        if (request == null || !includesSource || heldSourceOrigin(prepared, request.hasVisibleSource()) != null) {
+                            approved.sessionKey?.let(sessionApprovals::add)
+                        }
+                    }
+                    batch.appliedAndChecked = true
+                    try {
+                        prepared.screenAuditOrigin().deliver { origin, failure ->
+                            if (active === batch && batch.prepared === prepared) {
+                                finish(batch, StepOutcome.APPLIED, origin.takeIf { failure == null })
+                            }
+                        }
+                    } catch (_: RuntimeException) {
+                        if (active === batch && batch.prepared === prepared) finish(batch, StepOutcome.APPLIED)
+                    }
                 } else {
                     finish(batch, StepOutcome.FAILED)
                 }
@@ -464,19 +639,44 @@ class StepRunner(
         }
     }
 
-    private fun finish(batch: Batch, completion: StepOutcome) {
-        if (active !== batch) return
+    private fun finish(batch: Batch, result: StepOutcome, screenedOrigin: String? = null, alreadyRevoked: Boolean = false) {
+        if (active !== batch || batch.awaitingReceipt) return
         val step = batch.step
-        val context = batch.prepared?.context
+        val prepared = batch.prepared
         val lease = batch.guard
         val request = lease as? RequestApprovalLease
-        val sent = request?.writeDelivered() == true
-        val outcome = if (sent) StepOutcome.APPLIED else completion
+        val receipt = if (result != StepOutcome.APPLIED) request?.pendingCancellationReceipt() else null
+        if (receipt != null) {
+            // Revoke input now. The original write may already have a response in the transport.
+            batch.awaitingReceipt = true
+            redirectEpoch++
+            runCatching { batch.deadline?.close() }
+            batch.deadline = null
+            runCatching { request?.cancel() }
+            runCatching { browser.cancelInput() }
+            receipt.deliver { _, _ ->
+                if (active === batch) {
+                    batch.awaitingReceipt = false
+                    finish(batch, result, alreadyRevoked = true)
+                }
+            }
+            return
+        }
+        val sent = request?.submissionDelivered() == true
+        val appliedAndChecked = batch.appliedAndChecked
+        val postCheckPassed = batch.postCheckPassed
+        // The step deadline can expire while only the optional attribution is pending.
+        val completion = if (appliedAndChecked && result == StepOutcome.FAILED) StepOutcome.APPLIED else result
+        val outcome = if (sent || appliedAndChecked) StepOutcome.APPLIED else completion
+        val requiresHeldSource = batch.requiresHeldSource
         batch.prepared = null
         batch.offered = null
         batch.heldRequest = null
         batch.reviewedRequest = null
+        batch.requiresHeldSource = false
         batch.guard = null
+        batch.postCheckPassed = false
+        batch.appliedAndChecked = false
         val deadline = batch.deadline
         batch.deadline = null
         active = null
@@ -491,7 +691,9 @@ class StepRunner(
         val completed = completion == StepOutcome.APPLIED || step is DriveStep.SecureFill && completion == StepOutcome.FILLED
         // Delivery is an irreversible result. A missing or denied post-check
         // ends the batch and keeps Drive paused until a pending check passes.
-        if (sent && completion != StepOutcome.APPLIED && state.mode != DriveMode.STOPPED) uncheckedWrite = request
+        if (sent && completion != StepOutcome.APPLIED && !postCheckPassed && state.mode != DriveMode.STOPPED) {
+            uncheckedWrite = request
+        }
         val cleared = when {
             state.mode != DriveMode.DRIVING -> null
             uncheckedWrite != null -> {
@@ -503,15 +705,19 @@ class StepRunner(
         }
         if (cleared != null) state = cleared
         val keepChecking = sent && batch.postCheckPending && state.mode != DriveMode.STOPPED
-        if (!completed && !keepChecking) {
+        if (!completed && !keepChecking && !alreadyRevoked) {
             runCatching { lease?.cancel() }
             runCatching { browser.cancelInput() }
         }
         runCatching { deadline?.close() }
         try {
-            val uri = context?.page
-            val origin = uri?.driveOrigin()
-            audit.record(DriveAuditEvent(step.kind, context?.tabId, origin, reported, step.action, secureEvidence))
+            val origin = screenedOrigin?.takeIf {
+                val current = if (requiresHeldSource) {
+                    prepared?.let { step -> heldSourceOrigin(step, request?.hasVisibleSource() == true) }
+                } else prepared?.auditOrigin
+                it == current
+            }
+            audit.record(DriveAuditEvent(step.kind, prepared?.context?.tabId, origin, reported, step.action, secureEvidence))
         } catch (failure: RuntimeException) {
             try {
                 stop()

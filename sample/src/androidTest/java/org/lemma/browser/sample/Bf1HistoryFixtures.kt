@@ -2,6 +2,7 @@
 package org.lemma.browser.sample
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.room.Room
 import org.lemma.browser.shell.history.Bookmark
 import org.lemma.browser.shell.history.HistoryDatabase
@@ -30,12 +31,16 @@ object Bf1HistoryFixtures {
             assertEquals(listOf("second", "first"), dao.search("ORCHID", 20).map { it.id })
             assertEquals(listOf("third"), dao.search("%", 20).map { it.id })
             assertEquals(listOf("third", "second"), dao.suggest("garden", 20).map { it.id })
+            assertEquals(listOf("first"), dao.suggest("growing", 20).map { it.id })
+            assertEquals(listOf("third"), dao.suggest("garden", 1).map { it.id })
             assertEquals(listOf("third", "second"), dao.recent(200, 20).map { it.id })
             assertEquals("Orchid care", dao.search("care", 20).single().title)
             assertEquals("Orchid guide", dao.bookmarks("orchid", 20).single().title)
+            assertTrue(dao.bookmarks("lily", 20).isEmpty())
 
             dao.clearHistory()
             assertTrue(dao.search("", 20).isEmpty())
+            assertTrue(dao.suggest("", 20).isEmpty())
             assertEquals(orchid, dao.bookmarks("", 20).single().address)
             dao.removeBookmark(orchid)
             assertTrue(dao.bookmarks("", 20).isEmpty())
@@ -44,11 +49,26 @@ object Bf1HistoryFixtures {
         }
     }
 
+    @JvmStatic fun awaitVisitCount(context: Context, since: Long, address: String, expected: Int) {
+        val deadline = SystemClock.elapsedRealtime() + 10_000
+        var count: Int
+        do {
+            count = recent(context, since).count { it.address == address }
+            if (count >= expected) break
+            SystemClock.sleep(100)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        assertEquals("Visits to $address", expected, count)
+    }
+
     @JvmStatic fun assertPersonalOnly(context: Context, since: Long, personal: String, privatePage: String) {
+        val history = recent(context, since)
+        assertEquals("Each personal navigation should be recorded", 2, history.count { it.address == personal })
+        assertFalse("Private navigation was recorded", history.any { it.address == privatePage })
+    }
+
+    private fun recent(context: Context, since: Long): List<HistoryEntry> {
         val rows = LinkedBlockingQueue<Result<List<HistoryEntry>>>()
         HistoryStore.personal(context).recent(since, 200) { rows.add(it) }
-        val history = checkNotNull(rows.poll(10, TimeUnit.SECONDS)) { "History read timed out" }.getOrThrow()
-        assertTrue("Personal navigation should be recorded", history.any { it.address == personal })
-        assertFalse("Private navigation was recorded", history.any { it.address == privatePage })
+        return checkNotNull(rows.poll(10, TimeUnit.SECONDS)) { "History read timed out" }.getOrThrow()
     }
 }

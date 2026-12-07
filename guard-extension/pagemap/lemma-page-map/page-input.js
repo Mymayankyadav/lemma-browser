@@ -1,15 +1,27 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// This isolated script inspects and observes. GeckoView delivers the actual input.
+// The isolated ticket binds GeckoView input to the verified live DOM node.
 const lemmaPageInput = (() => {
   const map = lemmaPageMap;
   const EDITOR_SETTLE_MS = 400;
+  const EDITOR_PROOF_MS = 1_500;
+  const EDITOR_NONCE = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
   const EMBEDDED_SURFACE = 'iframe,frame,object,embed';
+  const lifecycleElements = new WeakMap();
+  const disconnectActions = new WeakMap();
   let preparation;
   let serial = 0;
 
+  function cancelNativeEdit(active) {
+    if (!active || active.effect) return;
+    active.beforeInput?.preventDefault();
+    active.textInput?.preventDefault();
+  }
+
   function clear() {
+    cancelNativeEdit(preparation);
     preparation?.disarm?.();
+    preparation?.stopWatchingDocuments?.();
     preparation?.events?.abort();
     preparation?.editorObserver?.disconnect();
     preparation = null;
@@ -80,15 +92,180 @@ const lemmaPageInput = (() => {
     return restore;
   }
 
+  function cancelOnEditorFocusOut(active, path) {
+    if (active.effect || !path.includes(active.item.node) && !active.item.frames.some(frame => path.includes(frame))) return;
+    cancelNativeEdit(active);
+    active.editorRevoked = true;
+  }
+
+  function rejectEditor(active) {
+    try {
+      active.sensitivityRefused ||= !plainEditor(active.item.node);
+    } catch {
+      active.sensitivityRefused = true;
+    }
+    active.editorRevoked = true;
+    return false;
+  }
+
+  function restoreEditor(active) {
+    const { value, start, end, direction } = active.initialEditor;
+    const { node } = active.item;
+    const editor = node.localName === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(editor, 'value').set.call(node, value);
+    if (node.selectionStart !== null) editor.setSelectionRange.call(node, start, end, direction);
+  }
+
+  function watchDocument(doc, disconnect) {
+    const win = doc.defaultView;
+    const root = doc.documentElement;
+    if (!win || !root) throw new Error('No live document root');
+    let name = lifecycleElements.get(doc);
+    if (!name) {
+      const suffix = Array.from(crypto.getRandomValues(new Uint32Array(4)), part => part.toString(16)).join('-');
+      name = 'lemma-editor-lifecycle-' + suffix;
+      win.customElements.define(name, class extends win.HTMLElement {
+        disconnectedCallback() { disconnectActions.get(this)?.(); }
+      });
+      lifecycleElements.set(doc, name);
+    }
+    const guard = doc.createElement(name);
+    guard.style.setProperty('display', 'none', 'important');
+    const remove = () => {
+      disconnectActions.delete(guard);
+      try { guard.remove(); } catch { /* A discarded frame has no live guard. */ }
+    };
+    disconnectActions.set(guard, disconnect);
+    try {
+      root.prepend(guard);
+      if (!guard.isConnected || guard.parentNode !== doc.documentElement) throw new Error('Document changed');
+      return remove;
+    } catch (error) {
+      remove();
+      throw error;
+    }
+  }
+
+  function captureAvailable(item) {
+    const boundary = document.lemmaInputBoundary;
+    if (!boundary) return false;
+    try {
+      // An initial blank or srcdoc frame can run its parent's code before
+      // document-start. Child listeners attest for themselves via the port.
+      return boundary.captures() && [item.node, ...item.frames].every(node => {
+        const doc = pagePrivacy.ownerDocument(node);
+        return /^https?:$/.test(doc.location.protocol);
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  function embeddedCaptureReady(active) {
+    return !active.item.frames.length || typeof browser === 'undefined' || active.embeddedReady;
+  }
+
+  function protectPendingEditor(active, doc) {
+    if (!active.editListeners) return;
+    if ([active.beforeInput, active.textInput].some(event => event?.eventPhase && event.defaultPrevented)) return;
+    const win = doc.defaultView;
+    // Gecko exposes the current dispatch while a page's legacy listener is
+    // running, even when its event cannot leave an open shadow root.
+    const pending = win?.event;
+    if (pending?.isTrusted && pending.type === 'textInput' && pending.cancelable &&
+        pending.data === active.commitText && pending.composedPath()[0] === active.item.node) {
+      pending.preventDefault();
+      if (pending.defaultPrevented) return;
+    }
+    // A passive or nested handler can prevent cancellation. Hold the native
+    // editor read-only until Gecko returns. The control retains the attribute
+    // across reinsertion, even if another open clears the Window listeners.
+    const { node } = active.item;
+    if (!active.releaseEditorLock) {
+      const marker = `${lifecycleElements.get(doc)}/${active.ticket}`;
+      const previous = node.getAttribute('readonly');
+      active.releaseEditorLock = () => {
+        if (node.getAttribute('readonly') !== marker) return;
+        if (previous === null) node.removeAttribute('readonly');
+        else node.setAttribute('readonly', previous);
+      };
+      node.setAttribute('readonly', marker);
+    }
+    win?.addEventListener('input', event => {
+      if (!event.isTrusted || event.inputType !== 'insertText' || event.composedPath()[0] !== active.item.node) return;
+      event.stopImmediatePropagation();
+      restoreEditor(active);
+    }, { capture: true, signal: active.editListeners.signal });
+  }
+
+  function checkEdit(active, event, path, owner, doc) {
+    if (!active.commitText) return true;
+    if (event.type === 'focusout') {
+      cancelOnEditorFocusOut(active, path);
+      return true;
+    }
+    const verified = doc === owner && path[0] === active.item.node;
+    if (event.type === 'input') {
+      if (!verified || event.inputType !== 'insertText') return true;
+      // A legacy textInput listener may change the editor too. Roll back here,
+      // in document-start capture, before any page input listener can run.
+      if (active.editorRevoked || active.gestureRevoked || !editorFocused(active)) {
+        rejectEditor(active);
+        restoreEditor(active);
+        return false;
+      }
+      active.effect = event.data === active.commitText;
+      return true;
+    }
+    if (event.type === 'textInput') {
+      // Gecko dispatches this separate cancelable event after beforeinput and
+      // before touching the editor, even when beforeinput propagation stopped.
+      if (verified && event.data === active.commitText && event.cancelable && editorUnchanged(active)) {
+        active.textInput = event;
+        return true;
+      }
+      return rejectEditor(active);
+    }
+    if (active.beforeInput || !verified || event.inputType !== 'insertText' ||
+        event.data !== active.commitText || !event.cancelable || !editorUnchanged(active)) return rejectEditor(active);
+    active.beforeInput = event;
+    return true;
+  }
+
   function fence(active, proof) {
     const owner = pagePrivacy.ownerDocument(active.item.node);
     const docs = [document];
     for (const frame of active.item.frames) docs.push(frame.contentDocument);
     if (!document.lemmaInputBoundary || docs.some(doc => !doc)) return false;
-    const reject = () => { active.gestureRevoked = true; };
+    const reject = () => {
+      cancelNativeEdit(active);
+      active.gestureRevoked = true;
+    };
     // Embedded documents get their own event path. Only the verified route may
     // receive input while the gesture is armed, including during frame creation.
-    const restoreFrames = isolateEmbeddedInput(active.item.frames, docs, reject);
+    const removeGuards = [];
+    const stopWatchingDocuments = () => {
+      for (const remove of removeGuards.splice(0)) remove();
+    };
+    let restoreFrames;
+    try {
+      if (typeof exportFunction === 'function') {
+        // Gecko's document.open() removes listeners before it disconnects the
+        // tree. Custom-element reactions run synchronously during that removal.
+        for (const doc of docs) removeGuards.push(watchDocument(doc, () => {
+          if (active.effect) return;
+          if (active.options.action === 'type') active.sensitivityRefused = true;
+          reject();
+          if (doc === owner) protectPendingEditor(active, doc);
+        }));
+      }
+      restoreFrames = isolateEmbeddedInput(active.item.frames, docs, reject);
+    } catch {
+      stopWatchingDocuments();
+      return false;
+    }
+    active.documents = docs;
+    active.stopWatchingDocuments = stopWatchingDocuments;
     const clearBoundary = document.lemmaInputBoundary.arm((path, doc) => {
       if (active.gestureRevoked || doc !== owner) return false;
       const item = map.currentTarget(active.options.ref, active.options.snapshot);
@@ -103,7 +280,7 @@ const lemmaPageInput = (() => {
           '[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"]')) return false;
       }
       return false;
-    }, reject);
+    }, reject, active.options.action === 'type' ? (event, path, doc) => checkEdit(active, event, path, owner, doc) : null);
     const deadline = setTimeout(() => {
       reject();
       active.disarm();
@@ -120,13 +297,32 @@ const lemmaPageInput = (() => {
     return true;
   }
 
-  function fenceEmbeddedInput(ticket) {
+  async function fenceEmbeddedInput(ticket) {
     const active = preparation;
     if (!active || active.ticket !== ticket || active.gestureRevoked) return false;
     if (active.item.frames.length && !document.lemmaInputBoundary.canRelay) return false;
     const frames = active.item.frames.map(frame => browser.runtime.getFrameId(frame));
     active.lease = `${active.item.snapshotId}/${ticket}`;
-    return browser.runtime.sendMessage({ type: 'lemma-input-fence', token: active.lease, frames });
+    const locked = await browser.runtime.sendMessage({ type: 'lemma-input-fence', token: active.lease, frames });
+    active.embeddedReady = locked === true;
+    return active.embeddedReady && preparation === active && !active.gestureRevoked;
+  }
+
+  async function bindNativeEditor(ticket) {
+    const active = preparation;
+    if (!active || active.ticket !== ticket || active.options.action !== 'type' || active.gestureRevoked) return false;
+    if (nativeEditor()) return true;
+    try {
+      return await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }) === true &&
+        preparation === active && Boolean(nativeEditor());
+    } catch {
+      return false;
+    }
+  }
+
+  function nativeEditor() {
+    const gate = Object.getOwnPropertyDescriptor(globalThis, 'lemmaNativeEditor')?.value;
+    return typeof gate === 'function' ? gate : null;
   }
 
   function formControls(node) {
@@ -135,8 +331,24 @@ const lemmaPageInput = (() => {
 
   function plainEditor(node) {
     return (node.localName === 'textarea' || node.localName === 'input' && ['text', 'search'].includes(node.type)) &&
-      ['', 'text', 'search'].includes(node.inputMode) && !node.matches('[readonly],:disabled') &&
+      ['', 'text', 'search'].includes(node.inputMode) && !node.matches('[readonly],:disabled,[aria-disabled="true"]') &&
       !pagePrivacy.sensitive(node) && !Array.from(formControls(node)).some(pagePrivacy.sensitive);
+  }
+
+  function typingSecrets() {
+    try {
+      return pagePrivacy.canInspectShadows() ? map.redactionSecrets() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function validTypeText(text) {
+    return typeof text === 'string' && text.length > 0 && text.length <= 300 && !/[\x00-\x1f\x7f-\x9f]/.test(text);
+  }
+
+  function privateTypeText(text, secrets) {
+    return !validTypeText(text) || !secrets || pagePrivacy.containsCredential(text, secrets);
   }
 
   function endpoint(value, base) {
@@ -192,9 +404,10 @@ const lemmaPageInput = (() => {
         complete = false;
         continue;
       }
-      const name = pagePrivacy.clean(field.name, secrets, 160);
+      const privateName = pagePrivacy.containsCredential(field.name, secrets);
+      const name = privateName ? pagePrivacy.MASK : pagePrivacy.clean(field.name, secrets, 160);
       if (!name) complete = false;
-      const isSensitive = pagePrivacy.sensitive(field);
+      const isSensitive = privateName || pagePrivacy.sensitive(field);
       sensitive ||= isSensitive;
       const masked = isSensitive || field.type === 'hidden' && pagePrivacy.sensitiveMarker(field);
       const values = field.localName === 'select'
@@ -205,9 +418,12 @@ const lemmaPageInput = (() => {
           complete = false;
           break;
         }
-        const clean = masked ? pagePrivacy.MASK : pagePrivacy.clean(value, secrets, 512);
-        if (!masked && (clean !== value || name !== field.name)) complete = false;
-        fields.push({ name, value: clean, masked });
+        const privateValue = !masked && pagePrivacy.containsCredential(value, secrets);
+        sensitive ||= privateValue;
+        const maskValue = masked || privateValue;
+        const clean = maskValue ? pagePrivacy.MASK : pagePrivacy.clean(value, secrets, 512);
+        if (!maskValue && (clean !== value || name !== field.name)) complete = false;
+        fields.push({ name, value: clean, masked: maskValue });
         exact.push([field.name, value]);
       }
     }
@@ -235,7 +451,7 @@ const lemmaPageInput = (() => {
     return id;
   }
 
-  function inspect(item, options) {
+  function inspect(item, options, { screenTypeText = false, currentSecrets, confirmChoice = false } = {}) {
     if (!item) return null;
     const { node, frames } = item;
     if (node.matches(':disabled,[aria-disabled="true"]')) return null;
@@ -245,10 +461,12 @@ const lemmaPageInput = (() => {
     const initial = pagePrivacy.sensitive(node);
     const type = node.matches('input,button') ? node.type : node.localName;
     const role = map.roleOf(node);
-    const secrets = map.redactionSecrets();
-    if (!secrets) return null;
-    const nameOf = map.liveNames(secrets);
-    const submit = submission(node, secrets);
+    const secrets = currentSecrets ?? (screenTypeText ? typingSecrets() : map.redactionSecrets());
+    if (!secrets && !screenTypeText) return null;
+    const name = confirmChoice ? map.confirmedChoiceName(node, role, initial, secrets) :
+      secrets ? map.liveNames(secrets)(node, role, initial) : 'Sensitive field';
+    if (name === null) return null;
+    const submit = secrets ? submission(node, secrets) : null;
     const form = submit?.preview ?? null;
     let eligible = false;
     let choice = null;
@@ -291,11 +509,12 @@ const lemmaPageInput = (() => {
     const destination = node.matches('a[href]') ? endpoint(node.href, node.baseURI) : null;
     if (node.matches('a[href]') && !destination || form && (!form.complete || !form.uri)) eligible = false;
     const sensitive = initial || Boolean(form?.sensitive) ||
-      options.action === 'type' && Array.from(formControls(node)).some(pagePrivacy.sensitive);
-    const displayAddress = pagePrivacy.safeUrl(destination ?? form?.uri ?? location.href, node.baseURI, secrets);
+      options.action === 'type' && Array.from(formControls(node)).some(pagePrivacy.sensitive) ||
+      screenTypeText && privateTypeText(options.text, secrets);
+    const displayAddress = secrets && pagePrivacy.safeUrl(destination ?? form?.uri ?? location.href, node.baseURI, secrets);
     const description = {
-      role, name: nameOf(node, role, initial), type, sensitive, eligible: eligible && !sensitive,
-      destination, displayAddress, displaySource: pagePrivacy.safeUrl(location.origin, null, secrets),
+      role, name, type, sensitive, eligible: eligible && !sensitive,
+      destination, displayAddress, displaySource: secrets && pagePrivacy.safeUrl(location.origin, null, secrets),
       form, rect, view, choice, choiceId: selectedId, already, downloadTarget,
     };
     // These values are compared in the isolated world. The text typed by the owner is never sent.
@@ -313,48 +532,95 @@ const lemmaPageInput = (() => {
     active.pointer = null;
     active.releasedAt = null;
     active.initialEditor = null;
+    active.beforeInput = null;
     active.effect = false;
-    const root = pagePrivacy.ownerDocument(node);
+    const doc = pagePrivacy.ownerDocument(node);
     const listen = { capture: true, signal: signals.signal };
-    root.addEventListener('pointerdown', event => {
+    doc.addEventListener('pointerdown', event => {
       if (event.isTrusted && event.composedPath().includes(node)) active.pointer = event.pointerId;
     }, listen);
-    root.addEventListener('pointerup', event => {
+    doc.addEventListener('pointerup', event => {
       if (event.isTrusted && active.pointer === event.pointerId && event.composedPath().includes(node)) {
         active.releasedAt = performance.now();
       }
     }, listen);
-    root.addEventListener('pointercancel', event => {
+    doc.addEventListener('pointercancel', event => {
       if (event.isTrusted && active.pointer === event.pointerId) {
         active.pointer = null;
         active.releasedAt = null;
       }
     }, listen);
-    const eventType = { click: 'click', download: 'click', type: 'input', select: 'change', check: 'change' }[active.options.action];
-    root.addEventListener(eventType, event => {
-      if (active.pointer === null || !event.isTrusted || !event.composedPath().includes(node)) return;
+    const eventType = { click: 'click', download: 'click', select: 'change', check: 'change' }[active.options.action];
+    // Native change bubbles inside a shadow tree without crossing its root.
+    const effectRoot = eventType === 'change' ? node.getRootNode() : doc;
+    if (eventType) effectRoot.addEventListener(eventType, event => {
+      if (active.pointer === null || !event.isTrusted) return;
+      const path = event.composedPath();
+      if (eventType === 'change' ? path[0] !== node || node.getRootNode() !== effectRoot : !path.includes(node)) return;
       if (requestClick && eventType === 'click' && !active.effect && active.releasedAt !== null) {
-        notify?.({ event: 'request-click', time: root.defaultView.performance.timeOrigin + event.timeStamp });
+        notify?.({ event: 'request-click', time: doc.defaultView.performance.timeOrigin + event.timeStamp,
+          ref: active.options.ref, snapshot: active.options.snapshot });
       }
       active.effect = true;
     }, listen);
-    root.addEventListener('click', event => {
-      if (event.isTrusted && event.composedPath().includes(node)) queueMicrotask(() => active.disarm?.());
+    doc.addEventListener('click', event => {
+      if (active.options.action !== 'type' && event.isTrusted && event.composedPath().includes(node)) {
+        queueMicrotask(() => active.disarm?.());
+      }
     }, listen);
   }
 
+  function hasComposedFocus(element) {
+    for (let node = element; node;) {
+      const root = node.getRootNode();
+      if (root.activeElement !== node) return false;
+      node = root.host;
+    }
+    return true;
+  }
+
   function editorFocused(active) {
-    const { node, frames } = active.item;
-    return map.currentTarget(active.options.ref, active.options.snapshot)?.node === node &&
-      plainEditor(node) && node.getRootNode().activeElement === node &&
-      frames.every(frame => pagePrivacy.ownerDocument(frame).activeElement === frame) &&
-      node.selectionStart !== null && node.selectionEnd !== null;
+    try {
+      const { node, frames } = active.item;
+      const doc = pagePrivacy.ownerDocument(node);
+      return doc.hasFocus() && doc.designMode !== 'on' && map.currentTarget(active.options.ref, active.options.snapshot)?.node === node &&
+        plainEditor(node) && hasComposedFocus(node) && frames.every(hasComposedFocus) &&
+        node.selectionStart !== null && node.selectionEnd !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  function editorUnchanged(active) {
+    const { node } = active.item;
+    const initial = active.initialEditor;
+    return Boolean(initial && !active.editorRevoked && !active.gestureRevoked && editorFocused(active) &&
+      node.value === initial.value && node.selectionStart === initial.start && node.selectionEnd === initial.end &&
+      node.selectionDirection === initial.direction);
+  }
+
+  function editorSelection(node) {
+    return { value: node.value, start: node.selectionStart, end: node.selectionEnd, direction: node.selectionDirection };
+  }
+
+  function editorRoute(active) {
+    if (preparation !== active || !active.documents || active.sensitivityRefused ||
+        active.gestureRevoked || !embeddedCaptureReady(active)) return null;
+    return [...active.item.frames, active.item.node];
+  }
+
+  function liveEditorStatus(active) {
+    if (!editorRoute(active)) return 'sensitive';
+    if (editorUnchanged(active)) return true;
+    rejectEditor(active);
+    return active.sensitivityRefused ? 'sensitive' : false;
   }
 
   function watchEditor(active, notify) {
     if (active.editorObserver) return;
     const invalidate = () => {
-      if (preparation !== active || active.editorRevoked || editorFocused(active)) return;
+      if (preparation !== active || active.editorRevoked || active.effect || editorFocused(active)) return;
+      cancelNativeEdit(active);
       active.editorRevoked = true;
       active.editorObserver.disconnect();
       notify?.({ event: 'editor-invalidated', ticket: active.ticket });
@@ -363,24 +629,35 @@ const lemmaPageInput = (() => {
       active.editorObserver.observe(root, { subtree: true, attributes: true, childList: true, characterData: true });
       const listen = { capture: true, signal: active.events.signal };
       root.addEventListener('focusin', invalidate, listen);
-      root.addEventListener('focusout', () => queueMicrotask(invalidate), listen);
+      root.addEventListener('focusout', event => {
+        // Focus transfers within one shadow root can be invisible to the window boundary.
+        if ((active.beforeInput || Number.isFinite(active.focusedAt)) && event.isTrusted) {
+          cancelOnEditorFocusOut(active, event.composedPath());
+        }
+        queueMicrotask(invalidate);
+      }, listen);
     };
     active.editorObserver = new MutationObserver(invalidate);
-    observeFocus(pagePrivacy.ownerDocument(active.item.node));
-    for (const frame of active.item.frames) observeFocus(pagePrivacy.ownerDocument(frame));
-    for (let root = active.item.node.getRootNode(); root.host; root = root.host.getRootNode()) {
-      observeFocus(root);
+    for (const target of [active.item.node, ...active.item.frames]) {
+      for (let root = target.getRootNode(); root; root = root.host?.getRootNode()) observeFocus(root);
     }
   }
 
   function handle(operation, options, notify) {
+    if (operation === 'input-origins') {
+      const secrets = map.redactionSecrets();
+      if (!secrets) return null;
+      const source = Boolean(pagePrivacy.safeUrl(location.origin, null, secrets));
+      return { source, destination: Boolean(options.destination && pagePrivacy.safeUrl(options.destination, null, secrets)) };
+    }
     if (operation === 'input-locate') {
+      if (options.describe && document.lemmaInputBoundary?.captures() !== true) return null;
       const item = map.currentTarget(options.ref, options.snapshot);
       if (!item) return null;
       const view = map.viewport();
       const rect = map.viewportRect(item.node, item.frames, view);
       if (!options.describe) return rect ? { view, rect } : null;
-      const secrets = map.redactionSecrets();
+      const secrets = map.redactionSecrets('map');
       if (!secrets) return null;
       const role = map.roleOf(item.node) ?? 'region';
       const name = map.liveNames(secrets)(item.node, role, pagePrivacy.sensitive(item.node));
@@ -389,41 +666,138 @@ const lemmaPageInput = (() => {
     if (operation === 'input-prepare') {
       clear();
       const item = map.currentTarget(options.ref, options.snapshot);
-      const result = inspect(item, options);
+      const result = inspect(item, options, { screenTypeText: options.action === 'type' });
       if (!result) return null;
       preparation = { ticket: ++serial, item, options, proof: result.proof };
       return { ticket: preparation.ticket, ...result.description };
     }
     const active = preparation;
-    if (!active || active.ticket !== options.ticket) return null;
+    if (!active || active.ticket !== options.ticket) {
+      if (operation === 'input-screen') return false;
+      return operation === 'input-prove' || operation === 'input-commit' ? 'sensitive' : null;
+    }
     const { node } = active.item;
     const current = map.currentTarget(active.options.ref, active.options.snapshot);
     if (operation === 'input-clear') {
       clear();
       return null;
     }
-    if (current?.node !== node) return null;
+    if (operation === 'input-screen') {
+      if (current?.node !== node || active.committed || active.gestureRevoked || !captureAvailable(current)) return false;
+      const secrets = map.redactionSecrets('map');
+      const fresh = secrets && inspect(current, active.options, {
+        screenTypeText: active.options.action === 'type', currentSecrets: secrets,
+      });
+      return fresh?.description.eligible === true && fresh.proof === active.proof;
+    }
+    if (current?.node !== node && !['input-prove', 'input-commit'].includes(operation)) {
+      return operation === 'input-editor' && active.sensitivityRefused ? 'sensitive' : null;
+    }
     if (operation === 'input-validate' || operation === 'input-hit') {
       const fresh = inspect(current, active.options);
-      if (active.gestureRevoked || !fresh?.description.eligible || fresh.proof !== active.proof) return null;
+      if (active.committed || active.gestureRevoked || !fresh?.description.eligible || fresh.proof !== active.proof) return null;
+      if (!fresh.description.already && (!captureAvailable(current) || operation === 'input-hit' && !embeddedCaptureReady(active))) {
+        active.gestureRevoked = true;
+        return null;
+      }
       if (operation === 'input-validate' && !fresh.description.already) {
         active.disarm?.();
+        active.stopWatchingDocuments?.();
+        active.events?.abort();
+        active.embeddedReady = false;
         if (!fence(active, fresh.description)) return null;
         observe(active, node, options.requestClick === true, notify);
+        // A second Android tap can land on the focused editor's native caret handle.
+        // Keep this exact focus under observation while the embedded fence is confirmed.
+        if (active.options.action === 'type' && editorFocused(active)) {
+          active.focusedAt = performance.now();
+          active.initialEditor = editorSelection(node);
+          watchEditor(active, notify);
+        }
+      }
+      if (Number.isFinite(active.focusedAt)) {
+        if (active.editorRevoked || !editorFocused(active)) return null;
+        return { ...fresh.description, focusedEditor: true };
+      }
+      const previous = node.getRootNode().activeElement;
+      if (active.options.action === 'type' && previous !== node && previous?.matches('input,textarea')) {
+        return { ...fresh.description, switchingEditor: true };
       }
       return fresh.description;
     }
     if (operation === 'input-confirm-choice') {
-      if (active.gestureRevoked || active.options.action !== 'select' || active.pointer === null) return null;
-      const fresh = inspect(current, active.options);
-      return fresh?.description.eligible && fresh.proof === active.proof ? fresh.description : null;
+      if (active.gestureRevoked || active.options.action !== 'select' || active.pointer === null ||
+          !captureAvailable(current) || !embeddedCaptureReady(active)) return null;
+      const fresh = inspect(current, active.options, { confirmChoice: true });
+      return fresh?.description.eligible && fresh.proof === active.proof ? { choiceId: fresh.description.choiceId } : null;
     }
     if (operation === 'input-editor') {
-      if (active.gestureRevoked || active.releasedAt === null || performance.now() - active.releasedAt < EDITOR_SETTLE_MS ||
-          active.editorRevoked || !editorFocused(active)) return null;
+      if (active.sensitivityRefused) return 'sensitive';
+      const settledFrom = active.releasedAt ?? active.focusedAt;
+      if (active.options.action !== 'type' || active.committed) return null;
+      const pending = waiting => options.traceEditor ? { focused: false, waiting } : null;
+      if (active.gestureRevoked || active.editorRevoked) return pending('revoked');
+      if (!Number.isFinite(settledFrom)) return pending(active.pointer === null ? 'pointer' : 'release');
+      if (performance.now() - settledFrom < EDITOR_SETTLE_MS) return pending('settling');
+      if (!editorFocused(active)) return pending('focus');
       watchEditor(active, notify);
-      active.initialEditor = { value: node.value, start: node.selectionStart, end: node.selectionEnd };
+      active.initialEditor ??= editorSelection(node);
       return { focused: true };
+    }
+    if (operation === 'input-prove') {
+      const nonce = options.nonce;
+      const route = editorRoute(active);
+      if (active.options.action !== 'type' || active.committed || active.editorProof || !route ||
+          current?.node !== node || typeof nonce !== 'string' || !EDITOR_NONCE.test(nonce) ||
+          nativeEditor()?.(route, active.documents, nonce) !== nonce) return 'sensitive';
+      const ready = liveEditorStatus(active);
+      if (ready !== true) return ready;
+      active.editorProof = { nonce, documents: active.documents, expires: performance.now() + EDITOR_PROOF_MS };
+      return { ticket: active.ticket, nonce };
+    }
+    if (operation === 'input-commit') {
+      if (active.options.action !== 'type' || active.committed) return false;
+      active.committed = true;
+      if (!validTypeText(options.text)) return false;
+      const proof = active.editorProof;
+      active.editorProof = null;
+      const route = editorRoute(active);
+      const gate = nativeEditor();
+      if (!route || current?.node !== node || !proof || proof.nonce !== options.nonce || proof.documents !== active.documents ||
+          !gate || options.text !== active.options.text || performance.now() >= proof.expires) return 'sensitive';
+      // Gecko calls this before dispatch and again after the page's pre-edit handlers.
+      const canEdit = () => performance.now() >= proof.expires || privateTypeText(options.text, typingSecrets()) ?
+        'sensitive' : liveEditorStatus(active);
+      const ready = liveEditorStatus(active);
+      if (ready !== true) return ready;
+      const doc = pagePrivacy.ownerDocument(node);
+      const root = node.getRootNode();
+      const checkShadowEdit = event => {
+        // Gecko's textInput stays inside its shadow root. The later composed
+        // input still reaches the document-start boundary if this check is stopped.
+        if (!event.isTrusted || event.composed || checkEdit(active, event, event.composedPath(), doc, doc)) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      };
+      const editListeners = new AbortController();
+      active.editListeners = editListeners;
+      try {
+        if (root.host) root.addEventListener('textInput', checkShadowEdit, { capture: true, signal: editListeners.signal });
+        active.commitText = options.text;
+        const result = gate(route, active.documents, proof.nonce, options.text, canEdit);
+        const applied = result === true && active.effect;
+        // A canceled edit may have no later native event on which to recheck.
+        if (!applied && active.beforeInput && !editorFocused(active)) rejectEditor(active);
+        return active.sensitivityRefused || result === 'sensitive' ? 'sensitive' : applied;
+      } finally {
+        active.commitText = null;
+        active.beforeInput = null;
+        active.textInput = null;
+        active.editListeners = null;
+        editListeners.abort();
+        active.releaseEditorLock?.();
+        active.releaseEditorLock = null;
+      }
     }
     if (operation === 'input-effect') {
       const { action, checked, option, snapshot } = active.options;
@@ -439,5 +813,5 @@ const lemmaPageInput = (() => {
     }
     return null;
   }
-  return { handle, retire: clear, fenceEmbeddedInput };
+  return { handle, retire: clear, fenceEmbeddedInput, bindNativeEditor };
 })();

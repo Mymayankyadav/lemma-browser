@@ -17,7 +17,7 @@ import org.mozilla.geckoview.GeckoSession.NavigationDelegate.LoadRequest
 internal class AppLinks(private val activity: Activity, private val owner: OwnerInteraction) {
     fun decide(load: LoadRequest): GeckoResult<AllowOrDeny>? {
         val uri = Uri.parse(load.uri)
-        val web = browserOrigin(load.uri) != null
+        val web = isHttpScheme(uri.scheme)
         val fallback = if (web) AllowOrDeny.ALLOW else AllowOrDeny.DENY
         if (uri.scheme == "about" && load.uri == "about:blank") return null
         if (uri.scheme in setOf("blob", "data") && !load.isDirectNavigation) return null
@@ -25,9 +25,13 @@ internal class AppLinks(private val activity: Activity, private val owner: Owner
             return if (web) null else GeckoResult.fromValue(fallback)
         }
 
-        val target = if (web) uri else externalTarget(uri) ?: return GeckoResult.fromValue(fallback)
+        val destinationUri = (if (web) uri else externalTarget(uri)) ?: return GeckoResult.fromValue(fallback)
+        val target = if (isHttpScheme(destinationUri.scheme)) {
+            val address = geckoWebAddress(destinationUri.toString()) ?: return GeckoResult.fromValue(fallback)
+            Uri.parse(address.toASCIIString()).normalizeScheme()
+        } else destinationUri
         val intent = Intent(Intent.ACTION_VIEW, target).addCategory(Intent.CATEGORY_BROWSABLE)
-        if (target.scheme == "https" || target.scheme == "http") {
+        if (isHttpScheme(target.scheme)) {
             val flags = PackageManager.MATCH_DEFAULT_ONLY or PackageManager.GET_RESOLVED_FILTER
             val app = activity.packageManager.resolveActivity(intent, flags)
             if (app == null || (app.filter?.countDataAuthorities() ?: 0) == 0 || app.activityInfo.packageName == "android") {
@@ -68,6 +72,6 @@ private fun externalTarget(uri: Uri): Uri? {
         try { Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME).data } catch (_: java.net.URISyntaxException) { null }
     } else uri
     return target?.takeIf {
-        it.scheme in setOf("mailto", "tel", "sms", "geo", "market") || browserOrigin(it.toString()) != null
+        it.scheme in setOf("mailto", "tel", "sms", "geo", "market") || isHttpScheme(it.scheme)
     }
 }

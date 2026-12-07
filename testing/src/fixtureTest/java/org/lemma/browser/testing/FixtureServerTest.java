@@ -11,6 +11,8 @@ import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -46,6 +48,9 @@ public final class FixtureServerTest {
             require(book.body().contains("href=\"index.html\""), "relative catalogue link");
             requirePackagedFixture(client, port, "/b3-input.html");
             requirePackagedFixture(client, port, "/b3-probe-regressions.html");
+            requirePackagedFixture(client, port, "/bf2-input.html");
+            requirePackagedFixture(client, port, "/bf2-input-frame.html");
+            requirePackagedFixture(client, port, "/bf2-approval.html");
 
             var opener = get(client, port, "/b7-opener.html");
             require(opener.statusCode() == 200 && opener.body().contains("window.open(\"b7-sign-in.html\""), "B7 opener route");
@@ -53,6 +58,7 @@ public final class FixtureServerTest {
             require(signIn.statusCode() == 200 && signIn.body().contains("window.opener.postMessage("), "B7 sign-in route");
             var tools = get(client, port, "/b7-tools.html");
             require(tools.statusCode() == 200 && tools.body().contains("Orchid flower"), "B7 toolbar route");
+
             for (String fixture : List.of("files", "date", "color", "permissions", "media", "links")) {
                 requirePackagedFixture(client, port, "/b9-" + fixture + ".html");
             }
@@ -62,12 +68,15 @@ public final class FixtureServerTest {
             var download = get(client, port, "/b9/download");
             require(download.statusCode() == 200 && download.body().equals("Synthetic fixture file\n")
                 && download.headers().firstValue("Content-Disposition").orElse("").contains("attachment;"), "B9 download");
-            var tone = get(client, port, "/b9/tone.wav");
-            require(tone.statusCode() == 200 && tone.body().startsWith("RIFF"), "B9 media fixture tone");
+            var tone = client.send(request(port, "/b9/tone.wav").GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+            byte[] wave = tone.body();
+            require(tone.statusCode() == 200 && wave.length > 44
+                && new String(wave, 0, 4, StandardCharsets.US_ASCII).equals("RIFF"), "B9 media fixture tone");
+            var header = ByteBuffer.wrap(wave).order(ByteOrder.LITTLE_ENDIAN);
+            int bytesPerSecond = header.getInt(28);
+            require(bytesPerSecond > 0 && header.getInt(40) == wave.length - 44
+                && wave.length - 44 > 3L * bytesPerSecond, "B9 media fixture can activate Gecko media controls");
             requirePackagedFixture(client, port, "/b10-login.html");
-            requirePackagedFixture(client, port, "/bf2-input.html");
-            requirePackagedFixture(client, port, "/bf2-input-frame.html");
-            requirePackagedFixture(client, port, "/bf2-approval.html");
             require(get(client, port, "/missing.html").statusCode() == 404, "missing route status");
             require(get(client, port, "/ready/more").statusCode() == 404, "readiness route matches exactly");
 

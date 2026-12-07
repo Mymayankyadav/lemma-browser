@@ -28,9 +28,12 @@
   <button type="button" data-operation="delayed-write">Send delayed write</button>
   <button type="button" data-operation="interrupted-write">Send interrupted write</button>
   <button type="button" data-operation="known-credential">Send private fixture</button>
+  <button type="button" data-operation="late-preview">Send newly private caption</button>
+  <button type="button" data-operation="late-receipt">Send write with deferred receipt</button>
 </div>
 <p id="write-result" aria-live="polite"></p>
 <input id="fixture-password" type="password" value='Fixture "quoted" value' hidden>
+<input id="late-caption-password" type="password" hidden>
 <script>
   const run = new URLSearchParams(location.search).get('run');
   document.querySelector('[name=run]').value = run;
@@ -41,7 +44,13 @@
       const operation = button.dataset.operation;
       const quantity = operation === 'allow' ? 2 : operation === 'allow-string' ? '2' : 3;
       const credential = operation === 'known-credential' && document.querySelector('#fixture-password');
-      const body = JSON.stringify(credential ? { note: credential.value } : { item: 'lab book', quantity });
+      let fields = { item: 'lab book', quantity };
+      if (operation === 'known-credential') {
+        // The second click assembles a private key that never existed in a page control.
+        fields = credential ? { note: credential.value } : { 'shelf[0000-0000-0000-0000]': 'paper' };
+      }
+      if (operation === 'late-preview') document.getElementById('late-caption-password').value = button.textContent.trim();
+      const body = JSON.stringify(fields);
       if (credential) credential.remove();
       let status;
       const marker = document.querySelector('#write-result');
@@ -49,6 +58,9 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
       }).then(response => {
         status = response.status;
+        if (operation === 'late-receipt' && status === 201) {
+          void fetch(`/bf2-approval/late-receipt-observed?run=${encodeURIComponent(run)}`).catch(() => {});
+        }
         return response.text();
       }).then(receipt => {
         if (receipt === 'confirmation complete') {

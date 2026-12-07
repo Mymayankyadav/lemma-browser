@@ -3,6 +3,7 @@ package org.lemma.browser.agent
 
 import org.lemma.browser.securefill.FillKind
 import java.net.URI
+import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
@@ -83,10 +84,18 @@ data class StepContext(
     val page: URI,
     val destination: URI? = null,
     val target: StepTarget? = null,
+    val displaySourceOrigin: String? = page.screenedDriveOrigin()?.takeIf { target == null || target.displaySourceOrigin == it },
+    val displayDestinationOrigin: String? = destination?.screenedDriveOrigin(),
 )
 
 interface PreparedBrowserStep {
     val context: StepContext
+    /** Verify that the prepared target and its preview still match the current document. */
+    fun screenPresentation(): CompletionStage<Boolean> = CompletableFuture.completedFuture(false)
+    /** The adapter may withdraw a source origin if the document later identifies it as private. */
+    val auditOrigin: String? get() = context.displaySourceOrigin
+    /** Screen the prepared document again after the guard finishes, for the imminent audit row. */
+    fun screenAuditOrigin(): CompletionStage<String?> = CompletableFuture.completedFuture(null)
 }
 
 /** Trusted in-process adapter. Tool calls supply only typed DriveStep values. */
@@ -94,8 +103,11 @@ interface DriveBrowser {
     fun enableSecureFill() = Unit
     fun needsOwnerAfterSecureFill(): Boolean = false
     fun isAvailable(): Boolean
+    /** The owner can use the page keyboard after a handoff, takeover or stop. */
+    fun onDriveModeChanged(mode: DriveMode) = Unit
     fun tabs(): List<DriveTab>
     fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?>
+    /** Complete with [SensitiveEditorRefusal] if a live editor no longer allows safe typing. */
     fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean>
     fun holdRequest(
         step: PreparedBrowserStep,
@@ -105,6 +117,8 @@ interface DriveBrowser {
     ): CompletionStage<RequestApprovalLease?> = CompletableFuture.completedFuture(network as? RequestApprovalLease)
     fun cancelInput()
 }
+
+class SensitiveEditorRefusal : RuntimeException()
 
 /** Arms the host's request rules around a prepared browser step. */
 fun interface DriveGuard {
@@ -119,6 +133,8 @@ interface GuardLease {
 
 sealed interface StepPermission {
     data object Allow : StepPermission
+    /** No owner prompt is needed, but only the screened, held request may be sent. */
+    data class AllowRequest(val expectedWrite: RequestEndpoint) : StepPermission
     data object Block : StepPermission
     data class Ask(
         val sessionKey: String? = null,
@@ -195,3 +211,28 @@ data class DriveState(
 )
 
 internal fun URI.driveOrigin(): String = URI(scheme, null, host, port, null, null, null).toASCIIString()
+
+/** Guard and rule inputs retain the URI. Only an origin cleared for display may enter native output. */
+internal fun URI.screenedDriveOrigin(visible: Boolean = true): String? =
+    if (visible) driveOrigin().takeUnless(String::containsCardNumber) else null
+
+// Match the page map's card screening without changing the original display text.
+private val invisibleMarks = Regex("[\\p{Cf}\\p{Cc}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u2800\u3164\ufe00-\ufe0f\uffa0]")
+private val spaces = Regex("\\p{Z}+")
+private val groupingDash = Regex("[\\p{Pd}\u2053\u207B\u208B\u2212]")
+private val numericGlyph = Regex("\\p{N}")
+private val decimalDigits = Regex("\\p{Nd}+")
+private val cardNumber = Regex("(?<![0-9])(?:[0-9][ -]*){12,18}[0-9](?![0-9])")
+
+internal fun String.containsCardNumber(): Boolean {
+    val text = take(8192).replace('\t', ' ').replace('\r', ' ').replace('\n', ' ')
+        .replace(invisibleMarks, "").replace(spaces, " ").replace(groupingDash, "-")
+    val folded = numericGlyph.replace(text) { glyph ->
+        val normalized = Normalizer.normalize(glyph.value, Normalizer.Form.NFKC)
+        // Use one ASCII digit for each Unicode decimal, including supplementary glyphs.
+        if (decimalDigits.matches(normalized)) {
+            "0".repeat(Character.codePointCount(normalized, 0, normalized.length))
+        } else "\u0000"
+    }
+    return cardNumber.containsMatchIn(folded)
+}

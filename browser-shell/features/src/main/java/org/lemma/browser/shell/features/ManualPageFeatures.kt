@@ -6,7 +6,7 @@ import org.mozilla.geckoview.WebResponse
 
 /** Features for the owner's current manual page. The isolated lookup runtime never installs them. */
 internal class ManualPageFeatures(activity: Activity, privateMode: Boolean, selected: () -> Boolean) {
-    private val owner = OwnerInteraction {
+    private val owner = OwnerInteraction(secureDialogs = privateMode) {
         selected() && !activity.isFinishing && !activity.isInPictureInPictureMode && activity.hasWindowFocus()
     }
     val media = if (privateMode) null else BrowserMedia(activity.applicationContext)

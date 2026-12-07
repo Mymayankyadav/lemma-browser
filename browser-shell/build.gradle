@@ -7,7 +7,24 @@ plugins {
 android {
     namespace 'org.lemma.browser.shell'
     compileSdk 36
-    defaultConfig { minSdk 26 }
+    defaultConfig {
+        minSdk 26
+        javaCompileOptions {
+            annotationProcessorOptions {
+                arguments += ['room.schemaLocation': file('history/schemas').absolutePath]
+            }
+        }
+    }
+    sourceSets {
+        main {
+            ['history', 'features', 'autofill', 'ask'].each { feature ->
+                java.srcDir "${feature}/src/main/java"
+                res.srcDir "${feature}/src/main/res"
+            }
+            java.srcDir rootProject.file('memory-signals/src/main/java')
+            res.srcDir rootProject.file('memory-signals/src/main/res')
+        }
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
@@ -21,5 +38,10 @@ kotlin {
 
 dependencies {
     implementation project(':browser-core')
+    // The public history database and isolated DAO instrumentation expose Room types.
+    api 'androidx.room:room-runtime:2.7.2'
+    annotationProcessor 'androidx.room:room-compiler:2.7.2'
+    // browser-core packages this engine; shell delegates only need its public API to compile.
+    compileOnly 'org.mozilla.geckoview:geckoview:145.0.20251124145406'
     testImplementation 'junit:junit:4.13.2'
 }

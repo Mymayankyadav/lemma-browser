@@ -36,7 +36,9 @@ internal object MemorySignals {
         for (visit in history) {
             if (visit.visitedAt !in (now - weekMillis)..now) continue
             val uri = runCatching { URI(visit.address) }.getOrNull() ?: continue
-            if (uri.scheme !in setOf("http", "https") || uri.rawUserInfo != null) continue
+            if ((!uri.scheme.equals("http", ignoreCase = true) && !uri.scheme.equals("https", ignoreCase = true)) ||
+                uri.rawUserInfo != null
+            ) continue
             val host = uri.host?.lowercase(Locale.ROOT)?.removePrefix("www.") ?: continue
             sites[host]?.let { (site, category) -> observe(category, "Often visit $site") }
             if ((host in searchHosts && uri.path == "/search") || (host == "duckduckgo.com" && uri.path in setOf("", "/"))) {
@@ -45,7 +47,9 @@ internal object MemorySignals {
                     observe(MemoryCategory.LEARNING, "Repeatedly search for $it")
                 }
             }
-            if (host in videoHosts) videoSignal(uri, visit.title)?.let { (category, text) -> observe(category, text) }
+            if (host in videoHosts) videoSignal(host, uri.path.orEmpty(), visit.title)?.let { (category, text) ->
+                observe(category, text)
+            }
         }
         return signals.flatMap { (category, counts) ->
             counts.entries.filter { it.value >= 2 }
@@ -54,21 +58,22 @@ internal object MemorySignals {
         }.sortedWith(compareBy<BrowsingMemory> { it.category }.thenBy { it.text })
     }
 
-    private fun videoSignal(uri: URI, pageTitle: String): Pair<MemoryCategory, String>? {
-        val title = signalText(pageTitle.removeSuffix(" - YouTube"))
-        val path = uri.path.orEmpty()
-        val channel = path.startsWith("/@") || path.startsWith("/channel/") || path.startsWith("/c/")
+    private fun videoSignal(host: String, path: String, pageTitle: String): Pair<MemoryCategory, String>? {
+        val title = signalText(pageTitle.replace(videoBranding, ""))
+        val channel = channelPaths.any(path::startsWith)
+        val musicSite = host == "music.youtube.com"
         if (channel) {
             if (title == null) return null
             val topic = title.endsWith(" - Topic", ignoreCase = true)
             val display = if (topic) title.dropLast(8).trim() else title
             if (display.isBlank() || display.equals("YouTube", true)) return null
-            return (if (topic) MemoryCategory.MUSIC else MemoryCategory.HOBBIES) to "Often watch $display"
+            return if (topic || musicSite) MemoryCategory.MUSIC to "Often listen to $display"
+                else MemoryCategory.HOBBIES to "Often watch $display"
         }
         if (title == null || title.equals("YouTube", true) ||
-            !(path == "/watch" || path.startsWith("/shorts/") || uri.host == "youtu.be")
+            !(path == "/watch" || path.startsWith("/shorts/") || host == "youtu.be")
         ) return null
-        val musicVideo = musicTitle.containsMatchIn(title) || uri.host == "music.youtube.com"
+        val musicVideo = musicSite || musicTitle.containsMatchIn(title)
         if (musicVideo) {
             val artist = signalText(title.substringBefore(" - ")) ?: return null
             return MemoryCategory.MUSIC to "Often listen to $artist"
@@ -94,7 +99,9 @@ internal object MemorySignals {
         .joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
 
     private val spaces = Regex("\\s+")
+    private val videoBranding = Regex(" - YouTube(?: Music)?$", RegexOption.IGNORE_CASE)
     private val musicTitle = Regex("official (music )?(video|audio)|lyrics video", RegexOption.IGNORE_CASE)
+    private val channelPaths = listOf("/@", "/channel/", "/c/", "/user/")
     private val videoHosts = setOf("youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be")
     private val searchHosts = setOf("google.com", "google.co.in", "google.co.uk", "bing.com")
     private val sites = mapOf(

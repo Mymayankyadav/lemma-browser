@@ -46,7 +46,7 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
         }
         device.ui { checkNotNull(browser.view.session).loadUri(page.resolve("continuation/5937").toString()) }
         await { device.ui(browser::needsOwnerAfterSecureFill) }
-        check(device.ui { browser.tabs().single().title } == "Private page")
+        check(device.ui { browser.tabs().single().title.isEmpty() })
         check(runCatching { device.ui { browser.read() }.get(4, TimeUnit.SECONDS) }.isFailure)
     }
 
