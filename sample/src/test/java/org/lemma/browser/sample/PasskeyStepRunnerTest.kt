@@ -293,6 +293,62 @@ class PasskeyStepRunnerTest {
         assertEquals(StepOutcome.APPLIED, outcome(result))
     }
 
+    @Test fun aSignedNativePostUsesTheScreenedHeldSourceAfterThePageMapRetires() {
+        val fixture = Fixture(held = true).apply { useNativePost() }
+        val result = fixture.run()
+        fixture.approve()
+        fixture.completeSigning()
+        fixture.bindReleaseScreening()
+        assertEquals(listOf("sign", "arm", "bind", "verify", "native"), fixture.events)
+
+        fixture.startSourceNavigation(URI(fixture.destination.toASCIIString() + "#confirm"))
+        assertTrue(fixture.submit(fixture.plannedBody, PREVIEW_CROP).get(1, TimeUnit.SECONDS))
+        assertFalse(fixture.releaseWasAuthorized())
+        assertTrue(fixture.recordPreAuditScreening())
+        assertNull(fixture.authorizeRelease(requestId = "foreign-request"))
+        assertNotNull(fixture.authorizeRelease())
+        assertNull(fixture.authorizeRelease())
+        fixture.receipt.complete(true)
+        fixture.checked.complete(true)
+
+        assertEquals(StepOutcome.APPLIED, outcome(result))
+        assertNull(fixture.audit.single().origin)
+        assertEquals(fixture.frames.single().digest, fixture.audit.single().approval?.frameSha256)
+    }
+
+    @Test fun pendingNativePostCannotRestoreUnprovedOrWithdrawnSourceOrChangeTheSignedBody() {
+        for (change in listOf("different navigation query", "second navigation", "source hidden before navigation",
+            "source hidden in preview", "body changed", "source hidden before audit", "source hidden after audit")
+        ) {
+            val fixture = Fixture(held = true).apply { useNativePost() }
+            val result = fixture.run()
+            fixture.approve()
+            fixture.completeSigning()
+            fixture.bindReleaseScreening()
+
+            fixture.sourceVisible = change != "source hidden before navigation"
+            val navigation = if (change == "different navigation query") URI(fixture.destination.toASCIIString() + "&other=yes")
+                else fixture.destination
+            fixture.startSourceNavigation(navigation)
+            if (change == "second navigation") fixture.startSourceNavigation(fixture.destination.resolve("/other"))
+            fixture.sourceVisible = change != "source hidden in preview"
+            val fields = if (change == "body changed") {
+                fixture.plannedBody.map { it.copy(value = "Changed fixture") }
+            } else fixture.plannedBody
+            val screened = change in setOf("source hidden before audit", "source hidden after audit")
+            assertEquals(change, screened, fixture.submit(fields, PREVIEW_CROP).get(1, TimeUnit.SECONDS))
+            if (screened) {
+                assertTrue(fixture.recordPreAuditScreening(sourceVisible = change != "source hidden before audit"))
+                // An earlier withdrawal wins even if the final screening reports public.
+                assertNull(fixture.authorizeRelease(sourceVisible = change == "source hidden before audit"))
+                fixture.receipt.complete(false)
+            }
+            assertFalse(change, fixture.releaseWasAuthorized())
+            assertEquals(change, StepOutcome.BLOCKED, outcome(result))
+            assertNull(fixture.audit.single().origin)
+        }
+    }
+
     @Test fun heldRequestRejectsRawMaskedValueAndBodyChangesBeforeRelease() {
         val mutations = listOf<(List<RequestField>) -> List<RequestField>>(
             { it.map { field -> if (field.name == "value") field.copy(value = "\"fixture-private-changed\"") else field } },
@@ -508,6 +564,7 @@ class PasskeyStepRunnerTest {
         var available = true
         var screened = true
         var sourceVisible = true
+        private var sourceMapAvailable = true
         var preset = Preset.STANDARD
         var enrolledKey: PublicKey? = key.public
         var onState: (DriveState) -> Unit = {}
@@ -596,6 +653,18 @@ class PasskeyStepRunnerTest {
         fun submit(fields: List<RequestField> = body, cropProof: String? = null, destination: URI = this.destination) =
             lease.hold("t1", plannedMethod, destination, fields, sourceVisible = sourceVisible, cropProof = cropProof).toCompletableFuture()
 
+        fun useNativePost() {
+            target = target.copy(destination = destination, formMethod = "post")
+            plannedBody = listOf(RequestField("visibility", "private"), RequestField("label", "Synthetic fixture"))
+        }
+
+        fun startSourceNavigation(url: URI) {
+            PasskeyReleaseFixture.sourceNavigationStarted(lease, url.toASCIIString(), origin.value.takeIf {
+                sourceMapAvailable && sourceVisible
+            })
+            sourceMapAvailable = false
+        }
+
         fun bindReleaseScreening() {
             assertTrue(lease.bindPreviewCrop(PREVIEW_CROP))
             assertTrue(PasskeyReleaseFixture.bind(lease, HELD_REQUEST_ID))
@@ -619,6 +688,9 @@ class PasskeyStepRunnerTest {
             sourceVisible: Boolean = this.sourceVisible,
         ) = PasskeyReleaseFixture.authorize(lease, requestId, sourceVisible, cropProof)
 
+        fun recordPreAuditScreening(sourceVisible: Boolean = this.sourceVisible) =
+            PasskeyReleaseFixture.recordPreAuditScreening(lease, HELD_REQUEST_ID, sourceVisible, PREVIEW_CROP)
+
         fun releaseWasAuthorized() = PasskeyReleaseFixture.wasAuthorized(lease)
 
         fun hasVisibleSource() = PasskeyReleaseFixture.hasVisibleSource(lease)
@@ -633,7 +705,7 @@ class PasskeyStepRunnerTest {
             CompletableFuture.completedFuture(object : PreparedBrowserStep {
                 override val context get() = StepContext(step, "t1", page, target.destination, target)
                 override fun screenPresentation() = CompletableFuture.completedFuture(screened)
-                override val auditOrigin get() = origin.value.takeIf { sourceVisible }
+                override val auditOrigin get() = origin.value.takeIf { sourceVisible && sourceMapAvailable }
                 override fun screenAuditOrigin() = CompletableFuture.completedFuture(auditOrigin)
             })
 

@@ -829,12 +829,11 @@ class StepRunner(
         prepared: PreparedBrowserStep,
         held: HeldRequest,
         commitment: ApprovalRequestCommitment? = null,
-        sourceVisible: Boolean = held.sourceVisible,
+        sourceOrigin: String? = heldSourceOrigin(prepared, held.sourceVisible),
         capturedScriptWrite: Boolean = false,
         screenedGetAddress: URI? = null,
     ): StepContext {
         val context = prepared.context
-        val sourceOrigin = heldSourceOrigin(prepared, sourceVisible)
         val displayAddress = screenedGetAddress ?: heldDisplayAddress(context, held.displayAddress, sourceOrigin)
         return context.copy(destination = held.destination, displaySourceOrigin = sourceOrigin,
             displayDestinationOrigin = displayAddress?.screenedDriveOrigin(), target = context.target?.copy(
@@ -882,7 +881,8 @@ class StepRunner(
         fun current(): StepPermission.Passkey? {
             if (!ownsRelease() || currentPasskey(batch, prepared.context, attempt.offered) == null) return null
             val commitment = lease.approvalCommitment(held) ?: return null
-            val screened = heldContext(prepared, held, commitment, sourceVisible = lease.hasVisibleSource())
+            val source = heldSourceOrigin(prepared, lease.hasVisibleSource()) ?: lease.screenedPendingPostSource(held)
+            val screened = heldContext(prepared, held, commitment, sourceOrigin = source)
             return currentPasskey(batch, screened, attempt.offered)
                 ?.takeIf { ownsRelease() }
         }

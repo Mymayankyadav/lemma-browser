@@ -1040,6 +1040,9 @@ class GeckoDriveBrowser(
         }
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
+                stagedRequest?.takeIf { it.step.source === tab }?.let { request ->
+                    request.lease.sourceNavigationStarted(url, request.step.auditOrigin.takeIf { agentLoad === session })
+                }
                 if (tab.id == activeId) seatEpoch++
                 tab.navigation++
                 tab.loading = true

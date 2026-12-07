@@ -86,6 +86,7 @@ class RequestApprovalLease(
     private var request: HeldRequest? = null
     private var approvalBinder: ApprovalRequestCommitment.Binder? = null
     private var releaseHidesSource = false
+    private var pendingPostSource: String? = null
     private var previewCrop: String? = null
     private var releaseRequestId: String? = null
     private var pendingRelease: PendingRelease? = null
@@ -107,6 +108,27 @@ class RequestApprovalLease(
     internal fun hasPendingPreview(): Boolean = synchronized(lock) {
         val held = request
         !retired && previewCrop != null && held != null && !held.containsCredentials && !held.decision.isDone
+    }
+
+    /** Gecko retires the page map when the native form's top-level load starts. */
+    internal fun sourceNavigationStarted(url: String, visibleOrigin: String?) = synchronized(lock) {
+        val expected = endpoint
+        pendingPostSource = visibleOrigin?.takeIf { source ->
+            begun && !retired && approvalBinder != null && previewCrop != null &&
+                expected?.method == "POST" && context.target?.formMethod.equals("post", ignoreCase = true) &&
+                expected.uri.toASCIIString() == url.substringBefore('#') &&
+                source == context.displaySourceOrigin && source == context.target?.displaySourceOrigin &&
+                source == context.page.screenedDriveOrigin() && source == expected.uri.screenedDriveOrigin()
+        }
+    }
+
+    /** Only the screened, signed hold can confirm the original source once that map is gone. */
+    internal fun screenedPendingPostSource(candidate: HeldRequest): String? = synchronized(lock) {
+        pendingPostSource?.takeIf {
+            requiresReleaseGrant() && matchesRequest(candidate) && candidate.approvalCommitment != null &&
+                candidate.method == "POST" && candidate.destination.toASCIIString() == endpoint?.uri?.toASCIIString() &&
+                candidate.sourceVisible && !releaseHidesSource && (!candidate.decision.isDone || pendingRelease != null)
+        }
     }
 
     /** A top-level GET can retire the page map while the original link's channel is still held. */

@@ -9,6 +9,12 @@ object PasskeyReleaseFixture {
 
     fun bind(lease: RequestApprovalLease, requestId: String) = lease.bindReleaseScreening(requestId)
 
+    fun sourceNavigationStarted(lease: RequestApprovalLease, url: String, visibleOrigin: String?) =
+        lease.sourceNavigationStarted(url, visibleOrigin)
+
+    fun recordPreAuditScreening(lease: RequestApprovalLease, requestId: String, sourceVisible: Boolean, cropProof: String) =
+        lease.recordPreAuditScreening(requestId, sourceVisible, cropProof)
+
     fun authorize(lease: RequestApprovalLease, requestId: String, sourceVisible: Boolean, cropProof: String): Grant? =
         lease.authorizeScreenedRelease(requestId, sourceVisible, cropProof)?.let { Grant(it.expiresAtMs, it.remainingMs) }
 
