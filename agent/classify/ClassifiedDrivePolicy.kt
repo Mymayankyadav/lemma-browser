@@ -28,6 +28,16 @@ class ClassifiedDrivePolicy(
         val action = classifier.classify(context)
         action.restriction()?.let { return it }
         val target = context.target
+        if (context.capturedScriptWrite) {
+            val destination = context.destination ?: return StepPermission.Block
+            val captured = target ?: return StepPermission.Block
+            if (action != ClassifiedAction.CART || !classifier.isCartEndpoint(destination) ||
+                captured.destination != destination || captured.formMethod != null ||
+                captured.requestMethod !in setOf("POST", "PUT", "PATCH") || context.page.ruleOrigin() != destination.ruleOrigin()
+            ) return StepPermission.Block
+            return askForCart(context, captureLiveWrite = true)
+        }
+        var discoverCart = false
         if (context.step.kind == StepKind.CLICK && target != null && target.formMethod == null &&
             target.requestMethod == null && target.destination == null && context.destination == null
         ) {
@@ -41,8 +51,9 @@ class ClassifiedDrivePolicy(
                     askForCart(context, endpoint)
                 } else StepPermission.Block
             }
+            discoverCart = true
         }
-        return if (action == ClassifiedAction.CART) askForCart(context) else base.evaluate(context)
+        return if (action == ClassifiedAction.CART) askForCart(context, captureLiveWrite = discoverCart) else base.evaluate(context)
     }
 
     private fun ClassifiedAction.restriction(): StepPermission? = handoff() ?: when (this) {
@@ -53,7 +64,9 @@ class ClassifiedDrivePolicy(
         else -> null
     }
 
-    private fun askForCart(context: StepContext, plannedEndpoint: RequestEndpoint? = null): StepPermission {
+    private fun askForCart(
+        context: StepContext, plannedEndpoint: RequestEndpoint? = null, captureLiveWrite: Boolean = false,
+    ): StepPermission {
         val target = context.target
         if (context.step.kind != StepKind.CLICK || target?.previewComplete != true) return StepPermission.Block
         val capturedMethod = target.requestMethod
@@ -82,6 +95,7 @@ class ClassifiedDrivePolicy(
                 Decision.ASK_EVERY_TIME, Decision.SESSION_ONLY, Decision.ALLOW -> Unit
             }
         }
-        return StepPermission.Ask(awaitRequest = target.formMethod != null || expected != null, expectedWrite = expected)
+        return StepPermission.Ask(awaitRequest = target.formMethod != null || expected != null || captureLiveWrite,
+            expectedWrite = expected.takeUnless { captureLiveWrite }, captureLiveWrite = captureLiveWrite)
     }
 }

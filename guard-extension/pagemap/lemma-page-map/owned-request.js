@@ -6,6 +6,7 @@ function installOwnedRequestHold(api) {
   const cancel = { cancel: true };
   const mask = '••••';
   const methods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+  const captureMethods = new Set(['POST', 'PUT', 'PATCH']);
   const holdTimeout = 140_000;
   const screenTimeout = 3_000;
   const receiptTimeout = 3_000;
@@ -157,7 +158,12 @@ function installOwnedRequestHold(api) {
       const screening = await screen(request, 'release');
       if (session.retiring) return;
       if (!screening || screening.cropProof !== request.cropProof || Date.now() >= screening.expiresAt || !stillHeld(request) ||
-          screening.masks.some(([name, value]) => name || value)) {
+          screening.masks.some(([name, value]) => name || value) || request.worker && !await ownsWorker(session, request.id)) {
+        close(session);
+        return;
+      }
+      if (session.retiring) return;
+      if (!stillHeld(request) || Date.now() >= screening.expiresAt) {
         close(session);
         return;
       }
@@ -211,7 +217,8 @@ function installOwnedRequestHold(api) {
     const port = api.runtime.connectNative('lemma.request_hold');
     return new Promise(arm => {
       const session = { tab, port, arm, page: sender.url, token: message.token,
-        source: new URL(sender.url).origin, request: null, pending: new Set(), expiresAt: Date.now() + holdTimeout };
+        source: new URL(sender.url).origin, controller: message.controller, request: null, pending: new Set(),
+        expiresAt: Date.now() + holdTimeout };
       sessions.set(tab, session);
       session.timer = setTimeout(() => close(session), holdTimeout);
       port.onDisconnect.addListener(() => close(session, false));
@@ -227,6 +234,9 @@ function installOwnedRequestHold(api) {
           session.endpoint = new URL(reply.endpoint);
           session.method = reply.method;
           session.form = reply.form === true;
+          session.captureLiveWrite = !session.form && reply.captureLiveWrite === true;
+          session.worker = session.captureLiveWrite && reply.worker === true &&
+            originOf(session.controller) === session.source;
           arm(true);
         } else if (reply?.type === 'dispatch' && session.endpoint && !session.dispatchedAt) {
           session.dispatchedAt = Date.now();
@@ -252,7 +262,7 @@ function installOwnedRequestHold(api) {
     });
   });
 
-  function bodyFields(body, nativeForm) {
+  function bodyPreview(body, nativeForm, allowText) {
     if (!body || body.error) return null;
     if (body.formData) {
       // Gecko decodes canonical HTML form serialization. Its parsed formData is
@@ -263,10 +273,9 @@ function installOwnedRequestHold(api) {
         if (!Array.isArray(values) || values.some(value => typeof value !== 'string') || fields.length + values.length > 40) return null;
         for (const value of values) fields.push([name, value, 'form']);
       }
-      return fields;
+      return { 'application/x-www-form-urlencoded': fields };
     }
     if (!Array.isArray(body.raw) || body.raw.some(part => part.truncated || part.file)) return null;
-    if (body.raw.length === 0) return [];
     const buffers = body.raw.map(part => part.bytes);
     const length = buffers.reduce((bytes, part) => bytes + (part?.byteLength ?? 0), 0);
     if (length > 32_768 || buffers.some(part => !(part instanceof ArrayBuffer))) return null;
@@ -276,47 +285,75 @@ function installOwnedRequestHold(api) {
       bytes.set(new Uint8Array(part), offset);
       offset += part.byteLength;
     }
-    try {
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-      if (!text) return [];
-      const payload = JSON.parse(text);
-      // Canonical flat JSON provides unambiguous fields and excludes duplicate keys.
-      if (!payload || Array.isArray(payload) || typeof payload !== 'object' || JSON.stringify(payload) !== text) return null;
-      const fields = Object.entries(payload);
-      if (fields.length > 40 || fields.some(([, value]) => value !== null && !['string', 'number', 'boolean'].includes(typeof value))) return null;
-      return fields.map(([name, value]) => [name, JSON.stringify(value), value === null ? 'null' : typeof value]);
-    } catch {
-      return null;
+    let text;
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return null; }
+    const previews = {};
+    if (allowText && text.length <= 512) previews['text/plain'] = [['Request body', text, 'form']];
+    if (!text) previews['application/json'] = [];
+    else {
+      try {
+        const payload = JSON.parse(text);
+        // Canonical flat JSON provides unambiguous fields and excludes duplicate keys.
+        if (payload && !Array.isArray(payload) && typeof payload === 'object' && JSON.stringify(payload) === text) {
+          const entries = Object.entries(payload);
+          if (entries.length <= 40 && entries.every(([, value]) => value === null || ['string', 'number', 'boolean'].includes(typeof value))) {
+            previews['application/json'] = entries.map(([name, value]) => [name, JSON.stringify(value), value === null ? 'null' : typeof value]);
+          }
+        }
+      } catch { /* A supported text body can still be previewed under its declared encoding. */ }
     }
+    for (const [encoding, fields] of Object.entries(previews)) {
+      if (fields.some(([name, value]) => name.length > 160 || value.length > 512)) delete previews[encoding];
+    }
+    return Object.keys(previews).length ? previews : null;
+  }
+
+  function originOf(address) {
+    try { return new URL(address).origin; } catch { return null; }
+  }
+
+  async function ownsWorker(session, id) {
+    try {
+      return session.worker && (await api.lemmaWorkerRequest.prove(id, session.tab, session.page, session.controller)) === true;
+    } catch { return false; }
   }
 
   function before(details) {
     const pending = candidates.get(details.requestId);
     if (pending) return beforeFollowUp(pending, details);
     const session = sessions.get(details.tabId);
-    if (!session) {
-      if (details.tabId >= 0) return undefined;
-      const source = details.originUrl ?? details.documentUrl;
-      return source && [...sessions.values()].some(active => new URL(source).origin === active.source) ? cancel : undefined;
-    }
-    if (!session.dispatchedAt || session.request || session.pending.size >= 8 || details.frameId !== 0 ||
+    if (session) return capture(session, details, false);
+    if (details.tabId !== -1) return undefined;
+    const source = originOf(details.originUrl ?? details.documentUrl);
+    const possibleOwners = [...sessions.values()].filter(active => active.source === source);
+    if (!possibleOwners.length) return undefined;
+    const [owner] = possibleOwners;
+    if (possibleOwners.length !== 1 || !owner.dispatchedAt || !owner.worker || details.type !== 'xmlhttprequest' ||
+        !captureMethods.has(details.method) || ![-1, 0].includes(details.frameId)) return cancel;
+    const afterClick = owner.clickTime !== undefined;
+    return ownsWorker(owner, details.requestId).then(owned => owned ? capture(owner, details, true, afterClick) : cancel);
+  }
+
+  function capture(session, details, worker, afterClick = session.clickTime !== undefined) {
+    if (sessions.get(session.tab) !== session || !session.dispatchedAt || session.request || session.pending.size >= 8 ||
+        !worker && details.frameId !== 0 || candidates.has(details.requestId) ||
         !Number.isFinite(details.timeStamp) || details.timeStamp < session.dispatchedAt ||
-        session.clickTime !== undefined && details.timeStamp < session.clickTime ||
-        !['main_frame', 'xmlhttprequest'].includes(details.type)) return cancel;
+        session.clickTime !== undefined && (details.timeStamp < session.clickTime ||
+          details.timeStamp === session.clickTime && !afterClick)) return cancel;
     const url = new URL(details.url);
-    const source = details.originUrl ?? details.documentUrl;
-    if (!source || new URL(source).origin !== session.source || url.origin !== session.endpoint.origin) return cancel;
+    if (originOf(details.originUrl ?? details.documentUrl) !== session.source || url.origin !== session.endpoint.origin ||
+        url.username || url.password || url.hash) return cancel;
     const method = details.method;
-    if (method !== session.method || url.pathname !== session.endpoint.pathname ||
+    if (session.captureLiveWrite) {
+      if (!captureMethods.has(method) || !['xmlhttprequest', 'beacon'].includes(details.type)) return cancel;
+    } else if (method !== session.method || url.pathname !== session.endpoint.pathname ||
         method !== 'GET' && url.search !== session.endpoint.search ||
         (session.form ? details.type !== 'main_frame' : !methods.has(method) || details.type !== 'xmlhttprequest')) return cancel;
 
-    const fields = method === 'GET' ? [] : bodyFields(details.requestBody, session.form);
-    if (!fields || fields.some(([name, value]) => name.length > 160 || value.length > 512)) return cancel;
-    const encoding = method === 'GET' ? null : details.requestBody.formData
-      ? 'application/x-www-form-urlencoded' : 'application/json';
-    const request = { id: details.requestId, session, url: details.url, method, fields, encoding,
-      time: details.timeStamp, afterClick: session.clickTime !== undefined, released: false };
+    const previews = method === 'GET' ? null : bodyPreview(details.requestBody, session.form, session.captureLiveWrite);
+    if (method !== 'GET' && !previews) return cancel;
+    const request = { id: details.requestId, session, url: details.url, method, previews, worker,
+      tab: details.tabId, frame: details.frameId, time: details.timeStamp, afterClick, released: false };
     session.pending.add(request);
     candidates.set(request.id, request);
     return undefined;
@@ -324,7 +361,7 @@ function installOwnedRequestHold(api) {
 
   function isOriginal(request, details) {
     return request.released && !request.followUp && request.url === details.url && request.method === details.method &&
-      request.session.tab === details.tabId && details.frameId === 0;
+      request.tab === details.tabId && request.frame === details.frameId;
   }
 
   function hasHttpResponse(details) {
@@ -376,7 +413,7 @@ function installOwnedRequestHold(api) {
 
   function beforeFollowUp(request, details) {
     const hop = request.expectedHop;
-    if (!hop || request.retired || !request.originalDelivered || details.tabId !== request.session.tab || details.frameId !== 0 ||
+    if (!hop || request.retired || !request.originalDelivered || details.tabId !== request.tab || details.frameId !== request.frame ||
         details.url !== hop.url || !['GET', 'HEAD'].includes(details.method)) return cancel;
     request.expectedHop = null;
     return new Promise(decide => {
@@ -397,11 +434,14 @@ function installOwnedRequestHold(api) {
       followUp.headersSeen = true;
       return undefined;
     }
-    if (request.decide || request.url !== details.url || request.method !== details.method) return cancel;
-    if (request.encoding) {
+    if (request.decide || request.url !== details.url || request.method !== details.method ||
+        request.tab !== details.tabId || request.frame !== details.frameId) return cancel;
+    if (request.previews) {
       const values = details.requestHeaders?.filter(header => header.name.toLowerCase() === 'content-type') ?? [];
-      if (values.length !== 1 || values[0].value?.split(';')[0].trim().toLowerCase() !== request.encoding) return cancel;
-    }
+      const encoding = values.length === 1 ? values[0].value?.split(';')[0].trim().toLowerCase() : null;
+      if (!Object.hasOwn(request.previews, encoding)) return cancel;
+      request.fields = request.previews[encoding];
+    } else request.fields = [];
     return new Promise(decide => {
       request.decide = decide;
       matchClick(request);

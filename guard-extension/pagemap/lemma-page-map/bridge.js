@@ -175,7 +175,9 @@ function connectLemmaPage() {
           Boolean(lemmaPageMap.currentTarget(target.ref, target.snapshot)) && ownsRequestHold(hold) && Boolean(requestSecrets());
         if (data) {
           hold.timer = setTimeout(() => forgetRequestHold(hold), requestHoldTimeout);
-          data = await browser.runtime.sendMessage({ type: 'lemma-hold-request', token: hold.token, page: hold.page });
+          hold.controller = navigator.serviceWorker?.controller?.scriptURL;
+          data = await browser.runtime.sendMessage({ type: 'lemma-hold-request', token: hold.token, page: hold.page,
+            controller: hold.controller });
           data = data === true && ownsRequestHold(hold);
         }
         if (!data) forgetRequestHold(hold);

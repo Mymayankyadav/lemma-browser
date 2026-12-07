@@ -8,8 +8,10 @@ const source = await readFile(new URL('../../guard-extension/pagemap/lemma-page-
 const page = 'http://127.0.0.1:8765/bf2-approval.html';
 const token = '11111111-1111-4111-8111-111111111111';
 const cropProof = '111-222-333-444';
+const workerScript = new URL('/worker.js', page).href;
 
-function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, false]), sourceVisible: true })) {
+function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, false]), sourceVisible: true }),
+  proveWorker = async () => false) {
   let now = 10_000;
   const events = {};
   const event = name => ({ addListener(callback) { events[name] = callback; } });
@@ -30,6 +32,7 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
   };
   const browser = {
     runtime: { onMessage: event('arm'), connectNative: () => port },
+    lemmaWorkerRequest: { prove: proveWorker },
     tabs: { async sendMessage(tabId, message, options) {
       assert.equal(tabId, 17);
       assert.deepEqual(options, { frameId: 0 });
@@ -58,10 +61,11 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
     requestHeaders: [{ name: 'Content-Type', value: 'application/json' }],
     requestBody: { raw: [{ bytes: new TextEncoder().encode('{"item":"lab=book","quantity":2}').buffer }] },
     ...overrides });
-  async function arm(method = 'POST', endpoint = 'http://127.0.0.1:8765/bf2-approval/allow', form = false) {
-    const active = events.arm({ type: 'lemma-hold-request', page, token }, { url: page, frameId: 0, tab: { id: 17 } });
+  async function arm(method = 'POST', endpoint = 'http://127.0.0.1:8765/bf2-approval/allow', form = false, options = {}) {
+    const active = events.arm({ type: 'lemma-hold-request', page, token, controller: options.worker ? workerScript : undefined },
+      { url: page, frameId: 0, tab: { id: 17 } });
     assert.deepEqual(sent.shift(), { type: 'bind', token, page, tab: 17 });
-    events.reply({ type: 'bound', method, endpoint, form });
+    events.reply({ type: 'bound', method, endpoint, form, ...options });
     assert.equal(await active, true);
   }
   function dispatch() {
@@ -87,6 +91,108 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
   }
   return { request, arm, dispatch, click, preview, advance, events, sent, port, screeningMessages, releaseReports, cleared };
 }
+
+test('discovered fetch and beacon writes are screened and decided on the captured channel', async t => {
+  for (const type of ['xmlhttprequest', 'beacon']) {
+    const { request, arm, dispatch, click, preview, advance, events, sent } = fixture(t);
+    await arm(null, page, false, { captureLiveWrite: true });
+    dispatch();
+    const details = request({ type, url: new URL('/cart/add?variant=one', page).href,
+      requestHeaders: [{ name: 'Content-Type', value: 'text/plain;charset=UTF-8' }],
+      requestBody: { raw: [{ bytes: new TextEncoder().encode('Synthetic cart update').buffer }] } });
+    assert.deepEqual(events.before({ ...details, method: 'DELETE', requestId: 'delete' }), { cancel: true });
+    assert.deepEqual(events.before({ ...details, url: 'https://other.invalid/cart/add', requestId: 'other-site' }), { cancel: true });
+    assert.equal(events.before({ ...details, requestId: 'before-click' }), undefined);
+    const early = events.headers({ ...details, requestId: 'before-click' });
+    advance();
+    click();
+    assert.deepEqual(await early, { cancel: true });
+    details.timeStamp = advance();
+    assert.equal(events.before(details), undefined);
+    const held = events.headers(details);
+    const offer = await preview();
+    assert.deepEqual(offer, { type: 'held', requestId: details.requestId, url: details.url, method: 'POST',
+      fields: [['Request body', 'Synthetic cart update', 'form']], sourceVisible: true, cropProof });
+    assert.deepEqual(events.before({ ...details, requestId: 'later' }), { cancel: true });
+    events.reply({ type: 'decision', requestId: 'later', allow: true });
+    assert.deepEqual(sent, []);
+    events.reply({ type: 'decision', requestId: details.requestId, allow: type === 'xmlhttprequest' });
+    assert.deepEqual(await held, { cancel: type === 'beacon' });
+  }
+});
+
+test('a no-tab service-worker write needs browser ownership proof before it can be held and released', async t => {
+  for (const retire of [false, true]) {
+    let proven = true;
+    const calls = [];
+    const { arm, request, dispatch, click, advance, events, preview } = fixture(t, undefined, async (...proof) => {
+      calls.push(proof);
+      return proven && proof[0] === 'worker-write';
+    });
+    await arm(null, page, false, { captureLiveWrite: true, worker: true });
+    dispatch();
+    click();
+    const details = request({ tabId: -1, frameId: -1, requestId: 'worker-write',
+      url: new URL('/cart/worker', page).href, timeStamp: advance() });
+    assert.deepEqual(await events.before({ ...details, requestId: 'other-partition' }), { cancel: true });
+    assert.equal(await events.before(details), undefined);
+    const held = events.headers(details);
+    assert.equal((await preview()).requestId, details.requestId);
+    assert.deepEqual(calls, [['other-partition', 17, page, workerScript], ['worker-write', 17, page, workerScript]]);
+    proven = !retire;
+    events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+    assert.deepEqual(await held, { cancel: retire });
+    assert.deepEqual(calls.at(-1), ['worker-write', 17, page, workerScript]);
+    events.response({ ...details, statusCode: 204 });
+    assert.deepEqual(await preview(), retire ? undefined : { type: 'delivered', requestId: details.requestId });
+  }
+});
+
+test('the privileged lookup requires the same Gecko channel principal, private context and active registration', async () => {
+  const script = await readFile(new URL('../../guard-extension/pagemap/lemma-page-map/worker-request-api.js', import.meta.url), 'utf8');
+  const privateContext = { geckoViewSessionContextId: 'drive-context', privateBrowsingId: 1 };
+  const principal = { originAttributes: privateContext, equals: other => other === principal };
+  const document = { documentURI: { spec: page }, documentPrincipal: principal, documentStoragePrincipal: principal };
+  const channel = { type: 'xmlhttprequest', channel: { loadFlags: 1 }, loadInfo: { triggeringPrincipal: principal } };
+  const registration = { unregistered: false, principal, activeWorker: { scriptSpec: workerScript } };
+  const scope = new URL('/', page).href;
+  const remoteTab = {};
+  const policy = {};
+  const extension = { policy, tabManager: { get(id) {
+    assert.equal(id, 17);
+    return { browser: { browsingContext: { currentWindowGlobal: document } } };
+  } } };
+  const background = { frameLoader: { remoteTab }, ownerGlobal: { ChannelWrapper: { getRegisteredChannel(...proof) {
+    assert.deepEqual(proof, [42, policy, remoteTab]);
+    return channel;
+  } } } };
+  const globals = {
+    ExtensionAPI: class { constructor() { this.extension = extension; } },
+    Cc: { '@mozilla.org/serviceworkers/manager;1': { getService: () => ({
+      getScopeForUrl: (origin, url) => origin === principal && url === page ? scope : null,
+      getRegistrationByPrincipal: (origin, candidate) => origin === principal && candidate === scope ? registration : null,
+    }) } },
+    Ci: { nsIChannel: { LOAD_BYPASS_SERVICE_WORKER: 1 } },
+  };
+  runInNewContext(script, globals);
+  const { prove } = new globals.lemmaWorkerRequest().getAPI({ xulBrowser: background }).lemmaWorkerRequest;
+  const check = () => prove('42', 17, page, workerScript);
+  assert.equal(await check(), true);
+  channel.loadInfo.triggeringPrincipal = { equals: () => false, originAttributes: privateContext };
+  assert.equal(await check(), false);
+  channel.loadInfo.triggeringPrincipal = principal;
+  channel.channel.loadFlags = 0;
+  assert.equal(await check(), false);
+  channel.channel.loadFlags = 1;
+  privateContext.geckoViewSessionContextId = '';
+  assert.equal(await check(), false);
+  privateContext.geckoViewSessionContextId = 'drive-context';
+  registration.activeWorker.scriptSpec = new URL('/unrelated-worker.js', page).href;
+  assert.equal(await check(), false);
+  registration.activeWorker.scriptSpec = workerScript;
+  document.documentURI.spec = new URL('/another-document', page).href;
+  assert.equal(await check(), false);
+});
 
 test('the owned listener passes assembled write fields to one approval and settles the same request', async t => {
   const { request, arm, dispatch, click, preview, advance, events, sent } = fixture(t);

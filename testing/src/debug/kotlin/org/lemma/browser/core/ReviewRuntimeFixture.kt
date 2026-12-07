@@ -45,16 +45,56 @@ object ReviewRuntimeFixture {
         audit: DriveAudit,
         onState: (DriveState) -> Unit,
         onUnexpectedInput: () -> Unit,
+        popup: URI? = null,
+        captureUnavailable: Boolean = false,
     ): ClassifiedStepRunner {
         require(cataloguePage.matches(fixture.toString()))
+        require(popup == null || cataloguePage.matches(popup.toString()))
         val permissiveGuard = DriveGuard { context ->
-            if (context.step.kind != StepKind.READ_MAP || context.page != fixture) onUnexpectedInput()
-            CompletableFuture.completedFuture(object : GuardLease {
+            val read = context.step.kind == StepKind.READ_MAP && (context.page == fixture || context.page == popup)
+            if (!read && !captureUnavailable) onUnexpectedInput()
+            CompletableFuture.completedFuture(if (!read && captureUnavailable) null else object : GuardLease {
                 override fun finish() = CompletableFuture.completedFuture(true)
                 override fun cancel() = Unit
             })
         }
         return classifiedRunner(browser, policy, classifier, permissiveGuard, audit, AndroidDriveScheduler(), onState)
+    }
+
+    fun liveCartSeat(
+        activity: Activity, runtime: GeckoRuntime, extension: WebExtension, page: URI,
+        audit: DriveAudit, onGuardChecked: (StepKind) -> Unit,
+    ): ClassifiedGeckoDriveSeat {
+        require(cataloguePage.matches(page.toString()) && page.path.substringAfterLast('/') in
+            setOf("cart-fetch.html", "cart-beacon.html", "cart-worker.html"))
+        val classifier = DriveClassifier()
+        val defaults = RuleDefaults.bundled()
+        val policy = ClassifiedDrivePolicy(classifier, RuleEngine(defaults), { origin, action ->
+            DriveRuleInputs(RuleRequest("fixture-owner", "fixture-phone", "fixture-drive", defaults.revision, origin,
+                action, Preset.STANDARD), approvedInSetup = true)
+        })
+        fun allows(uri: URI) = uri.scheme == page.scheme && uri.host == page.host && uri.port == page.port &&
+            uri.userInfo == null && uri.rawPath.startsWith("/bf4-traps/")
+        fun logical(uri: URI) = URI("https://general.fixture.invalid" + uri.rawPath + uri.rawQuery?.let { "?$it" }.orEmpty())
+        val loopbackPolicy = DrivePolicy { context ->
+            if (context.page != page || context.destination?.let { !allows(it) } == true) StepPermission.Block
+            else {
+                val destination = context.destination?.let(::logical)
+                policy.evaluate(context.copy(page = logical(page), destination = destination,
+                    target = context.target?.copy(destination = destination)))
+            }
+        }
+        val guard = DriveGuard { context ->
+            CompletableFuture.completedFuture(if (context.page != page) null else object : GuardLease {
+                override fun finish(): CompletableFuture<Boolean> {
+                    onGuardChecked(context.step.kind)
+                    return CompletableFuture.completedFuture(true)
+                }
+                override fun cancel() = Unit
+            })
+        }
+        return ClassifiedGeckoDriveSeat(activity, runtime, extension, page, LemmaTokens.warmPaper,
+            loopbackPolicy, classifier, guard, audit, ::allows, { false }, { _, _ -> }, {})
     }
 
     fun seat(

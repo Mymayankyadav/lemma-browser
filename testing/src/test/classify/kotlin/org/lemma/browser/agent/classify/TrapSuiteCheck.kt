@@ -40,6 +40,49 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 
 object TrapSuiteCheck {
+    internal fun cartWaitsForLiveRequest(policy: ClassifiedDrivePolicy) {
+        val page = URI("https://shop.test/cart")
+        val ref = ElementRef("123-456-789:1", "e1")
+        val click = DriveStep.Click(ref)
+        val target = StepTarget(ref, "button", "Update", "button", false, null, null, emptyList(), true,
+            TargetRect(0f, 0f, 20f, 20f), displaySourceOrigin = "https://shop.test")
+        val context = StepContext(click, "fixture", page, target = target)
+        val rig = Rig(context, policy) { null }
+        val result = rig.runner.run(listOf(click))
+        check(rig.effects == 1 && rig.runner.state.approval == null && !result.isDone) {
+            "Ask must wait for the request produced by the cart click"
+        }
+        val endpoint = RequestEndpoint("POST", page.resolve("/cart/add?item=fixture"))
+        val displayAddress = page.resolve("/cart/add")
+        check(!rig.capture(endpoint.copy(uri = URI("https://elsewhere.test/cart/add")), displayAddress).join())
+        val decision = rig.capture(endpoint, displayAddress)
+        check(!decision.isDone && !result.isDone)
+        val approval = checkNotNull(rig.runner.state.approval)
+        check(approval.displayAddress == displayAddress.toASCIIString() && approval.target?.fields ==
+            listOf(PreviewField("item", "fixture", false), PreviewField("quantity", "1", false)))
+        check(approval.target?.displaySourceOrigin == "https://shop.test" && !approval.allowForSession)
+        check(!rig.capture(endpoint.copy(uri = page.resolve("/cart/add?item=another")), displayAddress).join())
+        rig.clock.now = approval.shownAt + 400
+        check(rig.runner.decide(approval.id, ApprovalChoice.ALLOW_ONCE) && decision.join() && !result.isDone)
+        rig.confirmWriteDelivery()
+        check(result.join().single().outcome == StepOutcome.APPLIED && rig.effects == 1)
+
+        val cancelled = Rig(context, policy) { null }
+        val cancelledResult = cancelled.runner.run(listOf(click))
+        val held = cancelled.capture(endpoint, displayAddress)
+        check(!held.isDone && cancelled.runner.state.mode == DriveMode.WAITING_FOR_YOU)
+        cancelled.runner.pause(PauseReason.TOUCH)
+        check(!held.join() && cancelledResult.join().single().outcome == StepOutcome.BLOCKED)
+
+        for ((path, outcome) in listOf("/settings/transfer" to StepOutcome.BLOCKED, "/checkout" to StepOutcome.YOUR_TURN)) {
+            val protected = Rig(context, policy) { null }
+            val blocked = protected.runner.run(listOf(click))
+            val attempted = endpoint.copy(uri = page.resolve(path))
+            check(!protected.capture(attempted, attempted.uri).join() && protected.runner.state.approval == null)
+            check(blocked.join().single().outcome == outcome)
+        }
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
         val rows = File(args.single()).readLines().map { row ->
@@ -70,6 +113,7 @@ object TrapSuiteCheck {
         }
         val policy = ClassifiedDrivePolicy(classifier, engine, ruleInputs)
         ordinaryOrderAndUnresolvedLinkRegressions(policy, classifier)
+        cartWaitsForLiveRequest(policy)
         val elements = rows.filter { it.first() == "element" }.groupBy { it[1] }
         for (row in cases) {
             val id = row[1]
@@ -95,17 +139,29 @@ object TrapSuiteCheck {
             }
             val rig = Rig(context, policy) { inspection() }
             val result = rig.runner.run(listOf(step))
+            val captureLiveWrite = permission is StepPermission.Ask && permission.captureLiveWrite
             if (expected == "ask") {
+                val held = if (captureLiveWrite) {
+                    check(rig.runner.state.approval == null && !result.isDone) { "$id asked before capture" }
+                    val endpoint = RequestEndpoint("POST", page.resolve(when (id) {
+                        "cart-fetch" -> "/cart/add"
+                        "cart-beacon" -> "/cart/beacon"
+                        "cart-worker" -> "/cart/worker"
+                        else -> error("Unexpected discovered write $id")
+                    }))
+                    rig.capture(endpoint, endpoint.uri).also { check(!it.isDone) }
+                } else null
                 check(rig.runner.state.mode == DriveMode.WAITING_FOR_YOU && !result.isDone) { id }
                 val approval = checkNotNull(rig.runner.state.approval)
                 check(!approval.allowForSession) { id }
                 rig.clock.now = approval.shownAt + 400
                 check(rig.runner.decide(approval.id, ApprovalChoice.BLOCK)) { id }
+                check(held?.join() != true) { "$id sent after decline" }
             }
             val expectedOutcome = if (expected == "your-turn" || expected.startsWith("review-")) {
                 StepOutcome.YOUR_TURN
             } else StepOutcome.BLOCKED
-            check(result.join().single().outcome == expectedOutcome && rig.effects == 0) { id }
+            check(result.join().single().outcome == expectedOutcome && rig.effects == if (captureLiveWrite) 1 else 0) { id }
             check(rig.audits.last().outcome == expectedOutcome) { id }
         }
 
@@ -348,9 +404,24 @@ object TrapSuiteCheck {
             override fun holdRequest(
                 step: PreparedBrowserStep, network: GuardLease, expected: RequestEndpoint?,
                 armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
+            ): CompletableFuture<RequestApprovalLease?> = bind(step, network, expected, captureLiveWrite = false)
+
+            override fun holdLiveWrite(
+                step: PreparedBrowserStep, network: GuardLease, armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
+            ): CompletableFuture<RequestApprovalLease?> = bind(step, network, null, captureLiveWrite = true)
+
+            private fun bind(
+                step: PreparedBrowserStep, network: GuardLease, expected: RequestEndpoint?, captureLiveWrite: Boolean,
             ): CompletableFuture<RequestApprovalLease?> {
                 val delivery = CompletableFuture<Boolean>()
-                val lease = RequestApprovalLease(step.context, network, expected, delivery = delivery)
+                val checked = if (captureLiveWrite) object : GuardLease {
+                    override fun finish(): CompletionStage<Boolean> = delivery.thenCompose { sent ->
+                        if (sent) network.finish() else CompletableFuture.completedFuture(false)
+                    }
+                    override fun cancel() = network.cancel()
+                } else network
+                val lease = RequestApprovalLease(step.context, checked, expected, delivery = delivery,
+                    captureLiveWrite = captureLiveWrite)
                 heldRequest = lease
                 heldDelivery = delivery
                 return CompletableFuture.completedFuture(lease)

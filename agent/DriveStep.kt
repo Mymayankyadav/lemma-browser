@@ -83,6 +83,8 @@ data class StepContext(
     val target: StepTarget? = null,
     val displaySourceOrigin: String? = page.screenedDriveOrigin()?.takeIf { target == null || target.displaySourceOrigin == it },
     val displayDestinationOrigin: String? = destination?.screenedDriveOrigin(),
+    /** Set by the runner after the browser has suspended and screened a discovered write. */
+    val capturedScriptWrite: Boolean = false,
 )
 
 interface PreparedBrowserStep {
@@ -110,6 +112,12 @@ interface DriveBrowser {
         expected: RequestEndpoint?,
         armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
     ): CompletionStage<RequestApprovalLease?> = CompletableFuture.completedFuture(network as? RequestApprovalLease)
+    /** Capture one same-origin script write for a fresh policy check before presenting an Ask. */
+    fun holdLiveWrite(
+        step: PreparedBrowserStep,
+        network: GuardLease,
+        armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
+    ): CompletionStage<RequestApprovalLease?> = CompletableFuture.completedFuture(null)
     fun cancelInput()
 }
 
@@ -136,6 +144,7 @@ sealed interface StepPermission {
         val sessionOrigins: List<String> = emptyList(),
         val awaitRequest: Boolean = false,
         val expectedWrite: RequestEndpoint? = null,
+        val captureLiveWrite: Boolean = false,
     ) : StepPermission
     data class YourTurn(val prompt: String, val explanation: String) : StepPermission
 }

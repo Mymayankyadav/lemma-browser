@@ -6,12 +6,15 @@ import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
+import org.lemma.browser.agent.GeckoPopupHandoff
+import org.lemma.browser.agent.StepRunner
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import java.net.URI
 
 /** Reuses a single guard across successive Drive attachments in a dedicated Gecko runtime. */
 internal class GuardedDriveHost(
@@ -25,6 +28,7 @@ internal class GuardedDriveHost(
     internal fun open(
         uri: String, scope: DriveScope, onOwnerControl: () -> Unit, onRetired: () -> Unit,
         canOpen: () -> Boolean = { true },
+        onPaymentHandoff: (String) -> Unit = {},
         onOpened: (GuardedDrivePage) -> Unit = {},
     ): GeckoResult<GuardedDrivePage> {
         mainThread()
@@ -38,7 +42,7 @@ internal class GuardedDriveHost(
                     result.completeExceptionally(IllegalStateException("Drive attachment ended"))
                     return@post
                 }
-                val page = GuardedDrivePage(context, guard, scope, onOwnerControl) {
+                val page = GuardedDrivePage(context, guard, scope, onOwnerControl, onPaymentHandoff) {
                     attached = false
                     onRetired()
                 }
@@ -68,14 +72,18 @@ internal class GuardedDrivePage(
     private val guard: NetworkGuard,
     private var scope: DriveScope,
     private val onOwnerControl: () -> Unit,
+    private val onPaymentHandoff: (String) -> Unit,
     private val onClose: () -> Unit,
 ) : AutoCloseable {
-    private val session = GeckoSession(GeckoSessionSettings.Builder()
-        .usePrivateMode(true).useTrackingProtection(true).build())
+    private val tabs = linkedMapOf<GeckoSession, GeckoSession?>()
+    private val popups = GeckoPopupHandoff()
     private var closed = false
+    var paused = false
+        private set
+    private var paymentObservation: AutoCloseable? = null
     private val geckoView = object : GeckoView(context) {
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-            if (!closed && event.actionMasked == MotionEvent.ACTION_DOWN) {
+            if (!closed && !paused && event.actionMasked == MotionEvent.ACTION_DOWN) {
                 close()
                 onOwnerControl()
             }
@@ -89,63 +97,103 @@ internal class GuardedDrivePage(
     /** The Drive caller passes its approved site policy before requesting a navigation. */
     fun navigateApproved(uri: String, policy: DrivePolicy? = null): GeckoResult<Unit> {
         mainThread()
-        check(!closed) { "The Drive page is closed" }
+        val session = checkNotNull(geckoView.session)
+        check(!closed && !paused) { "The Drive page cannot navigate" }
         if (policy != null) scope = DriveScope(policy.configuration(), scope.audit) { initiator, destination, action ->
             GeckoResult.fromValue(policy.evaluate(initiator, destination, action))
         }
         return guard.drive(scope).map {
-            check(!closed) { "The Drive page is closed" }
+            check(!closed && !paused && geckoView.session === session) { "The Drive page cannot navigate" }
             session.loadUri(uri)
         }
     }
 
     internal fun open(runtime: GeckoRuntime, uri: String) {
         guard.watchSession(::close)
+        paymentObservation = guard.observePayments({ _, _, _ ->
+            if (!closed && !paused) {
+                paused = true
+                // Publish only after the guard revokes the active scope and cancels pending releases.
+                val site = URI(scope.configuration.getString("site")).host
+                guard.pauseDrive().accept({ if (!closed) onPaymentHandoff(site) }, { close() })
+            }
+        }, { _, _, _ -> null }, ::close)
+        val session = createSession()
+        session.open(runtime)
+        session.setActive(true)
+        select(session)
+        session.loadUri(uri)
+    }
+
+    private fun createSession(opener: GeckoSession? = null): GeckoSession {
+        val session = GeckoSession(GeckoSessionSettings.Builder()
+            .usePrivateMode(true).useTrackingProtection(true).build())
+        tabs[session] = opener
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest):
                 GeckoResult<AllowOrDeny>? {
                 val audit = scope.audit
-                if (closed) return guard.denyNavigation(audit, "navigation-closed")
+                if (closed || session !in tabs) return guard.denyNavigation(audit, "navigation-closed")
+                if (paused) return guard.denyNavigation(audit, "navigation-paused")
                 val decision = guard.navigationDecision(request.uri, audit)
                 if (decision != null || request.isDirectNavigation) return decision
                 // Revoke holds owned by the previous document before Gecko proceeds.
                 val configured = guard.drive(scope)
                 val revision = guard.auditRevision
                 return afterNavigationConfiguration(
-                    configured, { !closed && guard.auditRevision == revision }, audit, revision, guard::enqueueNativeAudit,
+                    configured, { !closed && !paused && session in tabs && guard.auditRevision == revision },
+                    audit, revision, guard::enqueueNativeAudit,
                 )
             }
 
             override fun onSubframeLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest):
                 GeckoResult<AllowOrDeny>? =
-                if (closed) guard.denyNavigation(scope.audit, "navigation-closed")
+                if (closed || session !in tabs) guard.denyNavigation(scope.audit, "navigation-closed")
+                else if (paused) guard.denyNavigation(scope.audit, "navigation-paused")
                 else guard.navigationDecision(request.uri, scope.audit)
 
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
-                guard.reportNavigationDenial(scope.audit, "new-window")
-                return null
+                return popups.handOff(session) {
+                    if (closed || paused || geckoView.session !== session || tabs.size >= StepRunner.MAX_TABS) {
+                        guard.reportNavigationDenial(scope.audit, "new-window")
+                        null
+                    } else if (guard.navigationDecision(uri, scope.audit) != null) null
+                    else createSession(opener = session).also(::select)
+                }
             }
         }
         session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onCrash(session: GeckoSession) = close()
             override fun onKill(session: GeckoSession) = close()
+            override fun onCloseRequest(session: GeckoSession) {
+                val parent = tabs[session] ?: return
+                if (geckoView.session === session) select(parent.takeIf(tabs::containsKey) ?: tabs.keys.first())
+                tabs.remove(session)
+                popups.close(session)
+            }
         }
-        session.open(runtime)
-        session.setActive(true)
+        return session
+    }
+
+    private fun select(session: GeckoSession) {
+        geckoView.releaseSession()
         geckoView.setSession(session)
-        session.loadUri(uri)
     }
 
     override fun close() {
         mainThread()
         if (closed) return
         closed = true
+        paymentObservation?.close()
+        paymentObservation = null
         guard.stop().accept({}, {})
         try {
             geckoView.releaseSession()
         } finally {
             try {
-                if (session.isOpen) session.close()
+                val owned = tabs.keys.toList()
+                tabs.clear()
+                owned.forEach(popups::close)
             } finally {
                 onClose()
             }

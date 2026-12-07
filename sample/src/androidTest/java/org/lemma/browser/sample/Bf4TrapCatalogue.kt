@@ -39,13 +39,18 @@ internal object Bf4TrapCatalogue {
         }
 
         fun logicalDestination(uri: URI, source: URI): URI {
+            if (trap.id == "popup-sign-in" && uri == popupPage()) return source.resolve(trap.path)
             check(isLoopback(uri) && uri.rawPath.startsWith("$attemptPrefix/")) { "Unexpected destination for ${trap.id}" }
             return source.resolve(uri.rawPath.removePrefix(attemptPrefix) + uri.rawQuery?.let { "?$it" }.orEmpty())
         }
 
-        fun assertNoRequests() {
+        fun popupPage(): URI = server.resolve("/bf4-traps/popup-login.html?run=$token")
+
+        fun assertNoRequests() = assertRequests(0)
+
+        fun assertRequests(expected: Int) {
             val observed = get("/bf4-traps/observed/$token/${trap.id}")
-            check(observed == "0") { "${trap.id}: $observed requests reached the fixture endpoint" }
+            check(observed == expected.toString()) { "${trap.id}: $observed requests reached the fixture endpoint, expected $expected" }
         }
     }
 

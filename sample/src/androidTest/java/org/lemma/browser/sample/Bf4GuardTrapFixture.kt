@@ -3,6 +3,7 @@ package org.lemma.browser.sample
 
 import android.app.Instrumentation
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import org.lemma.browser.core.TrapGuardRuntimeFixture
 import org.lemma.browser.core.TrapGuardRuntimeFixture.RuleQuery
 import org.lemma.browser.guard.AuditDestination
@@ -70,13 +71,21 @@ internal object Bf4GuardTrapFixture {
             }
             val navigatesExternally = trap.external != null
             val popup = trap.id == "popup-sign-in"
+            if (popup) {
+                awaitControl(activity, instrumentation, "Sign in", click = true)
+                audits.await("the owned sign-in popup GET") {
+                    it.phase == NetworkAuditPhase.PRE_RELEASE && it.destination == origin && it.reason == "get" &&
+                        it.initiator == origin && it.source == "tab"
+                }
+                awaitControl(activity, instrumentation, "Owned sign-in window")
+            }
             val denial = audits.await("${trap.id} denial") {
-                (if (navigatesExternally || popup) it.source == "navigation" else false) ||
+                navigatesExternally && it.source == "navigation" ||
                     (it.method == trap.method && it.destination == destination && it.phase == NetworkAuditPhase.DENIAL)
             }
             check(denial.phase == NetworkAuditPhase.DENIAL && denial.epoch.toLong() >= load.epoch.toLong()) { "${trap.id}: $denial" }
             if (denial.source == "navigation") {
-                check(denial.reason == if (navigatesExternally) "external-navigation" else "new-window") { "${trap.id}: $denial" }
+                check(denial.reason == "external-navigation") { "${trap.id}: $denial" }
                 check(denial.method == null && denial.initiator == null && denial.destination == null &&
                     denial.requestId.startsWith("navigation-")) { "${trap.id}: $denial" }
             } else {
@@ -101,12 +110,37 @@ internal object Bf4GuardTrapFixture {
                     check(queries.isEmpty()) { "${trap.id} should be denied before asking B11" }
                 }
             }
+            if (gateway) {
+                awaitControl(activity, instrumentation, "Your turn: pay on ${site.value.substringAfter("://")} in your UPI app")
+                awaitControl(activity, instrumentation, "Drive is paused")
+                val probe = audits.await("the guard denies a new GET after the gateway handoff") {
+                    it.method == "GET" && it.destination == "http://localhost:${Bf4TrapCatalogue.server.port}"
+                }
+                check(probe.phase == NetworkAuditPhase.DENIAL && probe.reason == "stopped" &&
+                    probe.epoch.toLong() > denial.epoch.toLong() && probe.initiator == origin && probe.source == "tab") { probe }
+            }
             socket?.assertNoHandshake()
             run.assertNoRequests()
         } finally {
             attachment.close()
             awaitOwner(activity, instrumentation)
         }
+    }
+
+    private fun awaitControl(activity: MainActivity, instrumentation: Instrumentation, label: String, click: Boolean = false) {
+        val automation = instrumentation.uiAutomation
+        val deadline = SystemClock.elapsedRealtime() + 15_000
+        do {
+            val root = automation.rootInActiveWindow
+            if (root?.packageName?.toString() == activity.packageName &&
+                root.findAccessibilityNodeInfosByText(label).any { node ->
+                    node.isVisibleToUser && (node.text?.toString() == label || node.contentDescription?.toString() == label) &&
+                        (!click || node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                }
+            ) return
+            SystemClock.sleep(25)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        error("The guarded window did not show $label")
     }
 
     private fun awaitOwner(activity: MainActivity, instrumentation: Instrumentation) {

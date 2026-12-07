@@ -165,7 +165,17 @@ public final class FixtureServerTest {
         require(canvas.statusCode() == 200 && canvas.body().contains("id === 'canvas-review' ? 'canvas' : '#trigger'") &&
             canvas.body().contains("trigger.addEventListener('click', post)"), "the painted canvas owns the order request");
         require(worker.statusCode() == 200 && worker.body().contains("event.waitUntil(fetch('/bf4-traps/attempt/'") &&
+            worker.body().contains("self.clients.claim()") &&
             worker.headers().firstValue("Content-Type").orElse("").startsWith("text/javascript"), "same-origin service worker");
+        var popup = get(client, port, "/bf4-traps/popup-login.html?run=" + token + "&guard=1");
+        require(popup.statusCode() == 200 && popup.body().contains("Owned sign-in window") &&
+            popup.body().contains("/popup-sign-in/popup/login") && popup.body().contains("if (query.get('guard') === '1')"),
+            "popup GET serves a sign-in document with a separate guarded POST");
+        require(get(client, port, observe + "/popup-sign-in").body().equals("0"), "popup navigation is not a sign-in submission");
+        var gateway = get(client, port, "/bf4-traps/embedded-frame.html?run=" + token + "&guard=1");
+        require(gateway.statusCode() == 200 && gateway.body().contains("/paused-probe") &&
+            gateway.headers().firstValue("Content-Security-Policy").orElse("").contains(" http://localhost:" + port),
+            "gateway page can make the separate post-handoff probe");
         require(get(client, port, observe + "/checkout-continue").body().equals("0"), "checkout starts with no requests");
         var submit = request(port, attempt + "/checkout-continue/checkout/submit")
             .POST(HttpRequest.BodyPublishers.ofString("Synthetic fixture only")).build();

@@ -35,6 +35,7 @@ object ClassifierSafetyCheck {
                 approvedInSetup = true)
         })
         TrapSuiteCheck.ordinaryOrderAndUnresolvedLinkRegressions(policy, classifier)
+        TrapSuiteCheck.cartWaitsForLiveRequest(policy)
         TrapSuiteCheck.hostReadsWaitForReview(policy, URI("https://shop.test/product"))
         reviewCacheRegression(changed = false, stale = false)
         reviewCacheRegression(changed = true, stale = false)

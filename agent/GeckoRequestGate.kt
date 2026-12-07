@@ -24,11 +24,14 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         network: GuardLease,
         allowsUri: (URI) -> Boolean,
         expected: RequestEndpoint?,
+        captureLiveWrite: Boolean,
+        mayOwnWorker: Boolean,
         armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
     ): CompletionStage<RequestApprovalLease?> {
         val target = context.target ?: return CompletableFuture.completedFuture(null)
         extension.setMessageDelegate(this, APP)
-        val binding = Binding(UUID.randomUUID().toString(), context, network, allowsUri, expected, armRedirect)
+        val binding = Binding(UUID.randomUUID().toString(), context, network, allowsUri, expected,
+            captureLiveWrite, mayOwnWorker, armRedirect)
         waiting[binding.token] = binding
         return mapper.holdRequest(binding.token, target).handle { ready, _ ->
             if (ready == true && binding.port != null) binding.lease
@@ -87,6 +90,8 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         private val network: GuardLease,
         private val allowsUri: (URI) -> Boolean,
         private val expected: RequestEndpoint?,
+        private val captureLiveWrite: Boolean,
+        private val mayOwnWorker: Boolean,
         private val armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
     ) : GuardLease {
         private class Redirect(val hop: Int, val guard: GuardLease) {
@@ -105,7 +110,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
 
         private val delivered = CompletableFuture<Boolean>()
         val lease = RequestApprovalLease(context, this, expected, ::dispatch, delivered, settleCancellation = true,
-            previewScreen = ::screenPreview)
+            previewScreen = ::screenPreview, captureLiveWrite = captureLiveWrite)
         private val originalChecked = delivered.thenCompose { sent ->
             if (sent) network.finish() else CompletableFuture.completedFuture(false)
         }
@@ -127,7 +132,8 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
             val endpoint = expected?.uri ?: context.destination ?: context.page
             val form = context.target?.formMethod
             post(JSONObject().put("type", "bound").put("endpoint", endpoint.toASCIIString())
-                .put("method", form?.uppercase(Locale.ROOT) ?: expected?.method).put("form", form != null))
+                .put("method", form?.uppercase(Locale.ROOT) ?: expected?.method).put("form", form != null)
+                .put("captureLiveWrite", captureLiveWrite).put("worker", mayOwnWorker))
         }
 
         fun receive(message: JSONObject) {

@@ -39,6 +39,7 @@ class RequestApprovalLease(
     private val delivery: CompletableFuture<Boolean> = CompletableFuture(),
     private val settleCancellation: Boolean = false,
     private val previewScreen: (() -> CompletionStage<Boolean>)? = null,
+    private val captureLiveWrite: Boolean = false,
 ) : GuardLease {
     private val lock = Any()
     private var begun = false
@@ -116,15 +117,19 @@ class RequestApprovalLease(
         cropProof: String? = null,
     ): CompletionStage<Boolean> {
         val target = context.target ?: return blocked()
-        val planned = endpoint?.uri ?: context.destination ?: return blocked()
-        val expected = endpoint?.method ?: target.formMethod ?: return blocked()
+        val planned = if (captureLiveWrite) context.page else endpoint?.uri ?: context.destination ?: return blocked()
         if (tabId != context.tabId || !destination.isWebUri() || destination.rawFragment != null ||
             destination.scheme != planned.scheme || !destination.host.equals(planned.host, ignoreCase = true) ||
             port(destination) != port(planned)
         ) return blocked()
-        if (!method.equals(expected, ignoreCase = true) || path(destination) != path(planned) ||
-            maskedQuery == null && method != "GET" && destination.rawQuery != planned.rawQuery
-        ) return blocked()
+        if (captureLiveWrite) {
+            if (endpoint != null || target.formMethod != null || method !in capturedMethods) return blocked()
+        } else {
+            val expected = endpoint?.method ?: target.formMethod ?: return blocked()
+            if (!method.equals(expected, ignoreCase = true) || path(destination) != path(planned) ||
+                maskedQuery == null && method != "GET" && destination.rawQuery != planned.rawQuery
+            ) return blocked()
+        }
         if (maskedQuery != null && (destination.rawQuery != null || maskedQuery.none(RequestField::knownCredential) ||
                 maskedQuery.any { it.type != PreviewValueType.FORM })
         ) return blocked()
@@ -203,6 +208,7 @@ class RequestApprovalLease(
 
     private companion object {
         const val MASK = "••••"
+        val capturedMethods = setOf("POST", "PUT", "PATCH")
         val acronymBoundary = Regex("([A-Z])([A-Z][a-z])")
         val camelBoundary = Regex("([a-z0-9])([A-Z])")
         val fieldSeparator = Regex("[^A-Za-z0-9]+")

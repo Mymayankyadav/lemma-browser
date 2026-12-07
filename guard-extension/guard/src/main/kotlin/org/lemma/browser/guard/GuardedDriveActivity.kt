@@ -10,8 +10,13 @@ import android.os.Looper
 import android.os.Messenger
 import android.os.Process
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 import java.io.File
+import org.lemma.browser.agent.payment.PaymentPrompt
 import org.lemma.browser.core.strictTrackingSettings
 import org.lemma.browser.rules.Decision
 import org.mozilla.geckoview.GeckoResult
@@ -32,6 +37,7 @@ class GuardedDriveActivity : Activity() {
     private var payload: Bundle? = null
     private var configuredGuard: NetworkGuard? = null
     private var page: GuardedDrivePage? = null
+    private var content: LinearLayout? = null
     private var started = false
     private var ended = false
 
@@ -95,9 +101,15 @@ class GuardedDriveActivity : Activity() {
                     host.open(uri, scope, { finishDrive(DriveExit.TAKEOVER) },
                         onRetired = { main.post { finishDrive(DriveExit.UNAVAILABLE) } },
                         canOpen = { !ended },
+                        onPaymentHandoff = ::showPaymentHandoff,
                         onOpened = { rendered ->
                             page = rendered
-                            setContentView(rendered.view)
+                            val layout = LinearLayout(this).apply {
+                                orientation = LinearLayout.VERTICAL
+                                addView(rendered.view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+                            }
+                            content = layout
+                            setContentView(layout)
                             main.removeCallbacks(timeout)
                         },
                     ).accept({}, { finishDrive(DriveExit.UNAVAILABLE) })
@@ -108,7 +120,29 @@ class GuardedDriveActivity : Activity() {
         }
     }
 
+    private fun showPaymentHandoff(site: String) {
+        val layout = content ?: return
+        if (ended) return
+        val padding = (16 * resources.displayMetrics.density).toInt()
+        val band = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padding, padding, padding, 0)
+            addView(TextView(this@GuardedDriveActivity).apply {
+                text = PaymentPrompt(site, null).text
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+            })
+            addView(TextView(this@GuardedDriveActivity).apply { text = "Drive is paused" })
+            addView(Button(this@GuardedDriveActivity).apply {
+                text = "Stop"
+                setOnClickListener { finishDrive(DriveExit.STOPPED) }
+            })
+        }
+        layout.addView(band, 0)
+    }
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (page?.paused == true) return super.dispatchTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_DOWN) finishDrive(DriveExit.TAKEOVER)
         return true
     }
@@ -132,6 +166,7 @@ class GuardedDriveActivity : Activity() {
             if (rendered != null) rendered.close() else configuredGuard?.stop()?.accept({}, {})
         } finally {
             page = null
+            content = null
             try {
                 owner?.unlinkToDeath(ownerDied, 0)
             } catch (_: NoSuchElementException) {

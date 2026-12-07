@@ -92,6 +92,9 @@ internal class NetworkGuard private constructor(
     internal fun drive(scope: DriveScope): GeckoResult<Unit> =
         configure("drive", JSONObject(scope.configuration.toString()), scope, scope.audit)
 
+    /** Revoke this attachment's release authority while its owner handoff remains visible. */
+    internal fun pauseDrive(): GeckoResult<Unit> = configure("stopped")
+
     internal fun watchPaymentGateways(hosts: Set<String>, sink: AuditChannel = initialAudit): GeckoResult<Unit> {
         check(paymentOnly)
         return configure("watch-payment", JSONObject().put("gatewayHosts", JSONArray(hosts.toList())), auditChannel = sink)

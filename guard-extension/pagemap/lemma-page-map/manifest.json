@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Lemma Page Map",
-  "version": "1.10",
+  "version": "1.11",
   "browser_specific_settings": { "gecko": { "id": "page-map@lemma.invalid" } },
   "permissions": ["geckoViewAddons", "nativeMessaging", "nativeMessagingFromContent", "webRequest",
     "webRequestBlocking", "http://*/*", "https://*/*"],
@@ -9,6 +9,10 @@
     "lemmaNativeEditor": {
       "schema": "native-editor-api.json",
       "parent": { "scopes": ["addon_parent"], "paths": [["lemmaNativeEditor"]], "script": "native-editor-api.js" }
+    },
+    "lemmaWorkerRequest": {
+      "schema": "worker-request-api.json",
+      "parent": { "scopes": ["addon_parent"], "paths": [["lemmaWorkerRequest"]], "script": "worker-request-api.js" }
     }
   },
   "background": { "scripts": ["input-boundary-registry.js", "owned-request.js"] },

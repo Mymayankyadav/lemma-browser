@@ -356,6 +356,7 @@ class StepRunner(
             is StepPermission.Ask -> approved.expectedWrite
             else -> null
         }
+        val liveCapture = (approved as? StepPermission.Ask)?.takeIf { it.captureLiveWrite }
         val requiresRequest = form || approved is StepPermission.AllowRequest || approved is StepPermission.Ask && approved.awaitRequest
         batch.requiresHeldSource = requiresRequest
         fun authorized() = canRun(batch) && batch.prepared === prepared && permission(prepared.context) == approved
@@ -364,7 +365,10 @@ class StepRunner(
             return
         }
         timeout(batch)
-        if (requiresRequest && !form && expected == null) {
+        if (requiresRequest && !form && expected == null && liveCapture == null ||
+            liveCapture != null && (!requiresRequest || form || expected != null || liveCapture.sessionKey != null ||
+                prepared.context.step.kind != StepKind.CLICK)
+        ) {
             finish(batch, StepOutcome.BLOCKED)
             return
         }
@@ -383,9 +387,12 @@ class StepRunner(
                 batch.guard = lease
                 if (requiresRequest) {
                     val redirectConsent = redirectEpoch
-                    browser.holdRequest(prepared, lease, expected) { from, to ->
+                    val redirect: (URI, URI) -> CompletionStage<GuardLease?> = { from, to ->
                         armRedirect(prepared.context.tabId, from, to, redirectConsent)
-                    }.deliver binding@{ heldLease, bindingError ->
+                    }
+                    val binding = if (liveCapture != null) browser.holdLiveWrite(prepared, lease, redirect)
+                        else browser.holdRequest(prepared, lease, expected, redirect)
+                    binding.deliver binding@{ heldLease, bindingError ->
                         if (!authorized() || bindingError != null || heldLease == null || !heldLease.begin(prepared.context)) {
                             if (heldLease !== lease) runCatching { heldLease?.cancel() }
                             if (active === batch && batch.prepared === prepared) finish(batch, StepOutcome.BLOCKED)
@@ -500,7 +507,9 @@ class StepRunner(
             val sourceOrigin = heldSourceOrigin(prepared, held.sourceVisible)
             val displayAddress = heldDisplayAddress(prepared.context, held.displayAddress, sourceOrigin)
             val captured = prepared.context.copy(destination = held.destination, displaySourceOrigin = sourceOrigin,
-                displayDestinationOrigin = displayAddress?.screenedDriveOrigin(), target = prepared.context.target?.copy(
+                displayDestinationOrigin = displayAddress?.screenedDriveOrigin(),
+                capturedScriptWrite = approved is StepPermission.Ask && approved.captureLiveWrite,
+                target = prepared.context.target?.copy(
                 destination = held.destination, requestMethod = held.method,
                 fields = held.fields, sensitive = held.containsCredentials, displayAddress = displayAddress,
                 displaySourceOrigin = sourceOrigin,

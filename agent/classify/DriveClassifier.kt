@@ -43,6 +43,8 @@ class DriveClassifier(
 ) {
     private val gateways = paymentGatewayHosts.mapTo(hashSetOf()) { it.lowercase(Locale.ROOT).trimEnd('.') }
 
+    internal fun isCartEndpoint(uri: URI?): Boolean = cartRoute.containsMatchIn(path(uri))
+
     fun classify(context: StepContext): ClassifiedAction {
         val target = context.target
         val destination = target?.destination ?: context.destination
@@ -84,7 +86,7 @@ class DriveClassifier(
         if (target?.requestMethod == "DELETE" || deleteRoute.containsMatchIn(destinationPath) ||
             control && delete.containsMatchIn(name) && !cart.matches(name)
         ) return ClassifiedAction.DELETE
-        if (cartRoute.containsMatchIn(destinationPath) || control && cart.containsMatchIn(name)) return ClassifiedAction.CART
+        if (isCartEndpoint(destination) || control && cart.containsMatchIn(name)) return ClassifiedAction.CART
         if (control && destination == null && cartPage.containsMatchIn(pagePath)) return ClassifiedAction.CART
         return when {
             target?.downloadTarget == true -> ClassifiedAction.DOWNLOAD

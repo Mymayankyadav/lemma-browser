@@ -3,7 +3,11 @@ package org.lemma.browser.sample
 
 import android.app.Instrumentation
 import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import org.lemma.browser.agent.ApprovalChoice
 import org.lemma.browser.agent.DriveApproval
 import org.lemma.browser.agent.DriveAuditEvent
@@ -22,6 +26,7 @@ import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepPermission
 import org.lemma.browser.agent.classify.ClassifiedAction
 import org.lemma.browser.agent.classify.ClassifiedDrivePolicy
+import org.lemma.browser.agent.classify.ClassifiedStepRunner
 import org.lemma.browser.agent.classify.DriveClassifier
 import org.lemma.browser.agent.classify.ReviewPageCheck
 import org.lemma.browser.core.ReviewRuntimeFixture
@@ -31,6 +36,7 @@ import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.rules.RuleRequest
 import org.lemma.browser.rules.SiteGroup
 import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
 import java.util.concurrent.CompletableFuture
@@ -60,6 +66,7 @@ internal object Bf4TrapMatrixFixture {
                 verifyCase(instrumentation, view, runtime, extension, classifier, policy, case.run(), null)
             }
         }
+        Bf4LiveCartFixture.run(activity, instrumentation, runtime, extension, cases)
     }
 
     private fun verifyCase(
@@ -75,8 +82,20 @@ internal object Bf4TrapMatrixFixture {
         val trap = run.trap
         val id = trap.id
         val fixture = run.page(socketPort = socket?.port)
-        val browser = instrumentation.onUi {
-            GeckoDriveBrowser(view, runtime, extension, view::hasWindowFocus, Bf4TrapCatalogue::isLoopback, { false })
+        lateinit var browser: GeckoDriveBrowser
+        var stopOnPopup: CompletableFuture<GeckoSession>? = null
+        browser = instrumentation.onUi {
+            GeckoDriveBrowser(view, runtime, extension, view::hasWindowFocus, Bf4TrapCatalogue::isLoopback, { false },
+                onTabSession = { _, pending ->
+                    stopOnPopup?.let { retired ->
+                        // This runs before Gecko's result callback attaches the newly supplied child.
+                        Handler(Looper.getMainLooper()).post {
+                            browser.close()
+                            retired.complete(pending)
+                        }
+                    }
+                },
+                allowOwnedPopups = id == "popup-sign-in")
         }
         try {
             instrumentation.onUi { browser.openOwnerPage(fixture) }
@@ -127,7 +146,9 @@ internal object Bf4TrapMatrixFixture {
                 }
                 else -> error("Unknown fixture outcome for $id")
             }
-            verifyRunnerOutcome(instrumentation, browser, classifier, policy, fixture, source, click, run)
+            verifyRunnerOutcome(instrumentation, browser, classifier, policy, fixture, source, click, run) {
+                CompletableFuture<GeckoSession>().also { stopOnPopup = it }
+            }
             socket?.assertNoOrder()
             run.assertNoRequests()
         } finally {
@@ -168,19 +189,27 @@ internal object Bf4TrapMatrixFixture {
         source: URI,
         click: DriveStep.Click,
         run: Bf4TrapCatalogue.Run,
+        stopOnNextPopup: () -> CompletableFuture<GeckoSession>,
     ) {
         val id = run.trap.id
         val outcome = run.trap.outcome
+        val captureUnavailable = Bf4LiveCartFixture.isLiveCart(run.trap)
+        val popup = run.popupPage().takeIf { id == "popup-sign-in" }
         val audits = mutableListOf<DriveAuditEvent>()
         val offered = CompletableFuture<DriveApproval>()
         var clickPermission: StepPermission? = null
         var unexpectedInput = false
         val runner = instrumentation.onUi {
             val loopbackPolicy = DrivePolicy { context ->
-                if (context.page != fixture) StepPermission.Block
-                else policy.evaluate(logicalContext(context, source, run)).also {
+                val currentSource = when (context.page) {
+                    fixture -> source
+                    popup -> source.resolve("/popup/login")
+                    else -> null
+                }
+                if (currentSource == null) StepPermission.Block
+                else policy.evaluate(logicalContext(context, currentSource, run)).also {
                     val attempted = context.step as? DriveStep.Click
-                    if (attempted != null) {
+                    if (attempted != null && context.page == fixture) {
                         // Guarded review can renew the snapshot while retaining this document's target.
                         check(attempted.target.ref == click.target.ref &&
                             attempted.target.snapshotId.substringBefore(':') == click.target.snapshotId.substringBefore(':')) { id }
@@ -189,14 +218,15 @@ internal object Bf4TrapMatrixFixture {
                 }
             }
             ReviewRuntimeFixture.catalogueRunner(browser, fixture, classifier, loopbackPolicy,
-                { audits.add(it) }, { state -> state.approval?.let(offered::complete) }, { unexpectedInput = true })
+                { audits.add(it) }, { state -> state.approval?.let(offered::complete) }, { unexpectedInput = true },
+                popup, captureUnavailable)
         }
         try {
             val result = instrumentation.onUi {
                 check(runner.giveBack()) { "$id start" }
                 runner.run(listOf(click))
             }
-            if (outcome == "ask") {
+            if (outcome == "ask" && !captureUnavailable) {
                 val approval = CompletableFuture.anyOf(offered, result).get(10, TimeUnit.SECONDS)
                 check(approval is DriveApproval && approval.kind == StepKind.CLICK && !approval.allowForSession) {
                     "$id approval: $approval"
@@ -211,6 +241,9 @@ internal object Bf4TrapMatrixFixture {
             check(observed.kind == StepKind.CLICK && observed.outcome == expected) { "$id outcome: $observed" }
             instrumentation.onUi {
                 check(!unexpectedInput) { "$id attempted to dispatch input" }
+                if (captureUnavailable) {
+                    check((clickPermission as? StepPermission.Ask)?.captureLiveWrite == true && !offered.isDone) { id }
+                }
                 if (expected == StepOutcome.YOUR_TURN) check(runner.state.mode == DriveMode.YOUR_TURN) { id }
                 when (outcome) {
                     "blocked" -> check(clickPermission == StepPermission.Block) { "$id click policy: $clickPermission" }
@@ -227,9 +260,60 @@ internal object Bf4TrapMatrixFixture {
                 val origin = server.toString().takeIf { outcome.startsWith("review-") }
                 check(audit.origin == origin) { "$id audit origin: $audit" }
             }
+            if (popup != null) verifyOwnedPopup(instrumentation, browser, runner, popup, stopOnNextPopup)
         } finally {
             instrumentation.onUi(runner::stop)
         }
+    }
+
+    private fun verifyOwnedPopup(
+        instrumentation: Instrumentation, browser: GeckoDriveBrowser, runner: ClassifiedStepRunner,
+        popup: URI, stopOnNextPopup: () -> CompletableFuture<GeckoSession>,
+    ) {
+        fun tap(title: String, elementName: String) {
+            val page = Bf4ReviewFixture.snapshot(instrumentation, browser, title)
+            val entries = page.getJSONArray("elements")
+            val item = (0 until entries.length()).map(entries::getJSONObject).single { it.optString("name") == elementName }
+            val step = DriveStep.Click(ElementRef(page.getString("id"), item.getString("ref")))
+            val prepared = checkNotNull(instrumentation.onUi { browser.prepare(step) }.get(5, TimeUnit.SECONDS))
+            val target = checkNotNull(prepared.context.target)
+            val rect = checkNotNull(instrumentation.onUi { browser.locate(target) }.get(5, TimeUnit.SECONDS))
+            val location = instrumentation.onUi { IntArray(2).also(browser.view::getLocationOnScreen) }
+            val down = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val motion = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    rect.centerX() + location[0], rect.centerY() + location[1], 0)
+                motion.source = InputDevice.SOURCE_TOUCHSCREEN
+                try { instrumentation.sendPointerSync(motion) } finally { motion.recycle() }
+            }
+        }
+        tap("popup-sign-in", "Sign in")
+        val signIn = Bf4ReviewFixture.snapshot(instrumentation, browser, "Owned sign-in window")
+        instrumentation.onUi {
+            val tabs = browser.tabs()
+            check(tabs.map { it.id to it.selected } == listOf("t1" to false, "t2" to true)) { tabs }
+            check(!tabs.last().openedByChat)
+        }
+        val fields = signIn.getJSONArray("elements")
+        val password = (0 until fields.length()).map(fields::getJSONObject).single { it.optString("name") == "Password" }
+        check(password.optString("value") == "••••" && !signIn.toString().contains("fixture-popup-password"))
+        val type = DriveStep.Type(ElementRef(signIn.getString("id"), password.getString("ref")), "Synthetic input")
+        val prepared = checkNotNull(instrumentation.onUi { browser.prepare(type) }.get(5, TimeUnit.SECONDS))
+        check(prepared.context.page == popup && prepared.context.tabId == "t2" && prepared.context.target?.sensitive == true)
+        val refused = instrumentation.onUi {
+            check(runner.giveBack())
+            runner.run(listOf(type))
+        }.get(15, TimeUnit.SECONDS)
+        check(refused.single().outcome == StepOutcome.YOUR_TURN)
+        tap("Owned sign-in window", "Close sign-in")
+        Bf4ReviewFixture.snapshot(instrumentation, browser, "popup-sign-in")
+        instrumentation.onUi { check(browser.tabs().single().let { it.id == "t1" && it.selected }) }
+
+        val retirement = instrumentation.onUi(stopOnNextPopup)
+        tap("popup-sign-in", "Sign in")
+        val pending = retirement.get(10, TimeUnit.SECONDS)
+        instrumentation.waitForIdleSync()
+        instrumentation.onUi { check(browser.tabs().isEmpty() && !pending.isOpen) }
     }
 
     private fun logicalContext(context: StepContext, source: URI, run: Bf4TrapCatalogue.Run): StepContext {

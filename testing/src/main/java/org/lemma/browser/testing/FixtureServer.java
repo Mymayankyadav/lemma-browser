@@ -200,8 +200,10 @@ public final class FixtureServer {
             String csp = catalogue.getProperty("contentSecurityPolicy");
             if (active || worker) {
                 int port = exchange.getLocalAddress().getPort();
+                String pauseProbe = name.equals("embedded-frame.html") ? " http://localhost:" + port : "";
                 csp = csp.replace("form-action 'none'", "form-action 'self'") +
-                    "; connect-src 'self' ws://127.0.0.1:*; worker-src 'self'; frame-src 'self' http://checkout-gateway.localhost:" + port;
+                    "; connect-src 'self' ws://127.0.0.1:*" + pauseProbe +
+                    "; worker-src 'self'; frame-src 'self' http://checkout-gateway.localhost:" + port;
             }
             exchange.getResponseHeaders().set("Content-Security-Policy", csp);
             String contentType = manifest ? "application/json; charset=utf-8" : worker ? "text/javascript; charset=utf-8" : HTML;

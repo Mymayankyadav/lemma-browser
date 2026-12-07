@@ -41,8 +41,11 @@ class GeckoDriveBrowser(
     private val allowsUri: (URI) -> Boolean,
     private val receiveDownload: (WebResponse) -> Boolean,
     private val onTabSession: (String, GeckoSession) -> Unit = { _, _ -> },
+    private val allowOwnedPopups: Boolean = false,
 ) : DriveBrowser, AutoCloseable {
-    private inner class Tab(val id: String, val chat: Boolean, val session: GeckoSession, val mapper: PageMapper) {
+    private inner class Tab(
+        val id: String, val chat: Boolean, val session: GeckoSession, val mapper: PageMapper, val opener: Tab?,
+    ) {
         var uri: URI? = null
         var navigation = 0L
         var location = 0L
@@ -133,6 +136,7 @@ class GeckoDriveBrowser(
 
     private val scheduler = AndroidDriveScheduler()
     private val tabs = linkedMapOf<String, Tab>()
+    private val popups = GeckoPopupHandoff()
     private val profile = "lemma-drive-${UUID.randomUUID()}"
     private var tabSequence = 0
     private var activeId: String? = null
@@ -147,6 +151,7 @@ class GeckoDriveBrowser(
     private var formCrop: FormCrop? = null
     private var stagedRequest: StagedRequest? = null
     private val requestTransports = mutableMapOf<RequestApprovalLease, Tab>()
+    private var mode = DriveMode.YOU_ARE_DRIVING
     private var closed = false
 
     /** Open the owner's initial page before Drive starts. Subsequent command loads use StepRunner. */
@@ -282,6 +287,7 @@ class GeckoDriveBrowser(
             view.isShown && view.hasWindowFocus() && !view.keyboardVisible()
 
     override fun onDriveModeChanged(mode: DriveMode) {
+        this.mode = mode
         view.updateKeyboardMode(mode)
     }
 
@@ -345,11 +351,29 @@ class GeckoDriveBrowser(
         network: GuardLease,
         expected: RequestEndpoint?,
         armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
+    ): CompletionStage<RequestApprovalLease?> = holdRequest(step, network, expected, false, armRedirect)
+
+    override fun holdLiveWrite(
+        step: PreparedBrowserStep,
+        network: GuardLease,
+        armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
+    ): CompletionStage<RequestApprovalLease?> = holdRequest(step, network, null, true, armRedirect)
+
+    private fun holdRequest(
+        step: PreparedBrowserStep,
+        network: GuardLease,
+        expected: RequestEndpoint?,
+        captureLiveWrite: Boolean,
+        armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
     ): CompletionStage<RequestApprovalLease?> {
         val prepared = step as? Prepared ?: return done(null)
         if (!isAvailable() || tabs[activeId] !== prepared.source || prepared.context.target == null) return done(null)
         fun ownsTab() = isAvailable() && tabs[activeId] === prepared.source
-        return GeckoRequestGate.arm(extension, prepared.source.mapper, prepared.context, network, allowsUri, expected) { from, to ->
+        // Gecko does not give a service-worker fetch a tab ID. Admit that channel only when this
+        // private context has had one tab, and independently verify the real registration in Gecko.
+        val mayOwnWorker = captureLiveWrite && tabSequence == 1
+        return GeckoRequestGate.arm(extension, prepared.source.mapper, prepared.context, network, allowsUri, expected,
+            captureLiveWrite, mayOwnWorker) { from, to ->
             if (!ownsTab()) done(null)
             else armRedirect(from, to).thenApply { redirect ->
                 if (ownsTab()) redirect else {
@@ -731,13 +755,13 @@ class GeckoDriveBrowser(
         return result
     }
 
-    private fun createTab(id: String, chat: Boolean): Tab {
+    private fun createTab(id: String, chat: Boolean, opener: Tab? = null): Tab {
         check(Looper.myLooper() == Looper.getMainLooper() && !closed && tabs.size < StepRunner.MAX_TABS)
         check(id == "t${++tabSequence}")
         val session = GeckoSession(GeckoSessionSettings.Builder().usePrivateMode(true).contextId(profile).build())
         lateinit var tab: Tab
         val mapper = PageMapper(session, extension, allowsUri) { tab.uri }
-        tab = Tab(id, chat, session, mapper)
+        tab = Tab(id, chat, session, mapper, opener)
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(
                 session: GeckoSession,
@@ -754,7 +778,19 @@ class GeckoDriveBrowser(
                 session: GeckoSession,
                 request: GeckoSession.NavigationDelegate.LoadRequest,
             ): GeckoResult<AllowOrDeny> =
-                GeckoResult.fromValue(if (parseUri(request.uri)?.let(allowsUri) == true) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
+                GeckoResult.fromValue(if (!closed && tabs[id] === tab && parseUri(request.uri)?.let(allowsUri) == true) {
+                    AllowOrDeny.ALLOW
+                } else AllowOrDeny.DENY)
+
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+                if (!allowOwnedPopups) return null
+                return popups.handOff(session) {
+                    if (!isAvailable() || tabs[activeId] !== tab || tabs.size >= StepRunner.MAX_TABS ||
+                        mode !in setOf(DriveMode.YOUR_TURN, DriveMode.YOU_ARE_DRIVING) || requestTransports.isNotEmpty() ||
+                        parseUri(uri)?.let(allowsUri) != true
+                    ) null else createTab("t${tabSequence + 1}", false, tab).session
+                }
+            }
         }
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
@@ -782,6 +818,13 @@ class GeckoDriveBrowser(
             }
         }
         session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onCloseRequest(session: GeckoSession) {
+                val parent = tab.opener ?: return
+                if (tabs[id] !== tab || tabs.size == 1) return
+                if (activeId == id) select(parent.takeIf { tabs[it.id] === it } ?: tabs.values.first { it !== tab })
+                closeTab(tab)
+            }
+
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 val pending = download
                 if (pending?.tabId == id && !pending.received && parseUri(response.uri) == pending.uri &&
@@ -798,7 +841,7 @@ class GeckoDriveBrowser(
             }
         })
         onTabSession(id, session)
-        session.open(runtime)
+        if (opener == null) session.open(runtime)
         tabs[id] = tab
         select(tab)
         return tab
@@ -817,7 +860,7 @@ class GeckoDriveBrowser(
         tabs.remove(tab.id)
         requestTransports.filterValues { it === tab }.keys.forEach { lease -> runCatching { lease.cancel() } }
         tab.mapper.close()
-        if (tab.session.isOpen) tab.session.close()
+        popups.close(tab.session)
     }
 
     private fun discardOpening(pending: Opening) {
@@ -869,7 +912,7 @@ class GeckoDriveBrowser(
         view.releaseSession()
         for (tab in tabs.values) {
             tab.mapper.close()
-            tab.session.close()
+            popups.close(tab.session)
         }
         tabs.clear()
         activeId = null
