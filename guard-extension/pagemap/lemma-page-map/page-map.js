@@ -30,9 +30,10 @@ const lemmaPageMap = (() => {
     button: 'button', checkbox: 'checkbox', image: 'button', radio: 'radio', range: 'slider',
     reset: 'button', search: 'searchbox', submit: 'button', number: 'spinbutton',
   };
+  const nativeContainerRoles = { article: 'article', li: 'listitem', ol: 'list', ul: 'list' };
   const knownRoles = new Set([
-    ...Object.values(nativeRoles), ...Object.values(inputRoles),
-    'alert', 'article', 'dialog', 'grid', 'list', 'listbox', 'listitem', 'main',
+    ...Object.values(nativeRoles), ...Object.values(inputRoles), ...Object.values(nativeContainerRoles),
+    'alert', 'dialog', 'grid', 'listbox', 'main',
     'menu', 'menuitem', 'navigation', 'progressbar', 'region', 'status', 'switch',
     'tab', 'tabpanel', 'textbox', 'tree', 'treeitem',
   ]);
@@ -249,7 +250,10 @@ const lemmaPageMap = (() => {
     if (explicit) return explicit;
     if (element.localName === 'input') return inputRoles[element.type] ?? 'textbox';
     if (element.localName === 'a' && !element.hasAttribute('href')) return null;
-    return nativeRoles[element.localName] ?? (element.isContentEditable ? 'textbox' : null);
+    const native = nativeRoles[element.localName];
+    if (native) return native;
+    if (element.isContentEditable) return 'textbox';
+    return element.namespaceURI === HTML_NAMESPACE ? nativeContainerRoles[element.localName] ?? null : null;
   }
 
   function textRange(node, includeWhitespace = false) {

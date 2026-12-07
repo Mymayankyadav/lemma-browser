@@ -33,6 +33,7 @@ import org.lemma.browser.core.DriveRuntimeFixture
 import org.lemma.browser.core.ReviewRuntimeFixture
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
+import java.math.BigDecimal
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -89,13 +90,15 @@ internal object Bf4ReviewFixture {
             var collectedRows = 0
             val collector = instrumentation.onUi {
                 pageMapCollector(seat::read, seat::collectionPage, { true }, { collectedRows += it }, { draft ->
+                    check(collectedRows == draft.rows.size) { "Collection must be audited before its draft handoff" }
                     drafts.add(draft)
                     CompletableFuture.completedFuture(Unit)
                 })
             }
-            fun selected(page: JSONObject) = CollectCommand("Fixture items", listOf(CollectionColumn("name", ColumnType.TEXT)),
+            fun selected(page: JSONObject) = CollectCommand("Fixture items", listOf(
+                CollectionColumn("name", ColumnType.TEXT), CollectionColumn("price_inr", ColumnType.MONEY_INR, optional = true)),
                 listOf(ElementRef(page.getString("id"), page.entries().single {
-                    it.optString("role") == "article" && it.optString("name") == "Selected item"
+                    it.optString("role") == "listitem"
                 }.getString("ref"))))
             val oldSelection = selected(current)
             val replaced = instrumentation.onUi { seat.run(listOf(click(current, "Replace fixture"))) }.get(30, TimeUnit.SECONDS)
@@ -114,15 +117,17 @@ internal object Bf4ReviewFixture {
                 seat.read(PageRead(PageScope.ELEMENT, resultsRef, fresh.getString("id")))
             }.get(20, TimeUnit.SECONDS).data
             check(scoped.getString("scope") == "element" && scoped.getString("element") == resultsRef)
-            val refs = scoped.entries().filter { it.optString("role") == "article" }
-                .map { ElementRef(scoped.getString("id"), it.getString("ref")) }
+            val items = scoped.entries().filter { it.optString("role") in setOf("listitem", "article") }
+            check(items.map { it.getString("role") } == listOf("listitem", "article"))
+            val refs = items.map { ElementRef(scoped.getString("id"), it.getString("ref")) }
             check(refs.size == 2 && refs.first().ref == oldSelection.items.single().ref)
             // Capture and validation of two rows rotate the mapper's original selection snapshot out of its cache.
             val collection = CollectCommand(oldSelection.name, oldSelection.columns, refs)
             check(instrumentation.onUi { collector.collect(collection) }.get(30, TimeUnit.SECONDS).rowCount == 2)
             check(collectedRows == 2 && drafts.single().untrusted && drafts.single().status == "draft")
             check(drafts.single().rows == listOf(
-                listOf(CollectionCell.Text("Replacement selected item")), listOf(CollectionCell.Text("Second selected item")),
+                listOf(CollectionCell.Text("Replacement selected item"), CollectionCell.Number(BigDecimal("1249.50"))),
+                listOf(CollectionCell.Text("Second selected item"), null),
             ))
             val actionable = snapshot("Classified Drive review fixture") {
                 instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }
