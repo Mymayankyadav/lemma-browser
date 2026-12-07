@@ -32,6 +32,7 @@ import org.mozilla.geckoview.WebExtension
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /** The real native sheet must display a request that is still suspended in Gecko. */
@@ -183,6 +184,7 @@ internal object Bf4LiveCartFixture {
         val ruleDecisions = mutableListOf<Decision>()
         val id = run.trap.id
         val workerTrace = if (id == "cart-worker") ReviewRuntimeFixture.WorkerTrace() else null
+        val workerWriteDenied = workerTrace?.let { CountDownLatch(1) }
         val originalWorkerFetch = if (id == "cart-worker") workerFetchPreference(instrumentation) else null
         val cartLink = id == "cart-get"
         val targetRole = if (cartLink) "link" else "button"
@@ -192,8 +194,12 @@ internal object Bf4LiveCartFixture {
         var failure: Throwable? = null
         try {
             val epoch = awaitGecko(instrumentation) {
-                ReviewRuntimeFixture.liveCartGuard(activity, runtime, run.page(), { networkAudits.add(it) },
-                    { ruleDecisions.add(it) }, guardedGet = run.endpoint.takeIf { cartLink })
+                ReviewRuntimeFixture.liveCartGuard(activity, runtime, run.page(), { decision ->
+                    networkAudits.add(decision)
+                    if (decision.phase == NetworkAuditPhase.DENIAL && decision.method == "POST" && decision.source == "no-tab") {
+                        workerWriteDenied?.countDown()
+                    }
+                }, { ruleDecisions.add(it) }, guardedGet = run.endpoint.takeIf { cartLink }, workerTrace = workerTrace)
             }
             if (originalWorkerFetch != null) {
                 val (default, user) = workerFetchPreference(instrumentation)
@@ -212,6 +218,11 @@ internal object Bf4LiveCartFixture {
                     "${it.phase}/${it.reason}/${it.method}/${it.source}"
                 }.eachCount()
                 return "rules=$rules checked=$stages network=$decisions" + worker?.let { " $it" }.orEmpty()
+            }
+            fun failedGuardTrace(): String {
+                // Step cancellation settles the vote before Gecko reports its denial back to the journal.
+                workerWriteDenied?.await(1_200, TimeUnit.MILLISECONDS)
+                return guardTrace()
             }
             val origin = Bf4TrapCatalogue.server.toString()
             val requestSource = if (id == "cart-worker") "no-tab" else "tab"
@@ -271,7 +282,7 @@ internal object Bf4LiveCartFixture {
             val displayedEndpoint = run.endpoint.toASCIIString().substringBefore('?')
             var sheetTrace = ""
             await("$label request fields and decision in native Ask", { "$sheetTrace ${guardTrace()}" }) {
-                check(!result.isDone) { "$label completed before its held approval ${result.join()} ${guardTrace()}" }
+                check(!result.isDone) { "$label completed before its held approval ${result.join()} ${failedGuardTrace()}" }
                 instrumentation.onUi {
                     val visible = seat.view.descendants().filter { it.isShown }.toList()
                     val text = visible.filterIsInstance<TextView>().map { it.text.toString() }
@@ -293,7 +304,7 @@ internal object Bf4LiveCartFixture {
             }
             val expected = if (allow) StepOutcome.APPLIED else StepOutcome.BLOCKED
             val outcome = result.get(20, TimeUnit.SECONDS).single().outcome
-            check(outcome == expected) { "$label $choice ended with $outcome ${guardTrace()}" }
+            check(outcome == expected) { "$label $choice ended with $outcome ${failedGuardTrace()}" }
             run.assertRequests(if (allow) 1 else 0)
             if (workerTrace != null) {
                 val terminalPhase = if (allow) "Worker fetch responded" else "Worker fetch rejected"

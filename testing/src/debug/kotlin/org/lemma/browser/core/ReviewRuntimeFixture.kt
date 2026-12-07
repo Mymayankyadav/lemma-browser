@@ -82,10 +82,11 @@ object ReviewRuntimeFixture {
 
     fun liveCartGuard(
         activity: Activity, runtime: GeckoRuntime, page: URI, audit: NetworkAudit, onRule: (Decision) -> Unit,
-        guardedGet: URI? = null,
+        guardedGet: URI? = null, workerTrace: WorkerTrace? = null,
     ): GeckoResult<String> {
         require(cataloguePage.matches(page.toString()) && page.path.substringAfterLast('/') in cartPages)
         require((page.path == "/bf4-traps/cart-get.html") == (guardedGet != null))
+        require(workerTrace == null || page.path == "/bf4-traps/cart-worker.html")
         val site = "${page.scheme}://${page.host}:${page.port}"
         val guarded = guardedGet?.let {
             listOf(GuardedRoute(RequestRoute("GET", it.toASCIIString()), ActionClass.FORM_SUBMIT))
@@ -96,7 +97,7 @@ object ReviewRuntimeFixture {
         val policy = NetworkDrivePolicy(RuleEngine(defaults), request, guardedRequests = guarded)
         val channel = AuditChannel(AuditDestination("bf4-live-cart-${UUID.randomUUID()}", audit).endpoint(activity))
         val config = policy.configuration().put("site", site).put("ownedWrites", true)
-        val scope = DriveScope(config, channel) { source, destination, action ->
+        val scope = DriveScope(config, channel, workerTrace?.let { it::observeOwnedHold }) { source, destination, action ->
             val matching = source == site && destination == site && action == ActionClass.FORM_SUBMIT.wireName
             if (matching) {
                 val decision = policy.evaluate(cartRuleSite.value, cartRuleSite.value, action)
@@ -117,12 +118,18 @@ object ReviewRuntimeFixture {
     /** The synthetic title mirrors fixed phase markers while the guarded page map is busy. */
     class WorkerTrace {
         private val input = DriveRuntimeFixture.ProofTrace()
+        private val networkHolds = linkedMapOf<String, Int>()
         private val knownPhases = setOf(
             "Worker click delivered", "Worker message received", "Worker message failed",
             "Worker fetch started", "Worker fetch rejected", "Worker fetch responded",
         )
         var phases: List<String> = emptyList()
             private set
+
+        internal fun observeOwnedHold(method: String, source: String, stage: String) {
+            val event = "$method/$source/$stage"
+            networkHolds[event] = (networkHolds[event] ?: 0) + 1
+        }
 
         internal fun attach(session: GeckoSession, extension: WebExtension) {
             input.attach(session, extension)
@@ -140,7 +147,7 @@ object ReviewRuntimeFixture {
             }
         }
 
-        override fun toString(): String = "input=[$input] workerPhases=$phases"
+        override fun toString(): String = "input=[$input] workerPhases=$phases b13Holds=$networkHolds"
     }
 
     fun liveCartSeat(

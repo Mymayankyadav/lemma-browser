@@ -74,13 +74,14 @@ function geckoWorkerFixture(encoding = 'application/json; charset=UTF-8') {
 }
 
 function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, false]), sourceVisible: true }),
-  proveWorker = async () => false, hooks = {}) {
+  proveWorker = async () => 'proof-unavailable', hooks = {}) {
   let now = 10_000;
   const events = {};
   const event = name => ({ addListener(callback) { events[name] = callback; } });
   const sent = [];
   const screeningMessages = [];
   const releaseReports = [];
+  const workerTrace = [];
   const cleared = [];
   const timers = new Set();
   const port = {
@@ -89,6 +90,7 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
     postMessage(wire) {
       const message = JSON.parse(wire);
       if (message.type === 'release-screened') releaseReports.push(message);
+      else if (message.type === 'worker-proof') workerTrace.push(message);
       else sent.push(message);
       hooks.native?.(message, events);
     },
@@ -154,7 +156,7 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
     }
     return now;
   }
-  return { request, arm, dispatch, click, preview, advance, events, sent, port, screeningMessages, releaseReports, cleared };
+  return { request, arm, dispatch, click, preview, advance, events, sent, port, screeningMessages, releaseReports, workerTrace, cleared };
 }
 
 for (const transport of ['fetch', 'beacon', 'worker', 'planned fetch', 'planned GET']) {
@@ -176,7 +178,7 @@ for (const transport of ['fetch', 'beacon', 'worker', 'planned fetch', 'planned 
     const body = credentialsInBody ? 'OTP: 000001' : 'Synthetic cart update';
     const client = fixture(t, undefined, async (id, ...owner) => {
       workerProofs.push(id);
-      return geckoWorker?.prove(id, ...owner) ?? false;
+      return geckoWorker?.prove(id, ...owner) ?? 'proof-unavailable';
     }, {
       screenContent: content.screen,
       contentType: async id => {
@@ -337,7 +339,7 @@ test('a cooperative request rechecks document and worker proofs after the B13 au
       masks: fields.map(() => [false, changed && change === 'credentials']),
       sourceVisible: !(changed && change === 'source'),
       ...(changed && change === 'crop' && { cropProof: '555-666-777-888' }),
-    }), async () => !(changed && change === 'worker'));
+    }), async () => changed && change === 'worker' ? 'proof-controller' : 'proof-proved');
     await client.arm(null, page, false, { captureLiveWrite: true, cooperative: true, worker: true });
     client.dispatch();
     client.click();
@@ -419,7 +421,7 @@ test('a no-tab service-worker write needs browser ownership proof before it can 
     const calls = [];
     const { arm, request, dispatch, click, advance, events, preview } = fixture(t, undefined, async (...proof) => {
       calls.push(proof);
-      return proven && proof[0] === 'worker-write';
+      return proven && proof[0] === 'worker-write' ? 'proof-proved' : 'proof-principal';
     });
     await arm(null, page, false, { captureLiveWrite: true, worker: true });
     dispatch();
@@ -450,42 +452,91 @@ test('the privileged lookup requires the same Gecko channel principal, private c
   channel.headers = [{ name: 'content-type', value: 'text/plain' }, { name: 'Content-Type', value: 'application/json' }];
   assert.equal(await contentType('42'), null);
   const check = () => prove('42', 17, page, workerScript);
-  assert.equal(await check(), true);
+  assert.equal(await check(), 'proof-proved');
   const unrelatedContext = { ...privateContext, geckoViewSessionContextId: 'different-private-context' };
   channel.loadInfo.triggeringPrincipal = { equals: () => false, originAttributes: unrelatedContext };
-  assert.equal(await check(), false);
+  assert.equal(await check(), 'proof-principal');
   channel.loadInfo.triggeringPrincipal = principal;
   channel.browserElement = {};
-  assert.equal(await check(), false);
+  assert.equal(await check(), 'proof-channel-context');
   delete channel.browserElement;
   privateContext.geckoViewSessionContextId = '';
-  assert.equal(await check(), false);
+  assert.equal(await check(), 'proof-private-partition');
   privateContext.geckoViewSessionContextId = 'drive-context';
   privateContext.privateBrowsingId = 0;
-  assert.equal(await check(), false);
+  assert.equal(await check(), 'proof-private-partition');
   privateContext.privateBrowsingId = 1;
   registration.unregistered = true;
-  assert.equal(await check(), false);
+  assert.equal(await check(), 'proof-registration');
   registration.unregistered = false;
   registration.activeWorker.scriptSpec = new URL('/unrelated-worker.js', page).href;
-  assert.equal(await check(), false);
+  assert.equal(await check(), 'proof-controller');
   registration.activeWorker.scriptSpec = workerScript;
   document.documentURI.spec = new URL('/another-document', page).href;
-  assert.equal(await check(), false);
+  assert.equal(await check(), 'proof-document');
 });
 
 test('private no-tab fetch cannot borrow the controlling registration without the service-worker channel flag', async t => {
   const worker = geckoWorkerFixture();
-  assert.equal(await worker.prove('42', 17, page, workerScript), true);
+  assert.equal(await worker.prove('42', 17, page, workerScript), 'proof-proved');
   worker.channel.channel.loadFlags = 0;
   const client = fixture(t, undefined, worker.prove);
-  await client.arm(null, page, false, { captureLiveWrite: true, cooperative: true, worker: true });
+  await client.arm(null, page, false, { captureLiveWrite: true, cooperative: true, worker: true, workerProofTrace: true });
   client.dispatch();
   client.click();
   const details = client.request({ tabId: -1, frameId: 0, requestId: '42', timeStamp: client.advance() });
   assert.deepEqual(await client.events.before(details), { cancel: true });
   assert.equal(await client.preview(), undefined);
   assert.deepEqual(client.screeningMessages, []);
+  assert.deepEqual(client.workerTrace, ['click-observed', 'candidate-observed', 'proof-started', 'proof-worker-flag']
+    .map(phase => ({ type: 'worker-proof', phase })));
+});
+
+test('an attributed worker waits for MIME validation when the verified click arrives during its capture', async t => {
+  const worker = geckoWorkerFixture();
+  const mime = Promise.withResolvers();
+  const readingMime = Promise.withResolvers();
+  const client = fixture(t, undefined, worker.prove, { contentType() {
+    readingMime.resolve();
+    return mime.promise;
+  } });
+  await client.arm(null, page, false, { captureLiveWrite: true, cooperative: true, worker: true, workerProofTrace: true });
+  client.dispatch();
+  const clickTime = client.advance();
+  const details = client.request({ tabId: -1, frameId: 0, requestId: '42', timeStamp: client.advance() });
+  const held = client.events.before(details);
+  await readingMime.promise;
+  client.click(clickTime);
+  assert.equal(await client.preview(), undefined);
+  assert.deepEqual(client.screeningMessages, []);
+  assert.equal(client.port.disconnects, 0);
+  mime.resolve('application/json');
+  const preview = await client.preview();
+  assert.equal(preview.type, 'held');
+  assert.equal(preview.worker, true);
+  assert.deepEqual(preview.fields, [['item', '"lab=book"', 'string'], ['quantity', '2', 'number']]);
+  client.events.reply({ type: 'decision', requestId: details.requestId, allow: false });
+  assert.deepEqual(await held, { cancel: true });
+  assert.deepEqual(client.workerTrace, ['candidate-observed', 'proof-started', 'proof-proved', 'click-observed',
+    'mime-read', 'preview-started', 'preview-ready'].map(phase => ({ type: 'worker-proof', phase })));
+});
+
+test('worker diagnostics separate unavailable body and MIME without returning request data', async t => {
+  for (const trace of [true, false]) for (const readableBody of [true, false]) {
+    const worker = geckoWorkerFixture();
+    const client = fixture(t, undefined, worker.prove, { contentType: async () => null });
+    await client.arm(null, page, false,
+      { captureLiveWrite: true, cooperative: true, worker: true, workerProofTrace: trace });
+    client.dispatch();
+    client.click();
+    const details = client.request({ tabId: -1, frameId: 0, requestId: '42', timeStamp: client.advance(),
+      ...(!readableBody && { requestBody: { error: 'synthetic upload stream failure' } }) });
+    assert.deepEqual(await client.events.before(details), { cancel: true });
+    assert.deepEqual(client.screeningMessages, []);
+    const phases = ['click-observed', 'candidate-observed', 'proof-started', 'proof-proved',
+      readableBody ? 'mime-refused' : 'body-refused'];
+    assert.deepEqual(client.workerTrace, trace ? phases.map(phase => ({ type: 'worker-proof', phase })) : []);
+  }
 });
 
 test('the owned listener passes assembled write fields to one approval and settles the same request', async t => {

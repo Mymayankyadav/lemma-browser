@@ -14,6 +14,13 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
     private const val APP = "lemma.request_hold"
     private const val EXTENSION = "page-map@lemma.invalid"
     private const val RETIRE_TIMEOUT_MS = 4_000L
+    private val workerProofPhases = setOf(
+        "click-observed", "candidate-observed", "candidate-ineligible", "proof-started", "proof-channel",
+        "proof-channel-context", "proof-worker-flag", "proof-document", "proof-private-partition", "proof-principal",
+        "proof-scope", "proof-registration", "proof-controller", "proof-proved", "proof-unavailable",
+        "capture-refused", "body-refused", "mime-refused", "mime-read", "waiting-for-click", "click-refused",
+        "preview-started", "preview-refused", "preview-ready",
+    )
     private val waiting = mutableMapOf<String, Binding>()
     private val scheduler = AndroidDriveScheduler()
 
@@ -32,7 +39,10 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         val target = context.target ?: return CompletableFuture.completedFuture(null)
         extension.setMessageDelegate(this, APP)
         val binding = Binding(UUID.randomUUID().toString(), context, network, allowsUri, expected,
-            captureLiveWrite, mayOwnWorker, fence, armRedirect)
+            captureLiveWrite, mayOwnWorker, fence, armRedirect,
+            mapper.onProofResult?.takeIf { mayOwnWorker }?.let { report ->
+                { phase: String -> report("worker-proof", phase) }
+            })
         waiting[binding.token] = binding
         return mapper.holdRequest(binding.token, target).handle { ready, _ ->
             if (ready == true && binding.port != null) binding.lease
@@ -95,6 +105,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         private val mayOwnWorker: Boolean,
         private val fence: OwnedWriteFence?,
         private val armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
+        private val workerProofTrace: ((String) -> Unit)?,
     ) : GuardLease {
         private class Redirect(val hop: Int, val guard: GuardLease) {
             var checking = false
@@ -136,7 +147,8 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
             val form = context.target?.formMethod
             post(JSONObject().put("type", "bound").put("endpoint", endpoint.toASCIIString())
                 .put("method", form?.uppercase(Locale.ROOT) ?: expected?.method).put("form", form != null)
-                .put("captureLiveWrite", captureLiveWrite).put("worker", mayOwnWorker).put("cooperative", fence != null))
+                .put("captureLiveWrite", captureLiveWrite).put("worker", mayOwnWorker).put("cooperative", fence != null)
+                .put("workerProofTrace", workerProofTrace != null))
         }
 
         fun receive(message: JSONObject) {
@@ -151,6 +163,10 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                 return
             }
             when (message.optString("type")) {
+                "worker-proof" -> {
+                    val phase = message.optString("phase")
+                    if (phase in workerProofPhases) runCatching { workerProofTrace?.invoke(phase) }
+                }
                 "dispatch" -> if (fence?.activate() != false) dispatched.complete(true) else lease.cancel()
                 "held" -> {
                     val url = uri(message.optString("url"))

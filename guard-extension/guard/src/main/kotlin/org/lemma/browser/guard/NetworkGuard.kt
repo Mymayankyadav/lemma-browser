@@ -48,6 +48,7 @@ fun interface NetworkAudit {
 internal class DriveScope(
     val configuration: JSONObject,
     val audit: AuditChannel,
+    val observeOwnedHold: ((method: String, source: String, stage: String) -> Unit)? = null,
     val evaluate: (String?, String?, String?) -> GeckoResult<Decision>,
 )
 
@@ -330,11 +331,27 @@ internal class NetworkGuard private constructor(
             val address = raw.string("url")?.let { runCatching { URI(it) }.getOrNull() }
             val rawTab = (raw.opt("tab") as? Number)?.toDouble()
             val tab = rawTab?.toInt()
-            if (fence == null || browserId == null || method == null || address == null || tab == null ||
+            val source = if (tab == -1) "no-tab" else "tab"
+            if (browserId == null || method == null || address == null || tab == null ||
                 tab < -1 || tab.toDouble() != rawTab || raw.string("action") != "form.submit" ||
-                raw.string("source") != (if (tab == -1) "no-tab" else "tab")) finish(false)
-            else fence.observe(OwnedWriteFence.Request(browserId, method, address, tab), id)
-                .whenComplete { allowed, error -> finish(error == null && allowed == true) }
+                raw.string("source") != source
+            ) {
+                finish(false)
+                return result
+            }
+            val observer = driveScope?.observeOwnedHold?.takeIf { method in OWNED_HOLD_METHODS }
+            fun observe(stage: String) {
+                if (observer != null) runCatching { observer(method, source, stage) }
+            }
+            observe("arrived")
+            val vote = fence?.observe(OwnedWriteFence.Request(browserId, method, address, tab), id)
+                ?: CompletableFuture.completedFuture(false)
+            if (!vote.isDone) observe("held")
+            vote.whenComplete { allowed, error ->
+                val release = error == null && allowed == true
+                finish(release)
+                observe(if (release) "vote-allow" else "vote-deny")
+            }
             return result
         }
         val phase = raw.auditPhase()
@@ -536,6 +553,7 @@ internal class NetworkGuard private constructor(
         private val REASON = Regex("[a-z-]{1,32}")
         private val WEB_SCHEMES = setOf("http", "https")
         private val AUDIT_SCHEMES = WEB_SCHEMES + setOf("ws", "wss")
+        private val OWNED_HOLD_METHODS = setOf("GET", "POST", "PUT", "PATCH")
         private val owners = WeakHashMap<GeckoRuntime, GeckoResult<NetworkGuard>>()
         private val readyOwners = WeakHashMap<GeckoRuntime, NetworkGuard>()
 
