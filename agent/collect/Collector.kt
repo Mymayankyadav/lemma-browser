@@ -62,6 +62,7 @@ class Collector internal constructor(
                     }
                     if (document == null) document = page.documentUrl
                     check(document == page.documentUrl) { "The collection page changed" }
+                    check(source?.selection?.matchesItem(page) != false) { "The selected item changed" }
                     capturedItems.add(page.copy(entries = page.entries.toList()))
                     rows.add(extract(page, command.columns, index + 1))
                     Unit
@@ -81,6 +82,10 @@ class Collector internal constructor(
                     ) { "The collection results changed" }
                 }
             }
+        }
+        capture = capture.thenCompose {
+            requireAvailable()
+            verifySelection(checkNotNull(source), command.items)
         }
         capture.thenCompose {
             requireAvailable()

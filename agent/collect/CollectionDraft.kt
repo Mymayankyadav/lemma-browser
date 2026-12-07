@@ -30,6 +30,17 @@ internal class CollectionSelection(
         val byRef = current.entries.associateBy(ItemElement::ref)
         return entries.all { byRef[it.ref] == it }
     }
+
+    fun matchesItem(item: ItemSnapshot): Boolean {
+        if (id.substringBefore(':') != item.id.substringBefore(':')) return false
+        val byRef = entries.associateBy(ItemElement::ref)
+        if (byRef[item.element]?.role !in setOf("article", "listitem", "region")) return false
+        return item.entries.all { entry ->
+            val selected = byRef[entry.ref]
+            if (selected != null) selected == entry
+            else entry.role !in setOf("heading", "link")
+        }
+    }
 }
 
 enum class ColumnType {

@@ -207,5 +207,22 @@ object CollectorCheck {
             CompletableFuture.completedFuture(Unit)
         })
         check(runCatching { recycled.collect(command).join() }.isFailure && reads == 0 && audits == 0 && drafts == 0)
+
+        reads = 0
+        val midCapture = Collector({ ref ->
+            reads++
+            val page = items.single { it.element == ref.ref }
+            val current = if (reads > 1 && ref.ref == items[1].element) page.copy(entries = page.entries.map {
+                if (it.role == "heading") it.copy(name = "Different unselected item") else it
+            }) else page
+            CompletableFuture.completedFuture(current)
+        }, { true }, { audits++ }, { drafts++; CompletableFuture.completedFuture(Unit) }, { selected }, { _, _ ->
+            CompletableFuture.completedFuture(Unit)
+        })
+        check(runCatching { midCapture.collect(command).join() }.isFailure && reads == 2 && audits == 0 && drafts == 0)
+        val newHeading = items[0].copy(entries = items[0].entries.map {
+            if (it.role == "heading") it.copy(ref = "e99999", name = "New node for an unselected item") else it
+        })
+        check(!selection.matchesItem(newHeading))
     }
 }
