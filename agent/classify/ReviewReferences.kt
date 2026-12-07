@@ -32,6 +32,7 @@ internal class ReviewReferences {
         var pending: CompletionStage<Unit> = CompletableFuture.completedFuture(Unit)
         for (step in steps) {
             if (step.refs().isEmpty()) continue
+            if (step is DriveStep.Select && step.target.snapshotId != step.option.snapshotId) continue
             pending = pending.thenCompose {
                 prepare(step).handle { prepared, _ ->
                     val context = prepared?.context
@@ -55,6 +56,9 @@ internal class ReviewReferences {
     }
 
     fun renew(step: DriveStep): DriveStep? {
+        // Other valid steps may have pinned both refs. Preserve the caller's
+        // same-snapshot contract so StepRunner still rejects an invalid pair.
+        if (step is DriveStep.Select && step.target.snapshotId != step.option.snapshotId) return step
         val refs = step.refs()
         if (refs.isEmpty() || refs.any { it !in pins }) return step
         val bound = refs.map { pins.getValue(it) }

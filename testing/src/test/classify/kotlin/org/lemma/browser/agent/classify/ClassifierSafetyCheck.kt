@@ -41,7 +41,74 @@ object ClassifierSafetyCheck {
         reviewCacheRegression(changed = false, stale = true)
         reviewCacheRegression(changed = false, stale = false, anchor = true)
         reviewCacheRegression(changed = false, stale = false, changedType = true)
+        selectCacheRegression(mixedSnapshots = false)
+        selectCacheRegression(mixedSnapshots = true)
+        selectCacheRegression(mixedSnapshots = true, primePins = true)
         println("Ordinary order phrases, unresolved native links and guarded-read serialization passed")
+    }
+
+    private fun selectCacheRegression(mixedSnapshots: Boolean, primePins: Boolean = false) {
+        val page = URI("https://shop.test/catalogue")
+        val firstId = "123-456-789:1"
+        val secondId = "123-456-789:2"
+        val cached = ArrayDeque(listOf(firstId, secondId))
+        val first = DriveStep.Select(ElementRef(firstId, "e1"), ElementRef(firstId, "e2"))
+        val second = DriveStep.Select(ElementRef(secondId, "e1"), ElementRef(secondId, "e2"))
+        val mixed = first.copy(option = second.option)
+        val steps = if (!mixedSnapshots) List(5) { first } else if (primePins) listOf(first, second, mixed) else listOf(mixed)
+        var sequence = 2
+        var effects = 0
+        val references = ReviewReferences()
+        val clock = object : DriveScheduler {
+            override fun nowMillis() = 0L
+            override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
+                if (delayMillis == 0L) action()
+                return AutoCloseable { }
+            }
+            override fun dispatch(action: () -> Unit) = action()
+        }
+        val browser = object : DriveBrowser {
+            override fun isAvailable() = true
+            override fun tabs() = listOf(DriveTab("t1", "Catalogue", false, true))
+            override fun prepare(step: DriveStep): CompletableFuture<PreparedBrowserStep?> {
+                val select = step as DriveStep.Select
+                // Native preparation resolves the option's bare ref in the target snapshot.
+                return CompletableFuture.completedFuture(if (select.target.snapshotId !in cached || select.option.ref != "e2") null
+                else object : PreparedBrowserStep {
+                    override val context = StepContext(step, "t1", page, target = StepTarget(select.target,
+                        "combobox", "Size", "select", false, null, null, emptyList(), true,
+                        TargetRect(0f, 0f, 20f, 20f), choiceLabel = "Medium"))
+                    override fun screenPresentation() = CompletableFuture.completedFuture(true)
+                })
+            }
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
+                check(stillAuthorized())
+                effects++
+                return CompletableFuture.completedFuture(true)
+            }
+            override fun cancelInput() = Unit
+        }
+        val runner = ClassifiedStepRunner(browser, DrivePolicy { StepPermission.Allow }, {
+            CompletableFuture.completedFuture(object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(true)
+                override fun cancel() = Unit
+            })
+        }, { }, clock, {
+            repeat(2) {
+                val id = "123-456-789:${++sequence}"
+                cached.addLast(id)
+                if (cached.size > 8) cached.removeFirst()
+                references.observe(StepContext(DriveStep.ReadMap, "t1", page), id,
+                    listOf(ReviewReference("e1", "combobox", "Size"), ReviewReference("e2", "option", "Medium")))
+            }
+            CompletableFuture.completedFuture(null)
+        }, { }, { }, { batch, _ -> references.capture(batch, browser::prepare) }, references::renew)
+        check(runner.giveBack())
+        val outcomes = runner.run(steps).join().map { it.outcome }
+        val validCount = if (!mixedSnapshots) 5 else if (primePins) 2 else 0
+        val expected = List(validCount) { StepOutcome.APPLIED } + if (mixedSnapshots) listOf(StepOutcome.BLOCKED) else emptyList()
+        check(outcomes == expected && effects == validCount) { "Select snapshot validation changed: $outcomes; effects=$effects" }
+        if (!mixedSnapshots) check(firstId !in cached)
     }
 
     private fun reviewCacheRegression(changed: Boolean, stale: Boolean, anchor: Boolean = false, changedType: Boolean = false) {
