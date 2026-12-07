@@ -57,6 +57,15 @@ object CollectorCheck {
         )) { draft.rows.toString() }
 
         val firstItem = items.first()
+        val blankHeading = firstItem.copy(entries = listOf(ItemElement("e999", "heading", "")) + firstItem.entries)
+        val decorated = collector(listOf(blankHeading, items[1]), { check(it == 2) }) { check(it.rows == draft.rows) }
+        check(decorated.collect(command).join() == CollectionReceipt(2))
+
+        val redactedName = firstItem.copy(entries = firstItem.entries.filterNot { it.role == "heading" }.map {
+            if (it.ref == firstItem.element) it.copy(name = "Model \u2022\u2022\u2022\u2022") else it
+        })
+        assertRefused(command, listOf(redactedName, items[1]), "A redacted item name cannot satisfy a required column")
+
         val badFields = listOf(
             "Price INR: ₹1,23.45", "Price INR: ₹123.456", "Rating: four", "In Stock: perhaps",
             "Checked: 2026-02-30", "URL: file:///fixture",

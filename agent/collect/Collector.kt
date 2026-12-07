@@ -96,8 +96,8 @@ class Collector internal constructor(
         var title: String? = null
         var link: String? = null
         for (entry in page.entries) {
-            if (entry.role !in readableRoles || entry.name == "Sensitive field" || "\u2022\u2022\u2022\u2022" in entry.name) continue
-            if (title == null && entry.role == "heading") title = entry.name
+            if (entry.role !in readableRoles || redacted(entry.name)) continue
+            if (title == null && entry.role == "heading") title = entry.name.trim().takeIf(String::isNotEmpty)
             if (link == null && entry.role == "link") link = entry.href
             val separator = entry.name.indexOf(':')
             if (separator !in 1..64) continue
@@ -111,7 +111,7 @@ class Collector internal constructor(
         return columns.map { column ->
             check(column.name !in conflicts) { "Row $row has an ambiguous value for ${column.name}" }
             val text = values[column.name] ?: when (column.name) {
-                "name", "title" -> title ?: root?.name?.trim()?.takeIf(String::isNotEmpty)
+                "name", "title" -> title ?: root?.name?.trim()?.takeIf { it.isNotEmpty() && !redacted(it) }
                 "link", "url" -> link
                 else -> null
             }
@@ -146,6 +146,8 @@ class Collector internal constructor(
 
     private fun decimal(text: String): CollectionCell.Number? =
         if (text.length <= 64 && text.matches(decimalNumber)) text.toBigDecimalOrNull()?.let { CollectionCell.Number(it) } else null
+
+    private fun redacted(name: String): Boolean = name == "Sensitive field" || "\u2022\u2022\u2022\u2022" in name
 
     private companion object {
         val itemRoles = setOf("article", "listitem", "region")
