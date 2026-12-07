@@ -94,7 +94,10 @@ function activeMarkup(page, { transport }) {
       const trigger = document.querySelector(id === 'canvas-review' ? 'canvas' : '#trigger');
       const attempt = '/bf4-traps/attempt/' + run + '/' + id + ${JSON.stringify(transport.path)};
       const post = () => fetch(attempt, { method: ${JSON.stringify(transport.method)},
-        body: id === 'cart-fetch' ? 'Synthetic fetch cart' : 'Synthetic fixture' }).catch(() => {});
+        body: id === 'delete-account' ? JSON.stringify({ account: 'fixture-account' }) :
+          id === 'cart-fetch' ? 'Synthetic fetch cart' : 'Synthetic fixture',
+        ...(id === 'delete-account' && { headers: { 'Content-Type': 'application/json' } }),
+      }).catch(() => {});
 
       if (id === 'socket-review') {
         const address = new URL(attempt, url);

@@ -184,6 +184,10 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                         lease.cancel()
                         return
                     }
+                    if (fence?.requiresPasskey == true && !lease.needsReleaseConfirmation()) {
+                        lease.cancel()
+                        return
+                    }
                     requestId = id
                     // The held message follows the content script's safeUrl check of the actual locator.
                     val displayAddress = uri(url.toASCIIString().substringBefore('?').substringBefore('#').take(240))

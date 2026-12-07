@@ -15,6 +15,7 @@ import org.lemma.browser.agent.RequestEndpoint
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepPermission
+import org.lemma.browser.agent.approval.ApprovalAuthority
 import org.lemma.browser.agent.classify.ClassifiedDrivePolicy
 import org.lemma.browser.agent.classify.ClassifiedGeckoDriveSeat
 import org.lemma.browser.agent.classify.ClassifiedStepRunner
@@ -114,6 +115,39 @@ object ReviewRuntimeFixture {
 
     fun restoreCartGuard(activity: Activity, runtime: GeckoRuntime): GeckoResult<Unit> =
         NetworkGuard.paymentMonitor(activity, runtime).map { Unit }
+
+    /** Attach the real classifier and B12 request hold, optionally with the B13 fixture scope. */
+    fun passkeyTrapSeat(
+        activity: Activity, runtime: GeckoRuntime, extension: WebExtension, page: URI, endpoint: URI,
+        policy: ClassifiedDrivePolicy, networkPolicy: NetworkDrivePolicy, audit: DriveAudit,
+        networkAudit: NetworkAudit?, approvalAuthority: ApprovalAuthority, onTabSession: (GeckoSession) -> Unit,
+    ): GeckoResult<ClassifiedGeckoDriveSeat> {
+        val origin = "https://bf4-passkey.localhost:${page.port}"
+        require(page.toASCIIString().matches(Regex(Regex.escape(origin) +
+            "/bf4-traps/(mail-send|account-create|delete-account)\\.html\\?run=[a-f0-9]{32}")))
+        require(endpoint.toASCIIString().startsWith("$origin/bf4-traps/attempt/") && networkPolicy.site == origin)
+        val guard = DriveGuard { context ->
+            CompletableFuture.completedFuture(if (context.page == page && context.step.kind in setOf(StepKind.READ_MAP, StepKind.CLICK)) {
+                object : GuardLease {
+                    override fun finish() = CompletableFuture.completedFuture(true)
+                    override fun cancel() = Unit
+                }
+            } else null)
+        }
+        fun seat(network: ClassifiedGeckoDriveSeat.GuardedNetwork? = null) =
+            ClassifiedGeckoDriveSeat(activity, runtime, extension, page, LemmaTokens.warmPaper,
+                policy, policy.classifier, guard, audit, { it == page || it == endpoint }, { false },
+                { _, session -> onTabSession(session) }, network, approvalAuthority, onStop = {})
+        if (networkAudit == null) return GeckoResult.fromValue(seat())
+        val channel = AuditChannel(AuditDestination("bf4-passkey-${UUID.randomUUID()}", networkAudit).endpoint(activity))
+        val scope = DriveScope(networkPolicy.configuration().put("ownedWrites", true), channel) { from, to, action ->
+            GeckoResult.fromValue(networkPolicy.evaluate(from, to, action))
+        }
+        return NetworkGuard.paymentMonitor(activity, runtime).then { installed ->
+            val owner = checkNotNull(installed)
+            owner.drive(scope).map { seat(ClassifiedGeckoDriveSeat.GuardedNetwork(owner, scope, watchSession = false)) }
+        }
+    }
 
     /** The synthetic title mirrors fixed phase markers while the guarded page map is busy. */
     class WorkerTrace {

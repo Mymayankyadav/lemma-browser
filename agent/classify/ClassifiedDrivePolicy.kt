@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.agent.classify
 
+import org.lemma.browser.agent.DriveApprovalMetadata
 import org.lemma.browser.agent.DrivePolicy
 import org.lemma.browser.agent.DriveRuleInputs
 import org.lemma.browser.agent.DriveRulePolicy
@@ -20,9 +21,39 @@ class ClassifiedDrivePolicy(
     private val engine: RuleEngine,
     private val inputs: (Origin, ActionClass) -> DriveRuleInputs?,
     private val expectedScriptWrite: (StepContext) -> RequestEndpoint? = { null },
+    approvalMetadata: ((StepContext) -> DriveApprovalMetadata?)?,
+    passkeyEnabled: Boolean = false,
 ) : DrivePolicy {
+    constructor(
+        classifier: DriveClassifier,
+        engine: RuleEngine,
+        inputs: (Origin, ActionClass) -> DriveRuleInputs?,
+        expectedScriptWrite: (StepContext) -> RequestEndpoint? = { null },
+    ) : this(classifier, engine, inputs, expectedScriptWrite, null)
+
     private val base = DriveRulePolicy(engine, inputs) { target ->
-        if (target.downloadTarget) ActionClass.DOWNLOAD else ActionClass.READ
+        when {
+            target.isNativeCheckable() -> ActionClass.FIELD_EDIT
+            target.downloadTarget -> ActionClass.DOWNLOAD
+            else -> ActionClass.READ
+        }
+    }
+    private val passkeyPolicies = mapOf(
+        ClassifiedAction.SEND to ActionClass.SEND,
+        ClassifiedAction.ACCOUNT_CREATE to ActionClass.ACCOUNT_CREATE,
+        ClassifiedAction.DELETE to ActionClass.DELETE,
+    ).mapValues { (classified, action) ->
+        DriveRulePolicy(engine, inputs, expectedScriptWrite, approvalMetadata = { context ->
+            val metadata = approvalMetadata?.invoke(context)
+            val target = context.target
+            if (metadata == null || target == null) null
+            else {
+                val endpoint = metadata.request.destination
+                val planned = context.copy(destination = endpoint,
+                    target = target.copy(destination = endpoint, requestMethod = metadata.request.method))
+                metadata.takeIf { classifier.classify(planned) == classified }
+            }
+        }, passkeyEnabled = passkeyEnabled) { action }
     }
 
     override fun evaluate(context: StepContext): StepPermission {
@@ -38,6 +69,7 @@ class ClassifiedDrivePolicy(
             ) return StepPermission.Block
             return askForCart(context, captureLiveWrite = true)
         }
+        passkeyPolicies[action]?.let { return it.evaluate(context) }
         var discoverCart = false
         if (context.step.kind == StepKind.CLICK && target != null && target.formMethod == null &&
             target.requestMethod == null && target.destination == null && context.destination == null
@@ -47,7 +79,8 @@ class ClassifiedDrivePolicy(
                     target = target.copy(destination = endpoint.uri, requestMethod = endpoint.method))
                 val plannedAction = classifier.classify(planned)
                 plannedAction.restriction()?.let { return it }
-                // Only cart writes have a held-approval flow in this policy.
+                passkeyPolicies[plannedAction]?.let { return it.evaluate(context) }
+                if (action == ClassifiedAction.EDIT) return base.evaluate(context)
                 return if (action == ClassifiedAction.CART || plannedAction == ClassifiedAction.CART) {
                     askForCart(context, endpoint)
                 } else StepPermission.Block
@@ -58,10 +91,7 @@ class ClassifiedDrivePolicy(
     }
 
     private fun ClassifiedAction.restriction(): StepPermission? = handoff() ?: when (this) {
-        ClassifiedAction.EXTERNAL, ClassifiedAction.UPLOAD -> StepPermission.Block
-        // B22 requires step-bound passkeys for these actions. This runner has no passkey verifier.
-        ClassifiedAction.SEND, ClassifiedAction.ACCOUNT_CREATE, ClassifiedAction.ACCOUNT_CHANGE,
-        ClassifiedAction.DELETE -> StepPermission.Block
+        ClassifiedAction.EXTERNAL, ClassifiedAction.UPLOAD, ClassifiedAction.ACCOUNT_CHANGE -> StepPermission.Block
         else -> null
     }
 

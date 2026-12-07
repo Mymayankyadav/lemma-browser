@@ -33,6 +33,33 @@ internal object OwnedWriteFenceCheck {
             check(fence.bind(17) && fence.activate())
             check(!fence.observe(candidate, "get").join())
         }
+        for (method in listOf("POST", "DELETE")) {
+            val exact = request.copy(method = method, uri = page.resolve("/account/change?id=fixture"))
+            val endpoint = RequestEndpoint(method, exact.uri)
+            val fence = OwnedWriteFence(page, false, { true }, { CompletableFuture.completedFuture(true) }, {},
+                endpoint, requiresPasskey = true)
+            check(fence.bind(17) && fence.activate())
+            val vote = fence.observe(exact, "2")
+            check(fence.capture(exact, false).join() && !vote.isDone)
+            val released = fence.release()
+            check(vote.join() && !released.isDone)
+            fence.auditCompleted("2", true)
+            check(released.join())
+
+            for (candidate in listOf(exact.copy(tab = -1), exact.copy(tab = 18), exact.copy(method = "PATCH"),
+                exact.copy(uri = page.resolve("/account/change?id=other")))) {
+                val exactFence = OwnedWriteFence(page, true, { true }, { error("Mismatched request reached rules") }, {},
+                    endpoint, requiresPasskey = true)
+                check(exactFence.bind(17) && exactFence.activate())
+                check(!exactFence.observe(candidate, "2").join())
+            }
+        }
+        val delete = request.copy(method = "DELETE")
+        val unsigned = OwnedWriteFence(page, false, { true }, { error("Unsigned DELETE reached rules") }, {},
+            RequestEndpoint(delete.method, delete.uri))
+        check(unsigned.bind(17) && unsigned.activate())
+        check(!unsigned.observe(delete, "2").join())
+
         for (worker in listOf(false, true)) for (browserFirst in listOf(false, true)) {
             var checks = 0
             val fence = OwnedWriteFence(page, worker, { true }, { checks++; CompletableFuture.completedFuture(true) }, {})

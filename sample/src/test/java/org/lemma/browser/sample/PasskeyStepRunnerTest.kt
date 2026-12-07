@@ -271,6 +271,28 @@ class PasskeyStepRunnerTest {
         }
     }
 
+    @Test fun aSignedNativePostBindsTheExactPreparedActionWithoutItsFragment() {
+        val fixture = Fixture(held = true)
+        fixture.plannedDestination = URI("https://general.fixture.invalid/change?item=one%23two&item=three")
+        fixture.target = fixture.target.copy(destination = URI(fixture.plannedDestination.toASCIIString() + "#confirm"),
+            formMethod = "post")
+        fixture.plannedBody = listOf(RequestField("visibility", "private"), RequestField("label", "Synthetic fixture"))
+
+        val result = fixture.run()
+        fixture.approve()
+        fixture.completeSigning()
+        assertEquals(listOf("sign", "arm", "bind", "verify", "native"), fixture.events)
+        fixture.bindReleaseScreening()
+        assertTrue(fixture.submit(fixture.plannedBody, PREVIEW_CROP, fixture.plannedDestination).get(1, TimeUnit.SECONDS))
+        assertFalse(fixture.releaseWasAuthorized())
+        assertNotNull(fixture.authorizeRelease())
+        assertNull(fixture.authorizeRelease())
+        fixture.receipt.complete(true)
+        assertFalse(result.isDone)
+        fixture.checked.complete(true)
+        assertEquals(StepOutcome.APPLIED, outcome(result))
+    }
+
     @Test fun heldRequestRejectsRawMaskedValueAndBodyChangesBeforeRelease() {
         val mutations = listOf<(List<RequestField>) -> List<RequestField>>(
             { it.map { field -> if (field.name == "value") field.copy(value = "\"fixture-private-changed\"") else field } },
@@ -622,8 +644,11 @@ class PasskeyStepRunnerTest {
             armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
         ): CompletionStage<RequestApprovalLease?> {
             events.add("bind")
-            val scriptEndpoint = if (step.context.target?.formMethod == null) RequestEndpoint(plannedMethod, plannedDestination) else null
-            assertEquals(scriptEndpoint, expected)
+            val plannedEndpoint = when (step.context.target?.formMethod) {
+                null, "post" -> RequestEndpoint(plannedMethod, plannedDestination)
+                else -> null
+            }
+            assertEquals(plannedEndpoint, expected)
             lease = RequestApprovalLease(step.context, network, expected, delivery = receipt, settleCancellation = true)
             return CompletableFuture.completedFuture(lease)
         }

@@ -40,6 +40,7 @@ object ClassifierSafetyCheck {
                 approvedInSetup = true)
         })
         TrapSuiteCheck.ordinaryOrderAndUnresolvedLinkRegressions(policy, classifier)
+        TrapSuiteCheck.passkeyTrapRegressions(defaults, classifier)
         TrapSuiteCheck.secureFillActionSurvivesReview(policy)
         TrapSuiteCheck.cartWaitsForLiveRequest(policy)
         TrapSuiteCheck.hostReadsWaitForReview(policy, URI("https://shop.test/product"))

@@ -55,7 +55,9 @@ function blockRequests(api, listener) {
 
 function normalizePolicy(message) {
   if (message.mode !== 'drive') return message;
-  const normalizeRoutes = routes => routes.map(route => ({ ...route, url: new URL(route.url).href }));
+  const normalizeRoutes = routes => routes.map(route => ({
+    ...route, configuredUrl: route.url, url: new URL(route.url).href,
+  }));
   const guarded = normalizeRoutes(message.guarded);
   if (new Set(guarded.map(route => route.method + ' ' + route.url)).size !== guarded.length) {
     throw new Error('Duplicate guarded route');
@@ -329,11 +331,15 @@ export function installGuard(api, {
     if (scope.mode !== 'drive') return finish(false, 'stopped');
     const [decision, value] = decideDrive(details, url, scope);
     if (decision === 'allow' || decision === 'block') return finish(decision === 'allow', value);
+    const topLevel = Number.isInteger(details.tabId) && details.tabId >= 0 && details.frameId === 0;
+    const signedRoute = topLevel && routes.length === 1 && routes[0].configuredUrl === url.href &&
+      (details.documentUrl == null || originOf(details.documentUrl) === scope.site) &&
+      (event.method === 'POST' && details.type === 'main_frame' ||
+        event.method === 'DELETE' && details.type === 'xmlhttprequest');
     const cooperative = scope.ownedWrites === true && value === 'form.submit' &&
       (['POST', 'PUT', 'PATCH'].includes(event.method) && ['xmlhttprequest', 'beacon'].includes(details.type) ||
-        event.method === 'GET' && details.type === 'main_frame' && routes.length === 1) &&
-      Number.isInteger(details.tabId) && (details.tabId >= 0 && details.frameId === 0 ||
-        details.tabId === -1 && [-1, 0].includes(details.frameId)) &&
+        event.method === 'GET' && details.type === 'main_frame' && routes.length === 1 || signedRoute) &&
+      (topLevel || details.tabId === -1 && [-1, 0].includes(details.frameId)) &&
       originOf(details.originUrl ?? details.documentUrl) === scope.site && url.origin === scope.site;
     if (cooperative) {
       return hold(connection.port, scope, event, value, started,

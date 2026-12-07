@@ -21,6 +21,7 @@ import org.lemma.browser.agent.PageScope
 import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.approval.ApprovalAuthority
 import org.lemma.browser.agent.collect.CollectionPage
 import org.lemma.browser.agent.collect.captureCollectionPage
 import org.lemma.browser.approvals.DriveChrome
@@ -60,6 +61,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
     receiveDownload: (WebResponse) -> Boolean,
     onTabSession: (String, GeckoSession) -> Unit,
     private val network: GuardedNetwork? = null,
+    approvalAuthority: ApprovalAuthority? = null,
     private val onStop: () -> Unit,
 ) : AutoCloseable {
     constructor(
@@ -78,6 +80,23 @@ class ClassifiedGeckoDriveSeat internal constructor(
     ) : this(activity, runtime, extension, initialPage, theme, policy, policy.classifier, guard, audit, allowsUri,
         receiveDownload, onTabSession, onStop = onStop)
 
+    constructor(
+        activity: Activity,
+        runtime: GeckoRuntime,
+        extension: WebExtension,
+        initialPage: URI,
+        theme: LemmaColors,
+        policy: ClassifiedDrivePolicy,
+        guard: DriveGuard,
+        audit: DriveAudit,
+        allowsUri: (URI) -> Boolean,
+        receiveDownload: (WebResponse) -> Boolean,
+        onTabSession: (String, GeckoSession) -> Unit = { _, _ -> },
+        approvalAuthority: ApprovalAuthority?,
+        onStop: () -> Unit,
+    ) : this(activity, runtime, extension, initialPage, theme, policy, policy.classifier, guard, audit, allowsUri,
+        receiveDownload, onTabSession, approvalAuthority = approvalAuthority, onStop = onStop)
+
     internal class GuardedNetwork(val owner: NetworkGuard, val scope: DriveScope, val watchSession: Boolean = true)
 
     private class MapRead(val binding: GeckoDriveBrowser.ReadBinding, val state: DriveState) {
@@ -92,7 +111,11 @@ class ClassifiedGeckoDriveSeat internal constructor(
     private val scheduler = AndroidDriveScheduler()
     private val gecko = DriveGeckoView(activity)
     private lateinit var runner: ClassifiedStepRunner
-    private val lifecycle = DriveLifecycle(activity, gecko) { if (::runner.isInitialized) runner.pause(it) }
+    private val lifecycle = DriveLifecycle(activity, gecko,
+        passkeyApproval = { if (::runner.isInitialized) runner.state.passkeyApproval else null },
+        onBrowserAvailable = { if (::runner.isInitialized) runner.stepRunner.onBrowserAvailable() },
+        pause = { if (::runner.isInitialized) runner.pause(it) },
+    )
     private val browser = GeckoDriveBrowser(gecko, runtime, extension, lifecycle::isAvailable, allowsUri,
         receiveDownload, allowOwnedPopups = true, onTabSession = onTabSession)
     private val reader = GuardedPageReader(browser, guard, scheduler)
@@ -112,7 +135,8 @@ class ClassifiedGeckoDriveSeat internal constructor(
         browser::locateForDisplay, { browser.refreshApproval(runner.stepRunner, it) })
 
     init {
-        runner = classifiedRunner(browser, policy, classifier, guard, audit, scheduler, ::display, { view.showBlocked() })
+        runner = classifiedRunner(browser, policy, classifier, guard, audit, scheduler, ::display, { view.showBlocked() },
+            approvalAuthority)
         try {
             if (network != null) {
                 if (network.watchSession) network.owner.watchSession(::close)
@@ -333,6 +357,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
             allowsUri: (URI) -> Boolean,
             receiveDownload: (WebResponse) -> Boolean,
             onTabSession: (String, GeckoSession) -> Unit = { _, _ -> },
+            approvalAuthority: ApprovalAuthority? = null,
             onStop: () -> Unit,
         ): GeckoResult<ClassifiedGeckoDriveSeat> {
             BrowserRuntime.requireUiThread()
@@ -382,7 +407,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
                         check(!activity.isFinishing && !activity.isDestroyed) { "The Drive activity has ended" }
                         val seat = ClassifiedGeckoDriveSeat(activity, runtime, extension, initialPage, theme, policy,
                             policy.classifier, guard, audit, allowsUri, receiveDownload, onTabSession,
-                            GuardedNetwork(owner, scope)) {
+                            GuardedNetwork(owner, scope), approvalAuthority) {
                             if (published) {
                                 park()
                                 onStop()

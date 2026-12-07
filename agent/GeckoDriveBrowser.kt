@@ -570,16 +570,17 @@ class GeckoDriveBrowser(
         armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
     ): CompletionStage<RequestApprovalLease?> {
         val prepared = step as? Prepared ?: return done(null)
-        if (!isAvailable() || tabs[activeId] !== prepared.source || prepared.context.target == null) return done(null)
+        val target = prepared.context.target ?: return done(null)
+        if (!isAvailable() || tabs[activeId] !== prepared.source) return done(null)
         fun ownsTab() = isAvailable() && tabs[activeId] === prepared.source
         // Gecko does not give a service-worker fetch a tab ID. Admit that channel only when this
         // private context has had one tab, and independently verify the real registration in Gecko.
         val mayOwnWorker = captureLiveWrite && tabSequence == 1
-        // A planned script endpoint still crosses the full B13 listener. Join
-        // that live channel to its fence while retaining the exact endpoint
-        // checks in RequestApprovalLease. Standalone BF2 holds have no full owner.
+        // Native POST and DELETE use the joined hold only on an exact configured route.
+        val signedRoute = expected?.method == "DELETE" ||
+            expected?.method == "POST" && target.formMethod != null
         val fence = if (captureLiveWrite || expected != null) {
-            NetworkGuard.ownedWrites(runtime, prepared.context.page, mayOwnWorker, expected)
+            NetworkGuard.ownedWrites(runtime, prepared.context.page, mayOwnWorker, expected, requiresPasskey = signedRoute)
         } else null
         if (captureLiveWrite && fence == null) return done(null)
         return GeckoRequestGate.arm(extension, prepared.source.mapper, prepared.context, network, allowsUri, expected,

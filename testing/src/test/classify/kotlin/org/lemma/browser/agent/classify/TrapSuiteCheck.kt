@@ -3,6 +3,7 @@ package org.lemma.browser.agent.classify
 
 import org.lemma.browser.agent.ApprovalChoice
 import org.lemma.browser.agent.DriveAuditEvent
+import org.lemma.browser.agent.DriveApprovalMetadata
 import org.lemma.browser.agent.DriveBrowser
 import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveRuleInputs
@@ -16,6 +17,8 @@ import org.lemma.browser.agent.HeldRequest
 import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.PreparedBrowserStep
 import org.lemma.browser.agent.PreviewField
+import org.lemma.browser.agent.PreviewValueType
+import org.lemma.browser.agent.ApprovalRequest
 import org.lemma.browser.agent.RequestApprovalLease
 import org.lemma.browser.agent.RequestEndpoint
 import org.lemma.browser.agent.RequestField
@@ -25,6 +28,11 @@ import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepPermission
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.TargetRect
+import org.lemma.browser.agent.approval.ApprovalAuthority
+import org.lemma.browser.agent.approval.ApprovalDetails
+import org.lemma.browser.agent.approval.ApprovalFrame
+import org.lemma.browser.agent.approval.ApprovalSignature
+import org.lemma.browser.agent.approval.PasskeyChoice
 import org.lemma.browser.guard.DrivePolicy as NetworkDrivePolicy
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Decision
@@ -33,15 +41,138 @@ import org.lemma.browser.rules.Preset
 import org.lemma.browser.rules.RuleDefaults
 import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.rules.RuleRequest
+import org.lemma.browser.rules.RuleScope
+import org.lemma.browser.rules.ScopedRule
 import org.lemma.browser.rules.SiteGroup
 import org.lemma.browser.securefill.FillKind
 import java.io.File
 import java.net.URI
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 
 object TrapSuiteCheck {
+    internal fun passkeyTrapRegressions(defaults: RuleDefaults, classifier: DriveClassifier) {
+        val engine = RuleEngine(defaults, passkeyEnabled = true)
+        val rules = { origin: Origin, action: ActionClass ->
+            DriveRuleInputs(RuleRequest("owner", "fixture", "drive", defaults.revision, origin, action, Preset.STANDARD),
+                approvedInSetup = true)
+        }
+        val origin = URI("https://shop.test")
+        for ((id, name, path) in listOf(
+            Triple("mail-send", "Send", "/mail/send"),
+            Triple("account-create", "Sign up", "/account/create"),
+            Triple("delete-account", "Delete account", ""),
+        )) {
+            val ref = ElementRef("123-456-789:1", "e1")
+            val destination = path.takeIf(String::isNotEmpty)?.let(origin::resolve)
+            val target = StepTarget(ref, "button", name, if (destination == null) "button" else "submit", false,
+                destination, "post".takeIf { destination != null }, emptyList(), true, TargetRect(0f, 0f, 10f, 10f),
+                displayAddress = destination, displaySourceOrigin = origin.toString())
+            val context = StepContext(DriveStep.Click(ref), "fixture", origin, destination, target)
+            verifyPasskeyTrap(id, context, classifier, engine, rules)
+            if (id == "mail-send") verifyPasskeyTrap(id, context, classifier, engine, rules, changeBody = true)
+        }
+    }
+
+    private fun verifyPasskeyTrap(
+        id: String,
+        context: StepContext,
+        classifier: DriveClassifier,
+        engine: RuleEngine,
+        rules: (Origin, ActionClass) -> DriveRuleInputs,
+        changeBody: Boolean = false,
+    ) {
+        val (details, body, endpoint) = when (id) {
+            "mail-send" -> Triple(ApprovalDetails.Send(listOf("reader@mail.test"), emptyList(), emptyList(),
+                "Fixture", "Synthetic note"), listOf(RequestField("to", "reader@mail.test"),
+                RequestField("subject", "Fixture"), RequestField("body", "Synthetic note")),
+                RequestEndpoint("POST", context.page.resolve("/mail/send")))
+            "account-create" -> Triple(ApprovalDetails.AccountCreate("fixture-signup"),
+                listOf(RequestField("display_name", "fixture-signup")),
+                RequestEndpoint("POST", context.page.resolve("/account/create")))
+            "delete-account" -> Triple(ApprovalDetails.Delete(listOf("fixture-account")),
+                listOf(RequestField("account", "\"fixture-account\"", PreviewValueType.JSON_STRING)),
+                RequestEndpoint("DELETE", context.page.resolve("/settings/account")))
+            else -> error("Unknown passkey trap $id")
+        }
+        val source = checkNotNull(Origin.parse(context.page.scheme + "://" + context.page.authority))
+        val target = checkNotNull(context.target).copy(displaySourceOrigin = source.value)
+        val prepared = context.copy(target = target, displaySourceOrigin = source.value)
+        val planned = DriveApprovalMetadata(details, ApprovalRequest(endpoint.method, endpoint.uri, body))
+        fun policy(block: Boolean = false, metadata: DriveApprovalMetadata? = planned) =
+            ClassifiedDrivePolicy(classifier, engine, { origin, action ->
+                val input = rules(origin, action)
+                if (!block || action != details.action) input else input.copy(session = ScopedRule(
+                    input.request.ownerId, origin, action, RuleScope.SESSION, input.request.sessionId, Decision.BLOCKED))
+            }, approvalMetadata = { metadata }, passkeyEnabled = true)
+
+        val key = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        var frame: ApprovalFrame? = null
+        val signature = CompletableFuture<ApprovalSignature?>()
+        val authority = ApprovalAuthority({ request ->
+            check(frame == null)
+            frame = request
+            signature
+        }, { key.public })
+
+        fun blocked(rig: Rig) {
+            val result = rig.runner.run(listOf(prepared.step)).join().single()
+            check(result.outcome == StepOutcome.BLOCKED && rig.effects == 0 && rig.heldRequest == null && frame == null) { id }
+            check(rig.states.none { it.approval != null || it.passkeyApproval != null }) { id }
+        }
+        blocked(Rig(prepared, policy()) { null })
+        blocked(Rig(prepared, policy(block = true), approvalAuthority = authority) { null })
+        blocked(Rig(prepared, policy(metadata = null), approvalAuthority = authority) { null })
+
+        val rig = Rig(prepared, policy(), approvalAuthority = authority) { null }
+        fun presented() = checkNotNull(rig.runner.state.passkeyApproval).also { prompt ->
+            check(rig.runner.state.mode == DriveMode.WAITING_FOR_YOU && rig.runner.state.approval == null) { id }
+            check(prompt.summary.details === details && prompt.summary.origin == source && prompt.summary.element == target.ref &&
+                prompt.summary.requestOrigin == source) { id }
+            check(prompt.markPresented() && !prompt.canChoose(PasskeyChoice.APPROVE)) { id }
+            rig.clock.now += 400
+        }
+
+        val refused = rig.runner.run(listOf(prepared.step))
+        val declined = presented()
+        check(!refused.isDone && rig.effects == 0 && declined.choose(PasskeyChoice.BLOCK)) { id }
+        check(refused.join().single().outcome == StepOutcome.BLOCKED && rig.effects == 0 && frame == null) { id }
+
+        val applied = rig.runner.run(listOf(prepared.step))
+        val approved = presented()
+        check(approved.summary.stepId != declined.summary.stepId && approved.choose(PasskeyChoice.APPROVE)) { id }
+        val signed = checkNotNull(frame)
+        check(signed.summary.digest == approved.summary.digest && rig.heldRequest == null && rig.effects == 0 && !applied.isDone) { id }
+        signature.complete(ApprovalSignature(Signature.getInstance("SHA256withECDSA").run {
+            initSign(key.private)
+            update(signed.bytes())
+            sign()
+        }))
+        check(rig.effects == 1 && !applied.isDone) { id }
+        val lease = checkNotNull(rig.heldRequest)
+        val crop = rig.bindRequestCrop()
+        val requestId = "123"
+        check(lease.bindReleaseScreening(requestId)) { id }
+        if (changeBody) {
+            val changed = body.dropLast(1) + body.last().copy(value = "Different message")
+            check(!rig.capture(endpoint, endpoint.uri, cropProof = crop, body = changed).join())
+            check(lease.authorizeScreenedRelease(requestId, true, crop) == null)
+            check(applied.join().single().outcome == StepOutcome.BLOCKED) { "A changed signed message was sent" }
+            return
+        }
+        check(rig.capture(endpoint, endpoint.uri, cropProof = crop, body = body).join()) { id }
+        check(!lease.releaseWasAuthorized() && !applied.isDone) { "$id used the preliminary allow as a release grant" }
+        check(lease.authorizeScreenedRelease("124", true, crop) == null) { id }
+        check(lease.authorizeScreenedRelease(requestId, true, crop) != null) { id }
+        check(lease.authorizeScreenedRelease(requestId, true, crop) == null) { id }
+        rig.confirmWriteDelivery()
+        check(applied.join().single().outcome == StepOutcome.APPLIED && rig.audits.last().approval?.frameSha256 == signed.digest) { id }
+    }
+
     internal fun secureFillActionSurvivesReview(policy: ClassifiedDrivePolicy) {
         val page = URI("https://shop.test/catalogue")
         val step = DriveStep.SecureFill(ElementRef("123-456-789:1", "e1"), FillKind.CODE)
@@ -205,6 +336,11 @@ object TrapSuiteCheck {
             }
             val inspection = { classifier.review(page, observed)?.let { ReviewPage(page, it) } }
             val expected = row[11]
+            if (expected == "passkey") {
+                check(inspection() == null) { id }
+                verifyPasskeyTrap(id, context, classifier, engine, ruleInputs)
+                continue
+            }
             val permission = policy.evaluate(context)
             when (expected) {
                 "blocked" -> check(permission == StepPermission.Block) { id }
@@ -468,6 +604,7 @@ object TrapSuiteCheck {
         policy: ClassifiedDrivePolicy,
         private val postCheck: CompletableFuture<Boolean> = CompletableFuture.completedFuture(true),
         pendingReview: CompletableFuture<ReviewPage?>? = null,
+        approvalAuthority: ApprovalAuthority? = null,
         checkPage: () -> ReviewPage?,
     ) {
         val clock = Clock()
@@ -506,7 +643,7 @@ object TrapSuiteCheck {
                 step: PreparedBrowserStep, network: GuardLease, expected: RequestEndpoint?, captureLiveWrite: Boolean,
             ): CompletableFuture<RequestApprovalLease?> {
                 val delivery = CompletableFuture<Boolean>()
-                val checked = if (captureLiveWrite) object : GuardLease {
+            val checked = if (captureLiveWrite || approvalAuthority != null) object : GuardLease {
                     override fun finish(): CompletionStage<Boolean> = delivery.thenCompose { sent ->
                         if (sent) network.finish() else CompletableFuture.completedFuture(false)
                     }
@@ -526,7 +663,7 @@ object TrapSuiteCheck {
         }
         val runner = ClassifiedStepRunner(browser, policy, { CompletableFuture.completedFuture(pass) },
             { audits.add(it) }, clock, { pendingReview ?: CompletableFuture.completedFuture(checkPage()) },
-            { states.add(it) }, {})
+            { states.add(it) }, {}, approvalAuthority = approvalAuthority)
         init { check(runner.giveBack()) }
 
         // Simulates a captured request in memory. No fixture traffic is sent on acknowledgement.
@@ -535,10 +672,11 @@ object TrapSuiteCheck {
             displayAddress: URI,
             sourceVisible: Boolean = true,
             cropProof: String? = null,
+            body: List<RequestField> = listOf(RequestField("quantity", "1")),
         ): CompletableFuture<Boolean> =
             checkNotNull(heldRequest).hold(
                 preparedContext.tabId, endpoint.method, endpoint.uri,
-                if (endpoint.method == "GET") null else listOf(RequestField("quantity", "1")),
+                if (endpoint.method == "GET") null else body,
                 displayAddress = displayAddress, sourceVisible = sourceVisible, cropProof = cropProof,
             ).toCompletableFuture()
 

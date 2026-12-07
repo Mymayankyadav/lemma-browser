@@ -586,8 +586,16 @@ class StepRunner(
     private fun execute(batch: Batch, approved: StepPermission, remember: Boolean = false) {
         val prepared = batch.prepared ?: return
         val passkey = batch.passkey.takeIf { approved is StepPermission.Passkey }
-        val form = prepared.context.target?.formMethod != null
-        val expected = approved.requestEndpoint()
+        val formMethod = prepared.context.target?.formMethod
+        val form = formMethod != null
+        val expected = approved.requestEndpoint() ?: if (passkey?.signed != null && formMethod.equals("post", ignoreCase = true)) {
+            val destination = prepared.context.destination
+            if (destination == null || !destination.isWebUri()) {
+                finish(batch, StepOutcome.BLOCKED)
+                return
+            }
+            RequestEndpoint("POST", URI(destination.toASCIIString().substringBefore('#')))
+        } else null
         val liveCapture = (approved as? StepPermission.Ask)?.takeIf { it.captureLiveWrite }
         val requiresRequest = form || approved is StepPermission.AllowRequest ||
             approved is StepPermission.Ask && approved.awaitRequest || passkey != null && expected != null

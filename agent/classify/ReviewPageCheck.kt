@@ -11,6 +11,7 @@ import org.lemma.browser.agent.PageRead
 import org.lemma.browser.agent.PageScope
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepKind
+import org.lemma.browser.agent.approval.ApprovalAuthority
 import org.json.JSONObject
 import java.net.URI
 import java.util.concurrent.CompletableFuture
@@ -27,6 +28,17 @@ fun ClassifiedDrivePolicy.runner(
     onBlocked: (StepKind) -> Unit = {},
 ): ClassifiedStepRunner = classifiedRunner(browser, this, classifier, guard, audit, scheduler, onState, onBlocked)
 
+fun ClassifiedDrivePolicy.runner(
+    browser: GeckoDriveBrowser,
+    guard: DriveGuard,
+    audit: DriveAudit,
+    scheduler: DriveScheduler,
+    approvalAuthority: ApprovalAuthority,
+    onState: (DriveState) -> Unit = {},
+    onBlocked: (StepKind) -> Unit = {},
+): ClassifiedStepRunner = classifiedRunner(browser, this, classifier, guard, audit, scheduler, onState, onBlocked,
+    approvalAuthority)
+
 internal fun classifiedRunner(
     browser: GeckoDriveBrowser,
     policy: DrivePolicy,
@@ -36,6 +48,7 @@ internal fun classifiedRunner(
     scheduler: DriveScheduler,
     onState: (DriveState) -> Unit = {},
     onBlocked: (StepKind) -> Unit = {},
+    approvalAuthority: ApprovalAuthority? = null,
 ): ClassifiedStepRunner {
     val review = ReviewPageCheck(classifier)
     val refs = ReviewReferences()
@@ -47,7 +60,7 @@ internal fun classifiedRunner(
             val binding = browser.readBinding()
             if (binding == null || !canRead(binding.context)) CompletableFuture.completedFuture(Unit)
             else refs.capture(steps, browser::prepare)
-        }, refs::renew)
+        }, refs::renew, approvalAuthority)
 }
 
 /** Runs on the trusted B12 page-map result for the currently selected Drive document. */

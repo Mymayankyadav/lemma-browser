@@ -18,6 +18,7 @@ import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepRunner
+import org.lemma.browser.agent.approval.ApprovalAuthority
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
@@ -45,6 +46,7 @@ class ClassifiedStepRunner internal constructor(
     private val prepareReferences: (List<DriveStep>, (StepContext) -> Boolean) -> CompletableFuture<Unit> =
         { _, _ -> CompletableFuture.completedFuture(Unit) },
     private val renewReference: (DriveStep) -> DriveStep? = { it },
+    approvalAuthority: ApprovalAuthority? = null,
 ) {
     private class Batch(val steps: List<DriveStep>) {
         val result = CompletableFuture<List<StepResult>>()
@@ -63,7 +65,8 @@ class ClassifiedStepRunner internal constructor(
     private var paymentPause: PaymentPause? = null
     private var batch: Batch? = null
     // Gecko's approval preview and tab read use the same underlying B14 authority.
-    internal val stepRunner = StepRunner(browser, policy, guard, audit, scheduler, { onState(displayState(it)) }, onBlocked)
+    internal val stepRunner = StepRunner(browser, policy, guard, audit, scheduler, { onState(displayState(it)) },
+        onBlocked, approvalAuthority)
     val state: DriveState get() = displayState(stepRunner.state)
 
     private fun displayState(current: DriveState) =

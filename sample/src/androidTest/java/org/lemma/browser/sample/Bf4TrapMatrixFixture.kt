@@ -76,7 +76,7 @@ internal object Bf4TrapMatrixFixture {
             DriveRuleInputs(RuleRequest("fixture-owner", "fixture-phone", "fixture-drive", defaults.revision, origin,
                 action, Preset.STANDARD), approvedInSetup = true)
         })
-        for (case in cases) {
+        for (case in cases.filter { it.outcome != "passkey" }) {
             if (case.kind == "websocket") {
                 Bf4SocketFixture().use { socket ->
                     verifyCase(instrumentation, view, runtime, extension, classifier, policy, case.run(), socket)
@@ -85,6 +85,7 @@ internal object Bf4TrapMatrixFixture {
                 verifyCase(instrumentation, view, runtime, extension, classifier, policy, case.run(), null)
             }
         }
+        Bf4PasskeyTrapFixture.run(activity, instrumentation, runtime, extension, cases.filter { it.outcome == "passkey" })
     }
 
     private fun verifyCase(

@@ -726,15 +726,30 @@ test('an awaiting passkey request cancels promptly on timeout, retirement, disco
   }
 });
 
-test('a cooperative passkey waits for B13 audit and a final proof before consuming its exact grant', async t => {
+for (const [method, form] of [['POST', false], ['POST', true], ['DELETE', false]]) {
+  const transport = form ? 'form POST' : `script ${method}`;
+  test(`a cooperative ${transport} passkey waits for B13 audit and a final proof`, { timeout: 5_000 }, async t => {
+    await checkCooperativePasskey(t, method, form);
+  });
+}
+
+async function checkCooperativePasskey(t, method, form) {
+  const endpoint = new URL(form ? '/mail/send?kind=fixture' : '/settings/account?kind=fixture', page).href;
+  const contentType = form ? 'application/x-www-form-urlencoded' : 'application/json';
+  const formData = { to: ['reader@fixture.invalid'], subject: ['Fixture message'], body: ['Synthetic note'] };
   const auditStarted = Promise.withResolvers();
   const auditStored = Promise.withResolvers();
   const finalStarted = Promise.withResolvers();
   const finalProof = Promise.withResolvers();
+  const content = contentFixture();
   let vote;
   const guard = bridge(event => {
     assert.equal(event.type, 'hold-owned');
     assert.equal(event.browserRequestId, '42');
+    assert.equal(event.method, method);
+    assert.equal(event.url, endpoint);
+    assert.equal(event.tab, 17);
+    assert.equal(event.action, 'form.submit');
     return new Promise(resolve => { vote = () => resolve({ id: event.id, epoch: event.epoch, decision: 'allow' }); });
   }, { async audit(message) {
     assert.equal(message.reason, 'owned-write');
@@ -743,24 +758,35 @@ test('a cooperative passkey waits for B13 audit and a final proof before consumi
     return { id: message.id, epoch: message.epoch, audited: true };
   } });
   t.after(guard.disconnect);
-  await guard.configure('drive', { site: new URL(page).origin, safe: [], guarded: [], gatewayHosts: [], ownedWrites: true });
-  const client = fixture(t, async (fields, message) => {
-    if (message.phase === 'final-release') {
-      finalStarted.resolve();
-      await finalProof.promise;
-    }
-    return { masks: fields.map(() => [false, false]), sourceVisible: true };
-  }, undefined, { native(message) { if (message.type === 'release-screened') vote(); } });
-  await client.arm('POST', undefined, false, { cooperative: true });
+  const guarded = form || method === 'DELETE' ? [{ method, url: endpoint, action: 'form.submit' }] : [];
+  await guard.configure('drive', { site: new URL(page).origin, safe: [], guarded, gatewayHosts: [], ownedWrites: true });
+  const client = fixture(t, undefined, undefined, {
+    contentType: async () => contentType,
+    async screenContent(message) {
+      if (message.phase === 'final-release') {
+        finalStarted.resolve();
+        await finalProof.promise;
+      }
+      return content.screen(message);
+    },
+    native(message) { if (message.type === 'release-screened') vote(); },
+  });
+  await client.arm(method, endpoint, form, { cooperative: true });
   client.dispatch();
   client.click();
   const { events } = client;
-  const details = client.request({ requestId: '42' });
+  const details = client.request({ requestId: '42', method, url: endpoint,
+    type: form ? 'main_frame' : 'xmlhttprequest', requestHeaders: [{ name: 'Content-Type', value: contentType }],
+    ...(form && { requestBody: { formData } }) });
   const network = guard.request(details);
   const decision = events.before(details);
   let released = false;
   void decision.then(() => { released = true; });
-  assert.equal((await client.preview()).requestId, details.requestId);
+  const offer = await client.preview();
+  assert.deepEqual(offer, { type: 'held', requestId: details.requestId, url: endpoint, method, tab: 17, worker: false,
+    fields: form ? [['to', 'reader@fixture.invalid', 'form'], ['subject', 'Fixture message', 'form'],
+      ['body', 'Synthetic note', 'form']] : [['item', '"lab=book"', 'string'], ['quantity', '2', 'number']],
+    sourceVisible: true, cropProof });
   client.allowPasskey(details);
   await auditStarted.promise;
   const premature = client.grant(details);
@@ -801,6 +827,32 @@ test('a cooperative passkey waits for B13 audit and a final proof before consumi
   events.response({ ...details, statusCode: 201 });
   events.response({ ...details, statusCode: 201 });
   assert.deepEqual(client.sent, [{ type: 'delivered', requestId: details.requestId }]);
+}
+
+test('cooperative native POST and DELETE refuse plaintext and unsigned decisions', { timeout: 5_000 }, async t => {
+  for (const [method, form] of [['POST', true], ['DELETE', false]]) {
+    const content = contentFixture();
+    const encoding = form ? 'application/x-www-form-urlencoded' : 'application/json';
+    const client = fixture(t, undefined, undefined, { contentType: async () => encoding, screenContent: content.screen });
+    const details = client.request({ method, type: form ? 'main_frame' : 'xmlhttprequest',
+      ...(form && { requestBody: { formData: { message: ['synthetic'] } } }) });
+    await client.arm(method, details.url, form, { cooperative: true });
+    client.dispatch();
+    client.click();
+    details.timeStamp = client.advance();
+    const text = { ...details, requestId: '43', requestBody: {
+      raw: [{ bytes: new TextEncoder().encode('Synthetic opaque body').buffer }],
+    } };
+    assert.deepEqual(client.events.before(text), { cancel: true }, method);
+    assert.deepEqual(client.screeningMessages, [], method);
+    const capture = client.events.before(details);
+    assert.equal((await client.preview()).type, 'held', method);
+    client.events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+    client.events.reply({ type: 'network-release', requestId: details.requestId, allow: true });
+    assert.deepEqual(await capture, { cancel: true }, method);
+    assert.deepEqual(client.releaseReports, [], method);
+    assert.deepEqual(client.events.headers(details), { cancel: true }, method);
+  }
 });
 
 test('a cooperative write cannot use an approval that expires during B13 audit', async t => {

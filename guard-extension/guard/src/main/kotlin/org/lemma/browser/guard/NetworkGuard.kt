@@ -104,13 +104,24 @@ internal class NetworkGuard private constructor(
     /** Revoke this attachment's release authority while its owner handoff remains visible. */
     internal fun pauseDrive(): GeckoResult<Unit> = configure("stopped")
 
-    internal fun reserveOwnedWrite(page: URI, mayOwnWorker: Boolean, expected: RequestEndpoint? = null): OwnedWriteFence? {
+    internal fun reserveOwnedWrite(
+        page: URI, mayOwnWorker: Boolean, expected: RequestEndpoint? = null, requiresPasskey: Boolean = false,
+    ): OwnedWriteFence? {
         uiThread()
         val scope = driveScope ?: return null
         val revision = epoch
         if (mode != "drive" || acknowledged != revision || port == null || ownedWrite != null ||
             scope.configuration.opt("ownedWrites") != true ||
             networkOrigin(page.toASCIIString(), WEB_SCHEMES) != scope.configuration.optString("site")) return null
+        if (requiresPasskey) {
+            val endpoint = expected ?: return null
+            val routes = scope.configuration.optJSONArray("guarded") ?: return null
+            if ((0 until routes.length()).none { index ->
+                val route = routes.optJSONObject(index)
+                route != null && route.optString("method") == endpoint.method && route.optString("url") == endpoint.uri.toASCIIString() &&
+                    route.optString("action") == "form.submit"
+            }) return null
+        }
         lateinit var fence: OwnedWriteFence
         lateinit var deadline: Runnable
         fun current() = ownedWrite === fence && driveScope === scope && mode == "drive" &&
@@ -131,7 +142,7 @@ internal class NetworkGuard private constructor(
         fence = OwnedWriteFence(page, mayOwnWorker, ::current, ::evaluate, {
             handler.removeCallbacks(deadline)
             if (ownedWrite === fence) ownedWrite = null
-        }, expected)
+        }, expected, requiresPasskey)
         deadline = Runnable { fence.cancel() }
         ownedWrite = fence
         handler.postDelayed(deadline, 140_000)
@@ -553,15 +564,16 @@ internal class NetworkGuard private constructor(
         private val REASON = Regex("[a-z-]{1,32}")
         private val WEB_SCHEMES = setOf("http", "https")
         private val AUDIT_SCHEMES = WEB_SCHEMES + setOf("ws", "wss")
-        private val OWNED_HOLD_METHODS = setOf("GET", "POST", "PUT", "PATCH")
+        private val OWNED_HOLD_METHODS = setOf("GET", "POST", "PUT", "PATCH", "DELETE")
         private val owners = WeakHashMap<GeckoRuntime, GeckoResult<NetworkGuard>>()
         private val readyOwners = WeakHashMap<GeckoRuntime, NetworkGuard>()
 
         internal fun ownedWrites(
             runtime: GeckoRuntime, page: URI, mayOwnWorker: Boolean, expected: RequestEndpoint? = null,
+            requiresPasskey: Boolean = false,
         ): OwnedWriteFence? {
             uiThread()
-            return readyOwners[runtime]?.reserveOwnedWrite(page, mayOwnWorker, expected)
+            return readyOwners[runtime]?.reserveOwnedWrite(page, mayOwnWorker, expected, requiresPasskey)
         }
 
         internal fun fullOwner(context: Context, runtime: GeckoRuntime, audit: AuditChannel): GeckoResult<NetworkGuard> {

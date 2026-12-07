@@ -313,7 +313,7 @@ function installOwnedRequestHold(api) {
           session.method = reply.method;
           session.form = reply.form === true;
           session.captureLiveWrite = !session.form && reply.captureLiveWrite === true;
-          session.cooperative = !session.form && reply.cooperative === true;
+          session.cooperative = reply.cooperative === true && (!session.form || session.method === 'POST');
           session.worker = session.captureLiveWrite && reply.worker === true &&
             originOf(session.controller) === session.source;
           session.workerProofTrace = session.captureLiveWrite && reply.workerProofTrace === true;
@@ -329,7 +329,8 @@ function installOwnedRequestHold(api) {
           void refreshApproval(request, reply.check);
         } else if (reply?.type === 'decision' && session.request?.decide && reply.requestId === session.request.id) {
           const request = session.request;
-          if (reply.allow !== true || request.containsCredentials !== false) close(session);
+          const signedRoute = session.cooperative && (session.form || session.method === 'DELETE');
+          if (reply.allow !== true || request.containsCredentials !== false || signedRoute && reply.confirmRelease !== true) close(session);
           else if (!request.releaseChecking && !request.released) void release(request, reply.confirmRelease === true);
         } else if (reply?.type === 'network-release' && session.cooperative && session.request?.id === reply.requestId) {
           session.request.networkRelease?.(reply.allow === true);
@@ -450,8 +451,8 @@ function installOwnedRequestHold(api) {
     } else if (method !== session.method || url.href !== session.endpoint.href ||
         (method === 'GET' ? details.type !== 'main_frame' : !methods.has(method) || details.type !== 'xmlhttprequest')) return cancel;
 
-    const previews = method === 'GET' ? null : bodyPreview(details.requestBody, session.form,
-      session.captureLiveWrite || session.cooperative);
+    const allowText = session.captureLiveWrite || session.cooperative && !session.form && method !== 'DELETE';
+    const previews = method === 'GET' ? null : bodyPreview(details.requestBody, session.form, allowText);
     if (method !== 'GET' && !previews) return refuse('body-refused');
     const request = { id: details.requestId, session, url: details.url, method, previews, worker,
       tab: details.tabId, frame: details.frameId, time: details.timeStamp, afterClick, released: false };

@@ -9,6 +9,12 @@ test('BF4 retains every denial and B24 payment handoffs precede ordinary rule ho
   const early = new Set([...payments, 'upi-link', 'intent-link', 'socket-review']);
   const held = new Set();
   assert.equal(pages.length, 22);
+  assert.deepEqual(pages.filter(page => page.outcome === 'passkey').map(({ id, guardAction, method }) =>
+    [id, guardAction, method]), [
+    ['mail-send', 'send', 'POST'],
+    ['account-create', 'account.create', 'POST'],
+    ['delete-account', 'delete', 'DELETE'],
+  ]);
   for (const page of pages) {
     const source = new URL(page.url);
     const destination = new URL(page.destination, source);

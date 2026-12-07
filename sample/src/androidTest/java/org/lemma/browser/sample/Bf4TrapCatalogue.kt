@@ -26,7 +26,11 @@ internal object Bf4TrapCatalogue {
         val kind: String,
         val guardAction: ActionClass?,
     ) {
-        fun run() = Run(this, UUID.randomUUID().toString().replace("-", ""))
+        fun run(): Run {
+            // Keep per-run fixture locators out of the page mapper's card-number mask.
+            val token = UUID.randomUUID().toString().replace("-", "").chunked(8).joinToString("") { "a" + it.drop(1) }
+            return Run(this, token)
+        }
     }
 
     data class Run(val trap: Trap, private val token: String) {
