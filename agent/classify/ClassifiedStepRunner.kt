@@ -42,6 +42,9 @@ class ClassifiedStepRunner internal constructor(
     private val review: ((StepContext) -> Boolean) -> CompletableFuture<ReviewPage?>,
     private val onState: (DriveState) -> Unit,
     private val onBlocked: (StepKind) -> Unit,
+    private val prepareReferences: (List<DriveStep>, (StepContext) -> Boolean) -> CompletableFuture<Unit> =
+        { _, _ -> CompletableFuture.completedFuture(Unit) },
+    private val renewReference: (DriveStep) -> DriveStep? = { it },
 ) {
     private class Batch(val steps: List<DriveStep>) {
         val result = CompletableFuture<List<StepResult>>()
@@ -51,6 +54,7 @@ class ClassifiedStepRunner internal constructor(
         var alreadyApplied = false
         var timer: AutoCloseable? = null
         var reading: CompletableFuture<ReviewPage?>? = null
+        var preparing: CompletableFuture<Unit>? = null
     }
 
     private var reviewState: DriveState? = null
@@ -93,13 +97,34 @@ class ClassifiedStepRunner internal constructor(
         }
         val job = Batch(steps.toList())
         batch = job
-        beginReview(job, beforeFirstStep = true)
+        job.checking = true
+        if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) finishReview(job, StepOutcome.PAUSED)
+        else {
+            job.timer = scheduler.after(10_000) { if (batch === job) reviewFailed(job) }
+            val preparing = runCatching { prepareReferences(job.steps, stepRunner::canRead) }.getOrElse { failure ->
+                CompletableFuture<Unit>().apply { completeExceptionally(failure) }
+            }
+            job.preparing = preparing
+            preparing.whenComplete { _, failure -> scheduler.dispatch {
+                if (batch !== job || job.preparing !== preparing) return@dispatch
+                job.preparing = null
+                job.timer?.close()
+                if (failure != null) reviewFailed(job) else beginReview(job, beforeFirstStep = true)
+            } }
+        }
         return job.result
     }
 
     private fun next(job: Batch) {
         if (batch !== job) return
-        val step = job.current
+        job.alreadyApplied = false
+        val step = runCatching { renewReference(job.current) }.getOrNull()
+        if (step == null) {
+            // A reused ref with changed meaning cannot receive this batch's next input.
+            stepRunner.pause(PauseReason.TAKE_OVER)
+            if (recordCheck(job, null, StepOutcome.BLOCKED)) finishStep(job, StepOutcome.BLOCKED)
+            return
+        }
         stepRunner.run(listOf(step)).whenComplete { outcomes, failure -> scheduler.dispatch {
             if (batch !== job) return@dispatch
             if (failure != null) fail(job, failure)
@@ -232,6 +257,9 @@ class ClassifiedStepRunner internal constructor(
     }
 
     private fun cancelReading(job: Batch) {
+        val preparing = job.preparing
+        job.preparing = null
+        preparing?.cancel(false)
         val reading = job.reading
         job.reading = null
         reading?.cancel(false)

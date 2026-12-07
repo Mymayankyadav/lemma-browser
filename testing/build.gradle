@@ -34,6 +34,7 @@ sourceSets {
             'src/test/classify/kotlin', 'src/test/collect/kotlin', 'src/test/watch/kotlin')
         kotlin.include 'DriveStep.kt', 'DriveRulePolicy.kt', 'RequestApprovalLease.kt', 'StepRunner.kt',
             'classify/ClassifiedDrivePolicy.kt', 'classify/ClassifiedStepRunner.kt', 'classify/DriveClassifier.kt',
+            'classify/ReviewReferences.kt',
             'collect/CollectionDraft.kt', 'collect/Collector.kt', 'watch/WatchAccess.kt',
             'org/lemma/browser/agent/classify/**', 'org/lemma/browser/agent/collect/**',
             'org/lemma/browser/agent/watch/**',

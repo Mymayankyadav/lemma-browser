@@ -38,12 +38,21 @@ internal fun classifiedRunner(
     onBlocked: (StepKind) -> Unit = {},
 ): ClassifiedStepRunner {
     val review = ReviewPageCheck(classifier)
+    val refs = ReviewReferences()
+    review.onReferences = refs::observe
     return ClassifiedStepRunner(browser, policy, guard, audit, scheduler,
-        { canRead -> review.examine(browser, guard, scheduler, canRead) }, onState, onBlocked)
+        { canRead -> review.examine(browser, guard, scheduler, canRead) }, onState, onBlocked,
+        { steps, canRead ->
+            refs.clear()
+            val binding = browser.readBinding()
+            if (binding == null || !canRead(binding.context)) CompletableFuture.completedFuture(Unit)
+            else refs.capture(steps, browser::prepare)
+        }, refs::renew)
 }
 
 /** Runs on the trusted B12 page-map result for the currently selected Drive document. */
 class ReviewPageCheck(private val classifier: DriveClassifier) {
+    internal var onReferences: (StepContext, String, List<ReviewReference>) -> Unit = { _, _, _ -> }
     internal fun examine(
         browser: GeckoDriveBrowser,
         guard: DriveGuard,
@@ -69,6 +78,19 @@ class ReviewPageCheck(private val classifier: DriveClassifier) {
             if (browser.readBinding() != binding || !authorized()) throw IncompleteReview()
             val page = read.page
             page.sourceProof = read.publication.sourceProof
+            val entries = page.data.getJSONArray("elements")
+            val references = buildList {
+                for (index in 0 until entries.length()) {
+                    val entry = entries.getJSONObject(index)
+                    add(ReviewReference(entry.getString("ref"), entry.getString("role"), entry.getString("name"), entry.optString("type")))
+                    val options = entry.optJSONArray("options")
+                    if (options != null) for (option in 0 until options.length()) {
+                        val value = options.getJSONObject(option)
+                        add(ReviewReference(value.getString("ref"), "option", value.getString("name")))
+                    }
+                }
+            }
+            onReferences(binding.context, page.data.getString("id"), references)
             return inspect(page.data, url)?.also { evidence ->
                 evidence.originForAudit = { if (browser.readBinding() == binding) page.displayOrigin(url) else null }
             }

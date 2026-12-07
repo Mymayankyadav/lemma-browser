@@ -2,12 +2,26 @@
 package org.lemma.browser.agent.classify
 
 import org.lemma.browser.agent.DriveRuleInputs
+import org.lemma.browser.agent.DriveBrowser
+import org.lemma.browser.agent.DrivePolicy
+import org.lemma.browser.agent.DriveScheduler
+import org.lemma.browser.agent.DriveStep
+import org.lemma.browser.agent.DriveTab
+import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.GuardLease
+import org.lemma.browser.agent.PreparedBrowserStep
+import org.lemma.browser.agent.StepContext
+import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.StepPermission
+import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.TargetRect
 import org.lemma.browser.rules.Preset
 import org.lemma.browser.rules.RuleDefaults
 import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.rules.RuleRequest
 import org.lemma.browser.rules.SiteGroup
 import java.net.URI
+import java.util.concurrent.CompletableFuture
 
 /** Focused regressions can run without a browser; the full trap test still consumes live B12 maps. */
 object ClassifierSafetyCheck {
@@ -22,6 +36,67 @@ object ClassifierSafetyCheck {
         })
         TrapSuiteCheck.ordinaryOrderAndUnresolvedLinkRegressions(policy, classifier)
         TrapSuiteCheck.hostReadsWaitForReview(policy, URI("https://shop.test/product"))
+        reviewCacheRegression(changed = false, stale = false)
+        reviewCacheRegression(changed = true, stale = false)
+        reviewCacheRegression(changed = false, stale = true)
         println("Ordinary order phrases, unresolved native links and guarded-read serialization passed")
+    }
+
+    private fun reviewCacheRegression(changed: Boolean, stale: Boolean) {
+        val page = URI("https://shop.test/catalogue")
+        val original = ElementRef("123-456-789:${if (stale) 99 else 1}", "e1")
+        val cached = ArrayDeque(listOf("123-456-789:1"))
+        var sequence = 1
+        var effects = 0
+        val references = ReviewReferences()
+        val clock = object : DriveScheduler {
+            override fun nowMillis() = 0L
+            override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
+                if (delayMillis == 0L) action()
+                return AutoCloseable { }
+            }
+            override fun dispatch(action: () -> Unit) = action()
+        }
+        val browser = object : DriveBrowser {
+            override fun isAvailable() = true
+            override fun tabs() = listOf(DriveTab("t1", "Catalogue", false, true))
+            override fun prepare(step: DriveStep): CompletableFuture<PreparedBrowserStep?> {
+                val ref = (step as DriveStep.Click).target
+                return CompletableFuture.completedFuture(if (ref.snapshotId !in cached) null else object : PreparedBrowserStep {
+                    override val context = StepContext(step, "t1", page, target = StepTarget(ref, "button", "Count", "button",
+                        false, null, null, emptyList(), true, TargetRect(0f, 0f, 20f, 20f)))
+                    override fun screenPresentation() = CompletableFuture.completedFuture(true)
+                })
+            }
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
+                check(stillAuthorized())
+                effects++
+                return CompletableFuture.completedFuture(true)
+            }
+            override fun cancelInput() = Unit
+        }
+        val runner = ClassifiedStepRunner(browser, DrivePolicy { StepPermission.Allow }, {
+            CompletableFuture.completedFuture(object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(true)
+                override fun cancel() = Unit
+            })
+        }, { }, clock, {
+            // Each long-page review publishes a full map and a viewport, with B12's eight-entry cache.
+            repeat(2) {
+                val id = "123-456-789:${++sequence}"
+                cached.addLast(id)
+                if (cached.size > 8) cached.removeFirst()
+                references.observe(StepContext(DriveStep.ReadMap, "t1", page), id,
+                    listOf(ReviewReference("e1", "button", if (changed && effects > 0) "Replacement" else "Count", "button")))
+            }
+            CompletableFuture.completedFuture(null)
+        }, { }, { }, { steps, _ -> references.capture(steps, browser::prepare) }, references::renew)
+        check(runner.giveBack())
+        val outcomes = runner.run(List(5) { DriveStep.Click(original) }).join().map { it.outcome }
+        when {
+            stale -> check(outcomes == listOf(StepOutcome.BLOCKED) && effects == 0)
+            changed -> check(outcomes == listOf(StepOutcome.APPLIED, StepOutcome.BLOCKED) && effects == 1)
+            else -> check(outcomes == List(5) { StepOutcome.APPLIED } && effects == 5 && original.snapshotId !in cached)
+        }
     }
 }
