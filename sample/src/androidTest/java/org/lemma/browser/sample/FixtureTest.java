@@ -7,17 +7,26 @@ import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Instrumentation;
+import android.app.Notification;
+import android.app.NotificationManager;
 import android.content.ComponentName;
+import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Rect;
+import android.media.session.MediaController;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Debug;
+import android.os.Environment;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.test.ActivityInstrumentationTestCase2;
 import android.util.Log;
 import android.view.InputDevice;
@@ -41,6 +50,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.ArrayDeque;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -167,6 +177,377 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     public void testB7ManualPersonalTabsKeepSeparateIdsAndRestore() throws Exception {
         withFreshPersonalTabs(this::verifyB7PersonalTray);
+    }
+
+    public void testB8RoomDaoSearchSuggestBookmarkAndClear() {
+        Bf1HistoryFixtures.runDaoTests(getInstrumentation().getTargetContext());
+    }
+
+    public void testB8PrivateTabsNeverReachPersonalHistory() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            long since = System.currentTimeMillis();
+            String personal = CATALOGUE + "book.html?personal-history=" + since;
+            String privatePage = CATALOGUE + "b7-tools.html?private-history=" + since;
+            enterAddress(activity, personal);
+            awaitManualTitle(activity, "Sample book record");
+            Bf1HistoryFixtures.awaitVisitCount(context, since, personal, 1);
+            enterAddress(activity, personal);
+            Bf1HistoryFixtures.awaitVisitCount(context, since, personal, 2);
+            getInstrumentation().runOnMainSync(() ->
+                    org.lemma.browser.shell.PrivateTabsActivity.Companion.open(activity, privatePage));
+            assertTrue("Private fixture did not navigate",
+                    tabControl("Mobile fixture load 1", false, 60_000));
+            clickTabControl("Done");
+            awaitActivityFocus(activity, "return to personal tab after private history fixture");
+            Bf1HistoryFixtures.assertPersonalOnly(context, since, personal, privatePage);
+        });
+    }
+
+    public void testB9AppLinkAndDownloadWaitForTheOwner() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9-links.html");
+            awaitManualTitle(activity, "Fixture downloads and app links");
+
+            var mailFilter = new IntentFilter(Intent.ACTION_VIEW);
+            mailFilter.addCategory(Intent.CATEGORY_BROWSABLE);
+            mailFilter.addDataScheme("mailto");
+            Instrumentation.ActivityMonitor mail = getInstrumentation().addMonitor(
+                    mailFilter, new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null), true);
+            try {
+                clickTabControl("Open fixture mail app link");
+                assertTrue(tabControl("Open another app?", false, 10_000));
+                assertEquals(0, mail.getHits());
+                clickDialogButton("CANCEL");
+                assertEquals(0, mail.getHits());
+                awaitActivityFocus(activity, "return from the cancelled app link");
+                clickTabControl("Open fixture mail app link");
+                assertTrue(tabControl("Open another app?", false, 10_000));
+                clickDialogButton("OPEN");
+                assertEquals(1, mail.getHits());
+            } finally {
+                getInstrumentation().removeMonitor(mail);
+            }
+            var previous = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? b9Downloads(context) : List.<Uri>of();
+            requestFixtureDownload(activity);
+            clickDialogButton("CANCEL");
+            assertTrue(tabControl("Download fixture text", false, 10_000));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                assertEquals(previous, b9Downloads(context));
+                requestFixtureDownload(activity);
+                assertEquals(previous, b9Downloads(context));
+                clickDialogButton("SAVE");
+                assertB9SavedDownload(context, previous);
+            }
+        });
+    }
+
+    private void requestFixtureDownload(MainActivity activity) {
+        // The dialog's button can finish before WindowManager returns focus to the page.
+        awaitActivityFocus(activity, "request the download from the foreground page");
+        clickTabControl("Download fixture text");
+        boolean offered = tabControl("Download file?", false, 10_000);
+        assertTrue("Missing download confirmation after link activation. Page title: " + activity.getTitle()
+                + ", activity focused: " + activityHasFocus(activity), offered);
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.Q)
+    private static List<Uri> b9Downloads(Context context) {
+        var collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        var id = MediaStore.Downloads._ID;
+        var downloads = new ArrayList<Uri>();
+        try (var cursor = context.getContentResolver().query(collection, new String[] {id},
+                MediaStore.Downloads.DISPLAY_NAME + " LIKE ? AND " + MediaStore.Downloads.RELATIVE_PATH
+                        + " = ? AND " + MediaStore.Downloads.IS_PENDING + " = 0",
+                new String[] {"lemma-fixture%", Environment.DIRECTORY_DOWNLOADS + "/"}, id)) {
+            assertNotNull(cursor);
+            while (cursor.moveToNext()) downloads.add(ContentUris.withAppendedId(collection, cursor.getLong(0)));
+        }
+        return downloads;
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.Q)
+    private static void assertB9SavedDownload(Context context, List<Uri> previous) throws Exception {
+        var resolver = context.getContentResolver();
+        long deadline = SystemClock.elapsedRealtime() + 15_000;
+        do {
+            for (Uri uri : b9Downloads(context)) {
+                if (previous.contains(uri)) continue;
+                try (var file = resolver.openInputStream(uri)) {
+                    assertNotNull(file);
+                    assertEquals("Synthetic fixture file\n", new String(file.readAllBytes(), StandardCharsets.UTF_8));
+                } finally {
+                    resolver.delete(uri, null, null);
+                }
+                return;
+            }
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        fail("The confirmed response was not saved to Downloads");
+    }
+
+    public void testB9HttpAuthUsesAPasswordField() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9/auth");
+            assertTrue(tabControl("Sign in to this site", false, 10_000));
+            AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
+            assertNotNull(root);
+            ArrayDeque<AccessibilityNodeInfo> nodes = new ArrayDeque<>();
+            nodes.add(root);
+            boolean masked = false;
+            while (!nodes.isEmpty()) {
+                AccessibilityNodeInfo node = nodes.removeFirst();
+                if (node.isPassword() && "android.widget.EditText".contentEquals(node.getClassName())) {
+                    masked = true;
+                    break;
+                }
+                for (int i = 0; i < node.getChildCount(); i++) {
+                    AccessibilityNodeInfo child = node.getChild(i);
+                    if (child != null) nodes.addLast(child);
+                }
+            }
+            assertTrue("The HTTP authentication dialog did not expose a masked field", masked);
+            clickDialogButton("CANCEL");
+        });
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.P)
+    public void testB9DismissedLocationPromptCanBeRequestedAgain() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            var automation = getInstrumentation().getUiAutomation();
+            automation.grantRuntimePermission(context.getPackageName(), android.Manifest.permission.ACCESS_COARSE_LOCATION);
+            automation.grantRuntimePermission(context.getPackageName(), android.Manifest.permission.ACCESS_FINE_LOCATION);
+            enterAddress(activity, CATALOGUE + "b9-permissions.html");
+            awaitManualTitle(activity, "Fixture site permissions");
+
+            clickTabControl("Request fixture location");
+            assertTrue(tabControl("Site permission", false, 10_000));
+            getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            awaitManualTitle(activity, "Fixture location denied");
+
+            clickTabControl("Request fixture location");
+            assertTrue("Dismissing the first request persisted a denied permission",
+                    tabControl("Site permission", false, 10_000));
+            getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            awaitActivityFocus(activity, "dismiss the second location prompt");
+        });
+    }
+
+    public void testB9DatePickerCommitsLeapDayInBuddhistLocale() throws Exception {
+        verifyB9DateInLocale(Locale.forLanguageTag("th-TH-u-ca-buddhist-nu-latn"),
+                "Open fixture date picker", "29", "2024-02-29");
+    }
+
+    public void testB9DatePickerCommitsIsoDateBeforeTheCalendarCutover() throws Exception {
+        verifyB9DateInLocale(Locale.US, "Open fixture date before 1582", "25", "1500-02-25");
+    }
+
+    public void testB9BackgroundAudioKeepsThePlayingNotification() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9-media.html");
+            awaitManualTitle(activity, "Fixture browser media");
+            clickTabControl("Play fixture audio");
+            awaitManualTitle(activity, "Fixture audio playing");
+            awaitB9PlayingNotification(activity, context, true);
+
+            var moved = new AtomicBoolean();
+            getInstrumentation().runOnMainSync(() -> moved.set(activity.moveTaskToBack(true)));
+            assertTrue("Could not put the browser in the background", moved.get());
+            awaitB9PlayingNotification(activity, context, false);
+        });
+    }
+
+    private void awaitB9PlayingNotification(MainActivity activity, Context context, boolean focused) {
+        var notifications = context.getSystemService(NotificationManager.class);
+        long deadline = SystemClock.elapsedRealtime() + 10_000;
+        do {
+            if (activityHasFocus(activity) == focused) {
+                for (var posted : notifications.getActiveNotifications()) {
+                    var notification = posted.getNotification();
+                    if (!"lemma_browser_media".equals(notification.getChannelId())) continue;
+                    MediaSession.Token token = notification.extras.getParcelable(Notification.EXTRA_MEDIA_SESSION);
+                    if (token == null) continue;
+                    var state = new MediaController(context, token).getPlaybackState();
+                    if (state != null && state.getState() == PlaybackState.STATE_PLAYING) return;
+                }
+            }
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        fail("No playing media notification while the browser was " + (focused ? "visible" : "in the background"));
+    }
+
+    private void verifyB9DateInLocale(Locale locale, String openLabel, String day, String expected) throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9-date.html");
+            awaitManualTitle(activity, "Fixture date picker");
+
+            Locale previous = Locale.getDefault();
+            getInstrumentation().runOnMainSync(() -> Locale.setDefault(locale));
+            try {
+                clickTabControl(openLabel);
+                assertTrue(tabControl("Choose a date", false, 10_000));
+                clickTabControl(day);
+                assertTrue("The date picker did not settle on day " + day,
+                        tabControl(day, false, 10_000, EditText.class));
+                clickTabControl(activity.getString(android.R.string.ok));
+                awaitManualTitle(activity, expected);
+            } finally {
+                getInstrumentation().runOnMainSync(() -> Locale.setDefault(previous));
+            }
+        });
+    }
+
+    public void testB10PersonalGeckoViewUsesAndroidAutofill() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b10-login.html");
+            awaitManualTitle(activity, "Fixture autofill sign-in");
+            assertTrue(tabControl("Fixture password", false, 10_000));
+            Bf1AutofillFixtures.verifyPolicy(activity, getInstrumentation());
+        });
+    }
+
+    public void testB18AskProvidersScreenshot() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            String question = "Orchids & café?";
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.edit(activity, question));
+            assertTrue(tabControl("Ask Claude", false, 5_000));
+            assertTrue(tabControl("Ask ChatGPT", false, 5_000));
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.snapshot(activity, false));
+
+            assertAskDraftIntent("Ask Claude", "claude.ai", "/new", "q", question);
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.edit(activity, question));
+            assertAskDraftIntent("Ask ChatGPT", "chatgpt.com", "/", "prompt", question);
+        });
+    }
+
+    private void assertAskDraftIntent(String label, String host, String path, String param, String question) {
+        var launched = new AtomicReference<Intent>();
+        var monitor = new Instrumentation.ActivityMonitor() {
+            @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
+                if (!Intent.ACTION_VIEW.equals(intent.getAction())) return null;
+                launched.set(intent);
+                return new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null);
+            }
+        };
+        getInstrumentation().addMonitor(monitor);
+        try {
+            clickTabControl(label);
+            getInstrumentation().waitForIdleSync();
+            Intent intent = launched.get();
+            assertNotNull("The provider did not receive the draft", intent);
+            assertTrue(intent.hasCategory(Intent.CATEGORY_BROWSABLE));
+            var address = intent.getData();
+            assertNotNull(address);
+            assertEquals("https", address.getScheme());
+            assertEquals(host, address.getHost());
+            assertEquals(path, address.getPath());
+            assertEquals(java.util.Set.of(param), address.getQueryParameterNames());
+            assertEquals(question, address.getQueryParameter(param));
+        } finally {
+            getInstrumentation().removeMonitor(monitor);
+        }
+    }
+
+    public void testB18AttachedAnswerScreenshotPinCopyAndDetach() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            var chat = new Bf1AskFixtures.FakeChat();
+            getInstrumentation().runOnMainSync(() -> {
+                Bf1AskFixtures.attach(activity, chat);
+                Bf1AskFixtures.edit(activity, "Which orchid is blue?");
+            });
+            assertFalse(tabControl("Ask Claude", false, 500));
+            clickTabControl("Ask attached chat");
+            var event = chat.takeMessage();
+            assertEquals("synthetic-watch-session", event.getSessionId());
+            assertEquals("owner_message", event.getKind());
+            assertEquals("Which orchid is blue?", event.getPayload().getText());
+
+            String title = "Fixture orchid answer " + Long.toString(SystemClock.elapsedRealtime());
+            String answer = "Compare the nursery's blue cultivars with your saved notes.";
+            chat.answer(new org.lemma.browser.shell.ask.AskSayAnswer(answer, List.of(
+                    new org.lemma.browser.shell.ask.AskSource("Fixture nursery", CATALOGUE + "book.html"),
+                    new org.lemma.browser.shell.ask.AskSource("Orchid memory", null)), title));
+            assertTrue(tabControl(title, false, 10_000));
+            assertTrue(tabControl("Fixture nursery", false, 5_000));
+            assertTrue(tabControl("Orchid memory", false, 5_000));
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.snapshot(activity, true));
+            clickTabControl("Copy");
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.assertClipboard(activity, answer));
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.pinTwice(activity));
+            assertTrue(tabControl("Unpin", false, 5_000));
+            clickTabControl("Dismiss");
+            clickPageMenu("Pinned answers");
+            clickTabControl(title);
+            assertTrue(tabControl("Unpin", false, 5_000));
+            clickTabControl("Unpin");
+            assertTrue(tabControl("Pin", false, 5_000));
+
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.attach(activity, null));
+            assertEquals(1, chat.getClosed().get());
+            chat.answer(new org.lemma.browser.shell.ask.AskSayAnswer("Late fixture answer", List.of(), null));
+            getInstrumentation().waitForIdleSync();
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.assertPanelHidden(activity));
+        });
+    }
+
+    public void testB18FailedAskKeepsTheOwnersDraft() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            var chat = new Bf1AskFixtures.FakeChat();
+            chat.getAcceptMessages().set(false);
+            String question = "Which orchid is blue?";
+            getInstrumentation().runOnMainSync(() -> {
+                Bf1AskFixtures.attach(activity, chat);
+                Bf1AskFixtures.edit(activity, question);
+                View send = activity.findViewById(org.lemma.browser.shell.R.id.ask_attached);
+                assertTrue("The attached Ask button must accept keyboard focus", send.requestFocusFromTouch());
+                Bf1AskFixtures.assertDraft(activity, question);
+            });
+            clickTabControl("Ask attached chat");
+            assertEquals(question, chat.takeMessage().getPayload().getText());
+            assertTrue(tabControl("Could not send your question.", false, 5_000));
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.assertDraft(activity, question));
+        });
+    }
+
+    public void testB18AskRetriesTheAnswerSubscription() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            var chat = new Bf1AskFixtures.FakeChat();
+            chat.getFailNextSubscription().set(true);
+            String question = "Which orchid is blue?";
+            getInstrumentation().runOnMainSync(() -> {
+                Bf1AskFixtures.attach(activity, chat);
+                Bf1AskFixtures.edit(activity, question);
+            });
+            assertTrue(tabControl("The attached chat is unavailable.", false, 5_000));
+            clickTabControl("Ask attached chat");
+            assertEquals(question, chat.takeMessage().getPayload().getText());
+            String title = "Fixture reply after reconnecting";
+            chat.answer(new org.lemma.browser.shell.ask.AskSayAnswer("Fixture answer", List.of(), title));
+            assertTrue(tabControl(title, false, 10_000));
+        });
+    }
+
+    public void testB18AnswerArrivingInFullscreenAppearsAfterExit() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9-media.html");
+            awaitManualTitle(activity, "Fixture browser media");
+            var chat = new Bf1AskFixtures.FakeChat();
+            getInstrumentation().runOnMainSync(() -> {
+                Bf1AskFixtures.attach(activity, chat);
+                Bf1AskFixtures.edit(activity, "Which orchid is blue?");
+            });
+            clickTabControl("Ask attached chat");
+            assertEquals("Which orchid is blue?", chat.takeMessage().getPayload().getText());
+            clickTabControl("Open fixture full screen");
+            assertTrue("The page did not enter full screen", tabControl("Exit full screen", false, 10_000));
+
+            String title = "Fixture answer received in full screen";
+            chat.answer(new org.lemma.browser.shell.ask.AskSayAnswer("Fixture answer", List.of(), title));
+            getInstrumentation().waitForIdleSync();
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.assertPanelHidden(activity));
+
+            clickTabControl("Exit full screen");
+            assertTrue("The reply was lost after full screen", tabControl(title, false, 10_000));
+        });
     }
 
     public void testB7SignInPopupReturnsToRetainedOpener() throws Exception {
@@ -454,7 +835,18 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         getInstrumentation().waitForIdleSync();
     }
 
+    private void clickDialogButton(String displayedLabel) {
+        // The sample's Material dialog buttons expose their all-caps display text to accessibility.
+        assertTrue("Could not select dialog button " + displayedLabel,
+                tabControl(displayedLabel, true, 15_000, Button.class));
+        getInstrumentation().waitForIdleSync();
+    }
+
     private boolean tabControl(String label, boolean click, long timeoutMs) {
+        return tabControl(label, click, timeoutMs, null);
+    }
+
+    private boolean tabControl(String label, boolean click, long timeoutMs, Class<?> controlType) {
         String samplePackage = getInstrumentation().getTargetContext().getPackageName();
         long deadline = SystemClock.elapsedRealtime() + timeoutMs;
         do {
@@ -465,7 +857,9 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 // Gecko supplies virtual children through its node provider, including the owned page link.
                 for (int visited = 0; visited < 192 && !queue.isEmpty(); visited++) {
                     AccessibilityNodeInfo node = queue.removeFirst();
-                    if (node.isVisibleToUser() && (label.equals(String.valueOf(node.getText()))
+                    if (node.isVisibleToUser()
+                            && (controlType == null || controlType.getName().equals(String.valueOf(node.getClassName())))
+                            && (label.equals(String.valueOf(node.getText()))
                             || label.equals(String.valueOf(node.getContentDescription())))) {
                         if (!click || activateFixtureControl(node, samplePackage)) return true;
                     }

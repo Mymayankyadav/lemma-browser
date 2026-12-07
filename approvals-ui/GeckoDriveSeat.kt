@@ -18,6 +18,7 @@ import org.lemma.browser.agent.DriveTab
 import org.lemma.browser.agent.GeckoDriveBrowser
 import org.lemma.browser.agent.GuardLease
 import org.lemma.browser.agent.MappedPage
+import org.lemma.browser.agent.PageMapper
 import org.lemma.browser.agent.PageRead
 import org.lemma.browser.agent.PageScope
 import org.lemma.browser.agent.PauseReason
@@ -35,12 +36,24 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 
 internal fun DriveAudit.completeMapRead(
-    context: StepContext, page: MappedPage?, allowed: Boolean, reply: CompletableFuture<MappedPage>,
+    context: StepContext, page: MappedPage?, publication: PageMapper.ReadPublication?, reply: CompletableFuture<MappedPage>,
 ) {
-    record(DriveAuditEvent(context.step.kind, context.tabId, page?.displayOrigin(context.page),
-        if (allowed) StepOutcome.APPLIED else StepOutcome.BLOCKED))
-    if (allowed) reply.complete(checkNotNull(page))
-    else reply.completeExceptionally(IllegalStateException("Page map was blocked"))
+    val accepted = page?.takeIf { publication != null && it.snapshotProof === publication.snapshot }
+    if (accepted != null) accepted.sourceProof = publication?.sourceProof
+    try {
+        record(DriveAuditEvent(context.step.kind, context.tabId, accepted?.displayOrigin(context.page),
+            if (accepted != null) StepOutcome.APPLIED else StepOutcome.BLOCKED))
+    } catch (failure: RuntimeException) {
+        page?.screenshot?.recycle()
+        reply.completeExceptionally(failure)
+        throw failure
+    }
+    if (accepted != null) {
+        if (!reply.complete(accepted)) accepted.screenshot?.recycle()
+    } else {
+        page?.screenshot?.recycle()
+        reply.completeExceptionally(IllegalStateException("Page map was blocked"))
+    }
 }
 
 /** Owns the native browser plane. The activity attaches [view] and presents a trusted setup request. */
@@ -75,6 +88,7 @@ class GeckoDriveSeat(
         var lease: GuardLease? = null
         var deadline: AutoCloseable? = null
         var target: StepTarget? = null
+        var page: MappedPage? = null
     }
 
     private var reading: Read? = null
@@ -83,7 +97,8 @@ class GeckoDriveSeat(
 
     val view = DriveChrome(activity, theme, scheduler, { runner.pause(PauseReason.TAKE_OVER) }, {
         runner.giveBack()
-    }, { runner.stop() }, { id, choice -> runner.decide(id, choice) }, browser::crop, browser::locate, { runner.pause(it) })
+    }, { runner.stop() }, { id, choice -> runner.decide(id, choice) }, browser::crop, browser::locate, { runner.pause(it) },
+        browser::locateForDisplay, { browser.refreshApproval(runner, it) })
 
     init {
         runner = StepRunner(browser, policy, guard, audit, scheduler, ::display, { view.showBlocked() })
@@ -150,48 +165,37 @@ class GeckoDriveSeat(
 
     private fun readPage(job: Read, request: PageRead, lease: GuardLease) {
         browser.read(job.binding, request).deliver { page, failure ->
-            if (reading !== job || failure != null || page == null) {
+            if (reading !== job || job.page != null) {
+                page?.screenshot?.recycle()
+            } else if (failure != null || page == null) {
                 page?.screenshot?.recycle()
                 completeRead(job, null)
-            } else verifyRead(job, lease, page)
-        }
-    }
-
-    private fun verifyRead(job: Read, lease: GuardLease, page: MappedPage) {
-        try {
-            lease.finish().deliver { allowed, error ->
-                if (error == null && allowed == true) completeRead(job, page)
-                else {
-                    page.screenshot?.recycle()
-                    completeRead(job, null)
+            } else {
+                job.page = page
+                browser.validateReadAfterGuard(job.binding, page, lease) {
+                    reading === job && authorizedRead(job)
+                }.deliver { publication, error ->
+                    completeRead(job, publication.takeIf { error == null })
                 }
             }
-        } catch (_: RuntimeException) {
-            page.screenshot?.recycle()
-            completeRead(job, null)
         }
     }
 
-    private fun completeRead(job: Read, page: MappedPage?) {
-        if (reading !== job) {
-            page?.screenshot?.recycle()
-            return
-        }
+    private fun authorizedRead(job: Read): Boolean = job.state === runner.state &&
+        browser.readBinding() == job.binding && runner.canRead(job.binding.context)
+
+    private fun completeRead(job: Read, publication: PageMapper.ReadPublication?) {
+        if (reading !== job) return
         reading = null
-        job.deadline?.close()
+        val page = job.page
+        job.page = null
+        runCatching { job.deadline?.close() }
         if (job.target != null) runCatching { renderState(runner.state) }
-        val context = job.binding.context
-        val allowed = page != null && job.state === runner.state &&
-            browser.readBinding() == job.binding && runner.canRead(context)
-        if (!allowed) {
-            page?.screenshot?.recycle()
-            runCatching { job.lease?.cancel() }
-        }
+        val current = publication?.takeIf { it.snapshot === page?.snapshotProof && authorizedRead(job) }
+        if (current == null) runCatching { job.lease?.cancel() }
         try {
-            audit.completeMapRead(context, page, allowed, job.reply)
-        } catch (failure: RuntimeException) {
-            if (allowed) page?.screenshot?.recycle()
-            job.reply.completeExceptionally(failure)
+            audit.completeMapRead(job.binding.context, page, current, job.reply)
+        } catch (_: RuntimeException) {
             runner.stop()
         }
     }
