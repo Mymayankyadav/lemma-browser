@@ -167,7 +167,7 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
         }
 
     fun testARefusedPasswordDatasetCanRetryWithAFreshVirtualId() =
-        withFixture("/password-native", password = true) { browser, _, field ->
+        withFixture("/password-retry", password = true) { browser, _, field ->
             val device = instrumentation
             var oldId = -1
             val first = device.ui {
@@ -175,7 +175,7 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
                     check(authorized())
                     oldId = id
                     registerDatasetStructure(browser, id)
-                    deliverDataset(browser, id, "")
+                    deliverDataset(browser, id)
                     CompletableFuture.completedFuture(true)
                 }
             }

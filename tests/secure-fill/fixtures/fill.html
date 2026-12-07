@@ -51,14 +51,20 @@
     swatches.append(marker, host);
     row.replaceWith(swatches);
   }
-  if (location.pathname === '/password-native') {
+  if (location.pathname === '/password-retry') {
+    // Refuse the first consumed Add callback before native authorization, while
+    // preserving an empty password field for a new, separately bound approval.
+    password.addEventListener('lemma-autofill-route', () => { password.name = 'renewed-password'; }, { once: true });
+  }
+  if (location.pathname === '/password-native' || location.pathname === '/password-retry') {
     window.addEventListener('beforeinput', event => {
       if (event.isTrusted && event.composedPath().includes(password)) password.name = 'revoked-during-pre-edit';
     }, true);
     password.addEventListener('input', event => {
       if (!event.isTrusted) return;
       event.stopImmediatePropagation();
-      const accepted = password.name === 'password' && password.value === syntheticPassword;
+      const expectedName = location.pathname === '/password-retry' ? 'renewed-password' : 'password';
+      const accepted = password.name === expectedName && password.value === syntheticPassword;
       void fetch('/password-delivered?ok=' + accepted);
     });
   }
