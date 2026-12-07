@@ -3,8 +3,8 @@ package org.lemma.browser.agent.watch
 
 import android.os.Handler
 import android.os.Looper
-import org.json.JSONArray
 import org.json.JSONObject
+import org.mozilla.gecko.util.GeckoBundle
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -181,7 +181,9 @@ class WatchSession(
             val result = GeckoResult<WebExtension>()
             val main = Handler(Looper.getMainLooper())
             controller.ensureBuiltIn("resource://android/assets/lemma-view/", EXTENSION_ID).then {
-                controller.setAllowedInPrivateBrowsing(checkNotNull(it), true)
+                val extension = checkNotNull(it)
+                if (extension.metaData.allowedInPrivateBrowsing) GeckoResult.fromValue(extension)
+                else controller.setAllowedInPrivateBrowsing(extension, true)
             }.accept({ installed ->
                 main.post {
                     try {
@@ -204,8 +206,13 @@ class WatchSession(
                 if (nativeApp != SETTINGS_APP || sender.webExtension.id != EXTENSION_ID || sender.session != null ||
                     sender.environmentType != WebExtension.MessageSender.ENV_TYPE_EXTENSION || request.opt("type") != "read-filters"
                 ) return null
-                return GeckoResult.fromValue(JSONObject().put("filters", JSONArray(filters.map { it.toJson() })))
+                return GeckoResult.fromValue(settingsReply(filters))
             }
+        }
+
+        // GeckoView's one-shot native message replies carry GeckoBundles through JNI.
+        internal fun settingsReply(filters: List<SavedWatchFilter>) = GeckoBundle(1).apply {
+            putBundleArray("filters", filters.map { GeckoBundle.fromJSONObject(it.toJson()) }.toTypedArray())
         }
 
         private fun checkMainThread() = check(Looper.myLooper() == Looper.getMainLooper())

@@ -71,6 +71,7 @@ import org.lemma.browser.core.StrictPrivateEntry;
 import org.lemma.browser.core.StrictPrivateLifecycleFixture;
 import org.lemma.browser.core.StrictPrivateRequest;
 import org.lemma.browser.core.StrictPrivateResult;
+import org.lemma.browser.core.WatchRuntimeFixture;
 
 @SuppressWarnings("deprecation")
 public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> {
@@ -143,6 +144,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     public void testBf4LiveTrapClassificationAndReview() {
         Bf4TrapMatrixFixture.run(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4WatchSettingsBundle() {
+        WatchRuntimeFixture.verifySettingsReply();
     }
 
     public void testBf2WarmPaperApprovalScreenshotAndTalkBack() {
