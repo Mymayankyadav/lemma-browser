@@ -6,12 +6,12 @@ import org.lemma.browser.agent.watch.FilterField
 import org.lemma.browser.agent.watch.ResultsSite
 import org.lemma.browser.agent.watch.SavedWatchFilter
 import org.lemma.browser.agent.watch.WatchAudit
+import org.lemma.browser.agent.watch.WatchGeckoView
 import org.lemma.browser.agent.watch.WatchSession
 import org.lemma.browser.agent.watch.WatchPolicy
 import org.lemma.browser.guard.NetworkAudit
 import org.lemma.browser.rules.Origin
 import org.mozilla.geckoview.GeckoRuntime
-import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
 
@@ -24,9 +24,9 @@ object WatchRuntimeFixture {
     )
 
     fun attach(
-        session: GeckoSession, extension: WebExtension, isWatching: () -> Boolean,
+        view: WatchGeckoView, extension: WebExtension, isWatching: () -> Boolean,
         policy: WatchPolicy = WatchPolicy { _, _ -> true }, audit: WatchAudit,
-    ) = WatchSession(session, extension, isWatching, audit, policy) {
+    ) = WatchSession(view, extension, isWatching, audit, policy) {
         val page = URI(PAGE)
         Origin.parse("https://watch.fixture.invalid").takeIf { _ ->
             it.scheme == page.scheme && it.rawAuthority == page.rawAuthority && it.rawPath == page.rawPath

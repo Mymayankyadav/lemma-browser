@@ -2,5 +2,10 @@
 <html lang="en">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Watch input frame</title>
+<script>
+window.addEventListener('pointerdown', event => {
+  if (event.isTrusted) parent.postMessage('watch-fixture-http-touch', location.origin);
+}, true);
+</script>
 <button type="button" style="width:240px;height:48px">Watch frame input</button>
 </html>

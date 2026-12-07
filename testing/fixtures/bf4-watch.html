@@ -64,6 +64,35 @@
     <article id="heading" data-component-type="s-search-result"><h2>Fixture heading</h2><watch-lifecycle hidden></watch-lifecycle></article>
     <article data-component-type="s-search-result"><a href="/book.html"><h2>Fixture link</h2></a></article>
   </main>
-  <iframe title="Owner input fixture" src="/bf4-watch-input.html" style="width:280px;height:72px;border:0"></iframe>
+  <iframe id="http-frame" title="Owner input fixture" src="/bf4-watch-input.html" style="display:block;width:280px;height:72px;border:0"></iframe>
+  <iframe id="blob-frame" hidden title="Owner input fixture with suppressed events" style="width:280px;height:72px;border:0"></iframe>
+  <script>
+    if (/^[a-f0-9]{32}$/.test(run ?? '')) {
+      const httpFrame = document.querySelector('#http-frame');
+      const blobFrame = document.querySelector('#blob-frame');
+      let blobTouches = 0;
+      window.addEventListener('message', event => {
+        if (event.origin !== location.origin) return;
+        if (event.source === httpFrame.contentWindow && event.data === 'watch-fixture-http-touch') {
+          document.title = 'Watch fixture HTTP touch delivered';
+        }
+        if (event.source === blobFrame.contentWindow && event.data === 'watch-fixture-blob-touch') {
+          document.title = 'Watch fixture blob touch suppressed ' + (++blobTouches);
+        }
+      });
+      const frame = new Blob([`<!doctype html><title>Watch blob input frame</title>
+        <script>
+          window.addEventListener('pointerdown', event => {
+            if (!event.isTrusted) return;
+            event.stopImmediatePropagation();
+            parent.postMessage('watch-fixture-blob-touch', parent.location.origin);
+          }, true);
+        <\/script>
+        <button type="button" style="width:240px;height:48px">Watch blob input</button>`], { type: 'text/html' });
+      blobFrame.hidden = false;
+      blobFrame.style.display = 'block';
+      blobFrame.src = URL.createObjectURL(frame);
+    }
+  </script>
 </body>
 </html>

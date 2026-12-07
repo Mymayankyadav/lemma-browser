@@ -29,17 +29,17 @@ fun interface WatchAudit {
     fun record(event: WatchAuditEvent)
 }
 
-/** Attach to the tab the owner chose for Watch. UI thread only. */
+/** Attach to the owner's selected GeckoView after mounting its session. UI thread only. */
 class WatchSession internal constructor(
-    private val session: GeckoSession,
+    private val view: WatchGeckoView,
     private val extension: WebExtension,
     private val isWatching: () -> Boolean,
     private val audit: WatchAudit,
     private val policy: WatchPolicy,
     private val originOf: (URI) -> Origin?,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
-    constructor(session: GeckoSession, extension: WebExtension, isWatching: () -> Boolean, audit: WatchAudit, policy: WatchPolicy) :
-        this(session, extension, isWatching, audit, policy, ::watchOrigin)
+    constructor(view: WatchGeckoView, extension: WebExtension, isWatching: () -> Boolean, audit: WatchAudit, policy: WatchPolicy) :
+        this(view, extension, isWatching, audit, policy, ::watchOrigin)
 
     private class Pending(
         val id: Long,
@@ -50,6 +50,7 @@ class WatchSession internal constructor(
         val canceled: () -> Boolean,
         val timeout: Runnable,
     )
+    private val session: GeckoSession
     private val handler = Handler(Looper.getMainLooper())
     private var port: WebExtension.Port? = null
     private var documentOrigin: Origin? = null
@@ -61,15 +62,22 @@ class WatchSession internal constructor(
     init {
         checkMainThread()
         require(extension.id == EXTENSION_ID)
+        session = requireNotNull(view.session) { "Mount the selected Gecko session before attaching Watch" }
         require(!session.settings.usePrivateMode) { "Private tabs cannot attach to Watch" }
-        session.webExtensionController.setMessageDelegate(extension, this, NATIVE_APP)
-        session.webExtensionController.setMessageDelegate(extension, this, INPUT_APP)
+        view.bindWatch(this)
+        try {
+            session.webExtensionController.setMessageDelegate(extension, this, NATIVE_APP)
+            session.webExtensionController.setMessageDelegate(extension, this, INPUT_APP)
+        } catch (error: RuntimeException) {
+            runCatching { close() }
+            throw error
+        }
     }
 
     /** Called from the owner's Watch Start or Resume control. Filters also apply without a chat. */
     fun resumeFromOwner(): Boolean {
         checkMainThread()
-        if (closed || !isWatching() || session.settings.usePrivateMode ||
+        if (!available() || session.settings.usePrivateMode ||
             port != null && !permitted(WatchAction.READ)) return false
         started = true
         val current = port ?: return true
@@ -85,6 +93,10 @@ class WatchSession internal constructor(
         failPending("Watch paused")
     }
 
+    internal fun pauseFromView() {
+        if (started || pending != null) pause()
+    }
+
     /** Returns B12 item refs and redacted names. Values are untrusted page content. */
     fun read(): CompletableFuture<JSONObject> = request(null) { it as JSONObject }
 
@@ -98,7 +110,7 @@ class WatchSession internal constructor(
             (message as? JSONObject)?.opt("type") != "owner-input"
         ) return null
         // The attached top-level view port handles its own input, including Show.
-        if (!sender.isTopLevel || port == null) pause()
+        if (!sender.isTopLevel || port == null) pauseFromView()
         return GeckoResult.fromValue(GeckoBundle(0))
     }
 
@@ -106,7 +118,7 @@ class WatchSession internal constructor(
         val sender = candidate.sender
         val uri = runCatching { URI(sender.url) }.getOrNull()
         val origin = uri?.let(originOf)
-        if (closed || sender.session !== session || sender.webExtension.id != EXTENSION_ID || !sender.isTopLevel ||
+        if (closed || view.session !== session || sender.session !== session || sender.webExtension.id != EXTENSION_ID || !sender.isTopLevel ||
             sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT || uri?.host == null ||
             uri.rawUserInfo != null || !policy.permits(origin, session.settings.usePrivateMode, WatchAction.READ)
         ) {
@@ -120,7 +132,7 @@ class WatchSession internal constructor(
         old?.requestPeerClose()
         if (port !== candidate) return
         candidate.setDelegate(this)
-        if (started && isWatching() && !send(candidate, JSONObject().put("type", "start"))) onDisconnect(candidate)
+        if (started && available() && !send(candidate, JSONObject().put("type", "start"))) onDisconnect(candidate)
     }
 
     override fun onDisconnect(candidate: WebExtension.Port) {
@@ -140,7 +152,7 @@ class WatchSession internal constructor(
         }
         val job = pending ?: return
         if (response.optLong("request", -1) != job.id) return
-        val authorized = !job.canceled() && started && isWatching() &&
+        val authorized = !job.canceled() && started && available() &&
             permitted(if (job.dispatch == null) WatchAction.READ else WatchAction.VIEW)
         if (!authorized) {
             pause()
@@ -151,7 +163,7 @@ class WatchSession internal constructor(
             when (response.opt("type")) {
                 "guard-armed" -> {
                     val sent = dispatch.arm(authorized) {
-                        pending === job && !job.canceled() && started && isWatching() && permitted(WatchAction.VIEW) &&
+                        pending === job && !job.canceled() && started && available() && permitted(WatchAction.VIEW) &&
                             send(candidate, JSONObject().put("type", "dispatch-view").put("request", job.id))
                     }
                     if (!sent && pending === job) pause()
@@ -178,7 +190,7 @@ class WatchSession internal constructor(
         try {
             val applied = job.dispatch == null || value == true
             audit.record(job.audit.copy(count = count, applied = applied))
-            if (port === current && started && isWatching() && permitted(if (job.dispatch == null) WatchAction.READ else WatchAction.VIEW)) {
+            if (port === current && started && available() && permitted(if (job.dispatch == null) WatchAction.READ else WatchAction.VIEW)) {
                 job.completed(value)
             } else job.failed(IllegalStateException("Watch paused or changed document"))
         } catch (error: Exception) {
@@ -192,6 +204,7 @@ class WatchSession internal constructor(
         if (closed) return
         closed = true
         started = false
+        view.unbindWatch(this)
         session.webExtensionController.setMessageDelegate(extension, null, NATIVE_APP)
         session.webExtensionController.setMessageDelegate(extension, null, INPUT_APP)
         val old = port
@@ -205,7 +218,7 @@ class WatchSession internal constructor(
         checkMainThread()
         val reply = CompletableFuture<T>()
         val current = port
-        if (closed || current == null || !started || !isWatching() || pending != null ||
+        if (current == null || !started || !available() || pending != null ||
             !permitted(if (command == null) WatchAction.READ else WatchAction.VIEW)) {
             reply.completeExceptionally(IllegalStateException("Watch is unavailable"))
             return reply
@@ -241,6 +254,9 @@ class WatchSession internal constructor(
 
     private fun send(current: WebExtension.Port, message: JSONObject): Boolean =
         runCatching { current.postMessage(message) }.isSuccess
+
+    private fun available(): Boolean = !closed && view.session === session && session.isOpen &&
+        view.isAttachedToWindow && view.isShown && view.isEnabled && view.hasWindowFocus() && isWatching()
 
     private fun permitted(action: WatchAction): Boolean = policy.permits(documentOrigin, session.settings.usePrivateMode, action)
 

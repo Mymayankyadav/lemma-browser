@@ -18,16 +18,17 @@ const update = () => new Promise(resolve => setImmediate(resolve));
 test('the installed Watch extension excludes private tabs and upgrades the saved-filter-only version', () => {
   for (const extension of [manifest, fixtureManifest]) {
     assert.equal(extension.incognito, 'not_allowed');
-    assert.equal(extension.version, '1.3');
+    assert.equal(extension.version, '1.4');
   }
 });
 
-test('trusted input in every frame pauses its native Watch session without exposing page data', async () => {
+test('the supplemental frame input observer sends only a trusted-input signal', async () => {
   for (const extension of [manifest, fixtureManifest]) {
     const input = extension.content_scripts.find(script => script.js.includes('owner-input.js'));
     assert.ok(input);
     assert.equal(input.all_frames, true);
     assert.equal(input.match_about_blank, true);
+    assert.equal(input.match_origin_as_fallback, true);
     assert.equal(input.run_at, 'document_start');
     assert.deepEqual(input.matches, ['http://*/*', 'https://*/*']);
     assert.equal(extension.content_scripts.find(script => script.js.includes('view.js')).all_frames, false);

@@ -440,3 +440,23 @@ test('Watch changes current B12 results, toggles Show, restores order and reject
   assert.equal(await browser.evaluate('chip()', true), null);
   assert.equal(await command('hide', third), null);
 });
+
+test('the saved-filter Show chip works after native owner input pauses and clears chat effects', { timeout: 15_000 }, async t => {
+  const browser = await fixtureBrowser(t, fixtures, watchScripts);
+  await browser.load('/amazon');
+  const snapshot = await browser.evaluate(`provide([{ site: 'amazon', field: 'title', contains: 'saved blocked', effect: 'hide' }]);
+    watch({ type: 'start' }); watch({ type: 'read', request: 1 })`, true);
+  const command = { op: 'hide', snapshot: snapshot.snapshot, items: [snapshot.items.find(item => item.name === 'First result').ref] };
+  assert.equal(await browser.evaluate(`watch({ type: 'apply', request: 2, command: ${JSON.stringify(command)} })`, true), true);
+  assert.equal((await browser.evaluate('chip()', true)).name, '2 hidden · Show');
+
+  await browser.evaluate('watch({ type: "pause" })', true);
+  const chip = await browser.evaluate('chip()', true);
+  assert.equal(chip.name, '1 hidden · Show');
+  assert.notEqual(await browser.evaluate('getComputedStyle(document.querySelector("#first")).display'), 'none');
+  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#saved")).display'), 'none');
+  for (const type of ['mousePressed', 'mouseReleased']) await browser.command('Input.dispatchMouseEvent',
+    { type, x: chip.x, y: chip.y, button: 'left', clickCount: 1 });
+  assert.equal((await browser.evaluate('chip()', true)).name, '1 hidden · Hide');
+  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#saved")).opacity'), '0.4');
+});
