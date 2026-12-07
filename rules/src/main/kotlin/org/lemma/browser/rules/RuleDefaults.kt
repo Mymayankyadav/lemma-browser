@@ -13,16 +13,25 @@ class RuleDefaults private constructor(
     private val groups: Map<SiteGroup, Map<ActionClass, Decision>>,
     private val presets: Map<Preset, Map<ActionClass, Decision>>,
     private val sites: Map<Origin, SiteGroup>,
+    private val neverAsk: Set<String>,
 ) {
     internal fun classDecision(action: ActionClass): Decision = classes.getValue(action)
     internal fun groupDecision(group: SiteGroup, action: ActionClass): Decision = groups.getValue(group).getValue(action)
     internal fun presetDecision(preset: Preset, action: ActionClass): Decision = presets.getValue(preset).getValue(action)
     internal fun groupFor(origin: Origin): SiteGroup? = sites[origin]
 
+    internal fun requestable(origin: Origin): Boolean {
+        val host = origin.host
+        return neverAsk.none { host == it || host.endsWith(".$it") }
+    }
+
     companion object {
         private const val MAX_CONFIG_BYTES = 16 * 1024
+        private const val MAX_V3_CONFIG_BYTES = 32 * 1024 // Accommodates 64 maximum-length DNS names.
         private const val MAX_SITES = 32
-        private val requiredSections = setOf("classDefaults", "groups", "presets", "sites")
+        private const val MAX_NEVER_ASK_NAMES = 64
+        private val baseSections = setOf("classDefaults", "groups", "presets", "sites")
+        private val dnsNamePattern = Regex("""(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?""")
         private val keyPattern = Regex("[a-zA-Z][a-zA-Z0-9._-]*")
         private val v2Actions = setOf(
             ActionClass.DELETE, ActionClass.ACCOUNT_CHANGE, ActionClass.SECRET_FILL_CODE, ActionClass.SECRET_FILL_PASSWORD,
@@ -40,15 +49,19 @@ class RuleDefaults private constructor(
          * [RuleEngine.evaluate].
          */
         fun parse(yaml: String): RuleDefaults {
-            require(yaml.length in 1..MAX_CONFIG_BYTES && yaml.all { it == '\n' || it in ' '..'~' }) {
+            val maxBytes = if (yaml.startsWith("version: 3\n")) MAX_V3_CONFIG_BYTES else MAX_CONFIG_BYTES
+            require(yaml.length in 1..maxBytes && yaml.all { it == '\n' || it in ' '..'~' }) {
                 "Invalid rule defaults encoding or size"
             }
             val lines = yaml.split('\n')
-            val legacy = when (lines.first()) {
-                "version: 1" -> true
-                "version: 2" -> false
+            val version = when (lines.first()) {
+                "version: 1" -> 1
+                "version: 2" -> 2
+                "version: 3" -> 3
                 else -> throw IllegalArgumentException("Unsupported rule defaults version")
             }
+            val legacy = version == 1
+            val requiredSections = if (version == 3) baseSections + "neverAsk" else baseSections
             val sections = linkedMapOf<String, MutableList<String>>()
 
             for (line in lines.drop(1)) {
@@ -75,8 +88,9 @@ class RuleDefaults private constructor(
                 !action.requiresPasskey || decision == Decision.BLOCKED
             }) { "The read-only preset must block passkey classes" }
             val sites = readSites(sections.getValue("sites"))
+            val neverAsk = sections["neverAsk"]?.let(::readNeverAsk) ?: emptySet()
             val revision = yaml.toByteArray(Charsets.US_ASCII).sha256Hex()
-            return RuleDefaults(revision, classes, groups, presets, sites)
+            return RuleDefaults(revision, classes, groups, presets, sites, neverAsk)
         }
 
         private fun readDecisionTable(lines: List<String>, indent: Int, legacy: Boolean): Map<ActionClass, Decision> {
@@ -131,6 +145,18 @@ class RuleDefaults private constructor(
                 require(sites.putIfAbsent(origin, group) == null) { "Duplicate site origin" }
             }
             return sites.toMap()
+        }
+
+        private fun readNeverAsk(lines: List<String>): Set<String> {
+            require(lines.size in 1..MAX_NEVER_ASK_NAMES) { "Invalid never-ask name count" }
+            val names = mutableSetOf<String>()
+            for (line in lines) {
+                require(line.startsWith("  - ")) { "Invalid never-ask list entry" }
+                val name = line.removePrefix("  - ")
+                require(name.length <= 253 && dnsNamePattern.matches(name)) { "Invalid never-ask DNS name" }
+                require(names.add(name)) { "Duplicate never-ask DNS name" }
+            }
+            return names
         }
 
         private fun readEntry(line: String, indent: Int, siteKey: Boolean = false): Pair<String, String> {

@@ -36,6 +36,7 @@ object RuleEngineTest {
         phoneSignatures()
         passkeyRelaxations()
         A5B11InteropTest.run()
+        SiteGrantTest.run()
         println("Policy matrix, tightening, step binding, defaults and dual-signature tests passed")
     }
 
@@ -135,9 +136,9 @@ object RuleEngineTest {
         check(RuleDefaults.parse(yaml).revision == defaults.revision)
         for (invalid in listOf(
             "",
-            yaml.replace("version: 2", "version: 3"),
-            yaml.replace("version: 2", "version: 02"),
-            yaml.replace("version: 2", "version: 1"),
+            yaml.replaceFirst("version: 3", "version: 4"),
+            yaml.replaceFirst("version: 3", "version: 03"),
+            yaml.replaceFirst("version: 3", "version: 1"),
             yaml.substringBefore("sites:\n"),
             yaml.replace("classDefaults:\n", "classDefaults:\nclassDefaults:\n"),
             yaml.replace("  read: session-only\n", ""),
@@ -189,16 +190,18 @@ object RuleEngineTest {
 
     private fun configurationBounds() {
         val sitesSection = bundledYaml.substringBefore("sites:\n") + "sites:\n"
+        val neverAskSection = bundledYaml.substring(bundledYaml.indexOf("neverAsk:\n"))
         val siteEntries = (1..33).map { "  https://site-$it.fixture.invalid: general\n" }
-        check(runCatching { RuleDefaults.parse(sitesSection) }.exceptionOrNull() is IllegalArgumentException)
-        val oneSite = RuleDefaults.parse(sitesSection + siteEntries.first())
+        check(runCatching { RuleDefaults.parse(sitesSection + neverAskSection) }.exceptionOrNull() is IllegalArgumentException)
+        val oneSite = RuleDefaults.parse(sitesSection + siteEntries.first() + neverAskSection)
         check(oneSite.groupFor(origin("https://site-1.fixture.invalid")) == SiteGroup.GENERAL)
-        val maxSites = RuleDefaults.parse(sitesSection + siteEntries.take(32).joinToString(""))
+        val maxSites = RuleDefaults.parse(sitesSection + siteEntries.take(32).joinToString("") + neverAskSection)
         check(maxSites.groupFor(origin("https://site-32.fixture.invalid")) == SiteGroup.GENERAL)
-        check(runCatching { RuleDefaults.parse(sitesSection + siteEntries.joinToString("")) }
+        check(runCatching { RuleDefaults.parse(sitesSection + siteEntries.joinToString("") + neverAskSection) }
             .exceptionOrNull() is IllegalArgumentException)
 
-        val commentPrefix = bundledYaml.trimEnd('\n') + "\n# "
+        val version2 = bundledYaml.substringBefore("neverAsk:\n").replaceFirst("version: 3", "version: 2")
+        val commentPrefix = version2 + "# "
         val maxSize = commentPrefix + "x".repeat(16_384 - commentPrefix.length)
         check(RuleDefaults.parse(maxSize).groupFor(general) == SiteGroup.GENERAL)
         check(runCatching { RuleDefaults.parse(maxSize + "x") }.exceptionOrNull() is IllegalArgumentException)

@@ -1,4 +1,4 @@
-version: 2
+version: 3
 classDefaults:
   navigate: session-only
   read: session-only
@@ -107,4 +107,7 @@ sites:
   https://general.fixture.invalid: general
   https://reference.fixture.invalid: reference
   https://transaction.fixture.invalid: transaction
+neverAsk:
+  - never-ask.fixture.invalid
+  - restricted.fixture.invalid
 # Synthetic defaults. Site origins use reserved .invalid names.
