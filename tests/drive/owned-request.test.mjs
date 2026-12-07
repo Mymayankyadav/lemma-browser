@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { bridge } from '../../testing/guard/test-bridge.mjs';
 
 const source = await readFile(new URL('../../guard-extension/pagemap/lemma-page-map/owned-request.js', import.meta.url), 'utf8');
 const page = 'http://127.0.0.1:8765/bf2-approval.html';
@@ -11,7 +12,7 @@ const cropProof = '111-222-333-444';
 const workerScript = new URL('/worker.js', page).href;
 
 function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, false]), sourceVisible: true }),
-  proveWorker = async () => false) {
+  proveWorker = async () => false, hooks = {}) {
   let now = 10_000;
   const events = {};
   const event = name => ({ addListener(callback) { events[name] = callback; } });
@@ -27,12 +28,13 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
       const message = JSON.parse(wire);
       if (message.type === 'release-screened') releaseReports.push(message);
       else sent.push(message);
+      hooks.native?.(message, events);
     },
     disconnect() { this.disconnects++; events.disconnect?.(); },
   };
   const browser = {
     runtime: { onMessage: event('arm'), connectNative: () => port },
-    lemmaWorkerRequest: { prove: proveWorker },
+    lemmaWorkerRequest: { prove: proveWorker, contentType: hooks.contentType ?? (async () => 'application/json') },
     tabs: { async sendMessage(tabId, message, options) {
       assert.equal(tabId, 17);
       assert.deepEqual(options, { frameId: 0 });
@@ -91,6 +93,122 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
   }
   return { request, arm, dispatch, click, preview, advance, events, sent, port, screeningMessages, releaseReports, cleared };
 }
+
+test('the full B13 listener and live request hold both wait for consent and the pre-release audit', async t => {
+  for (const transport of ['fetch', 'beacon', 'worker']) for (const outcome of ['allow', 'block', 'audit-denied']) {
+    let heldNetwork;
+    let networkDecision;
+    let auditReceived = false;
+    const client = fixture(t, undefined, async () => true, {
+      contentType: async id => { assert.equal(id, '42'); return 'text/plain'; },
+      native(message) {
+        if (message.type === 'held') {
+          assert.ok(heldNetwork, 'B13 must hold the same live request before Ask');
+          assert.equal(heldNetwork.browserRequestId, message.requestId);
+          assert.equal(heldNetwork.url, message.url);
+          assert.equal(heldNetwork.tab, message.tab);
+        }
+        if (message.type === 'release-screened') networkDecision({ id: heldNetwork.id, epoch: heldNetwork.epoch, decision: 'allow' });
+      },
+    });
+    const guard = bridge(event => {
+      assert.equal(event.type, 'hold-owned');
+      assert.equal(event.action, 'form.submit');
+      heldNetwork = event;
+      return new Promise(resolve => { networkDecision = resolve; });
+    }, { audit(message) {
+      if (message.allow) {
+        assert.equal(message.reason, 'owned-write');
+        auditReceived = outcome !== 'audit-denied';
+        client.events.reply({ type: 'network-release', requestId: '42', allow: auditReceived });
+      }
+      return { id: message.id, epoch: message.epoch, audited: message.allow ? auditReceived : true };
+    } });
+    t.after(guard.disconnect);
+    await guard.configure('drive', { site: new URL(page).origin, safe: [], guarded: [], gatewayHosts: [], ownedWrites: true });
+    await client.arm(null, page, false, { captureLiveWrite: true, cooperative: true, worker: transport === 'worker' });
+    client.dispatch();
+    client.click();
+    const details = client.request({ requestId: '42', type: transport === 'beacon' ? 'beacon' : 'xmlhttprequest',
+      tabId: transport === 'worker' ? -1 : 17, frameId: transport === 'worker' ? -1 : 0,
+      url: new URL('/cart/add', page).href, timeStamp: client.advance(),
+      requestHeaders: [{ name: 'Content-Type', value: 'text/plain;charset=UTF-8' }],
+      requestBody: { raw: [{ bytes: new TextEncoder().encode('Synthetic cart update').buffer }] } });
+    const network = guard.request(details);
+    const capture = client.events.before(details);
+    let released = false;
+    void capture.then(() => { released = true; });
+    const offer = await client.preview();
+    assert.equal(offer.type, 'held');
+    assert.equal(offer.worker, transport === 'worker');
+    assert.equal(released, false);
+    assert.equal(auditReceived, false);
+    client.events.reply({ type: 'decision', requestId: '42', allow: outcome !== 'block' });
+    if (outcome === 'block') networkDecision({ id: heldNetwork.id, epoch: heldNetwork.epoch, decision: 'blocked' });
+    const expected = { cancel: outcome !== 'allow' };
+    assert.deepEqual(await network, expected);
+    assert.deepEqual(await capture, expected);
+    if (outcome === 'allow') {
+      assert.equal(auditReceived, true);
+      assert.equal(client.events.headers(details), undefined);
+      assert.deepEqual(client.events.headers(details), { cancel: true }, 'Final headers consume the approved channel once');
+    }
+  }
+});
+
+test('a cooperative request rechecks document and worker proofs after the B13 audit wait', async t => {
+  for (const change of ['credentials', 'crop', 'source', 'worker', 'audit-timeout', 'retired']) {
+    let changed = false;
+    const client = fixture(t, fields => ({
+      masks: fields.map(() => [false, changed && change === 'credentials']),
+      sourceVisible: !(changed && change === 'source'),
+      ...(changed && change === 'crop' && { cropProof: '555-666-777-888' }),
+    }), async () => !(changed && change === 'worker'));
+    await client.arm(null, page, false, { captureLiveWrite: true, cooperative: true, worker: true });
+    client.dispatch();
+    client.click();
+    const details = client.request({ requestId: '42', tabId: -1, frameId: -1, timeStamp: client.advance() });
+    const held = client.events.before(details);
+    assert.equal((await client.preview()).type, 'held');
+    client.events.reply({ type: 'decision', requestId: '42', allow: true });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(client.releaseReports.length, 1);
+    let released = false;
+    void held.then(() => { released = true; });
+    await Promise.resolve();
+    assert.equal(released, false, 'Consent alone cannot finish the blocking listener');
+    changed = true;
+    if (change === 'audit-timeout') client.advance(3_001);
+    else if (change === 'retired') client.events.reply({ type: 'close-port' });
+    client.events.reply({ type: 'network-release', requestId: '42', allow: true });
+    assert.deepEqual(await held, { cancel: true }, change);
+  }
+});
+
+test('cooperative capture refuses an unknown encoding and checks the final browser headers', async t => {
+  for (const encoding of [null, 'application/octet-stream', 'application/json']) {
+    const client = fixture(t, undefined, undefined, { contentType: async () => encoding,
+      native(message, events) {
+        if (message.type === 'release-screened') events.reply({ type: 'network-release', requestId: '42', allow: true });
+      } });
+    await client.arm(null, page, false, { captureLiveWrite: true, cooperative: true });
+    client.dispatch();
+    client.click();
+    const details = client.request({ requestId: '42', timeStamp: client.advance() });
+    const held = client.events.before(details);
+    const offer = await client.preview();
+    if (encoding !== 'application/json') {
+      assert.equal(offer, undefined);
+      assert.deepEqual(await held, { cancel: true });
+    } else {
+      assert.equal(offer.type, 'held');
+      client.events.reply({ type: 'decision', requestId: '42', allow: true });
+      assert.deepEqual(await held, { cancel: false });
+      assert.deepEqual(client.events.headers({ ...details, requestHeaders: [{ name: 'Content-Type', value: 'text/plain' }] }),
+        { cancel: true }, 'A changed browser header cannot send the approved bytes under a different interpretation');
+    }
+  }
+});
 
 test('discovered fetch and beacon writes are screened and decided on the captured channel', async t => {
   for (const type of ['xmlhttprequest', 'beacon']) {
@@ -153,7 +271,9 @@ test('the privileged lookup requires the same Gecko channel principal, private c
   const privateContext = { geckoViewSessionContextId: 'drive-context', privateBrowsingId: 1 };
   const principal = { originAttributes: privateContext, equals: other => other === principal };
   const document = { documentURI: { spec: page }, documentPrincipal: principal, documentStoragePrincipal: principal };
-  const channel = { type: 'xmlhttprequest', channel: { loadFlags: 1 }, loadInfo: { triggeringPrincipal: principal } };
+  let headers = [{ name: 'Content-Type', value: 'application/json; charset=UTF-8' }];
+  const channel = { type: 'xmlhttprequest', channel: { loadFlags: 1 }, loadInfo: { triggeringPrincipal: principal },
+    getRequestHeaders: () => headers };
   const registration = { unregistered: false, principal, activeWorker: { scriptSpec: workerScript } };
   const scope = new URL('/', page).href;
   const remoteTab = {};
@@ -175,7 +295,14 @@ test('the privileged lookup requires the same Gecko channel principal, private c
     Ci: { nsIChannel: { LOAD_BYPASS_SERVICE_WORKER: 1 } },
   };
   runInNewContext(script, globals);
-  const { prove } = new globals.lemmaWorkerRequest().getAPI({ xulBrowser: background }).lemmaWorkerRequest;
+  const { prove, contentType } = new globals.lemmaWorkerRequest().getAPI({ xulBrowser: background }).lemmaWorkerRequest;
+  assert.equal(await contentType('42'), 'application/json');
+  assert.equal(await contentType('042'), null);
+  assert.equal(await contentType('9007199254740993'), null);
+  headers = [];
+  assert.equal(await contentType('42'), null);
+  headers = [{ name: 'content-type', value: 'text/plain' }, { name: 'Content-Type', value: 'application/json' }];
+  assert.equal(await contentType('42'), null);
   const check = () => prove('42', 17, page, workerScript);
   assert.equal(await check(), true);
   channel.loadInfo.triggeringPrincipal = { equals: () => false, originAttributes: privateContext };

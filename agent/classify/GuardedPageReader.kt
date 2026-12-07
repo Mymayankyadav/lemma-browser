@@ -27,6 +27,7 @@ internal class GuardedPageReader(
         request: PageRead,
         authorized: () -> Boolean,
         beforeRead: (() -> CompletionStage<Boolean>)? = null,
+        reviewOnly: Boolean = false,
     ): CompletableFuture<GuardedPage> {
         val result = CompletableFuture<GuardedPage>()
         var lease: GuardLease? = null
@@ -51,7 +52,7 @@ internal class GuardedPageReader(
                 beforeRead?.invoke() ?: CompletableFuture.completedFuture(true)
             }, ui).thenComposeAsync({ ready ->
                 if (ready != true || !current()) throw IncompleteReview()
-                browser.read(binding, request)
+                browser.read(binding, request, reviewOnly)
             }, ui).thenComposeAsync({ snapshot ->
                 if (!current()) {
                     snapshot.screenshot?.recycle()

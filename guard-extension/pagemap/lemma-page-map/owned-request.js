@@ -48,6 +48,7 @@ function installOwnedRequestHold(api) {
   function reject(request) {
     request.session.pending.delete(request);
     request.retired = true;
+    request.networkRelease?.(false);
     request.decide?.(cancel);
     request.followUp?.decide?.(cancel);
   }
@@ -145,7 +146,8 @@ function installOwnedRequestHold(api) {
       const queryRedacted = queryFields.some(field => field[3] === true);
       if (queryRedacted) url.search = '';
       post(session, { type: 'held', requestId: request.id, url: queryRedacted ? url.href : request.url,
-        method: request.method, fields: masked.slice(query.length), sourceVisible, cropProof, ...(queryRedacted && { queryFields }) });
+        method: request.method, ...(session.cooperative && { tab: request.tab, worker: request.worker }), fields: masked.slice(query.length),
+        sourceVisible, cropProof, ...(queryRedacted && { queryFields }) });
     } catch {
       close(session);
     }
@@ -167,8 +169,29 @@ function installOwnedRequestHold(api) {
         close(session);
         return;
       }
+      let networkTimer;
+      const networkDecision = session.cooperative ? new Promise(resolve => {
+        request.networkRelease = resolve;
+        networkTimer = setTimeout(() => resolve(false), screenTimeout);
+      }) : null;
       post(session, { type: 'release-screened', requestId: request.id,
         sourceVisible: request.sourceVisible && screening.sourceVisible, cropProof: screening.cropProof });
+      if (session.cooperative) {
+        const approved = await networkDecision;
+        clearTimeout(networkTimer);
+        request.networkRelease = null;
+        if (approved !== true) { close(session); return; }
+        // B13's policy and durable audit are asynchronous. Re-screen after that
+        // boundary so a changed document or worker cannot use the earlier proof.
+        const finalScreen = await screen(request, 'release');
+        if (!finalScreen || finalScreen.cropProof !== request.cropProof ||
+            finalScreen.sourceVisible !== screening.sourceVisible ||
+            finalScreen.masks.some(([name, value]) => name || value) ||
+            request.worker && !await ownsWorker(session, request.id)) {
+          close(session);
+          return;
+        }
+      }
       if (!stillHeld(request) || Date.now() >= screening.expiresAt) {
         close(session);
         return;
@@ -235,6 +258,7 @@ function installOwnedRequestHold(api) {
           session.method = reply.method;
           session.form = reply.form === true;
           session.captureLiveWrite = !session.form && reply.captureLiveWrite === true;
+          session.cooperative = session.captureLiveWrite && reply.cooperative === true;
           session.worker = session.captureLiveWrite && reply.worker === true &&
             originOf(session.controller) === session.source;
           arm(true);
@@ -251,6 +275,8 @@ function installOwnedRequestHold(api) {
           const request = session.request;
           if (reply.allow !== true || request.containsCredentials !== false) close(session);
           else if (!request.releaseChecking && !request.released) void release(request);
+        } else if (reply?.type === 'network-release' && session.cooperative && session.request?.id === reply.requestId) {
+          session.request.networkRelease?.(reply.allow === true);
         } else if (reply?.type === 'redirect-decision' && session.request && reply.requestId === session.request.id) {
           const followUp = session.request.followUp;
           if (!followUp || followUp.hop !== reply.hop || followUp.allowed !== undefined) return;
@@ -356,6 +382,18 @@ function installOwnedRequestHold(api) {
       tab: details.tabId, frame: details.frameId, time: details.timeStamp, afterClick, released: false };
     session.pending.add(request);
     candidates.set(request.id, request);
+    if (session.cooperative) {
+      request.early = true;
+      return new Promise(decide => {
+        request.decide = decide;
+        Promise.resolve().then(() => api.lemmaWorkerRequest.contentType(request.id)).then(encoding => {
+          if (session.closed || request.retired || !Object.hasOwn(previews, encoding)) { reject(request); return; }
+          request.encoding = encoding;
+          request.fields = previews[encoding];
+          matchClick(request);
+        }).catch(() => reject(request));
+      });
+    }
     return undefined;
   }
 
@@ -432,6 +470,13 @@ function installOwnedRequestHold(api) {
       if (!followUp.allowed || followUp.headersSeen || details.url !== followUp.url ||
           details.method !== followUp.method) return cancel;
       followUp.headersSeen = true;
+      return undefined;
+    }
+    if (request.early) {
+      const headers = details.requestHeaders?.filter(header => header.name.toLowerCase() === 'content-type') ?? [];
+      const encoding = headers.length === 1 ? headers[0].value?.split(';')[0].trim().toLowerCase() : null;
+      if (!isOriginal(request, details) || request.earlyHeadersSeen || encoding !== request.encoding) return cancel;
+      request.earlyHeadersSeen = true;
       return undefined;
     }
     if (request.decide || request.url !== details.url || request.method !== details.method ||

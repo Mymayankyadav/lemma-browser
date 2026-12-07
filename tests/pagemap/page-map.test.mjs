@@ -154,10 +154,45 @@ test('page maps redact fields and hidden text, traverse frames and shadows, and 
     left <= x && top <= y && right >= x && bottom >= y), 'masked painted control or label');
 });
 
+test('semantic review includes offscreen markers beyond a capped ordinary map', { timeout: 30_000 }, async t => {
+  const listing = '<p>Public catalogue description and synthetic fixture metadata for a long listing.</p>'.repeat(500);
+  const browser = await fixtureBrowser(t, { '/': `<!doctype html><button>Count fixture</button>${listing}
+    <section id="review" hidden><h1>Review your order</h1></section>
+    <h2 hidden>HiddenReviewCanary</h2><input type="password" value="PrivateReviewCanary">
+    <h2>PrivateReviewCanary</h2>` }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const read = async (operation, options = {}) => {
+    const result = await browser.evaluate(`callAsync(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true);
+    assert.equal(result.ok, true);
+    return result.data;
+  };
+  const first = await read('read', { scope: 'page' });
+  assert.equal(first.truncated, true);
+  const clean = await read('read-review');
+  assert.equal(clean.scope, 'page');
+  assert.equal(clean.truncated, false);
+  assert.ok(clean.elements.some(entry => entry.role === 'button' && entry.name === 'Count fixture'));
+  assert.ok(!clean.elements.some(entry => entry.name === 'Review your order'));
+  assert.doesNotMatch(JSON.stringify(clean), /HiddenReviewCanary|PrivateReviewCanary/);
+  await browser.evaluate("document.querySelector('#review').hidden = false");
+  const ordinary = await read('read', { scope: 'page' });
+  const viewport = await read('read', { scope: 'viewport' });
+  assert.equal(ordinary.truncated, true);
+  assert.equal(viewport.truncated, false);
+  for (const map of [ordinary, viewport]) assert.ok(!map.elements.some(entry => entry.name === 'Review your order'));
+  const review = await read('read-review');
+  assert.equal(review.truncated, false);
+  assert.ok(review.elements.some(entry => entry.role === 'heading' && entry.name === 'Review your order'));
+  const restored = await read('read', { scope: 'page', sinceLast: review.id });
+  assert.equal(restored.sinceLast, null, 'A semantic projection cannot be a public map delta baseline');
+  await browser.evaluate("document.body.innerHTML = '<h2>Semantic fixture heading</h2>'.repeat(900)");
+  assert.equal((await read('read-review')).truncated, true, 'A capped semantic scan must remain incomplete');
+});
+
 test('plain lists and articles yield visible, snapshot-bound item refs', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, { '/': `<!doctype html>
     <ul>
-      <li id="chosen"><h2>Unordered result</h2><p hidden>HiddenItemText</p></li>
+      <li id="chosen">Unordered result<p hidden>HiddenItemText</p></li>
       <li aria-hidden="true"><h2>HiddenItemHeading</h2></li>
     </ul>
     <ol><li><h2>Ordered result</h2></li></ol>
@@ -186,7 +221,9 @@ test('plain lists and articles yield visible, snapshot-bound item refs', { timeo
     assert.equal(scoped.untrusted, true);
     assert.equal(scoped.element, item.ref);
     assert.deepEqual(itemEntries(scoped), [item]);
-    assert.deepEqual(scoped.elements.filter(entry => entry.role === 'heading').map(entry => entry.name), [headings[index]]);
+    const nameRole = index === 0 ? 'text' : 'heading';
+    assert.ok(scoped.elements.some(entry => entry.role === nameRole && entry.name === headings[index]));
+    if (index === 0) assert.equal(item.name, '');
     assert.doesNotMatch(JSON.stringify(scoped.elements), /HiddenItem|FixtureArticleSecret/);
     if (item.role === 'article') assert.ok(scoped.elements.some(entry => entry.role === 'text' && entry.name === '••••'));
   }

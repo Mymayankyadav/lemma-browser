@@ -27,6 +27,7 @@ import java.util.concurrent.CompletableFuture
 object ClassifierSafetyCheck {
     @JvmStatic
     fun main(args: Array<String>) {
+        OwnedWriteFenceCheck.run()
         val defaults = checkNotNull(RuleDefaults::class.java.getResourceAsStream("/site-rules.defaults.yaml"))
             .bufferedReader().use { RuleDefaults.parse(it.readText() + "  https://shop.test: general\n") }
         val classifier = DriveClassifier({ SiteGroup.GENERAL })

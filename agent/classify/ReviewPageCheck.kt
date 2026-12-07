@@ -71,8 +71,8 @@ class ReviewPageCheck(private val classifier: DriveClassifier) {
         fun authorized() = !checked.isDone && canRead(binding.context)
         checked.whenComplete { _, _ -> scheduler.dispatch { pending?.cancel(false) } }
 
-        fun read(scope: PageScope): CompletionStage<GuardedPage> =
-            reader.read(binding, PageRead(scope = scope), ::authorized).also { pending = it }
+        fun read(reviewOnly: Boolean = false): CompletionStage<GuardedPage> =
+            reader.read(binding, PageRead(scope = PageScope.PAGE), ::authorized, reviewOnly = reviewOnly).also { pending = it }
 
         fun inspectRead(read: GuardedPage): ReviewPage? {
             if (browser.readBinding() != binding || !authorized()) throw IncompleteReview()
@@ -95,11 +95,11 @@ class ReviewPageCheck(private val classifier: DriveClassifier) {
                 evidence.originForAudit = { if (browser.readBinding() == binding) page.displayOrigin(url) else null }
             }
         }
-        read(PageScope.PAGE).thenComposeAsync({ full ->
+        read().thenComposeAsync({ full ->
             val observed = inspectRead(full)
-            if (observed != null || full.page.data.opt("truncated") == false) CompletableFuture.completedFuture(observed)
-            else read(PageScope.VIEWPORT).thenApply { visible ->
-                inspectRead(visible) ?: if (visible.page.data.opt("truncated") == false) null else throw IncompleteReview()
+            if (observed != null || completePage(full.page.data)) CompletableFuture.completedFuture(observed)
+            else read(reviewOnly = true).thenApply { semantic ->
+                inspectRead(semantic) ?: if (completePage(semantic.page.data)) null else throw IncompleteReview()
             }
         }, ui).whenComplete { evidence, failure ->
             if (failure == null) checked.complete(evidence) else checked.completeExceptionally(failure)
@@ -107,10 +107,10 @@ class ReviewPageCheck(private val classifier: DriveClassifier) {
         return checked
     }
 
-    fun examine(page: JSONObject): ReviewPage? = inspect(page, URI(page.getString("url"))) ?: when {
-        page.opt("truncated") == false && page.optString("scope") in setOf("page", "viewport") -> null
-        else -> throw IncompleteReview()
-    }
+    fun examine(page: JSONObject): ReviewPage? = inspect(page, URI(page.getString("url")))
+        ?: if (completePage(page)) null else throw IncompleteReview()
+
+    private fun completePage(page: JSONObject) = page.opt("truncated") == false && page.optString("scope") == "page"
 
     private fun inspect(page: JSONObject, url: URI): ReviewPage? {
         require(page.opt("untrusted") == true && page.opt("sinceLast") == JSONObject.NULL)

@@ -160,6 +160,7 @@ function connectLemmaPage() {
     try {
       let data;
       if (operation === 'read') data = await lemmaPageMap.read(options);
+      else if (operation === 'read-review') data = await lemmaPageMap.review();
       else if (operation === 'read-validate') data = lemmaPageMap.validateRead(options.snapshot);
       else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
       else if (operation === 'capture-begin') data = options.requestCrop === true ? await beginRequestCrop(options.crop) :

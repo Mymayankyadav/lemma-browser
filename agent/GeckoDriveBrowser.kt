@@ -22,6 +22,7 @@ import org.mozilla.geckoview.PanZoomController
 import org.mozilla.geckoview.ScreenLength
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebResponse
+import org.lemma.browser.guard.NetworkGuard
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -182,10 +183,11 @@ class GeckoDriveBrowser(
     fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> =
         readBinding()?.let { read(it, request) } ?: unavailablePage()
 
-    internal fun read(binding: ReadBinding, request: PageRead): CompletableFuture<MappedPage> {
+    internal fun read(binding: ReadBinding, request: PageRead, reviewOnly: Boolean = false): CompletableFuture<MappedPage> {
         val tab = tabs[activeId]
         if (tab == null || readBinding() != binding) return unavailablePage()
-        return tab.mapper.read(request, view).thenApply {
+        val read = if (reviewOnly) tab.mapper.readReview() else tab.mapper.read(request, view)
+        return read.thenApply {
             if (readBinding() != binding) {
                 it.screenshot?.recycle()
                 throw IllegalStateException("The page changed while reading")
@@ -382,8 +384,10 @@ class GeckoDriveBrowser(
         // Gecko does not give a service-worker fetch a tab ID. Admit that channel only when this
         // private context has had one tab, and independently verify the real registration in Gecko.
         val mayOwnWorker = captureLiveWrite && tabSequence == 1
+        val fence = if (captureLiveWrite) NetworkGuard.ownedWrites(runtime, prepared.context.page, mayOwnWorker)
+            ?: return done(null) else null
         return GeckoRequestGate.arm(extension, prepared.source.mapper, prepared.context, network, allowsUri, expected,
-            captureLiveWrite, mayOwnWorker) { from, to ->
+            captureLiveWrite, mayOwnWorker, fence) { from, to ->
             if (!ownsTab()) done(null)
             else armRedirect(from, to).thenApply { redirect ->
                 if (ownsTab()) redirect else {

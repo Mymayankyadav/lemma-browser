@@ -15,9 +15,9 @@
   <p id="status">Fixture unchanged</p>
   <section role="region" aria-label="Fixture results">
     <ul>
-      <li><h2 id="selected-title">Original selected item</h2><p>Price INR: ₹1,249.50</p><p hidden>Price INR: ₹9,999</p></li>
+      <li><span id="selected-title">Original selected item</span><p>Price INR: ₹1,249.50</p><p hidden>Price INR: ₹9,999</p></li>
     </ul>
-    <article><h2>Second selected item</h2></article>
+    <article>Second selected item</article>
   </section>
   <button id="replace-item">Replace fixture</button>
   <section id="review" hidden>
@@ -41,8 +41,9 @@ document.querySelector('#counter').addEventListener('click', event => {
 document.querySelector('#replace-item').addEventListener('click', event => {
   if (event.isTrusted) document.querySelector('#selected-title').textContent = 'Replacement selected item';
 });
-// Ordinary long listings require a complete viewport review when the full map is capped.
+// Full review evidence must include semantic markers beyond a capped ordinary map.
 const listing = document.createElement('section');
 listing.innerHTML = '<p>Public catalogue description and synthetic fixture metadata for a long listing.</p>'.repeat(500);
 document.querySelector('main').append(listing);
+document.querySelector('main').append(review);
 </script></html>

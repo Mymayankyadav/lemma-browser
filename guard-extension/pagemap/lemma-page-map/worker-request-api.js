@@ -4,6 +4,17 @@ this.lemmaWorkerRequest = class extends ExtensionAPI {
   getAPI(context) {
     const extension = this.extension;
     return { lemmaWorkerRequest: {
+      contentType: async requestId => {
+        try {
+          const id = Number(requestId);
+          if (!Number.isSafeInteger(id) || id < 0 || String(id) !== requestId) return null;
+          const background = context.xulBrowser;
+          const channel = background.ownerGlobal.ChannelWrapper.getRegisteredChannel(id, extension.policy,
+            background.frameLoader.remoteTab);
+          const headers = channel?.getRequestHeaders().filter(header => header.name.toLowerCase() === 'content-type');
+          return headers?.length === 1 ? headers[0].value.split(';')[0].trim().toLowerCase() : null;
+        } catch { return null; }
+      },
       prove: async (requestId, tabId, page, controller) => {
         try {
           // WebRequest registers this exact channel with our add-on's policy before dispatching its event.

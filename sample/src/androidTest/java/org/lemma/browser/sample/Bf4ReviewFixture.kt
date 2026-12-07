@@ -66,7 +66,7 @@ internal object Bf4ReviewFixture {
                 check(seat.collectionPage(before.getString("id")) == seat.collectionPage())
                 check(seat.collectionPage("not-a-published-snapshot") == null)
             }
-            check(before.getBoolean("truncated")) { "The ordinary listing must exercise the viewport review fallback" }
+            check(before.getBoolean("truncated")) { "The ordinary listing must exercise the complete semantic review" }
             val countAuditStart = instrumentation.onUi { audits.size }
             val countStarted = SystemClock.uptimeMillis()
             val counted = instrumentation.onUi { seat.run(List(5) { click(before, "Count fixture") }) }.get(45, TimeUnit.SECONDS)
@@ -150,10 +150,16 @@ internal object Bf4ReviewFixture {
                 check(seat.read().isCompletedExceptionally)
                 check(seat.view.control("Give back to Claude").performClick())
             }
-            val names = snapshot("Classified Drive review fixture") {
+            val capped = snapshot("Classified Drive review fixture") {
                 instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }
-            }.entries().map { it.optString("name") }
-            check("Review your order" in names && "Fixture unchanged" in names && "Fixture marked" !in names)
+            }
+            val names = capped.entries().map { it.optString("name") }
+            check(capped.getBoolean("truncated") && "Review your order" !in names)
+            check("Fixture unchanged" in names && "Fixture marked" !in names)
+            val visible = snapshot("Classified Drive review fixture") {
+                instrumentation.onUi { seat.read(PageRead(PageScope.VIEWPORT)) }
+            }
+            check(!visible.getBoolean("truncated") && visible.entries().none { it.optString("name") == "Review your order" })
         } finally {
             instrumentation.onUi(seat::close)
         }

@@ -102,12 +102,16 @@ class PageMapper(
         session.webExtensionController.setMessageDelegate(extension, this, NATIVE_APP)
     }
 
-    fun read(request: PageRead = PageRead(), view: GeckoView? = null): CompletableFuture<MappedPage> {
+    fun read(request: PageRead = PageRead(), view: GeckoView? = null): CompletableFuture<MappedPage> = read(request, view, false)
+
+    internal fun readReview(): CompletableFuture<MappedPage> = read(PageRead(PageScope.PAGE), null, true)
+
+    private fun read(request: PageRead, view: GeckoView?, reviewOnly: Boolean): CompletableFuture<MappedPage> {
         val active = port ?: return failed("No active page map")
         val epoch = documentEpoch
         val options = JSONObject().put("scope", request.scope.wireName)
             .put("element", request.element).put("snapshot", request.snapshot).put("sinceLast", request.sinceLast)
-        return send(active, "read", options).whenComplete { _, failure ->
+        return send(active, if (reviewOnly) "read-review" else "read", options).whenComplete { _, failure ->
             if (failure != null && port === active) updateOrigin(null)
         }.thenCompose { reply ->
             val data = reply.getJSONObject("data")

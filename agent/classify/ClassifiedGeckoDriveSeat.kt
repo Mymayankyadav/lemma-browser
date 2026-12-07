@@ -28,11 +28,21 @@ import org.lemma.browser.approvals.DriveSetupRequest
 import org.lemma.browser.approvals.DriveSetupSelection
 import org.lemma.browser.approvals.LemmaColors
 import org.lemma.browser.approvals.completeMapRead
+import org.lemma.browser.core.BrowserRuntime
+import org.lemma.browser.guard.AuditChannel
+import org.lemma.browser.guard.AuditDestination
+import org.lemma.browser.guard.DrivePolicy as NetworkDrivePolicy
+import org.lemma.browser.guard.DriveScope
+import org.lemma.browser.guard.NetworkGuard
+import org.lemma.browser.guard.configuration
+import org.lemma.browser.guard.endpoint
+import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebResponse
 import java.net.URI
+import java.util.WeakHashMap
 import java.util.concurrent.CompletableFuture
 
 /** Owns a B16 Drive seat. Mount [view] and present [showSetup] from the activity. UI thread only. */
@@ -246,4 +256,95 @@ class ClassifiedGeckoDriveSeat internal constructor(
 
     private fun <T> failed(message: String): CompletableFuture<T> =
         CompletableFuture<T>().apply { completeExceptionally(IllegalStateException(message)) }
+
+    companion object {
+        private val guardedRuntimes = WeakHashMap<GeckoRuntime, Any>()
+
+        /** Install and acknowledge full B13 on a dedicated Drive runtime before opening its first tab. */
+        fun openGuarded(
+            activity: Activity,
+            runtime: GeckoRuntime,
+            extension: WebExtension,
+            initialPage: URI,
+            theme: LemmaColors,
+            policy: ClassifiedDrivePolicy,
+            networkPolicy: NetworkDrivePolicy,
+            networkAudit: AuditDestination,
+            guard: DriveGuard,
+            audit: DriveAudit,
+            allowsUri: (URI) -> Boolean,
+            receiveDownload: (WebResponse) -> Boolean,
+            onTabSession: (String, GeckoSession) -> Unit = { _, _ -> },
+            onStop: () -> Unit,
+        ): GeckoResult<ClassifiedGeckoDriveSeat> {
+            BrowserRuntime.requireUiThread()
+            require(initialPage.ruleOrigin()?.value == networkPolicy.site) { "The first page must belong to the guarded site" }
+            check(runtime !in guardedRuntimes) { "The Drive runtime already has a seat" }
+            val claim = Any()
+            guardedRuntimes[runtime] = claim
+            val opened = GeckoResult<ClassifiedGeckoDriveSeat>()
+            var network: NetworkGuard? = null
+            var opening: ClassifiedGeckoDriveSeat? = null
+            var published = false
+
+            fun park(settled: (Throwable?) -> Unit = {}) {
+                val owner = network
+                network = null
+                fun complete(error: Throwable?) {
+                    if (guardedRuntimes[runtime] === claim) guardedRuntimes.remove(runtime)
+                    settled(error)
+                }
+                try {
+                    if (owner == null) complete(null)
+                    else owner.stop().accept({ complete(null) }, ::complete)
+                } catch (failure: RuntimeException) {
+                    complete(failure)
+                }
+            }
+
+            fun fail(error: Throwable?) {
+                val failure = error ?: IllegalStateException("The guarded seat could not open")
+                runCatching { opening?.close() }.exceptionOrNull()?.takeUnless { it === failure }?.let(failure::addSuppressed)
+                opening = null
+                park { cleanup ->
+                    cleanup?.takeUnless { it === failure }?.let(failure::addSuppressed)
+                    opened.completeExceptionally(failure)
+                }
+            }
+
+            try {
+                val channel = AuditChannel(networkAudit.endpoint(activity))
+                val scope = DriveScope(networkPolicy.configuration().put("ownedWrites", true), channel) { source, destination, action ->
+                    GeckoResult.fromValue(networkPolicy.evaluate(source, destination, action))
+                }
+                NetworkGuard.fullOwner(activity, runtime, channel).then { installed ->
+                    val owner = checkNotNull(installed)
+                    network = owner
+                    owner.drive(scope).map {
+                        check(!activity.isFinishing && !activity.isDestroyed) { "The Drive activity has ended" }
+                        val seat = ClassifiedGeckoDriveSeat(activity, runtime, extension, initialPage, theme, policy, guard,
+                            audit, allowsUri, receiveDownload, onTabSession) {
+                            if (published) {
+                                park()
+                                onStop()
+                            }
+                        }
+                        opening = seat
+                        owner.watchSession(seat::close)
+                        seat
+                    }
+                }.accept({ seat ->
+                    if (seat == null || seat.closed) fail(null)
+                    else {
+                        opening = null
+                        published = true
+                        opened.complete(seat)
+                    }
+                }, ::fail)
+            } catch (failure: RuntimeException) {
+                fail(failure)
+            }
+            return opened
+        }
+    }
 }

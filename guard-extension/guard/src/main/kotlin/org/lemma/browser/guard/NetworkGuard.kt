@@ -8,6 +8,8 @@ import java.net.URI
 import java.util.Locale
 import java.util.UUID
 import java.util.WeakHashMap
+import java.util.concurrent.CompletableFuture
+import org.lemma.browser.agent.OwnedWriteFence
 import org.json.JSONArray
 import org.json.JSONObject
 import org.lemma.browser.rules.Decision
@@ -76,6 +78,7 @@ internal class NetworkGuard private constructor(
     private val watchesPayments get() = mode == "drive" || mode == "watch-payment"
     private var paymentOnly = false
     private var documentAudit: GeckoResult<Unit>? = null
+    private var ownedWrite: OwnedWriteFence? = null
     private val unsavedAudits = ArrayDeque<Pair<String, NetworkDecision>>()
     private val nativeAuditInFlight = mutableSetOf<String>()
     private var nativeAuditScheduled = false
@@ -94,6 +97,40 @@ internal class NetworkGuard private constructor(
 
     /** Revoke this attachment's release authority while its owner handoff remains visible. */
     internal fun pauseDrive(): GeckoResult<Unit> = configure("stopped")
+
+    internal fun reserveOwnedWrite(page: URI, mayOwnWorker: Boolean): OwnedWriteFence? {
+        uiThread()
+        val scope = driveScope ?: return null
+        val revision = epoch
+        if (mode != "drive" || acknowledged != revision || port == null || ownedWrite != null ||
+            scope.configuration.opt("ownedWrites") != true ||
+            networkOrigin(page.toASCIIString(), WEB_SCHEMES) != scope.configuration.optString("site")) return null
+        lateinit var fence: OwnedWriteFence
+        lateinit var deadline: Runnable
+        fun current() = ownedWrite === fence && driveScope === scope && mode == "drive" &&
+            epoch == revision && acknowledged == revision && port != null
+        fun evaluate(): CompletableFuture<Boolean> {
+            val result = CompletableFuture<Boolean>()
+            val timeout = Runnable { result.complete(false) }
+            handler.postDelayed(timeout, 600)
+            result.whenComplete { _, _ -> handler.removeCallbacks(timeout) }
+            try {
+                val site = scope.configuration.getString("site")
+                scope.evaluate(site, site, "form.submit").accept({ value ->
+                    result.complete(current() && value in setOf(Decision.ALLOW, Decision.ASK_EVERY_TIME, Decision.SESSION_ONLY))
+                }, { result.complete(false) })
+            } catch (_: RuntimeException) { result.complete(false) }
+            return result
+        }
+        fence = OwnedWriteFence(page, mayOwnWorker, ::current, ::evaluate) {
+            handler.removeCallbacks(deadline)
+            if (ownedWrite === fence) ownedWrite = null
+        }
+        deadline = Runnable { fence.cancel() }
+        ownedWrite = fence
+        handler.postDelayed(deadline, 140_000)
+        return fence
+    }
 
     internal fun watchPaymentGateways(hosts: Set<String>, sink: AuditChannel = initialAudit): GeckoResult<Unit> {
         check(paymentOnly)
@@ -173,6 +210,7 @@ internal class NetworkGuard private constructor(
         auditChannel: AuditChannel = audit,
     ): GeckoResult<Unit> {
         uiThread()
+        ownedWrite?.cancel()
         val old = pending
         val oldDocument = documentAudit
         documentAudit = null
@@ -237,6 +275,7 @@ internal class NetworkGuard private constructor(
 
     override fun onDisconnect(candidate: WebExtension.Port) {
         if (candidate !== port) return
+        ownedWrite?.cancel()
         port = null
         registered = false
         acknowledged = 0L
@@ -257,10 +296,36 @@ internal class NetworkGuard private constructor(
         val route = raw.string("auditRoute") ?: return null
         if (!REQUEST_ID.matches(id) || !REQUEST_ID.matches(revision)) return null
         val current = acknowledged == epoch && revision == epoch.toString() && route == audit.route
+        if (current && mode == "drive" && raw.opt("type") == "hold-owned") {
+            val result = GeckoResult<Any>()
+            fun finish(allowed: Boolean) = result.complete(GeckoBundle(3).apply {
+                putString("id", id); putString("epoch", revision)
+                putString("decision", if (allowed) Decision.ALLOW.wireName else Decision.BLOCKED.wireName)
+            })
+            val fence = ownedWrite
+            val browserId = raw.string("browserRequestId")
+            val method = raw.string("method")
+            val address = raw.string("url")?.let { runCatching { URI(it) }.getOrNull() }
+            val rawTab = (raw.opt("tab") as? Number)?.toDouble()
+            val tab = rawTab?.toInt()
+            if (fence == null || browserId == null || method == null || address == null || tab == null ||
+                tab < -1 || tab.toDouble() != rawTab || raw.string("action") != "form.submit" ||
+                raw.string("source") != (if (tab == -1) "no-tab" else "tab")) finish(false)
+            else fence.observe(OwnedWriteFence.Request(browserId, method, address, tab), id)
+                .whenComplete { allowed, error -> finish(error == null && allowed == true) }
+            return result
+        }
         val phase = raw.auditPhase()
         if (phase != null) {
             if (phase == NetworkAuditPhase.PRE_RELEASE) {
                 if (!current) return null
+                if (raw.string("reason") == "owned-write") {
+                    val fence = ownedWrite?.takeIf { it.mayAudit(id) } ?: return null
+                    return record(raw, revision, id, phase, audit) { fence.mayAudit(id) }?.map { reply ->
+                        fence.auditCompleted(id, (reply as? GeckoBundle)?.getBoolean("audited") == true)
+                        reply
+                    }
+                }
                 if (raw.string("reason") == OWNER_PAYMENT_GATEWAY) {
                     val rawTab = (raw.opt("paymentTabId") as? Number)?.toDouble() ?: return null
                     val tab = rawTab.toInt()
@@ -445,6 +510,24 @@ internal class NetworkGuard private constructor(
         private val WEB_SCHEMES = setOf("http", "https")
         private val AUDIT_SCHEMES = WEB_SCHEMES + setOf("ws", "wss")
         private val owners = WeakHashMap<GeckoRuntime, GeckoResult<NetworkGuard>>()
+        private val readyOwners = WeakHashMap<GeckoRuntime, NetworkGuard>()
+
+        internal fun ownedWrites(runtime: GeckoRuntime, page: URI, mayOwnWorker: Boolean): OwnedWriteFence? {
+            uiThread()
+            return readyOwners[runtime]?.reserveOwnedWrite(page, mayOwnWorker)
+        }
+
+        internal fun fullOwner(context: Context, runtime: GeckoRuntime, audit: AuditChannel): GeckoResult<NetworkGuard> {
+            uiThread()
+            val existing = owners[runtime]
+            return (existing ?: install(context, runtime, audit, "lemma-drive-delivery.sqlite")).map { installed ->
+                checkNotNull(installed).also {
+                    check(!it.paymentOnly && it.mode == "stopped" && it.onGuardFailure == null) {
+                        "Drive needs an idle dedicated guarded runtime"
+                    }
+                }
+            }
+        }
         // Also recognized by the WebExtension's standalone lookup guard.
         private val PAYMENT_GATEWAYS = setOf(
             "razorpay.com", "payu.in", "payu.com", "cashfree.com", "juspay.in", "juspay.com",
@@ -488,6 +571,7 @@ internal class NetworkGuard private constructor(
             val fail = GeckoResult.Consumer<Throwable> { error ->
                 main.post {
                     owners.remove(runtime)
+                    readyOwners.remove(runtime)
                     result.completeExceptionally(error ?: IllegalStateException("Guard installation failed"))
                 }
             }
@@ -506,6 +590,7 @@ internal class NetworkGuard private constructor(
                         extension.setMessageDelegate(guard, NATIVE_APP)
                         stopped.accept({
                             guard.scheduleNativeAudits()
+                            readyOwners[runtime] = guard
                             result.complete(guard)
                         }, { error ->
                             main.post {

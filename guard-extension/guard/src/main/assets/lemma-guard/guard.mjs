@@ -201,9 +201,10 @@ export function installGuard(api, {
     }
   }
 
-  async function hold(port, scope, event, action, started) {
+  async function hold(port, scope, event, action, started, owned) {
     if (pending >= 16) return [false, 'hold-capacity'];
-    const remaining = HOLD_MS - (now() - started);
+    const limit = owned ? 140_000 : HOLD_MS;
+    const remaining = limit - (now() - started);
     if (remaining <= 0) return [false, 'hold-timeout'];
     pending += 1;
     const signal = scope.abort.signal;
@@ -217,12 +218,12 @@ export function installGuard(api, {
       });
       const reply = await Promise.race([
         deadline,
-        api.runtime.sendNativeMessage(NATIVE_APP, { ...event, type: 'hold', action }),
+        api.runtime.sendNativeMessage(NATIVE_APP, { ...event, type: owned ? 'hold-owned' : 'hold', action, ...owned }),
       ]);
       if (signal.aborted || active?.port !== port) return [false, 'scope-ended'];
-      if (now() - started >= HOLD_MS || reply === null) return [false, 'hold-timeout'];
+      if (now() - started >= limit || reply === null) return [false, 'hold-timeout'];
       if (reply?.id !== event.id || reply?.epoch !== event.epoch) return [false, 'invalid-rule-reply'];
-      if (reply.decision === 'allow') return [true, 'rule-allow'];
+      if (reply.decision === 'allow') return [true, owned ? 'owned-write' : 'rule-allow'];
       if (reply.decision === 'ask-every-time') return [false, 'rule-ask'];
       if (reply.decision === 'session-only') return [false, 'rule-session-only'];
       return [false, 'rule-block'];
@@ -269,7 +270,8 @@ export function installGuard(api, {
         message.destination = null;
       }
       if (allow) {
-        const acknowledged = await acknowledgedAudit(message, started);
+        // Human consent is the only extended wait. The durable release audit keeps its own B13 budget.
+        const acknowledged = await acknowledgedAudit(message, reason === 'owned-write' ? now() : started);
         if (scope !== active?.scope || scope.abort.signal.aborted) return finish(false, 'scope-ended');
         if (owner && (!acknowledged || owner !== connection.paymentOwner)) return denyPayment();
         return acknowledged ? ALLOW : finish(false, 'audit-unavailable');
@@ -327,6 +329,15 @@ export function installGuard(api, {
     if (scope.mode !== 'drive') return finish(false, 'stopped');
     const [decision, value] = decideDrive(details, url, scope);
     if (decision === 'allow' || decision === 'block') return finish(decision === 'allow', value);
+    const cooperative = scope.ownedWrites === true && value === 'form.submit' &&
+      ['POST', 'PUT', 'PATCH'].includes(event.method) && ['xmlhttprequest', 'beacon'].includes(details.type) &&
+      Number.isInteger(details.tabId) && (details.tabId >= 0 && details.frameId === 0 ||
+        details.tabId === -1 && [-1, 0].includes(details.frameId)) &&
+      originOf(details.originUrl ?? details.documentUrl) === scope.site && url.origin === scope.site;
+    if (cooperative) {
+      return hold(connection.port, scope, event, value, started,
+        { browserRequestId: details.requestId, tab: details.tabId, url: url.href }).then(([allow, reason]) => finish(allow, reason));
+    }
     const ruleEvent = decision === 'hold' ? event : { ...event, initiator: null };
     return hold(connection.port, scope, ruleEvent, value, started).then(([allow, reason]) =>
       decision === 'hold-unattributed' && reason.startsWith('rule-') && reason !== 'rule-unavailable'

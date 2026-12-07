@@ -26,12 +26,13 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         expected: RequestEndpoint?,
         captureLiveWrite: Boolean,
         mayOwnWorker: Boolean,
+        fence: OwnedWriteFence?,
         armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
     ): CompletionStage<RequestApprovalLease?> {
         val target = context.target ?: return CompletableFuture.completedFuture(null)
         extension.setMessageDelegate(this, APP)
         val binding = Binding(UUID.randomUUID().toString(), context, network, allowsUri, expected,
-            captureLiveWrite, mayOwnWorker, armRedirect)
+            captureLiveWrite, mayOwnWorker, fence, armRedirect)
         waiting[binding.token] = binding
         return mapper.holdRequest(binding.token, target).handle { ready, _ ->
             if (ready == true && binding.port != null) binding.lease
@@ -74,7 +75,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                         return
                     }
                     binding = pending
-                    pending.bind(port)
+                    pending.bind(port, reply.optInt("tab", -1))
                 } else owner.receive(reply)
             }
 
@@ -92,6 +93,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         private val expected: RequestEndpoint?,
         private val captureLiveWrite: Boolean,
         private val mayOwnWorker: Boolean,
+        private val fence: OwnedWriteFence?,
         private val armRedirect: (URI, URI) -> CompletionStage<GuardLease?>,
     ) : GuardLease {
         private class Redirect(val hop: Int, val guard: GuardLease) {
@@ -127,13 +129,14 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         private var canceled = false
         private var retirement: AutoCloseable? = null
 
-        fun bind(port: WebExtension.Port) {
+        fun bind(port: WebExtension.Port, tab: Int) {
             this.port = port
+            if (fence?.bind(tab) == false) { lease.cancel(); return }
             val endpoint = expected?.uri ?: context.destination ?: context.page
             val form = context.target?.formMethod
             post(JSONObject().put("type", "bound").put("endpoint", endpoint.toASCIIString())
                 .put("method", form?.uppercase(Locale.ROOT) ?: expected?.method).put("form", form != null)
-                .put("captureLiveWrite", captureLiveWrite).put("worker", mayOwnWorker))
+                .put("captureLiveWrite", captureLiveWrite).put("worker", mayOwnWorker).put("cooperative", fence != null))
         }
 
         fun receive(message: JSONObject) {
@@ -148,7 +151,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                 return
             }
             when (message.optString("type")) {
-                "dispatch" -> dispatched.complete(true)
+                "dispatch" -> if (fence?.activate() != false) dispatched.complete(true) else lease.cancel()
                 "held" -> {
                     val url = uri(message.optString("url"))
                     val fields = fields(message, "fields")
@@ -166,11 +169,16 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                     requestId = id
                     // The held message follows the content script's safeUrl check of the actual locator.
                     val displayAddress = uri(url.toASCIIString().substringBefore('?').substringBefore('#').take(240))
-                    lease.hold(context.tabId, message.optString("method"), url, fields, maskedQuery, displayAddress, sourceVisible, cropProof)
-                        .whenComplete { allow, _ ->
-                            post(JSONObject().put("type", "decision").put("requestId", id).put("allow", allow == true))
-                            if (allow != true) lease.cancel()
-                        }
+                    val admitted = fence?.capture(OwnedWriteFence.Request(id, message.optString("method"), url,
+                        message.optInt("tab", -2)), message.opt("worker") == true) ?: CompletableFuture.completedFuture(true)
+                    admitted.onUi { safe, failure ->
+                        if (safe != true || failure != null || canceled || port == null) { lease.cancel(); return@onUi }
+                        lease.hold(context.tabId, message.optString("method"), url, fields, maskedQuery, displayAddress, sourceVisible, cropProof)
+                            .whenComplete { allow, _ ->
+                                post(JSONObject().put("type", "decision").put("requestId", id).put("allow", allow == true))
+                                if (allow != true) lease.cancel()
+                            }
+                    }
                 }
                 "approval-refreshed" -> {
                     val check = previewCheck ?: return
@@ -185,7 +193,14 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                     val cropProof = message.opt("cropProof") as? String
                     if (sourceVisible != null && cropProof != null && lease.matchesPreviewCrop(cropProof) &&
                         lease.recordReleaseSource(sourceVisible)
-                    ) releaseScreened = true
+                    ) {
+                        releaseScreened = true
+                        fence?.release()?.onUi { safe, failure ->
+                            val allow = safe == true && failure == null && !canceled && lease.releaseWasAuthorized()
+                            post(JSONObject().put("type", "network-release").put("requestId", id).put("allow", allow))
+                            if (!allow) lease.cancel()
+                        }
+                    } else lease.cancel()
                 }
                 "delivered" -> {
                     if (requestId != null && id == requestId) receiveReceipt(true)
@@ -283,6 +298,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         override fun cancel() {
             if (canceled) return
             canceled = true
+            fence?.cancel()
             cancelRedirect()
             dispatched.complete(false)
             val id = requestId
@@ -338,6 +354,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         }
 
         private fun closePort() {
+            fence?.cancel()
             waiting.remove(token)
             val previous = port
             port = null

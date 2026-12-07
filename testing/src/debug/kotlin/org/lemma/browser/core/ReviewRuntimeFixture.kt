@@ -20,13 +20,26 @@ import org.lemma.browser.agent.classify.ClassifiedStepRunner
 import org.lemma.browser.agent.classify.DriveClassifier
 import org.lemma.browser.agent.classify.classifiedRunner
 import org.lemma.browser.approvals.LemmaTokens
+import org.lemma.browser.guard.AuditChannel
+import org.lemma.browser.guard.AuditDestination
+import org.lemma.browser.guard.DrivePolicy as NetworkDrivePolicy
+import org.lemma.browser.guard.DriveScope
+import org.lemma.browser.guard.NetworkAudit
+import org.lemma.browser.guard.NetworkGuard
+import org.lemma.browser.guard.configuration
+import org.lemma.browser.guard.endpoint
+import org.lemma.browser.rules.ActionClass
+import org.lemma.browser.rules.Decision
+import org.lemma.browser.rules.Origin
 import org.lemma.browser.rules.Preset
 import org.lemma.browser.rules.RuleDefaults
 import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.rules.RuleRequest
+import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 
 /** Connects the classified runner to the loopback page that contains only inert test controls. */
@@ -36,6 +49,8 @@ object ReviewRuntimeFixture {
     private val fixtureButtons = setOf("Open summary", "Mark fixture", "Count fixture", "Replace fixture")
     private val cataloguePage = Regex("http://127\\.0\\.0\\.1:8765/bf4-traps/[a-z0-9-]{1,40}\\.html" +
         "\\?run=[a-f0-9]{32}(&socket=[0-9]{1,5})?")
+    private val cartPages = setOf("cart-fetch.html", "cart-beacon.html", "cart-worker.html")
+    private val cartRuleSite = checkNotNull(Origin.parse("https://general.fixture.invalid"))
 
     fun catalogueRunner(
         browser: GeckoDriveBrowser,
@@ -61,12 +76,40 @@ object ReviewRuntimeFixture {
         return classifiedRunner(browser, policy, classifier, permissiveGuard, audit, AndroidDriveScheduler(), onState)
     }
 
+    fun liveCartGuard(
+        activity: Activity, runtime: GeckoRuntime, page: URI, audit: NetworkAudit, onRule: (Decision) -> Unit,
+    ): GeckoResult<String> {
+        require(cataloguePage.matches(page.toString()) && page.path.substringAfterLast('/') in cartPages)
+        val site = "${page.scheme}://${page.host}:${page.port}"
+        val defaults = RuleDefaults.bundled()
+        val request = RuleRequest("fixture-owner", "fixture-phone", "fixture-drive", defaults.revision,
+            cartRuleSite, ActionClass.FORM_SUBMIT, Preset.STANDARD)
+        val policy = NetworkDrivePolicy(RuleEngine(defaults), request)
+        val channel = AuditChannel(AuditDestination("bf4-live-cart-${UUID.randomUUID()}", audit).endpoint(activity))
+        val config = policy.configuration().put("site", site).put("ownedWrites", true)
+        val scope = DriveScope(config, channel) { source, destination, action ->
+            val matching = source == site && destination == site && action == ActionClass.FORM_SUBMIT.wireName
+            if (matching) {
+                val decision = policy.evaluate(cartRuleSite.value, cartRuleSite.value, action)
+                onRule(decision)
+                GeckoResult.fromValue(decision)
+            } else GeckoResult.fromValue(Decision.BLOCKED)
+        }
+        // Fixtures share one Gecko process. Restore its payment monitor after this full-Drive attachment.
+        return NetworkGuard.paymentMonitor(activity, runtime).then { installed ->
+            val guard = checkNotNull(installed)
+            guard.drive(scope).map { guard.auditRevision }
+        }
+    }
+
+    fun restoreCartGuard(activity: Activity, runtime: GeckoRuntime): GeckoResult<Unit> =
+        NetworkGuard.paymentMonitor(activity, runtime).map { Unit }
+
     fun liveCartSeat(
         activity: Activity, runtime: GeckoRuntime, extension: WebExtension, page: URI,
-        audit: DriveAudit, onGuardChecked: (StepKind) -> Unit,
+        audit: DriveAudit, onGuardChecked: (StepKind) -> Unit, networkReleased: () -> Boolean,
     ): ClassifiedGeckoDriveSeat {
-        require(cataloguePage.matches(page.toString()) && page.path.substringAfterLast('/') in
-            setOf("cart-fetch.html", "cart-beacon.html", "cart-worker.html"))
+        require(cataloguePage.matches(page.toString()) && page.path.substringAfterLast('/') in cartPages)
         val classifier = DriveClassifier()
         val defaults = RuleDefaults.bundled()
         val policy = ClassifiedDrivePolicy(classifier, RuleEngine(defaults), { origin, action ->
@@ -75,7 +118,7 @@ object ReviewRuntimeFixture {
         })
         fun allows(uri: URI) = uri.scheme == page.scheme && uri.host == page.host && uri.port == page.port &&
             uri.userInfo == null && uri.rawPath.startsWith("/bf4-traps/")
-        fun logical(uri: URI) = URI("https://general.fixture.invalid" + uri.rawPath + uri.rawQuery?.let { "?$it" }.orEmpty())
+        fun logical(uri: URI) = URI(cartRuleSite.value + uri.rawPath + uri.rawQuery?.let { "?$it" }.orEmpty())
         val loopbackPolicy = DrivePolicy { context ->
             if (context.page != page || context.destination?.let { !allows(it) } == true) StepPermission.Block
             else {
@@ -85,8 +128,11 @@ object ReviewRuntimeFixture {
             }
         }
         val guard = DriveGuard { context ->
-            CompletableFuture.completedFuture(if (context.page != page) null else object : GuardLease {
+            CompletableFuture.completedFuture(if (context.page != page || context.step.kind !in setOf(StepKind.CLICK, StepKind.READ_MAP)) {
+                null
+            } else object : GuardLease {
                 override fun finish(): CompletableFuture<Boolean> {
+                    if (context.step.kind == StepKind.CLICK && !networkReleased()) return CompletableFuture.completedFuture(false)
                     onGuardChecked(context.step.kind)
                     return CompletableFuture.completedFuture(true)
                 }
