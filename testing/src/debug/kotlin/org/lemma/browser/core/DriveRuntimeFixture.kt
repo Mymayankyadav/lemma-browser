@@ -129,11 +129,11 @@ object DriveRuntimeFixture {
 
         fun start() = browser.readBinding() != null && runner.giveBack()
         fun run(step: DriveStep): CompletableFuture<List<StepResult>> = stepAudit.track { runner.run(listOf(step)) }
-        fun selectedTab() = runner.tabs().single().takeIf(DriveTab::selected)?.id
+        fun selectedTab() = runner.tabs().singleOrNull()?.takeIf(DriveTab::selected)?.id
         fun trace() = "available=${browser.isAvailable()} attached=${gecko.isAttachedToWindow} shown=${gecko.isShown} " +
             "focus=${gecko.hasWindowFocus()} size=${gecko.width}x${gecko.height} ime=${gecko.keyboardVisible()} " +
             "read=${browser.readBinding() != null} " +
-            "mode=${runner.state.mode} " + navigationStages.joinToString(" | ")
+            "mode=${runner.state.mode} tabs=${runner.tabs().map { it.id to it.selected }} " + navigationStages.joinToString(" | ")
 
         private fun stage(value: String) {
             if (navigationStages.size == 12) navigationStages.removeFirst()

@@ -47,7 +47,7 @@ internal fun paymentBrowser(browser: DriveBrowser, payment: () -> DrivePaymentBo
             val action = step.context.step
             val finishPayment = boundary.beginStep(action)
             val performed = try {
-                browser.perform(step, stillAuthorized)
+                browser.perform(step) { stillAuthorized() && boundary.canComplete(action) }
             } catch (failure: RuntimeException) {
                 finishPayment(false)
                 throw failure
@@ -593,6 +593,9 @@ internal class DrivePaymentBoundary(
         !privacyRestricted(it) && !it.document.coverageLost
     } == true
 
+    /** Gecko can finish the merchant channel after we have refused its gateway redirect. */
+    fun canComplete(step: DriveStep): Boolean = step !is DriveStep.OpenTab || opening?.gateway != true
+
     fun beginStep(step: DriveStep): (Boolean) -> Unit = when (step) {
         is DriveStep.OpenTab -> {
             val attached = Opening(selected, step.uri)
@@ -610,7 +613,7 @@ internal class DrivePaymentBoundary(
         val opened = pending.checkout ?: return
         if (applied && selected === opened) {
             if (!pending.gatewayAmountTrusted) opened.document.gatewayAmountTrusted = false
-            offer(opened, explicitAttempt = pending.gateway)
+            offer(opened, explicitAttempt = pending.gateway, retry = pending.destination.takeIf { pending.gateway })
         } else if (pending.gateway && selected === pending.source) {
             pending.source?.let { offer(it, explicitAttempt = true, retry = pending.destination) }
         }

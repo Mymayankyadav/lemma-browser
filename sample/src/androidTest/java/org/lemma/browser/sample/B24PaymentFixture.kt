@@ -172,7 +172,7 @@ internal object B24PaymentFixture {
             check(result.single().outcome != StepOutcome.APPLIED)
             check(events.poll(5, TimeUnit.SECONDS) == "audit")
             check(events.poll(5, TimeUnit.SECONDS) == "your_turn_payment")
-            check(instrumentation.onUi(checkout::selectedTab) == "t1")
+            check(instrumentation.onUi(checkout::selectedTab) == "t1") { "Checkout did not return to the original tab. ${detail()}" }
             check(launches.isEmpty() && networkEvents.none { it.reason == "owner-payment-gateway" })
 
             if (failedOpening) instrumentation.onUi {
