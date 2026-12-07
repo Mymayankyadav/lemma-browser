@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
+abstract class SecureFillPageMapAssets extends DefaultTask {
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getPageMapAssets()
+
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getSecureFillAssets()
+
+    @InputFile
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract RegularFileProperty getPageMapOverrides()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDirectory()
+
+    @Inject
+    abstract FileSystemOperations getFiles()
+
+    @TaskAction
+    void bundle() {
+        files.sync {
+            from(pageMapAssets) { exclude 'lemma-page-map/manifest.json' }
+            from(secureFillAssets) { into 'lemma-page-map' }
+            into outputDirectory
+        }
+        def overrides = new JsonSlurper().parse(pageMapOverrides.get().asFile)
+        overrides.each { name, edits ->
+            def asset = outputDirectory.file('lemma-page-map/' + name).get().asFile
+            def script = asset.getText('UTF-8')
+            edits.each { oldText, newText ->
+                if (script.count(oldText) != 1) {
+                    throw new GradleException("Secure fill must update its page-map integration for ${name}")
+                }
+                script = script.replace(oldText, newText)
+            }
+            asset.setText(script, 'UTF-8')
+        }
+        def manifest = new JsonSlurper().parse(pageMapAssets.file('lemma-page-map/manifest.json').get().asFile)
+        def top = manifest.content_scripts.find { !it.all_frames }.js
+        top.add(top.indexOf('privacy.js') + 1, 'fill-fields.js')
+        top.add(top.indexOf('bridge.js'), 'secure-input.js')
+        outputDirectory.file('lemma-page-map/manifest.json').get().asFile.text = JsonOutput.toJson(manifest)
+    }
+}
+
+def core = project
+def browserAssets = rootProject.file('guard-extension/pagemap')
+def pageMapTask = tasks.register('secureFillPageMapAssets', SecureFillPageMapAssets) {
+    pageMapAssets.set(browserAssets)
+    secureFillAssets.set(rootProject.file('secure-fill/web'))
+    pageMapOverrides.set(rootProject.file('secure-fill/page-map-overrides.json'))
+    outputDirectory.set(layout.buildDirectory.dir('generated/b23/assets'))
+}
+
+plugins.withId('com.android.library') {
+    android.sourceSets.main.java.srcDirs(rootProject.file('secure-fill/src/main/kotlin'),
+        rootProject.file('secure-fill/src/main/java'))
+    android.sourceSets.debug.java.srcDir(rootProject.file('tests/secure-fill/debug'))
+    androidComponents.onVariants(androidComponents.selector().all(), { variant ->
+        variant.sources.assets.addGeneratedSourceDirectory(pageMapTask) { it.outputDirectory }
+    })
+}
+
+// BF2 registers its original asset directory from :testing. Bundle the same inputs once.
+project(':testing').afterEvaluate { testing ->
+    def assets = core.android.sourceSets.main.assets
+    assets.setSrcDirs(assets.srcDirs - browserAssets)
+    // B24 compiles the shared runner in a filtered, Android-free source set.
+    def paymentKotlin = testing.sourceSets.getByName('paymentTest').kotlin
+    paymentKotlin.srcDirs(rootProject.file('secure-fill/src/main/kotlin'), rootProject.file('rules/src/main/kotlin'))
+    paymentKotlin.include('DriveRulePolicy.kt', 'SecureFill.kt', 'SecureFillRun.kt', 'org/lemma/browser/rules/*.kt')
+}
+
+project(':sample').afterEvaluate {
+    def sample = project(':sample').android
+    sample.sourceSets {
+        testDebug.java.srcDir(rootProject.file('tests/secure-fill/unit'))
+        androidTest.java.srcDir(rootProject.file('tests/secure-fill/device'))
+        androidTest.assets.srcDir(rootProject.file('tests/secure-fill/fixtures'))
+    }
+    sample.defaultConfig.testInstrumentationRunnerArguments.put('class',
+        'org.lemma.browser.sample.FixtureTest,org.lemma.browser.sample.SecureFillDeviceTest')
+}
