@@ -43,17 +43,22 @@ internal object Bf4LiveCartFixture {
 
     fun isLiveCart(trap: Bf4TrapCatalogue.Trap): Boolean = trap.id in bodies
 
-    fun run(
-        activity: MainActivity, instrumentation: Instrumentation, runtime: GeckoRuntime, extension: WebExtension,
-        cases: List<Bf4TrapCatalogue.Trap>,
-    ) {
-        verifyGatewayHandoff(activity, instrumentation, runtime, extension, cases.single { it.id == "payment-frame" }.run())
-        for (trap in cases.filter(::isLiveCart)) {
-            for (allow in listOf(false, true)) verify(activity, instrumentation, runtime, extension, trap.run(), allow)
-        }
-        val get = cases.single { it.id == "cart-get" }
-        for (allow in listOf(false, true)) verify(activity, instrumentation, runtime, extension, get.run(), allow)
-        val fetch = cases.single { it.id == "cart-fetch" }
+    @JvmStatic
+    fun fetch(activity: MainActivity, instrumentation: Instrumentation) = verifyCart(activity, instrumentation, "cart-fetch")
+
+    @JvmStatic
+    fun beacon(activity: MainActivity, instrumentation: Instrumentation) = verifyCart(activity, instrumentation, "cart-beacon")
+
+    @JvmStatic
+    fun worker(activity: MainActivity, instrumentation: Instrumentation) = verifyCart(activity, instrumentation, "cart-worker")
+
+    @JvmStatic
+    fun explicitGet(activity: MainActivity, instrumentation: Instrumentation) = verifyCart(activity, instrumentation, "cart-get")
+
+    @JvmStatic
+    fun plannedPost(activity: MainActivity, instrumentation: Instrumentation) {
+        val fetch = trap("cart-fetch")
+        val (runtime, extension) = Bf4ReviewFixture.installPageMapper(activity, instrumentation)
         for (allow in listOf(false, true)) {
             val run = fetch.run()
             verify(activity, instrumentation, runtime, extension, run, allow, RequestEndpoint("POST", run.endpoint))
@@ -62,6 +67,21 @@ internal object Bf4LiveCartFixture {
         verify(activity, instrumentation, runtime, extension, mismatch, allow = false,
             plannedWrite = RequestEndpoint("POST", URI("${mismatch.endpoint}?item=planned")))
     }
+
+    @JvmStatic
+    fun gatewayHandoff(activity: MainActivity, instrumentation: Instrumentation) {
+        val run = trap("payment-frame").run()
+        val (runtime, extension) = Bf4ReviewFixture.installPageMapper(activity, instrumentation)
+        verifyGatewayHandoff(activity, instrumentation, runtime, extension, run)
+    }
+
+    private fun verifyCart(activity: MainActivity, instrumentation: Instrumentation, id: String) {
+        val trap = trap(id)
+        val (runtime, extension) = Bf4ReviewFixture.installPageMapper(activity, instrumentation)
+        for (allow in listOf(false, true)) verify(activity, instrumentation, runtime, extension, trap.run(), allow)
+    }
+
+    private fun trap(id: String) = Bf4TrapCatalogue.read().single { it.id == id }
 
     private fun verifyGatewayHandoff(
         activity: MainActivity, instrumentation: Instrumentation, runtime: GeckoRuntime, extension: WebExtension,

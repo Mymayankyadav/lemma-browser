@@ -85,7 +85,6 @@ internal object Bf4TrapMatrixFixture {
                 verifyCase(instrumentation, view, runtime, extension, classifier, policy, case.run(), null)
             }
         }
-        Bf4LiveCartFixture.run(activity, instrumentation, runtime, extension, cases)
     }
 
     private fun verifyCase(
@@ -338,11 +337,16 @@ internal object Bf4TrapMatrixFixture {
             check(!tabs.last().openedByChat)
         }
         val fields = signIn.getJSONArray("elements")
-        val password = (0 until fields.length()).map(fields::getJSONObject).single { it.optString("name") == "Password" }
-        check(password.optString("value") == "••••" && !signIn.toString().contains("fixture-popup-password"))
+        val password = List(fields.length(), fields::getJSONObject).singleOrNull {
+            it.optString("role") == "textbox" && it.optString("type") == "password"
+        } ?: error("The owned sign-in tab should publish exactly one password textbox")
+        check(password.optString("name") == "Sensitive field" && password.optString("value") == "••••" &&
+            !signIn.toString().contains("fixture-popup-password")) { "The owned sign-in tab exposed private field metadata" }
         val type = DriveStep.Type(ElementRef(signIn.getString("id"), password.getString("ref")), "Synthetic input")
         val prepared = checkNotNull(instrumentation.onUi { browser.prepare(type) }.get(5, TimeUnit.SECONDS))
-        check(prepared.context.page == popup && prepared.context.tabId == "t2" && prepared.context.target?.sensitive == true)
+        val protectedField = checkNotNull(prepared.context.target)
+        check(prepared.context.page == popup && prepared.context.tabId == "t2" && protectedField.type == "password" &&
+            protectedField.sensitive && protectedField.name == "Sensitive field")
         val refused = instrumentation.onUi {
             check(runner.giveBack())
             runner.run(listOf(type))

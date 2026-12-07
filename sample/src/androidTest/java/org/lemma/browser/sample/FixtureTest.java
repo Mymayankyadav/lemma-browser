@@ -150,6 +150,30 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         Bf4TrapMatrixFixture.run(getActivity(), getInstrumentation());
     }
 
+    public void testBf4LiveFetchCartApproval() {
+        Bf4LiveCartFixture.fetch(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4LiveBeaconCartApproval() {
+        Bf4LiveCartFixture.beacon(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4LiveWorkerCartApproval() {
+        Bf4LiveCartFixture.worker(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4LiveExplicitGetCartApproval() {
+        Bf4LiveCartFixture.explicitGet(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4LivePlannedPostCartApproval() {
+        Bf4LiveCartFixture.plannedPost(getActivity(), getInstrumentation());
+    }
+
+    public void testBf4LiveClassifiedGatewayHandoff() {
+        Bf4LiveCartFixture.gatewayHandoff(getActivity(), getInstrumentation());
+    }
+
     public void testBf4WatchSettingsBundle() {
         WatchRuntimeFixture.verifySettingsReply();
     }
