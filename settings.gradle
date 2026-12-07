@@ -56,3 +56,10 @@ dependencyResolutionManagement {
 }
 rootProject.name = 'lemma-browser'
 include ':browser-core', ':browser-shell', ':sample', ':testing', ':rules'
+
+// B23 extends the built-in page-map extension and the existing fixture entry points.
+gradle.beforeProject { candidate ->
+    if (candidate.path == ':browser-core') {
+        candidate.apply from: file('secure-fill/build.gradle')
+    }
+}

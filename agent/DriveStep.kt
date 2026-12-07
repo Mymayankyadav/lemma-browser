@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.agent
 
+import org.lemma.browser.securefill.FillKind
 import java.net.URI
 import java.text.Normalizer
+import java.util.Locale
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 
@@ -17,7 +19,7 @@ data class ElementRef(val snapshotId: String, val ref: String) {
 
 enum class ScrollDirection { UP, DOWN }
 
-sealed class DriveStep(val kind: StepKind) {
+sealed class DriveStep(val kind: StepKind, val action: String = kind.name.lowercase(Locale.ROOT)) {
     internal data object ReadMap : DriveStep(StepKind.READ_MAP)
     data class Navigate(val uri: URI) : DriveStep(StepKind.NAVIGATE)
     data object Back : DriveStep(StepKind.BACK)
@@ -32,6 +34,7 @@ sealed class DriveStep(val kind: StepKind) {
     data class Check(val target: ElementRef, val checked: Boolean = true) : DriveStep(StepKind.CHECK)
     data class Scroll(val direction: ScrollDirection, val viewports: Int = 1) : DriveStep(StepKind.SCROLL)
     data class Download(val target: ElementRef) : DriveStep(StepKind.DOWNLOAD)
+    data class SecureFill(val target: ElementRef, val secret: FillKind) : DriveStep(StepKind.TYPE, "secure_fill")
 }
 
 data class DriveTab(val id: String, val title: String, val openedByChat: Boolean, val selected: Boolean)
@@ -97,6 +100,9 @@ interface PreparedBrowserStep {
 
 /** Trusted in-process adapter. Tool calls supply only typed DriveStep values. */
 interface DriveBrowser {
+    fun enableSecureFill() = Unit
+    fun observeSecurePromptFocus(ownsFocus: () -> Boolean) = Unit
+    fun needsOwnerAfterSecureFill(): Boolean = false
     fun isAvailable(): Boolean
     /** The owner can use the page keyboard after a handoff, takeover or stop. */
     fun onDriveModeChanged(mode: DriveMode) = Unit
@@ -144,11 +150,28 @@ fun interface DrivePolicy {
     fun evaluate(context: StepContext): StepPermission
 }
 
-enum class StepOutcome { APPLIED, BLOCKED, PAUSED, YOUR_TURN, FAILED }
+enum class StepOutcome {
+    APPLIED, BLOCKED, PAUSED, YOUR_TURN, FAILED, FILLED, DECLINED, EXPIRED;
 
-data class StepResult(val kind: StepKind, val outcome: StepOutcome)
+    val wireName: String get() = name.lowercase(Locale.ROOT)
+}
 
-data class DriveAuditEvent(val kind: StepKind, val tabId: String?, val origin: String?, val outcome: StepOutcome)
+data class StepResult(
+    val kind: StepKind,
+    val outcome: StepOutcome,
+    val action: String = kind.name.lowercase(Locale.ROOT),
+)
+
+data class SecureFillEvidence(val stepSummaryDigest: String, val signature: String)
+
+data class DriveAuditEvent(
+    val kind: StepKind,
+    val tabId: String?,
+    val origin: String?,
+    val outcome: StepOutcome,
+    val action: String = kind.name.lowercase(Locale.ROOT),
+    val secureFillEvidence: SecureFillEvidence? = null,
+)
 
 /** Record synchronously before the corresponding result can leave the runner. */
 fun interface DriveAudit {
@@ -162,7 +185,11 @@ interface DriveScheduler {
 }
 
 enum class DriveMode { DRIVING, WAITING_FOR_YOU, YOUR_TURN, YOU_ARE_DRIVING, STOPPED }
-enum class PauseReason { TOUCH, KEY, KEYBOARD, LEFT, LOCKED, PICTURE_IN_PICTURE, TAKE_OVER }
+enum class PauseReason { TOUCH, KEY, KEYBOARD, LEFT, LOCKED, PICTURE_IN_PICTURE, TAKE_OVER, WINDOW_FOCUS, ACTIVITY_STOP }
+
+/** Preserve legacy departure callbacks unless this exact secure prompt owns the foreground. */
+internal fun driveLifecycleReason(reason: PauseReason, trustedPrompt: Boolean): PauseReason =
+    if (!trustedPrompt && reason in setOf(PauseReason.WINDOW_FOCUS, PauseReason.ACTIVITY_STOP)) PauseReason.LEFT else reason
 enum class ApprovalChoice { ALLOW_ONCE, ALLOW_FOR_SESSION, BLOCK }
 
 data class DriveApproval(

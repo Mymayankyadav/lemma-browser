@@ -16,15 +16,20 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.SparseArray
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.ViewStructure
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
+import android.view.autofill.AutofillValue
 import android.widget.FrameLayout
+import org.mozilla.geckoview.Autofill
 import org.mozilla.geckoview.GeckoView
+import java.lang.ref.WeakReference
 
 class AndroidDriveScheduler : DriveScheduler {
     private val handler = Handler(Looper.getMainLooper())
@@ -45,6 +50,7 @@ class AndroidDriveScheduler : DriveScheduler {
 class DriveGeckoView(context: Context) : GeckoView(context) {
     internal var ownerAction: ((PauseReason) -> Unit)? = null
     internal var lifecycleAction: ((PauseReason) -> Unit)? = null
+    internal var securePromptOwnsFocus: (() -> Boolean)? = null
     private var keyboardMode = DriveMode.YOU_ARE_DRIVING
     private var handOffInput = false
 
@@ -57,6 +63,70 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
     internal fun updateKeyboardMode(mode: DriveMode) {
         keyboardMode = mode
         handOffInput = false
+    }
+
+    internal var secureAutofillOnly = false
+    private var secureAutofill: AutofillGate? = null
+    private var autofillStructure: AutofillStructure? = null
+
+    private class AutofillStructure(val session: WeakReference<Autofill.Session>, val id: Int) {
+        fun matches(gate: AutofillGate) = session.get() === gate.session && id == gate.id
+    }
+
+    private class AutofillGate(
+        val session: Autofill.Session,
+        val id: Int,
+        val submit: (() -> Boolean) -> Unit,
+        var received: Boolean = false,
+    )
+
+    internal fun armSecureAutofill(
+        session: Autofill.Session,
+        id: Int,
+        submit: (() -> Boolean) -> Unit,
+    ): AutoCloseable {
+        check(secureAutofillOnly && secureAutofill == null)
+        val gate = AutofillGate(session, id, submit)
+        secureAutofill = gate
+        return AutoCloseable {
+            if (secureAutofill === gate) {
+                secureAutofill = null
+                if (autofillStructure?.matches(gate) == true) autofillStructure = null
+            }
+        }
+    }
+
+    override fun onProvideAutofillVirtualStructure(structure: ViewStructure, flags: Int) {
+        val source = if (secureAutofillOnly) session?.autofillSession else null
+        val identity = source?.focusedData?.id
+        super.onProvideAutofillVirtualStructure(structure, flags)
+        if (secureAutofillOnly) {
+            autofillStructure = if (source != null && identity != null && session?.autofillSession === source) {
+                AutofillStructure(WeakReference(source), identity)
+            } else null
+        }
+    }
+
+    override fun autofill(values: SparseArray<AutofillValue>) {
+        if (!secureAutofillOnly) {
+            super.autofill(values)
+            return
+        }
+        val gate = secureAutofill ?: return
+        if (gate.received || autofillStructure?.matches(gate) != true || session?.autofillSession !== gate.session) return
+        val approved = values[gate.id] ?: return
+        gate.received = true
+        // Keep the Android value opaque and forward only the approved virtual field.
+        gate.submit {
+            if (secureAutofill !== gate || autofillStructure?.matches(gate) != true || session?.autofillSession !== gate.session) {
+                false
+            } else {
+                val scoped = SparseArray<AutofillValue>(1)
+                scoped.put(gate.id, approved)
+                super.autofill(scoped)
+                true
+            }
+        }
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -106,7 +176,7 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (!hasWindowFocus) lifecycleAction?.invoke(PauseReason.LEFT)
+        if (!hasWindowFocus) lifecycleAction?.invoke(PauseReason.WINDOW_FOCUS)
     }
 
     override fun onDetachedFromWindow() {
@@ -224,13 +294,18 @@ class DriveLifecycle(
         activity.registerReceiver(lockObserver, IntentFilter(Intent.ACTION_SCREEN_OFF))
         activity.window.decorView.viewTreeObserver.addOnGlobalLayoutListener(keyboardObserver)
         view.ownerAction = pause
-        view.lifecycleAction = {
-            pause(when {
-                activity.isInPictureInPictureMode -> PauseReason.PICTURE_IN_PICTURE
-                !power.isInteractive || keyguard.isKeyguardLocked -> PauseReason.LOCKED
-                else -> it
-            })
+        view.lifecycleAction = ::pauseLifecycle
+    }
+
+    private fun pauseLifecycle(reason: PauseReason) {
+        val actual = when {
+            activity.isFinishing || activity.isDestroyed -> PauseReason.LEFT
+            activity.isInPictureInPictureMode -> PauseReason.PICTURE_IN_PICTURE
+            !power.isInteractive || keyguard.isKeyguardLocked -> PauseReason.LOCKED
+            else -> reason
         }
+        val trusted = runCatching { view.securePromptOwnsFocus?.invoke() == true }.getOrDefault(false)
+        pause(driveLifecycleReason(actual, trusted))
     }
 
     fun isAvailable(): Boolean = !closed && resumed && !activity.isFinishing && !activity.isDestroyed &&
@@ -249,7 +324,7 @@ class DriveLifecycle(
     override fun onActivityPaused(activity: Activity) {
         if (activity !== this.activity) return
         resumed = false
-        pause(if (activity.isInPictureInPictureMode) PauseReason.PICTURE_IN_PICTURE else PauseReason.LEFT)
+        pauseLifecycle(PauseReason.WINDOW_FOCUS)
     }
 
     override fun onActivityDestroyed(activity: Activity) {
@@ -257,7 +332,10 @@ class DriveLifecycle(
     }
 
     override fun onActivityStarted(activity: Activity) = Unit
-    override fun onActivityStopped(activity: Activity) = Unit
+    override fun onActivityStopped(activity: Activity) {
+        if (activity !== this.activity) return
+        pauseLifecycle(PauseReason.ACTIVITY_STOP)
+    }
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
 
@@ -267,6 +345,7 @@ class DriveLifecycle(
         pause(PauseReason.LEFT)
         view.ownerAction = null
         view.lifecycleAction = null
+        view.securePromptOwnsFocus = null
         activity.window.decorView.viewTreeObserver.removeOnGlobalLayoutListener(keyboardObserver)
         activity.unregisterReceiver(lockObserver)
         activity.application.unregisterActivityLifecycleCallbacks(this)
