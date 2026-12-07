@@ -140,7 +140,7 @@ test('the first Watch read waits for the saved filters to take effect', { timeou
   assert.equal(await browser.evaluate('getComputedStyle(document.getElementById("saved")).display'), 'none');
 });
 
-test('a hydrated source marker activates a saved filter before the next frame', { timeout: 15_000 }, async t => {
+test('a source filter keeps unhydrated cards off screen through every frame', { timeout: 15_000 }, async t => {
   const html = fixtures['/amazon'].replace('First result</span></a></h2>',
     'First result</span></a></h2><div id="seller">Fixture seller</div>');
   const browser = await fixtureBrowser(t, { '/amazon': html }, watchScripts);
@@ -148,10 +148,38 @@ test('a hydrated source marker activates a saved filter before the next frame', 
   await browser.evaluate(`provide([
     { site: 'amazon', field: 'source', contains: 'fixture seller', effect: 'hide' }
   ])`, true);
-  assert.notEqual(await browser.evaluate('getComputedStyle(document.querySelector("#first")).display'), 'none');
+  const pending = await browser.evaluate(`(async () => {
+    const frames = [];
+    for (let i = 0; i < 3; i++) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      frames.push(getComputedStyle(document.querySelector('#first')).opacity);
+    }
+    return frames;
+  })()`);
+  assert.deepEqual(pending, ['0', '0', '0']);
   await browser.evaluate('document.querySelector("#seller").setAttribute("data-cy", "brand-recipe")');
   assert.equal(await browser.evaluate(`(async () => { await ${frames};
     return getComputedStyle(document.querySelector('#first')).display; })()`), 'none');
+  await browser.evaluate('document.querySelector("#seller").textContent = "Another seller"');
+  assert.equal(await browser.evaluate(`(async () => { await ${frames};
+    return getComputedStyle(document.querySelector('#first')).visibility; })()`), 'visible');
+});
+
+test('reusing a result card invalidates its old Watch ref before a command can apply', { timeout: 15_000 }, async t => {
+  const browser = await fixtureBrowser(t, fixtures, watchScripts);
+  await browser.load('/amazon');
+  await browser.evaluate('provide([]); watch({ type: "start" })', true);
+  const observed = await browser.evaluate(`(async () => {
+    const snapshot = await watch({ type: 'read', request: 1 });
+    const first = snapshot.items.find(item => item.name === 'First result');
+    document.querySelector('#first h2').textContent = 'Replacement result';
+    const applied = await watch({ type: 'apply', request: 2,
+      command: { op: 'dim', snapshot: snapshot.snapshot, items: [first.ref] } });
+    const effect = document.querySelector('#first').getAttribute('data-lemma-watch-effect');
+    return { applied, effect };
+  })()`, true);
+  assert.equal(observed.applied, false);
+  assert.equal(observed.effect, null);
 });
 
 test('saved filters also apply to results beyond the Watch snapshot limit', { timeout: 15_000 }, async t => {

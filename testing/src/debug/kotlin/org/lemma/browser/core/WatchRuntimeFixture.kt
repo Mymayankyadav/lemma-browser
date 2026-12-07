@@ -7,6 +7,8 @@ import org.lemma.browser.agent.watch.ResultsSite
 import org.lemma.browser.agent.watch.SavedWatchFilter
 import org.lemma.browser.agent.watch.WatchAudit
 import org.lemma.browser.agent.watch.WatchSession
+import org.lemma.browser.agent.watch.WatchPolicy
+import org.lemma.browser.rules.Origin
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
@@ -20,8 +22,12 @@ object WatchRuntimeFixture {
         "resource://android/assets/lemma-view-fixture/",
     )
 
-    fun attach(session: GeckoSession, extension: WebExtension, isWatching: () -> Boolean, audit: WatchAudit) =
-        WatchSession(session, extension, isWatching, audit) { it == URI(PAGE) }
+    fun attach(
+        session: GeckoSession, extension: WebExtension, isWatching: () -> Boolean,
+        policy: WatchPolicy = WatchPolicy { _, _ -> true }, audit: WatchAudit,
+    ) = WatchSession(session, extension, isWatching, audit, policy) {
+        Origin.parse("https://watch.fixture.invalid").takeIf { _ -> it == URI(PAGE) }
+    }
 
     @JvmStatic
     fun verifySettingsReply() {

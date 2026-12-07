@@ -7,21 +7,38 @@ import org.json.JSONObject
 import org.lemma.browser.agent.watch.WatchAuditEvent
 import org.lemma.browser.agent.watch.WatchCommand
 import org.lemma.browser.agent.watch.WatchOperation
+import org.lemma.browser.agent.watch.WatchAction
+import org.lemma.browser.agent.watch.WatchPolicy
 import org.lemma.browser.core.DriveRuntimeFixture
 import org.lemma.browser.core.WatchRuntimeFixture
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 internal object Bf4WatchFixture {
     @JvmStatic
     fun run(activity: MainActivity, instrumentation: Instrumentation) {
         val runtime = instrumentation.onUi { DriveRuntimeFixture.runtime(activity) }
         val extension = checkNotNull(awaitGecko(instrumentation) { WatchRuntimeFixture.install(runtime) })
+        check(!extension.metaData.allowedInPrivateBrowsing)
         val paint = CompletableFuture<String>()
+        val titles = CopyOnWriteArrayList<String>()
         val audits = mutableListOf<WatchAuditEvent>()
+        var mayRead = true
+        var mayView = true
+        val policy = WatchPolicy { origin, action ->
+            origin.value == "https://watch.fixture.invalid" && if (action == WatchAction.READ) mayRead else mayView
+        }
+        instrumentation.onUi {
+            val privateTab = GeckoSession(GeckoSessionSettings.Builder().usePrivateMode(true).build())
+            check(runCatching { WatchRuntimeFixture.attach(privateTab, extension, { true }, policy) { } }
+                .exceptionOrNull() is IllegalArgumentException)
+        }
         var closeTab: (() -> Unit)? = null
         try {
             val watch = instrumentation.onUi {
@@ -29,10 +46,11 @@ internal object Bf4WatchFixture {
                 val session = GeckoSession()
                 session.contentDelegate = object : GeckoSession.ContentDelegate {
                     override fun onTitleChange(session: GeckoSession, title: String?) {
+                        if (title != null) titles.add(title)
                         if (title != null && title in paintOutcomes) paint.complete(title)
                     }
                 }
-                val watch = WatchRuntimeFixture.attach(session, extension, view::hasWindowFocus) { audits.add(it) }
+                val watch = WatchRuntimeFixture.attach(session, extension, view::hasWindowFocus, policy) { audits.add(it) }
                 closeTab = {
                     watch.close()
                     view.releaseSession()
@@ -41,10 +59,14 @@ internal object Bf4WatchFixture {
                 activity.setContentView(view)
                 session.open(runtime)
                 view.setSession(session)
+                check(view.requestFocus())
+                session.setActive(true)
                 session.loadUri(WatchRuntimeFixture.PAGE)
                 watch
             }
-            val outcome = paint.get(20, TimeUnit.SECONDS)
+            val outcome = try { paint.get(20, TimeUnit.SECONDS) } catch (timeout: TimeoutException) {
+                throw IllegalStateException("Watch first-paint fixture stalled; observed titles: $titles", timeout)
+            }
             check(outcome == "Watch fixture passed") { outcome }
             check(instrumentation.onUi(watch::resumeFromOwner))
 
@@ -55,6 +77,16 @@ internal object Bf4WatchFixture {
             check(items[1].getString("href") == "http://127.0.0.1:8765/book.html")
             val heading = items[0].getString("ref")
             val link = items[1].getString("ref")
+            instrumentation.onUi {
+                mayView = false
+                check(watch.apply(WatchCommand(WatchOperation.DIM, first.getString("snapshot"), listOf(heading)))
+                    .isCompletedExceptionally)
+                mayRead = false
+                check(watch.read().isCompletedExceptionally)
+                check(!watch.resumeFromOwner())
+                mayRead = true
+                mayView = true
+            }
             for (operation in listOf("click", "type")) {
                 val invalid = JSONObject().put("op", operation).put("snapshot", first.getString("snapshot"))
                     .put("items", JSONArray(listOf(heading)))

@@ -17,6 +17,11 @@
   display: none !important;
 }
 
+[data-lemma-watch-effect="pending"] {
+  visibility: hidden !important;
+  opacity: 0 !important;
+}
+
 [data-lemma-watch-effect="dim"],
 [data-lemma-watch-effect="shown"] {
   opacity: .4 !important;

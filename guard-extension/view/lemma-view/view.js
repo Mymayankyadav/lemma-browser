@@ -97,7 +97,7 @@ const lemmaWatchView = (() => {
       for (const item of current) {
         const device = savedEffect(site, siteFilters, item);
         const chat = chatEffects.get(item);
-        const effect = filterEffects.find(candidate => device === candidate || chat === candidate);
+        const effect = device === 'pending' ? 'pending' : filterEffects.find(candidate => device === candidate || chat === candidate);
         if (effect === 'hide') hidden++;
         if (effect) {
           const paint = effect === 'hide' && showHidden ? 'shown' : effect;
@@ -113,15 +113,22 @@ const lemmaWatchView = (() => {
 
     function savedEffect(site, siteFilters, item) {
       const values = new Map();
-      return filterEffects.find(effect => siteFilters.some(filter => {
-        if (filter.effect !== effect) return false;
+      const matches = new Set();
+      let incomplete = false;
+      for (const filter of siteFilters) {
         if (!values.has(filter.field)) {
           const content = filter.field === 'kind' ? site.kind(item)
-            : item.querySelector(site[filter.field])?.textContent ?? '';
-          values.set(filter.field, content.slice(0, 400).toLowerCase());
+            : item.querySelector(site[filter.field])?.textContent;
+          values.set(filter.field, content?.trim() ? content.slice(0, 400).toLowerCase() : null);
         }
-        return values.get(filter.field).includes(filter.contains.trim().toLowerCase());
-      }));
+        const value = values.get(filter.field);
+        if (value === null) incomplete = true;
+        else if (value.includes(filter.contains.trim().toLowerCase())) matches.add(filter.effect);
+      }
+      if (matches.has('hide')) return 'hide';
+      // A card whose filtered field has not hydrated is not an admitted result yet.
+      if (incomplete) return 'pending';
+      return filterEffects.find(effect => matches.has(effect));
     }
 
     function updateChip(hidden) {
@@ -183,6 +190,7 @@ const lemmaWatchView = (() => {
     }
 
     function apply(command) {
+      invalidateChangedItems(observer.takeRecords());
       if (!validCommand(command) || snapshot?.id !== command.snapshot || snapshot.url !== revision) return false;
       const cards = new Set(results(adapter()));
       const items = command.items.map(ref => snapshot.refs.get(ref));
@@ -203,6 +211,20 @@ const lemmaWatchView = (() => {
       }
       refresh();
       return true;
+    }
+
+    function invalidateChangedItems(records) {
+      if (!snapshot || !records.length) return;
+      const changed = new Set([...snapshot.refs.values()].filter(card => records.some(record =>
+        record.target === card || card.contains(record.target))));
+      if (!changed.size) return;
+      // Result sites recycle card nodes. A ref remains valid only while the
+      // captured card's content is unchanged, including changes in this task.
+      snapshot = null;
+      watchEpoch++;
+      for (const card of changed) chatEffects.delete(card);
+      restoreOrder();
+      refresh();
     }
 
     function restoreOrder() {
@@ -260,6 +282,7 @@ const lemmaWatchView = (() => {
           } else if (message?.type === 'start') watching = !document.hidden;
           else if (message?.type === 'pause') pause();
           else if (watching && !document.hidden && Number.isSafeInteger(message?.request)) {
+            invalidateChangedItems(observer.takeRecords());
             refresh();
             const epoch = watchEpoch;
             const url = revision;
@@ -288,7 +311,7 @@ const lemmaWatchView = (() => {
       }
     }
 
-    const observer = new MutationObserver(refresh);
+    const observer = new MutationObserver(records => { invalidateChangedItems(records); refresh(); });
     observer.observe(document, { subtree: true, childList: true, characterData: true,
       attributes: true, attributeFilter: ['id', 'href', 'class', 'data-component-type', 'data-cy', 'aria-label'] });
     for (const event of ['pointerdown', 'keydown']) {

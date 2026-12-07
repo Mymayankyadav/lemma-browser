@@ -31,11 +31,12 @@ sourceSets {
     }
     agentTest {
         kotlin.srcDirs(rootProject.file('agent'), rootProject.file('guard-extension/guard/src/policy/kotlin'),
-            'src/test/classify/kotlin', 'src/test/collect/kotlin')
+            'src/test/classify/kotlin', 'src/test/collect/kotlin', 'src/test/watch/kotlin')
         kotlin.include 'DriveStep.kt', 'DriveRulePolicy.kt', 'RequestApprovalLease.kt', 'StepRunner.kt',
             'classify/ClassifiedDrivePolicy.kt', 'classify/ClassifiedStepRunner.kt', 'classify/DriveClassifier.kt',
-            'collect/CollectionDraft.kt', 'collect/Collector.kt',
+            'collect/CollectionDraft.kt', 'collect/Collector.kt', 'watch/WatchAccess.kt',
             'org/lemma/browser/agent/classify/**', 'org/lemma/browser/agent/collect/**',
+            'org/lemma/browser/agent/watch/**',
             'org/lemma/browser/guard/DrivePolicy.kt'
     }
 }
@@ -164,6 +165,14 @@ def watchViewTest = tasks.register('watchViewTest', Exec) {
     timeout.set(Duration.ofSeconds(45))
 }
 
+def watchAccessTest = tasks.register('watchAccessTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks private-tab exclusion and per-origin Watch permissions.'
+    classpath = sourceSets.agentTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.agent.watch.WatchAccessCheck')
+    timeout.set(Duration.ofSeconds(20))
+}
+
 def collectionSignals = layout.buildDirectory.file('collect/signals.tsv')
 def collectionFixtureTest = tasks.register('collectionFixtureTest', Exec) {
     group = 'verification'
@@ -191,7 +200,7 @@ def collectorCheck = tasks.register('collectorCheck', JavaExec) {
 tasks.named('check') {
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
         recipeRuntimeTest, classifierTrapsTest, classifierSafetyTest)
-    dependsOn(watchViewTest, collectorCheck)
+    dependsOn(watchViewTest, watchAccessTest, collectorCheck)
 }
 
 def watchAssetsDirectory = layout.buildDirectory.dir('watch-assets')

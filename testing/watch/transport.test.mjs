@@ -43,7 +43,7 @@ test('Watch port serializes mixed fields and clears the chat view before peer cl
   const { start } = runInNewContext(view + '\nlemmaWatchView', {
     document: { documentElement: element(), hidden: false, querySelectorAll: () => [heading, link], addEventListener() {} },
     window: { addEventListener() {} },
-    MutationObserver: class { observe() {} },
+    MutationObserver: class { observe() {} takeRecords() { return []; } },
     lemmaPageMap: {
       read: ({ scope }) => ({ id: scope === 'viewport' ? '123-456-789:1' : '123-456-789:2', elements: [
         { ref: 'e1', role: 'heading', name: 'Fixture heading' },
@@ -79,4 +79,73 @@ test('Watch port serializes mixed fields and clears the chat view before peer cl
   assert.equal(heading.getAttribute('data-lemma-watch-effect'), null);
   await receive(apply);
   assert.equal(messages.length, 2);
+});
+
+function mutationFixture(filters = []) {
+  const attrs = new Map();
+  const rootAttrs = new Map();
+  const card = {
+    name: 'First rendered result', source: null,
+    getAttribute: name => attrs.get(name) ?? null,
+    setAttribute: (name, value) => attrs.set(name, value),
+    removeAttribute: name => attrs.delete(name),
+    querySelector: selector => selector === 'h2' ? { textContent: card.name } :
+      card.source === null ? null : { textContent: card.source },
+    closest: () => card,
+    contains: node => node === card,
+  };
+  let observer, receive;
+  const records = [];
+  const messages = new Map();
+  let sequence = 0;
+  const { start } = runInNewContext(view + '\nlemmaWatchView', {
+    document: { documentElement: {
+      hasAttribute: name => rootAttrs.has(name), setAttribute: (name, value) => rootAttrs.set(name, value),
+      removeAttribute: name => rootAttrs.delete(name),
+    }, hidden: false, querySelectorAll: () => [card], addEventListener() {} },
+    window: { addEventListener() {} },
+    MutationObserver: class {
+      constructor(callback) { observer = callback; }
+      observe() {}
+      takeRecords() { return records.splice(0); }
+    },
+    lemmaPageMap: {
+      read: () => ({ id: '123-456-789:' + (++sequence), elements: [{ ref: 'e1', role: 'heading', name: card.name }] }),
+      currentTarget: () => ({ node: card }),
+    },
+  });
+  start(() => new URL('https://www.amazon.in/s'), () => ({
+    onMessage: { addListener: callback => { receive = callback; } }, onDisconnect: { addListener() {} },
+    postMessage: wire => { const message = JSON.parse(wire); messages.set(message.request, message.data); },
+  }), async () => filters);
+  return { card, records, mutate: () => observer([{ target: card }]),
+    async send(message) { await receive(message); return messages.get(message.request); } };
+}
+
+test('a pending hydration field stays hidden until the saved filter can decide', async () => {
+  const fixture = mutationFixture([{ site: 'amazon', field: 'source', contains: 'seller', effect: 'hide' }]);
+  await fixture.send({ type: 'start' });
+  await fixture.send({ type: 'read', request: 1 });
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'pending');
+  fixture.card.source = 'Fixture seller';
+  fixture.mutate();
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'hide');
+  fixture.card.source = 'Different source';
+  fixture.mutate();
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
+});
+
+test('a recycled card drops its old effects and refuses the old snapshot synchronously', async () => {
+  const fixture = mutationFixture();
+  await fixture.send({ type: 'start' });
+  const first = await fixture.send({ type: 'read', request: 1 });
+  const command = { op: 'dim', snapshot: first.snapshot, items: ['e1'] };
+  assert.equal(await fixture.send({ type: 'apply', request: 2, command }), true);
+  fixture.card.name = 'Second rendered result';
+  fixture.records.push({ target: fixture.card });
+  assert.equal(await fixture.send({ type: 'apply', request: 3, command }), false);
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
+  const second = await fixture.send({ type: 'read', request: 4 });
+  assert.equal(second.items[0].name, 'Second rendered result');
+  assert.equal(await fixture.send({ type: 'apply', request: 5, command: { ...command, snapshot: second.snapshot } }), true);
 });
