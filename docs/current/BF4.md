@@ -1,6 +1,20 @@
 # BF4 · Classifier and trap suite, Watch, Collector
 
-## Current round
+## B25 merge repair
+
+Control answered the scope note on 7 December at 15:13 UTC. `specs/B16.md` now includes all 24 integration paths, and the scope gate and unit-lint passed on `1aa35bb01b1ad5937b15400bb10a16b6eabaf4d3`. This continuation merges `origin/main` at `bd648868faeadffae6a53517d4320a52e8da760a` (B25) into the same branch with a normal two-parent merge. The ready label remains attached. There is no rebase, force push, dependency addition or protected-path edit.
+
+B25 takes priority in `DriveStep`, `StepRunner`, `RequestApprovalLease`, `GeckoRequestGate` and `owned-request.js`. Its signed request continuation remains bound to the exact summary, enrolled key, live policy and request. For a cooperative BF4 hold, B13's durable audit and BF4's final source/worker screening finish before native issues B25's one-use grant. The browser consumes that grant only for the bound request and token, with the exclusive signed wall deadline and monotonic budget checked at unblock. The original standalone B25 release path remains available to its configured host.
+
+The GET check covers the new explicit-link endpoint and the existing native-form path separately. An explicit GET cannot open a write sheet without the held-request path and the exact prepared link, endpoint/query, public source, display locator and capture proof. B25's native GET-form commitment still binds the actual ordered query; its policy continues to refuse scripted passkey GET. Regression tests cover refusal before Ask as well as changes to the held proof.
+
+`secure-fill/build.gradle` inherits the page-map manifest's current version, 1.17. `:testing:secureFillPageMapAssetsTest` depends on the real `:browser-core:secureFillPageMapAssets` output and checks the inherited version, original manifest metadata, secure-fill script order and shipped script files. The filtered BF4 JVM source set includes B25's approval sources. The B3 conflict keeps B25's page/viewport/picker checks together with BF4's native editor epoch and single trusted text-commit regression.
+
+The merge's exact-head unit-lint, payment, B23/B25 and unfiltered API 35 results are recorded in PR #15 under Tests run. The earlier three author-independent whole-diff self-review rounds reached the permitted cap; this continuation performs the requested merge-specific checks and adds their regressions.
+
+Local merge verification passes 117 request/guard/trap checks (including all 69 owned-request cases), 30 browser-independent B23 tests, two browser-independent payment cases, both B25 signing vectors and the JDK 21 fixture server test. The generated-overlay contract retains all 26 exact replacements and parses its five scripts. The new JVM regressions are `anExplicitGetWithoutItsExactPreparedLinkNeverPromptsOrDispatches`, `aHeldGetCannotPresentAnUnprovedCropSourceOrLocator`, `anExactHeldGetShowsItsOrderedQueryAndWaitsForGuardAndAudit`, `aNativeGetFormNeedsTheSignedQueryInItsOriginalOrderForAReleaseGrant` and `aScriptedGetCannotUseAPasskeyEvenWithAnExactEndpointFromTheHost`. The local unit-lint attempt cannot download the Gradle wrapper (`Network is unreachable`); this fresh environment also has no Chromium executable, Android SDK or KVM. Hosted CI runs those suites on the pushed merge.
+
+## Earlier rework round
 
 PR #15 continues on `task/BF4-classifier-watch-collector`, with agent `chat-188810#70g4`. This round addresses all seven findings in `codex-R-BF4-5443382-1` on `544338206d000997e0eac04edde0cb6452662c28`. The user explicitly requested the request, session, guard and mapper integrations identified by that verdict. All members remain in this PR, with repair commits ordered B16, B17, then B19.
 
@@ -38,7 +52,7 @@ The native Drive regression delays expensive preflight by 700 ms and requires on
 
 When an ordinary full map is capped without a review marker, the post-check requests a private, guarded B12 projection of visible role-bearing elements across the document. Continuing requires full-document evidence. The review fixture reveals a heading below 500 paragraphs, verifies native Your turn and leaves the next control untouched. The ordinary page map still truncates before the heading.
 
-See [B16](B16.md) for the complete trap and test inventory. No site-specific recipe or signed-passkey bypass is added; send/account/delete actions retain D23's fail-closed boundary pending B25.
+See [B16](B16.md) for the complete trap and test inventory. No site-specific recipe or signed-passkey bypass is added. The classified host supplies no approval authority and keeps send/account/delete blocked; B25's explicitly configured passkey host retains its signed path.
 
 ## B17 · Watch
 
@@ -85,6 +99,6 @@ The controller repair passes 107 request/guard/trap/generated-worker checks, 4 f
 
 ## Notes for Control
 
-The published member scopes still omit 24 production integration paths needed by the explicit rework brief and its normal merge of main. They cover the request/session/guard/mapper adapters, the durable input actor and the secure-fill asset version integration. The PR body lists the exact paths for Control. This branch does not change the scope gate or governance files to bypass that check.
+Control's 7 December 15:13 UTC note in `specs/B16.md` resolves the earlier scope mismatch and explicitly gives B25 priority in the shared release path. No scope question remains from that note. This branch does not change the scope gate or governance files.
 
-Nothing left in the requested implementation or reported self-review findings. The seven verdict repairs and all twelve self-review repairs have regressions. Chromium and device suites still require hosted verification, and Control must reconcile the published scope with the explicit rework. The PR body records the latest exact-head test results. The earlier integration gaps are recorded in [the pre-rework note at 5443382](https://github.com/Mymayankyadav/lemma-browser/blob/544338206d000997e0eac04edde0cb6452662c28/docs/current/BF4.md).
+Nothing left in the requested implementation or reported self-review findings. The seven verdict repairs, all twelve self-review repairs and the B25 merge checks have regressions. Local Android and Chromium suites require the hosted runner; the PR body records their latest exact-head results. The earlier integration gaps are recorded in [the pre-rework note at 5443382](https://github.com/Mymayankyadav/lemma-browser/blob/544338206d000997e0eac04edde0cb6452662c28/docs/current/BF4.md).

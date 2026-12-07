@@ -8,6 +8,7 @@ import org.lemma.browser.agent.RequestEndpoint
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepPermission
+import org.lemma.browser.agent.matchesGetLink
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Decision
 import org.lemma.browser.rules.Origin
@@ -85,6 +86,9 @@ class ClassifiedDrivePolicy(
                 context.destination?.let(classifier::isCartEndpoint) == true -> RequestEndpoint("GET", checkNotNull(context.destination))
             else -> plannedEndpoint
         }
+        if (target.formMethod == null && expected == null && !captureLiveWrite ||
+            expected?.method == "GET" && !expected.matchesGetLink(context)
+        ) return StepPermission.Block
         val source = context.page.ruleOrigin() ?: return StepPermission.Block
         val destination = (expected?.uri ?: context.destination ?: target.destination)?.let {
             it.ruleOrigin() ?: return StepPermission.Block

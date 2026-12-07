@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.agent
 
+import org.lemma.browser.agent.approval.ApprovalRequestCommitment
+import org.lemma.browser.agent.approval.ApprovalSummary
+import org.lemma.browser.agent.approval.PasskeyPrompt
+import org.lemma.browser.agent.approval.VerifiedApprovalProof
+import org.lemma.browser.rules.Origin
+import org.lemma.browser.rules.PasskeyRequirement
 import org.lemma.browser.securefill.FillKind
 import java.net.URI
 import java.text.Normalizer
@@ -53,7 +59,7 @@ data class PreviewField(
     val type: PreviewValueType = PreviewValueType.FORM,
 )
 
-/** Exact HTTP endpoint supplied by trusted policy for a script-backed write. */
+/** Exact HTTP endpoint supplied by trusted policy for a held write or a state-changing link. */
 data class RequestEndpoint(val method: String, val uri: URI) {
     init {
         require(method in setOf("GET", "POST", "PUT", "PATCH", "DELETE") && uri.isWebUri() && uri.rawFragment == null)
@@ -86,9 +92,22 @@ data class StepContext(
     val target: StepTarget? = null,
     val displaySourceOrigin: String? = page.screenedDriveOrigin()?.takeIf { target == null || target.displaySourceOrigin == it },
     val displayDestinationOrigin: String? = destination?.screenedDriveOrigin(),
+    /** Supplied by the runner only while evaluating an owned native step. */
+    val approvalStepId: String? = null,
+    val requestCommitment: ApprovalRequestCommitment? = null,
+    val approvalRequestBinder: ApprovalRequestCommitment.Binder? = null,
     /** Set by the runner after the browser has suspended and screened a discovered write. */
     val capturedScriptWrite: Boolean = false,
 )
+
+internal fun RequestEndpoint.matchesGetLink(context: StepContext): Boolean {
+    val click = context.step as? DriveStep.Click ?: return false
+    val target = context.target ?: return false
+    val address = uri.toASCIIString()
+    return method == "GET" && target.ref == click.target && target.role == "link" && target.formMethod == null &&
+        target.previewComplete && (target.requestMethod == null || target.requestMethod == method) &&
+        context.destination?.toASCIIString() == address && target.destination?.toASCIIString() == address
+}
 
 interface PreparedBrowserStep {
     val context: StepContext
@@ -152,6 +171,11 @@ sealed interface StepPermission {
         val expectedWrite: RequestEndpoint? = null,
         val captureLiveWrite: Boolean = false,
     ) : StepPermission
+    data class Passkey(
+        val summary: ApprovalSummary,
+        val requirement: PasskeyRequirement,
+        val expectedWrite: RequestEndpoint? = null,
+    ) : StepPermission
     data class YourTurn(val prompt: String, val explanation: String) : StepPermission
 }
 
@@ -180,6 +204,7 @@ data class DriveAuditEvent(
     val outcome: StepOutcome,
     val action: String = kind.name.lowercase(Locale.ROOT),
     val secureFillEvidence: SecureFillEvidence? = null,
+    val approval: VerifiedApprovalProof? = null,
 )
 
 /** Record synchronously before the corresponding result can leave the runner. */
@@ -222,9 +247,16 @@ data class DriveState(
     val approval: DriveApproval? = null,
     val handOff: DriveHandOff? = null,
     val activeTarget: StepTarget? = null,
+    val passkeyApproval: PasskeyPrompt? = null,
 )
 
 internal fun URI.driveOrigin(): String = URI(scheme, null, host, port, null, null, null).toASCIIString()
+
+internal fun URI.httpsDriveOrigin(): Origin? {
+    if (!isWebUri() || scheme != "https") return null
+    val originPort = if (port == -1 || port == 443) "" else ":$port"
+    return Origin.parse("https://${host.lowercase(Locale.ROOT)}$originPort")
+}
 
 /** Guard and rule inputs retain the URI. Only an origin cleared for display may enter native output. */
 internal fun URI.screenedDriveOrigin(visible: Boolean = true): String? =
@@ -238,8 +270,10 @@ private val numericGlyph = Regex("\\p{N}")
 private val decimalDigits = Regex("\\p{Nd}+")
 private val cardNumber = Regex("(?<![0-9])(?:[0-9][ -]*){12,18}[0-9](?![0-9])")
 
-internal fun String.containsCardNumber(): Boolean {
-    val text = take(8192).replace('\t', ' ').replace('\r', ' ').replace('\n', ' ')
+internal fun String.containsCardNumber(): Boolean = containsCardNumber(8192)
+
+internal fun String.containsCardNumber(limit: Int): Boolean {
+    val text = take(limit).replace('\t', ' ').replace('\r', ' ').replace('\n', ' ')
         .replace(invisibleMarks, "").replace(spaces, " ").replace(groupingDash, "-")
     val folded = numericGlyph.replace(text) { glyph ->
         val normalized = Normalizer.normalize(glyph.value, Normalizer.Form.NFKC)

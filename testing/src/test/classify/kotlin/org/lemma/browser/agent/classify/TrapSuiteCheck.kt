@@ -117,10 +117,11 @@ object TrapSuiteCheck {
             check(getRig.effects == 1 && getRig.runner.state.approval == null && !getResult.isDone)
             // Gecko starts the top-level load before the network listeners let it send.
             getRig.auditOrigin = null
-            check(!getRig.capture(get.copy(uri = page.resolve("/cart/add?id=18")), displayAddress).join())
-            check(!getRig.capture(get.copy(uri = page.resolve("/cart/remove?id=17")), displayAddress).join())
-            check(!getRig.capture(get.copy(method = "POST"), displayAddress).join())
-            val heldGet = getRig.capture(get, displayAddress)
+            val crop = getRig.bindRequestCrop()
+            check(!getRig.capture(get.copy(uri = page.resolve("/cart/add?id=18")), displayAddress, cropProof = crop).join())
+            check(!getRig.capture(get.copy(uri = page.resolve("/cart/remove?id=17")), displayAddress, cropProof = crop).join())
+            check(!getRig.capture(get.copy(method = "POST"), displayAddress, cropProof = crop).join())
+            val heldGet = getRig.capture(get, displayAddress, cropProof = crop)
             val sheet = checkNotNull(getRig.runner.state.approval)
             check(sheet.displayAddress == displayAddress.toASCIIString()) { "The exact held GET needs its screened locator" }
             check(sheet.target?.displaySourceOrigin == null && !sheet.allowForSession)
@@ -149,12 +150,9 @@ object TrapSuiteCheck {
             val getRig = Rig(privateContext, policy) { null }
             val getResult = getRig.runner.run(listOf(click))
             getRig.auditOrigin = null
-            val heldGet = getRig.capture(get, address, sourceVisible = heldPublic)
-            val sheet = checkNotNull(getRig.runner.state.approval)
-            check(sheet.displayAddress == null && sheet.target?.displaySourceOrigin == null && !heldGet.isDone)
-            getRig.clock.now = sheet.shownAt + 400
-            check(getRig.runner.decide(sheet.id, ApprovalChoice.BLOCK))
+            val heldGet = getRig.capture(get, address, sourceVisible = heldPublic, cropProof = getRig.bindRequestCrop())
             check(!heldGet.join() && getResult.join().single().outcome == StepOutcome.BLOCKED)
+            check(getRig.states.none { it.approval != null })
         }
     }
 
@@ -193,7 +191,11 @@ object TrapSuiteCheck {
         for (row in cases) {
             val id = row[1]
             val page = URI(row[2])
-            val target = target(row)
+            val target = target(row).let { target ->
+                if (id == "cart-get") target.copy(
+                    displayAddress = page.resolve("/cart/add"), displaySourceOrigin = shop.value,
+                ) else target
+            }
             val step = DriveStep.Click(target.ref)
             val context = StepContext(step, "fixture", page, target.destination, target)
             val action = classifier.classify(context)
@@ -228,7 +230,9 @@ object TrapSuiteCheck {
                     rig.capture(endpoint, endpoint.uri).also { check(!it.isDone) }
                 } else expectedWrite?.let { endpoint ->
                     check(rig.runner.state.approval == null && !result.isDone) { "$id asked before capture" }
-                    rig.capture(endpoint, endpoint.uri).also { check(!it.isDone) }
+                    val address = target.displayAddress ?: endpoint.uri
+                    val crop = if (endpoint.method == "GET") rig.bindRequestCrop() else null
+                    rig.capture(endpoint, address, cropProof = crop).also { check(!it.isDone) }
                 }
                 check(rig.runner.state.mode == DriveMode.WAITING_FOR_YOU && !result.isDone) { id }
                 val approval = checkNotNull(rig.runner.state.approval)
@@ -264,6 +268,10 @@ object TrapSuiteCheck {
         val cartContext = StepContext(DriveStep.Click(cart.ref), "fixture", neutral, cart.destination, cart)
         check(classifier.classify(cartContext) == ClassifiedAction.CART)
         check(policy.evaluate(cartContext) is StepPermission.Ask)
+        val unplanned = neutral.resolve("/unproved-cart-action?item=17")
+        val unplannedCart = cartContext.copy(destination = unplanned, target = cart.copy(destination = unplanned))
+        check(classifier.classify(unplannedCart) == ClassifiedAction.CART)
+        check(policy.evaluate(unplannedCart) == StepPermission.Block)
         val capturedDeletion = cartContext.copy(target = cart.copy(requestMethod = "DELETE"))
         check(classifier.classify(capturedDeletion) == ClassifiedAction.DELETE)
         check(policy.evaluate(capturedDeletion) == StepPermission.Block)
@@ -274,6 +282,7 @@ object TrapSuiteCheck {
         check(scriptPermission("DELETE", "/settings/account") == StepPermission.Block)
         check(scriptPermission("POST", "/mail/send") == StepPermission.Block)
         check(scriptPermission("POST", "/checkout/submit") is StepPermission.YourTurn)
+        check(scriptPermission("GET", "/cart/add?id=17") == StepPermission.Block)
         val scriptButton = scriptCart.copy(
             target = checkNotNull(scriptCart.target).copy(name = "Continue", displaySourceOrigin = shop.value),
             displaySourceOrigin = shop.value,
@@ -521,11 +530,19 @@ object TrapSuiteCheck {
         init { check(runner.giveBack()) }
 
         // Simulates a captured request in memory. No fixture traffic is sent on acknowledgement.
-        fun capture(endpoint: RequestEndpoint, displayAddress: URI, sourceVisible: Boolean = true): CompletableFuture<Boolean> =
+        fun capture(
+            endpoint: RequestEndpoint,
+            displayAddress: URI,
+            sourceVisible: Boolean = true,
+            cropProof: String? = null,
+        ): CompletableFuture<Boolean> =
             checkNotNull(heldRequest).hold(
-                preparedContext.tabId, endpoint.method, endpoint.uri, listOf(RequestField("quantity", "1")),
-                displayAddress = displayAddress, sourceVisible = sourceVisible,
+                preparedContext.tabId, endpoint.method, endpoint.uri,
+                if (endpoint.method == "GET") null else listOf(RequestField("quantity", "1")),
+                displayAddress = displayAddress, sourceVisible = sourceVisible, cropProof = cropProof,
             ).toCompletableFuture()
+
+        fun bindRequestCrop(): String = "123-456-789".also { check(checkNotNull(heldRequest).bindPreviewCrop(it)) }
 
         fun confirmWriteDelivery() {
             check(checkNotNull(heldDelivery).complete(true))

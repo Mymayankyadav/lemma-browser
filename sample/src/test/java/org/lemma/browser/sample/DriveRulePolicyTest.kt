@@ -6,6 +6,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.lemma.browser.agent.*
+import org.lemma.browser.agent.approval.ApprovalDetails
+import org.lemma.browser.agent.approval.ApprovalRequestCommitment
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Decision
 import org.lemma.browser.rules.Origin
@@ -69,17 +71,41 @@ class DriveRulePolicyTest {
 
     @Test fun passkeyActionKeepsItsClassificationOnAFormSubmit() {
         val page = URI("https://general.fixture.invalid")
+        val destination = page.resolve("/fixture")
         val ref = ElementRef("123-456-789:1", "e1")
         val defaults = RuleDefaults.bundled()
+        val engine = RuleEngine(defaults, passkeyEnabled = true)
         val evaluated = mutableListOf<ActionClass>()
-        val policy = DriveRulePolicy(RuleEngine(defaults, passkeyEnabled = true), { origin, action ->
+        val inputs: (Origin, ActionClass) -> DriveRuleInputs = { origin, action ->
             evaluated.add(action)
             DriveRuleInputs(RuleRequest("owner", "phone", "session", defaults.revision, origin, action, Preset.STANDARD))
-        }) { ActionClass.SEND }
-        val destination = page.resolve("/fixture")
+        }
+        val recipient = "recipient@fixture.invalid"
+        val subject = "Fixture message"
+        val body = "Hello"
+        val metadata = DriveApprovalMetadata(
+            ApprovalDetails.Send(listOf(recipient), emptyList(), emptyList(), subject, body),
+            ApprovalRequest("POST", destination, listOf(
+                RequestField("to", recipient), RequestField("subject", subject), RequestField("body", body),
+            )),
+        )
         val target = StepTarget(ref, "button", "Send fixture", "submit", false, destination, "post", emptyList(),
-            true, TargetRect(0f, 0f, 20f, 20f))
-        assertEquals(StepPermission.Block, policy.evaluate(StepContext(DriveStep.Click(ref), "t1", page, destination, target)))
+            true, TargetRect(0f, 0f, 20f, 20f), displaySourceOrigin = page.toASCIIString())
+        val context = StepContext(DriveStep.Click(ref), "t1", page, destination, target,
+            approvalStepId = "step-1", approvalRequestBinder = ApprovalRequestCommitment.Binder())
+
+        val compatibility = DriveRulePolicy(engine, inputs) { ActionClass.SEND }
+        assertEquals(StepPermission.Block, compatibility.evaluate(context))
+        assertTrue(evaluated.isEmpty())
+
+        val defaultOff = DriveRulePolicy(engine, inputs, approvalMetadata = { metadata }) { ActionClass.SEND }
+        assertEquals(StepPermission.Block, defaultOff.evaluate(context))
+        assertTrue(evaluated.isEmpty())
+
+        val enabled = DriveRulePolicy(engine, inputs, approvalMetadata = { metadata }, passkeyEnabled = true) { ActionClass.SEND }
+        val approval = enabled.evaluate(context) as StepPermission.Passkey
+        assertEquals(ActionClass.SEND, approval.requirement.action)
+        assertEquals(approval.summary.digest, approval.requirement.stepSummaryDigest)
         assertEquals(listOf(ActionClass.SEND), evaluated)
     }
 

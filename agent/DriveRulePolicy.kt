@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.agent
 
+import org.lemma.browser.agent.approval.ApprovalDetails
+import org.lemma.browser.agent.approval.ApprovalSummary
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Decision
 import org.lemma.browser.rules.Origin
@@ -10,7 +12,6 @@ import org.lemma.browser.rules.RuleRequest
 import org.lemma.browser.rules.ScopedRule
 import org.lemma.browser.rules.SignedRelaxation
 import org.lemma.browser.securefill.SecureFill
-import java.net.URI
 import java.util.Locale
 
 data class DriveRuleInputs(
@@ -21,6 +22,9 @@ data class DriveRuleInputs(
     val approvedInSetup: Boolean = false,
 )
 
+/** Public review details and the exact planned transport, from the host's trusted step data. */
+class DriveApprovalMetadata(val details: ApprovalDetails, val request: ApprovalRequest)
+
 /** In-process capability that policy decorators may forward or deny. It never permits an ordinary step. */
 internal class SecureFillPermission(val policy: DriveRulePolicy, val readPermission: StepPermission? = null) : StepPermission
 
@@ -29,6 +33,8 @@ class DriveRulePolicy private constructor(
     private val engine: RuleEngine,
     private val inputs: (Origin, ActionClass) -> DriveRuleInputs?,
     private val expectedScriptWrite: (StepContext) -> RequestEndpoint?,
+    private val approvalMetadata: ((StepContext) -> DriveApprovalMetadata?)?,
+    private val passkeyEnabled: Boolean,
     private val classifyTarget: (StepTarget) -> ActionClass?,
     internal val secureFill: SecureFill?,
 ) : DrivePolicy {
@@ -36,12 +42,21 @@ class DriveRulePolicy private constructor(
         engine: RuleEngine,
         inputs: (Origin, ActionClass) -> DriveRuleInputs?,
         expectedScriptWrite: (StepContext) -> RequestEndpoint? = { null },
+        approvalMetadata: ((StepContext) -> DriveApprovalMetadata?)?,
+        passkeyEnabled: Boolean = false,
         classifyTarget: (StepTarget) -> ActionClass?,
-    ) : this(engine, inputs, expectedScriptWrite, classifyTarget, null)
+    ) : this(engine, inputs, expectedScriptWrite, approvalMetadata, passkeyEnabled, classifyTarget, null)
+
+    constructor(
+        engine: RuleEngine,
+        inputs: (Origin, ActionClass) -> DriveRuleInputs?,
+        expectedScriptWrite: (StepContext) -> RequestEndpoint? = { null },
+        classifyTarget: (StepTarget) -> ActionClass?,
+    ) : this(engine, inputs, expectedScriptWrite, null, false, classifyTarget, null)
 
     /** The Drive host installs its trusted ports before constructing the seat. */
     fun withSecureFill(fill: SecureFill): DriveRulePolicy =
-        DriveRulePolicy(engine, inputs, expectedScriptWrite, classifyTarget, fill)
+        DriveRulePolicy(engine, inputs, expectedScriptWrite, approvalMetadata, passkeyEnabled, classifyTarget, fill)
 
     internal data class SecureRule(val request: RuleRequest, val requirement: PasskeyRequirement)
 
@@ -51,8 +66,8 @@ class DriveRulePolicy private constructor(
             context.destination != null || context.target.type.isBlank() || context.target.role.isBlank() ||
             !context.target.previewComplete
         ) return null
-        val origin = canonicalOrigin(context.page) ?: return null
-        if (context.target.destination?.let { canonicalOrigin(it) != origin } == true ||
+        val origin = context.page.httpsDriveOrigin() ?: return null
+        if (context.target.destination?.let { it.httpsDriveOrigin() != origin } == true ||
             context.target.formMethod != null &&
                 (context.target.formMethod !in setOf("get", "post") || context.target.destination == null)
         ) return null
@@ -101,7 +116,9 @@ class DriveRulePolicy private constructor(
             }
             else -> ActionClass.NAVIGATE
         }
-        if (action in setOf(ActionClass.ORDER, ActionClass.PAYMENT, ActionClass.SENSITIVE_INPUT, ActionClass.SIGN_IN)) {
+        val manualOrder = action == ActionClass.ORDER &&
+            (!passkeyEnabled || approvalMetadata == null || context.step !is DriveStep.Click)
+        if (manualOrder || action in setOf(ActionClass.PAYMENT, ActionClass.SENSITIVE_INPUT, ActionClass.SIGN_IN)) {
             return StepPermission.YourTurn(
                 when (action) {
                     ActionClass.ORDER -> "Place the order yourself"
@@ -112,12 +129,13 @@ class DriveRulePolicy private constructor(
                 "Claude is paused while you finish this step.",
             )
         }
-        val source = canonicalOrigin(context.page) ?: return StepPermission.Block
+        val source = context.page.httpsDriveOrigin() ?: return StepPermission.Block
+        if (action.requiresPasskey) return if (passkeyEnabled) evaluatePasskey(context, source, action) else StepPermission.Block
         val awaitRequest = action == ActionClass.FORM_SUBMIT
         val expected = if (awaitRequest && target?.formMethod == null) {
             expectedScriptWrite(context) ?: return StepPermission.Block
         } else null
-        val destination = (expected?.uri ?: context.destination)?.let { canonicalOrigin(it) ?: return StepPermission.Block }
+        val destination = (expected?.uri ?: context.destination)?.let { it.httpsDriveOrigin() ?: return StepPermission.Block }
         val permissions = listOfNotNull(source, destination).distinct().associateWith { evaluateOrigin(it, action) }
         if (permissions.values.any { it == StepPermission.Block }) return StepPermission.Block
         val asks = permissions.mapNotNull { (origin, permission) ->
@@ -129,9 +147,69 @@ class DriveRulePolicy private constructor(
             asks.map { it.first.value }, awaitRequest, expected)
     }
 
+    private fun evaluatePasskey(context: StepContext, source: Origin, action: ActionClass): StepPermission {
+        val sourceRules = rulesFor(source, action) ?: return StepPermission.Block
+        val click = context.step as? DriveStep.Click ?: return StepPermission.Block
+        val target = context.target ?: return StepPermission.Block
+        val stepId = context.approvalStepId ?: return StepPermission.Block
+        val binder = context.approvalRequestBinder ?: return StepPermission.Block
+        val visibleSource = context.page.screenedDriveOrigin() ?: return StepPermission.Block
+        if (target.sensitive || !target.previewComplete || target.ref != click.target ||
+            context.displaySourceOrigin != visibleSource
+        ) return StepPermission.Block
+
+        val metadata = approvalMetadata?.invoke(context) ?: return StepPermission.Block
+        if (metadata.details.action != action || metadata.details is ApprovalDetails.Code ||
+            metadata.details == ApprovalDetails.Password
+        ) return StepPermission.Block
+        val planned = metadata.request
+        val destination = planned.destination.httpsDriveOrigin() ?: return StepPermission.Block
+        if (planned.destination.screenedDriveOrigin() == null) return StepPermission.Block
+        if (destination != source && (context.displayDestinationOrigin != destination.value ||
+                target.displayAddress?.httpsDriveOrigin() != destination)
+        ) return StepPermission.Block
+        val commitment = planned.commit(binder, nativeForm = target.formMethod != null) ?: return StepPermission.Block
+        if (context.requestCommitment != null && context.requestCommitment != commitment) return StepPermission.Block
+        val expected = if (target.formMethod != null) {
+            if (!matchesFormRequest(context, target.formMethod, planned)) return StepPermission.Block
+            null
+        } else {
+            if (planned.method == "GET") return StepPermission.Block
+            val endpoint = RequestEndpoint(planned.method, planned.destination)
+            val expectedScript = expectedScriptWrite(context)
+            if (expectedScript != null && expectedScript != endpoint ||
+                context.destination?.toASCIIString()?.let { it != planned.destination.toASCIIString() } == true
+            ) return StepPermission.Block
+            endpoint
+        }
+        val summary = try {
+            ApprovalSummary(sourceRules.request.sessionId, stepId, context.tabId, source, click.target,
+                metadata.details, commitment)
+        } catch (_: IllegalArgumentException) {
+            return StepPermission.Block
+        }
+        val bytes = summary.bytes()
+        val requirement = engine.evaluateStep(sourceRules.request, bytes, sourceRules.site, sourceRules.session,
+            sourceRules.relaxation).passkey ?: return StepPermission.Block
+        if (destination != source) {
+            val destRules = rulesFor(destination, action) ?: return StepPermission.Block
+            if (destRules.request.copy(origin = source) != sourceRules.request ||
+                engine.evaluateStep(destRules.request, bytes, destRules.site, destRules.session, destRules.relaxation).passkey == null
+            ) return StepPermission.Block
+        }
+        return StepPermission.Passkey(summary, requirement, expected)
+    }
+
+    private fun matchesFormRequest(context: StepContext, method: String, request: ApprovalRequest): Boolean {
+        val expected = context.destination ?: return false
+        val live = request.destination
+        return request.method == method.uppercase(Locale.ROOT) && expected.httpsDriveOrigin() == live.httpsDriveOrigin() &&
+            expected.rawPath.ifEmpty { "/" } == live.rawPath.ifEmpty { "/" } &&
+            (request.method == "GET" || expected.rawQuery == live.rawQuery)
+    }
+
     private fun evaluateOrigin(origin: Origin, action: ActionClass): StepPermission {
-        val rules = inputs(origin, action) ?: return StepPermission.Block
-        if (rules.request.origin != origin || rules.request.action != action) return StepPermission.Block
+        val rules = rulesFor(origin, action) ?: return StepPermission.Block
         return when (engine.evaluate(rules.request, rules.site, rules.session, rules.relaxation)) {
             Decision.BLOCKED, Decision.PASSKEY -> StepPermission.Block
             Decision.ASK_EVERY_TIME -> StepPermission.Ask()
@@ -141,9 +219,6 @@ class DriveRulePolicy private constructor(
         }
     }
 
-    private fun canonicalOrigin(uri: URI): Origin? {
-        if (!uri.isWebUri() || uri.scheme != "https") return null
-        val port = if (uri.port == -1 || uri.port == 443) "" else ":${uri.port}"
-        return Origin.parse("https://${uri.host.lowercase(Locale.ROOT)}$port")
-    }
+    private fun rulesFor(origin: Origin, action: ActionClass): DriveRuleInputs? =
+        inputs(origin, action)?.takeIf { it.request.origin == origin && it.request.action == action }
 }

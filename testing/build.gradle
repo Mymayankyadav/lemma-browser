@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+import groovy.json.JsonSlurper
 import java.time.Duration
 
 plugins {
@@ -35,7 +36,7 @@ sourceSets {
             rootProject.file('secure-fill/src/main/kotlin'),
             'src/test/classify/kotlin', 'src/test/collect/kotlin', 'src/test/watch/kotlin')
         kotlin.include 'DriveStep.kt', 'DriveRulePolicy.kt', 'RequestApprovalLease.kt', 'OwnedWriteFence.kt', 'StepRunner.kt',
-            'SecureFill.kt', 'SecureFillRun.kt',
+            'SecureFill.kt', 'SecureFillRun.kt', 'approval/**',
             'classify/ClassifiedDrivePolicy.kt', 'classify/ClassifiedStepRunner.kt', 'classify/DriveClassifier.kt',
             'classify/ReviewReferences.kt',
             'collect/CollectionDraft.kt', 'collect/Collector.kt', 'watch/WatchAccess.kt', 'watch/WatchDispatch.kt',
@@ -47,9 +48,12 @@ sourceSets {
         kotlin.srcDirs(rootProject.file('agent'), 'src/test/payment/kotlin')
         kotlin.include('DriveStep.kt', 'StepRunner.kt', 'RequestApprovalLease.kt', 'payment/PaymentHandover.kt',
             'payment/PaymentProvenance.kt', 'payment/PendingGatewayNotices.kt',
-            '**/PaymentLinksCheck.kt')
+            'approval/**', '**/PaymentLinksCheck.kt')
     }
 }
+
+// These shared runner sources use the rule types already present in the host-test classpath.
+configurations.paymentTestImplementation.extendsFrom(configurations.recipeTestImplementation)
 
 dependencies {
     recipeTestImplementation project(':rules')
@@ -126,6 +130,30 @@ def paymentLinksTest = tasks.register('paymentLinksTest', JavaExec) {
     classpath = sourceSets.paymentTest.runtimeClasspath
     mainClass.set('org.lemma.browser.agent.payment.PaymentLinksCheck')
     timeout.set(Duration.ofSeconds(20))
+}
+
+def pageMapManifest = rootProject.layout.projectDirectory.file('guard-extension/pagemap/lemma-page-map/manifest.json')
+def bundledPageMap = project(':browser-core').layout.buildDirectory.dir('generated/b23/assets/lemma-page-map')
+def secureFillPageMapAssetsTest = tasks.register('secureFillPageMapAssetsTest') {
+    group = 'verification'
+    description = 'Checks version inheritance and the secure-fill scripts in the generated page-map assets.'
+    dependsOn ':browser-core:secureFillPageMapAssets'
+    inputs.file(pageMapManifest)
+    inputs.dir(bundledPageMap)
+    doLast {
+        def output = bundledPageMap.get()
+        def base = new JsonSlurper().parse(pageMapManifest.asFile)
+        def bundled = new JsonSlurper().parse(output.file('manifest.json').asFile)
+        assert bundled.version == base.version
+
+        def scripts = bundled.content_scripts.find { !it.all_frames }.js
+        def additions = ['fill-fields.js', 'secure-input.js']
+        assert additions.every { scripts.count(it) == 1 && output.file(it).asFile.isFile() }
+        assert scripts.indexOf('fill-fields.js') == scripts.indexOf('privacy.js') + 1
+        assert scripts.indexOf('secure-input.js') + 1 == scripts.indexOf('bridge.js')
+        scripts.removeAll(additions)
+        assert bundled == base
+    }
 }
 
 def lookupGuardTest = tasks.register('lookupGuardTest', Exec) {
@@ -226,7 +254,8 @@ def collectorCheck = tasks.register('collectorCheck', JavaExec) {
 
 tasks.named('check') {
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
-        recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, classifierTrapsTest, classifierSafetyTest)
+        recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, secureFillPageMapAssetsTest,
+        classifierTrapsTest, classifierSafetyTest)
     dependsOn(watchViewTest, watchAccessTest, collectorCheck)
 }
 

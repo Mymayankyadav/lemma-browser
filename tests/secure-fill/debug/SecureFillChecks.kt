@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.securefill
 
+import org.lemma.browser.agent.ApprovalRequest
+import org.lemma.browser.agent.DriveApprovalMetadata
 import org.lemma.browser.agent.DriveAuditEvent
 import org.lemma.browser.agent.DriveBrowser
 import org.lemma.browser.agent.DriveMode
@@ -13,6 +15,9 @@ import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.GuardLease
 import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.PreparedBrowserStep
+import org.lemma.browser.agent.PreviewValueType
+import org.lemma.browser.agent.RequestField
+import org.lemma.browser.agent.SecureFillPermission
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepPermission
@@ -20,6 +25,8 @@ import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.TargetRect
+import org.lemma.browser.agent.approval.ApprovalDetails
+import org.lemma.browser.agent.approval.ApprovalRequestCommitment
 import org.lemma.browser.agent.driveLifecycleReason
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Origin
@@ -402,6 +409,53 @@ object SecureFillChecks {
         changed.signChoice.complete(changed.sign())
         outcome(pending, StepOutcome.DECLINED)
         check(changed.nativeDeliveries == 0)
+    }
+
+    fun passkeyPolicyCompositionChecks() {
+        val request = ApprovalRequest("POST", page.resolve("/order"),
+            listOf(RequestField("quantity", "1", PreviewValueType.JSON_NUMBER)))
+        val details = ApprovalDetails.Order(listOf("1 × Fixture book"), "INR 40.00", "UPI", "Pickup")
+        val button = StepTarget(field, "button", "Order", "button", false, null, null, emptyList(),
+            true, TargetRect(0f, 0f, 20f, 20f), displaySourceOrigin = origin.value)
+        val order = StepContext(DriveStep.Click(field), "t1", page, target = button, approvalStepId = "step-1",
+            approvalRequestBinder = ApprovalRequestCommitment.Binder())
+        val read = StepContext(DriveStep.ReadMap, "t1", page)
+        val fill = StepContext(DriveStep.SecureFill(field, FillKind.CODE), "t1", page,
+            target = button.copy(role = "textbox", name = "OTP", type = "text", sensitive = true))
+        val engine = RuleEngine(defaults, passkeyEnabled = true)
+        val inputs = { source: Origin, action: ActionClass ->
+            DriveRuleInputs(RuleRequest("owner", "phone", "session", defaults.revision, source, action, Preset.STANDARD),
+                approvedInSetup = true)
+        }
+        val metadata = { _: StepContext -> DriveApprovalMetadata(details, request) }
+        val classify = { target: StepTarget -> if (target.sensitive) ActionClass.SENSITIVE_INPUT else ActionClass.ORDER }
+        val host = SecureFill(
+            { _, _ -> error("Policy evaluation must not read SMS") },
+            { _, _, _ -> error("Policy evaluation must not open Autofill") },
+            { _, _ -> error("Policy evaluation must not show a sheet") },
+            { _, _ -> error("Policy evaluation must not sign") },
+            { _, _, _, _ -> error("Policy evaluation must not verify a signature") },
+        )
+
+        val enabled = DriveRulePolicy(engine, inputs, approvalMetadata = metadata,
+            passkeyEnabled = true, classifyTarget = classify)
+        val baseline = enabled.evaluate(order) as StepPermission.Passkey
+        val composed = enabled.withSecureFill(host)
+        val after = composed.evaluate(order) as StepPermission.Passkey
+        check(after.summary.digest == baseline.summary.digest && after.requirement == baseline.requirement &&
+            after.expectedWrite == baseline.expectedWrite)
+
+        val defaultOff = DriveRulePolicy(engine, inputs, approvalMetadata = metadata, classifyTarget = classify)
+        val manual = defaultOff.evaluate(order) as StepPermission.YourTurn
+        check(defaultOff.withSecureFill(host).evaluate(order) == manual)
+
+        check(enabled.evaluate(read) == StepPermission.Allow && enabled.evaluate(fill) == StepPermission.Block)
+        val readPermission = composed.evaluate(read) as SecureFillPermission
+        val fillPermission = composed.evaluate(fill) as SecureFillPermission
+        check(readPermission.policy === composed && readPermission.readPermission == StepPermission.Allow)
+        check(fillPermission.policy === composed && fillPermission.readPermission == null)
+        check(composed.secureRule(fill, "fixture code review".encodeToByteArray())?.requirement?.action ==
+            ActionClass.SECRET_FILL_CODE)
     }
 
     fun paymentFocusRevocationChecks() {

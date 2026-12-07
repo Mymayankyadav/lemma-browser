@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.agent
 
+import org.lemma.browser.agent.approval.ApprovalAuthority
+import org.lemma.browser.agent.approval.ApprovalDetails
+import org.lemma.browser.agent.approval.ApprovalRequestCommitment
+import org.lemma.browser.agent.approval.PasskeyPrompt
+import org.lemma.browser.agent.approval.PasskeyReply
+import org.lemma.browser.agent.approval.SignedApproval
+import org.lemma.browser.agent.approval.VerifiedApprovalProof
 import org.lemma.browser.securefill.PreparedSecureFill
 import org.lemma.browser.securefill.SecureFillRun
 import java.net.URI
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 import java.util.concurrent.CompletionStage
@@ -17,7 +25,18 @@ class StepRunner(
     private val scheduler: DriveScheduler,
     private val onState: (DriveState) -> Unit = {},
     private val onBlocked: (StepKind) -> Unit = {},
+    private val approvalAuthority: ApprovalAuthority?,
 ) {
+    constructor(
+        browser: DriveBrowser,
+        policy: DrivePolicy,
+        guard: DriveGuard,
+        audit: DriveAudit,
+        scheduler: DriveScheduler,
+        onState: (DriveState) -> Unit = {},
+        onBlocked: (StepKind) -> Unit = {},
+    ) : this(browser, policy, guard, audit, scheduler, onState, onBlocked, null)
+
     companion object {
         const val MAX_TABS = 8
         const val MAX_BATCH = 5
@@ -27,6 +46,19 @@ class StepRunner(
         private const val STEP_TIMEOUT_MS = 15_000L
         private val SENSITIVE_HANDOFF =
             StepPermission.YourTurn("Enter sensitive information yourself", "Sensitive information stays in the browser.")
+        private val PASSKEY_HANDOFF =
+            StepPermission.YourTurn("Finish this step yourself", "Claude is paused while you finish this step.")
+    }
+
+    private class ApprovalBinding {
+        val stepId = UUID.randomUUID().toString()
+        val binder = ApprovalRequestCommitment.Binder()
+    }
+
+    private class PasskeyAttempt(val offered: StepPermission.Passkey, val prompt: PasskeyPrompt) {
+        var signed: SignedApproval? = null
+        var started = false
+        var proof: ApprovalAuthority.DispatchProof? = null
     }
 
     private class Batch(val steps: List<DriveStep>) {
@@ -37,6 +69,9 @@ class StepRunner(
         var guard: GuardLease? = null
         var deadline: AutoCloseable? = null
         var offered: StepPermission.Ask? = null
+        var approvalBinding: ApprovalBinding? = null
+        var passkey: PasskeyAttempt? = null
+        var auditApproval: VerifiedApprovalProof? = null
         var approvalRefresh = 0L
         var heldRequest: HeldRequest? = null
         var reviewedRequest: StepContext? = null
@@ -161,9 +196,9 @@ class StepRunner(
             throw failure
         }
         if (active !== batch || batch.prepared !== prepared) return false
-        val current = permission(prepared.context)
+        val current = permission(prepared.context, batch)
         if (current !is StepPermission.Ask || current != batch.offered ||
-            reviewed != null && permission(reviewed) != current
+            reviewed != null && permission(reviewed, batch) != current
         ) {
             finish(batch, StepOutcome.BLOCKED)
         } else if (held != null) {
@@ -174,6 +209,17 @@ class StepRunner(
             execute(batch, current, remember = remember)
         }
         return true
+    }
+
+    /** The native signing window can outlast its result. Resume only once the seat has focus again. */
+    fun onBrowserAvailable() {
+        val batch = active ?: return
+        val prepared = batch.prepared ?: return
+        val attempt = batch.passkey ?: return
+        if (attempt.signed == null || attempt.started || !canReviewPasskey(batch, prepared, attempt)) return
+        attempt.started = true
+        attempt.prompt.finishSigning()
+        execute(batch, attempt.offered)
     }
 
     /** Revalidate the displayed approval before native chrome rebuilds its contents. */
@@ -201,8 +247,8 @@ class StepRunner(
             val offered = batch.offered
             val reviewed = batch.reviewedRequest
             val approved = safe && browser.isAvailable() && offered != null &&
-                scheduler.nowMillis() < expiresAt && permission(prepared.context) == offered &&
-                (reviewed == null || permission(reviewed) == offered)
+                scheduler.nowMillis() < expiresAt && permission(prepared.context, batch) == offered &&
+                (reviewed == null || permission(reviewed, batch) == offered)
             try {
                 if (!approved) expire(batch, approval)
             } finally {
@@ -264,9 +310,11 @@ class StepRunner(
                     finish(batch, StepOutcome.BLOCKED)
                 } else {
                     batch.prepared = prepared
-                    when (val permission = permission(prepared.context)) {
+                    batch.approvalBinding = approvalAuthority?.let { ApprovalBinding() }
+                    when (val permission = permission(prepared.context, batch)) {
                         StepPermission.Allow, is StepPermission.AllowRequest -> execute(batch, permission)
                         StepPermission.Block, is SecureFillPermission -> finish(batch, StepOutcome.BLOCKED)
+                        is StepPermission.Passkey -> askPasskey(batch, prepared, permission)
                         is StepPermission.Ask -> {
                             if (prepared.context.target?.formMethod != null || permission.awaitRequest ||
                                 permission.sessionKey in sessionApprovals
@@ -332,13 +380,17 @@ class StepRunner(
         else -> true
     }
 
-    private fun permission(context: StepContext): StepPermission {
+    private fun permission(context: StepContext, batch: Batch? = null): StepPermission {
         val typed = context.step as? DriveStep.Type
         if (context.target?.sensitive == true || typed?.text?.containsCardNumber() == true) {
             return SENSITIVE_HANDOFF
         }
         return try {
-            when (val decision = policy.evaluate(context)) {
+            val binding = batch?.approvalBinding
+            val bound = if (binding == null) context else context.copy(
+                approvalStepId = binding.stepId, approvalRequestBinder = binding.binder,
+            )
+            when (val decision = policy.evaluate(bound)) {
                 is SecureFillPermission -> {
                     val read = decision.readPermission?.takeIf { context.step == DriveStep.ReadMap } ?: StepPermission.Block
                     if (read == StepPermission.Allow || read is StepPermission.Ask && read.sessionKey in sessionApprovals) {
@@ -346,10 +398,26 @@ class StepRunner(
                     }
                     read
                 }
-                else -> decision
+                else -> decision.takeIf { hasExactGetPlan(context, it) } ?: StepPermission.Block
             }
         } catch (_: RuntimeException) {
             StepPermission.Block
+        }
+    }
+
+    private fun StepPermission.requestEndpoint(): RequestEndpoint? = when (this) {
+        is StepPermission.AllowRequest -> expectedWrite
+        is StepPermission.Ask -> expectedWrite
+        is StepPermission.Passkey -> expectedWrite
+        else -> null
+    }
+
+    private fun hasExactGetPlan(context: StepContext, permission: StepPermission): Boolean {
+        val endpoint = permission.requestEndpoint()?.takeIf { it.method == "GET" } ?: return true
+        return endpoint.matchesGetLink(context) && when (permission) {
+            is StepPermission.AllowRequest -> true
+            is StepPermission.Ask -> permission.awaitRequest && !permission.captureLiveWrite
+            else -> false
         }
     }
 
@@ -359,6 +427,104 @@ class StepRunner(
         null
     }
 
+    private fun boundPasskey(
+        batch: Batch,
+        context: StepContext,
+        permission: StepPermission.Passkey,
+    ): Boolean {
+        if (active !== batch) return false
+        val click = context.step as? DriveStep.Click ?: return false
+        val target = context.target ?: return false
+        val summary = permission.summary
+        val requiresRequest = target.formMethod != null || permission.expectedWrite != null
+        val destination = (permission.expectedWrite?.uri ?: context.destination)?.httpsDriveOrigin()
+        return click === batch.step && target.ref == click.target && target.previewComplete &&
+            summary.details !is ApprovalDetails.Code && summary.details !== ApprovalDetails.Password &&
+            summary.stepId == batch.approvalBinding?.stepId && summary.tabId == context.tabId &&
+            summary.element == target.ref && summary.origin == context.page.httpsDriveOrigin() &&
+            context.displaySourceOrigin != null && context.displaySourceOrigin == context.page.screenedDriveOrigin() &&
+            summary.matches(permission.requirement) && requiresRequest == (summary.requestCommitment != null) &&
+            (!requiresRequest || summary.requestOrigin != null && summary.requestOrigin == destination) &&
+            (summary.requestOrigin == null || summary.requestOrigin == summary.origin ||
+                context.displayDestinationOrigin == summary.requestOrigin?.value &&
+                target.displayAddress?.httpsDriveOrigin() == summary.requestOrigin) &&
+            (context.requestCommitment == null || context.requestCommitment.requestOrigin == summary.requestOrigin) &&
+            (context.requestCommitment == null || context.requestCommitment.hex == summary.requestCommitment?.hex)
+    }
+
+    private fun currentPasskey(
+        batch: Batch,
+        context: StepContext,
+        offered: StepPermission.Passkey,
+    ): StepPermission.Passkey? {
+        val current = permission(context, batch) as? StepPermission.Passkey ?: return null
+        return current.takeIf {
+            current.requirement == offered.requirement && current.expectedWrite == offered.expectedWrite &&
+                boundPasskey(batch, context, current)
+        }
+    }
+
+    private fun askPasskey(batch: Batch, prepared: PreparedBrowserStep, offered: StepPermission.Passkey) {
+        val authority = approvalAuthority
+        if (authority == null || !boundPasskey(batch, prepared.context, offered)) {
+            finish(batch, StepOutcome.BLOCKED)
+            return
+        }
+        try {
+            prepared.screenPresentation().deliver { safe, error ->
+                if (active !== batch || batch.prepared !== prepared) return@deliver
+                val current = currentPasskey(batch, prepared.context, offered)
+                if (safe != true || error != null || current == null || !canRun(batch) || batch.prepared !== prepared) {
+                    finish(batch, StepOutcome.BLOCKED)
+                    return@deliver
+                }
+                val prompt = PasskeyPrompt.open(current.summary, current.requirement, authority, scheduler,
+                    canStartSigning = {
+                        val review = batch.passkey
+                        review != null && review.offered === current && canReviewPasskey(batch, prepared, review)
+                    })
+                if (prompt == null) finish(batch, StepOutcome.BLOCKED)
+                else presentPasskey(batch, prepared, PasskeyAttempt(current, prompt))
+            }
+        } catch (_: RuntimeException) {
+            finish(batch, StepOutcome.BLOCKED)
+        }
+    }
+
+    private fun presentPasskey(batch: Batch, prepared: PreparedBrowserStep, attempt: PasskeyAttempt) {
+        batch.deadline?.close()
+        batch.deadline = null
+        batch.passkey = attempt
+        val prompt = attempt.prompt
+        prompt.result.deliver { reply, error ->
+            if (!ownsPasskeyReview(batch, prepared, attempt)) return@deliver
+            when {
+                error != null -> finish(batch, StepOutcome.BLOCKED)
+                reply is PasskeyReply.Signed -> {
+                    attempt.signed = reply.approval
+                    onBrowserAvailable()
+                }
+                reply == PasskeyReply.YourTurn -> handOff(prepared.context, PASSKEY_HANDOFF)
+                else -> finish(batch, StepOutcome.BLOCKED)
+            }
+        }
+        prompt.retirement.deliver { _, _ ->
+            if (ownsPasskeyReview(batch, prepared, attempt)) finish(batch, StepOutcome.BLOCKED)
+        }
+        try {
+            publish(DriveState(DriveMode.WAITING_FOR_YOU, passkeyApproval = prompt))
+        } catch (_: RuntimeException) {
+            finish(batch, StepOutcome.BLOCKED)
+        }
+    }
+
+    private fun ownsPasskeyReview(batch: Batch, prepared: PreparedBrowserStep, attempt: PasskeyAttempt): Boolean =
+        active === batch && batch.prepared === prepared && batch.passkey === attempt &&
+            state.mode == DriveMode.WAITING_FOR_YOU && state.passkeyApproval === attempt.prompt
+
+    private fun canReviewPasskey(batch: Batch, prepared: PreparedBrowserStep, attempt: PasskeyAttempt): Boolean =
+        ownsPasskeyReview(batch, prepared, attempt) && browser.isAvailable() && ownsPasskeyReview(batch, prepared, attempt)
+
     private fun askPrepared(batch: Batch, prepared: PreparedBrowserStep, offered: StepPermission.Ask) {
         if (prepared.context.target == null) {
             ask(batch, prepared.context, offered)
@@ -367,7 +533,7 @@ class StepRunner(
         try {
             prepared.screenPresentation().deliver { safe, error ->
                 if (active !== batch || batch.prepared !== prepared) return@deliver
-                if (safe == true && error == null && canRun(batch) && permission(prepared.context) == offered) {
+                if (safe == true && error == null && canRun(batch) && permission(prepared.context, batch) == offered) {
                     ask(batch, prepared.context, offered)
                 } else finish(batch, StepOutcome.BLOCKED)
             }
@@ -419,16 +585,18 @@ class StepRunner(
 
     private fun execute(batch: Batch, approved: StepPermission, remember: Boolean = false) {
         val prepared = batch.prepared ?: return
+        val passkey = batch.passkey.takeIf { approved is StepPermission.Passkey }
         val form = prepared.context.target?.formMethod != null
-        val expected = when (approved) {
-            is StepPermission.AllowRequest -> approved.expectedWrite
-            is StepPermission.Ask -> approved.expectedWrite
-            else -> null
-        }
+        val expected = approved.requestEndpoint()
         val liveCapture = (approved as? StepPermission.Ask)?.takeIf { it.captureLiveWrite }
-        val requiresRequest = form || approved is StepPermission.AllowRequest || approved is StepPermission.Ask && approved.awaitRequest
+        val requiresRequest = form || approved is StepPermission.AllowRequest ||
+            approved is StepPermission.Ask && approved.awaitRequest || passkey != null && expected != null
         batch.requiresHeldSource = requiresRequest
-        fun authorized() = canRun(batch) && batch.prepared === prepared && permission(prepared.context) == approved
+        fun authorized(): Boolean {
+            if (passkey != null) return passkeyAuthorized(batch, prepared, passkey)
+            return approved !is StepPermission.Passkey && canRun(batch) && batch.prepared === prepared &&
+                permission(prepared.context, batch) == approved
+        }
         if (!authorized()) {
             finish(batch, StepOutcome.BLOCKED)
             return
@@ -445,7 +613,9 @@ class StepRunner(
             guard.arm(prepared.context).deliver arm@{ lease, error ->
                 if (!authorized()) {
                     lease?.cancel()
-                    if (active === batch && batch.prepared === prepared) finish(batch, StepOutcome.PAUSED)
+                    if (active === batch && batch.prepared === prepared) {
+                        finish(batch, if (passkey == null) StepOutcome.PAUSED else StepOutcome.BLOCKED)
+                    }
                     return@arm
                 }
                 if (error != null || lease == null) {
@@ -462,19 +632,54 @@ class StepRunner(
                     val binding = if (liveCapture != null) browser.holdLiveWrite(prepared, lease, redirect)
                         else browser.holdRequest(prepared, lease, expected, redirect)
                     binding.deliver binding@{ heldLease, bindingError ->
-                        if (!authorized() || bindingError != null || heldLease == null || !heldLease.begin(prepared.context)) {
+                        val binder = batch.approvalBinding?.binder.takeIf { passkey != null }
+                        if (!authorized() || bindingError != null || heldLease == null ||
+                            passkey != null && binder == null || !heldLease.begin(prepared.context, binder)
+                        ) {
                             if (heldLease !== lease) runCatching { heldLease?.cancel() }
                             if (active === batch && batch.prepared === prepared) finish(batch, StepOutcome.BLOCKED)
                             return@binding
                         }
                         batch.guard = heldLease
-                        presentAndDispatch(batch, prepared, approved, remember, heldLease, heldLease, ::authorized)
+                        presentAndDispatch(batch, prepared, approved, remember, heldLease, heldLease, passkey, ::authorized)
                     }
-                } else presentAndDispatch(batch, prepared, approved, remember, lease, null, ::authorized)
+                } else presentAndDispatch(batch, prepared, approved, remember, lease, null, passkey, ::authorized)
             }
         } catch (_: RuntimeException) {
             finish(batch, StepOutcome.FAILED)
         }
+    }
+
+    private fun passkeyAuthorized(batch: Batch, prepared: PreparedBrowserStep, attempt: PasskeyAttempt): Boolean {
+        val proof = attempt.proof
+        fun ownsBoundary(): Boolean = if (proof == null) canReviewPasskey(batch, prepared, attempt)
+            else ownsPasskeyDispatch(batch, prepared, attempt)
+        if (!ownsBoundary()) return false
+        val current = currentPasskey(batch, prepared.context, attempt.offered) ?: return false
+        val verified = proof == null || proof.isCurrent(current.summary) {
+            currentPasskey(batch, prepared.context, attempt.offered)?.requirement?.takeIf { ownsBoundary() }
+        }
+        return verified && ownsBoundary()
+    }
+
+    private fun ownsPasskeyDispatch(batch: Batch, prepared: PreparedBrowserStep, attempt: PasskeyAttempt): Boolean =
+        canRun(batch) && active === batch && batch.prepared === prepared && batch.passkey === attempt &&
+            state.mode == DriveMode.DRIVING
+
+    private fun verifyForDispatch(batch: Batch, prepared: PreparedBrowserStep, attempt: PasskeyAttempt): Boolean {
+        val approval = attempt.signed ?: return false
+        val current = currentPasskey(batch, prepared.context, attempt.offered) ?: return false
+        if (!canReviewPasskey(batch, prepared, attempt)) return false
+        val proof = approvalAuthority?.verifyForDispatch(approval, current.summary) {
+            currentPasskey(batch, prepared.context, attempt.offered)?.requirement
+                ?.takeIf { canReviewPasskey(batch, prepared, attempt) }
+        } ?: return false
+        if (!canReviewPasskey(batch, prepared, attempt)) {
+            proof.discard()
+            return false
+        }
+        attempt.proof = proof
+        return true
     }
 
     private fun presentAndDispatch(
@@ -484,17 +689,29 @@ class StepRunner(
         remember: Boolean,
         lease: GuardLease,
         request: RequestApprovalLease?,
+        passkey: PasskeyAttempt?,
         authorized: () -> Boolean,
     ) {
         fun proceed(target: StepTarget?) {
-            if (!authorized()) {
+            if (!authorized() || target == null && approved.requestEndpoint()?.method == "GET") {
                 if (batch.prepared === prepared) finish(batch, StepOutcome.BLOCKED)
                 return
             }
             try {
-                if (target != null) publish(state.copy(activeTarget = target.forDisplay()))
-                if (authorized()) dispatchPrepared(batch, prepared, approved, remember, lease, request, authorized)
-                else if (batch.prepared === prepared) finish(batch, StepOutcome.BLOCKED)
+                if (passkey != null) {
+                    if (target == null || !verifyForDispatch(batch, prepared, passkey)) {
+                        finish(batch, StepOutcome.BLOCKED)
+                        return
+                    }
+                    publish(DriveState(DriveMode.DRIVING, activeTarget = target.forDisplay()))
+                    passkey.prompt.cancel()
+                } else if (target != null) publish(state.copy(activeTarget = target.forDisplay()))
+                if (!authorized()) {
+                    if (batch.prepared === prepared) finish(batch, StepOutcome.BLOCKED)
+                    return
+                }
+                batch.auditApproval = passkey?.signed?.let(::VerifiedApprovalProof)
+                dispatchPrepared(batch, prepared, approved, remember, lease, request, authorized)
             } catch (_: RuntimeException) {
                 finish(batch, StepOutcome.FAILED)
             }
@@ -573,21 +790,23 @@ class StepRunner(
                 finish(batch, StepOutcome.BLOCKED)
                 return@deliver
             }
-            val sourceOrigin = heldSourceOrigin(prepared, held.sourceVisible)
-            val displayAddress = heldDisplayAddress(prepared.context, held.displayAddress, sourceOrigin)
-                ?: lease.screenedPendingGetAddress(held)
-            val captured = prepared.context.copy(destination = held.destination, displaySourceOrigin = sourceOrigin,
-                displayDestinationOrigin = displayAddress?.screenedDriveOrigin(),
-                capturedScriptWrite = approved is StepPermission.Ask && approved.captureLiveWrite,
-                target = prepared.context.target?.copy(
-                destination = held.destination, requestMethod = held.method,
-                fields = held.fields, sensitive = held.containsCredentials, displayAddress = displayAddress,
-                displaySourceOrigin = sourceOrigin,
-            ))
-            val current = permission(captured)
+            val exactGet = approved.requestEndpoint()?.method == "GET"
+            val getAddress = if (exactGet) lease.screenedPendingGetAddress(held) else null
+            if (exactGet && !held.containsCredentials && getAddress == null) {
+                finish(batch, StepOutcome.BLOCKED)
+                return@deliver
+            }
+            val captured = heldContext(prepared, held,
+                capturedScriptWrite = approved is StepPermission.Ask && approved.captureLiveWrite, screenedGetAddress = getAddress)
+            if (approved is StepPermission.Passkey) {
+                if (held.containsCredentials) handOff(captured, SENSITIVE_HANDOFF)
+                else releaseRequest(batch, prepared, lease, held, approved)
+                return@deliver
+            }
+            val current = permission(captured, batch)
             when {
                 current is StepPermission.YourTurn -> handOff(captured, current)
-                current != approved || permission(prepared.context) != approved -> finish(batch, StepOutcome.BLOCKED)
+                current != approved || permission(prepared.context, batch) != approved -> finish(batch, StepOutcome.BLOCKED)
                 current is StepPermission.Ask && current.sessionKey !in sessionApprovals -> {
                     batch.heldRequest = held
                     batch.reviewedRequest = captured
@@ -596,6 +815,24 @@ class StepRunner(
                 else -> releaseRequest(batch, prepared, lease, held, approved)
             }
         }
+    }
+
+    private fun heldContext(
+        prepared: PreparedBrowserStep,
+        held: HeldRequest,
+        commitment: ApprovalRequestCommitment? = null,
+        sourceVisible: Boolean = held.sourceVisible,
+        capturedScriptWrite: Boolean = false,
+        screenedGetAddress: URI? = null,
+    ): StepContext {
+        val context = prepared.context
+        val sourceOrigin = heldSourceOrigin(prepared, sourceVisible)
+        val displayAddress = screenedGetAddress ?: heldDisplayAddress(context, held.displayAddress, sourceOrigin)
+        return context.copy(destination = held.destination, displaySourceOrigin = sourceOrigin,
+            displayDestinationOrigin = displayAddress?.screenedDriveOrigin(), target = context.target?.copy(
+                destination = held.destination, requestMethod = held.method, fields = held.fields,
+                sensitive = held.containsCredentials, displayAddress = displayAddress, displaySourceOrigin = sourceOrigin,
+            ), requestCommitment = commitment, capturedScriptWrite = capturedScriptWrite)
     }
 
     private fun heldSourceOrigin(step: PreparedBrowserStep, sourceVisible: Boolean): String? =
@@ -613,11 +850,36 @@ class StepRunner(
         remember: Boolean = false,
     ) {
         timeout(batch)
-        if (!canRun(batch) || !lease.release(held)) {
+        val released = canRun(batch) && if (approved is StepPermission.Passkey) {
+            releasePasskeyRequest(batch, prepared, lease, held)
+        } else {
+            (approved.requestEndpoint()?.method != "GET" || lease.screenedPendingGetAddress(held) != null) && lease.release(held)
+        }
+        if (!released) {
             finish(batch, StepOutcome.BLOCKED)
             return
         }
         completeGuarded(batch, prepared, lease, applied = true, approved, remember)
+    }
+
+    private fun releasePasskeyRequest(
+        batch: Batch,
+        prepared: PreparedBrowserStep,
+        lease: RequestApprovalLease,
+        held: HeldRequest,
+    ): Boolean {
+        val attempt = batch.passkey ?: return false
+        val proof = attempt.proof ?: return false
+        fun ownsRelease() = ownsPasskeyDispatch(batch, prepared, attempt) && batch.guard === lease
+        fun current(): StepPermission.Passkey? {
+            if (!ownsRelease() || currentPasskey(batch, prepared.context, attempt.offered) == null) return null
+            val commitment = lease.approvalCommitment(held) ?: return null
+            val screened = heldContext(prepared, held, commitment, sourceVisible = lease.hasVisibleSource())
+            return currentPasskey(batch, screened, attempt.offered)
+                ?.takeIf { ownsRelease() }
+        }
+        val reviewed = current() ?: return false
+        return lease.release(held, proof, reviewed.summary) { current()?.requirement }
     }
 
     private fun completeGuarded(
@@ -685,6 +947,7 @@ class StepRunner(
         val prepared = batch.prepared
         val lease = batch.guard
         val request = lease as? RequestApprovalLease
+        val passkey = batch.passkey
         val receipt = if (result != StepOutcome.APPLIED) request?.pendingCancellationReceipt() else null
         if (receipt != null) {
             // Revoke input now. The original write may already have a response in the transport.
@@ -692,6 +955,7 @@ class StepRunner(
             redirectEpoch++
             runCatching { batch.deadline?.close() }
             batch.deadline = null
+            runCatching { passkey?.proof?.discard() }
             runCatching { request?.cancel() }
             runCatching { browser.cancelInput() }
             receipt.deliver { _, _ ->
@@ -709,8 +973,12 @@ class StepRunner(
         val completion = if (appliedAndChecked && result == StepOutcome.FAILED) StepOutcome.APPLIED else result
         val outcome = if (sent || appliedAndChecked) StepOutcome.APPLIED else completion
         val requiresHeldSource = batch.requiresHeldSource
+        val auditApproval = batch.auditApproval
         batch.prepared = null
         batch.offered = null
+        batch.approvalBinding = null
+        batch.passkey = null
+        batch.auditApproval = null
         batch.heldRequest = null
         batch.reviewedRequest = null
         batch.requiresHeldSource = false
@@ -734,6 +1002,8 @@ class StepRunner(
             uncheckedWrite = request
         }
         val cleared = when {
+            passkey != null && state.passkeyApproval === passkey.prompt ->
+                DriveState(if (browser.isAvailable()) DriveMode.DRIVING else DriveMode.YOU_ARE_DRIVING)
             state.mode != DriveMode.DRIVING -> null
             uncheckedWrite != null -> {
                 redirectEpoch++
@@ -743,6 +1013,8 @@ class StepRunner(
             else -> null
         }
         if (cleared != null) state = cleared
+        runCatching { passkey?.proof?.discard() }
+        runCatching { passkey?.prompt?.cancel() }
         val keepChecking = sent && batch.postCheckPending && state.mode != DriveMode.STOPPED
         if (!completed && !keepChecking && !alreadyRevoked) {
             runCatching { lease?.cancel() }
@@ -756,7 +1028,8 @@ class StepRunner(
                 } else prepared?.auditOrigin
                 it == current
             }
-            audit.record(DriveAuditEvent(step.kind, prepared?.context?.tabId, origin, audited, step.action, secureEvidence))
+            audit.record(DriveAuditEvent(step.kind, prepared?.context?.tabId, origin, audited, step.action,
+                secureFillEvidence = secureEvidence, approval = auditApproval))
         } catch (failure: RuntimeException) {
             try {
                 stop()
@@ -792,7 +1065,7 @@ class StepRunner(
 
     private fun publish(next: DriveState) {
         state = next
-        onState(next)
+        if (state === next) onState(next)
     }
 
     private fun StepTarget.forDisplay() = copy(destination = null)

@@ -98,7 +98,9 @@ function geckoWorkerFixture(encoding = 'application/json; charset=UTF-8') {
 
 function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, false]), sourceVisible: true }),
   proveWorker = async () => 'proof-unavailable', hooks = {}) {
+  const bindingToken = hooks.bindingToken ?? token;
   let now = 10_000;
+  let wallOffset = 0;
   const events = {};
   const event = name => ({ addListener(callback) { events[name] = callback; } });
   const sent = [];
@@ -112,7 +114,7 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
     disconnects: 0,
     postMessage(wire) {
       const message = JSON.parse(wire);
-      if (message.type === 'release-screened') releaseReports.push(message);
+      if (message.type === 'release-screened' || message.type === 'release-final-screened') releaseReports.push(message);
       else if (message.type === 'worker-proof') workerTrace.push(message);
       else sent.push(message);
       hooks.native?.(message, events);
@@ -125,7 +127,7 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
     tabs: { async sendMessage(tabId, message, options) {
       assert.equal(tabId, 17);
       assert.deepEqual(options, { frameId: 0 });
-      assert.equal(message.token, token);
+      assert.equal(message.token, bindingToken);
       assert.equal(message.page, page);
       if (message.type === 'lemma-clear-held') {
         cleared.push(message);
@@ -140,11 +142,12 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
     webRequest: { onBeforeRequest: event('before'), onBeforeSendHeaders: event('headers'), onBeforeRedirect: event('redirect'),
       onHeadersReceived: event('response'), onCompleted: event('completed'), onErrorOccurred: event('error') },
   };
-  new Function('browser', 'Date', 'setTimeout', 'clearTimeout', source)(browser, { now: () => now }, (action, delay) => {
-    const timer = { action, at: now + delay };
-    timers.add(timer);
-    return timer;
-  }, timer => timers.delete(timer));
+  new Function('browser', 'Date', 'performance', 'setTimeout', 'clearTimeout', source)(browser,
+    { now: () => now + wallOffset }, { now: () => now }, (action, delay) => {
+      const timer = { action, at: now + delay };
+      timers.add(timer);
+      return timer;
+    }, timer => timers.delete(timer));
   t.after(() => port.disconnect());
   const request = (overrides = {}) => ({ tabId: 17, frameId: 0, type: 'xmlhttprequest', originUrl: page,
     requestId: 'request-1', method: 'POST', url: 'http://127.0.0.1:8765/bf2-approval/allow', timeStamp: now,
@@ -153,9 +156,9 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
     ...overrides });
   async function arm(method = 'POST', endpoint = 'http://127.0.0.1:8765/bf2-approval/allow', form = false, options = {},
     controller = options.worker ? workerScript : null) {
-    const active = events.arm({ type: 'lemma-hold-request', page, token, controller },
+    const active = events.arm({ type: 'lemma-hold-request', page, token: bindingToken, controller },
       { url: page, frameId: 0, tab: { id: 17 } });
-    assert.deepEqual(sent.shift(), { type: 'bind', token, page, tab: 17 });
+    assert.deepEqual(sent.shift(), { type: 'bind', token: bindingToken, page, tab: 17 });
     events.reply({ type: 'bound', method, endpoint, form, ...options });
     assert.equal(await active, true);
   }
@@ -165,7 +168,7 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
     assert.deepEqual(sent.shift(), { type: 'dispatch' });
   }
   function click(time = now) {
-    events.arm({ type: 'lemma-request-click', page, token, time }, { url: page, frameId: 0, tab: { id: 17 } });
+    events.arm({ type: 'lemma-request-click', page, token: bindingToken, time }, { url: page, frameId: 0, tab: { id: 17 } });
   }
   async function preview() {
     await new Promise(resolve => setImmediate(resolve));
@@ -180,7 +183,27 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
     }
     return now;
   }
-  return { request, arm, dispatch, click, preview, advance, events, sent, port, screeningMessages, releaseReports, workerTrace, cleared };
+  async function hold(options = {}, overrides = {}) {
+    const details = request(overrides);
+    await arm(options.captureLiveWrite ? null : details.method, options.captureLiveWrite ? page : details.url, false, options);
+    dispatch();
+    click();
+    details.timeStamp = now;
+    const captured = events.before(details);
+    if (!options.cooperative) assert.equal(captured, undefined);
+    const decision = options.cooperative ? captured : events.headers(details);
+    assert.equal((await preview()).requestId, details.requestId);
+    return { details, decision };
+  }
+  function allowPasskey(details) {
+    events.reply({ type: 'decision', requestId: details.requestId, allow: true, confirmRelease: true });
+  }
+  function grant(details, remainingMs = 1_000) {
+    return { type: 'release-authorized', requestId: details.requestId, token: bindingToken, allow: true,
+      expiresAtMs: now + wallOffset + remainingMs, remainingMs };
+  }
+  return { request, arm, dispatch, click, preview, advance, events, sent, port, screeningMessages, releaseReports, workerTrace, cleared,
+    hold, allowPasskey, grant, moveWallClock: milliseconds => { wallOffset += milliseconds; } };
 }
 
 for (const transport of ['fetch', 'beacon', 'worker', 'planned fetch', 'planned GET']) {
@@ -589,6 +612,267 @@ test('worker diagnostics separate unavailable body and MIME without returning re
       readableBody ? 'mime-refused' : 'body-refused'];
     assert.deepEqual(client.workerTrace, trace ? phases.map(phase => ({ type: 'worker-proof', phase })) : []);
   }
+});
+
+test('a passkey write can consume its grant only after release screening for the exact request', async t => {
+  const { hold, allowPasskey, grant, advance, preview, events, sent, releaseReports } = fixture(t);
+  const { details, decision } = await hold();
+  const authorization = grant(details);
+  let resolved = false;
+  void decision.then(() => { resolved = true; });
+
+  events.reply(authorization);
+  allowPasskey(details);
+  events.reply(authorization);
+  await preview();
+  assert.deepEqual(releaseReports, [{ type: 'release-screened', requestId: details.requestId, sourceVisible: true, cropProof }]);
+  assert.equal(resolved, false);
+  events.reply({ ...authorization, requestId: 'another-request' });
+  await Promise.resolve();
+  assert.equal(resolved, false);
+
+  advance(999);
+  events.reply(authorization);
+  assert.deepEqual(await decision, { cancel: false });
+  events.reply(authorization);
+  assert.deepEqual(events.headers(details), { cancel: true });
+  events.response({ ...details, statusCode: 201 });
+  events.response({ ...details, statusCode: 201 });
+  assert.deepEqual(sent, [{ type: 'delivered', requestId: details.requestId }]);
+});
+
+test('a consumed passkey grant cannot be replayed into another binding with the same request ID', async t => {
+  const first = fixture(t);
+  const original = await first.hold();
+  first.allowPasskey(original.details);
+  await first.preview();
+  const authorization = first.grant(original.details);
+  first.events.reply(authorization);
+  assert.deepEqual(await original.decision, { cancel: false });
+
+  const second = fixture(t, undefined, undefined, { bindingToken: '22222222-2222-4222-8222-222222222222' });
+  const next = await second.hold();
+  assert.equal(next.details.requestId, original.details.requestId);
+  let resolved = false;
+  void next.decision.then(() => { resolved = true; });
+  second.allowPasskey(next.details);
+  await second.preview();
+  second.events.reply(authorization);
+  await Promise.resolve();
+  assert.equal(resolved, false);
+  second.events.reply(second.grant(next.details));
+  assert.deepEqual(await next.decision, { cancel: false });
+});
+
+test('a signed deadline reached during release screening prevents unblocking after native Allow', async t => {
+  let completeScreen;
+  const { hold, allowPasskey, grant, advance, preview, events, releaseReports } = fixture(t, (fields, message) => {
+    const proof = { masks: fields.map(() => [false, false]), sourceVisible: true };
+    if (message.phase === 'preview') return proof;
+    return new Promise(resolve => { completeScreen = () => resolve(proof); });
+  });
+  const { details, decision } = await hold();
+  const authorization = grant(details);
+  let resolved = false;
+  void decision.then(() => { resolved = true; });
+  allowPasskey(details);
+  advance(1_000);
+  completeScreen();
+  await preview();
+  assert.equal(releaseReports.length, 1);
+  assert.equal(resolved, false);
+  events.reply(authorization);
+  assert.deepEqual(await decision, { cancel: true });
+});
+
+test('a passkey grant expires in transit at the signed deadline even if the wall clock moves back', async t => {
+  for (const wallRollback of [false, true]) {
+    const { hold, allowPasskey, grant, advance, moveWallClock, preview, events, sent } = fixture(t);
+    const { details, decision } = await hold();
+    allowPasskey(details);
+    await preview();
+    const authorization = grant(details);
+    advance(1_000);
+    if (wallRollback) moveWallClock(-5_000);
+    events.reply(authorization);
+    assert.deepEqual(await decision, { cancel: true });
+    events.response({ ...details, statusCode: 201 });
+    assert.deepEqual(sent, []);
+  }
+});
+
+test('an awaiting passkey request cancels promptly on timeout, retirement, disconnect or browser abort', async t => {
+  for (const cause of ['timeout', 'retirement', 'disconnect', 'browser abort']) {
+    const { hold, allowPasskey, grant, advance, preview, events, port, sent, cleared } = fixture(t);
+    const { details, decision } = await hold();
+    allowPasskey(details);
+    await preview();
+    const authorization = grant(details, 10_000);
+    if (cause === 'timeout') advance(3_000);
+    if (cause === 'retirement') {
+      events.reply({ type: 'retire', requestId: details.requestId });
+      assert.deepEqual(sent.shift(), { type: 'retired', requestId: details.requestId, sent: false });
+    }
+    if (cause === 'disconnect') port.disconnect();
+    if (cause === 'browser abort') {
+      events.error(details);
+      assert.deepEqual(sent.shift(), { type: 'settled', requestId: details.requestId, sent: false });
+    }
+    assert.deepEqual(await decision, { cancel: true }, cause);
+    events.reply(authorization);
+    events.response({ ...details, statusCode: 201 });
+    assert.deepEqual(sent, [], cause);
+    if (cause !== 'browser abort') assert.equal(cleared.length, 1, cause);
+  }
+});
+
+test('a cooperative passkey waits for B13 audit and a final proof before consuming its exact grant', async t => {
+  const auditStarted = Promise.withResolvers();
+  const auditStored = Promise.withResolvers();
+  const finalStarted = Promise.withResolvers();
+  const finalProof = Promise.withResolvers();
+  let vote;
+  const guard = bridge(event => {
+    assert.equal(event.type, 'hold-owned');
+    assert.equal(event.browserRequestId, '42');
+    return new Promise(resolve => { vote = () => resolve({ id: event.id, epoch: event.epoch, decision: 'allow' }); });
+  }, { async audit(message) {
+    assert.equal(message.reason, 'owned-write');
+    auditStarted.resolve();
+    await auditStored.promise;
+    return { id: message.id, epoch: message.epoch, audited: true };
+  } });
+  t.after(guard.disconnect);
+  await guard.configure('drive', { site: new URL(page).origin, safe: [], guarded: [], gatewayHosts: [], ownedWrites: true });
+  const client = fixture(t, async (fields, message) => {
+    if (message.phase === 'final-release') {
+      finalStarted.resolve();
+      await finalProof.promise;
+    }
+    return { masks: fields.map(() => [false, false]), sourceVisible: true };
+  }, undefined, { native(message) { if (message.type === 'release-screened') vote(); } });
+  await client.arm('POST', undefined, false, { cooperative: true });
+  client.dispatch();
+  client.click();
+  const { events } = client;
+  const details = client.request({ requestId: '42' });
+  const network = guard.request(details);
+  const decision = events.before(details);
+  let released = false;
+  void decision.then(() => { released = true; });
+  assert.equal((await client.preview()).requestId, details.requestId);
+  client.allowPasskey(details);
+  await auditStarted.promise;
+  const premature = client.grant(details);
+  events.reply(premature);
+  events.reply({ type: 'network-release', requestId: '43', allow: true });
+  await client.preview();
+  assert.equal(released, false);
+  assert.deepEqual(client.screeningMessages.map(message => message.phase), ['preview', 'release']);
+  assert.deepEqual(guard.audits(), []);
+
+  auditStored.resolve();
+  assert.deepEqual(await network, { cancel: false });
+  assert.equal(guard.audits().length, 1);
+  events.reply({ type: 'network-release', requestId: details.requestId, allow: true });
+  await finalStarted.promise;
+  events.reply(premature);
+  await client.preview();
+  assert.equal(released, false);
+  assert.deepEqual(client.releaseReports.map(message => message.type), ['release-screened']);
+
+  finalProof.resolve();
+  await client.preview();
+  assert.deepEqual(client.releaseReports, [
+    { type: 'release-screened', requestId: details.requestId, sourceVisible: true, cropProof },
+    { type: 'release-final-screened', requestId: details.requestId, sourceVisible: true, cropProof },
+  ]);
+  const authorization = client.grant(details);
+  events.reply({ ...authorization, requestId: '43' });
+  events.reply({ ...authorization, token: '22222222-2222-4222-8222-222222222222' });
+  await Promise.resolve();
+  assert.equal(released, false);
+  client.advance(999);
+  events.reply(authorization);
+  assert.deepEqual(await decision, { cancel: false });
+  assert.equal(events.headers(details), undefined);
+  events.reply(authorization);
+  assert.deepEqual(events.headers(details), { cancel: true });
+  events.response({ ...details, statusCode: 201 });
+  events.response({ ...details, statusCode: 201 });
+  assert.deepEqual(client.sent, [{ type: 'delivered', requestId: details.requestId }]);
+});
+
+test('a cooperative write cannot use an approval that expires during B13 audit', async t => {
+  const client = fixture(t);
+  const { details, decision } = await client.hold({ cooperative: true });
+  const expired = client.grant(details);
+  client.allowPasskey(details);
+  await client.preview();
+  assert.deepEqual(client.releaseReports.map(message => message.type), ['release-screened']);
+  client.advance(1_000);
+  client.events.reply({ type: 'network-release', requestId: details.requestId, allow: true });
+  await client.preview();
+  assert.deepEqual(client.releaseReports.map(message => message.type), ['release-screened', 'release-final-screened']);
+  client.events.reply(expired);
+  assert.deepEqual(await decision, { cancel: true });
+  assert.deepEqual(client.events.headers(details), { cancel: true });
+  client.events.response({ ...details, statusCode: 201 });
+  assert.deepEqual(client.sent, []);
+});
+
+test('a cooperative passkey never requests a grant if the final source, controller or worker proof changes', async t => {
+  for (const change of ['source', 'controller', 'registration']) {
+    const content = contentFixture({ controller: workerScript });
+    const worker = geckoWorkerFixture();
+    let sourceWithheld = false;
+    const client = fixture(t, undefined, worker.prove, { contentType: worker.contentType, async screenContent(message) {
+      const proof = await content.screen(message);
+      return sourceWithheld && proof ? { ...proof, sourceVisible: false } : proof;
+    } });
+    const { details, decision } = await client.hold({ cooperative: true, captureLiveWrite: true, worker: true },
+      { requestId: '42', tabId: -1, frameId: -1 });
+    client.allowPasskey(details);
+    await client.preview();
+    if (change === 'source') sourceWithheld = true;
+    if (change === 'controller') content.setController(new URL('/next-worker.js', page).href);
+    if (change === 'registration') worker.registration.activeWorker.scriptSpec = new URL('/next-worker.js', page).href;
+    client.events.reply({ type: 'network-release', requestId: details.requestId, allow: true });
+    assert.deepEqual(await decision, { cancel: true }, change);
+    assert.deepEqual(client.screeningMessages.map(message => message.phase), ['preview', 'release', 'final-release']);
+    assert.deepEqual(client.releaseReports.map(message => message.type), ['release-screened']);
+    client.events.reply(client.grant(details));
+    assert.deepEqual(client.events.headers(details), { cancel: true });
+  }
+});
+
+test('only the exact request can pass cooperative headers and only within both passkey deadlines', async t => {
+  for (const wallRollback of [false, true]) {
+    const client = fixture(t);
+    const { details, decision } = await client.hold({ cooperative: true });
+    client.allowPasskey(details);
+    await client.preview();
+    client.events.reply({ type: 'network-release', requestId: details.requestId, allow: true });
+    await client.preview();
+    assert.equal(client.releaseReports.at(-1).type, 'release-final-screened');
+    client.events.reply(client.grant(details));
+    assert.deepEqual(await decision, { cancel: false });
+    assert.deepEqual(client.events.headers({ ...details, url: new URL('/different-write', page).href }), { cancel: true });
+    client.advance(1_000);
+    if (wallRollback) client.moveWallClock(-5_000);
+    assert.deepEqual(client.events.headers(details), { cancel: true });
+    client.events.response({ ...details, statusCode: 201 });
+    assert.deepEqual(client.sent, []);
+  }
+});
+
+test('an exact planned GET needs a visible source through release screening', async t => {
+  const client = fixture(t, (fields, message) => ({ masks: fields.map(() => [false, false]),
+    sourceVisible: message.phase === 'preview' }));
+  const { details, decision } = await client.hold({ cooperative: true }, { method: 'GET', type: 'main_frame', requestBody: undefined });
+  client.events.reply({ type: 'decision', requestId: details.requestId, allow: true });
+  assert.deepEqual(await decision, { cancel: true });
+  assert.deepEqual(client.releaseReports, []);
 });
 
 test('the owned listener passes assembled write fields to one approval and settles the same request', async t => {

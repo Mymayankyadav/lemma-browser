@@ -40,6 +40,12 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
     private val codeConsumed = CompletableFuture<Boolean>()
     private val invalidatePassword = CountDownLatch(1)
 
+    fun testSecurePromptFocusAndCheckoutDepartureUseDistinctLifecyclePaths() {
+        val owner = activity
+        await("the unlocked fixture activity") { instrumentation.ui(owner::hasWindowFocus) }
+        instrumentation.ui { SecureFillGeckoFixture.checkDriveFocusTransitions(owner) }.get(5, TimeUnit.SECONDS)
+    }
+
     fun testNativeEditorFillsAndCaptureMasksTheCode() = withFixture("/") { browser, page, field ->
         val device = instrumentation
         check(device.ui { SecureFillGeckoFixture.typeSyntheticCode(browser, field) }.toCompletableFuture()

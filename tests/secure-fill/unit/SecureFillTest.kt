@@ -22,6 +22,7 @@ class SecureFillTest {
     @Test fun verifiedPasswordAuthenticationMayCoverTheActivityButCannotBypassDepartureOrExpiry() =
         SecureFillChecks.passwordAuthenticationChecks()
     @Test fun paymentPolicyDecoratorsPreserveOptInAndMayStillDenySecureFill() = SecureFillChecks.decoratedPolicyChecks()
+    @Test fun secureFillKeepsPasskeyApprovalOptInAndReadPolicy() = SecureFillChecks.passkeyPolicyCompositionChecks()
     @Test fun focusLossRevokesPaymentTapsBeforeTheLegacySeatCallback() = SecureFillChecks.paymentFocusRevocationChecks()
     @Test fun onlyTheExactActiveFinalDigitReceiptCanSurviveALocationChange() = SecureFillChecks.finalCodeReceiptChecks()
     @Test fun exactProcessReceiptRetiresTheOldDeliveryAfterNavigation() = SecureFillChecks.rendererNavigationChecks()

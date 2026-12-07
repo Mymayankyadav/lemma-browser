@@ -111,6 +111,8 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
             var checking = false
         }
 
+        private enum class ReleaseStage { SCREENING, AUDITING, FINAL_SCREENING, COMPLETE }
+
         private class PreviewCheck(val id: Int, val expiresAt: Long) {
             val result = CompletableFuture<Boolean>()
             var deadline: AutoCloseable? = null
@@ -134,7 +136,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         private var requestId: String? = null
         private var previewSequence = 0
         private var previewCheck: PreviewCheck? = null
-        private var releaseScreened = false
+        private var releaseStage = ReleaseStage.SCREENING
         private var lastHop = 0
         private var redirect: Redirect? = null
         private var canceled = false
@@ -177,7 +179,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                     if (id.length !in 1..128 || requestId != null || url == null || fields == null || sourceVisible == null ||
                         cropProof == null || !lease.matchesPreviewCrop(cropProof) ||
                         (message.has("queryFields") && maskedQuery == null) ||
-                        !runCatching { allowsUri(url) }.getOrDefault(false)
+                        !runCatching { allowsUri(url) }.getOrDefault(false) || !lease.bindReleaseScreening(id)
                     ) {
                         lease.cancel()
                         return
@@ -191,7 +193,9 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                         if (safe != true || failure != null || canceled || port == null) { lease.cancel(); return@onUi }
                         lease.hold(context.tabId, message.optString("method"), url, fields, maskedQuery, displayAddress, sourceVisible, cropProof)
                             .whenComplete { allow, _ ->
-                                post(JSONObject().put("type", "decision").put("requestId", id).put("allow", allow == true))
+                                val decision = JSONObject().put("type", "decision").put("requestId", id).put("allow", allow == true)
+                                if (allow == true && lease.needsReleaseConfirmation()) decision.put("confirmRelease", true)
+                                post(decision)
                                 if (allow != true) lease.cancel()
                             }
                     }
@@ -204,19 +208,10 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                         lease.matchesPreviewCrop(proof) && lease.hasPendingPreview())
                 }
                 "release-screened" -> {
-                    if (requestId == null || id != requestId) return
-                    val sourceVisible = message.opt("sourceVisible") as? Boolean
-                    val cropProof = message.opt("cropProof") as? String
-                    if (sourceVisible != null && cropProof != null && lease.matchesPreviewCrop(cropProof) &&
-                        lease.recordReleaseSource(sourceVisible)
-                    ) {
-                        releaseScreened = true
-                        fence?.release()?.onUi { safe, failure ->
-                            val allow = safe == true && failure == null && !canceled && lease.releaseWasAuthorized()
-                            post(JSONObject().put("type", "network-release").put("requestId", id).put("allow", allow))
-                            if (!allow) lease.cancel()
-                        }
-                    } else lease.cancel()
+                    if (id == requestId && releaseStage == ReleaseStage.SCREENING) receiveReleaseScreening(id, message)
+                }
+                "release-final-screened" -> {
+                    if (id == requestId && releaseStage == ReleaseStage.FINAL_SCREENING) authorizeRelease(id, message)
                 }
                 "delivered" -> {
                     if (requestId != null && id == requestId) receiveReceipt(true)
@@ -247,9 +242,59 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
             }
         }
 
+        private fun receiveReleaseScreening(id: String, message: JSONObject) {
+            val cooperative = fence
+            if (cooperative == null) {
+                authorizeRelease(id, message)
+                return
+            }
+            val sourceVisible = message.opt("sourceVisible") as? Boolean
+            val cropProof = message.opt("cropProof") as? String
+            if (sourceVisible == null || (expected?.method == "GET" && !sourceVisible) || cropProof == null ||
+                !lease.recordPreAuditScreening(id, sourceVisible, cropProof)
+            ) {
+                lease.cancel()
+                return
+            }
+            releaseStage = ReleaseStage.AUDITING
+            cooperative.release().onUi { safe, failure ->
+                if (canceled || port == null) return@onUi
+                val allow = safe == true && failure == null
+                if (allow) {
+                    releaseStage = if (lease.needsReleaseConfirmation()) ReleaseStage.FINAL_SCREENING else ReleaseStage.COMPLETE
+                }
+                // Gecko still holds this request. A signed release grant can only follow its final proof.
+                post(JSONObject().put("type", "network-release").put("requestId", id).put("allow", allow))
+                if (!allow) lease.cancel()
+            }
+        }
+
+        private fun authorizeRelease(id: String, message: JSONObject) {
+            val sourceVisible = message.opt("sourceVisible") as? Boolean
+            val cropProof = message.opt("cropProof") as? String
+            if (expected?.method == "GET" && sourceVisible != true) {
+                lease.cancel()
+                return
+            }
+            if (lease.needsReleaseConfirmation()) {
+                val grant = if (sourceVisible != null && cropProof != null) {
+                    lease.authorizeScreenedRelease(id, sourceVisible, cropProof)
+                } else null
+                if (grant == null) {
+                    lease.cancel()
+                    return
+                }
+                releaseStage = ReleaseStage.COMPLETE
+                post(JSONObject().put("type", "release-authorized").put("requestId", id).put("token", token)
+                    .put("allow", true).put("expiresAtMs", grant.expiresAtMs).put("remainingMs", grant.remainingMs))
+            } else if (sourceVisible != null && cropProof != null && lease.matchesPreviewCrop(cropProof) &&
+                lease.recordReleaseSource(sourceVisible)
+            ) releaseStage = ReleaseStage.COMPLETE
+        }
+
         private fun receiveReceipt(sent: Boolean) {
             if (sent && !lease.releaseWasAuthorized()) return
-            if (sent && !releaseScreened) lease.recordReleaseSource(false)
+            if (sent && releaseStage != ReleaseStage.COMPLETE) lease.recordReleaseSource(false)
             delivered.complete(sent)
         }
 

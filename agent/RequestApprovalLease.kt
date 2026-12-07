@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.agent
 
+import org.lemma.browser.agent.approval.ApprovalAuthority
+import org.lemma.browser.agent.approval.ApprovalRequestCommitment
+import org.lemma.browser.agent.approval.ApprovalSummary
+import org.lemma.browser.agent.approval.canonicalJson
+import org.lemma.browser.rules.PasskeyRequirement
 import java.net.URI
 import java.net.URLDecoder
 import java.util.concurrent.CompletableFuture
@@ -14,6 +19,30 @@ data class RequestField(
     val knownCredential: Boolean = false,
 )
 
+/**
+ * Exact request metadata supplied by the trusted host before presenting a passkey sheet.
+ * Body fields use the guard's ordered form or flat JSON representation, including repeats.
+ * GET carries its submitted fields in [destination]'s exact query.
+ */
+class ApprovalRequest(val method: String, val destination: URI, body: List<RequestField> = emptyList()) {
+    private val fields = body.toList()
+
+    internal fun commit(binder: ApprovalRequestCommitment.Binder, nativeForm: Boolean): ApprovalRequestCommitment? {
+        if (method !in approvalMethods || !destination.isWebUri() || destination.scheme != "https" ||
+            destination.rawFragment != null || method == "GET" && fields.isNotEmpty() ||
+            method != "GET" && fields.isEmpty()
+        ) return null
+        if (nativeForm && method != "GET" && !preservesFormOrder(fields)) return null
+        if (!nativeForm && (fields.any { it.type == PreviewValueType.FORM } ||
+                fields.map(RequestField::name).distinct().size != fields.size)
+        ) return null
+        val query = queryFields(destination.rawQuery) ?: return null
+        val all = query + fields
+        if (!displayableFields(all) || all.any(RequestField::containsCredential)) return null
+        return commitRequest(binder, method, destination, fields)
+    }
+}
+
 internal class HeldRequest(
     val destination: URI,
     val displayAddress: URI?,
@@ -21,13 +50,15 @@ internal class HeldRequest(
     val fields: List<PreviewField>,
     val containsCredentials: Boolean,
     val sourceVisible: Boolean,
+    val approvalCommitment: ApprovalRequestCommitment? = null,
 ) {
     val decision = CompletableFuture<Boolean>()
 }
 
 /**
  * Holds one assembled browser request while the host's ordinary request rules stay active.
- * A browser adapter must await [hold]'s decision before releasing the original request.
+ * A browser adapter awaits [hold]'s decision before releasing the original request. When it
+ * requires final release screening, a signed request also needs [authorizeScreenedRelease].
  * When [settleCancellation] is enabled, cancellation must settle [delivery] with the
  * original request's confirmed receipt or a failed delivery.
  */
@@ -41,12 +72,24 @@ class RequestApprovalLease(
     private val previewScreen: (() -> CompletionStage<Boolean>)? = null,
     private val captureLiveWrite: Boolean = false,
 ) : GuardLease {
+    private class PendingRelease(
+        val proof: ApprovalAuthority.DispatchProof,
+        val summary: ApprovalSummary,
+        val currentRequirement: () -> PasskeyRequirement?,
+    ) {
+        var verifying = false
+    }
+
     private val lock = Any()
     private var begun = false
     private var retired = false
     private var request: HeldRequest? = null
+    private var approvalBinder: ApprovalRequestCommitment.Binder? = null
     private var releaseHidesSource = false
     private var previewCrop: String? = null
+    private var releaseRequestId: String? = null
+    private var pendingRelease: PendingRelease? = null
+    private var releaseGranted = false
     internal val submission = CompletableFuture<HeldRequest?>()
     internal val transportClosed = CompletableFuture<Unit>()
 
@@ -72,14 +115,18 @@ class RequestApprovalLease(
         val target = context.target ?: return null
         val source = context.displaySourceOrigin ?: return null
         val address = candidate.displayAddress ?: return null
-        if (expected.method != "GET" || candidate.method != "GET" || candidate.destination != expected.uri ||
-            target.role != "link" || context.destination != expected.uri || target.destination != expected.uri ||
-            target.displaySourceOrigin != source || address.screenedDriveOrigin() != source ||
-            address != target.displayAddress || address.rawQuery != null || address.rawFragment != null ||
+        val exactDestination = expected.uri.toASCIIString()
+        val displayAddress = address.toASCIIString()
+        if (!expected.matchesGetLink(context) || candidate.method != "GET" ||
+            candidate.destination.toASCIIString() != exactDestination ||
+            target.displaySourceOrigin != source || context.page.screenedDriveOrigin() != source ||
+            address.screenedDriveOrigin() != source || displayAddress != target.displayAddress?.toASCIIString() ||
+            displayAddress != exactDestination.substringBefore('?').take(240) ||
+            address.rawQuery != null || address.rawFragment != null ||
             !candidate.sourceVisible || candidate.containsCredentials
         ) return null
         return synchronized(lock) {
-            address.takeIf { !retired && request === candidate && !candidate.decision.isDone }
+            address.takeIf { !retired && request === candidate && previewCrop != null && !candidate.decision.isDone }
         }
     }
 
@@ -89,29 +136,77 @@ class RequestApprovalLease(
             ?: blocked()
     }
 
-    /** Report the original document's source visibility before sending the permitted request. */
-    fun recordReleaseSource(visible: Boolean): Boolean = synchronized(lock) {
-        if (retired && visible || request?.decision?.getNow(false) != true) return@synchronized false
+    /** Bind the Gecko request before handing its assembled request to [hold]. */
+    internal fun bindReleaseScreening(requestId: String): Boolean = synchronized(lock) {
+        if (!begun || retired || request != null || releaseRequestId != null) return@synchronized false
+        releaseRequestId = requestId
+        true
+    }
+
+    private fun requiresReleaseGrant() = releaseRequestId != null && approvalBinder != null
+
+    internal fun needsReleaseConfirmation(): Boolean = synchronized(lock) { requiresReleaseGrant() }
+
+    /** Start the separate network audit while retaining the one-use signed continuation. */
+    internal fun recordPreAuditScreening(requestId: String, visible: Boolean, cropProof: String): Boolean = synchronized(lock) {
+        if (retired || releaseRequestId != requestId || previewCrop != cropProof ||
+            request?.decision?.getNow(false) != true || requiresReleaseGrant() && pendingRelease == null
+        ) return@synchronized false
         releaseHidesSource = releaseHidesSource || !visible
         true
     }
 
-    internal fun releaseWasAuthorized(): Boolean = synchronized(lock) { request?.decision?.getNow(false) == true }
+    /** Recheck the signed approval after screening and authorize this held request once. */
+    internal fun authorizeScreenedRelease(
+        requestId: String,
+        visible: Boolean,
+        cropProof: String,
+    ): ApprovalAuthority.ReleaseAuthorization? {
+        val pending = synchronized(lock) {
+            if (retired || releaseRequestId != requestId || previewCrop != cropProof) return null
+            val release = pendingRelease ?: return null
+            if (release.verifying) return null
+            release.verifying = true
+            releaseHidesSource = releaseHidesSource || !visible
+            release
+        }
+        val authorization = pending.proof.verifyForRelease(pending.summary, pending.currentRequirement)
+        return synchronized(lock) {
+            if (pendingRelease !== pending) return@synchronized null
+            pendingRelease = null
+            if (authorization == null) return@synchronized null
+            releaseGranted = true
+            authorization
+        }
+    }
+
+    /** Report the original document's source visibility before sending the permitted request. */
+    fun recordReleaseSource(visible: Boolean): Boolean = synchronized(lock) {
+        if (retired && visible || !hasReleaseAuthorization()) return@synchronized false
+        releaseHidesSource = releaseHidesSource || !visible
+        true
+    }
+
+    private fun hasReleaseAuthorization() = request?.decision?.getNow(false) == true &&
+        (!requiresReleaseGrant() || releaseGranted)
+
+    internal fun releaseWasAuthorized(): Boolean = synchronized(lock) { hasReleaseAuthorization() }
 
     internal fun pendingCancellationReceipt(): CompletionStage<Boolean>? =
         delivery.takeIf { settleCancellation && releaseWasAuthorized() && !it.isDone }
 
     internal fun submissionDelivered(): Boolean = synchronized(lock) {
-        val held = request ?: return@synchronized false
         // A policy-approved form can change server state through GET too. This
         // lease represents its exact held submission, never an ordinary read.
-        held.decision.getNow(false) && runCatching { delivery.getNow(false) == true }.getOrDefault(false)
+        hasReleaseAuthorization() && runCatching { delivery.getNow(false) == true }.getOrDefault(false)
     }
 
     internal fun openDispatch(): CompletionStage<Boolean> = dispatch?.invoke() ?: CompletableFuture.completedFuture(true)
 
-    internal fun begin(step: StepContext): Boolean = synchronized(lock) {
+    internal fun begin(step: StepContext, binder: ApprovalRequestCommitment.Binder? = null): Boolean = synchronized(lock) {
         if (begun || retired || context != step || context.target == null) return@synchronized false
+        if (binder?.bindLease() == false) return@synchronized false
+        approvalBinder = binder
         begun = true
         true
     }
@@ -147,31 +242,40 @@ class RequestApprovalLease(
                 maskedQuery == null && (endpoint != null || method != "GET") && destination.rawQuery != planned.rawQuery
             ) return blocked()
         }
+        if (endpoint?.method == "GET" && !body.isNullOrEmpty()) return blocked()
         if (maskedQuery != null && (destination.rawQuery != null || maskedQuery.none(RequestField::knownCredential) ||
                 maskedQuery.any { it.type != PreviewValueType.FORM })
         ) return blocked()
 
+        val binder = synchronized(lock) {
+            if (!begun || retired || request != null || previewCrop != cropProof) return blocked()
+            approvalBinder
+        }
         val query = maskedQuery ?: queryFields(destination.rawQuery) ?: return blocked()
+        val bodyFields = body?.toList()
         val fields = when (method) {
             "GET" -> query
-            "POST", "PUT", "PATCH", "DELETE" -> body?.let { query + it }
+            "POST", "PUT", "PATCH", "DELETE" -> bodyFields?.let { query + it }
             else -> null
         } ?: return blocked()
-        if (fields.size > 40 || fields.any { !displayable(it.name, 160) || !displayable(it.value, 512) }) return blocked()
+        if (!displayableFields(fields)) return blocked()
+
+        val credentials = fields.map(RequestField::containsCredential)
+        val containsCredentials = credentials.any { it }
+        // Upstream may already have screened credentials. Commit eligible transport data before
+        // masking private preview fields, and keep only the digest alongside the held request.
+        val commitment = binder?.takeIf { !containsCredentials && maskedQuery == null &&
+            (method == "GET" || target.formMethod == null || preservesFormOrder(checkNotNull(bodyFields))) }?.let {
+            commitRequest(it, method, destination, if (method == "GET") emptyList() else checkNotNull(bodyFields))
+        }
 
         val alreadyMasked = target.fields.filter(PreviewField::masked).map(PreviewField::name).toSet()
-        var containsCredentials = false
-        val preview = fields.map { field ->
-            val words = field.name.replace(acronymBoundary, "$1 $2")
-                .replace(camelBoundary, "$1 $2").replace(fieldSeparator, " ")
+        val preview = fields.mapIndexed { index, field ->
             val privateName = field.name.containsCardNumber()
-            val credential = privateName || field.knownCredential || credentialField.containsMatchIn(words) ||
-                field.value.containsCardNumber()
-            containsCredentials = containsCredentials || credential
-            val masked = credential || field.name in alreadyMasked || privateField.containsMatchIn(words)
+            val masked = credentials[index] || field.name in alreadyMasked || privateField.containsMatchIn(field.words())
             PreviewField(if (privateName) MASK else field.name, if (masked) MASK else field.value, masked, field.type)
         }
-        val candidate = HeldRequest(destination, displayAddress, method, preview, containsCredentials, sourceVisible)
+        val candidate = HeldRequest(destination, displayAddress, method, preview, containsCredentials, sourceVisible, commitment)
         synchronized(lock) {
             if (!begun || retired || request != null || previewCrop != cropProof) return blocked()
             request = candidate
@@ -182,19 +286,51 @@ class RequestApprovalLease(
 
     /** Release only the same suspended request from which the owner saw the preview. */
     internal fun release(candidate: HeldRequest): Boolean {
-        val matched = synchronized(lock) { !retired && request === candidate && !candidate.containsCredentials }
+        val matched = synchronized(lock) { approvalBinder == null && canRelease(candidate) }
         return matched && candidate.decision.complete(true)
     }
+
+    internal fun approvalCommitment(candidate: HeldRequest): ApprovalRequestCommitment? = synchronized(lock) {
+        candidate.approvalCommitment.takeIf { approvalBinder != null && matchesRequest(candidate) &&
+            (!candidate.decision.isDone || pendingRelease != null) }
+    }
+
+    internal fun release(
+        candidate: HeldRequest,
+        proof: ApprovalAuthority.DispatchProof,
+        current: ApprovalSummary,
+        currentRequirement: () -> PasskeyRequirement?,
+    ): Boolean {
+        val commitment = approvalCommitment(candidate) ?: return false
+        if (commitment != current.requestCommitment) return false
+        if (needsReleaseConfirmation()) {
+            if (!proof.isCurrent(current, currentRequirement)) return false
+            return synchronized(lock) {
+                if (!canRelease(candidate)) return@synchronized false
+                pendingRelease = PendingRelease(proof, current, currentRequirement)
+                candidate.decision.complete(true)
+            }
+        }
+        if (proof.verifyForRelease(current, currentRequirement) == null) return false
+        return synchronized(lock) { canRelease(candidate) && candidate.decision.complete(true) }
+    }
+
+    private fun matchesRequest(candidate: HeldRequest) = !retired && request === candidate && !candidate.containsCredentials
+
+    private fun canRelease(candidate: HeldRequest) = matchesRequest(candidate) && !candidate.decision.isDone
 
     override fun finish(): CompletionStage<Boolean> = network.finish()
 
     override fun cancel() {
-        val pending = synchronized(lock) {
+        val (held, proof) = synchronized(lock) {
             if (retired) return
             retired = true
-            request
+            val proof = pendingRelease?.proof
+            pendingRelease = null
+            request to proof
         }
-        pending?.decision?.complete(false)
+        proof?.discard()
+        held?.decision?.complete(false)
         try {
             network.cancel()
         } finally {
@@ -202,40 +338,79 @@ class RequestApprovalLease(
         }
     }
 
-    private fun queryFields(raw: String?): List<RequestField>? {
-        if (raw.isNullOrEmpty()) return emptyList()
-        if (raw.length > 32_768) return null
-        return try {
-            raw.split('&').filter(String::isNotEmpty).map { field ->
-                val pair = field.split('=', limit = 2)
-                RequestField(URLDecoder.decode(pair.first(), "UTF-8"),
-                    URLDecoder.decode(pair.getOrElse(1) { "" }, "UTF-8"))
-            }
-        } catch (_: IllegalArgumentException) {
-            null
-        }
-    }
-
-    private fun displayable(value: String, limit: Int): Boolean = value.length <= limit &&
-        value.none { it.isISOControl() || it == '\uFFFD' || Character.getType(it) == Character.FORMAT.toInt() }
-
     private fun port(uri: URI) = if (uri.port >= 0) uri.port else if (uri.scheme == "https") 443 else 80
     private fun path(uri: URI) = uri.rawPath.ifEmpty { "/" }
     private fun blocked() = CompletableFuture.completedFuture(false)
+}
 
-    private companion object {
-        const val MASK = "••••"
-        val capturedMethods = setOf("POST", "PUT", "PATCH")
-        val acronymBoundary = Regex("([A-Z])([A-Z][a-z])")
-        val camelBoundary = Regex("([a-z0-9])([A-Z])")
-        val fieldSeparator = Regex("[^A-Za-z0-9]+")
-        // Keep credential names aligned with page-map privacy.js, with anti-CSRF fields masked below.
-        val credentialField = Regex(
-            "(?i)\\b(?:pass(?:word|wd|phrase|code|key)|otp|pin|cv[cvn]|cid|pan|" +
-                "(?:one ?time|verification|2fa|mfa|security|access|auth(?:entication)?|confirmation) ?(?:code|number|token|pin)|" +
-                "(?:cc|credit|debit|payment|card) ?(?:num(?:ber)?|no|expiry|expiration|code|holder|cvc|cvv|month|year)|" +
-                "credit ?card|debit ?card|user ?name|login|secret|api ?key|private ?key|upi ?(?:id|pin))\\b",
-        )
-        val privateField = Regex("(?i)csrf|xsrf|nonce|token|authenticity")
+/** Gecko's formData groups repeated names and JavaScript sorts array-index keys. */
+private fun preservesFormOrder(fields: List<RequestField>): Boolean {
+    if (fields.any { it.type != PreviewValueType.FORM }) return false
+    val names = fields.map(RequestField::name)
+    if (names.distinct().size <= 1) return true
+    if (names.distinct().size != names.size) return false
+    return names.none { name ->
+        val index = name.toLongOrNull()
+        index != null && index in 0L until 4_294_967_295L && name == index.toString()
     }
 }
+
+private fun commitRequest(
+    binder: ApprovalRequestCommitment.Binder,
+    method: String,
+    destination: URI,
+    body: List<RequestField>,
+): ApprovalRequestCommitment? {
+    if (body.any { !it.name.isUnicodeScalarString() || !it.value.isUnicodeScalarString() }) return null
+    val request = mapOf(
+        "body" to body.map { listOf(it.name, it.type.wireName, it.value) },
+        "method" to method,
+        "url" to destination.toASCIIString(),
+    )
+    val origin = destination.httpsDriveOrigin() ?: return null
+    return binder.commit(canonicalJson(request).toByteArray(Charsets.UTF_8), origin)
+}
+
+private fun queryFields(raw: String?): List<RequestField>? {
+    if (raw.isNullOrEmpty()) return emptyList()
+    if (raw.length > 32_768) return null
+    return try {
+        raw.split('&').filter(String::isNotEmpty).map { field ->
+            val pair = field.split('=', limit = 2)
+            RequestField(URLDecoder.decode(pair.first(), "UTF-8"),
+                URLDecoder.decode(pair.getOrElse(1) { "" }, "UTF-8"))
+        }
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
+private fun String.isUnicodeScalarString(): Boolean =
+    codePoints().noneMatch { Character.getType(it) == Character.SURROGATE.toInt() }
+
+private fun displayableFields(fields: List<RequestField>): Boolean =
+    fields.size <= 40 && fields.all { displayable(it.name, 160) && displayable(it.value, 512) }
+
+private fun displayable(value: String, limit: Int): Boolean = value.length <= limit &&
+    value.none { it.isISOControl() || it == '\uFFFD' || Character.getType(it) == Character.FORMAT.toInt() }
+
+private fun RequestField.words(): String = name.replace(acronymBoundary, "$1 $2")
+    .replace(camelBoundary, "$1 $2").replace(fieldSeparator, " ")
+
+private fun RequestField.containsCredential(): Boolean = name.containsCardNumber() || knownCredential ||
+    credentialField.containsMatchIn(words()) || value.containsCardNumber()
+
+private const val MASK = "••••"
+private val approvalMethods = setOf("GET", "POST", "PUT", "PATCH", "DELETE")
+private val capturedMethods = setOf("POST", "PUT", "PATCH")
+private val acronymBoundary = Regex("([A-Z])([A-Z][a-z])")
+private val camelBoundary = Regex("([a-z0-9])([A-Z])")
+private val fieldSeparator = Regex("[^A-Za-z0-9]+")
+// Keep credential names aligned with page-map privacy.js, with anti-CSRF fields masked in the preview.
+private val credentialField = Regex(
+    "(?i)\\b(?:pass(?:word|wd|phrase|code|key)|otp|pin|cv[cvn]|cid|pan|" +
+        "(?:one ?time|verification|2fa|mfa|security|access|auth(?:entication)?|confirmation) ?(?:code|number|token|pin)|" +
+        "(?:cc|credit|debit|payment|card) ?(?:num(?:ber)?|no|expiry|expiration|code|holder|cvc|cvv|month|year)|" +
+        "credit ?card|debit ?card|user ?name|login|secret|api ?key|private ?key|upi ?(?:id|pin))\\b",
+)
+private val privateField = Regex("(?i)csrf|xsrf|nonce|token|authenticity")

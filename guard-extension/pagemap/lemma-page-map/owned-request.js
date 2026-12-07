@@ -52,6 +52,7 @@ function installOwnedRequestHold(api) {
   }
 
   function reject(request) {
+    takePendingRelease(request);
     request.session.pending.delete(request);
     request.retired = true;
     request.networkRelease?.(false);
@@ -170,55 +171,91 @@ function installOwnedRequestHold(api) {
     }
   }
 
-  async function release(request) {
+  async function checkReleaseScreen(request, phase, sourceVisible) {
+    const screening = await screen(request, phase);
+    if (!screening || screening.cropProof !== request.cropProof || screening.masks.some(([name, value]) => name || value) ||
+        sourceVisible !== undefined && screening.sourceVisible !== sourceVisible ||
+        request.worker && !await ownsWorker(request.session, request.id)) return null;
+    return stillHeld(request) && Date.now() < screening.expiresAt ? screening : null;
+  }
+
+  async function release(request, confirmRelease) {
     const { session } = request;
     request.releaseChecking = true;
     try {
-      const screening = await screen(request, 'release');
+      const screening = await checkReleaseScreen(request, 'release');
       if (session.retiring) return;
-      if (!screening || screening.cropProof !== request.cropProof || Date.now() >= screening.expiresAt || !stillHeld(request) ||
-          screening.masks.some(([name, value]) => name || value) || request.worker && !await ownsWorker(session, request.id)) {
-        close(session);
-        return;
-      }
-      if (session.retiring) return;
-      if (!stillHeld(request) || Date.now() >= screening.expiresAt) {
-        close(session);
-        return;
-      }
-      let networkTimer;
-      const networkDecision = session.cooperative ? new Promise(resolve => {
-        request.networkRelease = resolve;
-        networkTimer = setTimeout(() => resolve(false), screenTimeout);
-      }) : null;
-      post(session, { type: 'release-screened', requestId: request.id,
-        sourceVisible: request.sourceVisible && screening.sourceVisible, cropProof: screening.cropProof });
+      if (!screening) { close(session); return; }
+      const sourceVisible = request.sourceVisible && screening.sourceVisible;
+      if (!session.form && request.method === 'GET' && !sourceVisible) { close(session); return; }
+      const report = { type: 'release-screened', requestId: request.id, sourceVisible, cropProof: screening.cropProof };
+      let expiresAt = screening.expiresAt;
       if (session.cooperative) {
+        let timer;
+        const networkDecision = new Promise(resolve => {
+          request.networkRelease = resolve;
+          timer = setTimeout(() => resolve(false), expiresAt - Date.now());
+        });
+        post(session, report);
         const approved = await networkDecision;
-        clearTimeout(networkTimer);
+        clearTimeout(timer);
         request.networkRelease = null;
-        if (approved !== true) { close(session); return; }
-        // B13's policy and durable audit are asynchronous. Re-screen after that
-        // boundary so a changed document or worker cannot use the earlier proof.
-        const finalScreen = await screen(request, 'final-release');
-        if (!finalScreen || finalScreen.cropProof !== request.cropProof ||
-            finalScreen.sourceVisible !== screening.sourceVisible ||
-            finalScreen.masks.some(([name, value]) => name || value) ||
-            request.worker && !await ownsWorker(session, request.id)) {
-          close(session);
-          return;
-        }
+        if (session.retiring) return;
+        if (approved !== true || !stillHeld(request) || Date.now() >= expiresAt) { close(session); return; }
+        // B13 must durably audit the vote before the final document and worker checks.
+        const finalScreen = await checkReleaseScreen(request, 'final-release', screening.sourceVisible);
+        if (session.retiring) return;
+        if (!finalScreen) { close(session); return; }
+        expiresAt = Math.min(expiresAt, finalScreen.expiresAt);
       }
-      if (!stillHeld(request) || Date.now() >= screening.expiresAt) {
-        close(session);
-        return;
+      if (!stillHeld(request) || Date.now() >= expiresAt) { close(session); return; }
+      if (confirmRelease) {
+        const reportedAt = performance.now();
+        const timer = setTimeout(() => close(session), expiresAt - Date.now());
+        request.pendingRelease = { expiresAt, reportedAt, timer };
+        // A cooperative vote alone never requests or spends a passkey grant.
+        post(session, session.cooperative ? { ...report, type: 'release-final-screened' } : report);
+      } else {
+        if (!session.cooperative) post(session, report);
+        unblock(request, expiresAt);
       }
-      request.released = true;
-      request.decide({ cancel: false });
-      clearScreening(session);
     } catch {
       if (!session.retiring) close(session);
     }
+  }
+
+  function takePendingRelease(request) {
+    const pending = request.pendingRelease;
+    if (pending) {
+      request.pendingRelease = null;
+      clearTimeout(pending.timer);
+    }
+    return pending;
+  }
+
+  function acceptReleaseGrant(request, grant) {
+    const pending = takePendingRelease(request);
+    if (!pending) return;
+    // Counting from the screening report also covers time the grant spent in transit.
+    if (grant.allow !== true || !Number.isSafeInteger(grant.expiresAtMs) ||
+        !Number.isSafeInteger(grant.remainingMs) || grant.remainingMs <= 0 || grant.remainingMs > 60_000) {
+      close(request.session);
+      return;
+    }
+    unblock(request, Math.min(pending.expiresAt, grant.expiresAtMs), pending.reportedAt + grant.remainingMs);
+  }
+
+  function unblock(request, expiresAt, monotonicDeadline) {
+    const { session } = request;
+    if (!stillHeld(request) || Date.now() >= expiresAt ||
+        monotonicDeadline !== undefined && performance.now() >= monotonicDeadline) {
+      close(session);
+      return;
+    }
+    if (request.early && monotonicDeadline !== undefined) request.releaseDeadline = { expiresAt, monotonicDeadline };
+    request.released = true;
+    request.decide({ cancel: false });
+    clearScreening(session);
   }
 
   async function refreshApproval(request, check) {
@@ -293,9 +330,12 @@ function installOwnedRequestHold(api) {
         } else if (reply?.type === 'decision' && session.request?.decide && reply.requestId === session.request.id) {
           const request = session.request;
           if (reply.allow !== true || request.containsCredentials !== false) close(session);
-          else if (!request.releaseChecking && !request.released) void release(request);
+          else if (!request.releaseChecking && !request.released) void release(request, reply.confirmRelease === true);
         } else if (reply?.type === 'network-release' && session.cooperative && session.request?.id === reply.requestId) {
           session.request.networkRelease?.(reply.allow === true);
+        } else if (reply?.type === 'release-authorized' && session.request && reply.requestId === session.request.id &&
+            reply.token === session.token) {
+          acceptReleaseGrant(session.request, reply);
         } else if (reply?.type === 'redirect-decision' && session.request && reply.requestId === session.request.id) {
           const followUp = session.request.followUp;
           if (!followUp || followUp.hop !== reply.hop || followUp.allowed !== undefined) return;
@@ -523,6 +563,12 @@ function installOwnedRequestHold(api) {
     }
     if (request.early) {
       if (!isOriginal(request, details) || request.earlyHeadersSeen) return cancel;
+      const deadline = request.releaseDeadline;
+      // B13 and Gecko may still be finishing earlier callbacks after the grant is consumed.
+      if (deadline && (Date.now() >= deadline.expiresAt || performance.now() >= deadline.monotonicDeadline)) {
+        close(request.session);
+        return cancel;
+      }
       if (request.method !== 'GET') {
         const headers = details.requestHeaders?.filter(header => header.name.toLowerCase() === 'content-type') ?? [];
         const encoding = headers.length === 1 ? headers[0].value?.split(';')[0].trim().toLowerCase() : null;
@@ -554,6 +600,7 @@ function installOwnedRequestHold(api) {
     candidates.delete(request.id);
     session.pending.delete(request);
     if (request.retired || session.request !== request) return;
+    if (!request.released) reject(request);
     const sent = completed && original && hasHttpResponse(details);
     if (session.retiring) {
       completeRetirement(request, sent);
