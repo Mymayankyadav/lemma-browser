@@ -151,7 +151,13 @@ internal object Bf4TrapMatrixFixture {
             val loopbackPolicy = DrivePolicy { context ->
                 if (context.page != fixture) StepPermission.Block
                 else policy.evaluate(logicalContext(context, source, run)).also {
-                    if (context.step === click) clickPermission = it
+                    val attempted = context.step as? DriveStep.Click
+                    if (attempted != null) {
+                        // Guarded review can renew the snapshot while retaining this document's target.
+                        check(attempted.target.ref == click.target.ref &&
+                            attempted.target.snapshotId.substringBefore(':') == click.target.snapshotId.substringBefore(':')) { id }
+                        clickPermission = it
+                    }
                 }
             }
             ReviewRuntimeFixture.catalogueRunner(browser, fixture, classifier, loopbackPolicy,
