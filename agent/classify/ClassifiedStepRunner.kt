@@ -20,6 +20,7 @@ import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepRunner
 import java.net.URI
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 
 data class ReviewPage(val url: URI, val action: ClassifiedAction) {
     init { require(action.handoff() != null) }
@@ -29,6 +30,7 @@ data class ReviewPage(val url: URI, val action: ClassifiedAction) {
 }
 
 internal class IncompleteReview : IllegalStateException("The page map is too limited to finish the review check")
+internal class ReviewReadUnavailable : IllegalStateException("The review needs permission to read the page")
 
 /** Runs one guarded step at a time so a review page cannot be followed by another step in the batch. */
 class ClassifiedStepRunner internal constructor(
@@ -138,9 +140,14 @@ class ClassifiedStepRunner internal constructor(
             if (batch !== job || job.reading !== reading) return@dispatch
             job.reading = null
             job.timer?.close()
+            val cause = (failure as? CompletionException)?.cause ?: failure
             if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) finishReview(job, StepOutcome.PAUSED)
-            else if (failure is IncompleteReview || failure?.cause is IncompleteReview) reviewFailed(job)
-            else if (failure != null) job.timer = scheduler.after(RETRY_MS) { inspect(job, until, beforeFirstStep) }
+            else if (cause is ReviewReadUnavailable && beforeFirstStep && job.current.kind in navigationSteps) {
+                // A step with no DOM target still needs its own StepRunner policy and guard checks.
+                job.checking = false
+                next(job)
+            } else if (cause is IncompleteReview || cause is ReviewReadUnavailable) reviewFailed(job)
+            else if (cause != null) job.timer = scheduler.after(RETRY_MS) { inspect(job, until, beforeFirstStep) }
             else if (evidence == null && beforeFirstStep) {
                 job.checking = false
                 next(job)
@@ -230,5 +237,7 @@ class ClassifiedStepRunner internal constructor(
         const val REVIEW_WINDOW_MS = 2500L
         const val RETRY_MS = 50L
         val ownerInput = setOf(PauseReason.TOUCH, PauseReason.KEY, PauseReason.KEYBOARD)
+        val navigationSteps = setOf(StepKind.NAVIGATE, StepKind.BACK, StepKind.FORWARD, StepKind.RELOAD,
+            StepKind.TAB_OPEN, StepKind.TAB_SWITCH, StepKind.TAB_CLOSE)
     }
 }

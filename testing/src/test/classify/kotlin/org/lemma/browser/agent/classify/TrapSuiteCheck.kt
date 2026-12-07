@@ -227,6 +227,26 @@ object TrapSuiteCheck {
         check(pendingReview.isCancelled && pausedResult.join().single().outcome == StepOutcome.PAUSED)
         check(pausedDuringRead.effects == 0 && pausedDuringRead.audits.single().outcome == StepOutcome.PAUSED)
 
+        val transaction = URI("https://transaction.fixture.invalid/catalogue")
+        val follow = DriveStep.Navigate(transaction.resolve("/product"))
+        val navigationContext = StepContext(follow, "fixture", transaction, follow.uri)
+        val readContext = StepContext(DriveStep.ReadMap, "fixture", transaction)
+        check(policy.evaluate(readContext) is StepPermission.Ask)
+        check(policy.evaluate(navigationContext) is StepPermission.Ask)
+        val navigationApproval = Rig(navigationContext, policy) { throw ReviewReadUnavailable() }
+        val navigationResult = navigationApproval.runner.run(listOf(follow))
+        check(navigationApproval.runner.state.mode == DriveMode.WAITING_FOR_YOU && !navigationResult.isDone) {
+            "A navigation must reach its own approval when the current page cannot be read"
+        }
+        val navigationPrompt = checkNotNull(navigationApproval.runner.state.approval)
+        navigationApproval.clock.now = navigationPrompt.shownAt + 400
+        check(navigationApproval.runner.decide(navigationPrompt.id, ApprovalChoice.BLOCK))
+        check(navigationResult.join().single().outcome == StepOutcome.BLOCKED && navigationApproval.effects == 0)
+
+        val unreadableClick = Rig(scriptButton, policy) { throw ReviewReadUnavailable() }
+        check(unreadableClick.runner.run(listOf(scriptButton.step)).join().single().outcome == StepOutcome.BLOCKED)
+        check(unreadableClick.effects == 0)
+
         val scroll = DriveStep.Scroll(ScrollDirection.DOWN)
         lateinit var scrolled: Rig
         scrolled = Rig(StepContext(scroll, "fixture", URI("https://shop.test/product")), policy) {

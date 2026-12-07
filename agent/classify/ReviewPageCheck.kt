@@ -44,6 +44,7 @@ class ReviewPageCheck(private val classifier: DriveClassifier) {
         val url = binding.context.page
         // The bound URL can require handoff before B11 grants any DOM read.
         classifier.review(url, emptyList())?.let { return CompletableFuture.completedFuture(ReviewPage(url, it)) }
+        if (!canRead(binding.context)) throw ReviewReadUnavailable()
         val checked = CompletableFuture<ReviewPage?>()
         val ui = Executor { task -> scheduler.dispatch(task::run) }
         var lease: GuardLease? = null
