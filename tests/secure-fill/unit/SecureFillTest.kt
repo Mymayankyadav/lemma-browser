@@ -16,6 +16,9 @@ class SecureFillTest {
     @Test fun failedPreparationReturnsDriveToTheOwner() = SecureFillChecks.preparationHandoffChecks()
     @Test fun checksNetworkAfterInterruptedOrUncertainNativeDelivery() = SecureFillChecks.interruptedDeliveryChecks()
     @Test fun onlyAVerifiedHostPromptMayTemporarilyTakeFocus() = SecureFillChecks.lifecycleChecks()
+    @Test fun secureFillPreservesPaymentAndOtherPrivilegedClassifications() = SecureFillChecks.fixedClassificationChecks()
+    @Test fun verifiedPasswordAuthenticationMayCoverTheActivityButCannotBypassDepartureOrExpiry() =
+        SecureFillChecks.passwordAuthenticationChecks()
 
     @Test fun exactProcessReceiptRetiresTheOldDeliveryAfterNavigation() {
         val tracker = SecureRendererTracker()

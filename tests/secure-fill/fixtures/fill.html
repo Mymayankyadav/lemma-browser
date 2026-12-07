@@ -56,7 +56,7 @@
     // preserving an empty password field for a new, separately bound approval.
     password.addEventListener('lemma-autofill-route', () => { password.name = 'renewed-password'; }, { once: true });
   }
-  if (location.pathname === '/password-native' || location.pathname === '/password-retry') {
+  if (['/password-native', '/password-retry', '/password-consumed'].includes(location.pathname)) {
     window.addEventListener('beforeinput', event => {
       if (event.isTrusted && event.composedPath().includes(password)) password.name = 'revoked-during-pre-edit';
     }, true);
@@ -65,6 +65,11 @@
       event.stopImmediatePropagation();
       const expectedName = location.pathname === '/password-retry' ? 'renewed-password' : 'password';
       const accepted = password.name === expectedName && password.value === syntheticPassword;
+      if (location.pathname === '/password-consumed') {
+        document.querySelector('#receipt').textContent = 'Entered ' + password.value;
+        password.value = '';
+        password.remove();
+      }
       void fetch('/password-delivered?ok=' + accepted);
     });
   }

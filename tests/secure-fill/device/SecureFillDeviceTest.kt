@@ -145,6 +145,23 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
             }
         }
 
+    fun testConsumedPasswordReportsFilledAndClosesPublication() =
+        withFixture("/password-consumed", password = true) { browser, _, field ->
+            val device = instrumentation
+            val result = device.ui {
+                SecureFillGeckoFixture.requestSyntheticDataset(browser, field) { id, authorized ->
+                    check(authorized())
+                    registerDatasetStructure(browser, id)
+                    deliverDataset(browser, id)
+                    CompletableFuture.completedFuture(true)
+                }
+            }
+            check(result.toCompletableFuture().get(20, TimeUnit.SECONDS))
+            check(passwordDelivered.get(5, TimeUnit.SECONDS))
+            check(device.ui { browser.read(PageRead(PageScope.PAGE, screenshot = true)) }
+                .handle { page, failure -> page == null && failure != null }.get(5, TimeUnit.SECONDS))
+        }
+
     fun testAndroidAutofillRefusesARevokedPasswordTarget() =
         withFixture("/password-invalidated", password = true) { browser, _, field ->
             val requested = CompletableFuture<Int>()

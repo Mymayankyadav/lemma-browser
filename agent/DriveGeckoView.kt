@@ -312,7 +312,15 @@ class DriveLifecycle(
 
     override fun onActivityStarted(activity: Activity) = Unit
     override fun onActivityStopped(activity: Activity) {
-        if (activity === this.activity) pause(PauseReason.LEFT)
+        if (activity !== this.activity) return
+        pause(when {
+            activity.isFinishing || activity.isDestroyed -> PauseReason.LEFT
+            activity.isInPictureInPictureMode -> PauseReason.PICTURE_IN_PICTURE
+            !power.isInteractive || keyguard.isKeyguardLocked -> PauseReason.LOCKED
+            // An Autofill provider's opaque authentication activity can cover Drive.
+            // Only the currently verified secure-fill prompt may retain authority.
+            else -> PauseReason.ACTIVITY_STOP
+        })
     }
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit

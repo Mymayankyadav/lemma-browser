@@ -102,10 +102,11 @@ class StepRunner(
 
     fun pause(reason: PauseReason) {
         if (state.mode == DriveMode.STOPPED || state.mode == DriveMode.YOU_ARE_DRIVING) return
-        if (reason == PauseReason.WINDOW_FOCUS && active?.secureFill?.ownsPromptFocus() == true) return
+        val promptTransition = reason == PauseReason.WINDOW_FOCUS || reason == PauseReason.ACTIVITY_STOP
+        if (promptTransition && active?.secureFill?.ownsPromptFocus() == true) return
         if (state.mode == DriveMode.YOUR_TURN && reason in setOf(PauseReason.TOUCH, PauseReason.KEY, PauseReason.KEYBOARD)) return
         val outcome = if (state.mode == DriveMode.WAITING_FOR_YOU) StepOutcome.BLOCKED else StepOutcome.PAUSED
-        val observed = if (reason == PauseReason.WINDOW_FOCUS) PauseReason.LEFT else reason
+        val observed = if (promptTransition) PauseReason.LEFT else reason
         interrupt(DriveState(DriveMode.YOU_ARE_DRIVING, pauseReason = observed), outcome)
     }
 

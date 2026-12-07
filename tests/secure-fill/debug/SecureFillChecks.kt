@@ -88,6 +88,8 @@ object SecureFillChecks {
         var preparation: CompletableFuture<PreparedBrowserStep?>? = null
         var failPreparation = false
         var onRuleEvaluation: () -> Unit = {}
+        var classified: ActionClass? = ActionClass.SENSITIVE_INPUT
+        var classificationCalls = 0
         var promptHasFocus = false
         var operationFinished = false
         var guardWasArmed = false
@@ -99,6 +101,8 @@ object SecureFillChecks {
         var retirements = 0
         lateinit var input: SecureInput
         var awaitingSms: CompletableFuture<ReceivedCode?>? = null
+        var awaitingPassword: CompletableFuture<Boolean>? = null
+        var nativeDeliveries = 0
         val sheetChoice = CompletableFuture<FillChoice>()
         val signChoice = CompletableFuture<ByteArray?>()
         val sequence = mutableListOf<String>()
@@ -114,11 +118,12 @@ object SecureFillChecks {
                 finished.thenRun { operationFinished = true }
                 awaitingSms ?: CompletableFuture.completedFuture(makeCode())
             },
-            { target, allowed, _ ->
+            { target, allowed, finished ->
                 check(allowed() && guardWasArmed && target.origin == origin && target.field == field &&
                     target.tabId == "t1" && target.virtualId == 42)
                 sequence += "password"
-                CompletableFuture.completedFuture(true)
+                finished.thenRun { operationFinished = true }
+                awaitingPassword ?: CompletableFuture.completedFuture(true)
             },
             { request, _ ->
                 sheet = request
@@ -188,7 +193,7 @@ object SecureFillChecks {
             onRuleEvaluation()
             policyActions += action
             DriveRuleInputs(RuleRequest("owner", "phone", session, defaults.revision, at, action, preset))
-        }) { error("Secure fill does not use the ordinary target classifier") }
+        }) { classificationCalls++; classified }
         val runner = StepRunner(browser, if (installHost) policy.withSecureFill(host) else policy, {
             check(it.step.action == "secure_fill")
             guardWasArmed = allowGuard
@@ -208,7 +213,10 @@ object SecureFillChecks {
         init { check(runner.giveBack()) }
 
         private fun editResult(input: SecureInput): CompletableFuture<Boolean> {
-            if (sendInput) check(input.beginDelivery() > 0)
+            if (sendInput) {
+                check(input.beginDelivery() > 0)
+                nativeDeliveries++
+            }
             return edit ?: CompletableFuture.completedFuture(sendInput)
         }
 
@@ -319,6 +327,75 @@ object SecureFillChecks {
         declined.sheetChoice.complete(FillChoice.DECLINE)
         outcome(declinedJob, StepOutcome.DECLINED)
         check("sign" !in declined.sequence)
+    }
+
+    fun fixedClassificationChecks() {
+        for (kind in FillKind.entries) {
+            for (classified in listOf(ActionClass.PAYMENT, ActionClass.ORDER, ActionClass.SEND, ActionClass.UPLOAD)) {
+                val refused = Fixture().apply { this.classified = classified }
+                outcome(refused.run(kind), StepOutcome.YOUR_TURN)
+                check(refused.classificationCalls > 0 && refused.nativeDeliveries == 0)
+                check("source" !in refused.sequence && "sheet" !in refused.sequence && "guard" !in refused.sequence)
+            }
+            val changed = Fixture()
+            val job = changed.run(kind)
+            changed.sheetChoice.complete(FillChoice.APPROVE)
+            changed.classified = ActionClass.PAYMENT
+            changed.signChoice.complete(changed.sign())
+            outcome(job, StepOutcome.DECLINED)
+            check(changed.nativeDeliveries == 0 && "guard" !in changed.sequence)
+        }
+    }
+
+    fun passwordAuthenticationChecks() {
+        fun waiting() = Fixture().apply { awaitingPassword = CompletableFuture() }
+        val covered = waiting()
+        val job = covered.run(FillKind.PASSWORD)
+        covered.approve()
+        covered.available = false
+        covered.promptHasFocus = true
+        covered.runner.pause(PauseReason.WINDOW_FOCUS)
+        covered.runner.pause(PauseReason.ACTIVITY_STOP)
+        covered.clock.advance(250)
+        check(!job.isDone && !covered.operationFinished && covered.nativeDeliveries == 0)
+        covered.available = true
+        covered.promptHasFocus = false
+        covered.awaitingPassword!!.complete(true)
+        outcome(job, StepOutcome.FILLED)
+        check(covered.nativeDeliveries == 1 && covered.sequence.indexOf("post") < covered.sequence.indexOf("audit"))
+
+        val unverified = waiting()
+        val lost = unverified.run(FillKind.PASSWORD)
+        unverified.approve()
+        unverified.available = false
+        unverified.runner.pause(PauseReason.ACTIVITY_STOP)
+        outcome(lost, StepOutcome.YOUR_TURN)
+        check(unverified.runner.state.pauseReason == PauseReason.LEFT && unverified.operationFinished)
+        unverified.awaitingPassword!!.complete(true)
+        check(unverified.nativeDeliveries == 0)
+
+        for (reason in listOf(PauseReason.LEFT, PauseReason.LOCKED, PauseReason.PICTURE_IN_PICTURE, PauseReason.TAKE_OVER)) {
+            val cancelled = waiting()
+            val cancelledJob = cancelled.run(FillKind.PASSWORD)
+            cancelled.approve()
+            cancelled.promptHasFocus = true
+            cancelled.available = false
+            cancelled.runner.pause(reason)
+            outcome(cancelledJob, StepOutcome.YOUR_TURN)
+            cancelled.awaitingPassword!!.complete(true)
+            check(cancelled.nativeDeliveries == 0 && cancelled.operationFinished)
+        }
+
+        val expired = waiting()
+        val late = expired.run(FillKind.PASSWORD)
+        expired.approve()
+        expired.available = false
+        expired.promptHasFocus = true
+        expired.runner.pause(PauseReason.ACTIVITY_STOP)
+        expired.clock.advance(60_000)
+        outcome(late, StepOutcome.EXPIRED)
+        expired.awaitingPassword!!.complete(true)
+        check(expired.nativeDeliveries == 0 && expired.operationFinished)
     }
 
     fun deadlinesAndGuardChecks() {

@@ -201,6 +201,24 @@ test('only a trusted replacement on the approved field marks a completed passwor
   assert.equal(fixture.evaluate('lemmaFillFields.hasProof()'), true);
 });
 
+test('a completed password replacement stays acknowledged when the page consumes or removes the field', async () => {
+  for (const consume of [field => { field.value = ''; }, field => { field.value = ''; field.name = 'consumed'; },
+    field => { field.isConnected = false; }]) {
+    const fixture = renderer();
+    const ticket = fixture.arm();
+    assert.equal(fixture.resolveDataset(), fixture.field);
+    fixture.field.value = 'SyntheticFixturePassword';
+    const input = fixture.edit('input', { inputType: 'insertReplacementText' });
+    consume(fixture.field);
+    assert.equal(fixture.send('password-filled', { ticket })(), false);
+    fixture.chrome.dispatch(input, true);
+    await checkpoint();
+    assert.equal(fixture.send('password-filled', { ticket })(), true);
+    assert.equal(fixture.evaluate('lemmaFillFields.hasProof()'), false);
+    assert.equal(fixture.send('clear', { ticket })(), true);
+  }
+});
+
 test('a consumed dataset without a native write settles its clear and releases the native fence', async () => {
   const fixture = renderer();
   const ticket = fixture.arm();

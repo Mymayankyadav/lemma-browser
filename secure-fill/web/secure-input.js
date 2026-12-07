@@ -253,6 +253,11 @@
     }
     const attempt = active;
     if (!attempt || attempt.ticket !== options.ticket) return null;
+    if (operation === 'input-secure-password-filled' && attempt.kind === 'password') {
+      // A completed trusted replacement is a receipt even if the page consumed
+      // or removed the field. Export still requires the separate live proof.
+      return attempt.passwordAccepted === true && !writes.has(attempt.ticket);
+    }
     if (attempt.revoked || !live(attempt)) return null;
     if (operation === 'input-secure-current') return true;
     if (attempt.kind === 'code') {
@@ -290,9 +295,6 @@
         return true;
       }
       if (operation === 'input-secure-password-commit') return commitPassword(attempt, field, options.budgetMillis);
-      if (operation === 'input-secure-password-filled') {
-        return attempt.passwordAccepted === true && !writes.has(attempt.ticket) && lemmaFillFields.hasProof();
-      }
     }
     return null;
   }

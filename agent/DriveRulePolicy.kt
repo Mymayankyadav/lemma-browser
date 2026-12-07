@@ -49,6 +49,13 @@ class DriveRulePolicy private constructor(
         ) return null
         val origin = canonicalOrigin(context.page) ?: return null
         val action = step.secret.action
+        val classified = classifyTarget(context.target)
+        // A credential approval cannot relabel payment, upload, or another
+        // privileged action. Generic sensitive-input detection is expected here.
+        if (classified != ActionClass.SENSITIVE_INPUT &&
+            (classified?.permanentlyBlocked == true ||
+                classified?.requiresPasskey == true && classified != action || classified == ActionClass.UPLOAD)
+        ) return null
         val rules = inputs(origin, action) ?: return null
         if (rules.request.origin != origin || rules.request.action != action) return null
         val decision = engine.evaluateStep(rules.request, summary, rules.site, rules.session, rules.relaxation)
