@@ -6,10 +6,12 @@ import org.lemma.browser.agent.approval.ApprovalSummary
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Decision
 import org.lemma.browser.rules.Origin
+import org.lemma.browser.rules.PasskeyRequirement
 import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.rules.RuleRequest
 import org.lemma.browser.rules.ScopedRule
 import org.lemma.browser.rules.SignedRelaxation
+import org.lemma.browser.securefill.SecureFill
 import java.util.Locale
 
 data class DriveRuleInputs(
@@ -23,23 +25,75 @@ data class DriveRuleInputs(
 /** Public review details and the exact planned transport, from the host's trusted step data. */
 class DriveApprovalMetadata(val details: ApprovalDetails, val request: ApprovalRequest)
 
+/** In-process capability that policy decorators may forward or deny. It never permits an ordinary step. */
+internal class SecureFillPermission(val policy: DriveRulePolicy, val readPermission: StepPermission? = null) : StepPermission
+
 /** The rule engine supplies policy. The host supplies its authenticated phone/session context and classifier. */
-class DriveRulePolicy(
+class DriveRulePolicy private constructor(
     private val engine: RuleEngine,
     private val inputs: (Origin, ActionClass) -> DriveRuleInputs?,
-    private val expectedScriptWrite: (StepContext) -> RequestEndpoint? = { null },
+    private val expectedScriptWrite: (StepContext) -> RequestEndpoint?,
     private val approvalMetadata: ((StepContext) -> DriveApprovalMetadata?)?,
-    private val passkeyEnabled: Boolean = false,
+    private val passkeyEnabled: Boolean,
     private val classifyTarget: (StepTarget) -> ActionClass?,
+    internal val secureFill: SecureFill?,
 ) : DrivePolicy {
     constructor(
         engine: RuleEngine,
         inputs: (Origin, ActionClass) -> DriveRuleInputs?,
         expectedScriptWrite: (StepContext) -> RequestEndpoint? = { null },
+        approvalMetadata: ((StepContext) -> DriveApprovalMetadata?)?,
+        passkeyEnabled: Boolean = false,
         classifyTarget: (StepTarget) -> ActionClass?,
-    ) : this(engine, inputs, expectedScriptWrite, null, false, classifyTarget)
+    ) : this(engine, inputs, expectedScriptWrite, approvalMetadata, passkeyEnabled, classifyTarget, null)
+
+    constructor(
+        engine: RuleEngine,
+        inputs: (Origin, ActionClass) -> DriveRuleInputs?,
+        expectedScriptWrite: (StepContext) -> RequestEndpoint? = { null },
+        classifyTarget: (StepTarget) -> ActionClass?,
+    ) : this(engine, inputs, expectedScriptWrite, null, false, classifyTarget, null)
+
+    /** The Drive host installs its trusted ports before constructing the seat. */
+    fun withSecureFill(fill: SecureFill): DriveRulePolicy =
+        DriveRulePolicy(engine, inputs, expectedScriptWrite, approvalMetadata, passkeyEnabled, classifyTarget, fill)
+
+    internal data class SecureRule(val request: RuleRequest, val requirement: PasskeyRequirement)
+
+    internal fun secureRule(context: StepContext, summary: ByteArray): SecureRule? {
+        val step = context.step as? DriveStep.SecureFill ?: return null
+        if (secureFill == null || context.target?.ref != step.target || !context.target.sensitive ||
+            context.destination != null || context.target.type.isBlank() || context.target.role.isBlank() ||
+            !context.target.previewComplete
+        ) return null
+        val origin = context.page.httpsDriveOrigin() ?: return null
+        if (context.target.destination?.let { it.httpsDriveOrigin() != origin } == true ||
+            context.target.formMethod != null &&
+                (context.target.formMethod !in setOf("get", "post") || context.target.destination == null)
+        ) return null
+        val action = step.secret.action
+        val classified = classifyTarget(context.target)
+        // A credential approval cannot relabel payment, upload, or another
+        // privileged action. Generic sensitive-input detection is expected here.
+        if (classified != ActionClass.SENSITIVE_INPUT &&
+            (classified?.permanentlyBlocked == true ||
+                classified?.requiresPasskey == true && classified != action || classified == ActionClass.UPLOAD)
+        ) return null
+        val rules = inputs(origin, action) ?: return null
+        if (rules.request.origin != origin || rules.request.action != action) return null
+        val decision = engine.evaluateStep(rules.request, summary, rules.site, rules.session, rules.relaxation)
+        return decision.passkey?.let { SecureRule(rules.request, it) }
+    }
 
     override fun evaluate(context: StepContext): StepPermission {
+        if (context.step is DriveStep.SecureFill) {
+            return if (secureFill != null) SecureFillPermission(this) else StepPermission.Block
+        }
+        val decision = evaluateOrdinary(context)
+        return if (context.step == DriveStep.ReadMap && secureFill != null) SecureFillPermission(this, decision) else decision
+    }
+
+    private fun evaluateOrdinary(context: StepContext): StepPermission {
         val target = context.target
         val classified = target?.let(classifyTarget)
         val veto = classified?.takeIf {

@@ -115,10 +115,11 @@ class GeckoDriveSeat(
     private val lifecycle = DriveLifecycle(activity, gecko,
         passkeyApproval = { if (::runner.isInitialized) runner.state.passkeyApproval else null },
         onBrowserAvailable = { if (::runner.isInitialized) runner.onBrowserAvailable() },
-    ) { reason ->
-        if (reason in setOf(PauseReason.LEFT, PauseReason.LOCKED, PauseReason.PICTURE_IN_PICTURE)) payment?.revokeTouch()
-        if (::runner.isInitialized) runner.pause(reason)
-    }
+        pause = { reason ->
+            if (reason in setOf(PauseReason.LEFT, PauseReason.LOCKED, PauseReason.PICTURE_IN_PICTURE)) payment?.revokeTouch()
+            if (::runner.isInitialized) runner.pause(reason)
+        },
+    ).apply { onWindowExit = { payment?.revokeTouch() } }
     private var payment: DrivePaymentBoundary? = null
     private var paymentWatch: AutoCloseable? = null
     private val paymentAudit = PaymentStepAudit()

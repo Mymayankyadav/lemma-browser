@@ -16,17 +16,22 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.SparseArray
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewStructure
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
+import android.view.autofill.AutofillValue
 import android.widget.FrameLayout
 import org.lemma.browser.agent.approval.PasskeyPrompt
+import org.mozilla.geckoview.Autofill
 import org.mozilla.geckoview.GeckoView
+import java.lang.ref.WeakReference
 
 class AndroidDriveScheduler : DriveScheduler {
     private val handler = Handler(Looper.getMainLooper())
@@ -48,6 +53,7 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
     internal var ownerAction: ((PauseReason) -> Unit)? = null
     internal var windowFocusAction: ((Boolean) -> Unit)? = null
     internal var detachedAction: (() -> Unit)? = null
+    internal var securePromptOwnsFocus: (() -> Boolean)? = null
     private var keyboardMode = DriveMode.YOU_ARE_DRIVING
     private var handOffInput = false
 
@@ -60,6 +66,70 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
     internal fun updateKeyboardMode(mode: DriveMode) {
         keyboardMode = mode
         handOffInput = false
+    }
+
+    internal var secureAutofillOnly = false
+    private var secureAutofill: AutofillGate? = null
+    private var autofillStructure: AutofillStructure? = null
+
+    private class AutofillStructure(val session: WeakReference<Autofill.Session>, val id: Int) {
+        fun matches(gate: AutofillGate) = session.get() === gate.session && id == gate.id
+    }
+
+    private class AutofillGate(
+        val session: Autofill.Session,
+        val id: Int,
+        val submit: (() -> Boolean) -> Unit,
+        var received: Boolean = false,
+    )
+
+    internal fun armSecureAutofill(
+        session: Autofill.Session,
+        id: Int,
+        submit: (() -> Boolean) -> Unit,
+    ): AutoCloseable {
+        check(secureAutofillOnly && secureAutofill == null)
+        val gate = AutofillGate(session, id, submit)
+        secureAutofill = gate
+        return AutoCloseable {
+            if (secureAutofill === gate) {
+                secureAutofill = null
+                if (autofillStructure?.matches(gate) == true) autofillStructure = null
+            }
+        }
+    }
+
+    override fun onProvideAutofillVirtualStructure(structure: ViewStructure, flags: Int) {
+        val source = if (secureAutofillOnly) session?.autofillSession else null
+        val identity = source?.focusedData?.id
+        super.onProvideAutofillVirtualStructure(structure, flags)
+        if (secureAutofillOnly) {
+            autofillStructure = if (source != null && identity != null && session?.autofillSession === source) {
+                AutofillStructure(WeakReference(source), identity)
+            } else null
+        }
+    }
+
+    override fun autofill(values: SparseArray<AutofillValue>) {
+        if (!secureAutofillOnly) {
+            super.autofill(values)
+            return
+        }
+        val gate = secureAutofill ?: return
+        if (gate.received || autofillStructure?.matches(gate) != true || session?.autofillSession !== gate.session) return
+        val approved = values[gate.id] ?: return
+        gate.received = true
+        // Keep the Android value opaque and forward only the approved virtual field.
+        gate.submit {
+            if (secureAutofill !== gate || autofillStructure?.matches(gate) != true || session?.autofillSession !== gate.session) {
+                false
+            } else {
+                val scoped = SparseArray<AutofillValue>(1)
+                scoped.put(gate.id, approved)
+                super.autofill(scoped)
+                true
+            }
+        }
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -214,6 +284,7 @@ class DriveLifecycle(
     private var resumed = activity.hasWindowFocus()
     private var closed = false
     private var windowExitPending = false
+    internal var onWindowExit: () -> Unit = {}
     private val windowEvents = Handler(Looper.getMainLooper())
     private var keyboard = view.keyboardVisible()
     private val keyguard = activity.getSystemService(KeyguardManager::class.java)
@@ -237,27 +308,32 @@ class DriveLifecycle(
         activity.registerReceiver(lockObserver, IntentFilter(Intent.ACTION_SCREEN_OFF))
         activity.window.decorView.viewTreeObserver.addOnGlobalLayoutListener(keyboardObserver)
         view.ownerAction = pause
-        view.detachedAction = ::leaveWindow
-        view.windowFocusAction = { focused ->
-            if (focused) {
-                passkeyApproval()?.observeWindowFocus(true)
-                notifyAvailable()
-            } else if (!waitingForAuthenticator()) {
-                leaveWindow()
-            } else {
-                passkeyApproval()?.observeWindowFocus(false)
-            }
+        view.detachedAction = { leaveWindow(PauseReason.LEFT) }
+        view.windowFocusAction = ::windowFocusChanged
+    }
+
+    private fun windowFocusChanged(focused: Boolean) {
+        if (focused) {
+            passkeyApproval()?.observeWindowFocus(true)
+            notifyAvailable()
+        } else if (waitingForAuthenticator()) {
+            passkeyApproval()?.observeWindowFocus(false)
+        } else {
+            val reason = lifecycleReason(PauseReason.WINDOW_FOCUS)
+            if (reason == PauseReason.WINDOW_FOCUS) pause(reason)
+            else leaveWindow(reason)
         }
     }
 
     // Android is traversing the view hierarchy when Gecko dispatches a window event.
-    // Block effects immediately and let state changes redraw the chrome after that traversal.
-    private fun leaveWindow() {
+    // Retire input authority now and let the state change redraw the chrome after traversal.
+    private fun leaveWindow(reason: PauseReason) {
         if (windowExitPending) return
         windowExitPending = true
+        onWindowExit()
         windowEvents.post {
             try {
-                if (!closed) pause(exitReason(PauseReason.LEFT))
+                if (!closed) pause(exitReason(reason))
             } finally {
                 windowExitPending = false
             }
@@ -271,6 +347,12 @@ class DriveLifecycle(
     // A18's SystemUI window can take focus and open its own keyboard while the
     // activity stays resumed. Only the current sheet's signing attempt can wait.
     private fun waitingForAuthenticator(): Boolean = eligibleWindow() && passkeyApproval()?.awaitingNativeWindow == true
+
+    private fun lifecycleReason(reason: PauseReason): PauseReason {
+        val actual = if (activity.isFinishing || activity.isDestroyed) PauseReason.LEFT else exitReason(reason)
+        val trusted = runCatching { view.securePromptOwnsFocus?.invoke() == true }.getOrDefault(false)
+        return driveLifecycleReason(actual, trusted)
+    }
 
     private fun exitReason(fallback: PauseReason): PauseReason = when {
         activity.isInPictureInPictureMode -> PauseReason.PICTURE_IN_PICTURE
@@ -296,13 +378,13 @@ class DriveLifecycle(
     override fun onActivityPaused(activity: Activity) {
         if (activity !== this.activity) return
         resumed = false
-        pause(exitReason(PauseReason.LEFT))
+        pause(lifecycleReason(PauseReason.WINDOW_FOCUS))
     }
 
     override fun onActivityStopped(activity: Activity) {
         if (activity !== this.activity) return
         resumed = false
-        pause(exitReason(PauseReason.LEFT))
+        pause(lifecycleReason(PauseReason.ACTIVITY_STOP))
     }
 
     override fun onActivityDestroyed(activity: Activity) {
@@ -321,6 +403,7 @@ class DriveLifecycle(
         view.ownerAction = null
         view.windowFocusAction = null
         view.detachedAction = null
+        view.securePromptOwnsFocus = null
         activity.window.decorView.viewTreeObserver.removeOnGlobalLayoutListener(keyboardObserver)
         activity.unregisterReceiver(lockObserver)
         activity.application.unregisterActivityLifecycleCallbacks(this)
