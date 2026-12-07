@@ -84,6 +84,7 @@ internal object Bf4PasskeyTrapFixture {
     ) {
         check(cases.map { it.id }.toSet() == previews.keys)
         Bf4PasskeyTlsFixture().use { tls ->
+            tls.verifyHandshake()
             for (trap in cases) {
                 verify(activity, instrumentation, runtime, extension, tls, trap.run(), approve = false)
                 verify(activity, instrumentation, runtime, extension, tls, trap.run(), approve = true)
