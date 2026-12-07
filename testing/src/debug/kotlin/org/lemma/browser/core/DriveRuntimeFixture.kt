@@ -85,6 +85,13 @@ object DriveRuntimeFixture {
             }
             val navigation = checkNotNull(session.navigationDelegate)
             session.navigationDelegate = object : GeckoSession.NavigationDelegate by navigation {
+                override fun onLocationChange(
+                    session: GeckoSession, url: String?, perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
+                    hasUserGesture: Boolean,
+                ) {
+                    stage("$id location ${url?.substringBefore('?')}")
+                    navigation.onLocationChange(session, url, perms, hasUserGesture)
+                }
                 override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
                     stage("$id error ${error.code} ${uri?.substringBefore('?')}")
                     return navigation.onLoadError(session, uri, error)
@@ -118,7 +125,8 @@ object DriveRuntimeFixture {
         fun run(step: DriveStep): CompletableFuture<List<StepResult>> = stepAudit.track { runner.run(listOf(step)) }
         fun selectedTab() = runner.tabs().single().takeIf(DriveTab::selected)?.id
         fun trace() = "available=${browser.isAvailable()} attached=${gecko.isAttachedToWindow} shown=${gecko.isShown} " +
-            "focus=${gecko.hasWindowFocus()} size=${gecko.width}x${gecko.height} read=${browser.readBinding() != null} " +
+            "focus=${gecko.hasWindowFocus()} size=${gecko.width}x${gecko.height} ime=${gecko.keyboardVisible()} " +
+            "read=${browser.readBinding() != null} " +
             "mode=${runner.state.mode} " + navigationStages.joinToString(" | ")
 
         private fun stage(value: String) {

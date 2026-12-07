@@ -135,6 +135,11 @@ public final class FixtureServer {
                         + exchange.getLocalAddress().getPort() + "/b24-hosted.html");
                     exchange.sendResponseHeaders(302, -1);
                 }
+                case "/b24/hosted.css" -> {
+                    System.out.println("Serving the B24 checkout stylesheet");
+                    send(exchange, "text/css; charset=utf-8", "a {position:fixed;top:92px;left:16px;width:200px;height:54px}"
+                        .getBytes(StandardCharsets.UTF_8));
+                }
                 case "/bf2-origin.html" -> send(exchange, HTML, """
                         <!doctype html><input type="password" id="secret" value="bf2-origin">
                         <button onclick="document.getElementById('secret').value=location.hostname">Hide fixture host</button>

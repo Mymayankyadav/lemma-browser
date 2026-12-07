@@ -165,7 +165,7 @@ internal object B24PaymentFixture {
         val monitor = chooserMonitor(launches)
         instrumentation.addMonitor(monitor)
         try {
-            val detail = { instrumentation.onUi(checkout::trace) + " audits=" + networkEvents.map { it.reason } }
+            val detail = { instrumentation.onUi(checkout::trace) + " audits=" + networkEvents.map { "${it.phase}/${it.reason}" } }
             until("the merchant checkout is ready", detail) { instrumentation.onUi(checkout::start) }
             val step = if (failedOpening) DriveStep.OpenTab(merchant.resolve("/b24/gateway-hop")) else DriveStep.Navigate(gateway)
             val result = instrumentation.onUi { checkout.run(step) }.get(18, TimeUnit.SECONDS)
@@ -182,10 +182,15 @@ internal object B24PaymentFixture {
             until("the hosted payment band", detail) {
                 instrumentation.onUi { checkout.view.find { it is TextView && it.text == hostedLabel } != null }
             }
-            val release = networkEvents.first { it.reason == "owner-payment-gateway" }
-            check(release.initiator == null && release.destination == null && release.method == null)
+            until("the hosted checkout and stylesheet audits", detail) {
+                networkEvents.count { it.reason == "owner-payment-gateway" } >= 2
+            }
+            check(networkEvents.filter { it.reason == "owner-payment-gateway" }.all {
+                it.initiator == null && it.destination == null && it.method == null
+            })
             check(launches.isEmpty())
-            tapCheckout(instrumentation, checkout.view, 75f)
+            // The stylesheet moves the option to this point. Both it and the document must load.
+            tapCheckout(instrumentation, checkout.view, 115f)
             val chooser = checkNotNull(launches.poll(8, TimeUnit.SECONDS)) { "Hosted checkout did not open the chooser" }
             @Suppress("DEPRECATION")
             val target = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
