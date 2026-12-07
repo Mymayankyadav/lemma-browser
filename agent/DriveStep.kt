@@ -184,7 +184,7 @@ interface DriveScheduler {
 }
 
 enum class DriveMode { DRIVING, WAITING_FOR_YOU, YOUR_TURN, YOU_ARE_DRIVING, STOPPED }
-enum class PauseReason { TOUCH, KEY, KEYBOARD, LEFT, LOCKED, PICTURE_IN_PICTURE, TAKE_OVER }
+enum class PauseReason { TOUCH, KEY, KEYBOARD, LEFT, LOCKED, PICTURE_IN_PICTURE, TAKE_OVER, WINDOW_FOCUS }
 enum class ApprovalChoice { ALLOW_ONCE, ALLOW_FOR_SESSION, BLOCK }
 
 data class DriveApproval(

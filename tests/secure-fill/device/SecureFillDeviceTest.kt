@@ -26,7 +26,9 @@ import kotlin.concurrent.thread
 
 @Suppress("DEPRECATION")
 class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(MainActivity::class.java) {
-    fun testNativeKeysFillAndCaptureMasksTheCode() = withFixture("/") { browser, page, field ->
+    private val editorStayedEmpty = CompletableFuture<Boolean>()
+
+    fun testNativeEditorFillsAndCaptureMasksTheCode() = withFixture("/") { browser, page, field ->
         val device = instrumentation
         check(device.ui { SecureFillGeckoFixture.typeSyntheticCode(browser, field) }.toCompletableFuture()
             .get(20, TimeUnit.SECONDS))
@@ -48,6 +50,12 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
         await { device.ui(browser::needsOwnerAfterSecureFill) }
         check(device.ui { browser.tabs().single().title.isEmpty() })
         check(runCatching { device.ui { browser.read() }.get(4, TimeUnit.SECONDS) }.isFailure)
+    }
+
+    fun testNativeEditorRefusesAFieldChangedDuringCommit() = withFixture("/editor-invalidated") { browser, _, field ->
+        check(!instrumentation.ui { SecureFillGeckoFixture.typeSyntheticCode(browser, field) }.toCompletableFuture()
+            .get(20, TimeUnit.SECONDS))
+        check(editorStayedEmpty.get(10, TimeUnit.SECONDS))
     }
 
     fun testSameDocumentNavigationReturnsTheKeyboardToTheOwner() = withFixture("/fragment-change") { browser, _, field ->
@@ -79,7 +87,11 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
                         server.accept().use { client ->
                             client.soTimeout = 3_000
                             val headers = client.getInputStream().bufferedReader(Charsets.US_ASCII)
+                            val route = headers.readLine()?.split(' ')?.getOrNull(1).orEmpty()
                             while (!headers.readLine().isNullOrEmpty()) continue
+                            if (route.startsWith("/edit-done?empty=")) {
+                                editorStayedEmpty.complete(route == "/edit-done?empty=true")
+                            }
                             val out = client.getOutputStream()
                             out.write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
                                 "Connection: close\r\nContent-Length: ${html.size}\r\n\r\n").toByteArray(Charsets.US_ASCII))

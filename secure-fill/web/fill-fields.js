@@ -5,6 +5,7 @@ const lemmaFillFields = (() => {
   const sensitive = pagePrivacy.sensitive;
   const protectedFields = new Map();
   let detectionEnabled = false;
+  let revision = 0;
   const codeLabel = /(?:\botp\b|\bcode\b|\bone[\s-]*time\b|ओ\s*टी\s*पी|कोड|एक[\s-]*बार)/iu;
   const otherCode = /(?:\b(?:postal|zip|country|area|coupon|discount|promo|product|referral|card|cvv|cvc|upi|pin)\b|पिन|पिनकोड|डाक)/iu;
   const codeTypes = new Set(['text', 'tel', 'number', 'password']);
@@ -114,7 +115,7 @@ const lemmaFillFields = (() => {
   }
 
   function hasProof() {
-    for (const [node, proof] of protectedFields) {
+    for (const [node, { proof }] of protectedFields) {
       if (!node.isConnected || proof === null || fingerprint(node.value) !== proof) return false;
       for (let owner = pagePrivacy.ownerDocument(node); owner !== document;) {
         const frame = owner.defaultView?.frameElement;
@@ -125,19 +126,37 @@ const lemmaFillFields = (() => {
     return true;
   }
 
+  function redactionState() {
+    if (!hasProof()) return null;
+    // The page still owns the value. Publication reads it only for this redaction pass.
+    const values = new Set();
+    const groups = new Set();
+    for (const [node, field] of protectedFields) {
+      values.add(pagePrivacy.secretValue(node));
+      if (field.group) groups.add(field.group);
+    }
+    for (const group of groups) {
+      values.add(group.filter(node => protectedFields.has(node)).map(pagePrivacy.secretValue).join(''));
+    }
+    return { values, revision };
+  }
+
   pagePrivacy.sensitive = node => sensitive(node) || protectedFields.has(node) || detectionEnabled && Boolean(find(node));
 
   return {
-    find, words, hasProof,
+    find, words, hasProof, redactionState,
     enableDetection() { detectionEnabled = true; },
-    startWrite(node) {
-      const previous = protectedFields.get(node) ?? null;
-      protectedFields.set(node, null);
+    startWrite(node, group) {
+      const previous = protectedFields.get(node)?.proof ?? null;
+      protectedFields.set(node, { proof: null, group });
+      revision++;
       return previous;
     },
     matchesPrefix(value, length, proof) {
       return value.length === length && fingerprint(value) === proof;
     },
-    finishWrite: node => protectedFields.set(node, fingerprint(node.value)),
+    finishWrite(node) {
+      protectedFields.get(node).proof = fingerprint(node.value);
+    },
   };
 })();

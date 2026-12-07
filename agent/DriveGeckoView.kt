@@ -18,7 +18,6 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.SparseArray
 import android.view.InputDevice
-import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ViewStructure
@@ -161,7 +160,7 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (!hasWindowFocus) lifecycleAction?.invoke(PauseReason.LEFT)
+        if (!hasWindowFocus) lifecycleAction?.invoke(PauseReason.WINDOW_FOCUS)
     }
 
     override fun onDetachedFromWindow() {
@@ -202,18 +201,6 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
             return try { super.onTouchEvent(event) } finally { event.recycle() }
         }
         return dispatch(MotionEvent.ACTION_DOWN, MotionEvent.BUTTON_PRIMARY) && dispatch(MotionEvent.ACTION_UP, 0)
-    }
-
-    /** The secure editor has already armed its isolated key fence. */
-    internal fun secureDigit(digit: Int): Boolean {
-        if (!isFocused || digit !in 0..9) return false
-        val now = SystemClock.uptimeMillis()
-        val key = KeyEvent.KEYCODE_0 + digit
-        fun event(action: Int) = KeyEvent(now, now, action, key, 0, 0,
-            KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
-        val accepted = super.onKeyDown(key, event(KeyEvent.ACTION_DOWN))
-        super.onKeyUp(key, event(KeyEvent.ACTION_UP))
-        return accepted
     }
 
     internal fun keyboardVisible(): Boolean {
@@ -316,7 +303,7 @@ class DriveLifecycle(
     override fun onActivityPaused(activity: Activity) {
         if (activity !== this.activity) return
         resumed = false
-        pause(if (activity.isInPictureInPictureMode) PauseReason.PICTURE_IN_PICTURE else PauseReason.LEFT)
+        pause(if (activity.isInPictureInPictureMode) PauseReason.PICTURE_IN_PICTURE else PauseReason.WINDOW_FOCUS)
     }
 
     override fun onActivityDestroyed(activity: Activity) {
@@ -324,7 +311,9 @@ class DriveLifecycle(
     }
 
     override fun onActivityStarted(activity: Activity) = Unit
-    override fun onActivityStopped(activity: Activity) = Unit
+    override fun onActivityStopped(activity: Activity) {
+        if (activity === this.activity) pause(PauseReason.LEFT)
+    }
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
 

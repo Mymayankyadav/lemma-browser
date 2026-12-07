@@ -124,20 +124,19 @@ class GeckoDriveBrowser(
         private fun ownsEditor() = tabs[activeId] === tab && seatEpoch == seat && tab.uri == context.page &&
             !tab.loading && tab.mapper.documentEpoch == document
 
-        private fun command(operation: String, index: Int? = null, count: Int? = null): CompletableFuture<JSONObject> =
+        private fun command(operation: String, count: Int? = null): CompletableFuture<JSONObject> =
             if (!ownsEditor()) done(JSONObject()) else tab.mapper.input("secure-$operation",
-                JSONObject().put("ticket", ticket).put("index", index).put("count", count))
+                JSONObject().put("ticket", ticket).put("count", count))
 
-        private fun check(operation: String, index: Int? = null, count: Int? = null): CompletableFuture<Boolean> =
-            command(operation, index, count).thenApply { it.optBoolean("data") }
+        private fun check(operation: String, count: Int? = null): CompletableFuture<Boolean> =
+            command(operation, count).thenApply { it.optBoolean("data") }
 
         override fun isCurrent() = check("current")
 
-        private fun release(complete: Boolean = false) {
+        private fun release() {
             if (editor === tab.session) editor = null
-            // A same-document navigation revokes input but leaves its renderer fence installed.
             if (tab.mapper.documentEpoch == document && tab.mapper.isReady) {
-                tab.mapper.input("secure-clear", JSONObject().put("ticket", ticket).put("complete", complete))
+                tab.mapper.input("secure-clear", JSONObject().put("ticket", ticket))
             }
         }
 
@@ -146,26 +145,24 @@ class GeckoDriveBrowser(
             fun type(index: Int): CompletableFuture<Boolean> {
                 if (!allowed()) return done(false)
                 if (index == digits.size) return done(true)
-                val box = if (boxes == 1) 0 else index
-                val count = if (boxes == 1) index else 0
-                return check("digit", box, count).thenCompose { ready ->
-                    if (!ready || !allowed() || !fillExposure.protect(tab.id, document) ||
-                        !view.secureDigit(digits.digitAt(index))) done(false)
-                    else poll(::allowed) { check("receipt", box) }.thenCompose { received ->
-                        if (received) type(index + 1) else done(false)
+                val proof = NativeEditorProof(ticket, document)
+                val args = JSONObject().put("ticket", ticket).put("index", index).put("nonce", proof.nonce)
+                return tab.mapper.input("secure-prove", args).thenCompose { reply ->
+                    val echo = reply.optJSONObject("data")
+                    if (!proof.consume(echo?.opt("ticket"), echo?.opt("nonce"), tab.mapper.documentEpoch) ||
+                        !allowed() || !fillExposure.protect(tab.id, document)
+                    ) return@thenCompose done(false)
+                    val digit = digits.digitAt(index)
+                    tab.mapper.input("secure-commit", args.put("digit", digit)).thenCompose { result ->
+                        if (result.optBoolean("data")) type(index + 1) else done(false)
                     }
                 }
             }
             if (!ownsEditor() || !stillAuthorized() || !view.requestFocus()) return done(false)
             editor = tab.session
-            return check("arm", count = digits.size).thenCompose { armed ->
-                if (!armed) done(false)
-                else poll(::allowed) { check("keys-ready") }.thenCompose { ready ->
-                    if (ready) type(0) else done(false)
-                }
-            }.whenComplete { filled, failure ->
-                release(failure == null && filled == true && runCatching { allowed() }.getOrDefault(false))
-            }
+            return check("start", count = digits.size).thenCompose { ready ->
+                if (ready) type(0) else done(false)
+            }.whenComplete { _, _ -> release() }
         }
 
         override fun fillPassword(

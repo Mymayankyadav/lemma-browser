@@ -2,21 +2,47 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { runInNewContext } from 'node:vm';
+import { randomUUID } from 'node:crypto';
 import { fixtureBrowser } from '../browser-fixture.mjs';
 
 const b12 = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
 const secure = new URL('../../secure-fill/web/', import.meta.url);
+const overrides = JSON.parse(await readFile(new URL('../../secure-fill/page-map-overrides.json', import.meta.url), 'utf8'));
 const scripts = await Promise.all([
-  [b12, 'input-boundary.js'], [secure, 'secure-key-boundary.js'], [b12, 'privacy.js'], [secure, 'fill-fields.js'],
+  [b12, 'input-boundary.js'], [secure, 'secure-autofill-boundary.js'], [b12, 'privacy.js'], [secure, 'fill-fields.js'],
   [b12, 'page-map.js'], [b12, 'page-capture.js'], [b12, 'page-input.js'], [secure, 'secure-input.js'],
-].map(([root, file]) => readFile(new URL(file, root), 'utf8')));
+].map(async ([root, file]) => {
+  let script = await readFile(new URL(file, root), 'utf8');
+  for (const [before, after] of Object.entries(overrides[file] ?? {})) {
+    assert.equal(script.split(before).length, 2, file);
+    script = script.replace(before, () => after);
+  }
+  return script;
+}));
 
 const html = await readFile(new URL('./fixtures/fill.html', import.meta.url), 'utf8');
 const shadowSupport = 'Object.defineProperty(Element.prototype,"openOrClosedShadowRoot",{get(){return this.shadowRoot;}});';
 
+// Chromium fixtures exercise the secure proof protocol with its own native edit.
+// The Android device suite exercises the Gecko system-group implementation.
+const chromiumEditor = `
+  let fixtureProofAvailable = true;
+  let beforeFixtureEdit = () => {};
+  Object.defineProperty(globalThis, 'lemmaNativeEditor', { value(elements, documents, nonce, text, canEdit) {
+    const ownsRoute = () => fixtureProofAvailable && document.lemmaInputBoundary.captures() &&
+      elements.every((node, index) => node.ownerDocument === documents[index] && node.isConnected &&
+        (index === elements.length - 1 || node.contentDocument === documents[index + 1]));
+    if (!ownsRoute()) return 'sensitive';
+    if (text === undefined) return nonce;
+    if (!canEdit()) return false;
+    beforeFixtureEdit();
+    if (!ownsRoute() || !canEdit()) return false;
+    return documents.at(-1).execCommand('insertText', false, text);
+  } });
+`;
+
 async function fixture(t, pages = { '/': html }) {
-  const browser = await fixtureBrowser(t, pages, [shadowSupport, ...scripts]);
+  const browser = await fixtureBrowser(t, pages, [shadowSupport, chromiumEditor, ...scripts]);
   await browser.load('/');
   const isolated = expression => browser.evaluate(expression, true);
   function read(scope = 'page', enabled = true) {
@@ -32,29 +58,23 @@ async function fixture(t, pages = { '/': html }) {
   async function op(name, options) {
     return isolated(`lemmaPageInput.handle('input-secure-${name}',${JSON.stringify(options)})`);
   }
-  async function key(digit) {
-    const key = String(digit);
-    const parameters = { key, code: 'Digit' + key, windowsVirtualKeyCode: 48 + digit };
-    await browser.command('Input.dispatchKeyEvent', { ...parameters, type: 'keyDown', text: key });
-    await browser.command('Input.dispatchKeyEvent', { ...parameters, type: 'keyUp' });
+  async function prove(ticket, index) {
+    const nonce = randomUUID();
+    const proof = await op('prove', { ticket, index, nonce });
+    if (proof) assert.deepEqual(proof, { ticket, nonce });
+    return proof && { ...proof, index };
   }
-  async function arm(ticket, count = 4) {
-    assert.equal(await op('arm', { ticket, count }), true);
-    await isolated('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
-    assert.equal(await op('keys-ready', { ticket }), true);
-  }
-  async function fillCode(target, code, split = false) {
+  async function fillCode(target, code) {
     const { ticket } = await op('prepare', await ref(target));
-    await arm(ticket, code.length);
+    assert.equal(await op('start', { ticket, count: code.length }), true);
     for (const [index, digit] of Array.from(code).entries()) {
-      const box = split ? index : 0;
-      assert.equal(await op('digit', { ticket, index: box, count: split ? 0 : index }), true);
-      await key(Number(digit));
-      assert.equal(await op('receipt', { ticket, index: box }), true);
+      const proof = await prove(ticket, index);
+      assert.ok(proof);
+      assert.equal(await op('commit', { ...proof, digit: Number(digit) }), true);
     }
-    assert.equal(await op('clear', { ticket, complete: true }), true);
+    assert.equal(await op('clear', { ticket }), true);
   }
-  return { browser, isolated, read, ref, op, key, arm, fillCode };
+  return { browser, isolated, read, ref, op, prove, fillCode };
 }
 
 test('the opted-in map identifies exact and English/Hindi numeric fields, and 4–8 split boxes', async t => {
@@ -90,7 +110,7 @@ test('labelled split codes fill through field wrappers in document order', async
   assert.equal(page.elements.filter(entry => entry.name === 'One-time code').length, 12);
   assert.equal(await op('prepare', await ref('#post input')), null);
   for (const group of ['mobile', 'message']) {
-    await fillCode(`#${group} label:nth-of-type(3) input`, '593718', true);
+    await fillCode(`#${group} label:nth-of-type(3) input`, '593718');
     assert.equal(await browser.evaluate(`Array.from(document.querySelectorAll('#${group} input'), input => input.value).join('')`), '593718');
   }
 });
@@ -105,7 +125,7 @@ test('renames, reparenting, movement and cross-origin frames invalidate the exac
     assert.equal(await op('current', { ticket }), true);
     await browser.evaluate(change);
     assert.equal(await op('current', { ticket }), null);
-    assert.equal(await op('arm', { ticket }), null);
+    assert.equal(await op('start', { ticket, count: 4 }), null);
   };
   await verifyChange('#explicit', "document.querySelector('#explicit').name = 'other'");
   await verifyChange('#english', "document.querySelector('#english').style.transform = 'translateX(20px)'");
@@ -117,7 +137,7 @@ test('renames, reparenting, movement and cross-origin frames invalidate the exac
   assert.doesNotMatch(JSON.stringify(page), /Foreign fixture code/);
 });
 
-test('trusted keys fill the approved field and split boxes, and the captured pixels are masked', async t => {
+test('trusted edits fill the approved field and split boxes, and the captured pixels are masked', async t => {
   const { browser, isolated, fillCode, read } = await fixture(t);
   const code = '5937';
   await fillCode('#explicit', code);
@@ -142,40 +162,62 @@ test('trusted keys fill the approved field and split boxes, and the captured pix
     return ${JSON.stringify(plan.color)}.every((channel, index) => Math.abs(channel - pixel[index]) <= 2);
   })()`), true);
   assert.equal(await isolated(`lemmaPageCapture.end(${JSON.stringify(plan.id)})`), true);
-  await fillCode('#first', code, true);
+  await fillCode('#first', code);
   assert.equal(await browser.evaluate("Array.from(document.querySelectorAll('#boxes input'), input => input.value).join('')"), code);
-  assert.doesNotMatch(JSON.stringify(await read()), new RegExp(code));
+  await fillCode('#english', '2468');
+  assert.equal(await browser.evaluate("document.querySelector('#english').value"), '2468');
+  assert.doesNotMatch(JSON.stringify(await read()), /5937|2468/);
 });
 
-test('a key redirected after editor validation never reaches another editor', async t => {
-  const { browser, op, key, ref, arm } = await fixture(t);
+test('a changed focus after editor validation cannot receive the pending digit', async t => {
+  const { browser, op, prove, ref } = await fixture(t);
   const { ticket } = await op('prepare', await ref('#explicit'));
-  await arm(ticket);
-  assert.equal(await op('digit', { ticket, index: 0, count: 0 }), true);
-  await browser.evaluate(`{
-    const alternate = document.querySelector('#ordinary');
-    window.keySeen = false;
-    alternate.addEventListener('keydown', () => { window.keySeen = true; });
-    alternate.focus();
-  }`);
-  await key(9);
-  assert.equal(await op('receipt', { ticket, index: 0 }), false);
-  assert.equal(await browser.evaluate("window.keySeen || document.querySelector('#ordinary').value !== ''"), false);
+  assert.equal(await op('start', { ticket, count: 4 }), true);
+  const proof = await prove(ticket, 0);
+  assert.ok(proof);
+  await browser.evaluate("document.querySelector('#ordinary').focus()");
+  assert.equal(await op('commit', { ...proof, digit: 9 }), false);
+  assert.equal(await browser.evaluate("document.querySelector('#ordinary').value"), '');
+  assert.equal(await browser.evaluate("document.querySelector('#explicit').value"), '');
 });
 
-test('clearing a revoked ticket after a same-document change frees the owner keyboard', async t => {
-  const { browser, op, key, ref, arm, read } = await fixture(t, { '/': html, '/fragment-change': html });
+test('the native edit rechecks the live capture witness and refuses a withdrawn proof', async t => {
+  const { browser, isolated, op, prove, ref } = await fixture(t);
+  const { ticket } = await op('prepare', await ref('#explicit'));
+  assert.equal(await op('start', { ticket, count: 4 }), true);
+  const proof = await prove(ticket, 0);
+  assert.ok(proof);
+  await isolated('fixtureProofAvailable = false');
+  assert.equal(await op('commit', { ...proof, digit: 9 }), false);
+  assert.equal(await browser.evaluate("document.querySelector('#explicit').value"), '');
+  await isolated('fixtureProofAvailable = true');
+  assert.equal(await op('commit', { ...proof, digit: 9 }), false);
+});
+
+test('the native edit refuses a field changed before the synchronous edit', async t => {
+  const { browser, isolated, op, prove, ref } = await fixture(t);
+  const { ticket } = await op('prepare', await ref('#explicit'));
+  assert.equal(await op('start', { ticket, count: 4 }), true);
+  const proof = await prove(ticket, 0);
+  assert.ok(proof);
+  await isolated("beforeFixtureEdit = () => document.querySelector('#explicit').name = 'changed'");
+  assert.equal(await op('commit', { ...proof, digit: 5 }), false);
+  assert.equal(await browser.evaluate("document.querySelector('#explicit').value"), '');
+});
+
+test('a revoked ticket after a same-document change leaves the owner keyboard available', async t => {
+  const { browser, op, prove, ref, read } = await fixture(t, { '/': html, '/fragment-change': html });
   await browser.load('/fragment-change');
   const { ticket } = await op('prepare', await ref('#explicit'));
-  await arm(ticket);
-  assert.equal(await op('digit', { ticket, index: 0, count: 0 }), true);
-  await key(5);
+  assert.equal(await op('start', { ticket, count: 4 }), true);
+  const proof = await prove(ticket, 0);
+  assert.ok(proof);
+  assert.equal(await op('commit', { ...proof, digit: 5 }), true);
   assert.equal(await browser.evaluate('location.hash'), '#changed-while-filling');
   assert.equal(await browser.evaluate("document.activeElement.id"), 'ordinary');
-  await key(6);
-  assert.equal(await browser.evaluate("document.querySelector('#ordinary').value"), '');
+  assert.equal(await prove(ticket, 1), null);
   assert.equal(await op('clear', { ticket }), true);
-  await key(7);
+  await browser.command('Input.insertText', { text: '7' });
   assert.equal(await browser.evaluate("document.querySelector('#ordinary').value"), '7');
   const page = await read();
   const ownerField = page.elements.find(entry => entry.role === 'textbox' && entry.name === 'Darkroom code');
@@ -195,15 +237,38 @@ test('an altered or cleared approved field closes every page-data export', async
 });
 
 test('an in-flight digit invalidates previously screened reads and held requests', async t => {
-  const { isolated, read, op, arm, ref } = await fixture(t);
+  const { isolated, read, op, prove, ref } = await fixture(t);
   const { ticket } = await op('prepare', await ref('#explicit'));
   const snapshot = JSON.stringify((await read()).id);
   assert.ok(await isolated(`lemmaPageMap.validateRead(${snapshot})`));
   assert.ok(await isolated(`lemmaPageMap.heldRedactionSecrets(${snapshot})`));
-  await arm(ticket);
-  assert.equal(await op('digit', { ticket, index: 0, count: 0 }), true);
+  assert.equal(await op('start', { ticket, count: 4 }), true);
+  const proof = await prove(ticket, 0);
+  assert.ok(proof);
+  await isolated(`beforeFixtureEdit = () => {
+    globalThis.fixturePublications = [lemmaPageMap.validateRead(${snapshot}), lemmaPageMap.heldRedactionSecrets(${snapshot})];
+  }`);
+  assert.equal(await op('commit', { ...proof, digit: 5 }), true);
+  assert.deepEqual(await isolated('fixturePublications'), [null, null]);
   assert.equal(await isolated(`lemmaPageMap.validateRead(${snapshot})`), null);
-  assert.equal(await isolated(`lemmaPageMap.heldRedactionSecrets(${snapshot})`), null);
+});
+
+test('approved values are used for redaction without surviving in credential history', async t => {
+  const { browser, isolated, read, fillCode } = await fixture(t);
+  await fillCode('#explicit', '5937');
+  assert.doesNotMatch(JSON.stringify(await read()), /5937/);
+  assert.ok((await isolated('lemmaPageMap.redactionSecrets()')).includes('5937'));
+  await browser.evaluate("document.querySelector('#explicit').value = ''");
+  assert.equal(await isolated('lemmaPageMap.redactionSecrets()'), null);
+  // Inspect only the existing history after withdrawing the document's transient values in this test.
+  const retained = await isolated(`(() => {
+    const liveState = lemmaFillFields.redactionState;
+    lemmaFillFields.redactionState = () => ({ values: new Set(), revision: 0 });
+    try { return lemmaPageMap.redactionSecrets(); }
+    finally { lemmaFillFields.redactionState = liveState; }
+  })()`);
+  assert.ok(retained);
+  assert.ok(!retained.includes('5937'));
 });
 
 test('an opted-in capture still requires the credential state of its read snapshot', async t => {
@@ -215,75 +280,48 @@ test('an opted-in capture still requires the credential state of its read snapsh
   assert.ok(await isolated('lemmaPageMap.screenshotMask()'));
 });
 
-test('a changed prefix cannot be continued or accepted as the approved code', async t => {
-  const { browser, op, key, ref, arm, read } = await fixture(t);
+test('a changed caret refuses the next digit', async t => {
+  const { browser, op, prove, ref } = await fixture(t);
   const { ticket } = await op('prepare', await ref('#explicit'));
-  await arm(ticket);
-  assert.equal(await op('digit', { ticket, index: 0, count: 0 }), true);
-  await key(5);
-  assert.equal(await op('receipt', { ticket, index: 0 }), true);
-  assert.equal(await op('digit', { ticket, index: 0, count: 1 }), true);
+  assert.equal(await op('start', { ticket, count: 4 }), true);
+  assert.equal(await op('commit', { ...await prove(ticket, 0), digit: 5 }), true);
+  const proof = await prove(ticket, 1);
+  assert.ok(proof);
   await browser.evaluate("document.querySelector('#explicit').setSelectionRange(0, 0)");
-  await key(9);
-  assert.equal(await op('receipt', { ticket, index: 0 }), false);
-  assert.equal(await op('digit', { ticket, index: 0, count: 2 }), null);
-  await assert.rejects(read(), /secure-field-redaction-unavailable/);
+  assert.equal(await op('commit', { ...proof, digit: 9 }), false);
+  assert.equal(await browser.evaluate("document.querySelector('#explicit').value"), '5');
 });
 
 test('a digit replaced after its receipt stops the next digit', async t => {
-  const { browser, op, key, ref, arm, read } = await fixture(t);
+  const { browser, op, prove, ref, read } = await fixture(t);
   const { ticket } = await op('prepare', await ref('#explicit'));
-  await arm(ticket);
-  assert.equal(await op('digit', { ticket, index: 0, count: 0 }), true);
-  await key(5);
-  assert.equal(await op('receipt', { ticket, index: 0 }), true);
+  assert.equal(await op('start', { ticket, count: 4 }), true);
+  assert.equal(await op('commit', { ...await prove(ticket, 0), digit: 5 }), true);
   await browser.evaluate("document.querySelector('#explicit').value = '0'");
-  assert.equal(await op('digit', { ticket, index: 0, count: 1 }), null);
+  assert.equal(await prove(ticket, 1), null);
   await assert.rejects(read(), /secure-field-redaction-unavailable/);
 });
 
-test('a new opaque frame cannot receive a queued key and regains focus eligibility after release', async t => {
-  const { browser, isolated, op, key, ref, arm } = await fixture(t, {
+test('a new opaque frame cannot receive an edit approved for a different document', async t => {
+  const { browser, op, prove, ref } = await fixture(t, {
     '/': html,
-    '/opaque': `<input autofocus><script>
-      parent.postMessage('frame-ready', '*');
-      window.addEventListener('keydown', () => parent.postMessage('frame-key', '*'));
-    </script>`,
+    '/opaque': '<input>',
   });
   const { ticket } = await op('prepare', await ref('#explicit'));
-  await arm(ticket);
-  assert.equal(await op('digit', { ticket, index: 0, count: 0 }), true);
+  assert.equal(await op('start', { ticket, count: 4 }), true);
+  const proof = await prove(ticket, 0);
+  assert.ok(proof);
   await browser.evaluate(`new Promise(resolve => {
     const frame = document.createElement('iframe');
     frame.id = 'added';
-    frame.sandbox = 'allow-scripts';
+    frame.sandbox = '';
     frame.src = '/opaque';
-    window.frameKeys = 0;
-    window.addEventListener('message', event => {
-      if (event.data === 'frame-key') window.frameKeys++;
-      if (event.data === 'frame-ready') resolve();
-    });
+    frame.onload = () => { frame.focus(); resolve(); };
     document.body.append(frame);
   })`);
-  assert.equal(await browser.evaluate("document.querySelector('#added').inert"), true);
-  await browser.evaluate("document.querySelector('#added').inert = false; document.querySelector('#added').focus()");
-  await key(5);
-  assert.equal(await browser.evaluate('window.frameKeys'), 0);
-  // After a denied key, the fence stays active until its paired release drains.
-  assert.equal(await isolated(`lemmaPageInput.handle('input-secure-clear', {ticket:${ticket}})`), true);
-  const restored = await browser.evaluate(`new Promise(resolve => {
-    const frame = document.querySelector('#added');
-    if (!frame.inert) return resolve(true);
-    const observer = new MutationObserver(() => {
-      if (!frame.inert) {
-        observer.disconnect();
-        resolve(true);
-      }
-    });
-    observer.observe(frame, {attributes:true});
-    setTimeout(() => resolve(false), 3000);
-  })`);
-  assert.equal(restored, true);
+  assert.equal(await browser.evaluate("document.activeElement.id"), 'added');
+  assert.equal(await op('commit', { ...proof, digit: 5 }), false);
+  assert.equal(await browser.evaluate("document.querySelector('#explicit').value"), '');
 });
 
 test('the password callback needs a second live proof after the manager opens', async t => {
@@ -325,91 +363,4 @@ test('a password target invalidated at native input time receives no visible dat
   assert.equal(await browser.evaluate("window.observedPassword || document.querySelector('#password').value !== ''"), false);
   assert.equal(await op('password-filled', { ticket }), null);
   await assert.rejects(read(), /secure-field-redaction-unavailable/);
-});
-
-test('a secure key lease denies new, cross-origin and replaced documents until release', async () => {
-  const script = await readFile(new URL('secure-key-registry.js', secure), 'utf8');
-  const listeners = {};
-  const source = {
-    runtime: {
-      onConnect: { addListener: listener => { listeners.connect = listener; } },
-      onMessage: { addListener: listener => { listeners.message = listener; } },
-    },
-    webRequest: { onBeforeRequest: { addListener: listener => { listeners.navigate = listener; } } },
-  };
-  runInNewContext(script + '\ninstallSecureKeyRegistry(api);', { api: source, URL, setTimeout, clearTimeout });
-  function connect(frameId, local) {
-    let receive;
-    const sent = [];
-    listeners.connect({
-      name: 'lemma-secure-keys', sender: { frameId, tab: { id: 2 } },
-      postMessage: msg => sent.push(msg),
-      onMessage: { addListener: callback => { receive = callback; } },
-      onDisconnect: { addListener() {} },
-    });
-    receive({ local });
-    return { sent, ack: () => receive({ token: 'proof' }) };
-  }
-  const sender = { frameId: 0, tab: { id: 2 }, url: 'https://fixture.example/login' };
-  const top = connect(0, true);
-  const crossOrigin = connect(1, false);
-  const arm = frames => listeners.message({ type: 'lemma-secure-keys-arm', token: 'proof', frames }, sender);
-  assert.equal(listeners.navigate({ tabId: 2 }), undefined);
-  assert.equal(await arm([1]), false);
-  const granted = arm([]);
-  assert.equal(top.sent.at(-1).blocked, false);
-  assert.equal(crossOrigin.sent.at(-1).blocked, true);
-  assert.equal(crossOrigin.sent.at(-1).leased, true);
-  const submit = listeners.navigate({ tabId: 2, url: 'https://fixture.example/confirm' });
-  const external = listeners.navigate({ tabId: 2, url: 'https://other.example/collect' });
-  assert.equal(typeof submit.then, 'function');
-  let submitted = false;
-  submit.then(() => { submitted = true; });
-  await Promise.resolve();
-  assert.equal(submitted, false);
-  assert.equal(listeners.navigate({ tabId: 3 }), undefined);
-  top.ack();
-  crossOrigin.ack();
-  assert.equal(await granted, true);
-  const replacement = connect(0, true);
-  const newcomer = connect(2, true);
-  assert.equal(replacement.sent.at(-1).blocked, true);
-  assert.equal(newcomer.sent.at(-1).blocked, true);
-  await listeners.message({ type: 'lemma-secure-keys-release', token: 'proof', complete: true }, sender);
-  assert.equal((await submit).cancel, false);
-  assert.equal((await external).cancel, true);
-  assert.equal(replacement.sent.at(-1).blocked, false);
-  assert.equal(newcomer.sent.at(-1).blocked, false);
-  assert.equal(listeners.navigate({ tabId: 2 }), undefined);
-  const interrupted = arm([]);
-  replacement.ack();
-  crossOrigin.ack();
-  newcomer.ack();
-  assert.equal(await interrupted, true);
-  const late = listeners.navigate({ tabId: 2, url: 'https://fixture.example/confirm' });
-  await listeners.message({ type: 'lemma-secure-keys-release', token: 'proof' }, sender);
-  assert.equal((await late).cancel, true);
-});
-
-test('ordinary keys pass before registration and after idle port loss', async t => {
-  const script = await readFile(new URL('secure-key-boundary.js', secure), 'utf8');
-  const mockedRuntime = `
-    let deliver, lose;
-    const browser = {runtime:{connect() { return {
-      onMessage:{addListener(callback) { deliver = callback; }},
-      onDisconnect:{addListener(callback) { lose = callback; }},
-      postMessage() {},
-    }; }}};
-  `;
-  const browser = await fixtureBrowser(t, { '/': '<input id="owner">' }, [mockedRuntime, script]);
-  await browser.load('/');
-  await browser.evaluate("document.querySelector('#owner').focus()");
-  const type = async key => browser.command('Input.dispatchKeyEvent', { type:'keyDown', key, text:key });
-  await type('a');
-  await browser.evaluate('deliver({blocked:false,leased:false}); lose()', true);
-  await type('b');
-  assert.equal(await browser.evaluate("document.querySelector('#owner').value"), 'ab');
-  await browser.evaluate('deliver({blocked:false,leased:true}); lose()', true);
-  await type('c');
-  assert.equal(await browser.evaluate("document.querySelector('#owner').value"), 'ab');
 });

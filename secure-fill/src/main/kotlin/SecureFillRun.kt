@@ -37,8 +37,9 @@ internal class SecureFillRun(
     private var codeDeadline = Long.MAX_VALUE
     private var approvalDeadline = Long.MAX_VALUE
     private var approvalExpiresAt = Long.MAX_VALUE
-    var waitingForHost = false
-        private set
+    private var waitingForHost = false
+
+    fun ownsPromptFocus(): Boolean = waitingForHost && runCatching(host.trustedPromptHasFocus).getOrDefault(false)
 
     fun start() = checked {
         val rule = policy.secureRule(prepared.context, summary()) ?: return@checked end(StepOutcome.YOUR_TURN)

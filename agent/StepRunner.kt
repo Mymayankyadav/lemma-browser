@@ -102,12 +102,11 @@ class StepRunner(
 
     fun pause(reason: PauseReason) {
         if (state.mode == DriveMode.STOPPED || state.mode == DriveMode.YOU_ARE_DRIVING) return
-        // An SMS, passkey or password-manager prompt can obscure the activity. No input can
-        // resume until the owned browser is foreground again. Stop, lock and PiP still cancel.
-        if (reason == PauseReason.LEFT && active?.secureFill?.waitingForHost == true) return
+        if (reason == PauseReason.WINDOW_FOCUS && active?.secureFill?.ownsPromptFocus() == true) return
         if (state.mode == DriveMode.YOUR_TURN && reason in setOf(PauseReason.TOUCH, PauseReason.KEY, PauseReason.KEYBOARD)) return
         val outcome = if (state.mode == DriveMode.WAITING_FOR_YOU) StepOutcome.BLOCKED else StepOutcome.PAUSED
-        interrupt(DriveState(DriveMode.YOU_ARE_DRIVING, pauseReason = reason), outcome)
+        val observed = if (reason == PauseReason.WINDOW_FOCUS) PauseReason.LEFT else reason
+        interrupt(DriveState(DriveMode.YOU_ARE_DRIVING, pauseReason = observed), outcome)
     }
 
     fun stop() {

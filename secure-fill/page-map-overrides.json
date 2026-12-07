@@ -1,0 +1,10 @@
+{
+  "page-map.js": {
+    "  function credentialState(paint, nativePicker) {\n": "  function credentialState(paint, nativePicker) {\n    const transient = lemmaFillFields.redactionState();\n    if (!transient) return null;\n",
+    "          if (!secret) continue;\n          secrets.add(secret);": "          if (!secret || transient.values.has(secret)) continue;\n          secrets.add(secret);",
+    "secrets: [...knownSecrets].sort((a, b) => b.length - a.length), historyRevision: knownSecrets.size, liveRevision": "secrets: [...new Set([...knownSecrets, ...transient.values])].sort((a, b) => b.length - a.length),\n      historyRevision: `${knownSecrets.size}/${transient.revision}`, liveRevision"
+  },
+  "bridge.js": {
+    "(operation === 'input-prepare' || operation === 'input-locate'))": "(operation === 'input-prepare' || operation === 'input-locate' || operation === 'input-secure-prepare'))"
+  }
+}

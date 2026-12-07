@@ -3,6 +3,7 @@ package org.lemma.browser.securefill
 
 import org.lemma.browser.agent.DriveAuditEvent
 import org.lemma.browser.agent.DriveBrowser
+import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveRuleInputs
 import org.lemma.browser.agent.DriveRulePolicy
 import org.lemma.browser.agent.DriveScheduler
@@ -84,6 +85,7 @@ object SecureFillChecks {
         var passNetwork = true
         var current = true
         var available = true
+        var promptHasFocus = false
         var operationFinished = false
         var guardWasArmed = false
         var awaitingSms: CompletableFuture<ReceivedCode?>? = null
@@ -127,6 +129,7 @@ object SecureFillChecks {
                 }
             },
             clock,
+            { promptHasFocus },
         )
         private val browser = object : DriveBrowser {
             override fun isAvailable(): Boolean = available
@@ -339,5 +342,36 @@ object SecureFillChecks {
         check(!boundary.permits("t1", 5) && !boundary.permits("t2", 4))
         check(!boundary.protect("t1", 5) && !boundary.permits("t1", 5))
         check(FillExposureBoundary().permits("t1", 5))
+    }
+
+    fun lifecycleChecks() {
+        val departed = Fixture().apply { awaitingSms = CompletableFuture() }
+        val departedJob = departed.run()
+        departed.runner.pause(PauseReason.WINDOW_FOCUS)
+        departed.awaitingSms!!.complete(departed.makeCode())
+        outcome(departedJob, StepOutcome.YOUR_TURN)
+        check(departed.runner.state.mode == DriveMode.YOU_ARE_DRIVING)
+        check(departed.runner.state.pauseReason == PauseReason.LEFT)
+        check(departed.codeArray.all { it == '\u0000' } && "sheet" !in departed.sequence)
+
+        val prompted = Fixture().apply { awaitingSms = CompletableFuture() }
+        val promptedJob = prompted.run()
+        prompted.available = false
+        prompted.promptHasFocus = true
+        prompted.runner.pause(PauseReason.WINDOW_FOCUS)
+        check(!promptedJob.isDone && "sheet" !in prompted.sequence)
+        prompted.awaitingSms!!.complete(prompted.makeCode())
+        check(!promptedJob.isDone && "sheet" !in prompted.sequence)
+        prompted.available = true
+        prompted.promptHasFocus = false
+        prompted.clock.advance(25)
+        prompted.approve()
+        outcome(promptedJob, StepOutcome.FILLED)
+
+        val stopped = Fixture().apply { promptHasFocus = true }
+        val stoppedJob = stopped.run()
+        stopped.runner.pause(PauseReason.LEFT)
+        outcome(stoppedJob, StepOutcome.YOUR_TURN)
+        check(stopped.runner.state.mode == DriveMode.YOU_ARE_DRIVING && stopped.codeArray.all { it == '\u0000' })
     }
 }

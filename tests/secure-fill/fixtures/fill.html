@@ -29,6 +29,12 @@
 <p id="receipt"></p>
 <script>
   const explicit = document.querySelector('#explicit');
+  if (location.pathname === '/editor-invalidated') {
+    explicit.addEventListener('beforeinput', () => {
+      explicit.name = 'changed-before-edit';
+      setTimeout(() => { void fetch('/edit-done?empty=' + (explicit.value === '')); }, 0);
+    }, { once: true });
+  }
   explicit.addEventListener('input', event => {
     if (!event.isTrusted) return;
     document.querySelector('#receipt').textContent = 'Entered ' + explicit.value;

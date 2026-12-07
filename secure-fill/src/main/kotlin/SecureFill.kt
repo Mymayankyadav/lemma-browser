@@ -90,6 +90,8 @@ class SecureFill(
     internal val signer: ApprovalSigner,
     internal val verifier: ApprovalVerifier,
     internal val clock: Clock = Clock.systemUTC(),
+    /** True only while the host has verified that this operation's trusted prompt owns focus. */
+    internal val trustedPromptHasFocus: () -> Boolean = { false },
 ) {
     private data class Delivery(val sender: String, val arrivedAt: Long)
 

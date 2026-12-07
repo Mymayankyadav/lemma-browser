@@ -10,4 +10,5 @@ class SecureFillTest {
     @Test fun rejectsMismatchedRulesSessionsSignaturesAndTargets() = SecureFillChecks.rejectionChecks()
     @Test fun expiryStopAndNetworkChecksPreventFurtherInput() = SecureFillChecks.deadlinesAndGuardChecks()
     @Test fun replacedDocumentsStayPrivateUntilANewSeat() = SecureFillChecks.navigationChecks()
+    @Test fun onlyAVerifiedHostPromptMayTemporarilyTakeFocus() = SecureFillChecks.lifecycleChecks()
 }
