@@ -62,9 +62,10 @@ class Collector internal constructor(
                     }
                     if (document == null) document = page.documentUrl
                     check(document == page.documentUrl) { "The collection page changed" }
-                    check(source?.selection?.matchesItem(page, command.columns) != false) { "The selected item changed" }
+                    val selection = source?.selection
+                    check(selection?.matchesItem(page, command.columns) != false) { "The selected item changed" }
                     capturedItems.add(page.copy(entries = page.entries.toList()))
-                    rows.add(extract(page, command.columns, index + 1))
+                    rows.add(extract(page, command.columns, index + 1, selection))
                     Unit
                 }
             }
@@ -119,7 +120,9 @@ class Collector internal constructor(
         }
     }
 
-    private fun extract(page: ItemSnapshot, columns: List<CollectionColumn>, row: Int): List<CollectionCell?> {
+    private fun extract(
+        page: ItemSnapshot, columns: List<CollectionColumn>, row: Int, selection: CollectionSelection?,
+    ): List<CollectionCell?> {
         val root = page.entries.firstOrNull { it.ref == page.element }
         check(root?.role in itemRoles) { "Row $row requires a page-map item container" }
         val wanted = columns.mapTo(hashSetOf(), CollectionColumn::name)
@@ -127,12 +130,15 @@ class Collector internal constructor(
         val conflicts = mutableSetOf<String>()
         val labels = mutableSetOf<String>()
         val prices = mutableSetOf<String>()
-        val unlabelledNames = mutableSetOf<String>()
-        var pendingLabel: String? = null
-        fun record(key: String, value: String) {
+        val nameCandidates = mutableMapOf<String, Boolean>()
+        val selectedNameLabels = mutableSetOf<String>()
+        var pendingLabel: Pair<String, ItemElement>? = null
+        fun wasSelected(entry: ItemElement) = selection == null || entry in selection.entries
+        fun record(key: String, value: String, label: ItemElement, valueEntry: ItemElement = label) {
             if (key !in wanted) return
             val old = values.put(key, value)
             if (old != null && old != value) conflicts.add(key)
+            if (key in nameColumns && wasSelected(label) && wasSelected(valueEntry)) selectedNameLabels.add(key)
         }
         var title: String? = null
         var link: String? = null
@@ -144,28 +150,46 @@ class Collector internal constructor(
             if (title == null && entry.role == "heading") title = text
             if (link == null && entry.role == "link") link = entry.href
             val separator = text.indexOf(':')
-            if (separator in 1..64 && !text.startsWith("http://", true) && !text.startsWith("https://", true)) {
-                val key = text.substring(0, separator).trim().lowercase(Locale.ROOT).replace(labelSeparator, "_")
-                labels.add(key)
-                val value = text.substring(separator + 1).trim()
-                if (value.isEmpty()) pendingLabel = key else record(key, value)
-            } else if (previousLabel != null) {
-                // A split label owns only its immediate readable value, never another
-                // label or content beyond a blank, redacted or unreadable entry.
-                if (entry.role == "text") record(previousLabel, text)
-            } else if (entry.role == "text" && text.startsWith("₹") && convert(text, ColumnType.MONEY_INR) != null) {
-                prices.add(text)
-            } else if (entry.role == "text") {
-                unlabelledNames.add(text)
+            val canSupplyName = when {
+                separator in 1..64 && !text.startsWith("http://", true) && !text.startsWith("https://", true) -> {
+                    val key = text.substring(0, separator).trim().lowercase(Locale.ROOT).replace(labelSeparator, "_")
+                    labels.add(key)
+                    val value = text.substring(separator + 1).trim()
+                    if (value.isEmpty()) pendingLabel = key to entry else record(key, value, entry)
+                    // A colon can be part of a caption. A declared or standard field still owns its value.
+                    previousLabel == null && key !in wanted && key !in standardLabels &&
+                        value.isNotEmpty() && !value.startsWith('₹')
+                }
+                previousLabel != null -> {
+                    // A split label owns only its immediate readable value, never another
+                    // label or content beyond a blank, redacted or unreadable entry.
+                    val (key, label) = previousLabel
+                    if (entry.role == "text") record(key, text, label, entry)
+                    false
+                }
+                text.startsWith('₹') && convert(text, ColumnType.MONEY_INR) != null -> {
+                    if (entry.role == "text") prices.add(text)
+                    false
+                }
+                else -> true
+            }
+            if (canSupplyName && entry.role in captionRoles) {
+                // A later element read can expose extra text or links outside the original selection.
+                nameCandidates[text] = nameCandidates[text] == true || wasSelected(entry)
             }
         }
+        val plainName = nameCandidates.entries.singleOrNull()?.takeIf { it.value }?.key
+            ?.takeIf { root?.name.isNullOrBlank() && labels.none(nameColumns::contains) }
         return columns.map { column ->
             check(column.name !in conflicts) { "Row $row has an ambiguous value for ${column.name}" }
+            val labelled = values[column.name]
+            if (labelled != null && column.name in nameColumns) {
+                check(column.name in selectedNameLabels) { "The selected item changed" }
+            }
             val priceFallback = column.name !in labels && column.name in priceColumns && column.type == ColumnType.MONEY_INR
             check(!priceFallback || prices.size <= 1) { "Row $row has an ambiguous value for ${column.name}" }
-            val text = values[column.name] ?: when (column.name) {
-                "name", "title" -> title ?: root?.name?.trim()?.takeIf { it.isNotEmpty() && !redacted(it) }
-                    ?: unlabelledNames.singleOrNull()?.takeIf { root?.name.isNullOrBlank() && column.name !in labels }
+            val text = labelled ?: when (column.name) {
+                "name", "title" -> title ?: root?.name?.trim()?.takeIf { it.isNotEmpty() && !redacted(it) } ?: plainName
                 "link", "url" -> link
                 else -> if (priceFallback) prices.singleOrNull() else null
             }
@@ -205,9 +229,12 @@ class Collector internal constructor(
 
     private companion object {
         val itemRoles = setOf("article", "listitem", "region")
-        val readableRoles = itemRoles + setOf("text", "heading", "link")
+        val captionRoles = setOf("text", "link")
+        val readableRoles = itemRoles + captionRoles + "heading"
         val webSchemes = setOf("http", "https")
+        val nameColumns = setOf("name", "title")
         val priceColumns = setOf("price", "price_inr")
+        val standardLabels = nameColumns + priceColumns + setOf("link", "url")
         val labelSeparator = Regex("[\\s-]+")
         val decimalNumber = Regex("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?")
         val westernGroups = Regex("[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\\.[0-9]{1,2})?")

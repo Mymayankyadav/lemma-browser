@@ -25,7 +25,7 @@ object CollectorCheck {
             row.split('\t').map { Base64.getUrlDecoder().decode(it).toString(Charsets.UTF_8) }
         }
         val root = lines.first()[1]
-        val items = lines.drop(1).fold(mutableListOf<ItemSnapshot>()) { snapshots, line ->
+        val captured = lines.drop(1).fold(mutableListOf<ItemSnapshot>()) { snapshots, line ->
             when (line.first()) {
                 "item" -> snapshots.add(ItemSnapshot(URI(line[1]), line[2], line[3], mutableListOf()))
                 "entry" -> {
@@ -37,6 +37,8 @@ object CollectorCheck {
             }
             snapshots
         }
+        check(captured.size == 4) { "Expected two typed items and two plain-name items" }
+        val items = captured.take(2)
         val refs = items.map { ElementRef(root, it.element) }
         val command = CollectCommand("Kettles", columns, refs)
         val audit = mutableListOf<Int>()
@@ -91,6 +93,7 @@ object CollectorCheck {
 
         val firstItem = items.first()
         plainItemNames(firstItem)
+        capturedItemNames(root, captured.drop(2))
         val blankHeading = firstItem.copy(entries = listOf(ItemElement("e999", "heading", "")) + firstItem.entries)
         val decorated = collector(listOf(blankHeading, items[1]), { check(it == 2) }) { check(it.rows == draft.rows) }
         check(decorated.collect(command).join() == CollectionReceipt(2))
@@ -167,10 +170,12 @@ object CollectorCheck {
         println("Collection fixture, six column types, 500-row cap and atomic draft handoff passed")
     }
 
-    private fun assertRefused(command: CollectCommand, items: List<ItemSnapshot>, reason: String) {
+    private fun assertRefused(
+        command: CollectCommand, items: List<ItemSnapshot>, reason: String, source: CollectionPage = fixturePage,
+    ) {
         var audits = 0
         var drafts = 0
-        val refused = collector(items, { audits++ }) { drafts++ }
+        val refused = collector(items, { audits++ }, source) { drafts++ }
         check(runCatching { refused.collect(command).join() }.isFailure && audits == 0 && drafts == 0) { reason }
     }
 
@@ -194,16 +199,73 @@ object CollectorCheck {
         }
     }
 
+    private fun capturedItemNames(root: String, items: List<ItemSnapshot>) {
+        val (linked, plain) = items
+        val selectedEntries = items.flatMap(ItemSnapshot::entries)
+        fun selected(entries: List<ItemElement>) = CollectionPage("plain-name-selection",
+            CollectionSelection(root, "page", null, entries))
+        val refs = items.map { ElementRef(root, it.element) }
+        val command = CollectCommand("Item captions", listOf(CollectionColumn("title", ColumnType.TEXT),
+            CollectionColumn("price_inr", ColumnType.MONEY_INR, optional = true)), refs)
+        val audits = mutableListOf<Int>()
+        val drafts = mutableListOf<DraftCollection>()
+        val collect = collector(items, { audits.add(it) }, selected(selectedEntries)) { draft ->
+            check(audits == listOf(2))
+            drafts.add(draft)
+        }
+        check(collect.collect(command).join() == CollectionReceipt(2))
+        check(drafts.single().untrusted && drafts.single().rows == listOf(
+            listOf(CollectionCell.Text("Copper kettle"), CollectionCell.Number(BigDecimal("1249.50"))),
+            listOf(CollectionCell.Text("Physics: An Introduction"), null),
+        ))
+        for (caption in listOf(linked.entries.single { it.role == "link" }, plain.entries.single { it.role == "text" })) {
+            assertRefused(command, items, "A caption missing from the published selection cannot supply a title",
+                selected(selectedEntries - caption))
+        }
+        val labelledTitles = listOf(
+            listOf(ItemElement("e9190", "text", "Title: Replacement title")),
+            listOf(ItemElement("e9195", "text", "Title:"), ItemElement("e9196", "text", "Replacement title")),
+        )
+        for (entries in labelledTitles) {
+            val relabelled = listOf(linked.copy(entries = linked.entries + entries), plain)
+            val published = selectedEntries + entries
+            for (entry in entries) {
+                assertRefused(command, relabelled, "Each entry of a labelled title must be in the published selection",
+                    selected(published - entry))
+            }
+            check(collector(relabelled, { check(it == 2) }, selected(published)) {
+                check(it.rows.first().first() == CollectionCell.Text("Replacement title"))
+            }.collect(command).join() == CollectionReceipt(2))
+        }
+
+        val name = CollectCommand("Linked name", listOf(CollectionColumn("name", ColumnType.TEXT)), listOf(refs[0]))
+        val ambiguous = linked.copy(entries = linked.entries + ItemElement("e9191", "link", "Other kettle",
+            linked.documentUrl.resolve("/other").toString()))
+        assertRefused(name, listOf(ambiguous), "Distinct link captions cannot supply one name")
+        val redactedName = linked.copy(entries = linked.entries + listOf(
+            ItemElement("e9192", "text", "Name:"), ItemElement("e9193", "text", "Sensitive field")))
+        assertRefused(name, listOf(redactedName), "A redacted explicit name cannot fall back to a link caption")
+        assertRefused(command, listOf(redactedName, plain), "Requesting a title cannot use a link to replace a redacted name")
+        val titled = CollectCommand("Plain title", command.columns.take(1), listOf(refs[1]))
+        val ambiguousPlain = plain.copy(entries = plain.entries + ItemElement("e9194", "text", "Another title"))
+        assertRefused(titled, listOf(ambiguousPlain), "A colon-containing title is ambiguous beside another caption")
+        val priceOnly = plain.copy(entries = plain.entries.map {
+            if (it.role == "text") it.copy(name = "Price INR: ₹1,249.50") else it
+        })
+        assertRefused(titled, listOf(priceOnly), "A price label cannot supply the name of an item")
+    }
+
     private fun collector(
         items: List<ItemSnapshot>,
         audit: CollectionAudit,
+        source: CollectionPage = fixturePage,
         accept: (DraftCollection) -> Unit,
     ): Collector {
         val byRef = items.associateBy(ItemSnapshot::element)
         return Collector({ CompletableFuture.completedFuture(byRef.getValue(it.ref)) }, { true }, audit, {
             accept(it)
             CompletableFuture.completedFuture(Unit)
-        }, { fixturePage })
+        }, { source })
     }
 
     private fun revisionRegressions(command: CollectCommand, items: List<ItemSnapshot>) {

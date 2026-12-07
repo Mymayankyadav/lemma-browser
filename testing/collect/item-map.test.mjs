@@ -22,6 +22,10 @@ const page = `
     <input name="otp" autocomplete="one-time-code" value="682103">
     <p>Verification: 682103</p>
   </article>
+  <ul>
+    <li><a href="/linked-copper">Copper kettle</a><p>Price INR: ₹1,249.50</p></li>
+  </ul>
+  <article>Physics: An Introduction</article>
 `;
 
 test('a plain list item and article supply redacted item subtrees for collection', { timeout: 15_000 }, async t => {
@@ -35,11 +39,21 @@ test('a plain list item and article supply redacted item subtrees for collection
     for (const item of items) maps.push(await lemmaPageMap.read({ scope: 'element', element: item.ref, snapshot: page.id }));
     return { page, items, maps };
   })()`, true);
-  assert.deepEqual(observed.items.map(item => item.role), ['listitem', 'article']);
+  assert.deepEqual(observed.items.map(item => item.role), ['listitem', 'article', 'listitem', 'article']);
   assert.equal(observed.page.untrusted, true);
   assert.equal(observed.page.truncated, false);
   assert.doesNotMatch(JSON.stringify(observed.page.elements), /9,999|682103/);
   assert.ok(observed.maps[1].elements.some(entry => entry.role === 'text' && entry.name === '••••'));
+  const linked = observed.maps[2].elements.slice(1);
+  const plain = observed.maps[3].elements.slice(1);
+  assert.deepEqual(linked.map(({ role, name }) => [role, name]), [
+    ['link', 'Copper kettle'], ['text', 'Price INR: ₹1,249.50'],
+  ]);
+  assert.match(linked[0].href, /\/linked-copper$/);
+  assert.deepEqual(plain.map(({ role, name }) => [role, name]), [['text', 'Physics: An Introduction']]);
+  for (const caption of [linked[0], plain[0]]) {
+    assert.deepEqual(observed.page.elements.find(entry => entry.ref === caption.ref), caption);
+  }
   const rows = [['initial', observed.page.id]];
   for (const [index, map] of observed.maps.entries()) {
     assert.equal(map.untrusted, true);

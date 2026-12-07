@@ -127,7 +127,7 @@ internal object Bf4ReviewFixture {
             check(collectedRows == 2 && drafts.single().untrusted && drafts.single().status == "draft")
             check(drafts.single().rows == listOf(
                 listOf(CollectionCell.Text("Replacement selected item"), CollectionCell.Number(BigDecimal("1249.50"))),
-                listOf(CollectionCell.Text("Second selected item"), null),
+                listOf(CollectionCell.Text("Physics: An Introduction"), null),
             ))
             val actionable = snapshot("Classified Drive review fixture") {
                 instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }
