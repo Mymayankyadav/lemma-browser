@@ -9,7 +9,7 @@ const b12 = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta
 const secure = new URL('../../secure-fill/web/', import.meta.url);
 const overrides = JSON.parse(await readFile(new URL('../../secure-fill/page-map-overrides.json', import.meta.url), 'utf8'));
 const scripts = await Promise.all([
-  [b12, 'input-boundary.js'], [secure, 'secure-autofill-boundary.js'], [b12, 'privacy.js'], [secure, 'fill-fields.js'],
+  [b12, 'input-boundary.js'], [b12, 'privacy.js'], [secure, 'fill-fields.js'],
   [b12, 'page-map.js'], [b12, 'page-capture.js'], [b12, 'page-input.js'], [secure, 'secure-input.js'],
 ].map(async ([root, file]) => {
   let script = await readFile(new URL(file, root), 'utf8');
@@ -421,6 +421,25 @@ test('a pending Android dataset cannot follow its field into a different documen
   assert.equal(await isolated('acceptsFixtureDataset()'), false);
   assert.equal(await browser.evaluate("document.querySelector('#receiver').contentDocument.querySelector('#password').value"), '');
   assert.equal(await op('password-filled', { ticket }), null);
+});
+
+test('renderer retirement waits for an admitted password input to finish', async t => {
+  const { browser, isolated, op, ref } = await fixture(t);
+  const { ticket } = await op('prepare', await ref('#password'));
+  assert.ok(await op('password', { ticket }));
+  assert.equal(await op('password-dispatch', { ticket }), true);
+  assert.equal(await op('password-prove', { ticket }), true);
+  assert.equal(await op('password-commit', { ticket }), true);
+  assert.equal(await isolated('acceptsFixtureDataset()'), true);
+
+  let settled = false;
+  const retirement = op('clear', { ticket }).then(value => { settled = true; return value; });
+  assert.equal(await op('current', { ticket }), null);
+  assert.equal(settled, false);
+  assert.equal(await isolated('acceptsFixtureDataset()'), false);
+
+  await browser.command('Input.insertText', { text: 'SyntheticFixturePassword' });
+  assert.equal(await retirement, true);
 });
 
 test('password delivery requires the chrome pre-edit witness', async t => {

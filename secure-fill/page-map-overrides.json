@@ -5,7 +5,8 @@
     "secrets: [...knownSecrets].sort((a, b) => b.length - a.length), historyRevision: knownSecrets.size, liveRevision": "secrets: [...new Set([...knownSecrets, ...transient.values])].sort((a, b) => b.length - a.length),\n      historyRevision: `${knownSecrets.size}/${transient.revision}`, liveRevision"
   },
   "bridge.js": {
-    "(operation === 'input-prepare' || operation === 'input-locate'))": "(operation === 'input-prepare' || operation === 'input-locate' || operation === 'input-secure-prepare'))"
+    "(operation === 'input-prepare' || operation === 'input-locate'))": "(operation === 'input-prepare' || operation === 'input-locate' || operation === 'input-secure-prepare'))",
+    "        if (operation === 'input-validate' && data && !data.already) {": "        if (operation === 'input-secure-clear') data = await data;\n        if (operation === 'input-validate' && data && !data.already) {"
   },
   "native-editor-child.sys.mjs": {
     "const { ExtensionProcessScript }": "import { installSecureAutofill } from './native-autofill.sys.mjs';\n\nconst { ExtensionProcessScript }",

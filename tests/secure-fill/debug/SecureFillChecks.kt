@@ -394,7 +394,7 @@ object SecureFillChecks {
         val expired = Fixture().apply {
             arrival -= 599_500
             edit = CompletableFuture()
-            retirement = CompletableFuture.completedFuture(false)
+            retirement = CompletableFuture()
             postCheck = CompletableFuture()
         }
         val expiryJob = expired.run()
@@ -403,9 +403,9 @@ object SecureFillChecks {
         check(expired.operationFinished && expired.codeArray.all { it == '\u0000' })
         check(expired.input.beginDelivery() == 0L && expired.guardWasArmed && !expiryJob.isDone)
         expired.edit!!.complete(true)
-        expired.clock.advance(SecureInput.DELIVERY_WINDOW_MS - 501)
+        expired.clock.advance(5_000)
         check("post" !in expired.sequence && expired.audit.isEmpty())
-        expired.clock.advance(1)
+        expired.retirement.complete(true)
         check(expired.sequence.count { it == "post" } == 1 && !expiryJob.isDone)
         expired.postCheck!!.complete(true)
         outcome(expiryJob, StepOutcome.EXPIRED)
@@ -426,6 +426,17 @@ object SecureFillChecks {
         stopped.postCheck!!.complete(false)
         outcome(stoppedJob, StepOutcome.YOUR_TURN)
         check(stopped.runner.state.mode == DriveMode.STOPPED && stopped.audit.size == 1)
+
+        val disconnected = Fixture().apply {
+            edit = CompletableFuture()
+            retirement = CompletableFuture.completedFuture(false)
+        }
+        val disconnectedJob = disconnected.run()
+        disconnected.approve()
+        disconnected.runner.pause(PauseReason.LEFT)
+        disconnected.clock.advance(10_000)
+        check(disconnected.operationFinished && !disconnectedJob.isDone && "post" !in disconnected.sequence)
+        check(disconnected.audit.isEmpty() && disconnected.guardWasArmed && !disconnected.runner.giveBack())
 
         val unsent = Fixture().apply { sendInput = false }
         val unsentJob = unsent.run()

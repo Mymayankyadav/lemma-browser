@@ -84,7 +84,13 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
     }
 
     fun testAndroidAutofillWritesTheApprovedPasswordWithoutRunningThePreEditHandler() =
-        withFixture("/password-native", password = true) { browser, _, field ->
+        verifyAndroidAutofill("/password-native")
+
+    fun testAndroidAutofillReceivesTheWriteInAClosedShadowForm() =
+        verifyAndroidAutofill("/password-closed")
+
+    private fun verifyAndroidAutofill(path: String) =
+        withFixture(path, password = true) { browser, _, field ->
             val result = instrumentation.ui {
                 SecureFillGeckoFixture.requestSyntheticDataset(browser, field) { id, authorized ->
                     check(authorized())

@@ -30,12 +30,24 @@
 <script>
   const explicit = document.querySelector('#explicit');
   const password = document.querySelector('#password');
-  if (location.pathname === '/password-native') {
+  const closedPassword = location.pathname === '/password-closed';
+  if (closedPassword) {
+    const host = document.createElement('div');
+    password.closest('p').replaceWith(host);
+    const form = document.createElement('form');
+    form.append(password);
+    host.attachShadow({ mode: 'closed' }).append(form);
+    password.addEventListener('beforeinput', event => {
+      if (event.isTrusted) password.name = 'revoked-during-pre-edit';
+    });
+  }
+  if (location.pathname === '/password-native' || closedPassword) {
     window.addEventListener('beforeinput', event => {
       if (event.isTrusted && event.composedPath().includes(password)) password.name = 'revoked-during-pre-edit';
     }, true);
     password.addEventListener('input', event => {
       if (!event.isTrusted) return;
+      event.stopImmediatePropagation();
       const accepted = password.name === 'password' && password.value === 'SyntheticFixturePassword';
       void fetch('/password-delivered?ok=' + accepted);
     });

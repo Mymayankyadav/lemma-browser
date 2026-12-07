@@ -138,12 +138,7 @@ internal class SecureInput(
     val remainingMillis: () -> Long,
     /** Call immediately before a native write that may reach the page. */
     val beginDelivery: () -> Long,
-) {
-    companion object {
-        // secure-input.js caps the lifetime of each renderer write proof at this interval.
-        const val DELIVERY_WINDOW_MS = 1_500L
-    }
-}
+)
 
 /** A new Gecko document cannot prove that it redacts values from a previous document. */
 internal class FillExposureBoundary {

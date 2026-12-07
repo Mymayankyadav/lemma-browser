@@ -80,8 +80,12 @@ class PageMapper(
     }
 
     private data class Pending(val result: CompletableFuture<JSONObject>, val timeout: Runnable)
+    private data class SecureReceipt(
+        val port: WebExtension.Port, val settled: CompletableFuture<Unit>, val requiresClear: Boolean,
+    )
     private val handler = Handler(Looper.getMainLooper())
     private val pending = mutableMapOf<Int, Pending>()
+    private val secureReceipts = mutableMapOf<Int, SecureReceipt>()
     private val editorInvalidations = mutableMapOf<Int, () -> Unit>()
     private val mapperIdentity = Any()
     private var sequence = 0
@@ -148,10 +152,13 @@ class PageMapper(
         return originProof
     }
 
-    internal fun input(operation: String, options: JSONObject): CompletableFuture<JSONObject> {
+    internal fun input(
+        operation: String, options: JSONObject, settled: CompletableFuture<Unit>? = null,
+    ): CompletableFuture<JSONObject> {
         val active = port ?: return failed("No active page map")
+        require(settled == null || operation in setOf("secure-commit", "secure-clear"))
         val proof = originProof
-        return send(active, "input-$operation", options).whenComplete { _, failure ->
+        return send(active, "input-$operation", options, settled).whenComplete { _, failure ->
             if (failure != null) {
                 // An input request can change the origin's privacy before its reply arrives.
                 if (port === active) updateOrigin(null)
@@ -258,8 +265,19 @@ class PageMapper(
     }
 
     override fun onPortMessage(message: Any, port: WebExtension.Port) {
-        if (port !== this.port) return
         val reply = decodeGeckoPortMessage(message) ?: return
+        val id = reply.optInt("request", -1)
+        val receipt = secureReceipts[id]
+        if (receipt != null && receipt.port === port && reply.opt("ok") is Boolean) {
+            secureReceipts.remove(id)
+            // A reply from this edit's original port acknowledges completion even if the
+            // displayed URI has changed. It only settles the write, never authorizes a result.
+            if (!receipt.requiresClear || reply.opt("ok") == true && reply.opt("data") == true) {
+                receipt.settled.complete(Unit)
+            }
+            if (port !== this.port && secureReceipts.values.none { it.port === port }) port.requestPeerClose()
+        }
+        if (port !== this.port) return
         val reported = runCatching { URI(reply.getString("document")) }.getOrNull()
         val matchesDocument = currentDocument == null || reported != null && reported == currentDocument.invoke()
         if (reply.optString("event") == "origin-visibility") {
@@ -272,13 +290,14 @@ class PageMapper(
             editorInvalidations.remove(reply.optInt("ticket", -1))?.invoke()
             return
         }
-        val request = pending.remove(reply.optInt("request", -1)) ?: return
+        val request = pending.remove(id) ?: return
         handler.removeCallbacks(request.timeout)
         if (matchesDocument && reply.optBoolean("ok")) request.result.complete(reply)
         else request.result.completeExceptionally(IllegalStateException("Page map request refused"))
     }
 
     override fun onDisconnect(port: WebExtension.Port) {
+        secureReceipts.values.removeAll { it.port === port }
         if (port === this.port) detach()
     }
 
@@ -286,7 +305,7 @@ class PageMapper(
     fun invalidateDocument() {
         val previous = port
         detach()
-        previous?.requestPeerClose()
+        if (previous != null && secureReceipts.values.none { it.port === previous }) previous.requestPeerClose()
     }
 
     override fun close() {
@@ -315,10 +334,17 @@ class PageMapper(
         active: WebExtension.Port,
         operation: String,
         options: JSONObject = JSONObject(),
+        settled: CompletableFuture<Unit>? = null,
     ): CompletableFuture<JSONObject> {
         if (port !== active || pending.size >= 8) return failed("Page map unavailable")
         val id = ++sequence
         val future = CompletableFuture<JSONObject>()
+        if (settled != null) {
+            // Keep this witness separate from the page request timeout so a late
+            // authenticated receipt can still settle an interrupted edit.
+            secureReceipts[id] = SecureReceipt(active, settled, operation == "input-secure-clear")
+            settled.whenComplete { _, _ -> secureReceipts.remove(id) }
+        }
         onProofResult?.let { observe ->
             future.whenComplete { reply, failure ->
                 val status = when (val data = reply?.opt("data")) {

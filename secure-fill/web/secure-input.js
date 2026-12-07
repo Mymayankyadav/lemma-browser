@@ -7,6 +7,7 @@
   const originalRetire = lemmaPageInput.retire;
   let sequence = 0x40000000;
   let active;
+  const writes = new Map();
 
   map.read = async options => {
     if (!lemmaFillFields.hasProof()) throw new Error('secure-field-redaction-unavailable');
@@ -79,7 +80,15 @@
     const attempt = active;
     active = null;
     attempt.stopWatching?.();
-    attempt.disarm?.();
+  }
+
+  function beginWrite(attempt) {
+    let settled;
+    writes.set(attempt.ticket, new Promise(resolve => { settled = resolve; }));
+    return () => {
+      writes.delete(attempt.ticket);
+      settled(true);
+    };
   }
 
   function focused(attempt, index) {
@@ -142,14 +151,19 @@
     const digit = String(options.digit);
     const canEdit = () => eligible() && lemmaFillFields.matchesPrefix(node.value, field.count, previous);
     // Gecko checks the live route and invokes canEdit again at its system input boundary.
-    const result = nativeEditor()?.(...route(attempt, node), proof.nonce, digit, canEdit);
-    const value = node.value;
-    if (result !== true || value.at(-1) !== digit ||
-        !lemmaFillFields.matchesPrefix(value.slice(0, -1), field.count, previous)) return false;
-    field.count++;
-    attempt.written++;
-    lemmaFillFields.finishWrite(node);
-    return lemmaFillFields.hasProof();
+    const finish = beginWrite(attempt);
+    try {
+      const result = nativeEditor()?.(...route(attempt, node), proof.nonce, digit, canEdit);
+      const value = node.value;
+      if (result !== true || value.at(-1) !== digit ||
+          !lemmaFillFields.matchesPrefix(value.slice(0, -1), field.count, previous)) return false;
+      field.count++;
+      attempt.written++;
+      lemmaFillFields.finishWrite(node);
+      return lemmaFillFields.hasProof();
+    } finally {
+      finish();
+    }
   }
 
   function watchPassword(attempt, notify) {
@@ -184,28 +198,21 @@
     attempt.passwordProof = null;
     const eligible = () => active === attempt && !attempt.revoked && withinBudget(proof, budgetMillis) &&
       focused(attempt, 0) && Boolean(live(attempt));
-    if (!document.lemmaSecureAutofill || attempt.passwordCommit || !eligible() || field.node.value.length) return false;
+    if (attempt.passwordCommit || !eligible() || field.node.value.length) return false;
 
     const binding = route(attempt, field.node);
+    let finish;
     const identity = nativeAutofill()?.(...binding, () => {
       if (!attempt.passwordCommit || !eligible() || field.node.value.length || !lemmaFillFields.hasProof()) return false;
       lemmaFillFields.startWrite(field.node);
-      attempt.passwordStarted = true;
+      finish = beginWrite(attempt);
       return true;
-    });
+    }, () => {
+      lemmaFillFields.finishWrite(field.node);
+      attempt.passwordAccepted = true;
+    }, () => finish());
     if (!identity || identity !== attempt.passwordIdentity) return false;
     attempt.passwordCommit = true;
-    attempt.disarm = document.lemmaSecureAutofill.arm((event, path, owner) => {
-      if (!path.includes(field.node)) return true;
-      if (attempt.passwordAccepted) return false;
-      const allowed = attempt.passwordStarted && owner === attempt.owner && eligible();
-      if (!allowed) field.node.value = '';
-      else {
-        lemmaFillFields.finishWrite(field.node);
-        attempt.passwordAccepted = true;
-      }
-      return allowed;
-    });
     return true;
   }
 
@@ -222,12 +229,14 @@
       const field = proof.fields.find(field => field.node === proof.item.node);
       return { ticket: active.ticket, boxes: proof.fields.length, rect: field.rect };
     }
+    if (operation === 'input-secure-clear') {
+      const ticket = options.ticket;
+      if (!Number.isSafeInteger(ticket) || ticket <= 0x40000000 || ticket > sequence) return null;
+      if (active?.ticket === ticket) release();
+      return writes.get(ticket) ?? true;
+    }
     const attempt = active;
     if (!attempt || attempt.ticket !== options.ticket) return null;
-    if (operation === 'input-secure-clear') {
-      release();
-      return true;
-    }
     if (attempt.revoked || !live(attempt)) return null;
     if (operation === 'input-secure-current') return true;
     if (attempt.kind === 'code') {
@@ -265,7 +274,9 @@
         return true;
       }
       if (operation === 'input-secure-password-commit') return commitPassword(attempt, field, options.budgetMillis);
-      if (operation === 'input-secure-password-filled') return attempt.passwordAccepted === true && lemmaFillFields.hasProof();
+      if (operation === 'input-secure-password-filled') {
+        return attempt.passwordAccepted === true && !writes.has(attempt.ticket) && lemmaFillFields.hasProof();
+      }
     }
     return null;
   }

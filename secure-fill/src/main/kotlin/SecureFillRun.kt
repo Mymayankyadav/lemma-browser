@@ -31,10 +31,9 @@ internal class SecureFillRun(
     private var code: ReceivedCode? = null
     private var lease: GuardLease? = null
     private var timer: AutoCloseable? = null
-    var evidence: SecureFillEvidence? = null
-        private set
+    private var evidence: SecureFillEvidence? = null
     private var terminalOutcome: StepOutcome? = null
-    private var deliveryEndsAt: Long? = null
+    private var deliveryPossible = false
     private var codeDeadline = Long.MAX_VALUE
     private var approvalDeadline = Long.MAX_VALUE
     private var approvalExpiresAt = Long.MAX_VALUE
@@ -146,7 +145,7 @@ internal class SecureFillRun(
                         fun remaining() = if (allowed()) inputBudget() else 0L
                         val input = SecureInput(::remaining) {
                             remaining().also { budget ->
-                                if (budget > 0) deliveryEndsAt = scheduler.nowMillis() + SecureInput.DELIVERY_WINDOW_MS
+                                if (budget > 0) deliveryPossible = true
                             }
                         }
                         val fill = if (step.secret == FillKind.CODE) {
@@ -160,7 +159,7 @@ internal class SecureFillRun(
                             }, input, finishSignal)
                         }
                         fill.receive { filled ->
-                            if (filled == true && !expired() && ruleStillMatches(request, frame) && deliveryEndsAt != null) {
+                            if (filled == true && !expired() && ruleStillMatches(request, frame) && deliveryPossible) {
                                 end(StepOutcome.FILLED)
                             } else denied()
                         }
@@ -220,16 +219,15 @@ internal class SecureFillRun(
             CompletableFuture.completedFuture(false)
         }
         finished.complete(Unit)
-        val deliveryEnd = deliveryEndsAt
-        if (armed == null || deliveryEnd == null) {
+        if (armed == null || !deliveryPossible) {
             runCatching { armed?.cancel() }
             onResult(checkNotNull(terminalOutcome), evidence)
             return
         }
         retirement.whenComplete { retired, failure ->
             scheduler.dispatch {
-                val delay = if (retired == true && failure == null) 0L else deliveryEnd - scheduler.nowMillis()
-                if (delay > 0) scheduler.after(delay) { checkDelivery(armed) } else checkDelivery(armed)
+                // A proof's deadline cannot settle an edit that already entered Gecko.
+                if (retired == true && failure == null) checkDelivery(armed)
             }
         }
     }
