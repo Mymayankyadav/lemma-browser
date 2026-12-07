@@ -7,6 +7,7 @@
     body { background: #fff; color: #111; }
     article { padding: 4px; }
     #saved, #formatted { display: block !important; opacity: 1 !important; visibility: visible !important; }
+    #link h2 { font-weight: 700 !important; }
   </style>
   <script>
     const root = document.documentElement;
@@ -60,14 +61,23 @@
       const saved = document.getElementById('saved');
       const formatted = document.getElementById('formatted');
       const visible = document.getElementById('heading');
-      if (saved && formatted && visible) {
+      const dimmed = document.getElementById('link');
+      if (saved && formatted && visible && dimmed) {
         if (painted(saved) || painted(formatted)) {
           document.title = 'Watch fixture flashed';
           return;
         }
-        if (painted(visible)) {
-          document.title = frames >= 3 ? 'Watch fixture passed' : 'Watch fixture opened too early';
-          if (testLifecycle && frames >= 3) setTimeout(sampleInputTargets, 100);
+        const headingPainted = painted(visible);
+        const linkPainted = painted(dimmed);
+        if (headingPainted || linkPainted) {
+          if (frames < 3 || !headingPainted) document.title = 'Watch fixture opened too early';
+          else if (!linkPainted || getComputedStyle(dimmed).opacity !== '1' ||
+              getComputedStyle(dimmed.querySelector('h2')).fontWeight !== '400') {
+            document.title = 'Watch fixture saved dim missing on first paint';
+          } else {
+            document.title = 'Watch fixture passed';
+            if (testLifecycle) setTimeout(sampleInputTargets, 100);
+          }
           return;
         }
         if (++frames === 3) {
@@ -86,7 +96,7 @@
     <article id="formatted" data-component-type="s-search-result"><h2><span>Saved</span>
       <span>fixture exclusion</span></h2></article>
     <article id="heading" data-component-type="s-search-result"><h2>Fixture heading</h2><watch-lifecycle hidden></watch-lifecycle></article>
-    <article data-component-type="s-search-result"><a href="/book.html"><h2>Fixture link</h2></a></article>
+    <article id="link" data-component-type="s-search-result"><a href="/book.html"><h2>Fixture link</h2></a></article>
   </main>
   <iframe id="http-frame" title="Owner input fixture" src="/bf4-watch-input.html" style="display:block;width:280px;height:72px;border:0"></iframe>
   <iframe id="blob-frame" hidden title="Owner input fixture with suppressed events" style="width:280px;height:72px;border:0"></iframe>

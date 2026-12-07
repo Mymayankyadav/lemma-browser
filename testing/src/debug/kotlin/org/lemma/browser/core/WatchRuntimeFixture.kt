@@ -19,7 +19,10 @@ object WatchRuntimeFixture {
     const val PAGE = "http://127.0.0.1:8765/bf4-watch.html"
 
     fun install(runtime: GeckoRuntime, audit: NetworkAudit = NetworkAudit { }) = WatchSession.install(
-        runtime, listOf(SavedWatchFilter(ResultsSite.AMAZON, FilterField.TITLE, "  Saved   fixture exclusion ", FilterEffect.HIDE)),
+        runtime, listOf(
+            SavedWatchFilter(ResultsSite.AMAZON, FilterField.TITLE, "  Saved   fixture exclusion ", FilterEffect.HIDE),
+            SavedWatchFilter(ResultsSite.AMAZON, FilterField.TITLE, "Fixture link", FilterEffect.DIM),
+        ),
         "resource://android/assets/lemma-view-fixture/", audit,
     )
 

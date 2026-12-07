@@ -135,8 +135,14 @@ internal object Bf4WatchFixture {
             check(reordered.items().map { it.getString("ref") } == listOf(link, heading))
             if (token == null) {
                 apply(WatchOperation.DIM, reordered, heading)
-                apply(WatchOperation.HIGHLIGHT, reordered, link)
-                apply(WatchOperation.HIDE, reordered, heading)
+                val dimmed = instrumentation.onUi(watch::read).get(5, TimeUnit.SECONDS)
+                check(dimmed.getString("snapshot") != reordered.getString("snapshot"))
+                val dimmedItems = dimmed.items().map { it.getString("ref") to it.getString("name") }
+                check(dimmedItems == listOf(link to "Fixture link", heading to "Fixture heading")) {
+                    "Saved and chat DIM must preserve the original Watch items: $dimmedItems"
+                }
+                apply(WatchOperation.HIGHLIGHT, dimmed, link, heading)
+                apply(WatchOperation.HIDE, dimmed, heading)
                 val remaining = instrumentation.onUi(watch::read).get(5, TimeUnit.SECONDS).items()
                 check(remaining.map { it.getString("ref") } == listOf(link)) { "The highlighted link must remain readable: $remaining" }
                 check(instrumentation.onUi { audits.toList() } == listOf(
@@ -144,9 +150,9 @@ internal object Bf4WatchFixture {
                     WatchAuditEvent(WatchOperation.REORDER, 2, false, WatchAuditPhase.ATTEMPT),
                     WatchAuditEvent(WatchOperation.REORDER, 2, true), WatchAuditEvent(null, 2, true),
                     WatchAuditEvent(WatchOperation.DIM, 1, false, WatchAuditPhase.ATTEMPT),
-                    WatchAuditEvent(WatchOperation.DIM, 1, true),
-                    WatchAuditEvent(WatchOperation.HIGHLIGHT, 1, false, WatchAuditPhase.ATTEMPT),
-                    WatchAuditEvent(WatchOperation.HIGHLIGHT, 1, true),
+                    WatchAuditEvent(WatchOperation.DIM, 1, true), WatchAuditEvent(null, 2, true),
+                    WatchAuditEvent(WatchOperation.HIGHLIGHT, 2, false, WatchAuditPhase.ATTEMPT),
+                    WatchAuditEvent(WatchOperation.HIGHLIGHT, 2, true),
                     WatchAuditEvent(WatchOperation.HIDE, 1, false, WatchAuditPhase.ATTEMPT),
                     WatchAuditEvent(WatchOperation.HIDE, 1, true), WatchAuditEvent(null, 1, true),
                 ))
@@ -320,5 +326,8 @@ internal object Bf4WatchFixture {
         return result.get(60, TimeUnit.SECONDS)
     }
 
-    private val paintOutcomes = setOf("Watch fixture passed", "Watch fixture flashed", "Watch fixture opened too early")
+    private val paintOutcomes = setOf(
+        "Watch fixture passed", "Watch fixture flashed", "Watch fixture opened too early",
+        "Watch fixture saved dim missing on first paint",
+    )
 }

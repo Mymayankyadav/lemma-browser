@@ -22,9 +22,22 @@
   opacity: 0 !important;
 }
 
-[data-lemma-watch-effect="dim"],
 [data-lemma-watch-effect="shown"] {
   opacity: .4 !important;
+}
+
+/* Keep title ink opaque and its backdrop intact so B12 can prove the label. */
+[data-lemma-watch-effect="dim"] {
+  border-inline-start: 2px solid #a0a8b4 !important;
+}
+
+[data-lemma-watch-effect="dim"] :is(#video-title, h2, h3) {
+  font-weight: 400 !important;
+}
+
+[data-lemma-watch-effect="dim"] :is(img, video) {
+  /* Authored opacity can hide media while the result is visible. */
+  opacity: .4;
 }
 
 [data-lemma-watch-effect="highlight"] {

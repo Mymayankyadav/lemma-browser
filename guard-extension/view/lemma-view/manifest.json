@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Lemma Watch",
-  "version": "1.5",
+  "version": "1.6",
   "incognito": "not_allowed",
   "browser_specific_settings": { "gecko": { "id": "watch-view@lemma.invalid" } },
   "permissions": ["geckoViewAddons", "nativeMessaging", "nativeMessagingFromContent", "webRequest", "webRequestBlocking", "<all_urls>"],

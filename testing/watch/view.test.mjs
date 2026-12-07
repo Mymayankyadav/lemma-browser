@@ -101,6 +101,16 @@ const native = `
 const start = `lemmaWatchView.start(() => new URL(urls[location.pathname]), connect, getSettings, guard);`;
 const watchScripts = [native, settings, privacy, map, view, start];
 const frames = `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`;
+const cardPaint = `card => {
+  const style = getComputedStyle(card);
+  const image = card.querySelector('img');
+  return { display: style.display, visibility: style.visibility, opacity: style.opacity,
+    edge: style.borderInlineStartColor, titleWeight: getComputedStyle(card.querySelector('h2, h3')).fontWeight,
+    imageOpacity: image ? getComputedStyle(image).opacity : null };
+}`;
+const resultPaint = id => `(${cardPaint})(document.getElementById(${JSON.stringify(id)}))`;
+const dimPaint = { display: 'block', visibility: 'visible', opacity: '1',
+  edge: 'rgb(160, 168, 180)', titleWeight: '400', imageOpacity: null };
 
 test('saved results filters hide existing and newly inserted cards before paint on all three sites', { timeout: 25_000 }, async t => {
   assert.equal(manifest.content_scripts[0].run_at, 'document_start');
@@ -213,14 +223,8 @@ test('a source dim filter keeps cards without source metadata visible', { timeou
   const browser = await fixtureBrowser(t, fixtures, watchScripts);
   await browser.load('/amazon');
   await browser.evaluate(`provide([{ site: 'amazon', field: 'source', contains: 'seller', effect: 'dim' }])`, true);
-  const observed = await browser.evaluate(`(async () => { await ${frames};
-    const style = getComputedStyle(document.querySelector('#first'));
-    return { display: style.display, visibility: style.visibility, opacity: style.opacity, chip: chip() };
-  })()`, true);
-  assert.notEqual(observed.display, 'none');
-  assert.equal(observed.visibility, 'visible');
-  assert.equal(observed.opacity, '0.4');
-  assert.equal(observed.chip, null);
+  assert.deepEqual(await browser.evaluate(resultPaint('first')), dimPaint);
+  assert.equal(await browser.evaluate('chip()', true), null);
 });
 
 test('reusing a result card invalidates its old Watch ref before a command can apply', { timeout: 15_000 }, async t => {
@@ -300,13 +304,13 @@ test('a Watch dim command applies over a saved highlight and pause restores it',
     watch({ type: 'start' }); watch({ type: 'read', request: 1 })`, true);
   const first = snapshot.items.find(item => item.name === 'First result');
   assert.ok(first);
-  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).borderInlineStartWidth'), '2px');
+  const highlighted = await browser.evaluate(resultPaint('first'));
+  assert.equal(highlighted.edge, 'rgb(45, 119, 212)');
   const command = { op: 'dim', snapshot: snapshot.snapshot, items: [first.ref] };
   assert.equal(await browser.evaluate(`watch({ type: 'apply', request: 2, command: ${JSON.stringify(command)} })`, true), true);
-  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).opacity'), '0.4');
+  assert.deepEqual(await browser.evaluate(resultPaint('first')), dimPaint);
   await browser.evaluate('watch({ type: "pause" })', true);
-  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).opacity'), '1');
-  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).borderInlineStartWidth'), '2px');
+  assert.deepEqual(await browser.evaluate(resultPaint('first')), highlighted);
 });
 
 test('saved filters also apply to results beyond the Watch snapshot limit', { timeout: 15_000 }, async t => {
@@ -397,6 +401,84 @@ test('highlight keeps the original Watch ref and label on all three results layo
   }
 });
 
+test('saved and chat dim keep audited Watch items usable on all three results layouts', { timeout: 25_000 }, async t => {
+  const thumbnail = '<img alt="" width="36" height="16" src="data:image/svg+xml,' +
+    encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="36" height="16">' +
+      '<rect width="36" height="16" fill="#394f76"/></svg>') + '">';
+  const hiddenThumbnail = thumbnail.replace('alt=""', 'alt="" style="opacity: 0"');
+  const witness = `<style>body { background: white; }</style><script>
+    window.firstVisiblePaint = new Promise(resolve => {
+      function sample() {
+        const card = document.getElementById('first');
+        if (card) {
+          const state = (${cardPaint})(card);
+          if (state.display !== 'none' && state.visibility === 'visible' && state.opacity !== '0') {
+            resolve(state);
+            return;
+          }
+        }
+        requestAnimationFrame(sample);
+      }
+      requestAnimationFrame(sample);
+    });
+  </script>`;
+  const dimFixtures = {};
+  for (const site of Object.keys(structures)) {
+    let html = fixtures['/' + site].replace('</style>', '</style>' + witness);
+    for (const [id, name] of [['first', 'First result'], ['second', 'Second result']]) {
+      const plain = card(site, id, name);
+      const result = plain.replace(/<h[23]>/, heading => thumbnail + hiddenThumbnail + heading)
+        .replace('</a>', ' <span style="color: white">Hidden fixture title</span></a>');
+      html = html.replace(plain, result);
+    }
+    dimFixtures['/' + site] = html;
+  }
+  const browser = await fixtureBrowser(t, dimFixtures, watchScripts);
+  const read = request => browser.evaluate(`watch({ type: 'read', request: ${request} })`, true);
+  const apply = (request, snapshot, op, ...items) => browser.evaluate(`watch(${JSON.stringify({
+    type: 'apply', request, command: { op, snapshot: snapshot.snapshot, items },
+  })})`, true);
+
+  for (const site of Object.keys(structures)) {
+    await browser.load('/' + site);
+    assert.equal((await browser.evaluate(resultPaint('first'))).opacity, '0', site);
+    const filter = { site, field: 'title', contains: 'first result', effect: 'dim' };
+    const initial = await browser.evaluate(`(async () => {
+      await watch({ type: 'start' });
+      const firstRead = watch({ type: 'read', request: 1 });
+      provide([${JSON.stringify(filter)}]);
+      return firstRead;
+    })()`, true);
+    assert.equal(initial.untrusted, true, site);
+    assert.deepEqual(initial.items.map(item => item.name),
+      ['Saved blocked item', 'First result', 'Second result', 'Third result'], site);
+    const expectedPaint = { ...dimPaint, imageOpacity: '0.4' };
+    assert.deepEqual(await browser.evaluate('firstVisiblePaint'), expectedPaint, site);
+    assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first img + img")).opacity'), '0', site);
+
+    const [, first, second, third] = initial.items;
+    const saved = await read(2);
+    assert.notEqual(saved.snapshot, initial.snapshot, site);
+    assert.deepEqual(saved.items, initial.items, site);
+    assert.equal(await apply(3, saved, 'highlight', first.ref), true, site);
+    assert.equal((await browser.evaluate(resultPaint('first'))).edge, 'rgb(45, 119, 212)', site);
+    const beforeChat = await browser.evaluate(resultPaint('second'));
+    assert.equal(beforeChat.titleWeight, '700', site);
+    assert.equal(beforeChat.imageOpacity, '1', site);
+    assert.equal(await apply(4, saved, 'dim', second.ref), true, site);
+    assert.deepEqual(await browser.evaluate(resultPaint('second')), expectedPaint, site);
+    assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#second img + img")).opacity'), '0', site);
+
+    const dimmed = await read(5);
+    assert.notEqual(dimmed.snapshot, saved.snapshot, site);
+    assert.deepEqual(dimmed.items, initial.items, site);
+    assert.equal(await apply(6, dimmed, 'reorder', third.ref, second.ref), true, site);
+    assert.deepEqual(await browser.evaluate(`[...document.getElementById('first').parentElement.children].map(card => card.id)`),
+      ['saved', 'first', 'third', 'second'], site);
+    assert.deepEqual((await read(7)).items, [initial.items[0], first, third, second], site);
+  }
+});
+
 test('Watch changes current B12 results, toggles Show, restores order and rejects stale refs and input', { timeout: 25_000 }, async t => {
   const browser = await fixtureBrowser(t, fixtures, watchScripts);
   await browser.load('/youtube');
@@ -413,7 +495,7 @@ test('Watch changes current B12 results, toggles Show, restores order and reject
   assert.equal(await command('click', first), false);
   assert.equal(await command('type', first), false);
   assert.equal(await command('dim', first), true);
-  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).opacity'), '0.4');
+  assert.deepEqual(await browser.evaluate(resultPaint('first')), dimPaint);
   assert.equal(await command('highlight', second), true);
   assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#second")).borderInlineStartWidth'), '2px');
   assert.equal(await command('reorder', third, first, second), true);

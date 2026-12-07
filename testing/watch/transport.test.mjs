@@ -15,10 +15,10 @@ const [manifest, fixtureManifest, view, schema] = await Promise.all([
 const availableGuard = async () => ({ active: true, finish: async () => true });
 const update = () => new Promise(resolve => setImmediate(resolve));
 
-test('the installed Watch extension excludes private tabs and upgrades the saved-filter-only version', () => {
+test('the installed Watch extension excludes private tabs and upgrades the card-wide dim treatment', () => {
   for (const extension of [manifest, fixtureManifest]) {
     assert.equal(extension.incognito, 'not_allowed');
-    assert.equal(extension.version, '1.5');
+    assert.equal(extension.version, '1.6');
   }
 });
 
