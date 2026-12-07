@@ -38,7 +38,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.atomic.AtomicLong
 
-/** Synthetic fakes reached through the same StepRunner path as the host. */
+/** Debug-only checks let sample tests exercise core internals without exporting production API. */
 object SecureFillChecks {
     private val fixtureCode = charArrayOf('5', '9', '3', '7')
     private val page = URI("https://general.fixture.invalid/login")
@@ -672,5 +672,97 @@ object SecureFillChecks {
         stopped.runner.pause(PauseReason.LEFT)
         outcome(stoppedJob, StepOutcome.YOUR_TURN)
         check(stopped.runner.state.mode == DriveMode.YOU_ARE_DRIVING && stopped.codeArray.all { it == '\u0000' })
+    }
+
+    fun finalCodeReceiptChecks() {
+        val source = Any()
+        val other = Any()
+        val final = SecureCodeReceipt(source, finalDigit = true)
+        check(final.acknowledges(source, source, true, true))
+        check(!final.acknowledges(other, source, true, true))
+        check(!final.acknowledges(source, other, true, true))
+        check(!final.acknowledges(null, source, true, true))
+        check(!final.acknowledges(source, source, false, true))
+        check(!final.acknowledges(source, source, true, "true"))
+        check(!SecureCodeReceipt(source, finalDigit = false).acknowledges(source, source, true, true))
+    }
+
+    fun rendererNavigationChecks() {
+        val tracker = SecureRendererTracker()
+        val oldProcess = "a1111111-b222-4333-a444-b55555555555"
+        val newProcess = "c1111111-b222-4333-a444-b55555555555"
+        var oldSettled = false
+        var newSettled = false
+        checkNotNull(tracker.watch(oldProcess) { oldSettled = true })
+        // A replacement document has its own delivery; no public-port pointer is used.
+        checkNotNull(tracker.watch(newProcess) { newSettled = true })
+        tracker.onExit(newProcess)
+        check(newSettled)
+        check(!oldSettled)
+        tracker.onExit(oldProcess)
+        check(oldSettled)
+        check(tracker.watch(oldProcess) { error("A dead process was reused") } == null)
+    }
+
+    fun rendererAdmissionChecks() {
+        val tracker = SecureRendererTracker()
+        val token = "d1111111-b222-4333-a444-b55555555555"
+        tracker.onExit(token)
+        check(tracker.watch(token) { error("Late admission after process death") } == null)
+        check(tracker.watch("unbound") { error("Invalid renderer token") } == null)
+    }
+
+    fun rendererSettlementChecks() {
+        val tracker = SecureRendererTracker()
+        val token = "e1111111-b222-4333-a444-b55555555555"
+        var completed = 0
+        checkNotNull(tracker.watch(token) { error("Already settled edit") }).close()
+        checkNotNull(tracker.watch(token) { completed++ })
+        checkNotNull(tracker.watch(token) { completed++ })
+        tracker.onExit("f1111111-b222-4333-a444-b55555555555")
+        check(completed == 0)
+        tracker.onExit(token)
+        tracker.onExit(token)
+        check(completed == 2)
+    }
+
+    fun rendererDeathChecks() {
+        val tracker = SecureRendererTracker()
+        val token = "a2222222-b222-4333-a444-b55555555555"
+        val tasks = ArrayDeque<() -> Unit>()
+        var gone = false
+        var settled = false
+        var probes = 0
+        val deaths = SecureRendererDeaths(tracker, { pid ->
+            check(pid == 941)
+            probes++
+            gone
+        }, tasks::addLast)
+        checkNotNull(tracker.watch(token) { settled = true })
+        deaths.onShutdown(token, 941)
+        check(!settled)
+        check(tracker.watch(token) { error("IPC-retiring renderer accepted a new edit") } == null)
+        tasks.removeFirst().invoke()
+        check(!settled)
+        check(probes == 2)
+        gone = true
+        tasks.removeFirst().invoke()
+        check(settled)
+        check(tasks.isEmpty())
+    }
+
+    fun rendererReceiptProbeChecks() {
+        val tracker = SecureRendererTracker()
+        val token = "b2222222-b222-4333-a444-b55555555555"
+        val tasks = ArrayDeque<() -> Unit>()
+        var probes = 0
+        val watch = checkNotNull(tracker.watch(token) { error("Shutdown alone retired an edit") })
+        val deaths = SecureRendererDeaths(tracker, { probes++; false }, tasks::addLast)
+        deaths.onShutdown(token, 942)
+        watch.close()
+        tasks.removeFirst().invoke()
+        check(probes == 1)
+        check(tasks.isEmpty())
+        check(tracker.watch(token) { error("Retired capability was reused") } == null)
     }
 }
