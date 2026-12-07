@@ -124,6 +124,19 @@ test('runtime filters release the paint gate even when the native tab port never
   assert.equal(await browser.evaluate('getComputedStyle(document.getElementById("saved")).visibility'), 'visible');
 });
 
+test('the first Watch read waits for the saved filters to take effect', { timeout: 15_000 }, async t => {
+  const browser = await fixtureBrowser(t, fixtures, watchScripts);
+  await browser.load('/youtube');
+  const result = await browser.evaluate(`(async () => {
+    watch({ type: 'start' });
+    const pending = watch({ type: 'read', request: 1 });
+    provide([{ site: 'youtube', field: 'title', contains: 'saved blocked', effect: 'hide' }]);
+    return await pending;
+  })()`, true);
+  assert.deepEqual(result?.items.map(item => item.name), ['First result', 'Second result', 'Third result']);
+  assert.equal(await browser.evaluate('getComputedStyle(document.getElementById("saved")).display'), 'none');
+});
+
 test('a hydrated source marker activates a saved filter before the next frame', { timeout: 15_000 }, async t => {
   const html = fixtures['/amazon'].replace('First result</span></a></h2>',
     'First result</span></a></h2><div id="seller">Fixture seller</div>');

@@ -75,7 +75,6 @@ const lemmaWatchView = (() => {
     }
 
     function refresh() {
-      if (!ready || !document.documentElement) return;
       const url = getUrl().href;
       if (url !== revision) {
         revision = url;
@@ -83,6 +82,7 @@ const lemmaWatchView = (() => {
         resetView();
         showHidden = false;
       }
+      if (!ready || !document.documentElement) return;
       const site = adapter();
       const current = new Set(results(site));
       for (const item of decorated) {
@@ -240,7 +240,7 @@ const lemmaWatchView = (() => {
       document.documentElement?.removeAttribute('data-lemma-watch-ready');
       const request = {};
       settingsRequest = request;
-      Promise.resolve().then(loadFilters).then(next => {
+      const settings = Promise.resolve().then(loadFilters).then(next => {
         if (settingsRequest === request) configure(next);
       }, () => {
         if (settingsRequest === request) configure(filters);
@@ -252,7 +252,7 @@ const lemmaWatchView = (() => {
           if (port !== current) return;
           if (message?.type === 'start') watching = !document.hidden;
           else if (message?.type === 'pause') pause();
-          else if (watching && ready && !document.hidden && Number.isSafeInteger(message?.request)) {
+          else if (watching && !document.hidden && Number.isSafeInteger(message?.request)) {
             refresh();
             const epoch = watchEpoch;
             const url = revision;
@@ -260,6 +260,8 @@ const lemmaWatchView = (() => {
               watchEpoch === epoch && revision === url && getUrl().href === url;
             let data = false;
             try {
+              if (!ready) await settings;
+              if (!isCurrent()) return;
               data = message.type === 'read' ? await read(isCurrent) : message.type === 'apply' && apply(message.command);
             } catch { /* A failed read or command returns false while the session is current. */ }
             if (isCurrent()) {
