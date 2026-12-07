@@ -181,7 +181,8 @@ function connectLemmaPage() {
         if (!data) forgetRequestHold(hold);
       } else if (operation.startsWith('input-')) {
         const hold = requestHold;
-        if ((operation === 'input-prepare' || operation === 'input-locate') && !globalThis.lemmaNativeWidgetBounds) {
+        if (typeof exportFunction === 'function' && !globalThis.lemmaNativeWidgetBounds &&
+            (operation === 'input-prepare' || operation === 'input-locate')) {
           await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }).catch(() => false);
         }
         if (operation === 'input-prove' && !await lemmaPageInput.bindNativeEditor(options.ticket)) {
