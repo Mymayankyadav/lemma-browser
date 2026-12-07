@@ -8,6 +8,12 @@
     "matches": ["https://*/*"],
     "js": ["document-reader.js"],
     "run_at": "document_start"
+  }, {
+    "matches": ["http://*/*", "https://*/*"],
+    "js": ["payment.js"],
+    "run_at": "document_start",
+    "all_frames": true,
+    "match_about_blank": true
   }],
   "permissions": [
     "webRequest",

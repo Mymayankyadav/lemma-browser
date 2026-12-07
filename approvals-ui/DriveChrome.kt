@@ -41,6 +41,7 @@ import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.approval.PasskeyChoice
 import org.lemma.browser.agent.approval.PasskeyPrompt
+import org.lemma.browser.agent.payment.PaymentPrompt
 import org.lemma.browser.core.R
 import java.util.concurrent.CompletableFuture
 import kotlin.math.roundToInt
@@ -91,6 +92,8 @@ class DriveChrome(
     private var state = DriveState(DriveMode.STOPPED)
     private var passkey: PasskeyPrompt? = null
     private var passkeySheet: PasskeySheet? = null
+    private var paymentPrompt: PaymentPrompt? = null
+    private var retryPayment: () -> Unit = {}
     private var client = "Claude"
     private var task = ""
     private var sessionEnd = 0L
@@ -174,13 +177,25 @@ class DriveChrome(
     }
 
     fun update(state: DriveState, client: String, task: String, expiresAt: Long) =
-        update(state, client, task, expiresAt, state.passkeyApproval)
+        update(state, client, task, expiresAt, state.passkeyApproval, null, {})
 
-    fun update(state: DriveState, client: String, task: String, expiresAt: Long, approval: PasskeyPrompt?) {
+    fun update(state: DriveState, client: String, task: String, expiresAt: Long, approval: PasskeyPrompt?) =
+        update(state, client, task, expiresAt, approval, null, {})
+
+    internal fun update(
+        state: DriveState, client: String, task: String, expiresAt: Long, payment: PaymentPrompt?, retry: () -> Unit = {},
+    ) = update(state, client, task, expiresAt, state.passkeyApproval, payment, retry)
+
+    private fun update(
+        state: DriveState, client: String, task: String, expiresAt: Long, approval: PasskeyPrompt?,
+        payment: PaymentPrompt?, retry: () -> Unit,
+    ) {
         require(approval == null || state.mode == DriveMode.WAITING_FOR_YOU && state.approval == null)
         val retired = passkey?.takeIf { it !== approval }
         this.state = state
         this.passkey = approval
+        this.paymentPrompt = payment
+        this.retryPayment = retry
         this.client = client
         this.task = task
         this.sessionEnd = expiresAt
@@ -268,14 +283,17 @@ class DriveChrome(
         handOffOverlay.visibility = GONE
         renderTrayStatus()
         if (visible) {
-            when (state.mode) {
-                DriveMode.DRIVING -> highlight.set(palette.trustAi, null, palette.trustYours)
-                DriveMode.YOUR_TURN -> {
-                    state.handOff?.let(::showHandOff)
+            val payment = paymentPrompt
+            if (payment != null) {
+                showPaymentBand(payment)
+            } else {
+                when (state.mode) {
+                    DriveMode.DRIVING -> highlight.set(palette.trustAi, null, palette.trustYours)
+                    DriveMode.YOUR_TURN -> state.handOff?.let(::showHandOff)
+                    else -> Unit
                 }
-                else -> Unit
+                showBand()
             }
-            showBand()
         }
         val approval = state.approval
         if (approval == null) shownApprovalId = null
@@ -312,7 +330,25 @@ class DriveChrome(
         if ((visible || passkey != null) && ticker == null) tick(version)
     }
 
+    private fun showPaymentBand(payment: PaymentPrompt) {
+        band.setBackgroundColor(palette.trustYoursSubtle.toInt())
+        band.setPadding(dp(12), dp(8), dp(8), dp(4))
+        band.addView(label(payment.text, LemmaTokens.Type.supporting, palette.textPrimary, bold = true).apply {
+            if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+            accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        })
+        if (payment.canRetry) band.addView(button("Continue checkout", "Continue checkout", press = retryPayment))
+        band.addView(horizontal().apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            addView(button("Give back to Claude", "Confirm payment finished and give back to Claude", press = giveBack))
+            val stopButton = button("Stop", "Cancel payment handover and stop Drive", danger = true, press = stop)
+            bandStop = stopButton
+            addView(stopButton)
+        })
+    }
+
     private fun showBand() {
+        band.setPadding(0, 0, 0, 0)
         val yours = state.mode == DriveMode.YOUR_TURN || state.mode == DriveMode.YOU_ARE_DRIVING
         val tone = if (yours) palette.trustYours else palette.trustAi
         val tint = if (yours) palette.trustYoursSubtle else palette.trustAiSubtle
