@@ -85,12 +85,12 @@ function installOwnedRequestHold(api) {
   function matchClick(request) {
     const session = request.session;
     if (session.clickTime === undefined) {
-      if (request.worker && request.fields) workerTrace(session, 'waiting-for-click');
+      if (request.fields) workerTrace(session, 'waiting-for-click');
       return;
     }
     const beforeClick = request.time < session.clickTime || request.time === session.clickTime && !request.afterClick;
     if (beforeClick || session.request && session.request !== request) {
-      if (request.worker) workerTrace(session, 'click-refused');
+      workerTrace(session, 'click-refused');
       reject(request);
     } else if (request.decide && request.fields && !session.request) {
       session.request = request;
@@ -132,20 +132,20 @@ function installOwnedRequestHold(api) {
 
   async function preview(request) {
     const { session } = request;
-    if (request.worker) workerTrace(session, 'preview-started');
+    workerTrace(session, 'preview-started');
     try {
       const url = new URL(request.url);
       const query = Array.from(url.searchParams, ([name, value]) => [name, value, 'form']);
       const fields = [...query, ...request.fields];
       if (url.search.length > 32_769 || fields.length > 40 || fields.some(([name, value]) => name.length > 160 || value.length > 512)) {
-        if (request.worker) workerTrace(session, 'preview-refused');
+        workerTrace(session, 'preview-refused');
         close(session);
         return;
       }
       request.screenFields = fields;
       const screening = await screen(request, 'preview');
       if (!screening || !stillHeld(request)) {
-        if (request.worker) workerTrace(session, 'preview-refused');
+        workerTrace(session, 'preview-refused');
         close(session);
         return;
       }
@@ -161,12 +161,12 @@ function installOwnedRequestHold(api) {
       const queryFields = masked.slice(0, query.length);
       const queryRedacted = queryFields.some(field => field[3] === true);
       if (queryRedacted) url.search = '';
-      if (request.worker) workerTrace(session, 'preview-ready');
+      workerTrace(session, 'preview-ready');
       post(session, { type: 'held', requestId: request.id, url: queryRedacted ? url.href : request.url,
         method: request.method, ...(session.cooperative && { tab: request.tab, worker: request.worker }), fields: masked.slice(query.length),
         sourceVisible, cropProof, ...(queryRedacted && { queryFields }) });
     } catch {
-      if (request.worker) workerTrace(session, 'preview-refused');
+      workerTrace(session, 'preview-refused');
       close(session);
     }
   }
@@ -316,7 +316,7 @@ function installOwnedRequestHold(api) {
           session.cooperative = reply.cooperative === true && (!session.form || session.method === 'POST');
           session.worker = session.captureLiveWrite && reply.worker === true &&
             originOf(session.controller) === session.source;
-          session.workerProofTrace = session.captureLiveWrite && reply.workerProofTrace === true;
+          session.workerProofTrace = reply.workerProofTrace === true;
           arm(true);
         } else if (reply?.type === 'dispatch' && session.endpoint && !session.dispatchedAt) {
           session.dispatchedAt = Date.now();
@@ -431,7 +431,7 @@ function installOwnedRequestHold(api) {
 
   function capture(session, details, worker, afterClick = session.clickTime !== undefined) {
     const refuse = phase => {
-      if (worker) workerTrace(session, phase);
+      workerTrace(session, phase);
       return cancel;
     };
     if (sessions.get(session.tab) !== session || !session.dispatchedAt || session.request || session.pending.size >= 8 ||
@@ -447,9 +447,9 @@ function installOwnedRequestHold(api) {
       if (!captureMethods.has(method) || !['xmlhttprequest', 'beacon'].includes(details.type)) return cancel;
     } else if (session.form) {
       if (method !== session.method || details.type !== 'main_frame' || url.pathname !== session.endpoint.pathname ||
-          method !== 'GET' && url.search !== session.endpoint.search) return cancel;
+          method !== 'GET' && url.search !== session.endpoint.search) return refuse('capture-refused');
     } else if (method !== session.method || url.href !== session.endpoint.href ||
-        (method === 'GET' ? details.type !== 'main_frame' : !methods.has(method) || details.type !== 'xmlhttprequest')) return cancel;
+        (method === 'GET' ? details.type !== 'main_frame' : !methods.has(method) || details.type !== 'xmlhttprequest')) return refuse('capture-refused');
 
     const allowText = session.captureLiveWrite || session.cooperative && !session.form && method !== 'DELETE';
     const previews = method === 'GET' ? null : bodyPreview(details.requestBody, session.form, allowText);
@@ -470,16 +470,16 @@ function installOwnedRequestHold(api) {
         Promise.resolve().then(() => api.lemmaWorkerRequest.contentType(request.id)).then(encoding => {
           if (session.closed || request.retired) { reject(request); return; }
           if (!Object.hasOwn(previews, encoding)) {
-            if (worker) workerTrace(session, 'mime-refused');
+            workerTrace(session, 'mime-refused');
             reject(request);
             return;
           }
           request.encoding = encoding;
           request.fields = previews[encoding];
-          if (worker) workerTrace(session, 'mime-read');
+          workerTrace(session, 'mime-read');
           matchClick(request);
         }).catch(() => {
-          if (worker) workerTrace(session, 'mime-refused');
+          workerTrace(session, 'mime-refused');
           reject(request);
         });
       });

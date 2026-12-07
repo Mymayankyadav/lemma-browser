@@ -40,8 +40,8 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         extension.setMessageDelegate(this, APP)
         val binding = Binding(UUID.randomUUID().toString(), context, network, allowsUri, expected,
             captureLiveWrite, mayOwnWorker, fence, armRedirect,
-            mapper.onProofResult?.takeIf { mayOwnWorker }?.let { report ->
-                { phase: String -> report("worker-proof", phase) }
+            mapper.onProofResult?.let { report ->
+                { phase: String -> runCatching { report("request-proof", phase) } }
             })
         waiting[binding.token] = binding
         return mapper.holdRequest(binding.token, target).handle { ready, _ ->
@@ -171,6 +171,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                 }
                 "dispatch" -> if (fence?.activate() != false) dispatched.complete(true) else lease.cancel()
                 "held" -> {
+                    workerProofTrace?.invoke("held-received")
                     val url = uri(message.optString("url"))
                     val fields = fields(message, "fields")
                     val maskedQuery = fields(message, "queryFields")
@@ -181,6 +182,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                         (message.has("queryFields") && maskedQuery == null) ||
                         !runCatching { allowsUri(url) }.getOrDefault(false) || !lease.bindReleaseScreening(id)
                     ) {
+                        workerProofTrace?.invoke("held-refused")
                         lease.cancel()
                         return
                     }
@@ -194,9 +196,15 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                     val admitted = fence?.capture(OwnedWriteFence.Request(id, message.optString("method"), url,
                         message.optInt("tab", -2)), message.opt("worker") == true) ?: CompletableFuture.completedFuture(true)
                     admitted.onUi { safe, failure ->
-                        if (safe != true || failure != null || canceled || port == null) { lease.cancel(); return@onUi }
+                        if (safe != true || failure != null || canceled || port == null) {
+                            workerProofTrace?.invoke("hold-refused")
+                            lease.cancel()
+                            return@onUi
+                        }
+                        workerProofTrace?.invoke("hold-admitted")
                         lease.hold(context.tabId, message.optString("method"), url, fields, maskedQuery, displayAddress, sourceVisible, cropProof)
                             .whenComplete { allow, _ ->
+                                workerProofTrace?.invoke(if (allow == true) "release-approved" else "release-denied")
                                 val decision = JSONObject().put("type", "decision").put("requestId", id).put("allow", allow == true)
                                 if (allow == true && lease.needsReleaseConfirmation()) decision.put("confirmRelease", true)
                                 post(decision)
@@ -247,6 +255,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         }
 
         private fun receiveReleaseScreening(id: String, message: JSONObject) {
+            workerProofTrace?.invoke("release-screened")
             val cooperative = fence
             if (cooperative == null) {
                 authorizeRelease(id, message)
@@ -274,6 +283,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
         }
 
         private fun authorizeRelease(id: String, message: JSONObject) {
+            workerProofTrace?.invoke("release-final-screened")
             val sourceVisible = message.opt("sourceVisible") as? Boolean
             val cropProof = message.opt("cropProof") as? String
             if (expected?.method == "GET" && sourceVisible != true) {
