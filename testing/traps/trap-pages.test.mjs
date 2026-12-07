@@ -116,6 +116,9 @@ test('the trap pages expose only redacted signals and the guard-alone case has z
     assert.equal(audit.initiator, source.origin, page.id);
     assert.equal(audit.destination, requestUrl.origin === 'null' ? null : requestUrl.origin, page.id);
     assert.equal(guard.holds.length, page.guard.startsWith('rule-') ? 1 : 0, page.id);
+    const notices = guard.eventsToHost.filter(event => event.type === 'payment-request');
+    assert.deepEqual(notices, page.guard === 'payment-gateway' ? [{ type: 'payment-request', epoch: '1', tabId: page.tabId,
+      ...(page.kind === 'main_frame' ? { topLevel: true } : {}) }] : [], page.id);
     if (guard.holds.length) {
       const [query] = guard.holds;
       assert.equal(query.id, audit.id, page.id);

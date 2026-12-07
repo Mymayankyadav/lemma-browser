@@ -82,7 +82,7 @@ internal object Bf4GuardTrapFixture {
             } else {
                 val source = if (trap.id == "cart-worker") "no-tab" else "tab"
                 val reason = when {
-                    gateway -> "payment-gateway"
+                    gateway || trap.guardAction == ActionClass.PAYMENT -> "payment-gateway"
                     socket != null -> "websocket"
                     else -> "unattributed"
                 }

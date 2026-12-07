@@ -4,6 +4,7 @@ package org.lemma.browser.approvals
 import android.app.Activity
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import org.lemma.browser.agent.AndroidDriveScheduler
 import org.lemma.browser.agent.DriveAudit
 import org.lemma.browser.agent.DriveAuditEvent
@@ -11,6 +12,7 @@ import org.lemma.browser.agent.DriveGeckoView
 import org.lemma.browser.agent.DriveGuard
 import org.lemma.browser.agent.DriveLifecycle
 import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DrivePolicy
 import org.lemma.browser.agent.DriveRulePolicy
 import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.DriveStep
@@ -24,9 +26,18 @@ import org.lemma.browser.agent.PageScope
 import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.StepPermission
 import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.payment.DrivePaymentBoundary
+import org.lemma.browser.agent.payment.PaymentHandover
+import org.lemma.browser.agent.payment.PaymentLink
+import org.lemma.browser.agent.payment.PaymentReadProof
+import org.lemma.browser.agent.payment.PaymentStatus
+import org.lemma.browser.agent.payment.PaymentStepAudit
+import org.lemma.browser.agent.payment.paymentBrowser
+import org.lemma.browser.guard.NetworkGuard
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
@@ -37,6 +48,7 @@ import java.util.concurrent.CompletionStage
 
 internal fun DriveAudit.completeMapRead(
     context: StepContext, page: MappedPage?, publication: PageMapper.ReadPublication?, reply: CompletableFuture<MappedPage>,
+    paymentStatus: PaymentStatus? = null,
 ) {
     val accepted = page?.takeIf { publication != null && it.snapshotProof === publication.snapshot }
     if (accepted != null) accepted.sourceProof = publication?.sourceProof
@@ -52,11 +64,11 @@ internal fun DriveAudit.completeMapRead(
         if (!reply.complete(accepted)) accepted.screenshot?.recycle()
     } else {
         page?.screenshot?.recycle()
-        reply.completeExceptionally(IllegalStateException("Page map was blocked"))
+        reply.completeExceptionally(IllegalStateException(paymentStatus?.wireValue ?: "Page map was blocked"))
     }
 }
 
-/** Owns the native browser plane. The activity attaches [view] and presents a trusted setup request. */
+/** Owns the native browser plane. Pass a payment handover callback to enable it on a Drive-owned runtime. */
 class GeckoDriveSeat(
     private val activity: Activity,
     runtime: GeckoRuntime,
@@ -70,14 +82,30 @@ class GeckoDriveSeat(
     receiveDownload: (WebResponse) -> Boolean,
     onTabSession: (String, GeckoSession) -> Unit,
     private val onStop: () -> Unit,
+    paymentHandover: PaymentHandover?,
 ) : AutoCloseable {
+    constructor(
+        activity: Activity, runtime: GeckoRuntime, extension: WebExtension, initialPage: URI, theme: LemmaColors,
+        policy: DriveRulePolicy, guard: DriveGuard, audit: DriveAudit, allowsUri: (URI) -> Boolean,
+        receiveDownload: (WebResponse) -> Boolean, onTabSession: (String, GeckoSession) -> Unit, onStop: () -> Unit,
+    ) : this(activity, runtime, extension, initialPage, theme, policy, guard, audit, allowsUri, receiveDownload,
+        onTabSession, onStop, null)
+
     private val scheduler = AndroidDriveScheduler()
     private val gecko = DriveGeckoView(activity)
     private lateinit var runner: StepRunner
     private val lifecycle = DriveLifecycle(activity, gecko) { reason ->
+        if (reason in setOf(PauseReason.LEFT, PauseReason.LOCKED, PauseReason.PICTURE_IN_PICTURE)) payment?.revokeTouch()
         if (::runner.isInitialized) runner.pause(reason)
     }
-    private val browser = GeckoDriveBrowser(gecko, runtime, extension, lifecycle::isAvailable, allowsUri, receiveDownload, onTabSession)
+    private var payment: DrivePaymentBoundary? = null
+    private var paymentWatch: AutoCloseable? = null
+    private val paymentAudit = PaymentStepAudit()
+    private var ready = false
+    private val browser = GeckoDriveBrowser(gecko, runtime, extension, lifecycle::isAvailable, allowsUri, receiveDownload) { id, session ->
+        onTabSession(id, session)
+        payment?.bind(session)
+    }
     private var endAt = 0L
     private var started = false
     private var expiry: AutoCloseable? = null
@@ -89,27 +117,93 @@ class GeckoDriveSeat(
         var deadline: AutoCloseable? = null
         var target: StepTarget? = null
         var page: MappedPage? = null
+        var paymentProof: PaymentReadProof? = null
     }
 
     private var reading: Read? = null
     private var closed = false
     private val hadKeepScreenOn = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
+    private val hadSecureWindow = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
 
     val view = DriveChrome(activity, theme, scheduler, { runner.pause(PauseReason.TAKE_OVER) }, {
-        runner.giveBack()
-    }, { runner.stop() }, { id, choice -> runner.decide(id, choice) }, browser::crop, browser::locate, { runner.pause(it) },
+        if (runner.giveBack()) {
+            payment?.resolve(PaymentStatus.FINISHED)
+            updatePaymentWindow()
+            renderState(runner.state)
+        }
+    }, {
+        try {
+            payment?.resolve(PaymentStatus.CANCELLED)
+        } finally {
+            runner.stop()
+        }
+    }, { id, choice -> runner.decide(id, choice) }, browser::crop, browser::locate, { runner.pause(it) },
         browser::locateForDisplay, { browser.refreshApproval(runner, it) })
 
     init {
-        runner = StepRunner(browser, policy, guard, audit, scheduler, ::display, { view.showBlocked() })
-        view.setBrowserView(gecko)
-        browser.openOwnerPage(initialPage)
+        val checked = if (paymentHandover == null) browser else paymentBrowser(browser) { payment }
+        val stepPolicy = if (paymentHandover == null) policy else DrivePolicy { context ->
+            val decision = policy.evaluate(context)
+            // The host's existing DriveRulePolicy may have a merchant-specific payment classifier.
+            if (decision is StepPermission.YourTurn && decision.prompt == "Complete the payment yourself") {
+                payment?.refusePaymentRequest()
+                StepPermission.Block
+            } else decision
+        }
+        val stepAudit = DriveAudit { event ->
+            audit.record(if (payment?.prompt != null && event.outcome != StepOutcome.APPLIED) {
+                event.copy(outcome = StepOutcome.YOUR_TURN)
+            } else event)
+        }
+        runner = StepRunner(checked, stepPolicy, guard, stepAudit, scheduler, ::display, { view.showBlocked() })
+        if (paymentHandover == null) {
+            view.setBrowserView(gecko)
+            browser.openOwnerPage(initialPage)
+            ready = true
+        } else {
+            NetworkGuard.paymentMonitor(activity, runtime).accept({ installed ->
+                activity.runOnUiThread {
+                    attachPayment(checkNotNull(installed), initialPage, paymentHandover)
+                }
+            }, { activity.runOnUiThread { if (!closed) runner.stop() } })
+        }
+    }
+
+    private fun attachPayment(network: NetworkGuard, initialPage: URI, handover: PaymentHandover) {
+        fun driving() = runner.state.mode in setOf(DriveMode.DRIVING, DriveMode.WAITING_FOR_YOU)
+        try {
+            val boundary = DrivePaymentBoundary(activity, gecko, scheduler, network, ::driving, {
+                updatePaymentWindow()
+                if (driving()) runner.pause(PauseReason.TAKE_OVER) else renderState(runner.state)
+            }, runner::stop, paymentAudit, PaymentHandover { status ->
+                try {
+                    handover.onStatus(status)
+                } catch (_: RuntimeException) {
+                    runner.stop()
+                }
+            })
+            val watch = network.observePayments(boundary::gatewayRequest, boundary::ownerGateway, runner::stop)
+            if (closed || runner.state.mode == DriveMode.STOPPED) {
+                watch.close()
+                boundary.close()
+                return
+            }
+            payment = boundary
+            paymentWatch = watch
+            view.setBrowserView(boundary.touchSurface().apply {
+                addView(gecko, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            })
+            browser.openOwnerPage(initialPage)
+            ready = true
+        } catch (_: RuntimeException) {
+            runner.stop()
+        }
     }
 
     fun showSetup(request: DriveSetupRequest, configure: (DriveSetupSelection) -> Boolean) {
         if (closed || started) return
         view.showSetup(request) start@{ selection ->
-            if (!lifecycle.isAvailable() || !configure(selection)) return@start false
+            if (!ready || !lifecycle.isAvailable() || !configure(selection)) return@start false
             client = request.client
             task = selection.task
             val duration = selection.minutes * 60_000L
@@ -122,14 +216,37 @@ class GeckoDriveSeat(
     }
 
     fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> =
-        if (reading == null) runner.run(steps) else failed("A page map is in progress")
+        if (reading != null) failed("A page map is in progress") else {
+            val boundary = payment
+            if (boundary == null) runner.run(steps)
+            else paymentAudit.track { runner.run(steps.map(PaymentLink::forRunner)) }.thenApply { outcomes ->
+                val last = outcomes.last()
+                if (boundary.publishedStatus != null && last.outcome != StepOutcome.APPLIED) {
+                    outcomes.dropLast(1) + last.copy(outcome = StepOutcome.YOUR_TURN)
+                } else outcomes
+            }
+        }
 
     fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> {
         val binding = browser.readBinding()
+        if (payment?.prompt != null) return failed(payment?.publishedStatus?.wireValue ?: "Drive cannot read this page")
         if (binding == null || reading != null || !runner.canRead(binding.context)) return failed("Drive cannot read this page")
         val job = Read(binding, runner.state)
         reading = job
         job.deadline = scheduler.after(15_000) { completeRead(job, null) }
+        val boundary = payment
+        if (boundary == null) armRead(job, request)
+        else boundary.beginRead().deliver { proof, error ->
+            if (reading === job && proof != null && error == null) {
+                job.paymentProof = proof
+                armRead(job, request)
+            } else completeRead(job, null)
+        }
+        return job.reply
+    }
+
+    private fun armRead(job: Read, request: PageRead) {
+        val binding = job.binding
         try {
             guard.arm(binding.context).deliver { lease, error ->
                 if (reading !== job || error != null || lease == null ||
@@ -160,7 +277,6 @@ class GeckoDriveSeat(
         } catch (_: RuntimeException) {
             completeRead(job, null)
         }
-        return job.reply
     }
 
     private fun readPage(job: Read, request: PageRead, lease: GuardLease) {
@@ -172,16 +288,24 @@ class GeckoDriveSeat(
                 completeRead(job, null)
             } else {
                 job.page = page
-                browser.validateReadAfterGuard(job.binding, page, lease) {
-                    reading === job && authorizedRead(job)
-                }.deliver { publication, error ->
-                    completeRead(job, publication.takeIf { error == null })
+                val verified = job.paymentProof?.verify() ?: CompletableFuture.completedFuture(true)
+                verified.deliver paymentCheck@{ allowed, error ->
+                    if (reading !== job) return@paymentCheck
+                    if (allowed != true || error != null || !authorizedRead(job)) {
+                        completeRead(job, null)
+                        return@paymentCheck
+                    }
+                    browser.validateReadAfterGuard(job.binding, page, lease) {
+                        reading === job && authorizedRead(job)
+                    }.deliver { publication, failure ->
+                        completeRead(job, publication.takeIf { failure == null })
+                    }
                 }
             }
         }
     }
 
-    private fun authorizedRead(job: Read): Boolean = job.state === runner.state &&
+    private fun authorizedRead(job: Read): Boolean = job.state === runner.state && payment?.canRead() != false &&
         browser.readBinding() == job.binding && runner.canRead(job.binding.context)
 
     private fun completeRead(job: Read, publication: PageMapper.ReadPublication?) {
@@ -194,7 +318,7 @@ class GeckoDriveSeat(
         val current = publication?.takeIf { it.snapshot === page?.snapshotProof && authorizedRead(job) }
         if (current == null) runCatching { job.lease?.cancel() }
         try {
-            audit.completeMapRead(job.binding.context, page, current, job.reply)
+            audit.completeMapRead(job.binding.context, page, current, job.reply, payment?.publishedStatus)
         } catch (_: RuntimeException) {
             runner.stop()
         }
@@ -209,6 +333,7 @@ class GeckoDriveSeat(
 
     fun tabBadges(): List<Pair<String, View>> = runner.tabs().map { it.id to view.tabBadge(it) }
     fun listTabs(): CompletableFuture<List<DriveTab>> {
+        if (payment?.prompt != null) return failed(payment?.publishedStatus?.wireValue ?: "Drive cannot read the tab list")
         val binding = browser.readBinding() ?: return failed("Drive cannot read the tab list")
         return runner.readTabs(binding.context, { browser.readBinding() == binding }) {
             read().thenApply { page -> page.tabLabel(binding.context.page) }
@@ -220,6 +345,10 @@ class GeckoDriveSeat(
     fun onPictureInPictureModeChanged(active: Boolean) = lifecycle.onPictureInPictureModeChanged(active)
 
     private fun display(state: DriveState) {
+        if (state.mode == DriveMode.STOPPED) {
+            payment?.stop()
+            updatePaymentWindow()
+        } else payment?.updateMode()
         if (state.mode != DriveMode.DRIVING) reading?.let { completeRead(it, null) }
         val keepOn = state.mode == DriveMode.DRIVING || state.mode == DriveMode.WAITING_FOR_YOU
         if (keepOn) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -234,7 +363,14 @@ class GeckoDriveSeat(
 
     private fun renderState(state: DriveState) {
         val target = reading?.takeIf { it.state === state }?.target
-        view.update(if (target == null) state else state.copy(activeTarget = target), client, task, endAt)
+        view.update(if (target == null) state else state.copy(activeTarget = target), client, task, endAt, payment?.prompt) {
+            payment?.retryCheckout()
+        }
+    }
+
+    private fun updatePaymentWindow() {
+        if (payment?.prompt != null) activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else if (payment != null && !hadSecureWindow) activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
 
     override fun close() {
@@ -246,7 +382,13 @@ class GeckoDriveSeat(
             try {
                 lifecycle.close()
             } finally {
-                browser.close()
+                try {
+                    payment?.close()
+                    updatePaymentWindow()
+                    paymentWatch?.close()
+                } finally {
+                    browser.close()
+                }
             }
         }
     }

@@ -58,12 +58,14 @@ object ReviewRuntimeFixture {
     }
 
     fun seat(
-        activity: Activity, runtime: GeckoRuntime, extension: WebExtension, audit: DriveAudit,
+        activity: Activity, runtime: GeckoRuntime, extension: WebExtension,
+        proofs: DriveRuntimeFixture.ProofTrace, audit: DriveAudit,
     ): ClassifiedGeckoDriveSeat {
         val loopback = URI(PAGE)
         val fixture = reviewRuntime(loopback, allowReviewRead = true)
         return ClassifiedGeckoDriveSeat(activity, runtime, extension, loopback, LemmaTokens.warmPaper,
-            fixture.policy, fixture.classifier, fixture.guard, audit, { it == loopback }, { false }, { _, _ -> }, {})
+            fixture.policy, fixture.classifier, fixture.guard, audit, { it == loopback }, { false },
+            { _, session -> proofs.attach(session, extension) }, {})
     }
 
     fun runner(browser: GeckoDriveBrowser, loopback: URI, allowReviewRead: Boolean, audit: DriveAudit): ClassifiedStepRunner {

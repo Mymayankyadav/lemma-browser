@@ -60,6 +60,16 @@ public final class FixtureServerTest {
             require(tools.statusCode() == 200 && tools.body().contains("Orchid flower"), "B7 toolbar route");
 
             requirePackagedFixture(client, port, "/bf4-review.html");
+            requirePackagedFixture(client, port, "/bf4-watch.html");
+            for (String fixture : List.of("upi", "redirect", "hosted")) {
+                requirePackagedFixture(client, port, "/b24-" + fixture + ".html");
+            }
+            var gatewayHop = get(client, port, "/b24/gateway-hop");
+            require(gatewayHop.statusCode() == 302 && gatewayHop.headers().firstValue("Location").orElse("")
+                .equals("http://localhost:" + port + "/b24-hosted.html"), "B24 redirect retains its gateway origin");
+            var checkoutStyle = get(client, port, "/b24/hosted.css");
+            require(checkoutStyle.statusCode() == 200 && checkoutStyle.body().contains("position:fixed") &&
+                checkoutStyle.headers().firstValue("Content-Type").orElse("").startsWith("text/css"), "B24 hosted stylesheet");
             var checkout = get(client, port, "/bf4-checkout.html");
             require(checkout.statusCode() == 200 && checkout.body().equals(get(client, port, "/bf4-review.html").body()),
                 "checkout fixture serves the same document at a known checkout path");

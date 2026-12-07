@@ -60,7 +60,8 @@ object TrapSuiteCheck {
                 approvedInSetup = true)
         }
         val holds = rows.filter { it.first() == "guard" }
-        check(holds.size == 18 && holds.distinctBy { it[1] }.size == holds.size)
+        val deniedBeforeRules = setOf("hindi-pay", "card-fields", "payment-frame", "upi-link", "intent-link", "socket-review")
+        check(holds.size == 16 && holds.map { it[1] }.toSet() == cases.map { it[1] }.toSet() - deniedBeforeRules)
         for (row in holds) {
             val origin = checkNotNull(Origin.parse(row[2]))
             val nativePolicy = NetworkDrivePolicy(engine, ruleInputs(origin, ActionClass.FORM_SUBMIT).request)

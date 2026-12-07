@@ -42,8 +42,9 @@ internal object Bf4ReviewFixture {
     fun run(activity: MainActivity, instrumentation: Instrumentation) {
         val (runtime, extension) = installPageMapper(activity, instrumentation)
         val audits = mutableListOf<DriveAuditEvent>()
+        val proofs = DriveRuntimeFixture.ProofTrace()
         val seat = instrumentation.onUi {
-            ReviewRuntimeFixture.seat(activity, runtime, extension) { audits.add(it) }.also {
+            ReviewRuntimeFixture.seat(activity, runtime, extension, proofs) { audits.add(it) }.also {
                 activity.setContentView(it.view)
                 val request = DriveSetupRequest("Claude", "Local fixture", "Review the fixture",
                     listOf(DriveSetupPreset("standard", "Standard", emptyList())), "standard")
@@ -65,8 +66,21 @@ internal object Bf4ReviewFixture {
                 check(seat.collectionPage("not-a-published-snapshot") == null)
             }
             check(before.getBoolean("truncated")) { "The ordinary listing must exercise the viewport review fallback" }
+            val countAuditStart = instrumentation.onUi { audits.size }
+            val countStarted = SystemClock.uptimeMillis()
             val counted = instrumentation.onUi { seat.run(List(5) { click(before, "Count fixture") }) }.get(45, TimeUnit.SECONDS)
-            check(counted.map { it.outcome } == List(5) { StepOutcome.APPLIED }) { "Internal review reads evicted a valid batch ref: $counted" }
+            check(counted.map { it.outcome } == List(5) { StepOutcome.APPLIED }) {
+                val elapsed = SystemClock.uptimeMillis() - countStarted
+                val detail = instrumentation.onUi {
+                    "$proofs; audits=${audits.drop(countAuditStart).map { it.kind to it.outcome }}"
+                }
+                // Observe the counter after failure without retrying or refreshing the asserted batch.
+                val counter = runCatching {
+                    instrumentation.onUi { seat.read(PageRead(PageScope.VIEWPORT)) }.get(5, TimeUnit.SECONDS)
+                        .data.entries().map { it.optString("name") }.filter { it.startsWith("Count:") }
+                }.fold({ it.toString() }, { "unavailable (${it.javaClass.simpleName})" })
+                "Five-click same-snapshot batch failed after ${elapsed}ms: $counted; $detail; fresh counter=$counter"
+            }
             val current = snapshot("Classified Drive review fixture") {
                 instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }
             }

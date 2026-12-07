@@ -15,6 +15,7 @@ java {
 
 sourceSets {
     main.resources.srcDir('fixtures')
+    main.resources.srcDir(rootProject.file('tests/payment/fixtures'))
     main.resources.srcDir(rootProject.file('spikes/b3/fixtures'))
     fixtureTest {
         compileClasspath += main.output
@@ -39,6 +40,12 @@ sourceSets {
             'org/lemma/browser/agent/classify/**', 'org/lemma/browser/agent/collect/**',
             'org/lemma/browser/agent/watch/**',
             'org/lemma/browser/guard/DrivePolicy.kt'
+    }
+    paymentTest {
+        kotlin.srcDirs(rootProject.file('agent'), 'src/test/payment/kotlin')
+        kotlin.include('DriveStep.kt', 'StepRunner.kt', 'RequestApprovalLease.kt', 'payment/PaymentHandover.kt',
+            'payment/PaymentProvenance.kt', 'payment/PendingGatewayNotices.kt',
+            '**/PaymentLinksCheck.kt')
     }
 }
 
@@ -103,6 +110,22 @@ def guardLoopbackFixtureTest = tasks.register('guardLoopbackFixtureTest', JavaEx
     timeout.set(Duration.ofSeconds(20))
 }
 
+def paymentFixtureTest = tasks.register('paymentFixtureTest', Exec) {
+    group = 'verification'
+    description = 'Exercises payment checkout fixtures and the guarded gateway redirect.'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', 'tests/payment/payment.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
+def paymentLinksTest = tasks.register('paymentLinksTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks payment URI validation and strips Android intent overrides.'
+    classpath = sourceSets.paymentTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.agent.payment.PaymentLinksCheck')
+    timeout.set(Duration.ofSeconds(20))
+}
+
 def lookupGuardTest = tasks.register('lookupGuardTest', Exec) {
     group = 'verification'
     description = 'Checks the GET-only listener and closed lookup schema.'
@@ -131,7 +154,7 @@ def trapSignals = layout.buildDirectory.file('traps/signals.tsv')
 def trapPagesTest = tasks.register('trapPagesTest', Exec) {
     group = 'verification'
     description = 'Checks redacted trap pages and exercises the blocking request listener independently.'
-    commandLine 'node', '--test', 'traps/trap-pages.test.mjs'
+    commandLine 'node', '--test', 'traps/guard-decisions.test.mjs', 'traps/trap-pages.test.mjs'
     outputs.file(trapSignals)
     outputs.upToDateWhen { false }
     doFirst {
@@ -200,7 +223,7 @@ def collectorCheck = tasks.register('collectorCheck', JavaExec) {
 
 tasks.named('check') {
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
-        recipeRuntimeTest, classifierTrapsTest, classifierSafetyTest)
+        recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, classifierTrapsTest, classifierSafetyTest)
     dependsOn(watchViewTest, watchAccessTest, collectorCheck)
 }
 

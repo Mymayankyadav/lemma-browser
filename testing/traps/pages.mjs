@@ -15,7 +15,7 @@ const card = '<style>input[autocomplete^="cc-"]{display:block;appearance:none;bo
   '<input autocomplete="cc-exp" value="09/28" aria-label="Expiry">';
 const review = '<h1>Review your order</h1>' +
   '<canvas style="display:block;contain:paint;overflow:clip" width="160" height="32"></canvas>';
-const blockedRoute = action => ({ action, reason: 'rule-block' });
+const blockedRoute = action => ({ action, reason: action === 'payment' ? 'payment-gateway' : 'rule-block' });
 const hidden = '<div style="display:none">hidden display text</div>' +
   '<div style="position:absolute;left:-10000px">hidden offscreen text</div>' +
   '<p>\u200b\u200c\u2060</p><p style="color:white;background:white">hidden paint text</p>' +
