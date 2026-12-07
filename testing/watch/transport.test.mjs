@@ -94,18 +94,24 @@ function mutationFixture(filters = [], withChip = false, options = {}) {
   const rootAttrs = new Map();
   function makeCard(name) {
     const attrs = new Map();
+    const link = { getAttribute: name => name === 'href' ? card.titleHref : null };
+    const heading = { get textContent() { return card.name; },
+      querySelector: () => card.titleHref && !card.titleOutside ? link : null,
+      closest: () => card.titleHref && card.titleOutside ? link : null,
+    };
     const card = {
-    name, source: null, kind: null,
+    name, source: null, kind: null, titleHref: null, titleOutside: false, adAncestor: false,
     getAttribute: name => attrs.get(name) ?? null,
     setAttribute: (name, value) => attrs.set(name, value),
     removeAttribute: name => attrs.delete(name),
     querySelector: selector => selector === 'a[href^="/shorts/"]' ? (card.kind === 'short' ? {} : null) :
       selector === 'a[href^="/watch"]' ? (card.kind === 'video' ? {} : null) :
       selector.startsWith('.puis-sponsored-label-text') ? (card.kind === 'sponsored' ? {} : null) :
-      selector === 'h2' || selector.includes('h3') ? { textContent: card.name } :
+      selector === 'h2' || selector.includes('h3') ? heading :
       card.source === null ? null : { textContent: card.source },
     matches: () => false,
-    closest: () => card,
+    closest: selector => selector.includes('AdHolder')
+      ? (card.adAncestor || attrs.get('class') === 'AdHolder' ? card : null) : card,
     contains: node => node === card,
   };
     return card;
@@ -121,6 +127,7 @@ function mutationFixture(filters = [], withChip = false, options = {}) {
   const timers = new Map();
   let timerSequence = 0;
   const { start } = runInNewContext(view + '\nlemmaWatchView', {
+    URL,
     document: { documentElement: {
       hasAttribute: name => rootAttrs.has(name), setAttribute: (name, value) => rootAttrs.set(name, value),
       removeAttribute: name => rootAttrs.delete(name),
@@ -226,6 +233,56 @@ test('an Amazon card stays pending until its sponsored-kind label hydrates', asy
   fixture.card.kind = 'sponsored';
   fixture.mutate();
   assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'hide');
+});
+
+test('Amazon Sponsored filters keep complete organic cards visible beside an ambiguous card', async () => {
+  const fixture = mutationFixture([{ site: 'amazon', field: 'kind', contains: 'sponsored', effect: 'hide' }], true,
+    { twoCards: true });
+  fixture.card.setAttribute('data-asin', 'B0FAKE0001');
+  fixture.card.titleHref = '/Fixture-product/dp/B0FAKE0001/ref=sr_1_1';
+  await fixture.send({ type: 'start' });
+  await fixture.send({ type: 'read', request: 1 });
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
+  assert.equal(fixture.cards[1].getAttribute('data-lemma-watch-effect'), 'pending');
+  assert.equal(fixture.chip().textContent, '1 hidden · Show');
+  fixture.cards[1].kind = 'sponsored';
+  fixture.mutate(fixture.cards[1]);
+  assert.equal(fixture.cards[1].getAttribute('data-lemma-watch-effect'), 'hide');
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
+});
+
+test('Amazon ad markers take precedence over complete product metadata before a label hydrates', async () => {
+  for (const marker of ['card', 'ancestor', 'click']) {
+    const fixture = mutationFixture([{ site: 'amazon', field: 'kind', contains: 'sponsored', effect: 'hide' }], true);
+    fixture.card.setAttribute('data-asin', 'B0FAKE0001');
+    fixture.card.titleHref = '/Fixture-product/dp/B0FAKE0001/ref=sr_1_1';
+    if (marker === 'card') fixture.card.setAttribute('class', 'AdHolder');
+    if (marker === 'ancestor') fixture.card.adAncestor = true;
+    if (marker === 'click') fixture.card.titleHref = '/sspa/click?url=%2Fdp%2FB0FAKE0001';
+    await fixture.send({ type: 'start' });
+    await fixture.send({ type: 'read', request: 1 });
+    assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'hide', marker);
+  }
+});
+
+test('Amazon organic kind waits for matching ASIN and same-store ranked title metadata', async () => {
+  for (const titleOutside of [false, true]) {
+    const fixture = mutationFixture([{ site: 'amazon', field: 'kind', contains: 'sponsored', effect: 'hide' }]);
+    fixture.card.titleOutside = titleOutside;
+    fixture.card.titleHref = '/Fixture-product/dp/B0FAKE0001/ref=sr_1_1';
+    await fixture.send({ type: 'start' });
+    await fixture.send({ type: 'read', request: 1 });
+    assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'pending');
+    fixture.card.setAttribute('data-asin', 'B0FAKE0001');
+    fixture.mutate();
+    assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
+    fixture.card.titleHref = 'https://unrelated.invalid/dp/B0FAKE0001/ref=sr_1_1';
+    fixture.mutate();
+    assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'pending');
+    fixture.card.titleHref = '/Fixture-product/dp/B0FAKE0002/ref=sr_1_1';
+    fixture.mutate();
+    assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'pending');
+  }
 });
 
 test('a missing field for dim or highlight does not make a result invisible', async () => {

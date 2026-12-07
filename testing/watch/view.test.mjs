@@ -234,6 +234,44 @@ test('an Amazon sponsored-kind filter hides a card while its ad label is still h
   assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#saved")).display'), 'none');
 });
 
+test('Amazon keeps organic results visible while filtering upfront and hydrating ads before paint', { timeout: 15_000 }, async t => {
+  const product = (id, asin, title, marker = '') => `<div id="${id}" data-component-type="s-search-result" ${marker}>
+    <h2><a href="/Fixture-product/dp/${asin}/ref=sr_1_1">${title}</a></h2></div>`;
+  const html = fixtures['/amazon']
+    .replace(card('amazon', 'first', 'First result'), product('first', 'B0FAKE0001', 'First result', 'data-asin="B0FAKE0001"'))
+    .replace(card('amazon', 'second', 'Second result'), product('second', 'B0FAKE0002', 'Second result', 'data-asin="B0FAKE0002" class="AdHolder"'))
+    .replace(card('amazon', 'third', 'Third result'), product('third', 'B0FAKE0003', 'Third result'));
+  const browser = await fixtureBrowser(t, { '/amazon': html }, watchScripts);
+  await browser.load('/amazon');
+  await browser.evaluate(`provide([{ site: 'amazon', field: 'kind', contains: 'sponsored', effect: 'hide' }])`, true);
+  const samples = await browser.evaluate(`(async () => {
+    const values = [];
+    for (let i = 0; i < 3; i++) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      values.push(['first', 'second', 'third', 'saved'].map(id => {
+        const style = getComputedStyle(document.getElementById(id));
+        return [style.display, style.visibility, style.opacity];
+      }));
+    }
+    return values;
+  })()`);
+  for (const [organic, ad, incompleteProduct, incompleteAd] of samples) {
+    assert.deepEqual(organic, ['block', 'visible', '1']);
+    assert.equal(ad[0], 'none');
+    assert.equal(incompleteProduct[2], '0');
+    assert.equal(incompleteAd[2], '0');
+  }
+  assert.equal((await browser.evaluate('chip()', true)).name, '3 hidden · Show');
+  await browser.evaluate(`document.getElementById('third').setAttribute('data-asin', 'B0FAKE0003');
+    document.getElementById('saved').insertAdjacentHTML('beforeend', '<span class="puis-sponsored-label-text">Sponsored</span>')`);
+  await browser.evaluate(frames);
+  assert.equal(await browser.evaluate('getComputedStyle(document.getElementById("third")).opacity'), '1');
+  assert.equal(await browser.evaluate('getComputedStyle(document.getElementById("saved")).display'), 'none');
+  assert.equal((await browser.evaluate('chip()', true)).name, '2 hidden · Show');
+  const selected = await browser.evaluate(`watch({ type: 'start' }); watch({ type: 'read', request: 1 })`, true);
+  assert.deepEqual(selected.items.map(item => item.name), ['First result', 'Third result']);
+});
+
 test('saved filters also apply to results beyond the Watch snapshot limit', { timeout: 15_000 }, async t => {
   const earlierResults = Array.from({ length: 500 }, (_, i) => card('amazon', 'earlier-' + i, 'Other result')).join('');
   const html = fixtures['/amazon'].replace(structures.amazon[0], structures.amazon[0] + earlierResults);

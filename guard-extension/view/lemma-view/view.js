@@ -16,7 +16,7 @@ const lemmaWatchView = (() => {
       site: 'amazon', hosts: ['www.amazon.com', 'www.amazon.in', 'www.amazon.co.uk'], path: /^\/s\/?$/,
       cards: '.s-main-slot [data-component-type="s-search-result"]',
       title: 'h2', source: '[data-cy="brand-recipe"]',
-      kind: node => node.querySelector('.puis-sponsored-label-text,[aria-label="Sponsored" i]') ? 'sponsored' : null,
+      kind: amazonKind,
     },
     {
       site: 'google', hosts: ['www.google.com', 'www.google.co.in', 'www.google.co.uk'], path: /^\/search\/?$/,
@@ -28,6 +28,28 @@ const lemmaWatchView = (() => {
   const filterFields = new Set(['kind', 'title', 'source']);
   const filterEffects = ['hide', 'highlight', 'dim'];
   const maxSnapshotItems = 500;
+
+  function amazonKind(node, page) {
+    if (node.closest('.AdHolder,[data-component-type="sp-sponsored-result"]') ||
+        node.querySelector('.puis-sponsored-label-text,[aria-label="Sponsored" i],[data-component-type="sp-sponsored-result"]')) {
+      return 'sponsored';
+    }
+    const heading = node.querySelector('h2');
+    const link = heading?.querySelector('a[href]') ?? heading?.closest('a[href]');
+    const href = link?.getAttribute('href');
+    if (!href) return null;
+    let url;
+    try { url = new URL(href, page); } catch { return null; }
+    if (url.origin !== page.origin) return null;
+    const rank = /\/ref=(sr_[^/]+)/.exec(url.pathname)?.[1] ?? url.searchParams.get('ref_') ?? url.searchParams.get('ref') ?? '';
+    if (/^\/sspa\/click(?:\/|$)/.test(url.pathname) || /(?:^|_)sspa(?:_|$)/i.test(rank)) return 'sponsored';
+    // A ranked direct product title identifies a completed organic result. An
+    // ambiguous placeholder remains pending until its product or ad metadata arrives.
+    const asin = node.getAttribute('data-asin')?.toUpperCase();
+    const product = /^\/(?:[^/]+\/)?dp\/([a-z0-9]{10})(?:\/|$)/i.exec(url.pathname)?.[1].toUpperCase();
+    return heading.textContent.trim() && node.getAttribute('aria-busy') !== 'true' &&
+      /^[A-Z0-9]{10}$/.test(asin ?? '') && product === asin && /^sr_/.test(rank) ? 'product' : null;
+  }
 
   function validCommand(command) {
     return command && Object.keys(command).length === 3 && viewActions.has(command.op) &&
@@ -122,7 +144,7 @@ const lemmaWatchView = (() => {
       const incomplete = new Set();
       for (const filter of siteFilters) {
         if (!values.has(filter.field)) {
-          const content = filter.field === 'kind' ? site.kind(item)
+          const content = filter.field === 'kind' ? site.kind(item, getUrl())
             : item.querySelector(site[filter.field])?.textContent;
           values.set(filter.field, content?.trim() ? content.slice(0, 400).toLowerCase() : null);
         }
@@ -342,7 +364,7 @@ const lemmaWatchView = (() => {
 
     const observer = new MutationObserver(records => { invalidateChangedItems(records); refresh(); });
     observer.observe(document, { subtree: true, childList: true, characterData: true,
-      attributes: true, attributeFilter: ['id', 'href', 'class', 'data-component-type', 'data-cy', 'aria-label'] });
+      attributes: true, attributeFilter: ['id', 'href', 'class', 'data-component-type', 'data-cy', 'aria-label', 'data-asin', 'aria-busy'] });
     for (const event of ['pointerdown', 'keydown']) {
       document.addEventListener(event, input => {
         if (watching && input.isTrusted) pause(true, input.composedPath().includes(chipHost));
