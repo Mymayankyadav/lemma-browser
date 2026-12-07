@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.core
 
-import android.content.Context
 import android.app.Activity
+import android.content.Context
 import android.graphics.Bitmap
-import org.json.JSONArray
-import org.json.JSONObject
 import org.lemma.browser.agent.AndroidDriveScheduler
 import org.lemma.browser.agent.DriveAudit
-import org.lemma.browser.agent.DriveGuard
 import org.lemma.browser.agent.DriveGeckoView
+import org.lemma.browser.agent.DriveGuard
 import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.DriveTab
@@ -34,10 +32,9 @@ import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.approvals.completeMapRead
 import org.lemma.browser.guard.AuditChannel
 import org.lemma.browser.guard.AuditDestination
-import org.lemma.browser.guard.DriveScope
+import org.lemma.browser.guard.NetworkAudit
 import org.lemma.browser.guard.NetworkGuard
 import org.lemma.browser.guard.endpoint
-import org.lemma.browser.rules.Decision
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -55,16 +52,12 @@ object DriveRuntimeFixture {
     /** Use the real payment and network boundaries with a policy limited to the loopback fixture. */
     fun gatewayCheckout(
         activity: Activity, runtime: GeckoRuntime, extension: WebExtension, merchant: URI,
-        audit: DriveAudit, networkAudit: org.lemma.browser.guard.NetworkAudit, handover: PaymentHandover,
+        audit: DriveAudit, networkAudit: NetworkAudit, handover: PaymentHandover,
     ): GeckoResult<GatewayCheckout> = NetworkGuard.paymentMonitor(activity, runtime).then { installed ->
         val network = checkNotNull(installed)
         val sink = AuditDestination("b24-gateway-${UUID.randomUUID()}", networkAudit)
-        val scope = JSONObject().put("site", "http://${merchant.host}:${merchant.port}")
-            .put("gatewayHosts", JSONArray(listOf("checkout-gateway.localhost")))
-            .put("safe", JSONArray()).put("guarded", JSONArray())
-        network.drive(DriveScope(scope, AuditChannel(sink.endpoint(activity))) { _, _, _ ->
-            GeckoResult.fromValue(Decision.BLOCKED)
-        }).map { GatewayCheckout(activity, runtime, extension, merchant, network, audit, handover) }
+        network.watchPaymentGateways(network.gatewayHosts() + "localhost", AuditChannel(sink.endpoint(activity)))
+            .map { GatewayCheckout(activity, runtime, extension, merchant, network, audit, handover) }
     }
 
     class GatewayCheckout internal constructor(

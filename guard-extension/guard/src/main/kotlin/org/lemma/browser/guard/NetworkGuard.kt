@@ -53,7 +53,7 @@ internal class DriveScope(
  */
 internal class NetworkGuard private constructor(
     internal val extension: WebExtension,
-    initialAudit: AuditChannel,
+    private val initialAudit: AuditChannel,
     private val journal: NativeAuditJournal,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate {
     private val handler = Handler(Looper.getMainLooper())
@@ -91,6 +91,11 @@ internal class NetworkGuard private constructor(
     /** Wait for acknowledgment before granting AI control or issuing a step. */
     internal fun drive(scope: DriveScope): GeckoResult<Unit> =
         configure("drive", JSONObject(scope.configuration.toString()), scope, scope.audit)
+
+    internal fun watchPaymentGateways(hosts: Set<String>, sink: AuditChannel = initialAudit): GeckoResult<Unit> {
+        check(paymentOnly)
+        return configure("watch-payment", JSONObject().put("gatewayHosts", JSONArray(hosts.toList())), auditChannel = sink)
+    }
 
     /** Cancels outstanding holds and parks the network listener. */
     fun stop(): GeckoResult<Unit> {
@@ -461,8 +466,7 @@ internal class NetworkGuard private constructor(
             return installed.then { network ->
                 val guard = checkNotNull(network)
                 if (guard.paymentOnly) {
-                    guard.configure("watch-payment", JSONObject().put("gatewayHosts", JSONArray(PAYMENT_GATEWAYS.toList())))
-                        .map { guard }
+                    guard.watchPaymentGateways(PAYMENT_GATEWAYS).map { guard }
                 }
                 else GeckoResult.fromValue(guard)
             }
@@ -553,7 +557,7 @@ internal class NetworkGuard private constructor(
                 paymentOwnerTab(null)
                 if (paymentOnly) {
                     onGuardFailure = null
-                    configure("payment-idle").accept({}, {})
+                    configure("payment-idle", auditChannel = initialAudit).accept({}, {})
                 }
             }
         }

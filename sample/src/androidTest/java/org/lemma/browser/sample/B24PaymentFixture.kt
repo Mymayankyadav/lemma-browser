@@ -141,7 +141,7 @@ internal object B24PaymentFixture {
     @JvmStatic
     fun runGateway(activity: MainActivity, instrumentation: Instrumentation, failedOpening: Boolean) {
         val merchant = URI("http://127.0.0.1:8765/b24-redirect.html" + if (failedOpening) "" else "?owner")
-        val gateway = URI("http://checkout-gateway.localhost:8765/b24-hosted.html")
+        val gateway = URI("http://localhost:8765/b24-hosted.html")
         val events = LinkedBlockingQueue<String>()
         val networkEvents = LinkedBlockingQueue<NetworkDecision>()
         val failAudit = AtomicBoolean(false)
@@ -178,7 +178,7 @@ internal object B24PaymentFixture {
             if (failedOpening) instrumentation.onUi {
                 checkNotNull(checkout.view.find { it.contentDescription == "Continue checkout" }).performClick()
             } else tapCheckout(instrumentation, checkout.view, 75f)
-            val hostedLabel = "Your turn: pay ₹125.50 on checkout-gateway.localhost in your UPI app"
+            val hostedLabel = "Your turn: pay ₹125.50 on localhost in your UPI app"
             until("the hosted payment band", detail) {
                 instrumentation.onUi { checkout.view.find { it is TextView && it.text == hostedLabel } != null }
             }

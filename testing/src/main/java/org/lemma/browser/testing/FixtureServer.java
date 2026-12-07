@@ -124,9 +124,14 @@ public final class FixtureServer {
                 case "/bf2-input.html" -> send(exchange, HTML, drive);
                 case "/bf2-input-frame.html" -> send(exchange, HTML, driveFrame);
                 case "/bf2-approval.html" -> send(exchange, HTML, approval);
-                case "/b24-upi.html", "/b24-redirect.html", "/b24-hosted.html" -> send(exchange, HTML, readFixture(path));
+                case "/b24-upi.html" -> send(exchange, HTML, readFixture(path));
+                case "/b24-redirect.html", "/b24-hosted.html" -> {
+                    System.out.println("Serving B24 fixture " + path);
+                    send(exchange, HTML, readFixture(path));
+                }
                 case "/b24/gateway-hop" -> {
-                    exchange.getResponseHeaders().set("Location", "http://checkout-gateway.localhost:"
+                    System.out.println("Redirecting the B24 merchant fixture");
+                    exchange.getResponseHeaders().set("Location", "http://localhost:"
                         + exchange.getLocalAddress().getPort() + "/b24-hosted.html");
                     exchange.sendResponseHeaders(302, -1);
                 }
