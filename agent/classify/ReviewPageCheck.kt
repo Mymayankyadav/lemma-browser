@@ -76,7 +76,9 @@ class ReviewPageCheck(private val classifier: DriveClassifier) {
         read(PageScope.PAGE).thenComposeAsync({ full ->
             val observed = inspectRead(full)
             if (observed != null || full.page.data.opt("truncated") == false) CompletableFuture.completedFuture(observed)
-            else read(PageScope.VIEWPORT).thenApply { visible -> inspectRead(visible) ?: throw IncompleteReview() }
+            else read(PageScope.VIEWPORT).thenApply { visible ->
+                inspectRead(visible) ?: if (visible.page.data.opt("truncated") == false) null else throw IncompleteReview()
+            }
         }, ui).whenComplete { evidence, failure ->
             if (failure == null) checked.complete(evidence) else checked.completeExceptionally(failure)
         }
@@ -84,7 +86,7 @@ class ReviewPageCheck(private val classifier: DriveClassifier) {
     }
 
     fun examine(page: JSONObject): ReviewPage? = inspect(page, URI(page.getString("url"))) ?: when {
-        page.opt("truncated") == false && page.optString("scope") == "page" -> null
+        page.opt("truncated") == false && page.optString("scope") in setOf("page", "viewport") -> null
         else -> throw IncompleteReview()
     }
 

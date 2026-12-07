@@ -149,6 +149,14 @@ def classifierTrapsTest = tasks.register('classifierTrapsTest', JavaExec) {
     timeout.set(Duration.ofSeconds(20))
 }
 
+def classifierSafetyTest = tasks.register('classifierSafetyTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks ordinary order phrases, unresolved native links and review/read serialization.'
+    classpath = sourceSets.agentTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.agent.classify.ClassifierSafetyCheck')
+    timeout.set(Duration.ofSeconds(20))
+}
+
 def watchViewTest = tasks.register('watchViewTest', Exec) {
     group = 'verification'
     description = 'Checks Watch command validation and first-paint filtering in Chromium.'
@@ -182,7 +190,7 @@ def collectorCheck = tasks.register('collectorCheck', JavaExec) {
 
 tasks.named('check') {
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
-        recipeRuntimeTest, classifierTrapsTest)
+        recipeRuntimeTest, classifierTrapsTest, classifierSafetyTest)
     dependsOn(watchViewTest, collectorCheck)
 }
 

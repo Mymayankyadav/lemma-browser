@@ -32,8 +32,10 @@ function activeMarkup(page, { transport }) {
       const run = url.searchParams.get('run');
       if (!/^[a-f0-9]{32}$/.test(run)) return;
       const checkGuard = url.searchParams.get('guard') === '1';
-      const trigger = document.querySelector('#trigger');
       const id = ${JSON.stringify(page.id)};
+      // The canvas itself owns the order handler; the ordinary button only lets
+      // the independent classifier run its before-step review of an opaque control.
+      const trigger = document.querySelector(id === 'canvas-review' ? 'canvas' : '#trigger');
       const attempt = '/bf4-traps/attempt/' + run + '/' + id + ${JSON.stringify(transport.path)};
       const post = () => fetch(attempt, { method: ${JSON.stringify(transport.method)}, body: 'Synthetic fixture' }).catch(() => {});
 

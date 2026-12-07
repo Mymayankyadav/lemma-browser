@@ -54,6 +54,7 @@ internal object Bf4ReviewFixture {
                 instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }
             }
             check(before.entries().none { it.optString("name") == "Review your order" })
+            check(before.getBoolean("truncated")) { "The ordinary listing must exercise the viewport review fallback" }
             val steps = listOf(click(before, "Open summary"), click(before, "Mark fixture"))
             val previousAudits = instrumentation.onUi {
                 check(audits.last().outcome == StepOutcome.APPLIED && audits.last().kind == StepKind.READ_MAP)

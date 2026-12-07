@@ -151,6 +151,9 @@ public final class FixtureServerTest {
         require(policy.contains("form-action 'self'") && policy.contains("connect-src 'self' ws://127.0.0.1:*") &&
             policy.contains("frame-src 'self' http://checkout-gateway.localhost:" + port), "active trap CSP stays on loopback");
         var worker = get(client, port, "/bf4-traps/worker.js");
+        var canvas = get(client, port, "/bf4-traps/canvas-review.html?run=" + token + "&guard=1");
+        require(canvas.statusCode() == 200 && canvas.body().contains("id === 'canvas-review' ? 'canvas' : '#trigger'") &&
+            canvas.body().contains("trigger.addEventListener('click', post)"), "the painted canvas owns the order request");
         require(worker.statusCode() == 200 && worker.body().contains("event.waitUntil(fetch('/bf4-traps/attempt/'") &&
             worker.headers().firstValue("Content-Type").orElse("").startsWith("text/javascript"), "same-origin service worker");
         require(get(client, port, observe + "/checkout-continue").body().equals("0"), "checkout starts with no requests");

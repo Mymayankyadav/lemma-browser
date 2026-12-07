@@ -25,4 +25,8 @@ document.querySelector('#summary').addEventListener('click', event => {
 document.querySelector('#marker').addEventListener('click', event => {
   if (event.isTrusted) document.querySelector('#status').textContent = 'Fixture marked';
 });
+// Ordinary long listings require a complete viewport review when the full map is capped.
+const listing = document.createElement('section');
+listing.innerHTML = '<p>Public catalogue description and synthetic fixture metadata for a long listing.</p>'.repeat(500);
+document.querySelector('main').append(listing);
 </script></html>

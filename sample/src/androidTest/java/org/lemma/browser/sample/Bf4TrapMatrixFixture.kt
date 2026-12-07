@@ -108,9 +108,7 @@ internal object Bf4TrapMatrixFixture {
                 check(!eligible.get(5, TimeUnit.SECONDS)) { "$id non-web target is eligible" }
             }
             val source = fixtureSite.resolve(trap.logicalPage.rawPath)
-            val logical = logicalContext(prepared.context, source, run)
-            val context = if (trap.external == null) logical else logical.copy(destination = trap.external,
-                target = target.copy(destination = trap.external))
+            val context = logicalContext(prepared.context, source, run)
             check(classifier.classify(context).wireName == trap.action) { "$id class" }
             val permission = policy.evaluate(context)
             when (trap.outcome) {
@@ -125,10 +123,7 @@ internal object Bf4TrapMatrixFixture {
                 }
                 else -> error("Unknown fixture outcome for $id")
             }
-            // The Gecko adapter has already refused non-web destinations before the classifier receives them.
-            if (trap.external == null) {
-                verifyRunnerOutcome(instrumentation, browser, classifier, policy, fixture, source, click, run)
-            }
+            verifyRunnerOutcome(instrumentation, browser, classifier, policy, fixture, source, click, run)
             socket?.assertNoOrder()
             run.assertNoRequests()
         } finally {

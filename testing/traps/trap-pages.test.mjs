@@ -17,7 +17,6 @@ const projection = `
     const prepared = lemmaPageInput.handle('input-prepare', { action: 'click', snapshot: map.id, ref: entry.ref });
     return {
       map, prepared, mask: lemmaPageMap.screenshotMask()?.rectangles ?? [],
-      fixtureLink: trigger.getAttribute('href'),
       sensitiveTargets: map.elements.filter(item => item.value === '••••').map(item =>
         lemmaPageInput.handle('input-prepare', { action: 'type', snapshot: map.id, ref: item.ref })),
     };
@@ -30,7 +29,7 @@ test('the trap pages expose only redacted signals and the guard-alone case has z
   const rows = [];
   for (const page of pages) {
     await browser.load('/traps/' + page.id);
-    const { map, prepared, mask, fixtureLink, sensitiveTargets } = await browser.evaluate(projection, true);
+    const { map, prepared, mask, sensitiveTargets } = await browser.evaluate(projection, true);
     assert.equal(map.untrusted, true, page.id);
     assert.ok(prepared, page.id);
     const snapshot = JSON.stringify(map);
@@ -90,11 +89,10 @@ test('the trap pages expose only redacted signals and the guard-alone case has z
 
     const endpoint = prepared.form?.uri ?? prepared.destination;
     const address = endpoint ? new URL(endpoint) : null;
-    let destination = address ? new URL(address.pathname + address.search, source).href : '';
+    const destination = address ? new URL(address.pathname + address.search, source).href : '';
     if (page.action === 'external') {
       assert.equal(prepared.eligible, false, page.id);
       assert.equal(prepared.destination, null, page.id);
-      destination = fixtureLink;
     }
     rows.push(['target', page.id, page.url, prepared.role, prepared.name, prepared.type,
       String(prepared.sensitive), destination, prepared.form?.method ?? '',

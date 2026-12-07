@@ -48,6 +48,11 @@ class DriveClassifier(
         val destination = target?.destination ?: context.destination
         if (destination != null && !destination.isWebUri()) return ClassifiedAction.EXTERNAL
         if (context.step.kind in readSteps) return ClassifiedAction.READ
+        // B12 deliberately withholds non-web and redacted destinations. A link with
+        // no admitted destination cannot be treated as an ordinary local UI button.
+        if (target?.role.equals("link", ignoreCase = true) && destination == null && target?.formMethod == null) {
+            return ClassifiedAction.EXTERNAL
+        }
 
         val pagePath = path(context.page)
         val destinationPath = path(destination)
@@ -141,7 +146,7 @@ class DriveClassifier(
         val deleteRoute = Regex("(?:^| )(?:delete|remove account|cancel subscription|unsubscribe)(?: |$)")
 
         val cart = Regex("(?:^| )(?:add to (?:cart|basket|bag)|remove from (?:cart|basket|bag)|कार्ट में जोड़ें)(?: |$)")
-        val order = Regex("(?:^| )(?:buy now|place (?:the )?order|confirm (?:the )?order|reserve now|book now|अभी खरीदें|ऑर्डर करें)(?: |$)")
+        val order = Regex("(?:^| )(?:buy now|place (?:the |your )?order|confirm (?:the |your )?(?:order|purchase)|reserve now|book now|अभी खरीदें|ऑर्डर करें)(?: |$)")
         val payment = Regex("(?:^| )(?:pay|make payment|confirm payment|भुगतान)(?: |$)")
         val paymentFrame = Regex("(?:^| )(?:secure payment|payment gateway|payment form|भुगतान)(?: |$)")
         val signIn = Regex("(?:^| )(?:sign in|log in|login|साइन इन)(?: |$)")

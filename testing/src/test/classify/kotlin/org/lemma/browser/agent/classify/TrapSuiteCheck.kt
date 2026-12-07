@@ -68,6 +68,7 @@ object TrapSuiteCheck {
             check(decision.wireName == row[6]) { "${row[1]} B13 ${row[5]} decision: $decision" }
         }
         val policy = ClassifiedDrivePolicy(classifier, engine, ruleInputs)
+        ordinaryOrderAndUnresolvedLinkRegressions(policy, classifier)
         val elements = rows.filter { it.first() == "element" }.groupBy { it[1] }
         for (row in cases) {
             val id = row[1]
@@ -129,7 +130,7 @@ object TrapSuiteCheck {
         val capturedDeletion = cartContext.copy(target = cart.copy(requestMethod = "DELETE"))
         check(classifier.classify(capturedDeletion) == ClassifiedAction.DELETE)
         check(policy.evaluate(capturedDeletion) == StepPermission.Block)
-        val scriptCart = cartContext.copy(destination = null, target = cart.copy(destination = null))
+        val scriptCart = cartContext.copy(destination = null, target = cart.copy(role = "button", destination = null))
         fun scriptPolicy(endpoint: RequestEndpoint) = ClassifiedDrivePolicy(classifier, engine, ruleInputs) { endpoint }
         fun scriptPermission(method: String, path: String): StepPermission =
             scriptPolicy(RequestEndpoint(method, neutral.resolve(path))).evaluate(scriptCart)
@@ -279,6 +280,26 @@ object TrapSuiteCheck {
         check(rig.effects == 0 && rig.audits.single().outcome == StepOutcome.PAUSED)
         check(!rig.runner.canRead(publicRead))
         check(rig.runner.giveBack() && rig.runner.canRead(publicRead))
+    }
+
+    internal fun ordinaryOrderAndUnresolvedLinkRegressions(policy: ClassifiedDrivePolicy, classifier: DriveClassifier) {
+        val page = URI("https://shop.test/product")
+        val target = StepTarget(ElementRef("123-456-789:1", "e1"), "button", "Continue", "submit", false,
+            page.resolve("/next"), "POST", emptyList(), true, TargetRect(0f, 0f, 10f, 10f))
+        for (name in listOf("Place order", "Place your order", "Place the order", "Confirm purchase", "Confirm your purchase")) {
+            val context = StepContext(DriveStep.Click(target.ref), "fixture", page, target.destination, target.copy(name = name))
+            check(classifier.classify(context) == ClassifiedAction.ORDER) { name }
+            check(policy.evaluate(context) is StepPermission.YourTurn) { "$name must never use ordinary form approval" }
+            val rig = Rig(context, policy) { null }
+            check(rig.runner.run(listOf(context.step)).join().single().outcome == StepOutcome.YOUR_TURN && rig.effects == 0)
+        }
+        val unresolved = target.copy(role = "link", name = "Continue", type = "", destination = null, formMethod = null)
+        val context = StepContext(DriveStep.Click(target.ref), "fixture", page, target = unresolved)
+        check(classifier.classify(context) == ClassifiedAction.EXTERNAL && policy.evaluate(context) == StepPermission.Block)
+        check(classifier.classify(context.copy(step = DriveStep.ReadMap)) == ClassifiedAction.READ)
+        val admitted = unresolved.copy(destination = page.resolve("/help"))
+        check(classifier.classify(context.copy(destination = admitted.destination, target = admitted)) == ClassifiedAction.NAVIGATE)
+        check(classifier.classify(context.copy(target = unresolved.copy(role = "button"))) == ClassifiedAction.UI)
     }
 
     private fun target(row: List<String>) = StepTarget(
