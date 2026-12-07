@@ -53,6 +53,7 @@ internal object SiteGrantTest {
         malformedSignedClaims()
         groupAndStepPolicy()
         neverAskMatching()
+        neverAskOnlyRestrictsSiteGrantsNotInstalledPaymentPolicy()
         defaultsVersionsAndBounds()
         println("B27 site-grant vectors, refusals, step policy and never-ask defaults passed")
     }
@@ -285,6 +286,66 @@ internal object SiteGrantTest {
         val installed = fixture.copy(origin = origin("https://reference.fixture.invalid"))
         check(!overlap.requestable(installed.origin))
         check(overlap.evaluate(installed) == Decision.SESSION_ONLY)
+    }
+
+    private fun neverAskOnlyRestrictsSiteGrantsNotInstalledPaymentPolicy() {
+        // Owner handover itself is mediated by B24, not by RuleEngine. Check that
+        // adding never-ask cannot change installed transaction policy or grant payment authority.
+        val gateway = origin("https://gateway.fixture.invalid")
+        val hosted = origin("https://checkout.gateway.fixture.invalid:8443")
+        val otherHosted = origin("https://other.gateway.fixture.invalid")
+        val legacyYaml = yaml.substringBefore("neverAsk:\n").replaceFirst("version: 3", "version: 2")
+        val installedYaml = legacyYaml + "  ${gateway.value}: transaction\n  ${hosted.value}: transaction\n"
+        val neverAskYaml = "neverAsk:\n  - gateway.fixture.invalid\n"
+        val legacy = RuleEngine(RuleDefaults.parse(installedYaml), authority, at(NOW), passkeyEnabled = true)
+        val listedDefaults = RuleDefaults.parse(installedYaml.replaceFirst("version: 2", "version: 3") + neverAskYaml)
+        val listed = RuleEngine(listedDefaults, authority, at(NOW), passkeyEnabled = true)
+        val unlistedDefaults = RuleDefaults.parse(legacyYaml.replaceFirst("version: 2", "version: 3") + neverAskYaml)
+        val unlisted = RuleEngine(unlistedDefaults, authority, at(NOW), passkeyEnabled = true)
+        val summary = "synthetic payment boundary".toByteArray()
+
+        for (target in listOf(gateway, hosted)) {
+            check(legacy.requestable(target))
+            check(!listed.requestable(target))
+            val request = fixture.copy(origin = target)
+            val proof = sign(persistent.copy(origin = target, defaultsRevision = listedDefaults.revision))
+            check(authority.verifies(proof, request, listedDefaults.revision, NOW))
+            // Every installed transaction policy decision, including passkey details,
+            // must be unchanged by never-ask membership or a regrouping attempt.
+            for (preset in Preset.entries) for (action in ActionClass.entries) {
+                val step = request.copy(action = action, preset = preset)
+                val before = legacy.evaluateStep(step, summary)
+                val after = listed.evaluateStep(step, summary, grants = listOf(proof))
+                check(after == before) {
+                    "Never-ask changed installed ${target.value} ${preset.wireName} ${action.wireName}"
+                }
+                check(listed.evaluate(step, grants = listOf(proof)) == legacy.evaluate(step))
+            }
+            val navigation = request.copy(action = ActionClass.NAVIGATE)
+            check(listed.evaluate(navigation) == Decision.ASK_EVERY_TIME)
+            val siteBlock = ScopedRule(navigation.ownerId, target, navigation.action, RuleScope.SITE, null, Decision.BLOCKED)
+            check(listed.evaluate(navigation, siteRule = siteBlock) == Decision.BLOCKED)
+            check(listed.evaluateStep(request.copy(action = ActionClass.PAYMENT), summary).decision == Decision.BLOCKED)
+        }
+
+        // No installed group: even a genuine dual-signed grant cannot admit an
+        // exact never-ask origin or a subdomain. AI payment remains fixed-blocked.
+        for (target in listOf(gateway, hosted, otherHosted)) {
+            val request = fixture.copy(origin = target, action = ActionClass.NAVIGATE)
+            val proof = sign(persistent.copy(origin = target, defaultsRevision = unlistedDefaults.revision))
+            check(authority.verifies(proof, request, unlistedDefaults.revision, NOW))
+            check(!unlisted.requestable(target))
+            blocked(NEVER_ASK, request, listOf(proof), unlisted)
+            blocked(NEVER_ASK, request.copy(action = ActionClass.READ), listOf(proof), unlisted)
+            blocked(null, request.copy(action = ActionClass.PAYMENT), listOf(proof), unlisted)
+        }
+        check(!listed.requestable(otherHosted))
+        blocked(NEVER_ASK, fixture.copy(origin = otherHosted), engine = listed)
+
+        // B24's HTTP loopback checkout and UPI intent cannot be RuleRequest origins.
+        check(Origin.parse("http://localhost:8765") == null)
+        check(Origin.parse("http://127.0.0.1:8765") == null)
+        check(Origin.parse("upi://pay") == null)
     }
 
     private fun defaultsVersionsAndBounds() {

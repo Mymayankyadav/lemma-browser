@@ -163,7 +163,10 @@ class RuleEngine(
     private val clock: Clock = Clock.systemUTC(),
     private val passkeyEnabled: Boolean = false,
 ) {
-    /** Whether the installed never-ask list permits requesting a grant for this host. */
+    /**
+     * Whether the installed never-ask list permits requesting an AI site-access grant.
+     * This is not a navigation, payment, or owner-gesture authorization predicate.
+     */
     fun requestable(origin: Origin): Boolean = defaults.requestable(origin)
 
     /** Existing callers without an exact step summary fail closed on a passkey requirement. */
@@ -190,20 +193,38 @@ class RuleEngine(
             return RuleEvaluation(Decision.BLOCKED)
         }
         val now = lazy(LazyThreadSafetyMode.NONE) { clock.instant().epochSecond }
-        val group = defaults.groupFor(request.origin) ?: run {
-            if (!requestable(request.origin)) {
-                return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.NEVER_ASK)
-            }
-            val candidates = grants.filter { it.statement.origin == request.origin }
-            if (candidates.isEmpty()) {
-                return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.NOT_LISTED)
-            }
-            val grant = candidates.firstOrNull {
-                it.statement.grantId !in revokedGrantIds &&
-                    phoneAuthority?.verifies(it, request, defaults.revision, now.value) == true
-            } ?: return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.GRANT_INVALID)
-            grant.statement.group
+        // Installed policy is independent of grant requestability. Never use the
+        // never-ask list as a navigation filter, including for installed transaction
+        // sites. B24's owner-only handover is outside this AI policy API.
+        val installedGroup = defaults.groupFor(request.origin)
+        if (installedGroup != null) {
+            return evaluateGroup(request, canonicalStepSummary, installedGroup, siteRule, sessionRule, relaxation, now)
         }
+
+        // Only an unlisted origin can obtain a group from a site grant.
+        if (!requestable(request.origin)) {
+            return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.NEVER_ASK)
+        }
+        val candidates = grants.filter { it.statement.origin == request.origin }
+        if (candidates.isEmpty()) {
+            return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.NOT_LISTED)
+        }
+        val grant = candidates.firstOrNull {
+            it.statement.grantId !in revokedGrantIds &&
+                phoneAuthority?.verifies(it, request, defaults.revision, now.value) == true
+        } ?: return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.GRANT_INVALID)
+        return evaluateGroup(request, canonicalStepSummary, grant.statement.group, siteRule, sessionRule, relaxation, now)
+    }
+
+    private fun evaluateGroup(
+        request: RuleRequest,
+        canonicalStepSummary: ByteArray?,
+        group: SiteGroup,
+        siteRule: ScopedRule?,
+        sessionRule: ScopedRule?,
+        relaxation: SignedRelaxation?,
+        now: Lazy<Long>,
+    ): RuleEvaluation {
         val decision = decide(request, group, siteRule, sessionRule, relaxation, now)
         if (decision != Decision.PASSKEY) return RuleEvaluation(decision)
         if (!passkeyEnabled || canonicalStepSummary == null || canonicalStepSummary.isEmpty()) {
