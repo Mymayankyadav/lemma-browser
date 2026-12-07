@@ -231,8 +231,10 @@ private val numericGlyph = Regex("\\p{N}")
 private val decimalDigits = Regex("\\p{Nd}+")
 private val cardNumber = Regex("(?<![0-9])(?:[0-9][ -]*){12,18}[0-9](?![0-9])")
 
-internal fun String.containsCardNumber(): Boolean {
-    val text = take(8192).replace('\t', ' ').replace('\r', ' ').replace('\n', ' ')
+internal fun String.containsCardNumber(): Boolean = containsCardNumber(8192)
+
+internal fun String.containsCardNumber(limit: Int): Boolean {
+    val text = take(limit).replace('\t', ' ').replace('\r', ' ').replace('\n', ' ')
         .replace(invisibleMarks, "").replace(spaces, " ").replace(groupingDash, "-")
     val folded = numericGlyph.replace(text) { glyph ->
         val normalized = Normalizer.normalize(glyph.value, Normalizer.Form.NFKC)

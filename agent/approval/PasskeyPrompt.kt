@@ -29,6 +29,9 @@ class PasskeyPrompt private constructor(
     internal val retirement: CompletionStage<Unit> get() = retiredReply.thenApply { it }
     var signing = false
         private set
+    private var nativeWindowLostFocus = false
+    private var nativeWindowReturnedFocus = false
+    internal val awaitingNativeWindow: Boolean get() = signing && !nativeWindowReturnedFocus
     @Volatile private var retired = false
     private var signed: SignedApproval? = null
     private var signingRequest: CompletableFuture<SignedApproval?>? = null
@@ -81,6 +84,17 @@ class PasskeyPrompt private constructor(
         signed?.let { authority.discard(it.frame) }
         signed = null
         complete(PasskeyReply.Blocked)
+    }
+
+    /** The runner has consumed the signing window's one foreground resumption. */
+    internal fun finishSigning() {
+        signing = false
+    }
+
+    internal fun observeWindowFocus(focused: Boolean) {
+        if (!signing) return
+        if (!focused) nativeWindowLostFocus = true
+        else if (nativeWindowLostFocus) nativeWindowReturnedFocus = true
     }
 
     private fun requestSignature() {

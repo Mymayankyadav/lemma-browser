@@ -240,9 +240,12 @@ class DriveLifecycle(
         view.detachedAction = ::leaveWindow
         view.windowFocusAction = { focused ->
             if (focused) {
+                passkeyApproval()?.observeWindowFocus(true)
                 notifyAvailable()
             } else if (!waitingForAuthenticator()) {
                 leaveWindow()
+            } else {
+                passkeyApproval()?.observeWindowFocus(false)
             }
         }
     }
@@ -267,7 +270,7 @@ class DriveLifecycle(
 
     // A18's SystemUI window can take focus and open its own keyboard while the
     // activity stays resumed. Only the current sheet's signing attempt can wait.
-    private fun waitingForAuthenticator(): Boolean = eligibleWindow() && passkeyApproval()?.signing == true
+    private fun waitingForAuthenticator(): Boolean = eligibleWindow() && passkeyApproval()?.awaitingNativeWindow == true
 
     private fun exitReason(fallback: PauseReason): PauseReason = when {
         activity.isInPictureInPictureMode -> PauseReason.PICTURE_IN_PICTURE

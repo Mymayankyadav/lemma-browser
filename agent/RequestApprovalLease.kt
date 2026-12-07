@@ -27,11 +27,12 @@ data class RequestField(
 class ApprovalRequest(val method: String, val destination: URI, body: List<RequestField> = emptyList()) {
     private val fields = body.toList()
 
-    internal fun commit(binder: ApprovalRequestCommitment.Binder): ApprovalRequestCommitment? {
+    internal fun commit(binder: ApprovalRequestCommitment.Binder, nativeForm: Boolean): ApprovalRequestCommitment? {
         if (method !in approvalMethods || !destination.isWebUri() || destination.scheme != "https" ||
             destination.rawFragment != null || method == "GET" && fields.isNotEmpty() ||
             method != "GET" && fields.isEmpty()
         ) return null
+        if (nativeForm && method != "GET" && !preservesFormOrder(fields)) return null
         val query = queryFields(destination.rawQuery) ?: return null
         val all = query + fields
         if (!displayableFields(all) || all.any(RequestField::containsCredential)) return null
@@ -175,7 +176,8 @@ class RequestApprovalLease(
         val containsCredentials = credentials.any { it }
         // Upstream may already have screened credentials. Commit eligible transport data before
         // masking private preview fields, and keep only the digest alongside the held request.
-        val commitment = binder?.takeIf { !containsCredentials && maskedQuery == null }?.let {
+        val commitment = binder?.takeIf { !containsCredentials && maskedQuery == null &&
+            (method == "GET" || target.formMethod == null || preservesFormOrder(checkNotNull(bodyFields))) }?.let {
             commitRequest(it, method, destination, if (method == "GET") emptyList() else checkNotNull(bodyFields))
         }
 
@@ -237,6 +239,18 @@ class RequestApprovalLease(
     private fun port(uri: URI) = if (uri.port >= 0) uri.port else if (uri.scheme == "https") 443 else 80
     private fun path(uri: URI) = uri.rawPath.ifEmpty { "/" }
     private fun blocked() = CompletableFuture.completedFuture(false)
+}
+
+/** Gecko's formData groups repeated names and JavaScript sorts array-index keys. */
+private fun preservesFormOrder(fields: List<RequestField>): Boolean {
+    if (fields.any { it.type != PreviewValueType.FORM }) return false
+    val names = fields.map(RequestField::name)
+    if (names.distinct().size <= 1) return true
+    if (names.distinct().size != names.size) return false
+    return names.none { name ->
+        val index = name.toLongOrNull()
+        index != null && index in 0L until 4_294_967_295L && name == index.toString()
+    }
 }
 
 private fun commitRequest(

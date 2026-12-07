@@ -329,6 +329,7 @@ class PasskeyStepRunnerTest {
         private val policy: DrivePolicy = if (held) DriveRulePolicy(engine,
             { site, action -> DriveRuleInputs(request(site, action)) },
             approvalMetadata = { DriveApprovalMetadata(metadataDetails?.invoke() ?: details, ApprovalRequest("POST", destination, plannedBody)) },
+            passkeyEnabled = true,
         ) { details.action } else DrivePolicy { context ->
             val id = checkNotNull(context.approvalStepId)
             val summary = ApprovalSummary("session", id, context.tabId, origin, checkNotNull(context.target).ref, details)

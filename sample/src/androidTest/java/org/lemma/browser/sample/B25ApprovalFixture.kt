@@ -118,10 +118,12 @@ internal object B25ApprovalFixture {
                     }, approvalMetadata = {
                         DriveApprovalMetadata(details, ApprovalRequest("POST", URI("https://transaction.fixture.invalid/order"),
                             listOf(RequestField("item", "fixture"))))
-                    }) { details.action }
+                    }, passkeyEnabled = true) { details.action }
                     val target = StepTarget(plainSummary.element, "button", "Place order", "button", false, null, null,
-                        emptyList(), true, TargetRect(0f, 0f, 10f, 10f), displaySourceOrigin = origin.value)
-                    val context = StepContext(DriveStep.Click(target.ref), "t1", URI(origin.value + "/cart"), target = target,
+                        emptyList(), true, TargetRect(0f, 0f, 10f, 10f),
+                        displayAddress = URI("https://transaction.fixture.invalid/order"), displaySourceOrigin = origin.value)
+                    val context = StepContext(DriveStep.Click(target.ref), "t1", URI(origin.value + "/cart"),
+                        destination = target.displayAddress, target = target,
                         approvalStepId = "step-1", approvalRequestBinder = ApprovalRequestCommitment.Binder())
                     (policy.evaluate(context) as StepPermission.Passkey).summary
                 } else plainSummary
@@ -256,6 +258,8 @@ internal object B25ApprovalFixture {
         val requests = mutableListOf<NativeAttempt>()
         val audit = mutableListOf<DriveAuditEvent>()
         var dispatches = 0
+        var nextGuard: CompletableFuture<GuardLease?>? = null
+        var delayedGuardStarts = 0
         val authority = ApprovalAuthority({ frame ->
             val attempt = NativeAttempt(frame, focusDialog(activity))
             requests.add(attempt)
@@ -295,7 +299,12 @@ internal object B25ApprovalFixture {
                     defaults.revision, origin, details.action, Preset.STANDARD), summary.bytes()).passkey
                 StepPermission.Passkey(summary, checkNotNull(requirement))
             }, {
-                CompletableFuture.completedFuture(object : GuardLease {
+                val delayed = nextGuard
+                if (delayed != null) {
+                    nextGuard = null
+                    delayedGuardStarts++
+                    delayed
+                } else CompletableFuture.completedFuture<GuardLease?>(object : GuardLease {
                     override fun finish() = CompletableFuture.completedFuture(true)
                     override fun cancel() = Unit
                 })
@@ -355,6 +364,54 @@ internal object B25ApprovalFixture {
                 check(dispatches == 1 && audit.last().approval?.frame?.nonce == signed.frame.nonce)
             }
 
+            val guardReply = CompletableFuture<GuardLease?>()
+            instrumentation.onUi { nextGuard = guardReply }
+            val resumedThenInterrupted = review()
+            val firstWindow = signInDialog()
+            instrumentation.onUi {
+                check(firstWindow.reply.complete(sign(firstWindow.frame, key)))
+                firstWindow.dialog.dismiss()
+            }
+            instrumentation.awaitUi("signed attempt preparing its guard in the foreground") {
+                delayedGuardStarts == 1 && lifecycle.isAvailable() && runner.state.passkeyApproval?.signing == false
+            }
+            val secondWindow = instrumentation.onUi { focusDialog(activity) }
+            try {
+                instrumentation.awaitUi("ordinary second window focus") { secondWindow.window?.decorView?.hasWindowFocus() == true }
+                check(resumedThenInterrupted.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.BLOCKED)
+                assertPaused(PauseReason.LEFT)
+                instrumentation.onUi(secondWindow::dismiss)
+                instrumentation.awaitUi("focus returned before late guard completion", lifecycle::isAvailable)
+                instrumentation.onUi {
+                    var cancelled = false
+                    check(guardReply.complete(object : GuardLease {
+                        override fun finish() = CompletableFuture.completedFuture(true)
+                        override fun cancel() { cancelled = true }
+                    }))
+                    check(cancelled && dispatches == 1 && audit.last().approval == null)
+                }
+            } finally {
+                instrumentation.onUi(secondWindow::dismiss)
+            }
+
+            startDrive()
+            val resultAfterWindow = review()
+            val workerSigning = signInDialog()
+            instrumentation.onUi(workerSigning.dialog::dismiss)
+            instrumentation.awaitUi("signer window returned before worker reply", lifecycle::isAvailable)
+            val beforeReplyWindow = instrumentation.onUi { focusDialog(activity) }
+            try {
+                check(resultAfterWindow.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.BLOCKED)
+                assertPaused(PauseReason.LEFT)
+                instrumentation.onUi {
+                    check(workerSigning.reply.isCancelled && dispatches == 1)
+                    check(!workerSigning.reply.complete(sign(workerSigning.frame, key)))
+                }
+            } finally {
+                instrumentation.onUi(beforeReplyWindow::dismiss)
+            }
+
+            startDrive()
             val ordinaryFocusLoss = review()
             val unrelated = instrumentation.onUi { focusDialog(activity) }
             try {

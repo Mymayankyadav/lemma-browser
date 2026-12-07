@@ -398,6 +398,17 @@ class B25ApprovalTest {
         assertTrue(safe.canonicalJson.contains("Visa •••• 1111"))
     }
 
+    @Test fun reviewRowsRejectCardNumbersReassembledAcrossItemsIncludingAfterTheOldScanLimit() {
+        for (parts in listOf(listOf("4111 1111", "1111 1111"), listOf("４１１１", "１１１１", "１１１１", "１１１１"),
+            List(17) { "Fixture " + "x".repeat(504) } + listOf("4111 1111", "1111 1111"))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                ApprovalDetails.Order(parts, "₹320.00", "Visa •••• 1111", "Home")
+            }
+            assertThrows(IllegalArgumentException::class.java) { ApprovalDetails.Delete(parts) }
+        }
+        assertEquals(40, ApprovalDetails.Delete(List(40) { "Fixture " + "x".repeat(504) }).objects.size)
+    }
+
     private fun order(total: String) = summary(ApprovalDetails.Order(listOf("Fixture mug"), total, "UPI", "Home"))
     private fun send(to: String) = summary(ApprovalDetails.Send(listOf(to), emptyList(), emptyList(), "Hello", "Body"))
 

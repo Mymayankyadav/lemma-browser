@@ -204,6 +204,7 @@ class StepRunner(
         val attempt = batch.passkey ?: return
         if (attempt.signed == null || attempt.started || !canReviewPasskey(batch, prepared, attempt)) return
         attempt.started = true
+        attempt.prompt.finishSigning()
         execute(batch, attempt.offered)
     }
 
@@ -357,6 +358,9 @@ class StepRunner(
             context.displaySourceOrigin != null && context.displaySourceOrigin == context.page.screenedDriveOrigin() &&
             summary.matches(permission.requirement) && requiresRequest == (summary.requestCommitment != null) &&
             (!requiresRequest || summary.requestOrigin != null && summary.requestOrigin == destination) &&
+            (summary.requestOrigin == null || summary.requestOrigin == summary.origin ||
+                context.displayDestinationOrigin == summary.requestOrigin?.value &&
+                target.displayAddress?.httpsDriveOrigin() == summary.requestOrigin) &&
             (context.requestCommitment == null || context.requestCommitment.requestOrigin == summary.requestOrigin) &&
             (context.requestCommitment == null || context.requestCommitment.hex == summary.requestCommitment?.hex)
     }

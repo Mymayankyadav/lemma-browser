@@ -94,7 +94,8 @@ class B25RequestPolicyTest {
     @Test fun aProtectedRequestNeedsCurrentMatchingPolicyAtBothOrigins() {
         val fixture = PolicyFixture()
         fixture.request = ApprovalRequest("POST", fixture.destination, listOf(RequestField("public", "fixture")))
-        val allowed = fixture.passkey()
+        val context = fixture.disclosedContext(fixture.destination)
+        val allowed = fixture.passkey(context)
         assertEquals(fixture.source, allowed.summary.origin)
         assertEquals(fixture.destinationOrigin, allowed.summary.requestOrigin)
         assertEquals("drive-session", allowed.summary.sessionId)
@@ -103,17 +104,17 @@ class B25RequestPolicyTest {
         assertEquals(fixture.context.target?.ref, allowed.summary.element)
 
         fixture.destinationSession = "other-session"
-        assertEquals(StepPermission.Block, fixture.policy.evaluate(fixture.context))
+        assertEquals(StepPermission.Block, fixture.policy.evaluate(context))
         fixture.destinationSession = "drive-session"
         fixture.blockedOrigin = fixture.destinationOrigin
-        assertEquals(StepPermission.Block, fixture.policy.evaluate(fixture.context))
+        assertEquals(StepPermission.Block, fixture.policy.evaluate(context))
         fixture.blockedOrigin = fixture.source
-        assertEquals(StepPermission.Block, fixture.policy.evaluate(fixture.context))
+        assertEquals(StepPermission.Block, fixture.policy.evaluate(context))
         fixture.blockedOrigin = null
         fixture.preset = Preset.READ_ONLY
-        assertEquals(StepPermission.Block, fixture.policy.evaluate(fixture.context))
+        assertEquals(StepPermission.Block, fixture.policy.evaluate(context))
         fixture.preset = Preset.STANDARD
-        assertEquals(allowed.requirement, fixture.passkey().requirement)
+        assertEquals(allowed.requirement, fixture.passkey(context).requirement)
     }
 
     @Test fun disabledMissingOrUnsafeMetadataCannotOfferPasskey() {
@@ -166,7 +167,7 @@ class B25RequestPolicyTest {
     @Test fun displayedDestinationIsDerivedFromTheBoundRequestAndCannotBeDetachedAtVerification() {
         val fixture = PolicyFixture()
         fixture.request = ApprovalRequest("POST", fixture.destination, listOf(RequestField("public", "fixture")))
-        val offered = fixture.passkey()
+        val offered = fixture.passkey(fixture.disclosedContext(fixture.destination))
         val summary = offered.summary
         val clock = ApprovalClock()
         val signer = TestApprovalSigner()
@@ -192,6 +193,58 @@ class B25RequestPolicyTest {
         assertEquals(StepPermission.Block, fixture.policy.evaluate(fixture.context.copy(requestCommitment = summary.requestCommitment)))
     }
 
+    @Test fun aCrossOriginSheetRequiresTheLivePagesDestinationDisclosureProof() {
+        val fixture = PolicyFixture("https://otp-937281.destination.fixture.invalid:8443")
+        fixture.request = ApprovalRequest("POST", fixture.destination, listOf(RequestField("public", "fixture")))
+        val disclosed = fixture.disclosedContext(fixture.destination)
+        assertEquals(fixture.destinationOrigin, fixture.passkey(disclosed).summary.requestOrigin)
+        val target = checkNotNull(disclosed.target)
+        for (hidden in listOf(
+            disclosed.copy(displayDestinationOrigin = null),
+            disclosed.copy(target = target.copy(displayAddress = null)),
+            disclosed.copy(displayDestinationOrigin = fixture.source.value),
+            fixture.context, // A script endpoint with no page disclosure proof.
+        )) {
+            assertTrue(checkNotNull(hidden.target).previewComplete)
+            assertEquals(StepPermission.Block, fixture.policy.evaluate(hidden))
+        }
+    }
+
+    @Test fun nativeWritesRefuseBodyShapesWhoseGlobalFieldOrderGeckoCannotPreserve() {
+        val fixture = PolicyFixture()
+        val target = checkNotNull(fixture.context.target).copy(formMethod = "post", destination = fixture.endpoint)
+        val context = fixture.context.copy(target = target, destination = fixture.endpoint)
+        val a = RequestField("a", "1")
+        val b = RequestField("b", "2")
+        for (body in listOf(listOf(a, b, a.copy(value = "3")), listOf(a, a.copy(value = "3"), b),
+            listOf(RequestField("2", "x"), RequestField("1", "y")), listOf(a, RequestField("0", "x")))) {
+            fixture.request = ApprovalRequest("POST", fixture.endpoint, body)
+            assertEquals(StepPermission.Block, fixture.policy.evaluate(context))
+        }
+        fixture.request = ApprovalRequest("POST", fixture.endpoint, listOf(a, b))
+        assertEquals(ActionClass.ACCOUNT_CHANGE, fixture.passkey(context).requirement.action)
+        fixture.request = ApprovalRequest("POST", fixture.endpoint, listOf(a, a.copy(value = "3")))
+        val ordered = fixture.passkey(context)
+        fixture.request = ApprovalRequest("POST", fixture.endpoint, listOf(a.copy(value = "3"), a))
+        assertNotEquals(ordered.summary.digest, fixture.passkey(context).summary.digest)
+    }
+
+    @Test fun disabledPasskeysPreserveManualOrdersEvenWhenTheHostIsWired() {
+        val fixture = PolicyFixture()
+        fixture.action = ActionClass.ORDER
+        fixture.details = ApprovalDetails.Order(listOf("Fixture mug"), "₹320.00", "UPI", "Home")
+        assertTrue(fixture.createPolicy(false).evaluate(fixture.context) is StepPermission.YourTurn)
+        assertEquals(ActionClass.ORDER, fixture.passkey().requirement.action)
+        fixture.preset = Preset.READ_ONLY
+        assertEquals(StepPermission.Block, fixture.policy.evaluate(fixture.context))
+        fixture.preset = Preset.STANDARD
+        fixture.blockedOrigin = fixture.source
+        assertEquals(StepPermission.Block, fixture.policy.evaluate(fixture.context))
+        fixture.blockedOrigin = null
+        fixture.request = null
+        assertEquals(StepPermission.Block, fixture.policy.evaluate(fixture.context))
+    }
+
     @Test fun theOwnerCannotStartSigningAfterBrowserAvailabilityIsLost() {
         val fixture = PolicyFixture()
         val plan = fixture.passkey()
@@ -211,9 +264,9 @@ class B25RequestPolicyTest {
         assertEquals(1, signer.frames.size)
     }
 
-    private class PolicyFixture {
+    private class PolicyFixture(destinationSite: String = "https://destination.fixture.invalid:8443") {
         val source = checkNotNull(Origin.parse("https://general.fixture.invalid"))
-        val destinationOrigin = checkNotNull(Origin.parse("https://destination.fixture.invalid:8443"))
+        val destinationOrigin = checkNotNull(Origin.parse(destinationSite))
         val endpoint = URI(source.value).resolve("/update?mode=fixture")
         val destination = URI(destinationOrigin.value).resolve("/update")
         val binder = ApprovalRequestCommitment.Binder()
@@ -243,10 +296,14 @@ class B25RequestPolicyTest {
                     .takeIf { origin == blockedOrigin },
                 approvedInSetup = true,
             )
-        }, approvalMetadata = { request?.let { DriveApprovalMetadata(details, it) } }) {
+        }, approvalMetadata = { request?.let { DriveApprovalMetadata(details, it) } }, passkeyEnabled = enabled) {
             action
         }
 
         fun passkey(context: StepContext = this.context) = policy.evaluate(context) as StepPermission.Passkey
+
+        fun disclosedContext(destination: URI) = context.copy(destination = destination,
+            displayDestinationOrigin = URI(destination.scheme, null, destination.host, destination.port, null, null, null).toASCIIString(),
+            target = checkNotNull(context.target).copy(destination = destination, displayAddress = destination))
     }
 }

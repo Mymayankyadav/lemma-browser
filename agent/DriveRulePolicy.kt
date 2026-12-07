@@ -29,6 +29,7 @@ class DriveRulePolicy(
     private val inputs: (Origin, ActionClass) -> DriveRuleInputs?,
     private val expectedScriptWrite: (StepContext) -> RequestEndpoint? = { null },
     private val approvalMetadata: ((StepContext) -> DriveApprovalMetadata?)?,
+    private val passkeyEnabled: Boolean = false,
     private val classifyTarget: (StepTarget) -> ActionClass?,
 ) : DrivePolicy {
     constructor(
@@ -36,7 +37,7 @@ class DriveRulePolicy(
         inputs: (Origin, ActionClass) -> DriveRuleInputs?,
         expectedScriptWrite: (StepContext) -> RequestEndpoint? = { null },
         classifyTarget: (StepTarget) -> ActionClass?,
-    ) : this(engine, inputs, expectedScriptWrite, null, classifyTarget)
+    ) : this(engine, inputs, expectedScriptWrite, null, false, classifyTarget)
 
     override fun evaluate(context: StepContext): StepPermission {
         val target = context.target
@@ -61,7 +62,8 @@ class DriveRulePolicy(
             }
             else -> ActionClass.NAVIGATE
         }
-        val manualOrder = action == ActionClass.ORDER && (approvalMetadata == null || context.step !is DriveStep.Click)
+        val manualOrder = action == ActionClass.ORDER &&
+            (!passkeyEnabled || approvalMetadata == null || context.step !is DriveStep.Click)
         if (manualOrder || action in setOf(ActionClass.PAYMENT, ActionClass.SENSITIVE_INPUT, ActionClass.SIGN_IN)) {
             return StepPermission.YourTurn(
                 when (action) {
@@ -74,7 +76,7 @@ class DriveRulePolicy(
             )
         }
         val source = context.page.httpsDriveOrigin() ?: return StepPermission.Block
-        if (action.requiresPasskey) return evaluatePasskey(context, source, action)
+        if (action.requiresPasskey) return if (passkeyEnabled) evaluatePasskey(context, source, action) else StepPermission.Block
         val awaitRequest = action == ActionClass.FORM_SUBMIT
         val expected = if (awaitRequest && target?.formMethod == null) {
             expectedScriptWrite(context) ?: return StepPermission.Block
@@ -109,7 +111,10 @@ class DriveRulePolicy(
         val planned = metadata.request
         val destination = planned.destination.httpsDriveOrigin() ?: return StepPermission.Block
         if (planned.destination.screenedDriveOrigin() == null) return StepPermission.Block
-        val commitment = planned.commit(binder) ?: return StepPermission.Block
+        if (destination != source && (context.displayDestinationOrigin != destination.value ||
+                target.displayAddress?.httpsDriveOrigin() != destination)
+        ) return StepPermission.Block
+        val commitment = planned.commit(binder, nativeForm = target.formMethod != null) ?: return StepPermission.Block
         if (context.requestCommitment != null && context.requestCommitment != commitment) return StepPermission.Block
         val expected = if (target.formMethod != null) {
             if (!matchesFormRequest(context, target.formMethod, planned)) return StepPermission.Block

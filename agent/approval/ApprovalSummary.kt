@@ -161,7 +161,10 @@ internal const val MAX_FRAME_TIME_MS = 9_007_199_254_740_991L // Largest integer
 
 private fun reviewList(values: List<String>, allowEmpty: Boolean = false): List<String> {
     require(values.size <= 40 && (allowEmpty || values.isNotEmpty()))
-    return Collections.unmodifiableList(values.map { reviewText(it) })
+    val reviewed = values.map { reviewText(it) }
+    val row = reviewed.joinToString("\n")
+    require(!row.containsCardNumber(row.length))
+    return Collections.unmodifiableList(reviewed)
 }
 
 private fun reviewText(value: String, limit: Int = 512, allowEmpty: Boolean = false, multiline: Boolean = false): String {
