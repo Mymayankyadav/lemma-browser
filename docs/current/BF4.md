@@ -28,3 +28,7 @@ The next continuation expanded the native catalogue test. Its first review found
 ## Remaining
 
 B16 still needs integration with B25's signed dispatch and held-request verification for the actions covered by B22. The current classifier blocks those actions. Production seat wiring, pop-up tab ownership and non-web link classification need Control scope for `approvals-ui/GeckoDriveSeat.kt` and `agent/GeckoDriveBrowser.kt`. The paired native request transport and guard attribution checks remain open. [B25 approval sheet](https://github.com/Mymayankyadav/lemma-browser/pull/19)
+
+## Current continuation
+
+`chat-798143#h3h6` continues PR #15 from `6e539f147aedd6eab2ca73cf42ac27f9bd389c8d`. The current Control specs and every PR discussion/review were read before changes; no newer BF4/B16 Control note or review verdict is present. This round is completing B16 integration and native paired trap coverage, then re-verifying B17 and B19 in this same PR.
