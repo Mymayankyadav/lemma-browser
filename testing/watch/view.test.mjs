@@ -25,8 +25,10 @@ function card(site, id, title) {
   return structures[site][1].replace('%id%', id).replace('%title%', '<span style="visibility:visible">' + title + '</span>');
 }
 
+// The synthetic YouTube elements need the block layout of search results.
+const fixtureCss = css + '\nytd-search, ytd-video-renderer, yt-lockup-view-model { display: block; }';
 const fixtures = Object.fromEntries(Object.keys(structures).map(site => ['/' + site,
-  '<!doctype html><style>' + css + '</style><script>' +
+  '<!doctype html><style>' + fixtureCss + '</style><script>' +
   'window.framesSeen = []; function sample() { const item = document.querySelector("#saved");' +
   'if (item) { const style = getComputedStyle(item); framesSeen.push([style.display, style.opacity,' +
   'getComputedStyle(item.querySelector("span")).visibility]); }' +
@@ -225,7 +227,7 @@ test('an Amazon sponsored-kind filter hides a card while its ad label is still h
   const before = await browser.evaluate(`(() => {
     const card = document.querySelector('#saved');
     return [card.getAttribute('data-lemma-watch-effect'), getComputedStyle(card).opacity, chip().name];
-  })()`);
+  })()`, true);
   assert.deepEqual(before, ['pending', '0', '4 hidden · Show']);
   await browser.evaluate(`document.querySelector('#saved').insertAdjacentHTML('beforeend', '<span class="puis-sponsored-label-text">Sponsored</span>')`);
   await browser.evaluate(frames, true);
@@ -297,6 +299,29 @@ test('Watch awaits asynchronous B12 maps and discards a read across pause and re
   assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).display'), 'none');
 });
 
+test('highlight keeps the original Watch ref and label on all three results layouts', { timeout: 15_000 }, async t => {
+  const browser = await fixtureBrowser(t, fixtures, watchScripts);
+  for (const site of Object.keys(structures)) {
+    await browser.load('/' + site);
+    const before = await browser.evaluate(`provide([]); watch({ type: 'start' }); watch({ type: 'read', request: 1 })`, true);
+    const original = before.items.find(item => item.name === 'Second result');
+    assert.ok(original, site);
+    const command = { op: 'highlight', snapshot: before.snapshot, items: [original.ref] };
+    const after = await browser.evaluate(`(async () => {
+      const applied = watch({ type: 'apply', request: 2, command: ${JSON.stringify(command)} });
+      const card = document.getElementById('second');
+      const boxes = card.getClientRects().length;
+      const border = getComputedStyle(card).borderInlineStartWidth;
+      const { items } = await watch({ type: 'read', request: 3 });
+      return { applied, boxes, border, items };
+    })()`, true);
+    assert.equal(after.applied, true, site);
+    assert.equal(after.boxes, 1, site);
+    assert.equal(after.border, '2px', site);
+    assert.deepEqual(after.items.find(item => item.ref === original.ref), original, `${site} returned ${JSON.stringify(after.items)}`);
+  }
+});
+
 test('Watch changes current B12 results, toggles Show, restores order and rejects stale refs and input', { timeout: 25_000 }, async t => {
   const browser = await fixtureBrowser(t, fixtures, watchScripts);
   await browser.load('/youtube');
@@ -321,7 +346,7 @@ test('Watch changes current B12 results, toggles Show, restores order and reject
     ['saved', 'third', 'first', 'second']);
   assert.equal(await command('hide', first), true);
   const highlighted = await run('read');
-  assert.equal(highlighted.items.find(item => item.ref === second)?.name, 'Second result');
+  assert.equal(highlighted.items.find(item => item.ref === second)?.name, 'Second result', JSON.stringify(highlighted.items));
   let chip = await browser.evaluate('chip()', true);
   assert.equal(chip.name, '1 hidden · Show');
   for (const type of ['mousePressed', 'mouseReleased']) await browser.command('Input.dispatchMouseEvent',
