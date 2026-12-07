@@ -27,9 +27,7 @@
     } catch { /* Only a same-origin frame can own the target. */ }
   }
 
-  for (const type of ['beforeinput', 'input']) {
-    window.addEventListener(type, intercept, { capture: true, passive: false });
-  }
+  window.addEventListener('input', intercept, { capture: true, passive: false });
   if (inTop) {
     if (typeof exportFunction === 'function') {
       Object.defineProperty(document.wrappedJSObject, relay, { value: exportFunction(filter, window) });

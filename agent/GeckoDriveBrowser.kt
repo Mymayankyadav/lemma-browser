@@ -12,13 +12,11 @@ import android.text.InputType
 import android.view.MotionEvent
 import android.view.inputmethod.EditorInfo
 import org.json.JSONObject
-import org.lemma.browser.rules.Origin
 import org.lemma.browser.securefill.CodeDigits
 import org.lemma.browser.securefill.FillExposureBoundary
 import org.lemma.browser.securefill.FillKind
-import org.lemma.browser.securefill.PasswordFill
-import org.lemma.browser.securefill.PasswordTarget
 import org.lemma.browser.securefill.PreparedSecureFill
+import org.lemma.browser.securefill.SecureInput
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.Autofill
 import org.mozilla.geckoview.GeckoResult
@@ -120,6 +118,7 @@ class GeckoDriveBrowser(
     ) : PreparedSecureFill {
         private val seat = seatEpoch
         private val document = tab.mapper.documentEpoch
+        private var retirement: CompletableFuture<Boolean>? = null
         override val targetBinding = "$seat/$document/$ticket"
 
         private fun ownsEditor() = tabs[activeId] === tab && seatEpoch == seat && tab.uri == context.page &&
@@ -134,15 +133,18 @@ class GeckoDriveBrowser(
 
         override fun isCurrent() = check("current")
 
-        private fun release() {
+        override fun revokeInput(): CompletableFuture<Boolean> {
+            retirement?.let { return it }
             if (editor === tab.session) editor = null
-            if (tab.mapper.documentEpoch == document && tab.mapper.isReady) {
-                tab.mapper.input("secure-clear", JSONObject().put("ticket", ticket))
-            }
+            val cleared = if (tab.mapper.documentEpoch == document && tab.mapper.isReady) {
+                tab.mapper.input("secure-clear", JSONObject().put("ticket", ticket)).thenApply { it.optBoolean("data") }
+            } else done(false)
+            retirement = cleared
+            return cleared
         }
 
-        override fun typeCode(digits: CodeDigits, authorizedForMillis: () -> Long): CompletableFuture<Boolean> {
-            fun budget() = if (ownsEditor() && editor === tab.session) authorizedForMillis() else 0L
+        override fun typeCode(digits: CodeDigits, input: SecureInput): CompletableFuture<Boolean> {
+            fun budget() = if (ownsEditor() && editor === tab.session) input.remainingMillis() else 0L
             fun type(index: Int): CompletableFuture<Boolean> {
                 if (budget() <= 0) return done(false)
                 if (index == digits.size) return done(true)
@@ -150,10 +152,11 @@ class GeckoDriveBrowser(
                 val args = JSONObject().put("ticket", ticket).put("index", index).put("nonce", proof.nonce)
                 return tab.mapper.input("secure-prove", args).thenCompose { reply ->
                     val echo = reply.optJSONObject("data")
-                    val remaining = budget()
                     if (!proof.consume(echo?.opt("ticket"), echo?.opt("nonce"), tab.mapper.documentEpoch) ||
-                        remaining <= 0 || !fillExposure.protect(tab.id, document)
+                        budget() <= 0 || !fillExposure.protect(tab.id, document)
                     ) return@thenCompose done(false)
+                    val remaining = input.beginDelivery()
+                    if (remaining <= 0) return@thenCompose done(false)
                     val digit = digits.digitAt(index)
                     val commit = args.put("digit", digit).put("budgetMillis", remaining)
                     tab.mapper.input("secure-commit", commit).thenCompose { result ->
@@ -161,28 +164,28 @@ class GeckoDriveBrowser(
                     }
                 }
             }
-            if (!ownsEditor() || authorizedForMillis() <= 0 || !view.requestFocus()) return done(false)
+            if (!ownsEditor() || input.remainingMillis() <= 0 || !view.requestFocus()) return done(false)
             editor = tab.session
             return check("start", JSONObject().put("count", digits.size)).thenCompose { ready ->
                 if (ready) type(0) else done(false)
-            }.whenComplete { _, _ -> release() }
+            }.whenComplete { _, _ -> revokeInput() }
         }
 
         override fun fillPassword(
-            origin: Origin,
-            fill: PasswordFill,
-            authorizedForMillis: () -> Long,
+            requestDataset: (Int, () -> Boolean) -> CompletionStage<Boolean>,
+            input: SecureInput,
             finished: CompletionStage<Unit>,
         ): CompletableFuture<Boolean> {
-            fun budget() = if (ownsEditor() && editor === tab.session) authorizedForMillis() else 0L
+            fun budget() = if (ownsEditor() && editor === tab.session) input.remainingMillis() else 0L
             fun allowed() = budget() > 0
-            if (!ownsEditor() || authorizedForMillis() <= 0 || !view.requestFocus()) return done(false)
+            if (!ownsEditor() || input.remainingMillis() <= 0 || !view.requestFocus()) return done(false)
             editor = tab.session
             val autofill = tab.session.autofillSession
+            val sourceOrigin = context.page.driveOrigin()
             return command("password").thenCompose { reply ->
                 val identity = reply.opt("data") as? String ?: return@thenCompose done(false)
                 fun focused(): Autofill.Node? = autofill.focused?.takeIf { node ->
-                    node.domain == origin.value && node.hint == Autofill.Hint.PASSWORD &&
+                    node.domain == sourceOrigin && node.hint == Autofill.Hint.PASSWORD &&
                         LemmaAutofillNodeIdentity.uuid(node) == identity
                 }
                 poll(::allowed) { done(focused() != null) }.thenCompose { ready ->
@@ -191,11 +194,11 @@ class GeckoDriveBrowser(
                         fun canRequest() = allowed() && focused() === field
                         if (!current || !canRequest()) done(false)
                         else {
-                            val target = PasswordTarget(origin, checkNotNull(context.target).ref, tab.id, autofill.dataFor(field).id)
+                            val virtualId = autofill.dataFor(field).id
                             val applied = CompletableFuture<Boolean>()
                             fun pending() = !applied.isDone && ownsEditor() && editor === tab.session
                             val invalidation = tab.mapper.onEditorInvalidated(ticket) { applied.complete(false) }
-                            val gate = view.armSecureAutofill(autofill, target.virtualId) { applyValue ->
+                            val gate = view.armSecureAutofill(autofill, virtualId) { applyValue ->
                                 // The manager can return its dataset before its window dismisses.
                                 poll(::pending) { done(canRequest()) }.thenCompose { foreground ->
                                     if (!foreground) done(false) else check("password-prove").thenCompose { fresh ->
@@ -205,7 +208,7 @@ class GeckoDriveBrowser(
                                     }
                                 }.thenCompose { approved ->
                                     if (!approved || !pending() || !canRequest() ||
-                                        !fillExposure.protect(tab.id, document) || !applyValue()) done(false)
+                                        !fillExposure.protect(tab.id, document) || input.beginDelivery() <= 0 || !applyValue()) done(false)
                                     else poll(::pending) { check("password-filled") }
                                 }.whenComplete { observed, error -> applied.complete(error == null && observed == true) }
                             }
@@ -215,7 +218,7 @@ class GeckoDriveBrowser(
                             }
                             finished.whenComplete { _, _ -> scheduler.dispatch { applied.complete(false) } }
                             try {
-                                fill.fill(target, ::canRequest, finished).whenComplete { requested, error ->
+                                requestDataset(virtualId, ::canRequest).whenComplete { requested, error ->
                                     if (error != null || requested != true) scheduler.dispatch { applied.complete(false) }
                                 }
                             } catch (_: RuntimeException) {
@@ -225,7 +228,7 @@ class GeckoDriveBrowser(
                         }
                     }
                 }
-            }.whenComplete { _, _ -> release() }
+            }.whenComplete { _, _ -> revokeInput() }
         }
     }
 

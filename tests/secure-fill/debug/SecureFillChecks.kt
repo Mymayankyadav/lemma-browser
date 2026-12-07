@@ -89,6 +89,12 @@ object SecureFillChecks {
         var operationFinished = false
         var guardWasArmed = false
         var digitBudget = 0L
+        var sendInput = true
+        var edit: CompletableFuture<Boolean>? = null
+        var retirement = CompletableFuture.completedFuture(true)
+        var postCheck: CompletableFuture<Boolean>? = null
+        var retirements = 0
+        lateinit var input: SecureInput
         var awaitingSms: CompletableFuture<ReceivedCode?>? = null
         val sheetChoice = CompletableFuture<FillChoice>()
         val signChoice = CompletableFuture<ByteArray?>()
@@ -144,19 +150,29 @@ object SecureFillChecks {
                     override val targetBinding = "live-document/7"
                     override val boxes = 4
                     override fun isCurrent() = CompletableFuture.completedFuture(current)
-                    override fun typeCode(digits: CodeDigits, authorizedForMillis: () -> Long): CompletionStage<Boolean> {
-                        digitBudget = authorizedForMillis()
+                    override fun typeCode(digits: CodeDigits, input: SecureInput): CompletionStage<Boolean> {
+                        this@Fixture.input = input
+                        digitBudget = input.remainingMillis()
                         check(digitBudget > 0 && guardWasArmed)
                         check(digits.size == fixtureCode.size && fixtureCode.indices.all { index ->
                             digits.digitAt(index) == fixtureCode[index].digitToInt()
                         })
                         sequence += "type"
-                        return CompletableFuture.completedFuture(true)
+                        return editResult(input)
                     }
                     override fun fillPassword(
-                        origin: Origin, fill: PasswordFill, authorizedForMillis: () -> Long, finished: CompletionStage<Unit>,
+                        requestDataset: (Int, () -> Boolean) -> CompletionStage<Boolean>,
+                        input: SecureInput,
+                        finished: CompletionStage<Unit>,
                     ): CompletionStage<Boolean> =
-                        fill.fill(PasswordTarget(origin, field, "t1", 42), { authorizedForMillis() > 0 }, finished)
+                        requestDataset(42) { input.remainingMillis() > 0 }.thenCompose { requested ->
+                            if (requested) editResult(input) else CompletableFuture.completedFuture(false)
+                        }
+
+                    override fun revokeInput(): CompletionStage<Boolean> {
+                        retirements++
+                        return retirement
+                    }
                 })
             }
             override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> =
@@ -174,7 +190,7 @@ object SecureFillChecks {
             CompletableFuture.completedFuture(if (!allowGuard) null else object : GuardLease {
                 override fun finish(): CompletionStage<Boolean> {
                     sequence += "post"
-                    return CompletableFuture.completedFuture(passNetwork)
+                    return postCheck ?: CompletableFuture.completedFuture(passNetwork)
                 }
                 override fun cancel() { guardWasArmed = false }
             })
@@ -184,6 +200,11 @@ object SecureFillChecks {
         }, clock)
 
         init { check(runner.giveBack()) }
+
+        private fun editResult(input: SecureInput): CompletableFuture<Boolean> {
+            if (sendInput) check(input.beginDelivery() > 0)
+            return edit ?: CompletableFuture.completedFuture(sendInput)
+        }
 
         fun makeCode(): ReceivedCode {
             codeArray = fixtureCode.copyOf()
@@ -350,6 +371,67 @@ object SecureFillChecks {
         check(!boundary.permits("t1", 5) && !boundary.permits("t2", 4))
         check(!boundary.protect("t1", 5) && !boundary.permits("t1", 5))
         check(FillExposureBoundary().permits("t1", 5))
+    }
+
+    fun interruptedDeliveryChecks() {
+        for (kind in FillKind.entries) {
+            val partial = Fixture().apply {
+                edit = CompletableFuture()
+                retirement = CompletableFuture()
+                postCheck = CompletableFuture()
+            }
+            val job = partial.run(kind)
+            partial.approve()
+            partial.edit!!.complete(false)
+            check(partial.retirements == 1 && partial.guardWasArmed && !job.isDone && "post" !in partial.sequence)
+            partial.retirement.complete(true)
+            check(partial.sequence.count { it == "post" } == 1 && !job.isDone && partial.audit.isEmpty())
+            partial.postCheck!!.complete(true)
+            outcome(job, StepOutcome.YOUR_TURN)
+            check(partial.audit.size == 1 && partial.sequence.indexOf("post") < partial.sequence.indexOf("audit"))
+        }
+
+        val expired = Fixture().apply {
+            arrival -= 599_500
+            edit = CompletableFuture()
+            retirement = CompletableFuture.completedFuture(false)
+            postCheck = CompletableFuture()
+        }
+        val expiryJob = expired.run()
+        expired.approve()
+        expired.clock.advance(500)
+        check(expired.operationFinished && expired.codeArray.all { it == '\u0000' })
+        check(expired.input.beginDelivery() == 0L && expired.guardWasArmed && !expiryJob.isDone)
+        expired.edit!!.complete(true)
+        expired.clock.advance(SecureInput.DELIVERY_WINDOW_MS - 501)
+        check("post" !in expired.sequence && expired.audit.isEmpty())
+        expired.clock.advance(1)
+        check(expired.sequence.count { it == "post" } == 1 && !expiryJob.isDone)
+        expired.postCheck!!.complete(true)
+        outcome(expiryJob, StepOutcome.EXPIRED)
+
+        val stopped = Fixture().apply {
+            edit = CompletableFuture()
+            retirement = CompletableFuture()
+            postCheck = CompletableFuture()
+        }
+        val stoppedJob = stopped.run()
+        stopped.approve()
+        stopped.runner.stop()
+        check(stopped.runner.state.mode == DriveMode.STOPPED && stopped.input.remainingMillis() == 0L)
+        check(stopped.operationFinished && stopped.audit.isEmpty() && stopped.guardWasArmed && !stoppedJob.isDone)
+        stopped.retirement.complete(true)
+        stopped.edit!!.completeExceptionally(IllegalStateException("Fixture lost the edit reply"))
+        check(stopped.sequence.count { it == "post" } == 1 && stopped.audit.isEmpty())
+        stopped.postCheck!!.complete(false)
+        outcome(stoppedJob, StepOutcome.YOUR_TURN)
+        check(stopped.runner.state.mode == DriveMode.STOPPED && stopped.audit.size == 1)
+
+        val unsent = Fixture().apply { sendInput = false }
+        val unsentJob = unsent.run()
+        unsent.approve()
+        outcome(unsentJob, StepOutcome.YOUR_TURN)
+        check("post" !in unsent.sequence && !unsent.guardWasArmed)
     }
 
     fun lifecycleChecks() {

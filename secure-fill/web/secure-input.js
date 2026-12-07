@@ -199,12 +199,10 @@
       if (!path.includes(field.node)) return true;
       if (attempt.passwordAccepted) return false;
       const allowed = attempt.passwordStarted && owner === attempt.owner && eligible();
-      if (event.type === 'input') {
-        if (!allowed) field.node.value = '';
-        else {
-          lemmaFillFields.finishWrite(field.node);
-          attempt.passwordAccepted = true;
-        }
+      if (!allowed) field.node.value = '';
+      else {
+        lemmaFillFields.finishWrite(field.node);
+        attempt.passwordAccepted = true;
       }
       return allowed;
     });

@@ -11,7 +11,7 @@
 <p><label>Confirmation <input id="explicit" autocomplete="one-time-code"></label></p>
 <p><label>Code <input id="english" type="number"></label></p>
 <p><label lang="hi">एक बार का कोड <input id="hindi" inputmode="numeric"></label></p>
-<p><label>Password <input id="password" type="password"></label></p>
+<p><label>Password <input id="password" name="password" type="password" autocomplete="current-password"></label></p>
 <p><label>Darkroom code <input id="ordinary" type="text"></label></p>
 <p><label>Postal code <input id="postal" inputmode="numeric"></label></p>
 <div id="boxes" role="group" aria-label="Verification">
@@ -29,6 +29,24 @@
 <p id="receipt"></p>
 <script>
   const explicit = document.querySelector('#explicit');
+  const password = document.querySelector('#password');
+  if (location.pathname === '/password-native') {
+    window.addEventListener('beforeinput', event => {
+      if (event.isTrusted && event.composedPath().includes(password)) password.name = 'revoked-during-pre-edit';
+    }, true);
+    password.addEventListener('input', event => {
+      if (!event.isTrusted) return;
+      const accepted = password.name === 'password' && password.value === 'SyntheticFixturePassword';
+      void fetch('/password-delivered?ok=' + accepted);
+    });
+  }
+  if (location.pathname === '/password-invalidated') {
+    password.addEventListener('focus', async () => {
+      await fetch('/wait-for-password-change');
+      password.name = 'revoked-before-delivery';
+      void fetch('/password-invalidated?empty=' + (password.value === ''));
+    }, { once: true });
+  }
   if (location.pathname === '/editor-invalidated') {
     explicit.addEventListener('beforeinput', () => {
       explicit.name = 'changed-before-edit';

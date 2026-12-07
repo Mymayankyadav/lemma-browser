@@ -5,9 +5,12 @@ import android.app.Instrumentation
 import android.graphics.Color
 import android.os.SystemClock
 import android.test.ActivityInstrumentationTestCase2
+import android.util.SparseArray
 import android.view.KeyEvent
+import android.view.autofill.AutofillValue
 import org.json.JSONObject
 import org.lemma.browser.agent.DriveGeckoView
+import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.GeckoDriveBrowser
 import org.lemma.browser.agent.PageMapper
@@ -21,12 +24,16 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URI
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 @Suppress("DEPRECATION")
 class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(MainActivity::class.java) {
     private val editorStayedEmpty = CompletableFuture<Boolean>()
+    private val passwordDelivered = CompletableFuture<Boolean>()
+    private val passwordInvalidated = CompletableFuture<Boolean>()
+    private val invalidatePassword = CountDownLatch(1)
 
     fun testNativeEditorFillsAndCaptureMasksTheCode() = withFixture("/") { browser, page, field ->
         val device = instrumentation
@@ -76,7 +83,58 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
         }
     }
 
-    private fun withFixture(path: String, verify: (GeckoDriveBrowser, URI, ElementRef) -> Unit) {
+    fun testAndroidAutofillWritesTheApprovedPasswordWithoutRunningThePreEditHandler() =
+        withFixture("/password-native", password = true) { browser, _, field ->
+            val result = instrumentation.ui {
+                SecureFillGeckoFixture.requestSyntheticDataset(browser, field) { id, authorized ->
+                    check(authorized())
+                    registerDatasetStructure(browser, id)
+                    deliverDataset(browser, id)
+                    CompletableFuture.completedFuture(true)
+                }
+            }
+            check(result.toCompletableFuture().get(20, TimeUnit.SECONDS))
+            check(passwordDelivered.get(5, TimeUnit.SECONDS))
+            val mapped = instrumentation.ui { browser.read(PageRead(PageScope.PAGE)) }.get(5, TimeUnit.SECONDS).data
+            val target = checkNotNull(mappedField(mapped, "name", "Password field"))
+            check(target.getJSONObject("states").getBoolean("filled") && target.getString("value") == "••••")
+            check(!mapped.toString().contains("SyntheticFixturePassword"))
+        }
+
+    fun testAndroidAutofillRefusesARevokedPasswordTarget() =
+        withFixture("/password-invalidated", password = true) { browser, _, field ->
+            val requested = CompletableFuture<Int>()
+            val result = instrumentation.ui {
+                SecureFillGeckoFixture.requestSyntheticDataset(browser, field) { id, authorized ->
+                    check(authorized())
+                    registerDatasetStructure(browser, id)
+                    requested.complete(id)
+                    CompletableFuture.completedFuture(true)
+                }
+            }
+            val id = requested.get(12, TimeUnit.SECONDS)
+            invalidatePassword.countDown()
+            check(passwordInvalidated.get(8, TimeUnit.SECONDS))
+            instrumentation.ui { deliverDataset(browser, id) }
+            check(!result.toCompletableFuture().get(12, TimeUnit.SECONDS))
+            val mapped = instrumentation.ui { browser.read(PageRead(PageScope.PAGE)) }.get(5, TimeUnit.SECONDS).data
+            val target = checkNotNull(mappedField(mapped, "name", "Password field"))
+            check(!target.getJSONObject("states").getBoolean("filled"))
+        }
+
+    private fun registerDatasetStructure(browser: GeckoDriveBrowser, id: Int) {
+        val structure = FixtureAutofillStructure(browser.view.autofillId)
+        browser.view.onProvideAutofillVirtualStructure(structure, 0)
+        check(structure.containsVirtualId(id))
+    }
+
+    private fun deliverDataset(browser: GeckoDriveBrowser, id: Int) {
+        val values = SparseArray<AutofillValue>(1)
+        values.put(id, AutofillValue.forText("SyntheticFixturePassword"))
+        browser.view.autofill(values)
+    }
+
+    private fun withFixture(path: String, password: Boolean = false, verify: (GeckoDriveBrowser, URI, ElementRef) -> Unit) {
         val owner = activity
         val device = instrumentation
         val html = device.context.assets.open("fill.html").use { it.readBytes() }
@@ -91,6 +149,13 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
                             while (!headers.readLine().isNullOrEmpty()) continue
                             if (route.startsWith("/edit-done?empty=")) {
                                 editorStayedEmpty.complete(route == "/edit-done?empty=true")
+                            }
+                            if (route == "/wait-for-password-change") invalidatePassword.await(8, TimeUnit.SECONDS)
+                            if (route.startsWith("/password-delivered?ok=")) {
+                                passwordDelivered.complete(route == "/password-delivered?ok=true")
+                            }
+                            if (route.startsWith("/password-invalidated?empty=")) {
+                                passwordInvalidated.complete(route == "/password-invalidated?empty=true")
                             }
                             val out = client.getOutputStream()
                             out.write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
@@ -117,6 +182,7 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
                     GeckoDriveBrowser(view, runtime, extension, owner::hasWindowFocus,
                         { it.scheme == page.scheme && it.host == page.host && it.port == page.port }, { false }).also {
                         it.enableSecureFill()
+                        if (password) it.onDriveModeChanged(DriveMode.DRIVING)
                         it.openOwnerPage(page)
                     }
                 }
@@ -127,7 +193,8 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
                             device.ui { browser.read(PageRead(PageScope.PAGE)) }.get(4, TimeUnit.SECONDS).data
                         }.getOrNull()
                         if (snapshot != null) {
-                            val field = mappedField(snapshot, "autocomplete", "one-time-code")
+                            val field = if (password) mappedField(snapshot, "name", "Password field")
+                            else mappedField(snapshot, "autocomplete", "one-time-code")
                             if (field != null) target = ElementRef(snapshot.getString("id"), field.getString("ref"))
                         }
                         target != null
@@ -137,6 +204,7 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
                     device.ui { browser.close() }
                 }
             } finally {
+                invalidatePassword.countDown()
                 server.close()
                 responder.join(3_000)
             }

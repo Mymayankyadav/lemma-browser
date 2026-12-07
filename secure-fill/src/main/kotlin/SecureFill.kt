@@ -124,13 +124,25 @@ internal interface PreparedSecureFill : PreparedBrowserStep {
     val targetBinding: String
     val boxes: Int
     fun isCurrent(): CompletionStage<Boolean>
-    fun typeCode(digits: CodeDigits, authorizedForMillis: () -> Long): CompletionStage<Boolean>
+    fun typeCode(digits: CodeDigits, input: SecureInput): CompletionStage<Boolean>
     fun fillPassword(
-        origin: Origin,
-        fill: PasswordFill,
-        authorizedForMillis: () -> Long,
+        requestDataset: (virtualId: Int, stillAuthorized: () -> Boolean) -> CompletionStage<Boolean>,
+        input: SecureInput,
         finished: CompletionStage<Unit>,
     ): CompletionStage<Boolean>
+    /** Revoke the editor immediately and acknowledge retirement in the renderer. */
+    fun revokeInput(): CompletionStage<Boolean>
+}
+
+internal class SecureInput(
+    val remainingMillis: () -> Long,
+    /** Call immediately before a native write that may reach the page. */
+    val beginDelivery: () -> Long,
+) {
+    companion object {
+        // secure-input.js caps the lifetime of each renderer write proof at this interval.
+        const val DELIVERY_WINDOW_MS = 1_500L
+    }
 }
 
 /** A new Gecko document cannot prove that it redacts values from a previous document. */

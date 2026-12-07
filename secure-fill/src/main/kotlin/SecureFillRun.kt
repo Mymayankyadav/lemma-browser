@@ -33,7 +33,8 @@ internal class SecureFillRun(
     private var timer: AutoCloseable? = null
     var evidence: SecureFillEvidence? = null
         private set
-    private var closed = false
+    private var terminalOutcome: StepOutcome? = null
+    private var deliveryEndsAt: Long? = null
     private var codeDeadline = Long.MAX_VALUE
     private var approvalDeadline = Long.MAX_VALUE
     private var approvalExpiresAt = Long.MAX_VALUE
@@ -50,8 +51,8 @@ internal class SecureFillRun(
                 waitingForHost = true
                 host.codeSource.request(rule.request.origin, finishSignal).whenComplete { received, error ->
                     scheduler.dispatch {
-                        if (closed || error != null) received?.digits?.wipe()
-                        if (closed) return@dispatch
+                        if (terminalOutcome != null || error != null) received?.digits?.wipe()
+                        if (terminalOutcome != null) return@dispatch
                         waitingForHost = false
                         checked {
                             if (received == null || error != null) end(StepOutcome.YOUR_TURN)
@@ -120,7 +121,7 @@ internal class SecureFillRun(
     }
 
     private fun awaitForeground(until: Long, ready: () -> Unit) {
-        if (closed) return
+        if (terminalOutcome != null) return
         if (expired()) return end(StepOutcome.EXPIRED)
         if (available()) current(ready)
         else if (scheduler.nowMillis() >= until) end(StepOutcome.YOUR_TURN)
@@ -128,11 +129,11 @@ internal class SecureFillRun(
     }
 
     private fun dispatch(request: RuleRequest, frame: ByteArray) {
-        fun allowed() = !closed && available() && !expired() && ruleStillMatches(request, frame)
+        fun allowed() = terminalOutcome == null && available() && !expired() && ruleStillMatches(request, frame)
         if (!allowed()) return denied()
         guard.arm(prepared.context).whenComplete { armed, failure ->
             scheduler.dispatch {
-                if (closed) {
+                if (terminalOutcome != null) {
                     runCatching { armed?.cancel() }
                     return@dispatch
                 }
@@ -143,21 +144,25 @@ internal class SecureFillRun(
                         if (!allowed()) return@current denied()
                         val received = code
                         fun remaining() = if (allowed()) inputBudget() else 0L
+                        val input = SecureInput(::remaining) {
+                            remaining().also { budget ->
+                                if (budget > 0) deliveryEndsAt = scheduler.nowMillis() + SecureInput.DELIVERY_WINDOW_MS
+                            }
+                        }
                         val fill = if (step.secret == FillKind.CODE) {
                             if (received == null || !host.claim(received)) return@current denied()
-                            prepared.typeCode(received.digits, ::remaining)
+                            prepared.typeCode(received.digits, input)
                         } else {
                             waitingForHost = true
-                            prepared.fillPassword(request.origin, host.passwordFill, ::remaining, finishSignal)
+                            prepared.fillPassword({ virtualId, stillAuthorized ->
+                                val target = PasswordTarget(request.origin, step.target, prepared.context.tabId, virtualId)
+                                host.passwordFill.fill(target, stillAuthorized, finishSignal)
+                            }, input, finishSignal)
                         }
                         fill.receive { filled ->
-                            waitingForHost = false
-                            code?.digits?.wipe()
-                            code = null
-                            if (filled != true || expired() || !ruleStillMatches(request, frame)) return@receive denied()
-                            armed.finish().receive { safe ->
-                                if (safe == true) end(StepOutcome.FILLED) else denied()
-                            }
+                            if (filled == true && !expired() && ruleStillMatches(request, frame) && deliveryEndsAt != null) {
+                                end(StepOutcome.FILLED)
+                            } else denied()
                         }
                     }
                 }
@@ -190,33 +195,66 @@ internal class SecureFillRun(
 
     private fun deadline(delay: Long) {
         timer?.close()
-        timer = scheduler.after(delay.coerceAtLeast(0)) { if (!closed) end(StepOutcome.EXPIRED) }
+        timer = scheduler.after(delay.coerceAtLeast(0)) { end(StepOutcome.EXPIRED) }
     }
 
     private fun denied() = end(if (expired()) StepOutcome.EXPIRED else StepOutcome.YOUR_TURN)
 
-    fun cancel() = close(applied = false)
-
-    private fun end(outcome: StepOutcome) {
-        if (closed) return
-        close(outcome == StepOutcome.FILLED)
-        onResult(outcome, evidence)
+    fun cancel() {
+        if (terminalOutcome == StepOutcome.FILLED) terminalOutcome = StepOutcome.YOUR_TURN
+        else end(StepOutcome.YOUR_TURN)
     }
 
-    private fun close(applied: Boolean) {
-        if (closed) return
-        closed = true
+    private fun end(outcome: StepOutcome) {
+        if (terminalOutcome != null) return
+        terminalOutcome = outcome
         waitingForHost = false
         timer?.close()
         code?.digits?.wipe()
         code = null
-        if (!applied) runCatching { lease?.cancel() }
+        val armed = lease
         lease = null
+        val retirement = try {
+            prepared.revokeInput()
+        } catch (_: RuntimeException) {
+            CompletableFuture.completedFuture(false)
+        }
         finished.complete(Unit)
+        val deliveryEnd = deliveryEndsAt
+        if (armed == null || deliveryEnd == null) {
+            runCatching { armed?.cancel() }
+            onResult(checkNotNull(terminalOutcome), evidence)
+            return
+        }
+        retirement.whenComplete { retired, failure ->
+            scheduler.dispatch {
+                val delay = if (retired == true && failure == null) 0L else deliveryEnd - scheduler.nowMillis()
+                if (delay > 0) scheduler.after(delay) { checkDelivery(armed) } else checkDelivery(armed)
+            }
+        }
+    }
+
+    private fun checkDelivery(armed: GuardLease) {
+        // Even a refused or interrupted edit may have produced a request before its reply.
+        val postCheck = try {
+            armed.finish()
+        } catch (_: RuntimeException) {
+            CompletableFuture.completedFuture(false)
+        }
+        postCheck.whenComplete { safe, failure ->
+            scheduler.dispatch {
+                val result = checkNotNull(terminalOutcome)
+                val checked = if (result == StepOutcome.FILLED && (safe != true || failure != null)) {
+                    StepOutcome.YOUR_TURN
+                } else result
+                if (checked != StepOutcome.FILLED) runCatching { armed.cancel() }
+                onResult(checked, evidence)
+            }
+        }
     }
 
     private fun checked(block: () -> Unit) {
-        if (!closed) {
+        if (terminalOutcome == null) {
             try {
                 block()
             } catch (_: RuntimeException) {

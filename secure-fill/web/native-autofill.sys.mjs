@@ -1,6 +1,48 @@
 // SPDX-License-Identifier: MPL-2.0
 
 const fencedEntries = new WeakSet();
+const CAPTURE = { capture: true, passive: false };
+const PRE_EDIT = ['beforeinput', 'textInput', 'compositionend'];
+
+function fencePreEdit(target) {
+  const win = target.ownerGlobal;
+  const root = win?.windowRoot;
+  if (!root) return null;
+  const probe = new win.Event('lemma-autofill-route', { bubbles: true, composed: true });
+  let proved = false;
+  const witness = event => {
+    if (event === probe && event.originalTarget === target) {
+      proved = true;
+      event.stopImmediatePropagation();
+    }
+  };
+  root.addEventListener(probe.type, witness, CAPTURE, true);
+  try {
+    target.dispatchEvent(probe);
+  } finally {
+    root.removeEventListener(probe.type, witness, CAPTURE);
+  }
+  if (!proved) return null;
+
+  // The chrome root sees the default event group before page listeners. Gecko
+  // does not let those listeners cancel setUserInput, so keep them outside the
+  // interval between the final authorization and the synchronous native write.
+  const suppress = event => {
+    if (event.isTrusted && event.originalTarget === target) event.stopImmediatePropagation();
+  };
+  const clear = () => {
+    for (const type of PRE_EDIT) root.removeEventListener(type, suppress, CAPTURE);
+  };
+  try {
+    for (const type of PRE_EDIT) root.addEventListener(type, suppress, CAPTURE);
+    // Gecko resolves the reference and calls setUserInput in this same turn.
+    win.queueMicrotask(clear);
+  } catch (error) {
+    clear();
+    throw error;
+  }
+  return clear;
+}
 
 // Gecko resolves this weak reference immediately before applying the Android dataset.
 // Deny a second or stale callback for the same identity without inspecting its value.
@@ -16,7 +58,12 @@ function guardAutofillTarget(actor, node, authorize) {
       const allow = check;
       check = null;
       if (!allow || actor._autofillElements !== entries || entries.get(uuid) !== guard) return null;
-      return original.get() === node && allow() === true ? node : null;
+      if (original.get() !== node) return null;
+      const unfence = fencePreEdit(node);
+      if (!unfence) return null;
+      if (allow() === true) return node;
+      unfence();
+      return null;
     },
   };
   fencedEntries.add(guard);

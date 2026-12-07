@@ -51,6 +51,9 @@ const chromiumAutofill = `
   const fixtureActor = { _autofillInfos: new WeakMap(), _autofillElements: new Map() };
   const fixtureUUID = 'a1111111-b222-4333-a444-b55555555555';
   Object.defineProperty(window, 'windowGlobalChild', { value: { getActor() { return fixtureActor; } } });
+  Object.defineProperty(window, 'windowRoot', { value: window, configurable: true });
+  Object.defineProperty(Node.prototype, 'ownerGlobal', { get() { return this.ownerDocument?.defaultView; } });
+  Object.defineProperty(Event.prototype, 'originalTarget', { get() { return this.composedPath()[0]; } });
   window.addEventListener('focusin', event => {
     const field = event.target;
     if (field.type !== 'password' || fixtureActor._autofillInfos.has(field)) return;
@@ -418,4 +421,16 @@ test('a pending Android dataset cannot follow its field into a different documen
   assert.equal(await isolated('acceptsFixtureDataset()'), false);
   assert.equal(await browser.evaluate("document.querySelector('#receiver').contentDocument.querySelector('#password').value"), '');
   assert.equal(await op('password-filled', { ticket }), null);
+});
+
+test('password delivery requires the chrome pre-edit witness', async t => {
+  const { browser, isolated, op, ref } = await fixture(t);
+  const { ticket } = await op('prepare', await ref('#password'));
+  assert.ok(await op('password', { ticket }));
+  assert.equal(await op('password-dispatch', { ticket }), true);
+  assert.equal(await op('password-prove', { ticket }), true);
+  assert.equal(await op('password-commit', { ticket }), true);
+  await isolated('delete window.windowRoot');
+  assert.equal(await isolated('acceptsFixtureDataset()'), false);
+  assert.equal(await browser.evaluate("document.querySelector('#password').value"), '');
 });

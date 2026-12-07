@@ -295,8 +295,9 @@ class StepRunner(
         val operation = SecureFillRun(checkNotNull(securePolicy.secureFill), securePolicy, prepared, guard, scheduler,
             { canRun(batch) && batch.prepared === prepared }) result@{ outcome, evidence ->
             if (active !== batch || batch.prepared !== prepared) return@result
+            batch.secureFill = null
             batch.secureEvidence = evidence
-            if (outcome == StepOutcome.YOUR_TURN) handOff(prepared.context, StepPermission.YourTurn(
+            if (outcome == StepOutcome.YOUR_TURN && state.mode == DriveMode.DRIVING) handOff(prepared.context, StepPermission.YourTurn(
                 "Enter sensitive information yourself", "Sensitive information stays in the browser.",
             )) else finish(batch, outcome)
         }
@@ -640,6 +641,10 @@ class StepRunner(
 
     private fun finish(batch: Batch, result: StepOutcome, screenedOrigin: String? = null, alreadyRevoked: Boolean = false) {
         if (active !== batch || batch.awaitingReceipt) return
+        batch.secureFill?.let { operation ->
+            operation.cancel()
+            return
+        }
         val step = batch.step
         val prepared = batch.prepared
         val lease = batch.guard
@@ -679,10 +684,7 @@ class StepRunner(
         val deadline = batch.deadline
         batch.deadline = null
         active = null
-        val secureRun = batch.secureFill
-        val secureEvidence = batch.secureEvidence ?: secureRun?.evidence
-        batch.secureFill = null
-        secureRun?.cancel()
+        val secureEvidence = batch.secureEvidence
         val reported = if (step is DriveStep.SecureFill) when (outcome) {
             StepOutcome.FILLED, StepOutcome.DECLINED, StepOutcome.EXPIRED -> outcome
             else -> StepOutcome.YOUR_TURN
