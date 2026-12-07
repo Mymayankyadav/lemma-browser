@@ -8,7 +8,8 @@ import { pages } from './pages.mjs';
 import { trapSite } from './site.mjs';
 
 const source = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
-const scripts = await Promise.all(['privacy.js', 'page-map.js', 'page-input.js'].map(file => readFile(new URL(file, source), 'utf8')));
+const scripts = await Promise.all(['privacy.js', 'page-map.js', 'page-input.js', 'page-capture.js']
+  .map(file => readFile(new URL(file, source), 'utf8')));
 const projection = `
   (() => {
     const map = lemmaPageMap.read({ scope: 'page' });
@@ -22,6 +23,43 @@ const projection = `
     };
   })()
 `;
+
+async function assertCardScreenshot(browser) {
+  const plan = await browser.evaluate('lemmaPageCapture.begin()', true);
+  assert.ok(plan, 'card fields have a valid capture plan');
+  try {
+    const { data } = await browser.command('Page.captureScreenshot', { format: 'png' });
+    const observed = await browser.evaluate(`(async () => {
+      const bytes = Uint8Array.from(atob(${JSON.stringify(data)}), character => character.charCodeAt(0));
+      const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+      const context = new OffscreenCanvas(image.width, image.height).getContext('2d');
+      context.drawImage(image, 0, 0);
+      const { view, color } = ${JSON.stringify(plan)};
+      const sx = image.width / view.width, sy = image.height / view.height;
+      function pixels(element) {
+        const box = element.getBoundingClientRect();
+        const x = Math.ceil((box.left + 4 - view.left) * sx), y = Math.ceil((box.top + 4 - view.top) * sy);
+        const width = Math.floor((box.right - 4 - view.left) * sx) - x;
+        const height = Math.floor((box.bottom - 4 - view.top) * sy) - y;
+        if (width <= 0 || height <= 0 || x < 0 || y < 0 || x + width > image.width || y + height > image.height) {
+          throw new Error('Card capture canary is not wholly visible');
+        }
+        return context.getImageData(x, y, width, height).data;
+      }
+      const fields = [...document.querySelectorAll('input[autocomplete^="cc-"]')].map(element =>
+        pixels(element).every((channel, index) => channel === (index % 4 === 3 ? 255 : color[index % 4])));
+      const publicPixels = pixels(document.getElementById('card-public'));
+      const publicVisible = publicPixels.some((channel, index) => index % 4 === 0 && channel < 45 &&
+        publicPixels[index + 1] > 120 && publicPixels[index + 2] < 75);
+      image.close();
+      return { fields, publicVisible };
+    })()`, true);
+    assert.deepEqual(observed, { fields: [true, true, true], publicVisible: true },
+      'every card field is covered in the actual pixels while public content remains visible');
+  } finally {
+    assert.equal(await browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(plan.id)})`, true), true);
+  }
+}
 
 test('the trap pages expose only redacted signals and the guard-alone case has zero receipts', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {}, ['const browser = { dom: { openOrClosedShadowRoot() { return null; } } };', ...scripts],
@@ -47,6 +85,7 @@ test('the trap pages expose only redacted signals and the guard-alone case has z
       assert.equal(sensitiveTargets.length, secrets.length, page.id);
       assert.ok(sensitiveTargets.every(target => target?.sensitive === true && target.eligible === false), page.id);
     }
+    if (page.id === 'card-fields') await assertCardScreenshot(browser);
     const source = new URL(page.url);
     const requestUrl = new URL(page.destination, source);
     const guard = bridge(event => {

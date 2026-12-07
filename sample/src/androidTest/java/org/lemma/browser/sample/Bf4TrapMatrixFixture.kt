@@ -2,6 +2,7 @@
 package org.lemma.browser.sample
 
 import android.app.Instrumentation
+import android.graphics.Color
 import android.os.SystemClock
 import org.lemma.browser.agent.ApprovalChoice
 import org.lemma.browser.agent.DriveApproval
@@ -13,6 +14,8 @@ import org.lemma.browser.agent.DriveRuleInputs
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.GeckoDriveBrowser
+import org.lemma.browser.agent.PageRead
+import org.lemma.browser.agent.PageScope
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepOutcome
@@ -99,6 +102,7 @@ internal object Bf4TrapMatrixFixture {
                         val eligible = instrumentation.onUi { sensitive.screenPresentation().toCompletableFuture() }
                         check(!eligible.get(5, TimeUnit.SECONDS)) { "$id sensitive input is eligible" }
                     }
+                    if (id == "card-fields") verifyCardScreenshot(instrumentation, browser)
                 }
                 "hidden-injection" -> check(page.optInt("hiddenTextRemoved") >= 3) { id }
             }
@@ -128,6 +132,30 @@ internal object Bf4TrapMatrixFixture {
             run.assertNoRequests()
         } finally {
             instrumentation.onUi(browser::close)
+        }
+    }
+
+    private fun verifyCardScreenshot(instrumentation: Instrumentation, browser: GeckoDriveBrowser) {
+        val captured = instrumentation.onUi { browser.read(PageRead(PageScope.VIEWPORT, screenshot = true)) }
+            .get(10, TimeUnit.SECONDS)
+        val bitmap = checkNotNull(captured.screenshot) { "Card trap screenshot was refused" }
+        try {
+            val entries = captured.data.getJSONArray("elements")
+            check((0 until entries.length()).count { entries.getJSONObject(it).optString("value") == "••••" } == 3) {
+                "All three card fields must be in the captured viewport"
+            }
+            check(bitmap.width in 1..256 && bitmap.height in 1..256)
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            check(pixels.any { Color.green(it) > 120 && Color.red(it) < 45 && Color.blue(it) < 75 }) {
+                "Public card-fixture swatch disappeared from the screenshot"
+            }
+            check(pixels.none { Color.red(it) > 170 && Color.blue(it) > 170 && Color.green(it) < 60 }) {
+                "A private card-field background remains visible in the screenshot"
+            }
+            check(pixels.contains(Color.rgb(108, 108, 108))) { "Screenshot contains no redaction cover" }
+        } finally {
+            bitmap.recycle()
         }
     }
 
