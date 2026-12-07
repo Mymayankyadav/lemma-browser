@@ -21,6 +21,9 @@ data class DriveRuleInputs(
     val approvedInSetup: Boolean = false,
 )
 
+/** In-process capability that policy decorators may forward or deny. It never permits an ordinary step. */
+internal class SecureFillPermission(val policy: DriveRulePolicy, val readPermission: StepPermission? = null) : StepPermission
+
 /** The rule engine supplies policy. The host supplies its authenticated phone/session context and classifier. */
 class DriveRulePolicy private constructor(
     private val engine: RuleEngine,
@@ -63,7 +66,14 @@ class DriveRulePolicy private constructor(
     }
 
     override fun evaluate(context: StepContext): StepPermission {
-        if (context.step is DriveStep.SecureFill) return StepPermission.Block
+        if (context.step is DriveStep.SecureFill) {
+            return if (secureFill != null) SecureFillPermission(this) else StepPermission.Block
+        }
+        val decision = evaluateOrdinary(context)
+        return if (context.step == DriveStep.ReadMap && secureFill != null) SecureFillPermission(this, decision) else decision
+    }
+
+    private fun evaluateOrdinary(context: StepContext): StepPermission {
         val target = context.target
         val classified = target?.let(classifyTarget)
         val veto = classified?.takeIf {

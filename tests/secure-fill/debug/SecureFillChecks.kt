@@ -4,6 +4,7 @@ package org.lemma.browser.securefill
 import org.lemma.browser.agent.DriveAuditEvent
 import org.lemma.browser.agent.DriveBrowser
 import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DrivePolicy
 import org.lemma.browser.agent.DriveRuleInputs
 import org.lemma.browser.agent.DriveRulePolicy
 import org.lemma.browser.agent.DriveScheduler
@@ -14,10 +15,12 @@ import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.PreparedBrowserStep
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.StepPermission
 import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.TargetRect
+import org.lemma.browser.agent.driveLifecycleReason
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Origin
 import org.lemma.browser.rules.Preset
@@ -75,7 +78,7 @@ object SecureFillChecks {
         fun setWall(millis: Long) { offset = millis - startedAt - now }
     }
 
-    private class Fixture(installHost: Boolean = true, passkeyEnabled: Boolean = true) {
+    private class Fixture(installHost: Boolean = true, passkeyEnabled: Boolean = true, wrapPolicy: Boolean = false) {
         val clock = TestTime()
         var arrival = clock.millis()
         var smsOrigin = origin
@@ -103,6 +106,9 @@ object SecureFillChecks {
         var awaitingSms: CompletableFuture<ReceivedCode?>? = null
         var awaitingPassword: CompletableFuture<Boolean>? = null
         var nativeDeliveries = 0
+        var wrapperBlocked = false
+        var detectionEnabled = false
+        var promptOwnership: () -> Boolean = { false }
         val sheetChoice = CompletableFuture<FillChoice>()
         val signChoice = CompletableFuture<ByteArray?>()
         val sequence = mutableListOf<String>()
@@ -147,6 +153,8 @@ object SecureFillChecks {
             { promptHasFocus },
         )
         private val browser = object : DriveBrowser {
+            override fun enableSecureFill() { detectionEnabled = true }
+            override fun observeSecurePromptFocus(ownsFocus: () -> Boolean) { promptOwnership = ownsFocus }
             override fun isAvailable(): Boolean = available
             override fun tabs() = emptyList<org.lemma.browser.agent.DriveTab>()
             override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> {
@@ -192,9 +200,17 @@ object SecureFillChecks {
         private val policy = DriveRulePolicy(RuleEngine(defaults, passkeyEnabled = passkeyEnabled), { at, action ->
             onRuleEvaluation()
             policyActions += action
-            DriveRuleInputs(RuleRequest("owner", "phone", session, defaults.revision, at, action, preset))
+            DriveRuleInputs(RuleRequest("owner", "phone", session, defaults.revision, at, action, preset),
+                approvedInSetup = action == ActionClass.READ)
         }) { classificationCalls++; classified }
-        val runner = StepRunner(browser, if (installHost) policy.withSecureFill(host) else policy, {
+        private val configured = if (installHost) policy.withSecureFill(host) else policy
+        private val decorated = if (!wrapPolicy) configured else DrivePolicy { context ->
+            val decision = configured.evaluate(context)
+            if (wrapperBlocked || decision is StepPermission.YourTurn && decision.prompt == "Complete the payment yourself") {
+                StepPermission.Block
+            } else decision
+        }
+        val runner = StepRunner(browser, decorated, {
             check(it.step.action == "secure_fill")
             guardWasArmed = allowGuard
             sequence += "guard"
@@ -226,6 +242,7 @@ object SecureFillChecks {
         }
         fun run(kind: FillKind = FillKind.CODE): CompletableFuture<List<StepResult>> =
             runner.run(listOf(DriveStep.SecureFill(field, kind)))
+        fun canRead() = runner.canRead(StepContext(DriveStep.ReadMap, "t1", page))
         fun approve() {
             sheetChoice.complete(FillChoice.APPROVE)
             signChoice.complete(sign())
@@ -345,6 +362,53 @@ object SecureFillChecks {
             outcome(job, StepOutcome.DECLINED)
             check(changed.nativeDeliveries == 0 && "guard" !in changed.sequence)
         }
+    }
+
+    fun decoratedPolicyChecks() {
+        for (kind in FillKind.entries) {
+            val wrapped = Fixture(wrapPolicy = true)
+            check(!wrapped.detectionEnabled)
+            check(wrapped.canRead() && wrapped.detectionEnabled)
+            val filled = wrapped.run(kind)
+            wrapped.approve()
+            outcome(filled, StepOutcome.FILLED)
+            check(wrapped.nativeDeliveries == 1)
+        }
+        for (refused in listOf(Fixture(installHost = false, wrapPolicy = true),
+            Fixture(wrapPolicy = true).apply { wrapperBlocked = true })) {
+            refused.canRead()
+            check(!refused.detectionEnabled)
+            outcome(refused.run(), StepOutcome.YOUR_TURN)
+            check(refused.nativeDeliveries == 0 && "sheet" !in refused.sequence)
+        }
+        val changed = Fixture(wrapPolicy = true)
+        check(changed.canRead())
+        val pending = changed.run()
+        changed.sheetChoice.complete(FillChoice.APPROVE)
+        changed.wrapperBlocked = true
+        changed.signChoice.complete(changed.sign())
+        outcome(pending, StepOutcome.DECLINED)
+        check(changed.nativeDeliveries == 0)
+    }
+
+    fun paymentFocusRevocationChecks() {
+        for (installHost in listOf(false, true)) {
+            val idle = Fixture(installHost = installHost).apply { promptHasFocus = true }
+            for (reason in listOf(PauseReason.WINDOW_FOCUS, PauseReason.ACTIVITY_STOP)) {
+                var armedPaymentTap = true
+                val delivered = driveLifecycleReason(reason, idle.promptOwnership())
+                // This is the unchanged seat callback, before StepRunner sees the event.
+                if (delivered in setOf(PauseReason.LEFT, PauseReason.LOCKED, PauseReason.PICTURE_IN_PICTURE)) {
+                    armedPaymentTap = false
+                }
+                check(!armedPaymentTap && delivered == PauseReason.LEFT)
+            }
+        }
+        val prompting = Fixture().apply { awaitingSms = CompletableFuture(); promptHasFocus = true }
+        val pending = prompting.run()
+        check(driveLifecycleReason(PauseReason.ACTIVITY_STOP, prompting.promptOwnership()) == PauseReason.ACTIVITY_STOP)
+        prompting.runner.pause(driveLifecycleReason(PauseReason.LOCKED, prompting.promptOwnership()))
+        outcome(pending, StepOutcome.YOUR_TURN)
     }
 
     fun passwordAuthenticationChecks() {

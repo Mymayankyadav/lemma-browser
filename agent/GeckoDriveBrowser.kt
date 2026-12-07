@@ -145,16 +145,16 @@ class GeckoDriveBrowser(
             return settled
         }
 
-        private fun deliveryReceipt(): PageMapper.SecureDelivery? {
+        private fun deliveryReceipt(finalCodeDigit: Boolean = false): PageMapper.SecureDelivery? {
             if (!isAvailable() || !ownsEditor() || editor !== tab.session) return null
-            return tab.mapper.trackSecureDelivery(ticket, renderer)?.also { lastDelivery = it }
+            return tab.mapper.trackSecureDelivery(ticket, renderer, finalCodeDigit)?.also { lastDelivery = it }
         }
 
         override fun typeCode(digits: CodeDigits, input: SecureInput): CompletableFuture<Boolean> {
             fun budget() = if (ownsEditor() && editor === tab.session) input.remainingMillis() else 0L
             fun type(index: Int): CompletableFuture<Boolean> {
-                if (budget() <= 0) return done(false)
                 if (index == digits.size) return done(true)
+                if (budget() <= 0) return done(false)
                 val proof = NativeEditorProof(ticket, document)
                 val args = JSONObject().put("ticket", ticket).put("index", index).put("nonce", proof.nonce)
                 return tab.mapper.input("secure-prove", args).thenCompose { reply ->
@@ -166,7 +166,7 @@ class GeckoDriveBrowser(
                     if (remaining <= 0) return@thenCompose done(false)
                     val digit = digits.digitAt(index)
                     val commit = args.put("digit", digit).put("budgetMillis", remaining)
-                    val delivery = deliveryReceipt() ?: return@thenCompose done(false)
+                    val delivery = deliveryReceipt(finalCodeDigit = index + 1 == digits.size) ?: return@thenCompose done(false)
                     tab.mapper.input("secure-commit", commit, delivery).thenCompose { result ->
                         if (result.optBoolean("data")) type(index + 1) else done(false)
                     }
@@ -263,6 +263,7 @@ class GeckoDriveBrowser(
     )
 
     private val scheduler = AndroidDriveScheduler()
+    override fun observeSecurePromptFocus(ownsFocus: () -> Boolean) { view.securePromptOwnsFocus = ownsFocus }
     private val tabs = linkedMapOf<String, Tab>()
     private val profile = "lemma-drive-${UUID.randomUUID()}"
     private var tabSequence = 0

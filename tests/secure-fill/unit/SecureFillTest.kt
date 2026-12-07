@@ -5,6 +5,7 @@ import org.junit.Test
 import org.lemma.browser.securefill.SecureFillChecks
 import org.lemma.browser.securefill.SecureRendererTracker
 import org.lemma.browser.securefill.SecureRendererDeaths
+import org.lemma.browser.securefill.SecureCodeReceipt
 import org.junit.Assert.*
 
 class SecureFillTest {
@@ -19,6 +20,20 @@ class SecureFillTest {
     @Test fun secureFillPreservesPaymentAndOtherPrivilegedClassifications() = SecureFillChecks.fixedClassificationChecks()
     @Test fun verifiedPasswordAuthenticationMayCoverTheActivityButCannotBypassDepartureOrExpiry() =
         SecureFillChecks.passwordAuthenticationChecks()
+    @Test fun paymentPolicyDecoratorsPreserveOptInAndMayStillDenySecureFill() = SecureFillChecks.decoratedPolicyChecks()
+    @Test fun focusLossRevokesPaymentTapsBeforeTheLegacySeatCallback() = SecureFillChecks.paymentFocusRevocationChecks()
+    @Test fun onlyTheExactActiveFinalDigitReceiptCanSurviveALocationChange() {
+        val source = Any()
+        val other = Any()
+        val final = SecureCodeReceipt(source, finalDigit = true)
+        assertTrue(final.acknowledges(source, source, true, true))
+        assertFalse(final.acknowledges(other, source, true, true))
+        assertFalse(final.acknowledges(source, other, true, true))
+        assertFalse(final.acknowledges(null, source, true, true))
+        assertFalse(final.acknowledges(source, source, false, true))
+        assertFalse(final.acknowledges(source, source, true, "true"))
+        assertFalse(SecureCodeReceipt(source, finalDigit = false).acknowledges(source, source, true, true))
+    }
 
     @Test fun exactProcessReceiptRetiresTheOldDeliveryAfterNavigation() {
         val tracker = SecureRendererTracker()

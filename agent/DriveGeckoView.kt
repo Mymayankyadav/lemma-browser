@@ -50,6 +50,7 @@ class AndroidDriveScheduler : DriveScheduler {
 class DriveGeckoView(context: Context) : GeckoView(context) {
     internal var ownerAction: ((PauseReason) -> Unit)? = null
     internal var lifecycleAction: ((PauseReason) -> Unit)? = null
+    internal var securePromptOwnsFocus: (() -> Boolean)? = null
     private var keyboardMode = DriveMode.YOU_ARE_DRIVING
     private var handOffInput = false
 
@@ -278,13 +279,18 @@ class DriveLifecycle(
         activity.registerReceiver(lockObserver, IntentFilter(Intent.ACTION_SCREEN_OFF))
         activity.window.decorView.viewTreeObserver.addOnGlobalLayoutListener(keyboardObserver)
         view.ownerAction = pause
-        view.lifecycleAction = {
-            pause(when {
-                activity.isInPictureInPictureMode -> PauseReason.PICTURE_IN_PICTURE
-                !power.isInteractive || keyguard.isKeyguardLocked -> PauseReason.LOCKED
-                else -> it
-            })
+        view.lifecycleAction = ::pauseLifecycle
+    }
+
+    private fun pauseLifecycle(reason: PauseReason) {
+        val actual = when {
+            activity.isFinishing || activity.isDestroyed -> PauseReason.LEFT
+            activity.isInPictureInPictureMode -> PauseReason.PICTURE_IN_PICTURE
+            !power.isInteractive || keyguard.isKeyguardLocked -> PauseReason.LOCKED
+            else -> reason
         }
+        val trusted = runCatching { view.securePromptOwnsFocus?.invoke() == true }.getOrDefault(false)
+        pause(driveLifecycleReason(actual, trusted))
     }
 
     fun isAvailable(): Boolean = !closed && resumed && !activity.isFinishing && !activity.isDestroyed &&
@@ -303,7 +309,7 @@ class DriveLifecycle(
     override fun onActivityPaused(activity: Activity) {
         if (activity !== this.activity) return
         resumed = false
-        pause(if (activity.isInPictureInPictureMode) PauseReason.PICTURE_IN_PICTURE else PauseReason.WINDOW_FOCUS)
+        pauseLifecycle(PauseReason.WINDOW_FOCUS)
     }
 
     override fun onActivityDestroyed(activity: Activity) {
@@ -313,14 +319,7 @@ class DriveLifecycle(
     override fun onActivityStarted(activity: Activity) = Unit
     override fun onActivityStopped(activity: Activity) {
         if (activity !== this.activity) return
-        pause(when {
-            activity.isFinishing || activity.isDestroyed -> PauseReason.LEFT
-            activity.isInPictureInPictureMode -> PauseReason.PICTURE_IN_PICTURE
-            !power.isInteractive || keyguard.isKeyguardLocked -> PauseReason.LOCKED
-            // An Autofill provider's opaque authentication activity can cover Drive.
-            // Only the currently verified secure-fill prompt may retain authority.
-            else -> PauseReason.ACTIVITY_STOP
-        })
+        pauseLifecycle(PauseReason.ACTIVITY_STOP)
     }
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
@@ -331,6 +330,7 @@ class DriveLifecycle(
         pause(PauseReason.LEFT)
         view.ownerAction = null
         view.lifecycleAction = null
+        view.securePromptOwnsFocus = null
         activity.window.decorView.viewTreeObserver.removeOnGlobalLayoutListener(keyboardObserver)
         activity.unregisterReceiver(lockObserver)
         activity.application.unregisterActivityLifecycleCallbacks(this)

@@ -101,6 +101,7 @@ interface PreparedBrowserStep {
 /** Trusted in-process adapter. Tool calls supply only typed DriveStep values. */
 interface DriveBrowser {
     fun enableSecureFill() = Unit
+    fun observeSecurePromptFocus(ownsFocus: () -> Boolean) = Unit
     fun needsOwnerAfterSecureFill(): Boolean = false
     fun isAvailable(): Boolean
     /** The owner can use the page keyboard after a handoff, takeover or stop. */
@@ -185,6 +186,10 @@ interface DriveScheduler {
 
 enum class DriveMode { DRIVING, WAITING_FOR_YOU, YOUR_TURN, YOU_ARE_DRIVING, STOPPED }
 enum class PauseReason { TOUCH, KEY, KEYBOARD, LEFT, LOCKED, PICTURE_IN_PICTURE, TAKE_OVER, WINDOW_FOCUS, ACTIVITY_STOP }
+
+/** Preserve legacy departure callbacks unless this exact secure prompt owns the foreground. */
+internal fun driveLifecycleReason(reason: PauseReason, trustedPrompt: Boolean): PauseReason =
+    if (!trustedPrompt && reason in setOf(PauseReason.WINDOW_FOCUS, PauseReason.ACTIVITY_STOP)) PauseReason.LEFT else reason
 enum class ApprovalChoice { ALLOW_ONCE, ALLOW_FOR_SESSION, BLOCK }
 
 data class DriveApproval(

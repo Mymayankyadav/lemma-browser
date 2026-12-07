@@ -69,9 +69,13 @@ plugins.withId('com.android.library') {
 }
 
 // BF2 registers its original asset directory from :testing. Bundle the same inputs once.
-project(':testing').afterEvaluate {
+project(':testing').afterEvaluate { testing ->
     def assets = core.android.sourceSets.main.assets
     assets.setSrcDirs(assets.srcDirs - browserAssets)
+    // B24 compiles the shared runner in a filtered, Android-free source set.
+    def paymentKotlin = testing.sourceSets.getByName('paymentTest').kotlin
+    paymentKotlin.srcDirs(rootProject.file('secure-fill/src/main/kotlin'), rootProject.file('rules/src/main/kotlin'))
+    paymentKotlin.include('DriveRulePolicy.kt', 'SecureFill.kt', 'SecureFillRun.kt', 'org/lemma/browser/rules/*.kt')
 }
 
 project(':sample').afterEvaluate {

@@ -100,6 +100,16 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
     fun testCodeConsumedEarlyStopsTheRemainingInputAndClosesPublication() =
         consumedCode("/code-consumed-early", expectedFilled = false)
 
+    fun testTheFinalCodeInputMayChangeTheFragmentAfterDelivery() = withFixture("/final-fragment") { browser, _, field ->
+        val device = instrumentation
+        val (filled, settled) = device.ui { SecureFillGeckoFixture.typeSyntheticCodeSettled(browser, field) }
+            .toCompletableFuture().get(20, TimeUnit.SECONDS)
+        check(filled && settled)
+        check(codeConsumed.get(5, TimeUnit.SECONDS))
+        val mapped = device.ui { browser.read(PageRead(PageScope.PAGE)) }.get(5, TimeUnit.SECONDS).data
+        check(!mapped.toString().contains("5937"))
+    }
+
     private fun consumedCode(path: String, expectedFilled: Boolean) = withFixture(path) { browser, _, field ->
         val device = instrumentation
         val (filled, settled) = device.ui { SecureFillGeckoFixture.typeSyntheticCodeSettled(browser, field) }
@@ -251,6 +261,7 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
                             if (route.startsWith("/code-consumed-receipt?ok=")) {
                                 codeConsumed.complete(route == "/code-consumed-receipt?ok=true")
                             }
+                            if (route.startsWith("/code-complete?ok=")) codeConsumed.complete(route == "/code-complete?ok=true")
                             if (route == "/wait-for-password-change") invalidatePassword.await(8, TimeUnit.SECONDS)
                             if (route.startsWith("/password-delivered?ok=")) {
                                 passwordDelivered.complete(route == "/password-delivered?ok=true")

@@ -17,7 +17,7 @@ import java.util.concurrent.CompletionStage
 /** Runs on the Drive scheduler. Only this operation and the native editor can access code digits. */
 internal class SecureFillRun(
     private val host: SecureFill,
-    private val policy: DriveRulePolicy,
+    private val evaluateRule: (ByteArray) -> DriveRulePolicy.SecureRule?,
     private val prepared: PreparedSecureFill,
     private val guard: DriveGuard,
     private val scheduler: DriveScheduler,
@@ -42,7 +42,7 @@ internal class SecureFillRun(
     fun ownsPromptFocus(): Boolean = waitingForHost && runCatching(host.trustedPromptHasFocus).getOrDefault(false)
 
     fun start() = checked {
-        val rule = policy.secureRule(prepared.context, summary()) ?: return@checked end(StepOutcome.YOUR_TURN)
+        val rule = evaluateRule(summary()) ?: return@checked end(StepOutcome.YOUR_TURN)
         deadline(120_000)
         current {
             if (step.secret == FillKind.PASSWORD) show(rule.request)
@@ -109,7 +109,7 @@ internal class SecureFillRun(
             waitingForHost = false
             if (signature == null) return@receive end(StepOutcome.DECLINED)
             if (expired()) return@receive end(StepOutcome.EXPIRED)
-            val finalRule = policy.secureRule(prepared.context, frame)
+            val finalRule = evaluateRule(frame)
             if (finalRule?.request != request || signature.size !in 1..512 ||
                 !host.verifier.verifies(request.ownerId, request.phoneId, frame.copyOf(), signature.copyOf())
             ) return@receive end(StepOutcome.DECLINED)
@@ -198,7 +198,7 @@ internal class SecureFillRun(
     }
 
     private fun ruleStillMatches(request: RuleRequest, frame: ByteArray) =
-        policy.secureRule(prepared.context, frame)?.request == request
+        evaluateRule(frame)?.request == request
 
     private fun deadline(delay: Long) {
         timer?.close()

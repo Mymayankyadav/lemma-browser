@@ -447,7 +447,7 @@ test('a pending Android dataset cannot follow its field into a different documen
   }`);
   assert.equal(await isolated('acceptsFixtureDataset()'), false);
   assert.equal(await browser.evaluate("document.querySelector('#receiver').contentDocument.querySelector('#password').value"), '');
-  assert.equal(await op('password-filled', { ticket }), null);
+  assert.equal(await op('password-filled', { ticket }), false);
 });
 
 test('renderer retirement waits for an admitted password input to finish', async t => {

@@ -247,6 +247,15 @@ test('a composing or repurposed editor cannot receive the Gecko dataset', () => 
   }
 });
 
+test('a dataset whose field moved to a different document reports refusal and leaves it empty', () => {
+  const fixture = renderer();
+  const ticket = fixture.arm();
+  fixture.field.ownerDocument = { ...fixture.field.ownerDocument, location: new URL('https://other.invalid/') };
+  assert.equal(fixture.resolveDataset(), null);
+  assert.equal(fixture.send('password-filled', { ticket })(), false);
+  assert.equal(fixture.field.value, '');
+});
+
 test('trusted pagehide acknowledges a revoked ticket before disconnecting the original port', () => {
   const fixture = renderer();
   const ticket = fixture.arm();
@@ -309,6 +318,17 @@ test('consuming an early code digit prevents the remaining edits', () => {
   assert.equal(fillCode(fixture), 1);
   assert.equal(edits, 1);
   assert.equal(fixture.evaluate('lemmaFillFields.hasProof()'), false);
+});
+
+test('the final trusted code input can update the fragment before its completion reply', () => {
+  const fixture = renderer({ kind: 'code', pageInput(field) {
+    if (field.value.length === 4) field.ownerDocument.location.hash = 'verified';
+  } });
+  assert.equal(fillCode(fixture), 4);
+  assert.equal(fixture.field.value, '5937');
+  const completed = fixture.messages.at(-1);
+  assert.equal(completed.data, true);
+  assert.equal(completed.document, 'https://fixture.invalid/sign-in#verified');
 });
 
 test('a synthetic or mismatched input cannot acknowledge a code delivery', () => {

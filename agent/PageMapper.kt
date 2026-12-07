@@ -7,6 +7,7 @@ import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import org.lemma.browser.securefill.SecureCodeReceipt
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -65,8 +66,9 @@ class PageMapper(
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
     internal class SnapshotProof(val snapshot: String, val document: String, val epoch: Long, val mapper: Any)
     internal class ReadPublication(val snapshot: SnapshotProof, val sourceProof: DisplayOriginProof?)
-    internal class SecureDelivery(val source: WebExtension.Port, val ticket: Int) {
+    internal class SecureDelivery(val source: WebExtension.Port, val ticket: Int, finalCodeDigit: Boolean) {
         val settled = CompletableFuture<Unit>()
+        val completion = SecureCodeReceipt(source, finalCodeDigit)
         var connected = true
         var rendererWatch: AutoCloseable? = null
     }
@@ -177,9 +179,9 @@ class PageMapper(
         }
     }
 
-    internal fun trackSecureDelivery(ticket: Int, renderer: String): SecureDelivery? {
+    internal fun trackSecureDelivery(ticket: Int, renderer: String, finalCodeDigit: Boolean = false): SecureDelivery? {
         val source = port ?: return null
-        val delivery = SecureDelivery(source, ticket)
+        val delivery = SecureDelivery(source, ticket, finalCodeDigit)
         val watch = secureRenderers.watch(renderer) {
             delivery.connected = false
             if (port === source) invalidateDocument()
@@ -322,10 +324,12 @@ class PageMapper(
         }
         val id = reply.optInt("request", -1)
         val receipt = secureReceipts[id]
+        val completedCode = receipt != null && !receipt.requiresClear &&
+            receipt.delivery.completion.acknowledges(this.port, port, reply.opt("ok"), reply.opt("data"))
         if (receipt != null && receipt.delivery.source === port && reply.opt("ok") is Boolean) {
             secureReceipts.remove(id)
             // A reply from this edit's original port acknowledges completion even if the
-            // displayed URI has changed. It only settles the write, never authorizes a result.
+            // displayed URI has changed. Retirement alone never implies a filled result.
             if (!receipt.requiresClear || reply.opt("ok") == true && reply.opt("data") == true) {
                 settleSecureDelivery(receipt.delivery)
             }
@@ -345,7 +349,11 @@ class PageMapper(
         }
         val request = pending.remove(id) ?: return
         handler.removeCallbacks(request.timeout)
-        if (matchesDocument && reply.optBoolean("ok")) request.result.complete(reply)
+        if (completedCode) {
+            if (!matchesDocument) updateOrigin(null)
+            // Export only the exact final edit's Boolean receipt, never the changed URI.
+            request.result.complete(JSONObject().put("data", true))
+        } else if (matchesDocument && reply.optBoolean("ok")) request.result.complete(reply)
         else request.result.completeExceptionally(IllegalStateException("Page map request refused"))
     }
 

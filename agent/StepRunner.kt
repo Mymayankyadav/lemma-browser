@@ -64,6 +64,7 @@ class StepRunner(
 
     init {
         if (securePolicy != null) browser.enableSecureFill()
+        browser.observeSecurePromptFocus { active?.secureFill?.ownsPromptFocus() == true }
     }
 
     fun tabs(): List<DriveTab> = browser.tabs().map { it.copy(title = "") }
@@ -247,10 +248,6 @@ class StepRunner(
             return
         }
         val step = batch.step
-        if (step is DriveStep.SecureFill && securePolicy == null) {
-            finish(batch, StepOutcome.YOUR_TURN)
-            return
-        }
         timeout(batch)
         try {
             browser.prepare(step).deliver { prepared, error ->
@@ -258,9 +255,10 @@ class StepRunner(
                 if (!canRun(batch)) {
                     finishUnpreparedStep(batch, StepOutcome.PAUSED)
                 } else if (step is DriveStep.SecureFill) {
-                    if (error == null && prepared is PreparedSecureFill && prepared.context.step === step && securePolicy != null) {
+                    val configured = prepared?.context?.let(::securePolicyFor)
+                    if (error == null && prepared is PreparedSecureFill && prepared.context.step === step && configured != null) {
                         batch.prepared = prepared
-                        executeSecureFill(batch, prepared, securePolicy)
+                        executeSecureFill(batch, prepared, configured)
                     } else handOff(null, SENSITIVE_HANDOFF)
                 } else if (error != null || prepared == null || prepared.context.step !== step) {
                     finish(batch, StepOutcome.BLOCKED)
@@ -268,7 +266,7 @@ class StepRunner(
                     batch.prepared = prepared
                     when (val permission = permission(prepared.context)) {
                         StepPermission.Allow, is StepPermission.AllowRequest -> execute(batch, permission)
-                        StepPermission.Block -> finish(batch, StepOutcome.BLOCKED)
+                        StepPermission.Block, is SecureFillPermission -> finish(batch, StepOutcome.BLOCKED)
                         is StepPermission.Ask -> {
                             if (prepared.context.target?.formMethod != null || permission.awaitRequest ||
                                 permission.sessionKey in sessionApprovals
@@ -292,7 +290,9 @@ class StepRunner(
     private fun executeSecureFill(batch: Batch, prepared: PreparedSecureFill, securePolicy: DriveRulePolicy) {
         batch.deadline?.close()
         batch.deadline = null
-        val operation = SecureFillRun(checkNotNull(securePolicy.secureFill), securePolicy, prepared, guard, scheduler,
+        val operation = SecureFillRun(checkNotNull(securePolicy.secureFill), { frame ->
+            securePolicyFor(prepared.context)?.takeIf { it === securePolicy }?.secureRule(prepared.context, frame)
+        }, prepared, guard, scheduler,
             { canRun(batch) && batch.prepared === prepared }) result@{ outcome, evidence ->
             if (active !== batch || batch.prepared !== prepared) return@result
             batch.secureFill = null
@@ -333,10 +333,25 @@ class StepRunner(
             return SENSITIVE_HANDOFF
         }
         return try {
-            policy.evaluate(context)
+            when (val decision = policy.evaluate(context)) {
+                is SecureFillPermission -> {
+                    val read = decision.readPermission?.takeIf { context.step == DriveStep.ReadMap } ?: StepPermission.Block
+                    if (read == StepPermission.Allow || read is StepPermission.Ask && read.sessionKey in sessionApprovals) {
+                        browser.enableSecureFill()
+                    }
+                    read
+                }
+                else -> decision
+            }
         } catch (_: RuntimeException) {
             StepPermission.Block
         }
+    }
+
+    private fun securePolicyFor(context: StepContext): DriveRulePolicy? = try {
+        (policy.evaluate(context) as? SecureFillPermission)?.policy?.takeIf { it.secureFill != null }
+    } catch (_: RuntimeException) {
+        null
     }
 
     private fun askPrepared(batch: Batch, prepared: PreparedBrowserStep, offered: StepPermission.Ask) {

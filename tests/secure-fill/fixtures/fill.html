@@ -89,6 +89,10 @@
   explicit.addEventListener('input', event => {
     if (!event.isTrusted) return;
     document.querySelector('#receipt').textContent = 'Entered ' + explicit.value;
+    if (location.pathname === '/final-fragment' && explicit.value.length === 4) {
+      history.replaceState(null, '', '#verified');
+      void fetch('/code-complete?ok=' + (explicit.value === '5937'));
+    }
     if ((location.pathname === '/code-consumed' && explicit.value.length === 4) ||
         (location.pathname === '/code-consumed-early' && explicit.value.length === 1)) {
       const expected = location.pathname === '/code-consumed' ? '5937' : '5';
