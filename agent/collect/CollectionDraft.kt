@@ -31,14 +31,21 @@ internal class CollectionSelection(
         return entries.all { byRef[it.ref] == it }
     }
 
-    fun matchesItem(item: ItemSnapshot): Boolean {
+    fun matchesItem(item: ItemSnapshot, columns: List<CollectionColumn>): Boolean {
         if (id.substringBefore(':') != item.id.substringBefore(':')) return false
         val byRef = entries.associateBy(ItemElement::ref)
         if (byRef[item.element]?.role !in setOf("article", "listitem", "region")) return false
+        val identityRoles = buildSet {
+            if (columns.any { it.name in setOf("name", "title") }) add("heading")
+            if (columns.any { it.name in setOf("link", "url") }) add("link")
+        }
         return item.entries.all { entry ->
             val selected = byRef[entry.ref]
             if (selected != null) selected == entry
-            else entry.role !in setOf("heading", "link")
+            // An element read also includes ordinary content outside a viewport
+            // selection. Unknown identity fields cannot supply requested columns;
+            // unrelated headings or links do not change a visible selected value.
+            else entry.role !in identityRoles
         }
     }
 }

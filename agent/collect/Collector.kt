@@ -62,7 +62,7 @@ class Collector internal constructor(
                     }
                     if (document == null) document = page.documentUrl
                     check(document == page.documentUrl) { "The collection page changed" }
-                    check(source?.selection?.matchesItem(page) != false) { "The selected item changed" }
+                    check(source?.selection?.matchesItem(page, command.columns) != false) { "The selected item changed" }
                     capturedItems.add(page.copy(entries = page.entries.toList()))
                     rows.add(extract(page, command.columns, index + 1))
                     Unit

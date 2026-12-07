@@ -130,6 +130,7 @@ object CollectorCheck {
         check(runCatching { deniedAudit.collect(command).join() }.isFailure && unauditedDrafts == 0)
         revisionRegressions(command, items)
         selectionRegressions(command, items)
+        partiallyVisibleSelection(command, items.first())
         println("Collection fixture, six column types, 500-row cap and atomic draft handoff passed")
     }
 
@@ -223,6 +224,32 @@ object CollectorCheck {
         val newHeading = items[0].copy(entries = items[0].entries.map {
             if (it.role == "heading") it.copy(ref = "e99999", name = "New node for an unselected item") else it
         })
-        check(!selection.matchesItem(newHeading))
+        check(!selection.matchesItem(newHeading, command.columns))
+    }
+
+    private fun partiallyVisibleSelection(command: CollectCommand, item: ItemSnapshot) {
+        // The list-item root and requested price are on screen; its persistent heading and link are above it.
+        val visible = item.entries.filter { it.ref == item.element || it.name.startsWith("Price INR:") }
+        val selection = CollectionSelection(command.items.first().snapshotId, "viewport", null, visible)
+        val source = CollectionPage("unchanged-partial-row", selection)
+        var audits = 0
+        val drafts = mutableListOf<DraftCollection>()
+        val collector = Collector({ CompletableFuture.completedFuture(item) }, { true }, { audits++ }, {
+            drafts.add(it)
+            CompletableFuture.completedFuture(Unit)
+        }, { source }, { original, _ ->
+            check(checkNotNull(original.selection).matches(selection))
+            CompletableFuture.completedFuture(Unit)
+        })
+        val price = CollectCommand("Visible price", listOf(CollectionColumn("price_inr", ColumnType.MONEY_INR)),
+            listOf(command.items.first()))
+        check(collector.collect(price).join() == CollectionReceipt(1))
+        check(audits == 1 && drafts.single().untrusted && drafts.single().status == "draft")
+        check(drafts.single().rows == listOf(listOf(CollectionCell.Number(BigDecimal("1249.50")))))
+        val unseenName = CollectCommand("Unselected title", listOf(CollectionColumn("name", ColumnType.TEXT)), price.items)
+        check(runCatching { collector.collect(unseenName).join() }.isFailure)
+        val unseenLink = CollectCommand("Unselected link", listOf(CollectionColumn("url", ColumnType.URL)), price.items)
+        check(runCatching { collector.collect(unseenLink).join() }.isFailure)
+        check(audits == 1 && drafts.size == 1)
     }
 }

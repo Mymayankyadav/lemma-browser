@@ -7,7 +7,7 @@ PR #15 continues on `task/BF4-classifier-watch-collector`, based on merged `main
 | Member | Implementation and checks |
 | --- | --- |
 | [B16](B16.md) | Classification from redacted target/form/URL/site signals; guarded review checks before a batch and after applied steps; public native `ClassifiedGeckoDriveSeat`; 22 paired catalogue cases, 18 Kotlin host-rule replays, selected-tab audits, observation counters and an already-open WebSocket canary. New regressions cover ordinary order phrases, live unresolved links and a capped neutral full map. |
-| [B17](B17.md) | Four view operations, saved filters before first paint on YouTube/Amazon/Google, hidden-items chip and closed view-only schema. Native JSON transport preserves nulls and links. Explicit manifest private exclusion and current per-origin read/view permission checks. Hydration, recycled-card and reconnect regressions accompany twelve Chromium checks, eleven pure Node checks, a JVM access check and native fixtures. |
+| [B17](B17.md) | Four view operations, saved filters before first paint on YouTube/Amazon/Google, hidden-items chip and closed view-only schema. Native JSON transport preserves nulls and links. Explicit manifest private exclusion and current per-origin read/view permission checks. Hydration, recycled-card and reconnect regressions accompany fourteen Chromium checks, fourteen pure Node checks, a JVM access check and native fixtures. |
 | [B19](B19.md) | Typed extraction, at most 500 rows, original published-selection/native revision binding, row revalidation, audit before one untrusted draft handoff and receipt after app acknowledgment. Empty-heading, masked-root, mixed-search and pre-start recycled-content regressions accompany six column types, bounds, cancellation and native draft checks. |
 
 ## Current CI repair
@@ -16,9 +16,11 @@ PR-gate run `47769530286`, job `146462434323`, passed 21 Watch checks and failed
 
 The B16 audit reran the generated fixture server and catalogue checks and retained the exact integration boundaries below. The B19 audit identified an element-selection snapshot that could expire while two rows were captured and revalidated. Element selections now renew their already-admitted anchor through a current same-document map before comparing the complete original selection again. The native fixture exercises a two-row element-selected list; stale and recycled selections must still fail without publishing a draft.
 
+Fresh-review repairs preserve the original same-snapshot requirement for Select before renewing refs, distinguish complete organic Amazon products from sponsored or incomplete cards, and allow a visible selected price to be collected when an unrelated heading is outside the viewport. Each has a regression that failed before its repair and passed afterward. Requested unseen title/link fields and changed selections still refuse. The three native adapter/guard integration boundaries below remain outside BF4's production scope.
+
 ## Tests run for this CI repair
 
-- The browser-independent Node command covering CI gate/merge, B4 guard, network guard, lookup guard/profile boundaries, privacy, owned requests and Watch schema/transport passed all 121 tests.
+- The browser-independent Node command covering CI gate/merge, B4 guard, network guard, lookup guard/profile boundaries, privacy, owned requests and Watch schema/transport passed all 124 tests after the fresh-review repairs.
 - Cached Gradle 8.13, offline with strict dependency verification, passed `:rules:check :testing:compileAgentTestKotlin :testing:classifierSafetyTest :testing:watchAccessTest :testing:fixtureServerTest :testing:guardRuleTest` using Java 21 and in-process Kotlin compilation.
 - `CollectorCheck` passed with explicitly synthetic item maps. The real `pageMapCollector` factory also passed an eight-snapshot JVM replay: two ordered rows survive cache rotation, while changed or missing anchors refuse without another audit or sink handoff. The same replay failed on `79ce7ad` with an expired original anchor. This is unit evidence, not a browser-capture result.
 - Direct Java fixture-server checks, generated catalogue parsing and the 22 listener request replays passed, as detailed in B16. Watch's pure transport checks and JavaScript syntax checks passed, as detailed in B17.
