@@ -33,34 +33,36 @@ function parent() {
     otherEvent: id => observer?.observe({}, 'ipc:actor-destroyed', String(id)) };
 }
 
-test('the parent retires the original renderer after its public document has been replaced', () => {
+test('the parent identifies the original retiring renderer after its public document has been replaced', () => {
   const { registry, receipts, exit, otherEvent } = parent();
-  const old = registry.bind({ contentParentId: 41 });
-  const replacement = registry.bind({ contentParentId: 52 });
+  const old = registry.bind({ contentParentId: 41, osPid: 941 });
+  const replacement = registry.bind({ contentParentId: 52, osPid: 952 });
   assert.notEqual(old, replacement);
-  assert.equal(registry.bind({ contentParentId: 41 }), old);
+  assert.equal(registry.bind({ contentParentId: 41, osPid: 941 }), old);
   otherEvent(41);
   exit(99);
   assert.deepEqual(receipts, []);
   exit(52);
-  assert.deepEqual(receipts, [{ type: 'Lemma:SecureRendererExited', token: replacement }]);
+  assert.deepEqual(receipts, [{ type: 'Lemma:SecureRendererRetiring', token: replacement, pid: 952 }]);
   exit(41);
-  assert.deepEqual(receipts.at(-1), { type: 'Lemma:SecureRendererExited', token: old });
+  assert.deepEqual(receipts.at(-1), { type: 'Lemma:SecureRendererRetiring', token: old, pid: 941 });
   exit(41);
   assert.equal(receipts.length, 2);
-  assert.equal(registry.bind({ contentParentId: 41 }), null);
+  assert.equal(registry.bind({ contentParentId: 41, osPid: 941 }), null);
 });
 
 test('an already dead or unidentifiable process cannot mint a live fill capability', () => {
   const { registry, receipts, exit } = parent();
   exit(73);
   for (const contentParentId of [73, 0, -1, undefined, '73', Number.MAX_SAFE_INTEGER + 1]) {
-    assert.equal(registry.bind({ contentParentId }), null);
+    assert.equal(registry.bind({ contentParentId, osPid: 973 }), null);
   }
-  registry.bind({ contentParentId: 81 });
+  for (const osPid of [0, -1, undefined, '981', 0x80000000]) assert.equal(registry.bind({ contentParentId: 81, osPid }), null);
+  registry.bind({ contentParentId: 81, osPid: 981 });
+  assert.equal(registry.bind({ contentParentId: 81, osPid: 982 }), null);
   registry.close();
   registry.close();
   exit(81);
   assert.deepEqual(receipts, []);
-  assert.equal(registry.bind({ contentParentId: 82 }), null);
+  assert.equal(registry.bind({ contentParentId: 82, osPid: 982 }), null);
 });

@@ -14,19 +14,22 @@ export function createSecureRendererRegistry() {
     observe(_subject, topic, childId) {
       if (closed || topic !== EXIT || !/^[1-9][0-9]*$/.test(childId)) return;
       exited.add(childId);
-      const token = tokens.get(childId);
+      const renderer = tokens.get(childId);
       tokens.delete(childId);
-      if (token) EventDispatcher.byName('lemma.secure_fill').sendRequest({ type: 'Lemma:SecureRendererExited', token });
+      if (renderer) EventDispatcher.byName('lemma.secure_fill').sendRequest({ type: 'Lemma:SecureRendererRetiring', ...renderer });
     },
   };
   Services.obs.addObserver(observer, EXIT);
   return {
     bind(window) {
       const id = window.contentParentId;
-      if (closed || !Number.isSafeInteger(id) || id <= 0 || exited.has(String(id))) return null;
+      const pid = window.osPid;
+      if (closed || !Number.isSafeInteger(id) || id <= 0 || !Number.isInteger(pid) || pid <= 0 ||
+          pid > 0x7fffffff || exited.has(String(id))) return null;
       const childId = String(id);
-      if (!tokens.has(childId)) tokens.set(childId, Services.uuid.generateUUID().toString().slice(1, -1));
-      return tokens.get(childId);
+      if (!tokens.has(childId)) tokens.set(childId, { token: Services.uuid.generateUUID().toString().slice(1, -1), pid });
+      const renderer = tokens.get(childId);
+      return renderer.pid === pid ? renderer.token : null;
     },
     close() {
       if (closed) return;
