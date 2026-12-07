@@ -86,7 +86,7 @@ class DriveClassifier(
         if (target?.requestMethod == "DELETE" || deleteRoute.containsMatchIn(destinationPath) ||
             control && delete.containsMatchIn(name) && !cart.matches(name)
         ) return ClassifiedAction.DELETE
-        if (target?.isNativeCheckable() == true && destination == null) return ClassifiedAction.EDIT
+        if (target?.editsFieldOnClick() == true && destination == null) return ClassifiedAction.EDIT
         if (isCartEndpoint(destination) || control && cart.containsMatchIn(name)) return ClassifiedAction.CART
         if (control && destination == null && cartPage.containsMatchIn(pagePath)) return ClassifiedAction.CART
         return when {
@@ -172,7 +172,8 @@ class DriveClassifier(
     }
 }
 
-internal fun StepTarget.isNativeCheckable(): Boolean = type == "checkbox" || type == "radio"
+internal fun StepTarget.editsFieldOnClick(): Boolean =
+    type == "checkbox" || type == "radio" || type == "range" || type == "reset"
 
 private fun URI.isWebUri(): Boolean = scheme?.lowercase(Locale.ROOT) in setOf("https", "http") &&
     host != null && rawUserInfo == null && port <= 65535
