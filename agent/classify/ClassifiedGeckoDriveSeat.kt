@@ -81,7 +81,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
     private lateinit var runner: ClassifiedStepRunner
     private val lifecycle = DriveLifecycle(activity, gecko) { if (::runner.isInitialized) runner.pause(it) }
     private val browser = GeckoDriveBrowser(gecko, runtime, extension, lifecycle::isAvailable, allowsUri,
-        receiveDownload, onTabSession, allowOwnedPopups = true)
+        receiveDownload, allowOwnedPopups = true, onTabSession = onTabSession)
     private val reader = GuardedPageReader(browser, guard, scheduler)
     private val keepScreenOn = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
     private val keptScreenOn = activity.window.attributes.flags and keepScreenOn != 0

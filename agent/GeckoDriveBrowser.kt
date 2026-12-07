@@ -40,9 +40,19 @@ class GeckoDriveBrowser(
     private val foreground: () -> Boolean,
     private val allowsUri: (URI) -> Boolean,
     private val receiveDownload: (WebResponse) -> Boolean,
+    private val allowOwnedPopups: Boolean,
     private val onTabSession: (String, GeckoSession) -> Unit = { _, _ -> },
-    private val allowOwnedPopups: Boolean = false,
 ) : DriveBrowser, AutoCloseable {
+    constructor(
+        view: DriveGeckoView,
+        runtime: GeckoRuntime,
+        extension: WebExtension,
+        foreground: () -> Boolean,
+        allowsUri: (URI) -> Boolean,
+        receiveDownload: (WebResponse) -> Boolean,
+        onTabSession: (String, GeckoSession) -> Unit = { _, _ -> },
+    ) : this(view, runtime, extension, foreground, allowsUri, receiveDownload, false, onTabSession)
+
     private inner class Tab(
         val id: String, val chat: Boolean, val session: GeckoSession, val mapper: PageMapper, val opener: Tab?,
     ) {
