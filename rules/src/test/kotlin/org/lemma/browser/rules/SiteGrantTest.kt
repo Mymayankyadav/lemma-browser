@@ -282,7 +282,8 @@ internal object SiteGrantTest {
             check(engine.evaluate(request, grants = listOf(sign(session.copy(origin = request.origin)))) == Decision.SESSION_ONLY)
         }
 
-        val overlap = RuleEngine(RuleDefaults.parse(yaml + "  - reference.fixture.invalid\n"))
+        val overlappingYaml = yaml.replaceFirst("neverAsk:\n", "neverAsk:\n  - reference.fixture.invalid\n")
+        val overlap = RuleEngine(RuleDefaults.parse(overlappingYaml))
         val installed = fixture.copy(origin = origin("https://reference.fixture.invalid"))
         check(!overlap.requestable(installed.origin))
         check(overlap.evaluate(installed) == Decision.SESSION_ONLY)
@@ -294,7 +295,7 @@ internal object SiteGrantTest {
         val gateway = origin("https://gateway.fixture.invalid")
         val hosted = origin("https://checkout.gateway.fixture.invalid:8443")
         val otherHosted = origin("https://other.gateway.fixture.invalid")
-        val legacyYaml = yaml.substringBefore("neverAsk:\n").replaceFirst("version: 3", "version: 2")
+        val legacyYaml = yaml.withoutNeverAskSection().replaceFirst("version: 3", "version: 2")
         val installedYaml = legacyYaml + "  ${gateway.value}: transaction\n  ${hosted.value}: transaction\n"
         val neverAskYaml = "neverAsk:\n  - gateway.fixture.invalid\n"
         val legacy = RuleEngine(RuleDefaults.parse(installedYaml), authority, at(NOW), passkeyEnabled = true)
@@ -349,8 +350,9 @@ internal object SiteGrantTest {
     }
 
     private fun defaultsVersionsAndBounds() {
-        val namesSection = yaml.substringBefore("neverAsk:\n") + "neverAsk:\n"
-        val v2 = yaml.substringBefore("neverAsk:\n").replaceFirst("version: 3", "version: 2")
+        val withoutNeverAsk = yaml.withoutNeverAskSection()
+        val namesSection = withoutNeverAsk + "neverAsk:\n"
+        val v2 = withoutNeverAsk.replaceFirst("version: 3", "version: 2")
         val denied = origin("https://never-ask.fixture.invalid")
         for (legacy in listOf(resource("site-rules-v1.fixture.yaml").readText(), v2)) {
             val legacyEngine = RuleEngine(RuleDefaults.parse(legacy))
@@ -360,8 +362,8 @@ internal object SiteGrantTest {
         }
         check(!RuleEngine(RuleDefaults.parse(namesSection + "  - never-ask.fixture.invalid\n")).requestable(denied))
         for (invalid in listOf(
-            yaml.substringBefore("neverAsk:\n"), namesSection,
-            yaml + "  - never-ask.fixture.invalid\n",
+            withoutNeverAsk, namesSection,
+            namesSection + "  - never-ask.fixture.invalid\n  - never-ask.fixture.invalid\n",
             yaml + "neverAsk:\n  - another.fixture.invalid\n",
             namesSection + "   - never-ask.fixture.invalid\n",
             namesSection + "  - ${"a".repeat(64)}.invalid\n",
