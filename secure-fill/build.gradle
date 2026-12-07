@@ -61,7 +61,8 @@ def pageMapTask = tasks.register('secureFillPageMapAssets', SecureFillPageMapAss
 }
 
 plugins.withId('com.android.library') {
-    android.sourceSets.main.java.srcDir(rootProject.file('secure-fill/src/main/kotlin'))
+    android.sourceSets.main.java.srcDirs(rootProject.file('secure-fill/src/main/kotlin'),
+        rootProject.file('secure-fill/src/main/java'))
     android.sourceSets.debug.java.srcDir(rootProject.file('tests/secure-fill/debug'))
     androidComponents.onVariants(androidComponents.selector().all(), { variant ->
         variant.sources.assets.addGeneratedSourceDirectory(pageMapTask) { it.outputDirectory }

@@ -7,7 +7,6 @@
   const originalRetire = lemmaPageInput.retire;
   let sequence = 0x40000000;
   let active;
-  let draining = false;
 
   map.read = options => {
     if (!lemmaFillFields.hasProof()) throw new Error('secure-field-redaction-unavailable');
@@ -56,7 +55,7 @@
         lemmaFillFields.words(node), field.label, formDetails, rect,
       ]) });
     }
-    return { item, fields, owner, view };
+    return { item, fields, owner };
   }
 
   function live(attempt) {
@@ -79,14 +78,7 @@
     const attempt = active;
     active = null;
     attempt.stopWatching?.();
-    if (attempt.passwordCommit && !attempt.passwordAccepted) {
-      // A dataset already forwarded to Gecko may still be resolving.
-      draining = true;
-      setTimeout(() => {
-        attempt.disarm?.();
-        draining = false;
-      }, 2_500);
-    } else attempt.disarm?.();
+    attempt.disarm?.();
   }
 
   function focused(attempt, index) {
@@ -99,9 +91,25 @@
     return Object.getOwnPropertyDescriptor(globalThis, 'lemmaNativeEditor')?.value;
   }
 
+  function nativeAutofill() {
+    return Object.getOwnPropertyDescriptor(globalThis, 'lemmaNativeAutofill')?.value;
+  }
+
   function route(attempt, node) {
     const elements = [...attempt.item.frames, node];
     return [elements, elements.map(pagePrivacy.ownerDocument)];
+  }
+
+  function proofTime() {
+    return { elapsed: performance.now(), wall: Date.now() };
+  }
+
+  // Kotlin measures the remaining authorization after receipt of the earlier proof.
+  // Measuring from proof issuance covers a late delivery to Gecko as well.
+  function withinBudget(proof, remaining) {
+    const budget = Math.min(remaining, 1_500);
+    return proof && Number.isSafeInteger(remaining) && budget > 0 &&
+      performance.now() - proof.elapsed < budget && Date.now() - proof.wall < budget;
   }
 
   function proveDigit(attempt, options) {
@@ -114,7 +122,7 @@
     if (!focused(attempt, box) || !live(attempt) || field.node.value.length !== field.count) return null;
     if (field.node.selectionStart !== null) field.node.setSelectionRange(field.count, field.count);
     if (nativeEditor()?.(...route(attempt, field.node), nonce) !== nonce) return null;
-    attempt.proof = { nonce, index, box, expires: performance.now() + 1_500 };
+    attempt.proof = { nonce, index, box, time: proofTime() };
     return { ticket: attempt.ticket, nonce };
   }
 
@@ -125,7 +133,7 @@
         !Number.isInteger(options.digit) || options.digit < 0 || options.digit > 9 || !lemmaFillFields.hasProof()) return false;
     const field = attempt.fields[proof.box];
     const node = field.node;
-    const eligible = () => active === attempt && !attempt.revoked && performance.now() < proof.expires &&
+    const eligible = () => active === attempt && !attempt.revoked && withinBudget(proof.time, options.budgetMillis) &&
       focused(attempt, proof.box) && Boolean(live(attempt)) && node.value.length === field.count &&
       (node.selectionStart === null || node.selectionStart === field.count && node.selectionEnd === field.count);
     if (!eligible()) return false;
@@ -170,10 +178,42 @@
     tick();
   }
 
+  function commitPassword(attempt, field, budgetMillis) {
+    const proof = attempt.passwordProof;
+    attempt.passwordProof = null;
+    const eligible = () => active === attempt && !attempt.revoked && withinBudget(proof, budgetMillis) &&
+      focused(attempt, 0) && Boolean(live(attempt));
+    if (!document.lemmaSecureAutofill || attempt.passwordCommit || !eligible() || field.node.value.length) return false;
+
+    const binding = route(attempt, field.node);
+    const identity = nativeAutofill()?.(...binding, () => {
+      if (!attempt.passwordCommit || !eligible() || field.node.value.length || !lemmaFillFields.hasProof()) return false;
+      lemmaFillFields.startWrite(field.node);
+      attempt.passwordStarted = true;
+      return true;
+    });
+    if (!identity || identity !== attempt.passwordIdentity) return false;
+    attempt.passwordCommit = true;
+    attempt.disarm = document.lemmaSecureAutofill.arm((event, path, owner) => {
+      if (!path.includes(field.node)) return true;
+      if (attempt.passwordAccepted) return false;
+      const allowed = attempt.passwordStarted && owner === attempt.owner && eligible();
+      if (event.type === 'input') {
+        if (!allowed) field.node.value = '';
+        else {
+          lemmaFillFields.finishWrite(field.node);
+          attempt.passwordAccepted = true;
+        }
+      }
+      return allowed;
+    });
+    return true;
+  }
+
   function handle(operation, options, notify) {
     if (operation === 'input-secure-prepare') {
       release();
-      if (draining || typeof nativeEditor() !== 'function' || !lemmaFillFields.hasProof()) return null;
+      if (typeof nativeEditor() !== 'function' || !lemmaFillFields.hasProof()) return null;
       lemmaFillFields.enableDetection();
       const proof = inspect(options.ref, options.snapshot, options.kind);
       if (!proof) return null;
@@ -208,37 +248,24 @@
       if (operation === 'input-secure-password') {
         field.node.focus({ preventScroll: true });
         if (!focused(attempt, 0) || !live(attempt)) return null;
-        return { rect: field.rect, view: attempt.view };
+        attempt.passwordIdentity = nativeAutofill()?.(...route(attempt, field.node));
+        return attempt.passwordIdentity ?? null;
       }
       if (operation === 'input-secure-password-dispatch') {
-        if (!focused(attempt, 0) || attempt.passwordDispatched) return false;
+        if (!attempt.passwordIdentity || !focused(attempt, 0) || attempt.passwordDispatched) return false;
         attempt.passwordDispatched = true;
         watchPassword(attempt, notify);
         return true;
       }
-      if (operation === 'input-secure-password-commit') {
-        if (!document.lemmaSecureAutofill || !attempt.passwordDispatched || attempt.passwordCommit ||
-            !focused(attempt, 0) || field.node.value.length
-        ) return false;
+      if (operation === 'input-secure-password-prove') {
+        if (!attempt.passwordDispatched || attempt.passwordProof || attempt.passwordCommit ||
+            !focused(attempt, 0) || field.node.value.length) return false;
         const nonce = crypto.randomUUID();
         if (nativeEditor()?.(...route(attempt, field.node), nonce) !== nonce) return false;
-        attempt.passwordCommit = true;
-        lemmaFillFields.startWrite(field.node);
-        attempt.disarm = document.lemmaSecureAutofill.arm((event, path, owner) => {
-          if (owner !== attempt.owner || !path.includes(field.node)) return true;
-          if (attempt.passwordAccepted) return false;
-          const allowed = active === attempt && !attempt.revoked && focused(attempt, 0) && Boolean(live(attempt));
-          if (event.type === 'input') {
-            if (!allowed) field.node.value = '';
-            else {
-              lemmaFillFields.finishWrite(field.node);
-              attempt.passwordAccepted = true;
-            }
-          }
-          return allowed;
-        });
+        attempt.passwordProof = proofTime();
         return true;
       }
+      if (operation === 'input-secure-password-commit') return commitPassword(attempt, field, options.budgetMillis);
       if (operation === 'input-secure-password-filled') return attempt.passwordAccepted === true && lemmaFillFields.hasProof();
     }
     return null;

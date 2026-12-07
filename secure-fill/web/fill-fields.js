@@ -4,6 +4,7 @@
 const lemmaFillFields = (() => {
   const sensitive = pagePrivacy.sensitive;
   const protectedFields = new Map();
+  const echoSources = new Map();
   let detectionEnabled = false;
   let revision = 0;
   const codeLabel = /(?:\botp\b|\bcode\b|\bone[\s-]*time\b|ओ\s*टी\s*पी|कोड|एक[\s-]*बार)/iu;
@@ -114,14 +115,19 @@ const lemmaFillFields = (() => {
     return proof;
   }
 
+  function inDocument(node) {
+    if (!node.isConnected) return false;
+    for (let owner = pagePrivacy.ownerDocument(node); owner !== document;) {
+      const frame = owner.defaultView?.frameElement;
+      if (!frame?.isConnected || frame.contentDocument !== owner) return false;
+      owner = pagePrivacy.ownerDocument(frame);
+    }
+    return true;
+  }
+
   function hasProof() {
     for (const [node, { proof }] of protectedFields) {
-      if (!node.isConnected || proof === null || fingerprint(node.value) !== proof) return false;
-      for (let owner = pagePrivacy.ownerDocument(node); owner !== document;) {
-        const frame = owner.defaultView?.frameElement;
-        if (!frame?.isConnected || frame.contentDocument !== owner) return false;
-        owner = pagePrivacy.ownerDocument(frame);
-      }
+      if (!inDocument(node) || proof === null || fingerprint(node.value) !== proof) return false;
     }
     return true;
   }
@@ -138,13 +144,38 @@ const lemmaFillFields = (() => {
     for (const group of groups) {
       values.add(group.filter(node => protectedFields.has(node)).map(pagePrivacy.secretValue).join(''));
     }
-    return { values, revision };
+    const approved = [...values];
+    for (const [node, proofs] of echoSources) {
+      if (!inDocument(node) || proofs.has(null)) return null;
+      const current = new Set();
+      for (const value of pagePrivacy.secretValues(node)) {
+        const proof = fingerprint(value);
+        if (proofs.has(proof)) {
+          current.add(proof);
+          values.add(value);
+        }
+      }
+      if (current.size !== proofs.size) return null;
+    }
+    return { approved, values, revision };
+  }
+
+  function isTransientSecret(node, value, state) {
+    if (state.values.has(value)) return true;
+    if (!state.approved.length || !pagePrivacy.containsCredential(value, state.approved)) return false;
+    state.values.add(value);
+    const proofs = echoSources.get(node) ?? new Set();
+    const proof = fingerprint(value);
+    if (!proofs.has(proof)) state.revision = ++revision;
+    proofs.add(proof);
+    echoSources.set(node, proofs);
+    return true;
   }
 
   pagePrivacy.sensitive = node => sensitive(node) || protectedFields.has(node) || detectionEnabled && Boolean(find(node));
 
   return {
-    find, words, hasProof, redactionState,
+    find, words, hasProof, redactionState, isTransientSecret,
     enableDetection() { detectionEnabled = true; },
     startWrite(node, group) {
       const previous = protectedFields.get(node)?.proof ?? null;

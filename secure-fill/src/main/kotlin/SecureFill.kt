@@ -124,11 +124,11 @@ internal interface PreparedSecureFill : PreparedBrowserStep {
     val targetBinding: String
     val boxes: Int
     fun isCurrent(): CompletionStage<Boolean>
-    fun typeCode(digits: CodeDigits, stillAuthorized: () -> Boolean): CompletionStage<Boolean>
+    fun typeCode(digits: CodeDigits, authorizedForMillis: () -> Long): CompletionStage<Boolean>
     fun fillPassword(
         origin: Origin,
         fill: PasswordFill,
-        stillAuthorized: () -> Boolean,
+        authorizedForMillis: () -> Long,
         finished: CompletionStage<Unit>,
     ): CompletionStage<Boolean>
 }

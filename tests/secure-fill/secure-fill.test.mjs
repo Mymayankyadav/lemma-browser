@@ -22,6 +22,8 @@ const scripts = await Promise.all([
 
 const html = await readFile(new URL('./fixtures/fill.html', import.meta.url), 'utf8');
 const shadowSupport = 'Object.defineProperty(Element.prototype,"openOrClosedShadowRoot",{get(){return this.shadowRoot;}});';
+const autofillActor = (await readFile(new URL('native-autofill.sys.mjs', secure), 'utf8'))
+  .replaceAll('export function ', 'function ');
 
 // Chromium fixtures exercise the secure proof protocol with its own native edit.
 // The Android device suite exercises the Gecko system-group implementation.
@@ -41,8 +43,28 @@ const chromiumEditor = `
   } });
 `;
 
+const chromiumAutofill = `
+  const Cu = {
+    unwaiveXrays(value) { return value; },
+    exportFunction(fn, sandbox, { defineAs }) { Object.defineProperty(sandbox, defineAs, { value: fn }); },
+  };
+  const fixtureActor = { _autofillInfos: new WeakMap(), _autofillElements: new Map() };
+  const fixtureUUID = 'a1111111-b222-4333-a444-b55555555555';
+  Object.defineProperty(window, 'windowGlobalChild', { value: { getActor() { return fixtureActor; } } });
+  window.addEventListener('focusin', event => {
+    const field = event.target;
+    if (field.type !== 'password' || fixtureActor._autofillInfos.has(field)) return;
+    fixtureActor._autofillInfos.set(field, { uuid: fixtureUUID });
+    const reference = new WeakRef(field);
+    fixtureActor._autofillElements.set(fixtureUUID, { get() { return reference.deref(); } });
+  }, true);
+  ${autofillActor}
+  installSecureAutofill(globalThis, document);
+  function acceptsFixtureDataset() { return Boolean(fixtureActor._autofillElements.get(fixtureUUID)?.get()); }
+`;
+
 async function fixture(t, pages = { '/': html }) {
-  const browser = await fixtureBrowser(t, pages, [shadowSupport, chromiumEditor, ...scripts]);
+  const browser = await fixtureBrowser(t, pages, [shadowSupport, chromiumEditor, chromiumAutofill, ...scripts]);
   await browser.load('/');
   const isolated = expression => browser.evaluate(expression, true);
   function read(scope = 'page', enabled = true) {
@@ -56,6 +78,7 @@ async function fixture(t, pages = { '/': html }) {
     })()`);
   }
   async function op(name, options) {
+    if (name.endsWith('commit')) options = { budgetMillis: 1_200, ...options };
     return isolated(`lemmaPageInput.handle('input-secure-${name}',${JSON.stringify(options)})`);
   }
   async function prove(ticket, index) {
@@ -205,6 +228,22 @@ test('the native edit refuses a field changed before the synchronous edit', asyn
   assert.equal(await browser.evaluate("document.querySelector('#explicit').value"), '');
 });
 
+test('the final native digit cannot apply after its authorization deadline', async t => {
+  const { browser, isolated, op, prove, ref } = await fixture(t);
+  const { ticket } = await op('prepare', await ref('#explicit'));
+  assert.equal(await op('start', { ticket, count: 4 }), true);
+  const proof = await prove(ticket, 0);
+  assert.ok(proof);
+  await isolated(`beforeFixtureEdit = () => {
+    globalThis.fixtureEditRan = true;
+    const afterDeadline = performance.now() + 1_000;
+    Object.defineProperty(performance, 'now', { value: () => afterDeadline });
+  }`);
+  assert.equal(await op('commit', { ...proof, digit: 5, budgetMillis: 900 }), false);
+  assert.equal(await isolated('fixtureEditRan'), true);
+  assert.equal(await browser.evaluate("document.querySelector('#explicit').value"), '');
+});
+
 test('a revoked ticket after a same-document change leaves the owner keyboard available', async t => {
   const { browser, op, prove, ref, read } = await fixture(t, { '/': html, '/fragment-change': html });
   await browser.load('/fragment-change');
@@ -256,19 +295,21 @@ test('an in-flight digit invalidates previously screened reads and held requests
 test('approved values are used for redaction without surviving in credential history', async t => {
   const { browser, isolated, read, fillCode } = await fixture(t);
   await fillCode('#explicit', '5937');
-  assert.doesNotMatch(JSON.stringify(await read()), /5937/);
-  assert.ok((await isolated('lemmaPageMap.redactionSecrets()')).includes('5937'));
-  await browser.evaluate("document.querySelector('#explicit').value = ''");
+  await browser.evaluate("document.querySelector('#password').value = 'SyntheticMirror5937Tail'");
+  assert.doesNotMatch(JSON.stringify(await read()), /5937|SyntheticMirror/);
+  const live = await isolated('lemmaPageMap.redactionSecrets()');
+  assert.ok(live.includes('5937') && live.includes('SyntheticMirror5937Tail'));
+  await browser.evaluate("document.querySelector('#explicit').value = ''; document.querySelector('#password').value = ''");
   assert.equal(await isolated('lemmaPageMap.redactionSecrets()'), null);
   // Inspect only the existing history after withdrawing the document's transient values in this test.
   const retained = await isolated(`(() => {
     const liveState = lemmaFillFields.redactionState;
-    lemmaFillFields.redactionState = () => ({ values: new Set(), revision: 0 });
+    lemmaFillFields.redactionState = () => ({ approved: [], values: new Set(), revision: 0 });
     try { return lemmaPageMap.redactionSecrets(); }
     finally { lemmaFillFields.redactionState = liveState; }
   })()`);
   assert.ok(retained);
-  assert.ok(!retained.includes('5937'));
+  assert.ok(retained.every(secret => !secret.includes('5937')));
 });
 
 test('an opted-in capture still requires the credential state of its read snapshot', async t => {
@@ -331,13 +372,15 @@ test('the password callback needs a second live proof after the manager opens', 
   assert.ok(await op('password', { ticket }));
   assert.equal(await op('password-dispatch', { ticket }), true);
   await browser.evaluate("document.querySelector('#password').name = 'new-field'");
-  assert.equal(await op('password-commit', { ticket }), null);
+  assert.equal(await op('password-prove', { ticket }), null);
   assert.equal(await op('clear', { ticket }), true);
 
   const next = await op('prepare', await ref('#password'));
   assert.ok(await op('password', next));
   assert.equal(await op('password-dispatch', next), true);
+  assert.equal(await op('password-prove', next), true);
   assert.equal(await op('password-commit', next), true);
+  assert.equal(await isolated('acceptsFixtureDataset()'), true);
   await browser.command('Input.insertText', { text: 'SyntheticFixturePassword' });
   assert.equal(await op('password-filled', next), true);
   assert.equal(await op('clear', next), true);
@@ -347,20 +390,19 @@ test('the password callback needs a second live proof after the manager opens', 
   await assert.rejects(read(), /secure-field-redaction-unavailable/);
 });
 
-test('a password target invalidated at native input time receives no visible data', async t => {
-  const { browser, op, ref, read } = await fixture(t);
+test('a pending Android dataset cannot follow its field into a different document', async t => {
+  const { browser, isolated, op, ref } = await fixture(t, { '/': html + '<iframe id="receiver"></iframe>' });
   const { ticket } = await op('prepare', await ref('#password'));
   assert.ok(await op('password', { ticket }));
   assert.equal(await op('password-dispatch', { ticket }), true);
+  assert.equal(await op('password-prove', { ticket }), true);
   assert.equal(await op('password-commit', { ticket }), true);
   await browser.evaluate(`{
     const password = document.querySelector('#password');
-    window.observedPassword = false;
-    password.addEventListener('beforeinput', () => { window.observedPassword = true; });
-    password.name = 'changed-after-native-commit';
+    document.querySelector('#receiver').contentDocument.body.append(password);
+    password.focus();
   }`);
-  await browser.command('Input.insertText', { text: 'SyntheticLatePassword' });
-  assert.equal(await browser.evaluate("window.observedPassword || document.querySelector('#password').value !== ''"), false);
+  assert.equal(await isolated('acceptsFixtureDataset()'), false);
+  assert.equal(await browser.evaluate("document.querySelector('#receiver').contentDocument.querySelector('#password').value"), '');
   assert.equal(await op('password-filled', { ticket }), null);
-  await assert.rejects(read(), /secure-field-redaction-unavailable/);
 });

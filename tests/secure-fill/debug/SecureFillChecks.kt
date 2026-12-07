@@ -88,6 +88,7 @@ object SecureFillChecks {
         var promptHasFocus = false
         var operationFinished = false
         var guardWasArmed = false
+        var digitBudget = 0L
         var awaitingSms: CompletableFuture<ReceivedCode?>? = null
         val sheetChoice = CompletableFuture<FillChoice>()
         val signChoice = CompletableFuture<ByteArray?>()
@@ -143,8 +144,9 @@ object SecureFillChecks {
                     override val targetBinding = "live-document/7"
                     override val boxes = 4
                     override fun isCurrent() = CompletableFuture.completedFuture(current)
-                    override fun typeCode(digits: CodeDigits, stillAuthorized: () -> Boolean): CompletionStage<Boolean> {
-                        check(stillAuthorized() && guardWasArmed)
+                    override fun typeCode(digits: CodeDigits, authorizedForMillis: () -> Long): CompletionStage<Boolean> {
+                        digitBudget = authorizedForMillis()
+                        check(digitBudget > 0 && guardWasArmed)
                         check(digits.size == fixtureCode.size && fixtureCode.indices.all { index ->
                             digits.digitAt(index) == fixtureCode[index].digitToInt()
                         })
@@ -152,9 +154,9 @@ object SecureFillChecks {
                         return CompletableFuture.completedFuture(true)
                     }
                     override fun fillPassword(
-                        origin: Origin, fill: PasswordFill, stillAuthorized: () -> Boolean, finished: CompletionStage<Unit>,
+                        origin: Origin, fill: PasswordFill, authorizedForMillis: () -> Long, finished: CompletionStage<Unit>,
                     ): CompletionStage<Boolean> =
-                        fill.fill(PasswordTarget(origin, field, "t1", 42), stillAuthorized, finished)
+                        fill.fill(PasswordTarget(origin, field, "t1", 42), { authorizedForMillis() > 0 }, finished)
                 })
             }
             override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> =
@@ -214,7 +216,7 @@ object SecureFillChecks {
         fixture.approve()
         outcome(job, StepOutcome.FILLED)
         check(fixture.sequence == listOf("source", "sheet", "sign", "guard", "type", "post", "audit"))
-        check(fixture.policyActions == setOf(ActionClass.SECRET_FILL_CODE))
+        check(fixture.policyActions == setOf(ActionClass.SECRET_FILL_CODE) && fixture.digitBudget == 60_000L)
         val frame = fixture.frame.toString(Charsets.UTF_8)
         for (part in listOf(origin.value, "FIXTURE-SMS", fixture.arrival.toString(), field.ref, field.snapshotId,
             "live-document/7", "\"session\":\"session\"", "\"step\":", "\"kind\":\"code\"")) check(part in frame)
@@ -297,6 +299,12 @@ object SecureFillChecks {
         stale.arrival -= 600_000
         outcome(stale.run(), StepOutcome.EXPIRED)
         check("sheet" !in stale.sequence && stale.codeArray.all { it == '\u0000' })
+
+        val nearlyStale = Fixture().apply { arrival -= 599_750 }
+        val nearlyStaleJob = nearlyStale.run()
+        nearlyStale.approve()
+        outcome(nearlyStaleJob, StepOutcome.FILLED)
+        check(nearlyStale.digitBudget == 250L)
 
         val expiresDuringPrompt = Fixture()
         expiresDuringPrompt.arrival -= 599_999

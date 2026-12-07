@@ -11,7 +11,7 @@ object SecureFillGeckoFixture {
     fun typeSyntheticCode(browser: GeckoDriveBrowser, field: ElementRef): CompletionStage<Boolean> {
         val digits = CodeDigits(charArrayOf('5', '9', '3', '7'))
         return browser.prepare(DriveStep.SecureFill(field, FillKind.CODE)).thenCompose { prepared ->
-            checkNotNull(prepared as? PreparedSecureFill).typeCode(digits, browser::isAvailable)
+            checkNotNull(prepared as? PreparedSecureFill).typeCode(digits) { if (browser.isAvailable()) 3_000L else 0L }
         }.whenComplete { _, _ -> digits.wipe() }
     }
 }

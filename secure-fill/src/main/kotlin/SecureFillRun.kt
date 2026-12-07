@@ -142,12 +142,13 @@ internal class SecureFillRun(
                     else current {
                         if (!allowed()) return@current denied()
                         val received = code
+                        fun remaining() = if (allowed()) inputBudget() else 0L
                         val fill = if (step.secret == FillKind.CODE) {
                             if (received == null || !host.claim(received)) return@current denied()
-                            prepared.typeCode(received.digits, ::allowed)
+                            prepared.typeCode(received.digits, ::remaining)
                         } else {
                             waitingForHost = true
-                            prepared.fillPassword(request.origin, host.passwordFill, ::allowed, finishSignal)
+                            prepared.fillPassword(request.origin, host.passwordFill, ::remaining, finishSignal)
                         }
                         fill.receive { filled ->
                             waitingForHost = false
@@ -175,6 +176,13 @@ internal class SecureFillRun(
         val wall = host.now()
         return now >= codeDeadline || now >= approvalDeadline || wall >= approvalExpiresAt ||
             code?.let { wall >= it.arrivedAtMillis + SecureFill.CODE_LIFETIME_MS } == true
+    }
+
+    private fun inputBudget(): Long {
+        val elapsed = scheduler.nowMillis()
+        val wall = host.now()
+        return minOf(codeDeadline - elapsed, approvalDeadline - elapsed, approvalExpiresAt - wall,
+            code?.let { it.arrivedAtMillis + SecureFill.CODE_LIFETIME_MS - wall } ?: Long.MAX_VALUE).coerceAtLeast(0)
     }
 
     private fun ruleStillMatches(request: RuleRequest, frame: ByteArray) =
