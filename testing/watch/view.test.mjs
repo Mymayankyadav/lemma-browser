@@ -402,11 +402,15 @@ test('highlight keeps the original Watch ref and label on all three results layo
 });
 
 test('saved and chat dim keep audited Watch items usable on all three results layouts', { timeout: 25_000 }, async t => {
-  const thumbnail = '<img alt="" width="36" height="16" src="data:image/svg+xml,' +
+  const thumbnail = '<img class="fixture-thumbnail" alt="" width="36" height="16" src="data:image/svg+xml,' +
     encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="36" height="16">' +
       '<rect width="36" height="16" fill="#394f76"/></svg>') + '">';
   const hiddenThumbnail = thumbnail.replace('alt=""', 'alt="" style="opacity: 0"');
-  const witness = `<style>body { background: white; }</style><script>
+  // Chromium clips default images. B12 can bound that clip on a block thumbnail.
+  const witness = `<style>
+    :root { color-scheme: light; }
+    .fixture-thumbnail { display: block; }
+  </style><script>
     window.firstVisiblePaint = new Promise(resolve => {
       function sample() {
         const card = document.getElementById('first');
@@ -450,10 +454,12 @@ test('saved and chat dim keep audited Watch items usable on all three results la
       return firstRead;
     })()`, true);
     assert.equal(initial.untrusted, true, site);
+    const firstPaint = await browser.evaluate('firstVisiblePaint');
     assert.deepEqual(initial.items.map(item => item.name),
-      ['Saved blocked item', 'First result', 'Second result', 'Third result'], site);
+      ['Saved blocked item', 'First result', 'Second result', 'Third result'],
+      `${site} first visible paint ${JSON.stringify(firstPaint)}`);
     const expectedPaint = { ...dimPaint, imageOpacity: '0.4' };
-    assert.deepEqual(await browser.evaluate('firstVisiblePaint'), expectedPaint, site);
+    assert.deepEqual(firstPaint, expectedPaint, site);
     assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first img + img")).opacity'), '0', site);
 
     const [, first, second, third] = initial.items;
