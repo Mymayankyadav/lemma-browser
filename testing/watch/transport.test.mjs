@@ -81,7 +81,7 @@ test('Watch port serializes mixed fields and clears the chat view before peer cl
   assert.equal(messages.length, 2);
 });
 
-function mutationFixture(filters = []) {
+function mutationFixture(filters = [], withChip = false) {
   const attrs = new Map();
   const rootAttrs = new Map();
   const card = {
@@ -95,6 +95,7 @@ function mutationFixture(filters = []) {
     contains: node => node === card,
   };
   let observer, receive;
+  let chip;
   const records = [];
   const messages = new Map();
   let sequence = 0;
@@ -102,8 +103,21 @@ function mutationFixture(filters = []) {
     document: { documentElement: {
       hasAttribute: name => rootAttrs.has(name), setAttribute: (name, value) => rootAttrs.set(name, value),
       removeAttribute: name => rootAttrs.delete(name),
-    }, hidden: false, querySelectorAll: () => [card], addEventListener() {} },
+    }, hidden: false, querySelectorAll: () => [card], addEventListener() {},
+    body: withChip ? { append: node => { node.isConnected = true; } } : undefined,
+    createElement: name => {
+      const styles = new Map();
+      const node = { style: { setProperty: (name, value, priority) => styles.set(name, [value, priority]) }, styles,
+        remove() { this.isConnected = false; }, setAttribute() {}, addEventListener() {},
+        attachShadow: () => ({
+          set adoptedStyleSheets(value) { throw new Error('Not allowed to define cross-origin object as property on XrayWrapper'); },
+          append: child => { chip = child; },
+        }),
+      };
+      return node;
+    } },
     window: { addEventListener() {} },
+    CSSStyleSheet: class { replaceSync() {} },
     MutationObserver: class {
       constructor(callback) { observer = callback; }
       observe() {}
@@ -119,6 +133,7 @@ function mutationFixture(filters = []) {
     postMessage: wire => { const message = JSON.parse(wire); messages.set(message.request, message.data); },
   }), async () => filters);
   return { card, records, mutate: () => observer([{ target: card }]),
+    paintReady: () => rootAttrs.has('data-lemma-watch-ready'), chip: () => chip,
     async send(message) { await receive(message); return messages.get(message.request); } };
 }
 
@@ -148,4 +163,14 @@ test('a recycled card drops its old effects and refuses the old snapshot synchro
   const second = await fixture.send({ type: 'read', request: 4 });
   assert.equal(second.items[0].name, 'Second rendered result');
   assert.equal(await fixture.send({ type: 'apply', request: 5, command: { ...command, snapshot: second.snapshot } }), true);
+});
+
+test('the hidden-items chip works when Gecko refuses adoptedStyleSheets through an Xray wrapper', async () => {
+  const fixture = mutationFixture([{ site: 'amazon', field: 'title', contains: 'rendered', effect: 'hide' }], true);
+  await fixture.send({ type: 'start' });
+  await fixture.send({ type: 'read', request: 1 });
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'hide');
+  assert.equal(fixture.paintReady(), true);
+  assert.equal(fixture.chip().textContent, '1 hidden · Show');
+  assert.deepEqual(fixture.chip().styles.get('min-height'), ['36px', 'important']);
 });

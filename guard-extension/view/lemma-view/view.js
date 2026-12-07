@@ -105,10 +105,10 @@ const lemmaWatchView = (() => {
           decorated.add(item);
         } else if (decorated.delete(item)) item.removeAttribute(effectAttribute);
       }
-      updateChip(hidden);
       if (!document.documentElement.hasAttribute('data-lemma-watch-ready')) {
         document.documentElement.setAttribute('data-lemma-watch-ready', '');
       }
+      updateChip(hidden);
     }
 
     function savedEffect(site, siteFilters, item) {
@@ -139,14 +139,16 @@ const lemmaWatchView = (() => {
       if (!chipHost) {
         chipHost = document.createElement('div');
         const shadow = chipHost.attachShadow({ mode: 'closed' });
-        const style = new CSSStyleSheet();
-        style.replaceSync(
-          ':host{position:fixed!important;z-index:2147483647!important;inset:auto 12px 12px auto!important;}' +
-          'button{font:14px system-ui;color:#fff;background:#272c36;border:1px solid #9aa7bf;' +
-          'padding:8px 12px;border-radius:24px;min-height:36px;cursor:pointer;}',
-        );
-        shadow.adoptedStyleSheets = [style];
+        // The pinned Gecko cannot set adoptedStyleSheets through content-script
+        // Xray wrappers. CSSOM properties also avoid inline-sheet page CSP limits.
+        for (const [name, value] of Object.entries({ all: 'initial', position: 'fixed', display: 'block',
+          visibility: 'visible', opacity: '1', 'z-index': '2147483647', inset: 'auto 12px 12px auto' })) {
+          chipHost.style.setProperty(name, value, 'important');
+        }
         chip = document.createElement('button');
+        for (const [name, value] of Object.entries({ all: 'initial', display: 'block', font: '14px system-ui', color: '#fff',
+          background: '#272c36', border: '1px solid #9aa7bf', padding: '8px 12px', 'border-radius': '24px',
+          'min-height': '36px', cursor: 'pointer' })) chip.style.setProperty(name, value, 'important');
         chip.type = 'button';
         chip.addEventListener('click', event => {
           if (!event.isTrusted) return;
