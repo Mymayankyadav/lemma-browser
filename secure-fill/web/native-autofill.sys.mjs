@@ -1,10 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
 
-const fencedEntries = new WeakSet();
 const CAPTURE = { capture: true, passive: false };
 const AFTER_PAGE = { mozSystemGroup: true };
 const PRE_EDIT = ['beforeinput', 'textInput', 'compositionstart', 'compositionupdate', 'compositionend',
   'select', 'selectionchange', 'change'];
+const RETIRED = Object.freeze({ get: () => null });
+
+function capturesCodePreEdit(node, root) {
+  // beforeinput crosses shadow boundaries; Gecko's legacy textInput takes
+  // the non-composed route. Prove that chrome capture sees both routes.
+  return [true, false].every(composed => {
+    const probe = new node.ownerGlobal.Event('lemma-code-route', { bubbles: true, composed });
+    let seen = false;
+    const witness = event => { if (event === probe && event.originalTarget === node) seen = true; };
+    root.addEventListener(probe.type, witness, CAPTURE, true);
+    try { node.dispatchEvent(probe); }
+    finally { root.removeEventListener(probe.type, witness, CAPTURE); }
+    return seen;
+  });
+}
 
 function fenceEdit(target, wrote, settled) {
   const win = target.ownerGlobal;
@@ -84,36 +98,32 @@ function fenceEdit(target, wrote, settled) {
   return { clear, settleAfterEdit };
 }
 
-// Gecko resolves this weak reference immediately before applying the Android dataset.
-// Deny a second or stale callback for the same identity without inspecting its value.
-function guardAutofillTarget(actor, node, authorize, wrote, settled) {
-  let uuid = actor?._autofillInfos?.get(node)?.uuid;
-  const entries = actor?._autofillElements;
-  let original = entries?.get(uuid);
-  if (typeof uuid !== 'string' || !original || node.type !== 'password') return null;
-  if (fencedEntries.has(original)) {
-    // Gecko's Add reply is one-shot. A new approval needs a new Add callback and
-    // Android virtual ID; the previous identity must remain a dead tombstone.
-    if (authorize !== undefined || node.value.length) return null;
-    const { FormLikeFactory } = ChromeUtils.importESModule('resource://gre/modules/FormLikeFactory.sys.mjs');
-    const form = node.form ? FormLikeFactory.createFromForm(node.form) : FormLikeFactory.createFromField(node);
-    if (!form.elements.includes(node)) return null;
-    const previous = actor._autofillInfos.get(node);
-    actor._autofillInfos.delete(node);
-    // The pinned actor publishes its metadata and Add query before its first await.
-    void actor.addElement(form).catch(() => {});
-    const refreshed = actor._autofillInfos.get(node);
-    if (typeof refreshed?.uuid !== 'string' || refreshed.uuid === uuid || actor._autofillElements !== entries) {
-      if (!refreshed) actor._autofillInfos.set(node, previous);
-      return null;
-    }
-    uuid = refreshed.uuid;
-    original = entries.get(uuid);
-    if (!original || fencedEntries.has(original)) return null;
-    actor.onFocus(node);
+function reserveAutofillTarget(actor, node, authorize, wrote, settled) {
+  if (node.type !== 'password' || node.value.length || node.disabled || !node.parentElement) return null;
+  const { FormLikeFactory } = ChromeUtils.importESModule('resource://gre/modules/FormLikeFactory.sys.mjs');
+  const form = node.form ? FormLikeFactory.createFromForm(node.form) : FormLikeFactory.createFromField(node);
+  if (!form.elements.includes(node)) return null;
+  const previousInfos = actor._autofillInfos;
+  const previous = previousInfos?.get(node);
+  if (typeof previous?.uuid === 'string') actor._autofillElements?.set(previous.uuid, RETIRED);
+  previousInfos?.delete(node);
+
+  // Every manager request gets its own Add callback and Android virtual ID,
+  // even when an earlier request ended before any dataset reached Gecko.
+  // The pinned actor assigns the UUID and posts Add before its first await.
+  void actor.addElement(form).catch(() => {});
+  const infos = actor._autofillInfos;
+  const entries = actor._autofillElements;
+  const uuid = infos?.get(node)?.uuid;
+  const original = entries?.get(uuid);
+  if (typeof uuid !== 'string' || uuid === previous?.uuid || original?.get() !== node) {
+    if (typeof uuid === 'string') entries?.set(uuid, RETIRED);
+    if (!uuid && previous && infos === previousInfos) infos.set(node, previous);
+    return null;
   }
-  if (original.get() !== node) return null;
-  if (authorize === undefined) return uuid;
+
+  // Gecko resolves the guard immediately before applying the dataset. Until
+  // the renderer receives a live commit proof this reservation cannot write.
   let deliver = () => {
     let fence;
     let admitted = false;
@@ -147,9 +157,11 @@ function guardAutofillTarget(actor, node, authorize, wrote, settled) {
     deliver = null;
     return run?.() ?? null;
   } };
-  fencedEntries.add(guard);
   entries.set(uuid, guard);
-  return uuid;
+  return { uuid, retire() {
+    deliver = null;
+    if (entries.get(uuid) === guard) entries.set(uuid, RETIRED);
+  } };
 }
 
 export function installSecureAutofill(sandbox, document) {
@@ -165,17 +177,27 @@ export function installSecureAutofill(sandbox, document) {
           owners[index].defaultView?.document === owners[index] &&
           (index === nodes.length - 1 || element.contentDocument === owners[index + 1]))) return false;
     const root = node.ownerGlobal?.windowRoot;
-    if (!root) return false;
+    if (!root || !capturesCodePreEdit(node, root)) return false;
     let delivered = false;
+    const suppress = event => {
+      if (!delivered && event.isTrusted) event.stopImmediatePropagation();
+    };
     const receipt = event => {
       if (delivered || !event.isTrusted || event.originalTarget !== node || event.inputType !== 'insertText' ||
           event.data !== digit || event.isComposing) return;
       // Preserve proof of the native edit before page listeners consume or clear it.
       try { delivered = written() === true; } catch { /* Keep publication closed. */ }
     };
-    root.addEventListener('input', receipt, CAPTURE);
-    try { return edit() === true && delivered; }
-    finally { root.removeEventListener('input', receipt, CAPTURE); }
+    // The privileged system group still checks and can reject the edit.
+    // Keep its proposed digit out of the page's default event group.
+    try {
+      for (const type of PRE_EDIT) root.addEventListener(type, suppress, CAPTURE);
+      root.addEventListener('input', receipt, CAPTURE);
+      return edit() === true && delivered;
+    } finally {
+      for (const type of PRE_EDIT) root.removeEventListener(type, suppress, CAPTURE);
+      root.removeEventListener('input', receipt, CAPTURE);
+    }
   }, sandbox, { defineAs: 'lemmaNativeCodeReceipt' });
 
   let pagehide;
@@ -197,8 +219,16 @@ export function installSecureAutofill(sandbox, document) {
     return true;
   }, sandbox, { defineAs: 'lemmaNativePageRetirement' });
 
+  let reservation;
+  Cu.exportFunction(identity => {
+    if (!reservation || reservation.uuid !== identity) return;
+    reservation.retire();
+    reservation = null;
+  }, sandbox, { defineAs: 'lemmaRetireNativeAutofill' });
+
   Cu.exportFunction((route, documents, authorize, wrote, settled) => {
     try {
+      if (typeof authorize !== 'function' || typeof wrote !== 'function' || typeof settled !== 'function') return null;
       const nodes = Array.from(route, node => Cu.unwaiveXrays(node));
       const owners = Array.from(documents, owner => Cu.unwaiveXrays(owner));
       const node = nodes.at(-1);
@@ -211,12 +241,19 @@ export function installSecureAutofill(sandbox, document) {
         });
       if (!ownsRoute()) return null;
       const actor = owner.defaultView.windowGlobalChild.getActor('GeckoViewAutoFill');
-      const check = authorize === undefined ? undefined : () => {
+      const check = () => {
         try { return ownsRoute() && authorize() === true; } catch { return false; }
       };
-      return guardAutofillTarget(actor, node, check, wrote, settled);
+      reservation?.retire();
+      reservation = reserveAutofillTarget(actor, node, check, wrote, settled);
+      if (!reservation) return null;
+      actor.onFocus(node);
+      if (ownsRoute()) return reservation.uuid;
     } catch {
-      return null;
+      // Unavailable actors and documents cannot authorize a request.
     }
+    reservation?.retire();
+    reservation = null;
+    return null;
   }, sandbox, { defineAs: 'lemmaNativeAutofill' });
 }

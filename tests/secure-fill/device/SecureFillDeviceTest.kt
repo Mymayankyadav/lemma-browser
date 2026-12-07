@@ -33,7 +33,7 @@ private const val SYNTHETIC_PASSWORD = "SyntheticFixturePassword"
 
 @Suppress("DEPRECATION")
 class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(MainActivity::class.java) {
-    private val editorStayedEmpty = CompletableFuture<Boolean>()
+    private val editorRefusedPrivately = CompletableFuture<Boolean>()
     private val replacementRequested = CompletableFuture<Unit>()
     private val passwordDelivered = CompletableFuture<Boolean>()
     private val passwordInvalidated = CompletableFuture<Boolean>()
@@ -61,7 +61,7 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
     fun testNativeEditorRefusesAFieldChangedDuringCommit() = withFixture("/editor-invalidated") { browser, _, field ->
         check(!instrumentation.ui { SecureFillGeckoFixture.typeSyntheticCode(browser, field) }.toCompletableFuture()
             .get(20, TimeUnit.SECONDS))
-        check(editorStayedEmpty.get(10, TimeUnit.SECONDS))
+        check(editorRefusedPrivately.get(10, TimeUnit.SECONDS))
     }
 
     fun testSameDocumentNavigationReturnsTheKeyboardToTheOwner() = withFixture("/fragment-change") { browser, _, field ->
@@ -193,19 +193,27 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
             check(!target.getJSONObject("states").getBoolean("filled"))
         }
 
-    fun testARefusedPasswordDatasetCanRetryWithAFreshVirtualId() =
-        withFixture("/password-retry", password = true) { browser, _, field ->
+    fun testARefusedPasswordDatasetCanRetryWithAFreshVirtualId() = retryPassword("/password-retry", cancelBeforeDelivery = false)
+
+    fun testCancelledPasswordManagerRequestCannotFillTheNextApproval() =
+        retryPassword("/password-native", cancelBeforeDelivery = true)
+
+    private fun retryPassword(path: String, cancelBeforeDelivery: Boolean) =
+        withFixture(path, password = true) { browser, _, field ->
             val device = instrumentation
-            var oldId = -1
+            val requested = CompletableFuture<Int>()
+            val cancelled = CompletableFuture<Unit>()
             val first = device.ui {
-                SecureFillGeckoFixture.requestSyntheticDataset(browser, field) { id, authorized ->
+                SecureFillGeckoFixture.requestSyntheticDataset(browser, field, cancelled) { id, authorized ->
                     check(authorized())
-                    oldId = id
                     registerDatasetStructure(browser, id)
-                    deliverDataset(browser, id)
+                    requested.complete(id)
+                    if (!cancelBeforeDelivery) deliverDataset(browser, id)
                     CompletableFuture.completedFuture(true)
                 }
             }
+            val oldId = requested.get(12, TimeUnit.SECONDS)
+            if (cancelBeforeDelivery) device.ui { cancelled.complete(Unit) }
             check(!first.toCompletableFuture().get(20, TimeUnit.SECONDS))
             check(!passwordDelivered.isDone)
             val empty = device.ui { browser.read(PageRead(PageScope.PAGE)) }.get(5, TimeUnit.SECONDS).data
@@ -254,8 +262,8 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
                             val headers = client.getInputStream().bufferedReader(Charsets.US_ASCII)
                             val route = headers.readLine()?.split(' ')?.getOrNull(1).orEmpty()
                             while (!headers.readLine().isNullOrEmpty()) continue
-                            if (route.startsWith("/edit-done?empty=")) {
-                                editorStayedEmpty.complete(route == "/edit-done?empty=true")
+                            if (route.startsWith("/edit-done?private=")) {
+                                editorRefusedPrivately.complete(route == "/edit-done?private=true")
                             }
                             if (route == "/continued-after-code") replacementRequested.complete(Unit)
                             if (route.startsWith("/code-consumed-receipt?ok=")) {

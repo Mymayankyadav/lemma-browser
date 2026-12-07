@@ -33,6 +33,7 @@ internal class SecureFillRun(
     private var timer: AutoCloseable? = null
     private var evidence: SecureFillEvidence? = null
     private var terminalOutcome: StepOutcome? = null
+    private var pageEffectPossible = false
     private var deliveryPossible = false
     private var codeDeadline = Long.MAX_VALUE
     private var approvalDeadline = Long.MAX_VALUE
@@ -151,11 +152,19 @@ internal class SecureFillRun(
                             val budget = inputBudget()
                             return if (terminalOutcome == null) budget else 0
                         }
-                        val input = SecureInput(::remaining) {
-                            remaining().also { budget ->
-                                if (budget > 0) deliveryPossible = true
-                            }
-                        }
+                        val input = SecureInput(
+                            remainingMillis = ::remaining,
+                            beginDelivery = {
+                                remaining().also { budget ->
+                                    if (budget > 0) deliveryPossible = true
+                                }
+                            },
+                            beginPageEffect = {
+                                (remaining() > 0).also { allowed ->
+                                    if (allowed) pageEffectPossible = true
+                                }
+                            },
+                        )
                         val fill = if (step.secret == FillKind.CODE) {
                             if (received == null || !host.claim(received)) return@current denied()
                             prepared.typeCode(received.digits, input)
@@ -227,21 +236,21 @@ internal class SecureFillRun(
             CompletableFuture.completedFuture(false)
         }
         finished.complete(Unit)
-        if (armed == null || !deliveryPossible) {
+        if (armed == null || !pageEffectPossible && !deliveryPossible) {
             runCatching { armed?.cancel() }
             onResult(checkNotNull(terminalOutcome), evidence)
             return
         }
         retirement.whenComplete { retired, failure ->
             scheduler.dispatch {
-                // A proof's deadline cannot settle an edit that already entered Gecko.
-                if (retired == true && failure == null) checkDelivery(armed)
+                // A proof's deadline cannot settle a command that already entered Gecko.
+                if (retired == true && failure == null) checkPageEffects(armed)
             }
         }
     }
 
-    private fun checkDelivery(armed: GuardLease) {
-        // Even a refused or interrupted edit may have produced a request before its reply.
+    private fun checkPageEffects(armed: GuardLease) {
+        // Focus and partial edits may produce requests even when the fill is refused.
         val postCheck = try {
             armed.finish()
         } catch (_: RuntimeException) {
@@ -249,10 +258,7 @@ internal class SecureFillRun(
         }
         postCheck.whenComplete { safe, failure ->
             scheduler.dispatch {
-                val result = checkNotNull(terminalOutcome)
-                val checked = if (result == StepOutcome.FILLED && (safe != true || failure != null)) {
-                    StepOutcome.YOUR_TURN
-                } else result
+                val checked = if (safe == true && failure == null) checkNotNull(terminalOutcome) else StepOutcome.FAILED
                 if (checked != StepOutcome.FILLED) runCatching { armed.cancel() }
                 onResult(checked, evidence)
             }

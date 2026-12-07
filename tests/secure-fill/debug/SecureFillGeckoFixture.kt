@@ -35,9 +35,11 @@ object SecureFillGeckoFixture {
     fun requestSyntheticDataset(
         browser: GeckoDriveBrowser,
         field: ElementRef,
+        cancelled: CompletionStage<Unit>? = null,
         requestDataset: (Int, () -> Boolean) -> CompletionStage<Boolean>,
     ): CompletionStage<Boolean> = browser.prepare(DriveStep.SecureFill(field, FillKind.PASSWORD)).thenCompose { prepared ->
         val finished = CompletableFuture<Unit>()
+        cancelled?.whenComplete { _, _ -> finished.complete(Unit) }
         checkNotNull(prepared as? PreparedSecureFill).fillPassword(requestDataset, fixtureInput(browser), finished)
             .whenComplete { _, _ -> finished.complete(Unit) }
     }

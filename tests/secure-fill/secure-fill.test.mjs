@@ -49,8 +49,20 @@ const chromiumAutofill = `
     unwaiveXrays(value) { return value; },
     exportFunction(fn, sandbox, { defineAs }) { Object.defineProperty(sandbox, defineAs, { value: fn }); },
   };
-  const fixtureActor = { _autofillInfos: new WeakMap(), _autofillElements: new Map() };
-  const fixtureUUID = 'a1111111-b222-4333-a444-b55555555555';
+  const ChromeUtils = { importESModule() { return { FormLikeFactory: {
+    createFromField: field => ({ elements: [field] }), createFromForm: form => ({ elements: Array.from(form.elements) }),
+  } }; } };
+  let fixtureUUID;
+  const fixtureActor = {
+    _autofillInfos: new WeakMap(), _autofillElements: new Map(), onFocus() {},
+    async addElement(form) {
+      const field = form.elements.find(element => element.type === 'password');
+      fixtureUUID = crypto.randomUUID();
+      this._autofillInfos.set(field, { uuid: fixtureUUID });
+      const reference = new WeakRef(field);
+      this._autofillElements.set(fixtureUUID, { get() { return reference.deref(); } });
+    },
+  };
   Object.defineProperty(window, 'windowGlobalChild', { value: { getActor() { return fixtureActor; } } });
   Object.defineProperty(window, 'windowRoot', { value: window, configurable: true });
   Object.defineProperty(Node.prototype, 'ownerGlobal', { get() { return this.ownerDocument?.defaultView; } });
@@ -62,13 +74,6 @@ const chromiumAutofill = `
     const type = editType.call(this);
     return applyingDataset && type === 'insertText' ? 'insertReplacementText' : type;
   } });
-  window.addEventListener('focusin', event => {
-    const field = event.target;
-    if (field.type !== 'password' || fixtureActor._autofillInfos.has(field)) return;
-    fixtureActor._autofillInfos.set(field, { uuid: fixtureUUID });
-    const reference = new WeakRef(field);
-    fixtureActor._autofillElements.set(fixtureUUID, { get() { return reference.deref(); } });
-  }, true);
   ${autofillActor}
   installSecureAutofill(globalThis, document);
   function acceptsFixtureDataset() { return Boolean(fixtureActor._autofillElements.get(fixtureUUID)?.get()); }
@@ -480,4 +485,44 @@ test('password delivery requires the chrome pre-edit witness', async t => {
   await isolated('delete window.windowRoot');
   assert.equal(await isolated('acceptsFixtureDataset()'), false);
   assert.equal(await browser.evaluate("document.querySelector('#password').value"), '');
+});
+
+test('secure preparation binds the screened field label, type and form to the live target', async t => {
+  const action = '/verify?step=sign-in&source=recovery%20form';
+  const { browser, op, ref } = await fixture(t, { '/': `<!doctype html>
+    <form method="post" action="${action}">
+      <label for="confirmation">Confirm sign-in</label>
+      <input id="confirmation" autocomplete="one-time-code" name="verification" type="number">
+      <input type="password" name="vault" value="SyntheticMetadataPassword">
+      <input id="operation" name="operation" value="confirm">
+    </form>` });
+  const proof = await op('prepare', await ref('#confirmation'));
+  assert.equal(proof.name, 'Confirm sign-in');
+  assert.equal(proof.type, 'number');
+  assert.equal(proof.sensitive, true);
+  const page = await browser.evaluate('location.href');
+  assert.deepEqual(proof.form, { uri: new URL(action, page).href, method: 'post', complete: true, sensitive: true,
+    fields: [
+      { name: 'verification', value: '••••', masked: true },
+      { name: 'vault', value: '••••', masked: true },
+      { name: 'operation', value: 'confirm', masked: false },
+    ] });
+  assert.equal(await op('current', proof), true);
+  // This changes policy input without changing the approved field or form action.
+  await browser.evaluate("document.querySelector('#operation').value = 'upload'");
+  assert.equal(await op('current', proof), null);
+});
+
+test('an OTP prefix overlapping the approved form query and box label does not revoke the split fill', async t => {
+  const { browser, fillCode } = await fixture(t, { '/': `<!doctype html>
+    <form method="post" action="/verify?flow=1">
+      <fieldset><legend>Verification code</legend>
+        <input id="first" name="first" aria-label="Digit 1" inputmode="numeric" maxlength="1">
+        <input name="second" aria-label="Digit 2" inputmode="numeric" maxlength="1">
+        <input name="third" aria-label="Digit 3" inputmode="numeric" maxlength="1">
+        <input name="fourth" aria-label="Digit 4" inputmode="numeric" maxlength="1">
+      </fieldset>
+    </form>` });
+  await fillCode('#first', '1937');
+  assert.equal(await browser.evaluate("Array.from(document.querySelectorAll('input'), box => box.value).join('')"), '1937');
 });

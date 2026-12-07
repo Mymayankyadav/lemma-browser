@@ -31,13 +31,15 @@
     return chain;
   }
 
-  function inspect(ref, snapshot, kind) {
+  function inspect(ref, snapshot, kind, currentSecrets) {
     const item = map.currentTarget(ref, snapshot);
     const field = item && lemmaFillFields.find(item.node);
     if (!field || field.kind !== kind || item.snapshotId !== snapshot ||
         !item.frames.every(frame => frame.contentDocument?.location.origin === location.origin) ||
         pagePrivacy.ownerDocument(item.node).location.origin !== location.origin
     ) return null;
+    const metadata = lemmaPageInput.describeSecureTarget(item, currentSecrets);
+    if (!metadata) return null;
     const view = map.viewport();
     const owner = pagePrivacy.ownerDocument(item.node);
     const fields = [];
@@ -58,13 +60,14 @@
         lemmaFillFields.words(node), field.label, formDetails, rect,
       ]) });
     }
-    return { item, fields, owner };
+    return { item, fields, owner, metadata };
   }
 
   function live(attempt) {
     if (location.href !== attempt.page || attempt.owner.location.href !== attempt.ownerPage) return null;
-    const found = inspect(attempt.ref, attempt.snapshot, attempt.kind);
+    const found = inspect(attempt.ref, attempt.snapshot, attempt.kind, attempt.metadataSecrets);
     return found && found.item.node === attempt.item.node && found.owner === attempt.owner &&
+      JSON.stringify(found.metadata) === attempt.metadataProof &&
       found.item.frames.length === attempt.item.frames.length &&
       found.item.frames.every((frame, index) => frame === attempt.item.frames[index]) &&
       found.fields.length === attempt.fields.length &&
@@ -80,6 +83,8 @@
     if (!active) return;
     const attempt = active;
     active = null;
+    attempt.metadataSecrets = null;
+    retireNativeAutofill(attempt.passwordIdentity);
     attempt.stopWatching?.();
   }
 
@@ -104,6 +109,10 @@
 
   function nativeAutofill() {
     return Object.getOwnPropertyDescriptor(globalThis, 'lemmaNativeAutofill')?.value;
+  }
+
+  function retireNativeAutofill(identity) {
+    if (identity) Object.getOwnPropertyDescriptor(globalThis, 'lemmaRetireNativeAutofill')?.value?.(identity);
   }
 
   function nativeCodeReceipt() {
@@ -133,12 +142,17 @@
         typeof nonce !== 'string' || !/^[0-9a-f-]{36}$/.test(nonce) || !lemmaFillFields.hasProof()) return null;
     const box = attempt.fields.length === 1 ? 0 : index;
     const field = attempt.fields[box];
-    field.node.focus({ preventScroll: true });
-    if (!focused(attempt, box) || !live(attempt) || field.node.value.length !== field.count) return null;
-    if (field.node.selectionStart !== null) field.node.setSelectionRange(field.count, field.count);
-    if (nativeEditor()?.(...route(attempt, field.node), nonce) !== nonce) return null;
-    attempt.proof = { nonce, index, box, time: proofTime() };
-    return { ticket: attempt.ticket, nonce };
+    const finish = beginWrite(attempt);
+    try {
+      field.node.focus({ preventScroll: true });
+      if (active !== attempt || !focused(attempt, box) || !live(attempt) || field.node.value.length !== field.count) return null;
+      if (field.node.selectionStart !== null) field.node.setSelectionRange(field.count, field.count);
+      if (nativeEditor()?.(...route(attempt, field.node), nonce) !== nonce || active !== attempt) return null;
+      attempt.proof = { nonce, index, box, time: proofTime() };
+      return { ticket: attempt.ticket, nonce };
+    } finally {
+      finish();
+    }
   }
 
   function commitDigit(attempt, options) {
@@ -148,6 +162,7 @@
         !Number.isInteger(options.digit) || options.digit < 0 || options.digit > 9 || !lemmaFillFields.hasProof()) return false;
     const field = attempt.fields[proof.box];
     const node = field.node;
+    if (!map.redactionSecrets()) return false;
     const eligible = () => active === attempt && !attempt.revoked && withinBudget(proof.time, options.budgetMillis) &&
       focused(attempt, proof.box) && Boolean(live(attempt)) && node.value.length === field.count &&
       (node.selectionStart === null || node.selectionStart === field.count && node.selectionEnd === field.count);
@@ -174,17 +189,19 @@
     }
   }
 
+  function revokePassword(attempt, notify) {
+    if (attempt.revoked) return;
+    attempt.revoked = true;
+    retireNativeAutofill(attempt.passwordIdentity);
+    notify?.({ event: 'editor-invalidated', ticket: attempt.ticket });
+  }
+
   function watchPassword(attempt, notify) {
     const { node } = attempt.fields[0];
     const events = new AbortController();
     let frame;
-    attempt.revokePassword = () => {
-      if (attempt.revoked) return;
-      attempt.revoked = true;
-      notify?.({ event: 'editor-invalidated', ticket: attempt.ticket });
-    };
     function invalidate() {
-      if (!attempt.passwordAccepted && !attempt.revoked && !(focused(attempt, 0) && live(attempt))) attempt.revokePassword();
+      if (!attempt.passwordAccepted && !attempt.revoked && !(focused(attempt, 0) && live(attempt))) revokePassword(attempt, notify);
     }
     function tick() {
       invalidate();
@@ -204,29 +221,50 @@
     tick();
   }
 
+  function passwordEligible(attempt, proof, budgetMillis) {
+    return active === attempt && !attempt.revoked && withinBudget(proof, budgetMillis) &&
+      focused(attempt, 0) && Boolean(live(attempt));
+  }
+
+  function reservePassword(attempt, field, notify) {
+    if (attempt.passwordIdentity) return null;
+    const finishFocus = beginWrite(attempt);
+    try {
+      field.node.focus({ preventScroll: true });
+      if (active !== attempt || !focused(attempt, 0) || !live(attempt)) return null;
+      let finish;
+      const identity = nativeAutofill()?.(...route(attempt, field.node), () => {
+        const commit = attempt.passwordCommit;
+        if (!commit || !passwordEligible(attempt, commit.proof, commit.budgetMillis) ||
+            field.node.value.length || !lemmaFillFields.hasProof()) return false;
+        lemmaFillFields.startWrite(field.node);
+        finish = beginWrite(attempt);
+        return true;
+      }, () => {
+        lemmaFillFields.finishWrite(field.node);
+        attempt.passwordAccepted = true;
+      }, () => {
+        finish?.();
+        if (active === attempt && !attempt.passwordAccepted) revokePassword(attempt, notify);
+      });
+      if (!identity) return null;
+      if (active !== attempt || attempt.revoked || !focused(attempt, 0) || !live(attempt)) {
+        retireNativeAutofill(identity);
+        return null;
+      }
+      attempt.passwordIdentity = identity;
+      return identity;
+    } finally {
+      finishFocus();
+    }
+  }
+
   function commitPassword(attempt, field, budgetMillis) {
     const proof = attempt.passwordProof;
     attempt.passwordProof = null;
-    const eligible = () => active === attempt && !attempt.revoked && withinBudget(proof, budgetMillis) &&
-      focused(attempt, 0) && Boolean(live(attempt));
-    if (attempt.passwordCommit || !eligible() || field.node.value.length) return false;
-
-    const binding = route(attempt, field.node);
-    let finish;
-    const identity = nativeAutofill()?.(...binding, () => {
-      if (!attempt.passwordCommit || !eligible() || field.node.value.length || !lemmaFillFields.hasProof()) return false;
-      lemmaFillFields.startWrite(field.node);
-      finish = beginWrite(attempt);
-      return true;
-    }, () => {
-      lemmaFillFields.finishWrite(field.node);
-      attempt.passwordAccepted = true;
-    }, () => {
-      finish?.();
-      if (active === attempt && !attempt.passwordAccepted) attempt.revokePassword();
-    });
-    if (!identity || identity !== attempt.passwordIdentity) return false;
-    attempt.passwordCommit = true;
+    if (!attempt.passwordIdentity || attempt.passwordCommit || !passwordEligible(attempt, proof, budgetMillis) ||
+        field.node.value.length) return false;
+    attempt.passwordCommit = { proof, budgetMillis };
     return true;
   }
 
@@ -237,13 +275,17 @@
       const renderer = Object.getOwnPropertyDescriptor(globalThis, 'lemmaNativeRenderer')?.value?.();
       if (typeof renderer !== 'string' || !/^[0-9a-f-]{36}$/.test(renderer)) return null;
       lemmaFillFields.enableDetection();
-      const proof = inspect(options.ref, options.snapshot, options.kind);
+      const metadataSecrets = map.redactionSecrets();
+      if (!metadataSecrets) return null;
+      const proof = inspect(options.ref, options.snapshot, options.kind, metadataSecrets);
       if (!proof) return null;
       active = { ...proof, ref: options.ref, snapshot: options.snapshot, kind: options.kind, ticket: ++sequence,
         page: location.href, ownerPage: proof.owner.location.href,
+        // Our own filled digits can change public redaction without changing
+        // the field metadata that the owner and the host policy approved.
+        metadataSecrets, metadataProof: JSON.stringify(proof.metadata),
         group: proof.fields.length > 1 ? proof.fields.map(field => field.node) : null, written: 0 };
-      const field = proof.fields.find(field => field.node === proof.item.node);
-      return { ticket: active.ticket, boxes: proof.fields.length, rect: field.rect, renderer };
+      return { ...proof.metadata, ticket: active.ticket, boxes: proof.fields.length, renderer };
     }
     if (operation === 'input-secure-clear') {
       const ticket = options.ticket;
@@ -258,7 +300,7 @@
       // or removed the field. Export still requires the separate live proof.
       return attempt.passwordAccepted === true && !writes.has(attempt.ticket);
     }
-    if (attempt.revoked || !live(attempt)) return null;
+    if (attempt.revoked || !lemmaFillFields.hasProof() || !live(attempt)) return null;
     if (operation === 'input-secure-current') return true;
     if (attempt.kind === 'code') {
       if (operation === 'input-secure-start') {
@@ -274,12 +316,7 @@
     }
     if (attempt.kind === 'password') {
       const field = attempt.fields[0];
-      if (operation === 'input-secure-password') {
-        field.node.focus({ preventScroll: true });
-        if (!focused(attempt, 0) || !live(attempt)) return null;
-        attempt.passwordIdentity = nativeAutofill()?.(...route(attempt, field.node));
-        return attempt.passwordIdentity ?? null;
-      }
+      if (operation === 'input-secure-password') return reservePassword(attempt, field, notify);
       if (operation === 'input-secure-password-dispatch') {
         if (!attempt.passwordIdentity || !focused(attempt, 0) || attempt.passwordDispatched) return false;
         attempt.passwordDispatched = true;

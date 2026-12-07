@@ -297,9 +297,13 @@ class StepRunner(
             if (active !== batch || batch.prepared !== prepared) return@result
             batch.secureFill = null
             batch.secureEvidence = evidence
-            if (outcome == StepOutcome.YOUR_TURN && state.mode == DriveMode.DRIVING) {
-                handOff(prepared.context, SENSITIVE_HANDOFF)
-            } else finish(batch, outcome)
+            when {
+                outcome == StepOutcome.FAILED && state.mode != DriveMode.STOPPED ->
+                    interrupt(DriveState(DriveMode.STOPPED), outcome)
+                outcome == StepOutcome.YOUR_TURN && state.mode == DriveMode.DRIVING ->
+                    handOff(prepared.context, SENSITIVE_HANDOFF)
+                else -> finish(batch, outcome)
+            }
         }
         batch.secureFill = operation
         operation.start()
@@ -312,8 +316,9 @@ class StepRunner(
     }
 
     private fun finishUnpreparedStep(batch: Batch, outcome: StepOutcome) {
-        if (batch.step is DriveStep.SecureFill && securePolicy != null && state.mode == DriveMode.DRIVING) {
-            handOff(null, SENSITIVE_HANDOFF)
+        if (batch.step is DriveStep.SecureFill) {
+            if (securePolicy != null && state.mode == DriveMode.DRIVING) handOff(null, SENSITIVE_HANDOFF)
+            else finish(batch, StepOutcome.YOUR_TURN)
         } else finish(batch, outcome)
     }
 
@@ -706,11 +711,13 @@ class StepRunner(
         batch.deadline = null
         active = null
         val secureEvidence = batch.secureEvidence
-        val reported = if (step is DriveStep.SecureFill) when (outcome) {
+        val secure = step is DriveStep.SecureFill
+        val reported = if (secure) when (outcome) {
             StepOutcome.FILLED, StepOutcome.DECLINED, StepOutcome.EXPIRED -> outcome
             else -> StepOutcome.YOUR_TURN
         } else outcome
-        val completed = completion == StepOutcome.APPLIED || step is DriveStep.SecureFill && completion == StepOutcome.FILLED
+        val audited = if (secure && outcome == StepOutcome.FAILED) outcome else reported
+        val completed = completion == StepOutcome.APPLIED || secure && completion == StepOutcome.FILLED
         // Delivery is an irreversible result. A missing or denied post-check
         // ends the batch and keeps Drive paused until a pending check passes.
         if (sent && completion != StepOutcome.APPLIED && !postCheckPassed && state.mode != DriveMode.STOPPED) {
@@ -739,7 +746,7 @@ class StepRunner(
                 } else prepared?.auditOrigin
                 it == current
             }
-            audit.record(DriveAuditEvent(step.kind, prepared?.context?.tabId, origin, reported, step.action, secureEvidence))
+            audit.record(DriveAuditEvent(step.kind, prepared?.context?.tabId, origin, audited, step.action, secureEvidence))
         } catch (failure: RuntimeException) {
             try {
                 stop()

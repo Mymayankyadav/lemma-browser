@@ -67,7 +67,11 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
 
     internal var secureAutofillOnly = false
     private var secureAutofill: AutofillGate? = null
-    private var autofillStructure = WeakReference<Autofill.Session>(null)
+    private var autofillStructure: AutofillStructure? = null
+
+    private class AutofillStructure(val session: WeakReference<Autofill.Session>, val id: Int) {
+        fun matches(gate: AutofillGate) = session.get() === gate.session && id == gate.id
+    }
 
     private class AutofillGate(
         val session: Autofill.Session,
@@ -84,12 +88,23 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
         check(secureAutofillOnly && secureAutofill == null)
         val gate = AutofillGate(session, id, submit)
         secureAutofill = gate
-        return AutoCloseable { if (secureAutofill === gate) secureAutofill = null }
+        return AutoCloseable {
+            if (secureAutofill === gate) {
+                secureAutofill = null
+                if (autofillStructure?.matches(gate) == true) autofillStructure = null
+            }
+        }
     }
 
     override fun onProvideAutofillVirtualStructure(structure: ViewStructure, flags: Int) {
-        if (secureAutofillOnly) autofillStructure = WeakReference(session?.autofillSession)
+        val source = if (secureAutofillOnly) session?.autofillSession else null
+        val identity = source?.focusedData?.id
         super.onProvideAutofillVirtualStructure(structure, flags)
+        if (secureAutofillOnly) {
+            autofillStructure = if (source != null && identity != null && session?.autofillSession === source) {
+                AutofillStructure(WeakReference(source), identity)
+            } else null
+        }
     }
 
     override fun autofill(values: SparseArray<AutofillValue>) {
@@ -98,12 +113,12 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
             return
         }
         val gate = secureAutofill ?: return
-        if (gate.received || autofillStructure.get() !== gate.session) return
+        if (gate.received || autofillStructure?.matches(gate) != true || session?.autofillSession !== gate.session) return
         val approved = values[gate.id] ?: return
         gate.received = true
         // Keep the Android value opaque and forward only the approved virtual field.
         gate.submit {
-            if (secureAutofill !== gate || autofillStructure.get() !== gate.session || session?.autofillSession !== gate.session) {
+            if (secureAutofill !== gate || autofillStructure?.matches(gate) != true || session?.autofillSession !== gate.session) {
                 false
             } else {
                 val scoped = SparseArray<AutofillValue>(1)

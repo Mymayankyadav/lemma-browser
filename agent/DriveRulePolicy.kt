@@ -48,9 +48,14 @@ class DriveRulePolicy private constructor(
     internal fun secureRule(context: StepContext, summary: ByteArray): SecureRule? {
         val step = context.step as? DriveStep.SecureFill ?: return null
         if (secureFill == null || context.target?.ref != step.target || !context.target.sensitive ||
-            context.destination != null
+            context.destination != null || context.target.type.isBlank() || context.target.role.isBlank() ||
+            !context.target.previewComplete
         ) return null
         val origin = canonicalOrigin(context.page) ?: return null
+        if (context.target.destination?.let { canonicalOrigin(it) != origin } == true ||
+            context.target.formMethod != null &&
+                (context.target.formMethod !in setOf("get", "post") || context.target.destination == null)
+        ) return null
         val action = step.secret.action
         val classified = classifyTarget(context.target)
         // A credential approval cannot relabel payment, upload, or another

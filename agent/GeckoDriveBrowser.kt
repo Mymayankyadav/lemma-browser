@@ -150,6 +150,22 @@ class GeckoDriveBrowser(
             return tab.mapper.trackSecureDelivery(ticket, renderer, finalCodeDigit)?.also { lastDelivery = it }
         }
 
+        private fun pageEffectCommand(
+            operation: String, input: SecureInput, options: JSONObject = JSONObject(), focusView: Boolean = false,
+        ): CompletableFuture<JSONObject> {
+            if (!ownsEditor() || !input.beginPageEffect()) return done(JSONObject())
+            if (focusView) editor = tab.session
+            val receipt = deliveryReceipt() ?: return done(JSONObject())
+            // Register settlement before native focus can re-enter Stop/expiry or
+            // dispatch a page listener. A refusal still needs the renderer's clear.
+            if (focusView && (!runCatching { view.requestFocus() }.getOrDefault(false) ||
+                    !ownsEditor() || input.remainingMillis() <= 0)) {
+                tab.mapper.revokeSecureInput(ticket, document, receipt)
+                return receipt.settled.thenApply { JSONObject() }
+            }
+            return tab.mapper.input("secure-$operation", options.put("ticket", ticket), receipt)
+        }
+
         override fun typeCode(digits: CodeDigits, input: SecureInput): CompletableFuture<Boolean> {
             fun budget() = if (ownsEditor() && editor === tab.session) input.remainingMillis() else 0L
             fun type(index: Int): CompletableFuture<Boolean> {
@@ -157,7 +173,7 @@ class GeckoDriveBrowser(
                 if (budget() <= 0) return done(false)
                 val proof = NativeEditorProof(ticket, document)
                 val args = JSONObject().put("ticket", ticket).put("index", index).put("nonce", proof.nonce)
-                return tab.mapper.input("secure-prove", args).thenCompose { reply ->
+                return pageEffectCommand("prove", input, args).thenCompose { reply ->
                     val echo = reply.optJSONObject("data")
                     if (!proof.consume(echo?.opt("ticket"), echo?.opt("nonce"), tab.mapper.documentEpoch) ||
                         budget() <= 0 || !fillExposure.protect(tab.id, document)
@@ -172,10 +188,9 @@ class GeckoDriveBrowser(
                     }
                 }
             }
-            if (!ownsEditor() || input.remainingMillis() <= 0 || !view.requestFocus()) return done(false)
-            editor = tab.session
-            return check("start", JSONObject().put("count", digits.size)).thenCompose { ready ->
-                if (ready) type(0) else done(false)
+            if (!ownsEditor() || input.remainingMillis() <= 0) return done(false)
+            return pageEffectCommand("start", input, JSONObject().put("count", digits.size), focusView = true).thenCompose { reply ->
+                if (reply.optBoolean("data")) type(0) else done(false)
             }.whenComplete { _, _ -> revokeInput() }
         }
 
@@ -186,11 +201,10 @@ class GeckoDriveBrowser(
         ): CompletableFuture<Boolean> {
             fun budget() = if (ownsEditor() && editor === tab.session) input.remainingMillis() else 0L
             fun allowed() = budget() > 0
-            if (!ownsEditor() || input.remainingMillis() <= 0 || !view.requestFocus()) return done(false)
-            editor = tab.session
+            if (!ownsEditor() || input.remainingMillis() <= 0) return done(false)
             val autofill = tab.session.autofillSession
             val sourceOrigin = context.page.driveOrigin()
-            return command("password").thenCompose { reply ->
+            return pageEffectCommand("password", input, focusView = true).thenCompose { reply ->
                 val identity = reply.opt("data") as? String ?: return@thenCompose done(false)
                 fun focused(): Autofill.Node? = autofill.focused?.takeIf { node ->
                     node.domain == sourceOrigin && node.hint == Autofill.Hint.PASSWORD &&
@@ -507,9 +521,12 @@ class GeckoDriveBrowser(
                 ticket < 1 || boxes != 1 && (step.secret != FillKind.CODE || boxes !in 4..8) ||
                 !org.lemma.browser.securefill.SecureRendererTracker.valid(renderer)
             ) return@thenApply null
-            val rect = readRect(data) ?: return@thenApply null
-            val name = if (step.secret == FillKind.CODE) "One-time code" else "Password field"
-            val target = StepTarget(step.target, "textbox", name, "", true, null, null, emptyList(), true, rect)
+            // The host classifier needs the same screened field/form evidence as ordinary
+            // preparation. Generic map/sheet labels are not classification evidence.
+            val target = parseTarget(step.target, data) ?: return@thenApply null
+            if (!target.sensitive || target.type.isBlank() || target.role.isBlank() ||
+                target.destination?.let { it.driveOrigin() != page.driveOrigin() || !allowsUri(it) } == true
+            ) return@thenApply null
             SecureTarget(StepContext(step, tab.id, page, target = target), tab, ticket, boxes, renderer)
         }
     }
@@ -974,8 +991,9 @@ class GeckoDriveBrowser(
     private fun closeTab(tab: Tab) {
         tabs.remove(tab.id)
         requestTransports.filterValues { it === tab }.keys.forEach { lease -> runCatching { lease.cancel() } }
-        tab.mapper.close()
-        if (tab.session.isOpen) tab.session.close()
+        tab.mapper.closeAfterSecureDelivery {
+            if (tab.session.isOpen) tab.session.close()
+        }
     }
 
     private fun discardOpening(pending: Opening) {
@@ -1018,11 +1036,7 @@ class GeckoDriveBrowser(
         closed = true
         cancelInput()
         view.releaseSession()
-        for (tab in tabs.values) {
-            tab.mapper.close()
-            tab.session.close()
-        }
-        tabs.clear()
+        tabs.values.toList().forEach(::closeTab)
         activeId = null
     }
 

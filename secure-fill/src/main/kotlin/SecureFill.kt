@@ -130,7 +130,7 @@ internal interface PreparedSecureFill : PreparedBrowserStep {
         input: SecureInput,
         finished: CompletionStage<Unit>,
     ): CompletionStage<Boolean>
-    /** Revoke the editor immediately and acknowledge retirement in the renderer. */
+    /** Revoke the editor immediately and acknowledge settlement of pending page effects. */
     fun revokeInput(): CompletionStage<Boolean>
 }
 
@@ -138,6 +138,8 @@ internal class SecureInput(
     val remainingMillis: () -> Long,
     /** Call immediately before a native write that may reach the page. */
     val beginDelivery: () -> Long,
+    /** Call immediately before a focus or other page-visible action under the guard. */
+    val beginPageEffect: () -> Boolean = { remainingMillis() > 0 },
 )
 
 /** A new Gecko document cannot prove that it redacts values from a previous document. */
