@@ -93,10 +93,23 @@ internal object Bf4ReviewFixture {
             val fresh = snapshot("Classified Drive review fixture") {
                 instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }
             }
-            check(selected(fresh).items.single().ref == oldSelection.items.single().ref)
-            check(instrumentation.onUi { collector.collect(selected(fresh)) }.get(30, TimeUnit.SECONDS).rowCount == 1)
-            check(collectedRows == 1 && drafts.single().untrusted && drafts.single().status == "draft")
-            check(drafts.single().rows == listOf(listOf(CollectionCell.Text("Replacement selected item"))))
+            val resultsRef = fresh.entries().single {
+                it.optString("role") == "region" && it.optString("name") == "Fixture results"
+            }.getString("ref")
+            val scoped = instrumentation.onUi {
+                seat.read(PageRead(PageScope.ELEMENT, resultsRef, fresh.getString("id")))
+            }.get(20, TimeUnit.SECONDS).data
+            check(scoped.getString("scope") == "element" && scoped.getString("element") == resultsRef)
+            val refs = scoped.entries().filter { it.optString("role") == "article" }
+                .map { ElementRef(scoped.getString("id"), it.getString("ref")) }
+            check(refs.size == 2 && refs.first().ref == oldSelection.items.single().ref)
+            // Capture and validation of two rows rotate the mapper's original selection snapshot out of its cache.
+            val collection = CollectCommand(oldSelection.name, oldSelection.columns, refs)
+            check(instrumentation.onUi { collector.collect(collection) }.get(30, TimeUnit.SECONDS).rowCount == 2)
+            check(collectedRows == 2 && drafts.single().untrusted && drafts.single().status == "draft")
+            check(drafts.single().rows == listOf(
+                listOf(CollectionCell.Text("Replacement selected item")), listOf(CollectionCell.Text("Second selected item")),
+            ))
             val actionable = snapshot("Classified Drive review fixture") {
                 instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }
             }

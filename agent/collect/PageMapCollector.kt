@@ -18,18 +18,7 @@ fun pageMapCollector(
     audit: CollectionAudit,
     sink: CollectionDraftSink,
 ): Collector = Collector({ ref ->
-    // A full map can truncate before an item on screen. Rebind against the viewport first.
-    read(PageRead(scope = PageScope.VIEWPORT)).thenCompose { visible ->
-        check(isAvailable()) { "The collection session is unavailable" }
-        val viewportSnapshot = visible.snapshotContaining(ref, PageScope.VIEWPORT)
-        if (viewportSnapshot != null) CompletableFuture.completedFuture(viewportSnapshot)
-        else read(PageRead(scope = PageScope.PAGE)).thenApply { full ->
-            full.snapshotContaining(ref, PageScope.PAGE) ?: ref.snapshotId
-        }
-    }.thenCompose { snapshot ->
-        check(isAvailable()) { "The collection session is unavailable" }
-        read(PageRead(scope = PageScope.ELEMENT, element = ref.ref, snapshot = snapshot))
-    }.thenApply {
+    ref.readElement(read, isAvailable).thenApply {
         val data = it.data
         check(data.opt("untrusted") == true && data.optString("scope") == "element" &&
             data.opt("sinceLast") == JSONObject.NULL && data.opt("truncated") == false
@@ -48,10 +37,32 @@ fun pageMapCollector(
         "The item was not present in the selected page map"
     }
     val scope = PageScope.entries.single { it.wireName == selection.scope }
-    read(PageRead(scope, selection.element, selection.id.takeIf { scope == PageScope.ELEMENT })).thenApply { current ->
+    val refreshed = if (scope == PageScope.ELEMENT) {
+        // Collecting the rows can evict the snapshot that first published the list anchor.
+        val anchor = ElementRef(selection.id, checkNotNull(selection.element))
+        anchor.readElement(read, isAvailable)
+    } else read(PageRead(scope))
+    refreshed.thenApply { current ->
         check(isAvailable() && selection.matches(collectionSelection(current.data))) { "The selected results changed" }
     }
 })
+
+private fun ElementRef.readElement(
+    read: (PageRead) -> CompletionStage<MappedPage>,
+    isAvailable: () -> Boolean,
+): CompletionStage<MappedPage> =
+    // A full map can truncate before an item on screen. Rebind against the viewport first.
+    read(PageRead(scope = PageScope.VIEWPORT)).thenCompose { visible ->
+        check(isAvailable()) { "The collection session is unavailable" }
+        val viewportSnapshot = visible.snapshotContaining(this, PageScope.VIEWPORT)
+        if (viewportSnapshot != null) CompletableFuture.completedFuture(viewportSnapshot)
+        else read(PageRead(scope = PageScope.PAGE)).thenApply { full ->
+            full.snapshotContaining(this, PageScope.PAGE) ?: snapshotId
+        }
+    }.thenCompose { snapshot ->
+        check(isAvailable()) { "The collection session is unavailable" }
+        read(PageRead(scope = PageScope.ELEMENT, element = ref, snapshot = snapshot))
+    }
 
 /** Only the native seat calls this, after successful guard validation and read audit. */
 internal fun captureCollectionPage(identity: Any, data: JSONObject) = CollectionPage(identity, collectionSelection(data))
