@@ -113,7 +113,7 @@ function installOwnedRequestHold(api) {
       const screening = await Promise.race([
         api.tabs.sendMessage(session.tab, { type: 'lemma-mask-held', phase, token: session.token,
           page: session.page, requestId: request.id, url: request.url, fields: request.screenFields,
-          ...(session.cooperative && { cooperative: true }) }, { frameId: 0 }),
+          ...(session.cooperative && { cooperative: true }), ...(request.worker && { worker: true }) }, { frameId: 0 }),
         new Promise(resolve => { timer = setTimeout(resolve, screenTimeout); }),
       ]);
       const { requestId, masks, sourceVisible, cropProof } = screening ?? {};

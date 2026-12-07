@@ -13,31 +13,54 @@ const token = '11111111-1111-4111-8111-111111111111';
 const cropProof = '111-222-333-444';
 const workerScript = new URL('/worker.js', page).href;
 const bypassServiceWorker = 1 << 25;
+const heldTarget = { name: 'Review fixture', snapshot: 'fixture-map', ref: 'fixture-button' };
 
-function contentFixture() {
+function contentFixture({ controller = null, initiallyBound = true, canBind = true, navigator = {} } = {}) {
   const document = { readyState: 'loading', documentElement: {}, addEventListener() {},
     lemmaInputBoundary: { captures: () => true } };
   const extension = 'fixture-extension';
-  let receive;
+  let receive, nativeReceive;
   let credentials = [];
-  // Start with the verified gesture/crop witness. The actual content listener handles every screening phase.
-  runInNewContext(contentScripts.join('\n') + `
-    requestHold = { token: ${JSON.stringify(token)}, page: location.href, document, root: document.documentElement,
-      target: { name: 'Review fixture', snapshot: 'fixture-map' }, clicked: true, expiresAt: Date.now() + 140000,
-      crop: { id: ${JSON.stringify(cropProof)}, verified: true } };
-  `, {
-    URL, clearTimeout, document, location: new URL(page), window: { addEventListener() {} },
+  const sent = [];
+  const replies = [];
+  const readController = () => controller;
+  const globals = {
+    URL, setTimeout: () => null, clearTimeout, document, location: new URL(page), window: { addEventListener() {} },
+    navigator, exportFunction() {},
+    lemmaNativeWorkerController: initiallyBound ? readController : undefined,
     Node: class { get ownerDocument() { return document; } },
     Element: class { get openOrClosedShadowRoot() { return null; } },
-    lemmaPageMap: { heldRedactionSecrets: id => id === 'fixture-map' ? credentials : null },
+    lemmaPageMap: {
+      redactionSecrets: () => credentials,
+      heldRedactionSecrets: id => id === heldTarget.snapshot ? credentials : null,
+      currentTarget: (ref, snapshot) => ref === heldTarget.ref && snapshot === heldTarget.snapshot ? {} : null,
+    },
     browser: { runtime: {
       id: extension, onMessage: { addListener(handler) { receive = handler; } },
-      connectNative: () => ({ onMessage: { addListener() {} }, onDisconnect: { addListener() {} }, postMessage() {} }),
+      connectNative: () => ({ onMessage: { addListener(handler) { nativeReceive = handler; } },
+        onDisconnect: { addListener() {} }, postMessage: wire => replies.push(JSON.parse(wire)) }),
+      async sendMessage(message) {
+        sent.push(JSON.parse(JSON.stringify(message)));
+        if (message.type === 'lemma-bind-native-editor' && canBind) globals.lemmaNativeWorkerController = readController;
+        return message.type === 'lemma-bind-native-editor' ? canBind : message.type === 'lemma-hold-request';
+      },
     } },
-  });
+  };
+  // Seed the verified gesture/crop for screening tests. The arm test calls hold-request itself.
+  runInNewContext(contentScripts.join('\n') + `
+    requestHold = { token: ${JSON.stringify(token)}, page: location.href, document, root: document.documentElement,
+      target: ${JSON.stringify(heldTarget)}, controller: ${JSON.stringify(controller)},
+      clicked: true, expiresAt: Date.now() + 140000, crop: { id: ${JSON.stringify(cropProof)}, verified: true } };
+  `, globals);
   return {
     screen: message => receive(message, { id: extension }),
+    async arm() {
+      await nativeReceive({ request: 1, operation: 'hold-request', options: { token, target: heldTarget } });
+      assert.equal(replies.find(reply => reply.request === 1)?.data, true);
+      return sent;
+    },
     setCredentials: values => { credentials = values; },
+    setController: script => { controller = script; },
     replaceRoot: () => { document.documentElement = {}; },
   };
 }
@@ -128,8 +151,9 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
     requestHeaders: [{ name: 'Content-Type', value: 'application/json' }],
     requestBody: { raw: [{ bytes: new TextEncoder().encode('{"item":"lab=book","quantity":2}').buffer }] },
     ...overrides });
-  async function arm(method = 'POST', endpoint = 'http://127.0.0.1:8765/bf2-approval/allow', form = false, options = {}) {
-    const active = events.arm({ type: 'lemma-hold-request', page, token, controller: options.worker ? workerScript : undefined },
+  async function arm(method = 'POST', endpoint = 'http://127.0.0.1:8765/bf2-approval/allow', form = false, options = {},
+    controller = options.worker ? workerScript : null) {
+    const active = events.arm({ type: 'lemma-hold-request', page, token, controller },
       { url: page, frameId: 0, tab: { id: 17 } });
     assert.deepEqual(sent.shift(), { type: 'bind', token, page, tab: 17 });
     events.reply({ type: 'bound', method, endpoint, form, ...options });
@@ -164,12 +188,12 @@ for (const transport of ['fetch', 'beacon', 'worker', 'planned fetch', 'planned 
   const get = transport === 'planned GET';
   const outcomes = get ? ['allow', 'block'] : planned ? ['allow'] :
     ['allow', 'block', 'audit-denied', 'new-credential', 'replaced-document'];
-  if (transport === 'worker') outcomes.push('changed-worker', 'credential in plaintext');
+  if (transport === 'worker') outcomes.push('changed-worker', 'changed-controller', 'credential in plaintext');
   for (const outcome of outcomes) test(`cooperative ${transport} with the real content bridge: ${outcome}`, async t => {
     let heldNetwork;
     let networkDecision;
     let auditReceived = false;
-    const content = contentFixture();
+    const content = contentFixture({ controller: transport === 'worker' ? workerScript : null });
     const geckoWorker = transport === 'worker' ? geckoWorkerFixture('text/plain;charset=UTF-8') : null;
     const workerProofs = [];
     const endpoint = new URL(planned ? '/cart/add?variant=planned' : '/cart/add', page).href;
@@ -270,6 +294,7 @@ for (const transport of ['fetch', 'beacon', 'worker', 'planned fetch', 'planned 
       if (outcome === 'new-credential') content.setCredentials(['Synthetic cart update']);
       if (outcome === 'replaced-document') content.replaceRoot();
       if (outcome === 'changed-worker') geckoWorker.registration.activeWorker.scriptSpec = new URL('/other-worker.js', page).href;
+      if (outcome === 'changed-controller') content.setController(new URL('/other-worker.js', page).href);
       client.events.reply({ type: 'network-release', requestId: '42', allow: auditReceived });
     }
     assert.deepEqual(await capture, { cancel: outcome !== 'allow' });
@@ -279,7 +304,7 @@ for (const transport of ['fetch', 'beacon', 'worker', 'planned fetch', 'planned 
       assert.equal(client.events.headers(details), undefined);
       assert.deepEqual(client.events.headers(details), { cancel: true }, 'Final headers consume the approved channel once');
     }
-    if (['new-credential', 'replaced-document', 'changed-worker'].includes(outcome)) {
+    if (['new-credential', 'replaced-document', 'changed-worker', 'changed-controller'].includes(outcome)) {
       assert.equal(auditReceived, true);
       assert.equal(client.screeningMessages.at(-1).phase, 'final-release');
       assert.deepEqual(client.events.headers(details), { cancel: true });
@@ -287,6 +312,33 @@ for (const transport of ['fetch', 'beacon', 'worker', 'planned fetch', 'planned 
     if (outcome === 'changed-worker') assert.deepEqual(workerProofs, ['42', '42', '42']);
   });
 }
+
+test('worker request arming binds and reads the owned controller when the isolated navigator has no serviceWorker', async t => {
+  for (const controller of [workerScript, null, 'https://another.invalid/worker.js']) {
+    const content = contentFixture({ controller, initiallyBound: false, canBind: controller !== null,
+      navigator: controller === null ? { serviceWorker: { controller: { scriptURL: workerScript } } } : {} });
+    const messages = await content.arm();
+    assert.deepEqual(messages, [{ type: 'lemma-bind-native-editor' },
+      { type: 'lemma-hold-request', token, page, controller }]);
+
+    const worker = geckoWorkerFixture();
+    const client = fixture(t, undefined, worker.prove);
+    await client.arm(null, page, false, { captureLiveWrite: true, cooperative: true, worker: true }, messages[1].controller);
+    client.dispatch();
+    client.click();
+    const details = client.request({ tabId: -1, requestId: '42', timeStamp: client.advance() });
+    const held = client.events.before(details);
+    const preview = await client.preview();
+    if (controller === workerScript) {
+      assert.equal(preview?.worker, true);
+      client.events.reply({ type: 'decision', requestId: details.requestId, allow: false });
+    } else {
+      assert.equal(preview, undefined);
+      assert.deepEqual(client.screeningMessages, []);
+    }
+    assert.deepEqual(await held, { cancel: true });
+  }
+});
 
 test('the content bridge consumes one exact cooperative release sequence', async () => {
   const content = contentFixture();

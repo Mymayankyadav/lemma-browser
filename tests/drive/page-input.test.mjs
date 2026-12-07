@@ -16,6 +16,21 @@ const scripts = [
 ];
 const html = await readFile(new URL('../../testing/fixtures/bf2-input.html', import.meta.url), 'utf8');
 
+async function nativeEditorActor(extension) {
+  const source = await readFile(new URL('native-editor-child.sys.mjs', root), 'utf8');
+  return runInNewContext(source.replace('export class ', 'class ') + '\nLemmaNativeEditorChild;', {
+    JSWindowActorChild: class {},
+    ChromeUtils: { importESModule: () => ({ ExtensionProcessScript: { getExtensionChild: () => extension } }) },
+    Cu: {
+      waiveXrays: value => value, unwaiveXrays: value => value,
+      exportFunction: (fn, target, { defineAs } = {}) => {
+        if (defineAs) Object.defineProperty(target, defineAs, { value: fn });
+        return fn;
+      },
+    },
+  });
+}
+
 test('a tab input lease locks the live frame set and keeps new documents locked until release', async () => {
   let register, check;
   const browser = { runtime: {
@@ -107,18 +122,7 @@ test('the privileged WindowRoot denies releases after capture loss until its lea
   const frame = surface();
   main.node.contentDocument = frame.doc;
   const extension = { getContext: window => ({ sandbox: window.sandbox }) };
-  const source = await readFile(new URL('native-editor-child.sys.mjs', root), 'utf8');
-  const Actor = runInNewContext(source.replace('export class ', 'class ') + '\nLemmaNativeEditorChild;', {
-    JSWindowActorChild: class {},
-    ChromeUtils: { importESModule: () => ({ ExtensionProcessScript: { getExtensionChild: () => extension } }) },
-    Cu: {
-      waiveXrays: value => value, unwaiveXrays: value => value,
-      exportFunction: (fn, target, { defineAs } = {}) => {
-        if (defineAs) Object.defineProperty(target, defineAs, { value: fn });
-        return fn;
-      },
-    },
-  });
+  const Actor = await nativeEditorActor(extension);
   const actor = new Actor();
   actor.contentWindow = main.win;
   assert.equal(actor.receiveMessage({ name: 'Bind', data: 'page-map@lemma.invalid' }), true);
@@ -154,6 +158,48 @@ test('the privileged WindowRoot denies releases after capture loss until its lea
   actor.didDestroy();
   assert.equal(frame.send('click').stopped, undefined);
   assert.equal(main.send('click').stopped, undefined);
+});
+
+test('the privileged actor reads the native worker controller only for the current top document', async () => {
+  const scriptURL = 'https://fixture.test/worker.js';
+  const worker = { scriptURL };
+  const document = {};
+  const sandbox = { navigator: {} };
+  const native = {
+    document, sandbox, navigator: { serviceWorker: { controller: worker } },
+    wrappedJSObject: { navigator: { serviceWorker: { controller: { scriptURL: 'https://fixture.test/other.js' } } } },
+  };
+  document.defaultView = native;
+  native.top = native;
+  const extension = { getContext: window => ({ sandbox: window.sandbox }) };
+  const Actor = await nativeEditorActor(extension);
+  const actor = new Actor();
+  const bind = { name: 'Bind', data: 'page-map@lemma.invalid' };
+  actor.contentWindow = native;
+  assert.equal(actor.receiveMessage(bind), true);
+  assert.equal(sandbox.navigator.serviceWorker, undefined);
+  const controller = sandbox.lemmaNativeWorkerController;
+  assert.equal(controller(), scriptURL);
+  assert.equal(actor.receiveMessage(bind), true);
+  assert.equal(sandbox.lemmaNativeWorkerController, controller);
+
+  native.navigator.serviceWorker.controller = null;
+  assert.equal(controller(), null);
+  native.navigator.serviceWorker.controller = worker;
+  const child = { ...native, sandbox: {}, top: native };
+  native.top = child;
+  assert.equal(controller(), null);
+  native.top = native;
+  actor.contentWindow = child;
+  assert.equal(controller(), null);
+  assert.equal(actor.receiveMessage(bind), false);
+  assert.equal(child.sandbox.lemmaNativeWorkerController, undefined);
+  actor.contentWindow = native;
+  native.document = {};
+  assert.equal(controller(), null);
+  native.document = document;
+  native.sandbox = { lemmaNativeEditor() {}, lemmaNativeInputFence() {} };
+  assert.equal(actor.receiveMessage(bind), false);
 });
 
 test('clearing an expired held-input ticket removes its fence and preserves a newer ticket', () => {

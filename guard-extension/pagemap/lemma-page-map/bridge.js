@@ -17,6 +17,10 @@ function ownsRequestHold(hold) {
     hold.document === document && hold.root === document.documentElement && document.lemmaInputBoundary?.captures() === true;
 }
 
+function nativeWorkerController() {
+  try { return globalThis.lemmaNativeWorkerController?.() ?? null; } catch { return null; }
+}
+
 function matchesHeldTarget(hold, target) {
   return target?.ref === hold.target.ref && target.snapshot === hold.target.snapshot;
 }
@@ -82,8 +86,8 @@ browser.runtime.onMessage.addListener((message, sender) => {
     return undefined;
   }
   if (message.type !== 'lemma-mask-held' || !hold.clicked || !ownsRequestHold(hold)) return undefined;
-  const { phase, requestId, url, fields, cooperative = false } = message;
-  if (typeof cooperative !== 'boolean' || typeof requestId !== 'string' || requestId.length < 1 ||
+  const { phase, requestId, url, fields, cooperative = false, worker = false } = message;
+  if (typeof cooperative !== 'boolean' || typeof worker !== 'boolean' || typeof requestId !== 'string' || requestId.length < 1 ||
       requestId.length > 128 || typeof url !== 'string' ||
       url.length > 65_536 || !Array.isArray(fields) || fields.length > 40 || fields.some(field => !Array.isArray(field) ||
       field.length !== 3 || typeof field[0] !== 'string' || field[0].length > 160 ||
@@ -93,7 +97,8 @@ browser.runtime.onMessage.addListener((message, sender) => {
   try {
     const address = new URL(url);
     if (address.origin.length + address.pathname.length > 8_192) return undefined;
-    const binding = JSON.stringify([requestId, url, fields, cooperative]);
+    if (worker && (!hold.controller || nativeWorkerController() !== hold.controller)) return undefined;
+    const binding = JSON.stringify([requestId, url, fields, cooperative, worker]);
     if (phase === 'preview' && !hold.binding) hold.binding = binding;
     else if (hold.binding !== binding) return undefined;
     else if (phase === 'release' && hold.screenStage === 'previewed') hold.screenStage = 'releasing';
@@ -185,9 +190,15 @@ function connectLemmaPage() {
           Boolean(lemmaPageMap.currentTarget(target.ref, target.snapshot)) && ownsRequestHold(hold) && Boolean(requestSecrets());
         if (data) {
           hold.timer = setTimeout(() => forgetRequestHold(hold), requestHoldTimeout);
-          hold.controller = navigator.serviceWorker?.controller?.scriptURL;
-          data = await browser.runtime.sendMessage({ type: 'lemma-hold-request', token: hold.token, page: hold.page,
-            controller: hold.controller });
+          // Gecko hides service-worker bindings from the add-on's expanded principal.
+          if (typeof exportFunction === 'function' && typeof globalThis.lemmaNativeWorkerController !== 'function') {
+            await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }).catch(() => false);
+          }
+          if (ownsRequestHold(hold)) {
+            hold.controller = nativeWorkerController();
+            data = await browser.runtime.sendMessage({ type: 'lemma-hold-request', token: hold.token, page: hold.page,
+              controller: hold.controller });
+          }
           data = data === true && ownsRequestHold(hold);
         }
         if (!data) forgetRequestHold(hold);

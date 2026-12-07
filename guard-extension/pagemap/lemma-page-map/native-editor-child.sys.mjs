@@ -64,7 +64,8 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
     const isolated = doc => Cu.waiveXrays(extension.getContext(doc.defaultView).sandbox);
     const sandbox = isolated(document);
     if (Object.hasOwn(sandbox, 'lemmaNativeEditor')) {
-      return typeof sandbox.lemmaNativeEditor === 'function' && typeof sandbox.lemmaNativeInputFence === 'function';
+      return typeof sandbox.lemmaNativeEditor === 'function' && typeof sandbox.lemmaNativeInputFence === 'function' &&
+        typeof sandbox.lemmaNativeWorkerController === 'function';
     }
 
     // Use the current PresShell's visual transform, including the initial zoom
@@ -79,6 +80,21 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
       };
       return JSON.stringify({ view: project(0, 0, v.width, v.height), rect: project(left, top, right - left, bottom - top) });
     }, sandbox, { defineAs: 'lemmaNativeWidgetBounds' });
+
+    // Gecko hides the service-worker interface in an expanded add-on
+    // principal. Read the browser's native controller in this actor's realm.
+    const source = Cu.unwaiveXrays(window);
+    Cu.exportFunction(() => {
+      try {
+        if (Cu.unwaiveXrays(this.contentWindow) !== source || source !== source.top || source.document !== document) {
+          return null;
+        }
+        const script = source.navigator.serviceWorker?.controller?.scriptURL;
+        return typeof script === 'string' && script.length > 0 ? script : null;
+      } catch {
+        return null;
+      }
+    }, sandbox, { defineAs: 'lemmaNativeWorkerController' });
 
     Cu.exportFunction((route, expected, usable, reject) => {
       try {
