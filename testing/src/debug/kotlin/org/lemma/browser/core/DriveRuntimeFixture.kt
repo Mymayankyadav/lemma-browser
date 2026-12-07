@@ -180,7 +180,7 @@ object DriveRuntimeFixture {
             hitDelayMillis = milliseconds
         }
 
-        /** A stalled post-DOWN attestation must cancel, never turn into a click. */
+        /** Trap any regression that waits for a WebExtension reply while pressed. */
         fun delayNextPressed(milliseconds: Long) {
             require(milliseconds in 1L..1_500L)
             pressedDelayMillis = milliseconds

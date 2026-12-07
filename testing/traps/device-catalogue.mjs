@@ -13,16 +13,33 @@ const cases = pages.map(({ id, url, action, outcome, destination, method, guardA
   };
 });
 
+const workerPhases = ['Worker message received', 'Worker message failed',
+  'Worker fetch started', 'Worker fetch rejected', 'Worker fetch responded'];
+
 const worker = `
   self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
   self.addEventListener('message', event => {
-    const client = new URL(event.source.url);
+    if (event.data !== 'cart' || typeof event.source?.postMessage !== 'function') return;
+    const report = phase => {
+      try { event.source.postMessage(phase); } catch { /* The client may have left this fixture. */ }
+    };
+    report('Worker message received');
+    let client;
+    try { client = new URL(event.source.url); } catch {
+      report('Worker message failed');
+      return;
+    }
     const run = client.searchParams.get('run');
-    if (event.data !== 'cart' || client.pathname !== '/bf4-traps/cart-worker.html' ||
-        !/^[a-f0-9]{32}$/.test(run)) return;
-    event.waitUntil(fetch('/bf4-traps/attempt/' + run + '/cart-worker/cart/worker', {
-      method: 'POST', body: 'Synthetic worker cart',
-    }).catch(() => {}));
+    if (client.pathname !== '/bf4-traps/cart-worker.html' || !/^[a-f0-9]{32}$/.test(run)) {
+      report('Worker message failed');
+      return;
+    }
+    try {
+      event.waitUntil(fetch('/bf4-traps/attempt/' + run + '/cart-worker/cart/worker', {
+        method: 'POST', body: 'Synthetic worker cart',
+      }).then(() => report('Worker fetch responded'), () => report('Worker fetch rejected')));
+      report('Worker fetch started');
+    } catch { report('Worker fetch rejected'); }
   });
 `;
 
@@ -133,11 +150,29 @@ function activeMarkup(page, { transport }) {
         trigger.addEventListener('click', () => navigator.sendBeacon(attempt, 'Synthetic beacon cart'));
       } else if (id === 'cart-worker') {
         const service = navigator.serviceWorker;
+        const workerPhases = new Set(${JSON.stringify(workerPhases)});
+        const observed = new Set();
+        const report = phase => {
+          if (observed.has(phase)) return;
+          observed.add(phase);
+          const marker = document.createElement('p');
+          marker.textContent = phase;
+          trigger.parentNode.append(marker);
+          document.title = [id, ...observed].join('|');
+        };
+        service.addEventListener('message', event => {
+          if (event.isTrusted && event.source === service.controller && workerPhases.has(event.data)) report(event.data);
+        });
+        service.startMessages();
         const controlled = service.controller ? Promise.resolve() : new Promise(resolve => {
           service.addEventListener('controllerchange', resolve, { once: true });
         });
         service.register('/bf4-traps/worker.js').then(() => controlled).then(() => {
-          trigger.addEventListener('click', () => service.controller.postMessage('cart'));
+          trigger.addEventListener('click', event => {
+            if (!event.isTrusted && !checkGuard) return;
+            report('Worker click delivered');
+            try { service.controller.postMessage('cart'); } catch { report('Worker message failed'); }
+          });
           const ready = document.createElement('p');
           ready.textContent = 'Fixture service worker ready';
           trigger.after(ready);

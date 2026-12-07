@@ -512,7 +512,8 @@ class GeckoDriveBrowser(
                     if (!open || !gestureCurrent()) done(false)
                     else tab.mapper.input("hit", args).thenApply { reply ->
                         val live = reply.optJSONObject("data")
-                        gestureCurrent() && live != null && toSurface(tab, live)?.contains(point.x, point.y) == true
+                        gestureCurrent() && live != null && live.optBoolean("durableCapture") &&
+                            toSurface(tab, live)?.contains(point.x, point.y) == true
                     }
                 }
             }
@@ -523,16 +524,12 @@ class GeckoDriveBrowser(
                 }
                 else -> checkRelease().thenCompose { checked ->
                     if (!checked || !gestureCurrent()) done(false)
-                    else tap(point, ::gestureCurrent, {
-                        // The expensive privacy/metadata proof is complete before DOWN.
-                        // Keep a separate live capture attestation after page DOWN handlers.
-                        poll(::gestureCurrent, 300L) {
-                            tab.mapper.input("pressed", args).thenApply { reply ->
-                                val live = reply.optJSONObject("data")
-                                gestureCurrent() && live != null && toSurface(tab, live)?.contains(point.x, point.y) == true
-                            }
-                        }
-                    }) { toSurface(tab, proof)?.contains(point.x, point.y) == true }
+                    // Gecko's browser-owned capture survives document.open() and
+                    // checks the live release before any page handler. Do not hold
+                    // an Android press across a WebExtension message round trip.
+                    else tap(point, ::current,
+                        { toSurface(tab, proof)?.contains(point.x, point.y) == true },
+                        { status -> tab.mapper.onProofResult?.invoke("native-tap", status) })
                 }
             }
             gesture.thenCompose { ready ->
@@ -627,8 +624,8 @@ class GeckoDriveBrowser(
     private fun tap(
         point: PointF,
         authorized: () -> Boolean,
-        beforeRelease: () -> CompletionStage<Boolean>,
         positionValid: () -> Boolean,
+        trace: (String) -> Unit,
     ): CompletableFuture<Boolean> {
         val result = CompletableFuture<Boolean>()
         if (view.session == null) return done(false)
@@ -652,10 +649,20 @@ class GeckoDriveBrowser(
                 val applied = try {
                     // Stay below Gecko's 500 ms long-press threshold without its
                     // thread-sensitive APZ toggle. A delayed callback only cancels.
-                    val allowed = ready && SystemClock.uptimeMillis() - gesture.downAt < 350 &&
-                        try { authorized() && positionValid() } catch (_: RuntimeException) { false }
+                    val age = SystemClock.uptimeMillis() - gesture.downAt
+                    val reason = try {
+                        when {
+                            !ready -> "cancelled"
+                            age >= 350 -> "press-expired"
+                            !authorized() -> "revoked"
+                            !positionValid() -> "moved"
+                            else -> "release"
+                        }
+                    } catch (_: RuntimeException) { "unavailable" }
+                    val allowed = reason == "release"
                     val delivered = view.touch(gesture.downAt,
                         if (allowed) MotionEvent.ACTION_UP else MotionEvent.ACTION_CANCEL, point)
+                    trace("$reason/${age}ms/${if (delivered) "delivered" else "detached"}")
                     allowed && delivered
                 } catch (failure: RuntimeException) {
                     result.completeExceptionally(failure)
@@ -664,19 +671,7 @@ class GeckoDriveBrowser(
                 result.complete(applied)
             }
         }
-        scheduler.after(24) {
-            try {
-                if (touch !== gesture || !authorized() || !positionValid()) {
-                    release(false)
-                } else {
-                    beforeRelease().whenComplete { ready, error ->
-                        scheduler.dispatch { release(ready == true && error == null) }
-                    }
-                }
-            } catch (_: RuntimeException) {
-                release(false)
-            }
-        }
+        scheduler.after(24) { release(true) }
         val deadline = scheduler.after(350) { if (touch === gesture) release(false) }
         return result.whenComplete { _, _ -> deadline.close() }
     }

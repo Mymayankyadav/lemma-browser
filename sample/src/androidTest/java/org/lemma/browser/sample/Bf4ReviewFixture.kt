@@ -67,6 +67,10 @@ internal object Bf4ReviewFixture {
                 check(seat.collectionPage("not-a-published-snapshot") == null)
             }
             check(before.getBoolean("truncated")) { "The ordinary listing must exercise the complete semantic review" }
+            instrumentation.onUi {
+                proofs.delayNextHit(700L)
+                proofs.delayNextPressed(700L)
+            }
             val countAuditStart = instrumentation.onUi { audits.size }
             val countStarted = SystemClock.uptimeMillis()
             val counted = instrumentation.onUi { seat.run(List(5) { click(before, "Count fixture") }) }.get(45, TimeUnit.SECONDS)
@@ -81,6 +85,9 @@ internal object Bf4ReviewFixture {
                         .data.entries().map { it.optString("name") }.filter { it.startsWith("Count:") }
                 }.fold({ it.toString() }, { "unavailable (${it.javaClass.simpleName})" })
                 "Five-click same-snapshot batch failed after ${elapsed}ms: $counted; $detail; fresh counter=$counter"
+            }
+            check(instrumentation.onUi { proofs.delayedHits == 1 && proofs.delayedPresses == 0 }) {
+                "The first Count must finish its delayed proof before a bounded local tap"
             }
             val current = snapshot("Classified Drive review fixture") {
                 instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }

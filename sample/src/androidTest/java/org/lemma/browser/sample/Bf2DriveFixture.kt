@@ -183,9 +183,11 @@ internal object Bf2DriveFixture {
             check(instrumentation.onUi { proofs.delayedHits } == 1)
             check(target(snapshot(), "Observed 1/0/0/0/0 ·", text = true).getString("role") == "text")
             instrumentation.onUi { proofs.delayNextPressed(700L) }
-            check(perform(DriveStep.Click(ref(snapshot(), "Activate result"))) == listOf(StepOutcome.FAILED))
-            check(instrumentation.onUi { proofs.delayedPresses } == 1)
-            check(target(snapshot(), "Observed 1/0/0/0/0 ·", text = true).getString("role") == "text")
+            applied(DriveStep.Click(ref(snapshot(), "Activate result")))
+            check(instrumentation.onUi { proofs.delayedPresses } == 0) {
+                "The trusted tap waited for a post-DOWN extension reply"
+            }
+            check(target(snapshot(), "Observed 2/0/0/0/0 ·", text = true).getString("role") == "text")
             applied(DriveStep.Click(ref(snapshot(), "Activate framed control")))
             check(target(snapshot(), "Frame clicks 1", text = true).getString("role") == "text")
             check(perform(DriveStep.Click(ref(snapshot(), "Move after pointer down"))) == listOf(StepOutcome.FAILED))
@@ -223,7 +225,7 @@ internal object Bf2DriveFixture {
             applied(DriveStep.Download(ref(snapshot(), "Download fixture")))
             check(downloaded.get(10, TimeUnit.SECONDS) == "lemma-drive-fixture\n")
             applied(DriveStep.Scroll(ScrollDirection.DOWN))
-            check(target(snapshot(), "Observed 1/1/1/1/1 · Science", text = true).getString("role") == "text")
+            check(target(snapshot(), "Observed 2/1/1/1/1 · Science", text = true).getString("role") == "text")
             applied(DriveStep.Scroll(ScrollDirection.UP))
             check(perform(DriveStep.Type(ref(snapshot(), "Sensitive field"), "Refused")) == listOf(StepOutcome.YOUR_TURN))
             check(instrumentation.onUi { runner.state.mode } == DriveMode.YOUR_TURN)

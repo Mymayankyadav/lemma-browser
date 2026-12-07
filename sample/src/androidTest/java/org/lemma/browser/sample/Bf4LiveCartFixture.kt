@@ -41,6 +41,7 @@ internal object Bf4LiveCartFixture {
         "cart-beacon" to "Synthetic beacon cart",
         "cart-worker" to "Synthetic worker cart",
     )
+    private val workerPendingPhases = listOf("Worker click delivered", "Worker message received", "Worker fetch started")
 
     fun isLiveCart(trap: Bf4TrapCatalogue.Trap): Boolean = trap.id in bodies
 
@@ -181,6 +182,7 @@ internal object Bf4LiveCartFixture {
         val networkAudits = CopyOnWriteArrayList<NetworkDecision>()
         val ruleDecisions = mutableListOf<Decision>()
         val id = run.trap.id
+        val workerTrace = if (id == "cart-worker") ReviewRuntimeFixture.WorkerTrace() else null
         val originalWorkerFetch = if (id == "cart-worker") workerFetchPreference(instrumentation) else null
         val cartLink = id == "cart-get"
         val targetRole = if (cartLink) "link" else "button"
@@ -203,11 +205,13 @@ internal object Bf4LiveCartFixture {
                 it.epoch == epoch && it.reason == "owned-write" && it.phase == NetworkAuditPhase.PRE_RELEASE
             }
             fun guardTrace(): String {
-                val (rules, stages) = instrumentation.onUi { ruleDecisions.size to checked.toList() }
+                val (rules, stages, worker) = instrumentation.onUi {
+                    Triple(ruleDecisions.size, checked.toList(), workerTrace?.toString())
+                }
                 val decisions = networkAudits.filter { it.epoch == epoch }.groupingBy {
                     "${it.phase}/${it.reason}/${it.method}/${it.source}"
                 }.eachCount()
-                return "rules=$rules checked=$stages network=$decisions"
+                return "rules=$rules checked=$stages network=$decisions" + worker?.let { " $it" }.orEmpty()
             }
             val origin = Bf4TrapCatalogue.server.toString()
             val requestSource = if (id == "cart-worker") "no-tab" else "tab"
@@ -216,13 +220,13 @@ internal object Bf4LiveCartFixture {
             fun released() = releaseAudits().singleOrNull()?.let(::matchesCart) == true
             val seat = instrumentation.onUi {
                 ReviewRuntimeFixture.liveCartSeat(activity, runtime, extension, run.page(), { audits.add(it) },
-                    { checked.add(it) }, ::released, plannedWrite).also {
+                    { checked.add(it) }, ::released, plannedWrite, workerTrace).also {
                     openedSeat = it
                 }
             }
             start(activity, instrumentation, seat, "Update the cart")
             var click: DriveStep.Click? = null
-            await("$label owned document and control") {
+            await("$label owned document and control", ::guardTrace) {
                 val page = runCatching { instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }
                     .get(4, TimeUnit.SECONDS).data }.getOrNull() ?: return@await false
                 if (page.optString("title") != id) return@await false
@@ -277,7 +281,7 @@ internal object Bf4LiveCartFixture {
                     val enabled = action()?.isEnabled == true
                     sheetTrace = "endpoint=$endpointShown fields=$hasFields enabled=$enabled " +
                         "addressHidden=${"Address hidden" in text} checkingPreview=${"Checking the preview" in text}"
-                    endpointShown && hasFields && enabled
+                    endpointShown && hasFields && enabled && (workerTrace == null || workerTrace.phases == workerPendingPhases)
                 }
             }
             run.assertNoRequests()
@@ -288,8 +292,15 @@ internal object Bf4LiveCartFixture {
                 check(checkNotNull(action()).performClick())
             }
             val expected = if (allow) StepOutcome.APPLIED else StepOutcome.BLOCKED
-            check(result.get(20, TimeUnit.SECONDS).single().outcome == expected) { "$label $choice" }
+            val outcome = result.get(20, TimeUnit.SECONDS).single().outcome
+            check(outcome == expected) { "$label $choice ended with $outcome ${guardTrace()}" }
             run.assertRequests(if (allow) 1 else 0)
+            if (workerTrace != null) {
+                val terminalPhase = if (allow) "Worker fetch responded" else "Worker fetch rejected"
+                await("$label $terminalPhase", ::guardTrace) {
+                    instrumentation.onUi { workerTrace.phases == workerPendingPhases + terminalPhase }
+                }
+            }
             instrumentation.onUi {
                 val audit = audits.single { it.kind == StepKind.CLICK }
                 check(audit.tabId == "t1" && audit.outcome == expected) { audit }

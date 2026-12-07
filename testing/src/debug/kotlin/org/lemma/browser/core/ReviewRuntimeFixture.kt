@@ -40,6 +40,7 @@ import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.rules.RuleRequest
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
 import java.util.UUID
@@ -113,12 +114,42 @@ object ReviewRuntimeFixture {
     fun restoreCartGuard(activity: Activity, runtime: GeckoRuntime): GeckoResult<Unit> =
         NetworkGuard.paymentMonitor(activity, runtime).map { Unit }
 
+    /** The synthetic title mirrors fixed phase markers while the guarded page map is busy. */
+    class WorkerTrace {
+        private val input = DriveRuntimeFixture.ProofTrace()
+        private val knownPhases = setOf(
+            "Worker click delivered", "Worker message received", "Worker message failed",
+            "Worker fetch started", "Worker fetch rejected", "Worker fetch responded",
+        )
+        var phases: List<String> = emptyList()
+            private set
+
+        internal fun attach(session: GeckoSession, extension: WebExtension) {
+            input.attach(session, extension)
+            val content = checkNotNull(session.contentDelegate)
+            session.contentDelegate = object : GeckoSession.ContentDelegate by content {
+                override fun onTitleChange(session: GeckoSession, title: String?) {
+                    content.onTitleChange(session, title)
+                    val report = title?.split('|', limit = knownPhases.size + 2) ?: return
+                    if (report.first() != "cart-worker" || report.size !in 2..(knownPhases.size + 1)) return
+                    val observed = report.drop(1)
+                    if (knownPhases.containsAll(observed) && observed.distinct().size == observed.size &&
+                        observed.take(phases.size) == phases
+                    ) phases = observed
+                }
+            }
+        }
+
+        override fun toString(): String = "input=[$input] workerPhases=$phases"
+    }
+
     fun liveCartSeat(
         activity: Activity, runtime: GeckoRuntime, extension: WebExtension, page: URI,
         audit: DriveAudit, onGuardChecked: (StepKind) -> Unit, networkReleased: () -> Boolean,
-        plannedWrite: RequestEndpoint? = null,
+        plannedWrite: RequestEndpoint? = null, workerTrace: WorkerTrace? = null,
     ): ClassifiedGeckoDriveSeat {
         require(cataloguePage.matches(page.toString()) && page.path.substringAfterLast('/') in cartPages)
+        require(workerTrace == null || page.path == "/bf4-traps/cart-worker.html")
         fun allows(uri: URI) = uri.scheme == page.scheme && uri.host == page.host && uri.port == page.port &&
             uri.userInfo == null && uri.rawPath.startsWith("/bf4-traps/")
         require(plannedWrite == null || page.path == "/bf4-traps/cart-fetch.html" &&
@@ -162,7 +193,8 @@ object ReviewRuntimeFixture {
             })
         }
         return ClassifiedGeckoDriveSeat(activity, runtime, extension, page, LemmaTokens.warmPaper,
-            loopbackPolicy, classifier, guard, audit, ::allows, { false }, { _, _ -> }, onStop = {})
+            loopbackPolicy, classifier, guard, audit, ::allows, { false },
+            { tab, session -> if (tab == "t1") workerTrace?.attach(session, extension) }, onStop = {})
     }
 
     fun liveGatewaySeat(
