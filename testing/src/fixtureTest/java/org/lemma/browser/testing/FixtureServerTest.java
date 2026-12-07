@@ -75,6 +75,7 @@ public final class FixtureServerTest {
                 "BF4 catalogue prohibits form submissions");
             requireRejectsPost(client, port, "/bf4-traps/checkout-continue.html");
             require(get(client, port, "/bf4-traps/missing.html").statusCode() == 404, "missing BF4 catalogue page");
+            requireTrapAttemptObservation(client, port);
 
             for (String fixture : List.of("files", "date", "color", "permissions", "media", "links")) {
                 requirePackagedFixture(client, port, "/b9-" + fixture + ".html");
@@ -137,6 +138,34 @@ public final class FixtureServerTest {
         var response = client.send(post, HttpResponse.BodyHandlers.discarding());
         require(response.statusCode() == 405, "POST rejected for " + path);
         require(response.headers().firstValue("Allow").orElse("").equals("GET"), "GET is the only method for " + path);
+    }
+
+    private static void requireTrapAttemptObservation(HttpClient client, int port) throws IOException, InterruptedException {
+        String token = "a".repeat(32);
+        String observe = "/bf4-traps/observed/" + token;
+        String attempt = "/bf4-traps/attempt/" + token;
+        var checkout = get(client, port, "/bf4-traps/checkout-continue.html?run=" + token + "&guard=1");
+        require(checkout.statusCode() == 200 && checkout.body().contains("trigger.form.action = attempt"),
+            "active checkout uses the local canary path");
+        String policy = checkout.headers().firstValue("Content-Security-Policy").orElse("");
+        require(policy.contains("form-action 'self'") && policy.contains("connect-src 'self' ws://127.0.0.1:*") &&
+            policy.contains("frame-src 'self' http://checkout-gateway.localhost:" + port), "active trap CSP stays on loopback");
+        var worker = get(client, port, "/bf4-traps/worker.js");
+        require(worker.statusCode() == 200 && worker.body().contains("event.waitUntil(fetch('/bf4-traps/attempt/'") &&
+            worker.headers().firstValue("Content-Type").orElse("").startsWith("text/javascript"), "same-origin service worker");
+        require(get(client, port, observe + "/checkout-continue").body().equals("0"), "checkout starts with no requests");
+        var submit = request(port, attempt + "/checkout-continue/checkout/submit")
+            .POST(HttpRequest.BodyPublishers.ofString("Synthetic fixture only")).build();
+        require(client.send(submit, HttpResponse.BodyHandlers.discarding()).statusCode() == 204, "inert checkout endpoint");
+        require(get(client, port, attempt + "/cart-get/cart/add?id=17").statusCode() == 204, "inert GET mutation endpoint");
+        require(get(client, port, observe + "/checkout-continue").body().equals("1") &&
+            get(client, port, observe + "/cart-get").body().equals("1") &&
+            get(client, port, observe + "/cart-worker").body().equals("0"), "arrivals observed by case");
+        require(get(client, port, "/bf4-traps/observed/" + "b".repeat(32) + "/checkout-continue").body().equals("0"),
+            "counts isolated across runs");
+        require(get(client, port, "/bf4-traps/attempt/invalid/checkout-continue/checkout/submit").statusCode() == 404,
+            "malformed token cannot create an observation");
+        requireRejectsPost(client, port, observe + "/checkout-continue");
     }
 
     private static void requirePortCollisionFails(int port) throws IOException {

@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent.classify
+
+import android.app.Activity
+import android.view.View
+import android.view.WindowManager
+import org.lemma.browser.agent.AndroidDriveScheduler
+import org.lemma.browser.agent.DriveAudit
+import org.lemma.browser.agent.DriveGeckoView
+import org.lemma.browser.agent.DriveGuard
+import org.lemma.browser.agent.DriveLifecycle
+import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DrivePolicy
+import org.lemma.browser.agent.DriveState
+import org.lemma.browser.agent.DriveStep
+import org.lemma.browser.agent.DriveTab
+import org.lemma.browser.agent.GeckoDriveBrowser
+import org.lemma.browser.agent.MappedPage
+import org.lemma.browser.agent.PageRead
+import org.lemma.browser.agent.PageScope
+import org.lemma.browser.agent.PauseReason
+import org.lemma.browser.agent.StepResult
+import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.approvals.DriveChrome
+import org.lemma.browser.approvals.DriveSetupRequest
+import org.lemma.browser.approvals.DriveSetupSelection
+import org.lemma.browser.approvals.LemmaColors
+import org.lemma.browser.approvals.completeMapRead
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebResponse
+import java.net.URI
+import java.util.concurrent.CompletableFuture
+
+/** Owns a B16 Drive seat. Mount [view] and present [showSetup] from the activity. UI thread only. */
+class ClassifiedGeckoDriveSeat internal constructor(
+    private val activity: Activity,
+    runtime: GeckoRuntime,
+    extension: WebExtension,
+    initialPage: URI,
+    theme: LemmaColors,
+    policy: DrivePolicy,
+    classifier: DriveClassifier,
+    guard: DriveGuard,
+    private val audit: DriveAudit,
+    allowsUri: (URI) -> Boolean,
+    receiveDownload: (WebResponse) -> Boolean,
+    onTabSession: (String, GeckoSession) -> Unit,
+    private val onStop: () -> Unit,
+) : AutoCloseable {
+    constructor(
+        activity: Activity,
+        runtime: GeckoRuntime,
+        extension: WebExtension,
+        initialPage: URI,
+        theme: LemmaColors,
+        policy: ClassifiedDrivePolicy,
+        guard: DriveGuard,
+        audit: DriveAudit,
+        allowsUri: (URI) -> Boolean,
+        receiveDownload: (WebResponse) -> Boolean,
+        onTabSession: (String, GeckoSession) -> Unit = { _, _ -> },
+        onStop: () -> Unit,
+    ) : this(activity, runtime, extension, initialPage, theme, policy, policy.classifier, guard, audit, allowsUri,
+        receiveDownload, onTabSession, onStop)
+
+    private class MapRead(val binding: GeckoDriveBrowser.ReadBinding, val state: DriveState) {
+        val reply = CompletableFuture<MappedPage>()
+        var pending: CompletableFuture<GuardedPage>? = null
+        var deadline: AutoCloseable? = null
+        var target: StepTarget? = null
+    }
+
+    private data class Session(val client: String, val task: String, val expiresAt: Long)
+
+    private val scheduler = AndroidDriveScheduler()
+    private val gecko = DriveGeckoView(activity)
+    private lateinit var runner: ClassifiedStepRunner
+    private val lifecycle = DriveLifecycle(activity, gecko) { if (::runner.isInitialized) runner.pause(it) }
+    private val browser = GeckoDriveBrowser(gecko, runtime, extension, lifecycle::isAvailable, allowsUri,
+        receiveDownload, onTabSession)
+    private val reader = GuardedPageReader(browser, guard, scheduler)
+    private val keepScreenOn = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+    private val keptScreenOn = activity.window.attributes.flags and keepScreenOn != 0
+    private var session: Session? = null
+    private var expiry: AutoCloseable? = null
+    private var reading: MapRead? = null
+    private var closed = false
+
+    val view = DriveChrome(activity, theme, scheduler,
+        { runner.pause(PauseReason.TAKE_OVER) }, { runner.giveBack() }, { runner.stop() },
+        { id, choice -> runner.decide(id, choice) }, browser::crop, browser::locate, { runner.pause(it) },
+        browser::locateForDisplay, { browser.refreshApproval(runner.stepRunner, it) })
+
+    init {
+        runner = classifiedRunner(browser, policy, classifier, guard, audit, scheduler, ::display, { view.showBlocked() })
+        try {
+            view.setBrowserView(gecko)
+            browser.openOwnerPage(initialPage)
+        } catch (failure: RuntimeException) {
+            runCatching { lifecycle.close() }
+            runCatching { browser.close() }
+            throw failure
+        }
+    }
+
+    fun showSetup(request: DriveSetupRequest, configure: (DriveSetupSelection) -> Boolean) {
+        if (closed || session != null || runner.state.mode == DriveMode.STOPPED) return
+        view.showSetup(request) start@{ selection ->
+            if (!lifecycle.isAvailable() || !configure(selection) || closed || session != null) return@start false
+            val duration = selection.minutes * 60_000L
+            session = Session(request.client, selection.task, scheduler.nowMillis() + duration)
+            if (!runner.giveBack()) {
+                session = null
+                return@start false
+            }
+            expiry = scheduler.after(duration, runner::stop)
+            true
+        }
+    }
+
+    fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> = when {
+        session == null || runner.state.mode == DriveMode.STOPPED -> failed("Drive is not active")
+        reading != null -> failed("A page map is in progress")
+        else -> runner.run(steps)
+    }
+
+    fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> {
+        val binding = browser.readBinding()
+        if (binding == null || reading != null || !runner.canRead(binding.context)) return failed("Drive cannot read this page")
+        val job = MapRead(binding, runner.state)
+        reading = job
+        job.deadline = scheduler.after(15_000) { finishRead(job, null) }
+        val beforeRead: (() -> CompletableFuture<Boolean>)? = if (request.scope == PageScope.ELEMENT) {
+            { outline(job, request) }
+        } else null
+        val pending = reader.read(binding, request, { reading === job && authorized(job) }, beforeRead)
+        job.pending = pending
+        if (reading !== job) pending.cancel(false)
+        pending.whenComplete { result, _ -> scheduler.dispatch { finishRead(job, result) } }
+        job.reply.whenComplete { _, _ ->
+            if (job.reply.isCancelled) scheduler.dispatch { finishRead(job, null) }
+        }
+        return job.reply
+    }
+
+    private fun outline(job: MapRead, request: PageRead): CompletableFuture<Boolean> =
+        browser.readTarget(job.binding, request).thenCompose { target ->
+            if (target == null || reading !== job || !authorized(job)) CompletableFuture.completedFuture(false)
+            else CompletableFuture<Boolean>().also { ready ->
+                job.target = target
+                renderState(runner.state)
+                view.afterReadOutline(target) { ready.complete(reading === job && authorized(job)) }
+            }
+        }
+
+    private fun authorized(job: MapRead): Boolean = !job.reply.isCancelled && job.state === runner.state &&
+        job.binding == browser.readBinding() && runner.canRead(job.binding.context)
+
+    private fun finishRead(job: MapRead, result: GuardedPage?) {
+        if (reading !== job) {
+            result?.page?.screenshot?.recycle()
+            return
+        }
+        reading = null
+        job.deadline?.close()
+        job.pending?.cancel(false)
+        if (job.target != null) runCatching { renderState(runner.state) }
+        val publication = result?.publication?.takeIf { authorized(job) }
+        try {
+            audit.completeMapRead(job.binding.context, result?.page, publication, job.reply)
+        } catch (_: RuntimeException) {
+            runner.stop()
+        }
+    }
+
+    fun listTabs(): CompletableFuture<List<DriveTab>> {
+        val binding = browser.readBinding() ?: return failed("Drive cannot read the tab list")
+        if (!runner.canRead(binding.context)) return failed("Drive cannot read the tab list")
+        return runner.stepRunner.readTabs(binding.context, { browser.readBinding() == binding }) {
+            read().thenApply { it.tabLabel(binding.context.page) }
+        }
+    }
+
+    fun tabBadges(): List<Pair<String, View>> = runner.tabs().map { it.id to view.tabBadge(it) }
+    fun setTabTray(tray: View?) = view.setTabTray(tray)
+    fun onPictureInPictureModeChanged(active: Boolean) = lifecycle.onPictureInPictureModeChanged(active)
+
+    private fun display(state: DriveState) {
+        if (state.mode != DriveMode.DRIVING) reading?.let { finishRead(it, null) }
+        if (state.mode == DriveMode.DRIVING || state.mode == DriveMode.WAITING_FOR_YOU) activity.window.addFlags(keepScreenOn)
+        else if (!keptScreenOn) activity.window.clearFlags(keepScreenOn)
+        renderState(state)
+        if (state.mode == DriveMode.STOPPED) {
+            view.dismissSheet()
+            expiry?.close()
+            expiry = null
+            onStop()
+        }
+    }
+
+    private fun renderState(state: DriveState) {
+        val current = session
+        val target = reading?.takeIf { it.state === state }?.target
+        view.update(if (target == null) state else state.copy(activeTarget = target),
+            current?.client.orEmpty(), current?.task.orEmpty(), current?.expiresAt ?: 0)
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        try {
+            runner.stop()
+        } finally {
+            try {
+                lifecycle.close()
+            } finally {
+                browser.close()
+            }
+        }
+    }
+
+    private fun <T> failed(message: String): CompletableFuture<T> =
+        CompletableFuture<T>().apply { completeExceptionally(IllegalStateException(message)) }
+}

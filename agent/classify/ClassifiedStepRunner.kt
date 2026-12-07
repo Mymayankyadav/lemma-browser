@@ -41,7 +41,7 @@ class ClassifiedStepRunner internal constructor(
     private val scheduler: DriveScheduler,
     private val review: ((StepContext) -> Boolean) -> CompletableFuture<ReviewPage?>,
     private val onState: (DriveState) -> Unit,
-    onBlocked: (StepKind) -> Unit,
+    private val onBlocked: (StepKind) -> Unit,
 ) {
     private class Batch(val steps: List<DriveStep>) {
         val result = CompletableFuture<List<StepResult>>()
@@ -55,31 +55,34 @@ class ClassifiedStepRunner internal constructor(
 
     private var reviewState: DriveState? = null
     private var batch: Batch? = null
-    private val runner = StepRunner(browser, policy, guard, audit, scheduler, { onState(reviewState ?: it) }, onBlocked)
-    val state: DriveState get() = reviewState ?: runner.state
+    // Gecko's approval preview and tab read use the same underlying B14 authority.
+    internal val stepRunner = StepRunner(browser, policy, guard, audit, scheduler, { onState(reviewState ?: it) }, onBlocked)
+    val state: DriveState get() = reviewState ?: stepRunner.state
 
-    fun tabs() = runner.tabs()
-    fun decide(id: Long, choice: ApprovalChoice): Boolean = runner.decide(id, choice)
+    fun tabs() = stepRunner.tabs()
+    fun decide(id: Long, choice: ApprovalChoice): Boolean = stepRunner.decide(id, choice)
+
+    internal fun canRead(context: StepContext): Boolean = batch == null && stepRunner.canRead(context)
 
     fun giveBack(): Boolean {
         if (batch != null) return false
         val previous = reviewState
         reviewState = null
-        return runner.giveBack().also { if (!it) reviewState = previous }
+        return stepRunner.giveBack().also { if (!it) reviewState = previous }
     }
 
     fun pause(reason: PauseReason) {
         val priorReview = reviewState
-        val priorRunnerState = runner.state
+        val priorRunnerState = stepRunner.state
         if (reason !in ownerInput) reviewState = null
-        runner.pause(reason)
-        if (priorReview != null && reviewState == null && runner.state === priorRunnerState) onState(runner.state)
+        stepRunner.pause(reason)
+        if (priorReview != null && reviewState == null && stepRunner.state === priorRunnerState) onState(stepRunner.state)
         batch?.takeIf { it.checking }?.let { finishReview(it, StepOutcome.PAUSED) }
     }
 
     fun stop() {
         reviewState = null
-        runner.stop()
+        stepRunner.stop()
         batch?.takeIf { it.checking }?.let { finishReview(it, StepOutcome.PAUSED) }
     }
 
@@ -97,7 +100,7 @@ class ClassifiedStepRunner internal constructor(
     private fun next(job: Batch) {
         if (batch !== job) return
         val step = job.current
-        runner.run(listOf(step)).whenComplete { outcomes, failure -> scheduler.dispatch {
+        stepRunner.run(listOf(step)).whenComplete { outcomes, failure -> scheduler.dispatch {
             if (batch !== job) return@dispatch
             if (failure != null) fail(job, failure)
             else {
@@ -128,7 +131,7 @@ class ClassifiedStepRunner internal constructor(
         }
         job.timer?.close()
         job.timer = scheduler.after(remaining) { if (batch === job) reviewFailed(job) }
-        val reading = runCatching { review(runner::canRead) }.getOrElse { failure ->
+        val reading = runCatching { review(stepRunner::canRead) }.getOrElse { failure ->
             CompletableFuture<ReviewPage?>().apply { completeExceptionally(failure) }
         }
         if (batch !== job || !job.checking) {
@@ -160,7 +163,7 @@ class ClassifiedStepRunner internal constructor(
                         if (state.mode == DriveMode.DRIVING) {
                             reviewState = DriveState(DriveMode.YOUR_TURN,
                                 handOff = DriveHandOff(handoff.prompt, handoff.explanation, null))
-                            runner.pause(PauseReason.TAKE_OVER)
+                            stepRunner.pause(PauseReason.TAKE_OVER)
                         }
                     } finally {
                         if (batch === job) finishReview(job, outcome)
@@ -174,7 +177,8 @@ class ClassifiedStepRunner internal constructor(
         cancelReading(job)
         if (recordCheck(job, null, StepOutcome.BLOCKED)) {
             try {
-                runner.pause(PauseReason.TAKE_OVER)
+                stepRunner.pause(PauseReason.TAKE_OVER)
+                runCatching { onBlocked(if (job.alreadyApplied) StepKind.READ_MAP else job.current.kind) }
             } finally {
                 if (batch === job) finishReview(job, StepOutcome.BLOCKED)
             }
@@ -190,7 +194,7 @@ class ClassifiedStepRunner internal constructor(
             true
         } catch (failure: RuntimeException) {
             try {
-                runner.stop()
+                stepRunner.stop()
             } finally {
                 if (batch === job) {
                     if (job.alreadyApplied) finishReview(job, StepOutcome.BLOCKED)

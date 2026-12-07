@@ -3,11 +3,10 @@ package org.lemma.browser.agent.classify
 
 import org.lemma.browser.agent.DriveAudit
 import org.lemma.browser.agent.DriveGuard
+import org.lemma.browser.agent.DrivePolicy
 import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.GeckoDriveBrowser
-import org.lemma.browser.agent.GuardLease
-import org.lemma.browser.agent.MappedPage
 import org.lemma.browser.agent.PageRead
 import org.lemma.browser.agent.PageScope
 import org.lemma.browser.agent.StepContext
@@ -26,9 +25,20 @@ fun ClassifiedDrivePolicy.runner(
     scheduler: DriveScheduler,
     onState: (DriveState) -> Unit = {},
     onBlocked: (StepKind) -> Unit = {},
+): ClassifiedStepRunner = classifiedRunner(browser, this, classifier, guard, audit, scheduler, onState, onBlocked)
+
+internal fun classifiedRunner(
+    browser: GeckoDriveBrowser,
+    policy: DrivePolicy,
+    classifier: DriveClassifier,
+    guard: DriveGuard,
+    audit: DriveAudit,
+    scheduler: DriveScheduler,
+    onState: (DriveState) -> Unit = {},
+    onBlocked: (StepKind) -> Unit = {},
 ): ClassifiedStepRunner {
     val review = ReviewPageCheck(classifier)
-    return ClassifiedStepRunner(browser, this, guard, audit, scheduler,
+    return ClassifiedStepRunner(browser, policy, guard, audit, scheduler,
         { canRead -> review.examine(browser, guard, scheduler, canRead) }, onState, onBlocked)
 }
 
@@ -47,42 +57,25 @@ class ReviewPageCheck(private val classifier: DriveClassifier) {
         if (!canRead(binding.context)) throw ReviewReadUnavailable()
         val checked = CompletableFuture<ReviewPage?>()
         val ui = Executor { task -> scheduler.dispatch(task::run) }
-        var lease: GuardLease? = null
-        fun current() = !checked.isDone && browser.readBinding() == binding && canRead(binding.context)
-        checked.whenComplete { _, _ -> scheduler.dispatch {
-            val pending = lease
-            lease = null
-            runCatching { pending?.cancel() }
-        } }
+        val reader = GuardedPageReader(browser, guard, scheduler)
+        var pending: CompletableFuture<GuardedPage>? = null
+        fun authorized() = !checked.isDone && canRead(binding.context)
+        checked.whenComplete { _, _ -> scheduler.dispatch { pending?.cancel(false) } }
 
-        fun read(scope: PageScope): CompletionStage<MappedPage> {
-            if (!current()) throw IncompleteReview()
-            return guard.arm(binding.context).thenComposeAsync({ armed ->
-                if (armed == null || !current()) {
-                    runCatching { armed?.cancel() }
-                    throw IncompleteReview()
-                }
-                lease = armed
-                browser.read(binding, PageRead(scope = scope)).thenComposeAsync({ page ->
-                    if (!current()) throw IncompleteReview()
-                    browser.validateReadAfterGuard(binding, page, armed, ::current).thenApplyAsync({ proof ->
-                        if (proof == null || proof.snapshot !== page.snapshotProof || !current()) throw IncompleteReview()
-                        page.sourceProof = proof.sourceProof
-                        lease = null
-                        page
-                    }, ui)
-                }, ui)
-            }, ui)
-        }
-        fun inspectRead(page: MappedPage): ReviewPage? {
-            if (!current()) throw IncompleteReview()
+        fun read(scope: PageScope): CompletionStage<GuardedPage> =
+            reader.read(binding, PageRead(scope = scope), ::authorized).also { pending = it }
+
+        fun inspectRead(read: GuardedPage): ReviewPage? {
+            if (browser.readBinding() != binding || !authorized()) throw IncompleteReview()
+            val page = read.page
+            page.sourceProof = read.publication.sourceProof
             return inspect(page.data, url)?.also { evidence ->
                 evidence.originForAudit = { if (browser.readBinding() == binding) page.displayOrigin(url) else null }
             }
         }
         read(PageScope.PAGE).thenComposeAsync({ full ->
             val observed = inspectRead(full)
-            if (observed != null || full.data.opt("truncated") == false) CompletableFuture.completedFuture(observed)
+            if (observed != null || full.page.data.opt("truncated") == false) CompletableFuture.completedFuture(observed)
             else read(PageScope.VIEWPORT).thenApply { visible -> inspectRead(visible) ?: throw IncompleteReview() }
         }, ui).whenComplete { evidence, failure ->
             if (failure == null) checked.complete(evidence) else checked.completeExceptionally(failure)

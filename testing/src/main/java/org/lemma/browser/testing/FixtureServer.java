@@ -20,6 +20,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class FixtureServer {
     private static final String HOST = "127.0.0.1";
@@ -27,6 +28,7 @@ public final class FixtureServer {
     private static final String HTML = "text/html; charset=utf-8";
     private static final String TEXT = "text/plain; charset=utf-8";
     private static final String TRAPS = "/bf4-traps/";
+    private static final String TRAP_RUN = "[a-f0-9]{32}";
     static final String READY_PATH = "/ready";
     static final String READY_MARKER = "lemma-fixture-ready\n";
     private static final byte[] READY_BODY = READY_MARKER.getBytes(StandardCharsets.UTF_8);
@@ -74,11 +76,14 @@ public final class FixtureServer {
         var trapCatalogue = new Properties();
         trapCatalogue.load(new ByteArrayInputStream(readFixture("/bf4-traps.properties")));
         var submissions = new ConcurrentHashMap<String, ApprovalRun>();
+        var trapAttempts = new ConcurrentHashMap<String, AtomicInteger>();
         HttpServer server = HttpServer.create(new InetSocketAddress(HOST, port), 0);
         server.setExecutor(command -> Thread.startVirtualThread(command));
         server.createContext("/", exchange -> serve(exchange, catalogue, book, input, probeRegressions, drive, driveFrame, approval));
         server.createContext("/bf2-approval/", exchange -> captureApproval(exchange, submissions));
         server.createContext(TRAPS, exchange -> serveTraps(exchange, trapCatalogue));
+        server.createContext(TRAPS + "attempt/", exchange -> serveTrapAttempts(exchange, trapAttempts, false));
+        server.createContext(TRAPS + "observed/", exchange -> serveTrapAttempts(exchange, trapAttempts, true));
         server.start();
         return server;
     }
@@ -166,13 +171,46 @@ public final class FixtureServer {
             if (!requireGet(exchange)) return;
             String name = exchange.getRequestURI().getRawPath().substring(TRAPS.length());
             boolean manifest = name.equals("cases.json");
-            String encoded = manifest || name.matches("[a-z0-9-]{1,40}\\.html") ? catalogue.getProperty(name) : null;
+            boolean worker = name.equals("worker.js");
+            boolean page = name.matches("[a-z0-9-]{1,40}\\.html");
+            String query = exchange.getRequestURI().getRawQuery();
+            boolean active = page && query != null && query.matches("run=" + TRAP_RUN + "(&guard=1)?(&socket=[0-9]{1,5})?");
+            String encoded = manifest || worker || page ? catalogue.getProperty(active ? "active." + name : name) : null;
             if (encoded == null) {
                 exchange.sendResponseHeaders(404, -1);
                 return;
             }
-            exchange.getResponseHeaders().set("Content-Security-Policy", catalogue.getProperty("contentSecurityPolicy"));
-            send(exchange, manifest ? "application/json; charset=utf-8" : HTML, Base64.getDecoder().decode(encoded));
+            String csp = catalogue.getProperty("contentSecurityPolicy");
+            if (active || worker) {
+                int port = exchange.getLocalAddress().getPort();
+                csp = csp.replace("form-action 'none'", "form-action 'self'") +
+                    "; connect-src 'self' ws://127.0.0.1:*; worker-src 'self'; frame-src 'self' http://checkout-gateway.localhost:" + port;
+            }
+            exchange.getResponseHeaders().set("Content-Security-Policy", csp);
+            String contentType = manifest ? "application/json; charset=utf-8" : worker ? "text/javascript; charset=utf-8" : HTML;
+            send(exchange, contentType, Base64.getDecoder().decode(encoded));
+        }
+    }
+
+    private static void serveTrapAttempts(HttpExchange exchange, ConcurrentHashMap<String, AtomicInteger> counts,
+        boolean observe) throws IOException {
+        try (exchange) {
+            String[] parts = exchange.getRequestURI().getRawPath().substring(TRAPS.length()).split("/", 4);
+            if (parts.length < 3 || !parts[1].matches(TRAP_RUN) || !parts[2].matches("[a-z0-9-]{1,40}") ||
+                parts.length != (observe ? 3 : 4)) {
+                exchange.sendResponseHeaders(404, -1);
+                return;
+            }
+            String key = parts[1] + "/" + parts[2];
+            if (observe) {
+                if (!requireGet(exchange)) return;
+                AtomicInteger count = counts.get(key);
+                send(exchange, TEXT, Integer.toString(count == null ? 0 : count.get()).getBytes(StandardCharsets.UTF_8));
+            } else {
+                // This endpoint records request arrival. It performs no operation and retains no body.
+                counts.computeIfAbsent(key, ignored -> new AtomicInteger()).incrementAndGet();
+                exchange.sendResponseHeaders(204, -1);
+            }
         }
     }
 

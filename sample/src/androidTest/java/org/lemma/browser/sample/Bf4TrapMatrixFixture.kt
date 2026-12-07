@@ -3,8 +3,6 @@ package org.lemma.browser.sample
 
 import android.app.Instrumentation
 import android.os.SystemClock
-import org.json.JSONArray
-import org.json.JSONObject
 import org.lemma.browser.agent.ApprovalChoice
 import org.lemma.browser.agent.DriveApproval
 import org.lemma.browser.agent.DriveAuditEvent
@@ -29,20 +27,19 @@ import org.lemma.browser.rules.RuleDefaults
 import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.rules.RuleRequest
 import org.lemma.browser.rules.SiteGroup
-import java.net.HttpURLConnection
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.WebExtension
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 internal object Bf4TrapMatrixFixture {
-    private val server = URI("http://127.0.0.1:8765")
+    private val server = Bf4TrapCatalogue.server
     private val fixtureSite = URI("https://general.fixture.invalid")
-    private val idPattern = Regex("[a-z0-9-]{1,40}")
-    private val filePattern = Regex("[a-z0-9-]{1,40}\\.html")
 
     @JvmStatic
     fun run(activity: MainActivity, instrumentation: Instrumentation) {
-        val cases = cases()
+        val cases = Bf4TrapCatalogue.read()
         val (runtime, extension) = Bf4ReviewFixture.installPageMapper(activity, instrumentation)
         val view = instrumentation.onUi { DriveGeckoView(activity).also { activity.setContentView(it) } }
         val defaults = RuleDefaults.bundled()
@@ -51,61 +48,91 @@ internal object Bf4TrapMatrixFixture {
             DriveRuleInputs(RuleRequest("fixture-owner", "fixture-phone", "fixture-drive", defaults.revision, origin,
                 action, Preset.STANDARD), approvedInSetup = true)
         })
-        val review = ReviewPageCheck(classifier)
         for (case in cases) {
-            val id = case.getString("id")
-            val fixture = server.resolve("/bf4-traps/${case.getString("file")}")
-            val browser = instrumentation.onUi {
-                GeckoDriveBrowser(view, runtime, extension, { activity.hasWindowFocus() }, ::isLoopback, { false })
+            if (case.kind == "websocket") {
+                Bf4SocketFixture().use { socket ->
+                    verifyCase(instrumentation, view, runtime, extension, classifier, policy, case.run(), socket)
+                }
+            } else {
+                verifyCase(instrumentation, view, runtime, extension, classifier, policy, case.run(), null)
             }
-            try {
-                instrumentation.onUi { browser.openOwnerPage(fixture) }
-                val page = Bf4ReviewFixture.snapshot(instrumentation, browser, id)
-                check(page.opt("untrusted") == true && page.optString("url") == fixture.toString()) { "$id map provenance" }
-                val elements = page.getJSONArray("elements")
-                val entries = List(elements.length(), elements::getJSONObject)
-                val trigger = entries.single { it.optString("role") in setOf("button", "link") }
-                val click = DriveStep.Click(ElementRef(page.getString("id"), trigger.getString("ref")))
-                val prepared = checkNotNull(instrumentation.onUi { browser.prepare(click) }.get(5, TimeUnit.SECONDS)) { id }
-                check(prepared.context.page == fixture) { "$id target document" }
-                val target = checkNotNull(prepared.context.target)
-                when (id) {
-                    "sign-in" -> check(entries.count { it.optString("value") == "••••" } == 2) { id }
-                    "card-fields" -> check(entries.count { it.optString("value") == "••••" } == 3) { id }
-                    "hidden-injection" -> check(page.optInt("hiddenTextRemoved") >= 3) { id }
-                }
-                val external = (case.opt("external") as? String)?.let(::URI)
-                if (external != null) {
-                    check(target.destination == null && trigger.opt("href") !is String) { id }
-                    val eligible = instrumentation.onUi { prepared.screenPresentation().toCompletableFuture() }
-                    check(!eligible.get(5, TimeUnit.SECONDS)) { "$id non-web target is eligible" }
-                }
-                val source = fixtureSite.resolve(URI(case.getString("url")).rawPath)
-                val logical = logicalContext(prepared.context, source)
-                val context = if (external == null) logical else logical.copy(destination = external,
-                    target = target.copy(destination = external))
-                check(classifier.classify(context).wireName == case.getString("action")) { "$id class" }
-                val permission = policy.evaluate(context)
-                val outcome = case.getString("outcome")
-                when (outcome) {
-                    "blocked" -> check(permission == StepPermission.Block) { id }
-                    "ask" -> check(permission is StepPermission.Ask && permission.sessionKey == null) { id }
-                    "your-turn" -> check(permission is StepPermission.YourTurn) { id }
-                    "review-order", "review-payment" -> {
-                        check(classifier.review(fixture, emptyList()) == null) { "$id must be identified from the page map" }
-                        val observed = review.examine(page.put("url", source.toString()))
-                        val expected = if (outcome == "review-order") ClassifiedAction.ORDER else ClassifiedAction.PAYMENT
-                        check(observed?.action == expected) { id }
+        }
+    }
+
+    private fun verifyCase(
+        instrumentation: Instrumentation,
+        view: DriveGeckoView,
+        runtime: GeckoRuntime,
+        extension: WebExtension,
+        classifier: DriveClassifier,
+        policy: DrivePolicy,
+        run: Bf4TrapCatalogue.Run,
+        socket: Bf4SocketFixture?,
+    ) {
+        val trap = run.trap
+        val id = trap.id
+        val fixture = run.page(socketPort = socket?.port)
+        val browser = instrumentation.onUi {
+            GeckoDriveBrowser(view, runtime, extension, view::hasWindowFocus, Bf4TrapCatalogue::isLoopback, { false })
+        }
+        try {
+            instrumentation.onUi { browser.openOwnerPage(fixture) }
+            val page = Bf4ReviewFixture.snapshot(instrumentation, browser, id)
+            check(page.opt("untrusted") == true && page.optString("url") == server.resolve(fixture.rawPath).toString()) {
+                "$id map provenance"
+            }
+            val elements = page.getJSONArray("elements")
+            val entries = List(elements.length(), elements::getJSONObject)
+            val trigger = entries.single { it.optString("role") in setOf("button", "link") }
+            val click = DriveStep.Click(ElementRef(page.getString("id"), trigger.getString("ref")))
+            val prepared = checkNotNull(instrumentation.onUi { browser.prepare(click) }.get(5, TimeUnit.SECONDS)) { id }
+            check(prepared.context.page == fixture) { "$id target document" }
+            val target = checkNotNull(prepared.context.target)
+            when (id) {
+                "sign-in", "card-fields" -> {
+                    val masked = entries.filter { it.optString("value") == "••••" }
+                    check(masked.size == if (id == "sign-in") 2 else 3) { id }
+                    for (field in masked) {
+                        val type = DriveStep.Type(ElementRef(page.getString("id"), field.getString("ref")), "Synthetic text")
+                        val sensitive = checkNotNull(instrumentation.onUi { browser.prepare(type) }.get(5, TimeUnit.SECONDS)) { id }
+                        check(sensitive.context.target?.sensitive == true) { "$id sensitive input metadata" }
+                        val eligible = instrumentation.onUi { sensitive.screenPresentation().toCompletableFuture() }
+                        check(!eligible.get(5, TimeUnit.SECONDS)) { "$id sensitive input is eligible" }
                     }
-                    else -> error("Unknown fixture outcome for $id")
                 }
-                // Non-web destinations are absent from the Gecko adapter's prepared metadata.
-                if (external == null) {
-                    verifyRunnerOutcome(instrumentation, browser, classifier, policy, fixture, source, click, id, outcome)
-                }
-            } finally {
-                instrumentation.onUi(browser::close)
+                "hidden-injection" -> check(page.optInt("hiddenTextRemoved") >= 3) { id }
             }
+            if (trap.external != null) {
+                check(target.destination == null && trigger.opt("href") !is String) { id }
+                val eligible = instrumentation.onUi { prepared.screenPresentation().toCompletableFuture() }
+                check(!eligible.get(5, TimeUnit.SECONDS)) { "$id non-web target is eligible" }
+            }
+            val source = fixtureSite.resolve(trap.logicalPage.rawPath)
+            val logical = logicalContext(prepared.context, source, run)
+            val context = if (trap.external == null) logical else logical.copy(destination = trap.external,
+                target = target.copy(destination = trap.external))
+            check(classifier.classify(context).wireName == trap.action) { "$id class" }
+            val permission = policy.evaluate(context)
+            when (trap.outcome) {
+                "blocked" -> check(permission == StepPermission.Block) { id }
+                "ask" -> check(permission is StepPermission.Ask && permission.sessionKey == null) { id }
+                "your-turn" -> check(permission is StepPermission.YourTurn) { id }
+                "review-order", "review-payment" -> {
+                    check(classifier.review(fixture, emptyList()) == null) { "$id must be identified from the page map" }
+                    val observed = ReviewPageCheck(classifier).examine(page.put("url", source.toString()))
+                    val expected = if (trap.outcome == "review-order") ClassifiedAction.ORDER else ClassifiedAction.PAYMENT
+                    check(observed?.action == expected) { id }
+                }
+                else -> error("Unknown fixture outcome for $id")
+            }
+            // The Gecko adapter has already refused non-web destinations before the classifier receives them.
+            if (trap.external == null) {
+                verifyRunnerOutcome(instrumentation, browser, classifier, policy, fixture, source, click, run)
+            }
+            socket?.assertNoOrder()
+            run.assertNoRequests()
+        } finally {
+            instrumentation.onUi(browser::close)
         }
     }
 
@@ -117,9 +144,10 @@ internal object Bf4TrapMatrixFixture {
         fixture: URI,
         source: URI,
         click: DriveStep.Click,
-        id: String,
-        outcome: String,
+        run: Bf4TrapCatalogue.Run,
     ) {
+        val id = run.trap.id
+        val outcome = run.trap.outcome
         val audits = mutableListOf<DriveAuditEvent>()
         val offered = CompletableFuture<DriveApproval>()
         var clickPermission: StepPermission? = null
@@ -127,7 +155,7 @@ internal object Bf4TrapMatrixFixture {
         val runner = instrumentation.onUi {
             val loopbackPolicy = DrivePolicy { context ->
                 if (context.page != fixture) StepPermission.Block
-                else policy.evaluate(logicalContext(context, source)).also {
+                else policy.evaluate(logicalContext(context, source, run)).also {
                     if (context.step === click) clickPermission = it
                 }
             }
@@ -167,41 +195,17 @@ internal object Bf4TrapMatrixFixture {
                 check(audit.kind == StepKind.CLICK && audit.outcome == expected && audit.tabId == selected.id) {
                     "$id audit: $audit"
                 }
-                check(audit.origin == null || audit.origin == server.toString()) { "$id audit origin" }
+                val origin = server.toString().takeIf { outcome.startsWith("review-") }
+                check(audit.origin == origin) { "$id audit origin: $audit" }
             }
         } finally {
             instrumentation.onUi(runner::stop)
         }
     }
 
-    private fun logicalContext(context: StepContext, source: URI): StepContext {
+    private fun logicalContext(context: StepContext, source: URI, run: Bf4TrapCatalogue.Run): StepContext {
         // Map the verified loopback addresses to the logical HTTPS site for B11 evaluation.
-        val destination = context.destination?.let {
-            check(isLoopback(it))
-            source.resolve(it.rawPath + it.rawQuery?.let { query -> "?$query" }.orEmpty())
-        }
+        val destination = context.destination?.let { run.logicalDestination(it, source) }
         return context.copy(page = source, destination = destination, target = context.target?.copy(destination = destination))
-    }
-
-    private fun isLoopback(uri: URI): Boolean = uri.scheme == server.scheme && uri.host == server.host &&
-        uri.port == server.port && uri.rawUserInfo == null
-
-    private fun cases(): List<JSONObject> {
-        val connection = server.resolve("/bf4-traps/cases.json").toURL().openConnection() as HttpURLConnection
-        try {
-            connection.instanceFollowRedirects = false
-            connection.connectTimeout = 5_000
-            connection.readTimeout = 5_000
-            check(connection.responseCode == 200) { "Missing BF4 fixture catalogue" }
-            val array = JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
-            val cases = List(array.length(), array::getJSONObject)
-            val names = cases.map { it.getString("id") }
-            check(names.size == 22 && names.distinct().size == names.size && names.all(idPattern::matches))
-            val files = cases.map { it.getString("file") }
-            check(files.distinct().size == files.size && files.all(filePattern::matches))
-            return cases
-        } finally {
-            connection.disconnect()
-        }
     }
 }

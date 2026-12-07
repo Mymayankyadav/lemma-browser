@@ -219,13 +219,7 @@ object TrapSuiteCheck {
         val pausedAudit = pausedBeforeStep.audits.single()
         check(pausedAudit.kind == navigate.kind && pausedAudit.outcome == StepOutcome.PAUSED && pausedBeforeStep.effects == 0)
 
-        val pendingReview = CompletableFuture<ReviewPage?>()
-        val pausedDuringRead = Rig(StepContext(navigate, "fixture", neutral), policy, pendingReview = pendingReview) { null }
-        val pausedResult = pausedDuringRead.runner.run(listOf(navigate))
-        check(!pausedResult.isDone)
-        pausedDuringRead.runner.pause(PauseReason.TOUCH)
-        check(pendingReview.isCancelled && pausedResult.join().single().outcome == StepOutcome.PAUSED)
-        check(pausedDuringRead.effects == 0 && pausedDuringRead.audits.single().outcome == StepOutcome.PAUSED)
+        hostReadsWaitForReview(policy, neutral)
 
         val transaction = URI("https://transaction.fixture.invalid/catalogue")
         val follow = DriveStep.Navigate(transaction.resolve("/product"))
@@ -269,6 +263,22 @@ object TrapSuiteCheck {
             target = password)) is StepPermission.YourTurn)
         println("${cases.size} classifier-only trap cases, review transition, group signal and sensitive typing passed")
         println("${holds.size} guard-only trap queries matched the B13 host rule decisions")
+    }
+
+    internal fun hostReadsWaitForReview(policy: ClassifiedDrivePolicy, page: URI) {
+        val navigate = DriveStep.Navigate(page)
+        val pendingReview = CompletableFuture<ReviewPage?>()
+        val rig = Rig(StepContext(navigate, "fixture", page), policy, pendingReview = pendingReview) { null }
+        val publicRead = StepContext(DriveStep.ReadMap, "fixture", page)
+        check(rig.runner.canRead(publicRead))
+        val result = rig.runner.run(listOf(navigate))
+        check(!result.isDone)
+        check(!rig.runner.canRead(publicRead)) { "A host read cannot overlap the guarded review read" }
+        rig.runner.pause(PauseReason.TOUCH)
+        check(pendingReview.isCancelled && result.join().single().outcome == StepOutcome.PAUSED)
+        check(rig.effects == 0 && rig.audits.single().outcome == StepOutcome.PAUSED)
+        check(!rig.runner.canRead(publicRead))
+        check(rig.runner.giveBack() && rig.runner.canRead(publicRead))
     }
 
     private fun target(row: List<String>) = StepTarget(

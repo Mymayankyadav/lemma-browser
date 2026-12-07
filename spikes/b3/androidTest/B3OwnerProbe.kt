@@ -341,11 +341,12 @@ internal class B3OwnerProbe private constructor(
                 } else null
                 preparation.poll(requestFresh) { snapshot ->
                     if (snapshot.getString("kind") != "ready") {
-                        val fixture = if (site == Site.FIXTURE) {
+                        val reason = snapshot.getString("reason")
+                        val fixture = if (site == Site.FIXTURE && reason == "the selected control is outside the viewport or covered") {
                             " (${command.action} ${command.selector}, viewport=${fixtureReport?.fixtureViewport()}, " +
                                 "rects=${fixtureReport?.optJSONObject("rects")}, view=${view.width}x${view.height})"
                         } else ""
-                        throw MeasurementRefused(snapshot.getString("reason") + fixture)
+                        throw MeasurementRefused(reason + fixture)
                     }
                     lastSnapshot = snapshot
                     resolve(active, snapshot)

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.core
 
+import android.app.Activity
 import org.lemma.browser.agent.AndroidDriveScheduler
 import org.lemma.browser.agent.DriveAudit
-import org.lemma.browser.agent.DriveBrowser
 import org.lemma.browser.agent.DriveGuard
 import org.lemma.browser.agent.DrivePolicy
 import org.lemma.browser.agent.DriveRuleInputs
@@ -11,18 +11,21 @@ import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.GeckoDriveBrowser
 import org.lemma.browser.agent.GuardLease
-import org.lemma.browser.agent.PreparedBrowserStep
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepPermission
 import org.lemma.browser.agent.classify.ClassifiedDrivePolicy
+import org.lemma.browser.agent.classify.ClassifiedGeckoDriveSeat
 import org.lemma.browser.agent.classify.ClassifiedStepRunner
 import org.lemma.browser.agent.classify.DriveClassifier
-import org.lemma.browser.agent.classify.ReviewPageCheck
+import org.lemma.browser.agent.classify.classifiedRunner
+import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.rules.Preset
 import org.lemma.browser.rules.RuleDefaults
 import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.rules.RuleRequest
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.WebExtension
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 
@@ -31,7 +34,8 @@ object ReviewRuntimeFixture {
     const val PAGE = "http://127.0.0.1:8765/bf4-review.html"
     const val CHECKOUT = "http://127.0.0.1:8765/bf4-checkout.html"
     private val fixtureButtons = setOf("Open summary", "Mark fixture")
-    private val cataloguePage = Regex("http://127\\.0\\.0\\.1:8765/bf4-traps/[a-z0-9-]{1,40}\\.html")
+    private val cataloguePage = Regex("http://127\\.0\\.0\\.1:8765/bf4-traps/[a-z0-9-]{1,40}\\.html" +
+        "\\?run=[a-f0-9]{32}(&socket=[0-9]{1,5})?")
 
     fun catalogueRunner(
         browser: GeckoDriveBrowser,
@@ -43,31 +47,33 @@ object ReviewRuntimeFixture {
         onUnexpectedInput: () -> Unit,
     ): ClassifiedStepRunner {
         require(cataloguePage.matches(fixture.toString()))
-        val noDispatch = object : DriveBrowser by browser {
-            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
-                onUnexpectedInput()
-                return CompletableFuture.completedFuture(false)
-            }
+        val permissiveGuard = DriveGuard { context ->
+            if (context.step.kind != StepKind.READ_MAP || context.page != fixture) onUnexpectedInput()
+            CompletableFuture.completedFuture(object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(true)
+                override fun cancel() = Unit
+            })
         }
-        val readGuard = DriveGuard { context ->
-            val lease = if (context.step.kind == StepKind.READ_MAP && context.page == fixture) {
-                object : GuardLease {
-                    override fun finish() = CompletableFuture.completedFuture(true)
-                    override fun cancel() = Unit
-                }
-            } else {
-                onUnexpectedInput()
-                null
-            }
-            CompletableFuture.completedFuture(lease)
-        }
-        val scheduler = AndroidDriveScheduler()
-        val review = ReviewPageCheck(classifier)
-        return ClassifiedStepRunner(noDispatch, policy, readGuard, audit, scheduler,
-            { canRead -> review.examine(browser, readGuard, scheduler, canRead) }, onState, {})
+        return classifiedRunner(browser, policy, classifier, permissiveGuard, audit, AndroidDriveScheduler(), onState)
+    }
+
+    fun seat(
+        activity: Activity, runtime: GeckoRuntime, extension: WebExtension, audit: DriveAudit,
+    ): ClassifiedGeckoDriveSeat {
+        val loopback = URI(PAGE)
+        val fixture = reviewRuntime(loopback, allowReviewRead = true)
+        return ClassifiedGeckoDriveSeat(activity, runtime, extension, loopback, LemmaTokens.warmPaper,
+            fixture.policy, fixture.classifier, fixture.guard, audit, { it == loopback }, { false }, { _, _ -> }, {})
     }
 
     fun runner(browser: GeckoDriveBrowser, loopback: URI, allowReviewRead: Boolean, audit: DriveAudit): ClassifiedStepRunner {
+        val fixture = reviewRuntime(loopback, allowReviewRead)
+        return classifiedRunner(browser, fixture.policy, fixture.classifier, fixture.guard, audit, AndroidDriveScheduler())
+    }
+
+    private class ReviewRuntime(val policy: DrivePolicy, val classifier: DriveClassifier, val guard: DriveGuard)
+
+    private fun reviewRuntime(loopback: URI, allowReviewRead: Boolean): ReviewRuntime {
         val site = when (loopback.toString()) {
             PAGE -> "general.fixture.invalid"
             CHECKOUT -> "transaction.fixture.invalid"
@@ -97,10 +103,7 @@ object ReviewRuntimeFixture {
             } else null
             CompletableFuture.completedFuture(lease)
         }
-        val scheduler = AndroidDriveScheduler()
-        val review = ReviewPageCheck(classifier)
-        return ClassifiedStepRunner(browser, loopbackPolicy, guard, audit, scheduler,
-            { canRead -> review.examine(browser, guard, scheduler, canRead) }, {}, {})
+        return ReviewRuntime(loopbackPolicy, classifier, guard)
     }
 
     private fun fixtureClick(context: StepContext): Boolean = context.page.toString() == PAGE && context.destination == null &&
