@@ -252,20 +252,23 @@ test('Amazon Sponsored filters keep complete organic cards visible beside an amb
 });
 
 test('Amazon ad markers take precedence over complete product metadata before a label hydrates', async () => {
-  for (const marker of ['card', 'ancestor', 'click']) {
+  for (const marker of ['card', 'ancestor', 'click', 'path-ref', 'query-ref', 'query-ref-underscore']) {
     const fixture = mutationFixture([{ site: 'amazon', field: 'kind', contains: 'sponsored', effect: 'hide' }], true);
     fixture.card.setAttribute('data-asin', 'B0FAKE0001');
     fixture.card.titleHref = '/Fixture-product/dp/B0FAKE0001/ref=sr_1_1';
     if (marker === 'card') fixture.card.setAttribute('class', 'AdHolder');
     if (marker === 'ancestor') fixture.card.adAncestor = true;
     if (marker === 'click') fixture.card.titleHref = '/sspa/click?url=%2Fdp%2FB0FAKE0001';
+    if (marker === 'path-ref') fixture.card.titleHref = '/dp/B0FAKE0001/ref=sspa_dk_1';
+    if (marker === 'query-ref') fixture.card.titleHref += '?ref=sspa_dk_1';
+    if (marker === 'query-ref-underscore') fixture.card.titleHref += '?ref_=sspa_dk_1&ref=sr_1_1';
     await fixture.send({ type: 'start' });
     await fixture.send({ type: 'read', request: 1 });
     assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'hide', marker);
   }
 });
 
-test('Amazon organic kind waits for matching ASIN and same-store ranked title metadata', async () => {
+test('Amazon organic kind waits for matching ASIN and same-store title metadata', async () => {
   for (const titleOutside of [false, true]) {
     const fixture = mutationFixture([{ site: 'amazon', field: 'kind', contains: 'sponsored', effect: 'hide' }]);
     fixture.card.titleOutside = titleOutside;
@@ -276,6 +279,12 @@ test('Amazon organic kind waits for matching ASIN and same-store ranked title me
     fixture.card.setAttribute('data-asin', 'B0FAKE0001');
     fixture.mutate();
     assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
+    fixture.card.setAttribute('aria-busy', 'true');
+    fixture.mutate();
+    assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'pending');
+    fixture.card.setAttribute('aria-busy', 'false');
+    fixture.mutate();
+    assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
     fixture.card.titleHref = 'https://unrelated.invalid/dp/B0FAKE0001/ref=sr_1_1';
     fixture.mutate();
     assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'pending');
@@ -283,6 +292,27 @@ test('Amazon organic kind waits for matching ASIN and same-store ranked title me
     fixture.mutate();
     assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'pending');
   }
+});
+
+test('an ordinary direct Amazon product link does not need a tracking rank to remain visible', async () => {
+  const fixture = mutationFixture([{ site: 'amazon', field: 'kind', contains: 'sponsored', effect: 'hide' }]);
+  fixture.card.setAttribute('data-asin', 'B0FAKE0001');
+  fixture.card.titleHref = '/dp/B0FAKE0001';
+  await fixture.send({ type: 'start' });
+  await fixture.send({ type: 'read', request: 1 });
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), null);
+});
+
+test('a Watch DIM command takes effect over a saved highlight and pause restores the saved view', async () => {
+  const fixture = mutationFixture([{ site: 'amazon', field: 'title', contains: 'first rendered', effect: 'highlight' }]);
+  await fixture.send({ type: 'start' });
+  const snapshot = await fixture.send({ type: 'read', request: 1 });
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'highlight');
+  assert.equal(await fixture.send({ type: 'apply', request: 2,
+    command: { op: 'dim', snapshot: snapshot.snapshot, items: ['e1'] } }), true);
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'dim');
+  await fixture.send({ type: 'pause' });
+  assert.equal(fixture.card.getAttribute('data-lemma-watch-effect'), 'highlight');
 });
 
 test('a missing field for dim or highlight does not make a result invisible', async () => {

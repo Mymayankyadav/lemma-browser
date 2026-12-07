@@ -41,14 +41,16 @@ const lemmaWatchView = (() => {
     let url;
     try { url = new URL(href, page); } catch { return null; }
     if (url.origin !== page.origin) return null;
-    const rank = /\/ref=(sr_[^/]+)/.exec(url.pathname)?.[1] ?? url.searchParams.get('ref_') ?? url.searchParams.get('ref') ?? '';
-    if (/^\/sspa\/click(?:\/|$)/.test(url.pathname) || /(?:^|_)sspa(?:_|$)/i.test(rank)) return 'sponsored';
-    // A ranked direct product title identifies a completed organic result. An
+    const ranks = [/\/ref=([^/]+)/.exec(url.pathname)?.[1], url.searchParams.get('ref_'), url.searchParams.get('ref')];
+    if (/^\/sspa\/click(?:\/|$)/.test(url.pathname) || ranks.some(rank => /(?:^|_)sspa(?:_|$)/i.test(rank ?? ''))) {
+      return 'sponsored';
+    }
+    // A direct product title identifies a completed organic result. An
     // ambiguous placeholder remains pending until its product or ad metadata arrives.
     const asin = node.getAttribute('data-asin')?.toUpperCase();
     const product = /^\/(?:[^/]+\/)?dp\/([a-z0-9]{10})(?:\/|$)/i.exec(url.pathname)?.[1].toUpperCase();
     return heading.textContent.trim() && node.getAttribute('aria-busy') !== 'true' &&
-      /^[A-Z0-9]{10}$/.test(asin ?? '') && product === asin && /^sr_/.test(rank) ? 'product' : null;
+      /^[A-Z0-9]{10}$/.test(asin ?? '') && product === asin ? 'product' : null;
   }
 
   function validCommand(command) {
@@ -124,7 +126,10 @@ const lemmaWatchView = (() => {
       for (const item of current) {
         const device = savedEffect(site, siteFilters, item);
         const chat = chatEffects.get(item);
-        const effect = device === 'pending' ? 'pending' : filterEffects.find(candidate => device === candidate || chat === candidate);
+        // A current chat command chooses the visible treatment; owner hide and
+        // pending decisions still prevent disclosure, and pause restores the saved view.
+        const effect = device === 'pending' ? 'pending' :
+          device === 'hide' || chat === 'hide' ? 'hide' : chat ?? device;
         if (effect === 'hide' || effect === 'pending') hidden++;
         if (effect) {
           const paint = (effect === 'hide' || effect === 'pending') && showHidden ? 'shown' : effect;

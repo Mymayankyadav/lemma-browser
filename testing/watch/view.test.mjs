@@ -236,7 +236,7 @@ test('an Amazon sponsored-kind filter hides a card while its ad label is still h
 
 test('Amazon keeps organic results visible while filtering upfront and hydrating ads before paint', { timeout: 15_000 }, async t => {
   const product = (id, asin, title, marker = '') => `<div id="${id}" data-component-type="s-search-result" ${marker}>
-    <h2><a href="/Fixture-product/dp/${asin}/ref=sr_1_1">${title}</a></h2></div>`;
+    <h2><a href="/Fixture-product/dp/${asin}">${title}</a></h2></div>`;
   const html = fixtures['/amazon']
     .replace(card('amazon', 'first', 'First result'), product('first', 'B0FAKE0001', 'First result', 'data-asin="B0FAKE0001"'))
     .replace(card('amazon', 'second', 'Second result'), product('second', 'B0FAKE0002', 'Second result', 'data-asin="B0FAKE0002" class="AdHolder"'))
@@ -270,6 +270,22 @@ test('Amazon keeps organic results visible while filtering upfront and hydrating
   assert.equal((await browser.evaluate('chip()', true)).name, '2 hidden · Show');
   const selected = await browser.evaluate(`watch({ type: 'start' }); watch({ type: 'read', request: 1 })`, true);
   assert.deepEqual(selected.items.map(item => item.name), ['First result', 'Third result']);
+});
+
+test('a Watch dim command applies over a saved highlight and pause restores it', { timeout: 15_000 }, async t => {
+  const browser = await fixtureBrowser(t, fixtures, watchScripts);
+  await browser.load('/amazon');
+  const snapshot = await browser.evaluate(`provide([{ site: 'amazon', field: 'title', contains: 'first', effect: 'highlight' }]);
+    watch({ type: 'start' }); watch({ type: 'read', request: 1 })`, true);
+  const first = snapshot.items.find(item => item.name === 'First result');
+  assert.ok(first);
+  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).borderInlineStartWidth'), '2px');
+  const command = { op: 'dim', snapshot: snapshot.snapshot, items: [first.ref] };
+  assert.equal(await browser.evaluate(`watch({ type: 'apply', request: 2, command: ${JSON.stringify(command)} })`, true), true);
+  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).opacity'), '0.4');
+  await browser.evaluate('watch({ type: "pause" })', true);
+  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).opacity'), '1');
+  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).borderInlineStartWidth'), '2px');
 });
 
 test('saved filters also apply to results beyond the Watch snapshot limit', { timeout: 15_000 }, async t => {
