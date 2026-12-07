@@ -12,6 +12,13 @@
   },
   "native-editor-child.sys.mjs": {
     "const { ExtensionProcessScript }": "import { installSecureAutofill } from './native-autofill.sys.mjs';\n\nconst { ExtensionProcessScript }",
-    "    // Use the current PresShell's visual transform": "    installSecureAutofill(sandbox, document);\n\n    // Use the current PresShell's visual transform"
+    "    // Use the current PresShell's visual transform": "    installSecureAutofill(sandbox, document);\n\n    // Use the current PresShell's visual transform",
+    "    if (name !== 'Bind' || data !== EXTENSION_ID) return false;": "    if (name !== 'Bind' || data?.extensionId !== EXTENSION_ID ||\n        typeof data.renderer !== 'string' || !/^[0-9a-f-]{36}$/.test(data.renderer)) return false;",
+    "    const sandbox = isolated(document);": "    const sandbox = isolated(document);\n    if (!Object.hasOwn(sandbox, 'lemmaNativeRenderer')) {\n      const renderer = data.renderer;\n      Cu.exportFunction(() => renderer, sandbox, { defineAs: 'lemmaNativeRenderer' });\n    }\n    if (sandbox.lemmaNativeRenderer() !== data.renderer) return false;"
+  },
+  "native-editor-api.js": {
+    "          this.registered = true;": "          const { createSecureRendererRegistry } = ChromeUtils.importESModule(`resource://${this.resource}/native-renderer.sys.mjs`);\n          this.renderers = createSecureRendererRegistry();\n          this.registered = true;",
+    "        return window.getActor(ACTOR).sendQuery('Bind', extension.id);": "        const renderer = this.renderers.bind(window);\n        if (!renderer) return false;\n        return window.getActor(ACTOR).sendQuery('Bind', { extensionId: extension.id, renderer });",
+    "  close() {\n    try {": "  close() {\n    this.renderers?.close();\n    try {"
   }
 }

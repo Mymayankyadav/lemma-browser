@@ -115,6 +115,7 @@ class GeckoDriveBrowser(
         private val tab: Tab,
         private val ticket: Int,
         override val boxes: Int,
+        private val renderer: String,
     ) : PreparedSecureFill {
         private val seat = seatEpoch
         private val document = tab.mapper.documentEpoch
@@ -146,7 +147,7 @@ class GeckoDriveBrowser(
 
         private fun deliveryReceipt(): PageMapper.SecureDelivery? {
             if (!isAvailable() || !ownsEditor() || editor !== tab.session) return null
-            return tab.mapper.trackSecureDelivery(ticket)?.also { lastDelivery = it }
+            return tab.mapper.trackSecureDelivery(ticket, renderer)?.also { lastDelivery = it }
         }
 
         override fun typeCode(digits: CodeDigits, input: SecureInput): CompletableFuture<Boolean> {
@@ -500,13 +501,15 @@ class GeckoDriveBrowser(
             val data = reply.optJSONObject("data") ?: return@thenApply null
             val ticket = data.optInt("ticket", -1)
             val boxes = data.optInt("boxes", -1)
+            val renderer = data.optString("renderer")
             if (seat != seatEpoch || document != tab.mapper.documentEpoch || page != tab.uri ||
-                ticket < 1 || boxes != 1 && (step.secret != FillKind.CODE || boxes !in 4..8)
+                ticket < 1 || boxes != 1 && (step.secret != FillKind.CODE || boxes !in 4..8) ||
+                !org.lemma.browser.securefill.SecureRendererTracker.valid(renderer)
             ) return@thenApply null
             val rect = readRect(data) ?: return@thenApply null
             val name = if (step.secret == FillKind.CODE) "One-time code" else "Password field"
             val target = StepTarget(step.target, "textbox", name, "", true, null, null, emptyList(), true, rect)
-            SecureTarget(StepContext(step, tab.id, page, target = target), tab, ticket, boxes)
+            SecureTarget(StepContext(step, tab.id, page, target = target), tab, ticket, boxes, renderer)
         }
     }
 
@@ -933,8 +936,8 @@ class GeckoDriveBrowser(
             }
         }
         session.contentDelegate = object : GeckoSession.ContentDelegate {
-            override fun onCrash(session: GeckoSession) { tab.mapper.onRendererExited() }
-            override fun onKill(session: GeckoSession) { tab.mapper.onRendererExited() }
+            override fun onCrash(session: GeckoSession) { tab.mapper.invalidateDocument() }
+            override fun onKill(session: GeckoSession) { tab.mapper.invalidateDocument() }
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 val pending = download

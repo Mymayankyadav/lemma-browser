@@ -68,6 +68,7 @@ class PageMapper(
     internal class SecureDelivery(val source: WebExtension.Port, val ticket: Int) {
         val settled = CompletableFuture<Unit>()
         var connected = true
+        var rendererWatch: AutoCloseable? = null
     }
 
     companion object {
@@ -93,8 +94,7 @@ class PageMapper(
     private val mapperIdentity = Any()
     private var sequence = 0
     private var port: WebExtension.Port? = null
-    // Gecko can disconnect the port before reporting that its content process exited.
-    private var rendererPort: WebExtension.Port? = null
+    private val secureRenderers = SecureRendererReceipts.tracker
     private var closed = false
     // The debug fixture observes proof stages without retaining page data, pixels or input.
     internal var onProofResult: ((String, String) -> Unit)? = null
@@ -177,8 +177,18 @@ class PageMapper(
         }
     }
 
-    internal fun trackSecureDelivery(ticket: Int): SecureDelivery? =
-        port?.let { source -> SecureDelivery(source, ticket).also { secureDeliveries.add(it) } }
+    internal fun trackSecureDelivery(ticket: Int, renderer: String): SecureDelivery? {
+        val source = port ?: return null
+        val delivery = SecureDelivery(source, ticket)
+        val watch = secureRenderers.watch(renderer) {
+            delivery.connected = false
+            if (port === source) invalidateDocument()
+            settleSecureDelivery(delivery)
+        } ?: return null
+        delivery.rendererWatch = watch
+        secureDeliveries.add(delivery)
+        return delivery
+    }
 
     internal fun revokeSecureInput(ticket: Int, epoch: Long, delivery: SecureDelivery?) {
         val source = delivery?.source ?: port?.takeIf { documentEpoch == epoch } ?: return
@@ -196,19 +206,12 @@ class PageMapper(
 
     internal fun settleSecureDelivery(delivery: SecureDelivery) {
         if (!secureDeliveries.remove(delivery)) return
+        delivery.rendererWatch?.close()
+        delivery.rendererWatch = null
         secureReceipts.values.removeAll { it.delivery === delivery }
         val source = delivery.source
         if (delivery.connected && source !== port && secureDeliveries.none { it.source === source }) source.requestPeerClose()
         delivery.settled.complete(Unit)
-    }
-
-    internal fun onRendererExited() {
-        val source = rendererPort ?: return
-        val stopped = secureDeliveries.filter { it.source === source }
-        if (stopped.isEmpty()) return
-        invalidateDocument()
-        // The content process behind this connection was confirmed dead by Gecko.
-        stopped.forEach(::settleSecureDelivery)
     }
 
     internal fun holdRequest(token: String, target: StepTarget): CompletableFuture<Boolean> {
@@ -300,7 +303,6 @@ class PageMapper(
         }
         invalidateDocument()
         this.port = port
-        rendererPort = port
         port.setDelegate(this)
     }
 
@@ -356,7 +358,6 @@ class PageMapper(
     /** Hosts call this as soon as a top-level load starts. All refs from that document expire. */
     fun invalidateDocument() {
         val previous = port
-        rendererPort = null
         detach()
         if (previous != null && secureDeliveries.none { it.source === previous }) previous.requestPeerClose()
     }

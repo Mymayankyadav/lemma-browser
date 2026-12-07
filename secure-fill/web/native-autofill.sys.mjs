@@ -87,17 +87,39 @@ function fenceEdit(target, wrote, settled) {
 // Gecko resolves this weak reference immediately before applying the Android dataset.
 // Deny a second or stale callback for the same identity without inspecting its value.
 function guardAutofillTarget(actor, node, authorize, wrote, settled) {
-  const uuid = actor?._autofillInfos?.get(node)?.uuid;
+  let uuid = actor?._autofillInfos?.get(node)?.uuid;
   const entries = actor?._autofillElements;
-  const original = entries?.get(uuid);
-  if (typeof uuid !== 'string' || !original || fencedEntries.has(original) || node.type !== 'password' ||
-      original.get() !== node) return null;
+  let original = entries?.get(uuid);
+  if (typeof uuid !== 'string' || !original || node.type !== 'password') return null;
+  if (fencedEntries.has(original)) {
+    // Gecko's Add reply is one-shot. A new approval needs a new Add callback and
+    // Android virtual ID; the previous identity must remain a dead tombstone.
+    if (authorize !== undefined || node.value.length) return null;
+    const { FormLikeFactory } = ChromeUtils.importESModule('resource://gre/modules/FormLikeFactory.sys.mjs');
+    const form = node.form ? FormLikeFactory.createFromForm(node.form) : FormLikeFactory.createFromField(node);
+    if (!form.elements.includes(node)) return null;
+    const previous = actor._autofillInfos.get(node);
+    actor._autofillInfos.delete(node);
+    // The pinned actor publishes its metadata and Add query before its first await.
+    void actor.addElement(form).catch(() => {});
+    const refreshed = actor._autofillInfos.get(node);
+    if (typeof refreshed?.uuid !== 'string' || refreshed.uuid === uuid || actor._autofillElements !== entries) {
+      if (!refreshed) actor._autofillInfos.set(node, previous);
+      return null;
+    }
+    uuid = refreshed.uuid;
+    original = entries.get(uuid);
+    if (!original || fencedEntries.has(original)) return null;
+    actor.onFocus(node);
+  }
+  if (original.get() !== node) return null;
   if (authorize === undefined) return uuid;
   let deliver = () => {
     let fence;
     let admitted = false;
     try {
-      if (actor._autofillElements !== entries || entries.get(uuid) !== guard || original.get() !== node ||
+      if (actor._autofillElements !== entries || entries.get(uuid) !== guard ||
+          actor._autofillInfos?.get(node)?.uuid !== uuid || original.get() !== node ||
           node.type !== 'password' || node.disabled || !node.parentElement) return null;
       fence = fenceEdit(node, wrote, settled);
       if (!fence) return null;
@@ -131,6 +153,31 @@ function guardAutofillTarget(actor, node, authorize, wrote, settled) {
 }
 
 export function installSecureAutofill(sandbox, document) {
+  Cu.exportFunction((route, documents, digit, edit, written) => {
+    if (typeof digit !== 'string' || !/^[0-9]$/.test(digit) || typeof edit !== 'function' ||
+        typeof written !== 'function') return false;
+    const nodes = Array.from(route, node => Cu.unwaiveXrays(node));
+    const owners = Array.from(documents, owner => Cu.unwaiveXrays(owner));
+    const node = nodes.at(-1);
+    if (!node || nodes.length !== owners.length || owners[0] !== document ||
+        !nodes.every((element, index) => element.ownerDocument === owners[index] &&
+          element.getRootNode({ composed: true }) === owners[index] &&
+          owners[index].defaultView?.document === owners[index] &&
+          (index === nodes.length - 1 || element.contentDocument === owners[index + 1]))) return false;
+    const root = node.ownerGlobal?.windowRoot;
+    if (!root) return false;
+    let delivered = false;
+    const receipt = event => {
+      if (delivered || !event.isTrusted || event.originalTarget !== node || event.inputType !== 'insertText' ||
+          event.data !== digit || event.isComposing) return;
+      // Preserve proof of the native edit before page listeners consume or clear it.
+      try { delivered = written() === true; } catch { /* Keep publication closed. */ }
+    };
+    root.addEventListener('input', receipt, CAPTURE);
+    try { return edit() === true && delivered; }
+    finally { root.removeEventListener('input', receipt, CAPTURE); }
+  }, sandbox, { defineAs: 'lemmaNativeCodeReceipt' });
+
   let pagehide;
   Cu.exportFunction(retire => {
     if (pagehide) return true;

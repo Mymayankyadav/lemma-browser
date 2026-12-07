@@ -88,16 +88,18 @@ const lemmaFillFields = (() => {
   function find(node) {
     if (node.localName !== 'input') return null;
     const tokens = pagePrivacy.declaredAutocomplete(node);
+    if (tokens.some(token => token.startsWith('cc-'))) return null;
     const siblings = group(node);
     if (siblings) return { kind: 'code', ...siblings };
     if (codeTypes.has(node.type) && declaresCode(node)) return { kind: 'code', nodes: [node] };
-    if (node.type === 'password' || tokens.includes('current-password') || tokens.includes('new-password')) {
+    if (tokens.includes('current-password') || tokens.includes('new-password')) {
       return { kind: 'password', nodes: [node] };
     }
     const label = words(node);
     if (codeTypes.has(node.type) && numeric(node) && codeLabel.test(label) && !otherCode.test(label) && node.maxLength !== 1) {
       return { kind: 'code', nodes: [node] };
     }
+    if (node.type === 'password') return { kind: 'password', nodes: [node] };
     return null;
   }
 

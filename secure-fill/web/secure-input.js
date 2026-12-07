@@ -106,6 +106,10 @@
     return Object.getOwnPropertyDescriptor(globalThis, 'lemmaNativeAutofill')?.value;
   }
 
+  function nativeCodeReceipt() {
+    return Object.getOwnPropertyDescriptor(globalThis, 'lemmaNativeCodeReceipt')?.value;
+  }
+
   function route(attempt, node) {
     const elements = [...attempt.item.frames, node];
     return [elements, elements.map(pagePrivacy.ownerDocument)];
@@ -154,14 +158,17 @@
     // Gecko checks the live route and invokes canEdit again at its system input boundary.
     const finish = beginWrite(attempt);
     try {
-      const result = nativeEditor()?.(...route(attempt, node), proof.nonce, digit, canEdit);
-      const value = node.value;
-      if (result !== true || value.at(-1) !== digit ||
-          !lemmaFillFields.matchesPrefix(value.slice(0, -1), field.count, previous)) return false;
-      field.count++;
-      attempt.written++;
-      lemmaFillFields.finishWrite(node);
-      return lemmaFillFields.hasProof();
+      const binding = route(attempt, node);
+      return nativeCodeReceipt()?.(...binding, digit,
+        () => nativeEditor()?.(...binding, proof.nonce, digit, canEdit),
+        () => {
+          const value = node.value;
+          if (value.at(-1) !== digit || !lemmaFillFields.matchesPrefix(value.slice(0, -1), field.count, previous)) return false;
+          field.count++;
+          attempt.written++;
+          lemmaFillFields.finishWrite(node);
+          return true;
+        }) === true;
     } finally {
       finish();
     }
@@ -227,6 +234,8 @@
     if (operation === 'input-secure-prepare') {
       release();
       if (typeof nativeEditor() !== 'function' || !lemmaFillFields.hasProof()) return null;
+      const renderer = Object.getOwnPropertyDescriptor(globalThis, 'lemmaNativeRenderer')?.value?.();
+      if (typeof renderer !== 'string' || !/^[0-9a-f-]{36}$/.test(renderer)) return null;
       lemmaFillFields.enableDetection();
       const proof = inspect(options.ref, options.snapshot, options.kind);
       if (!proof) return null;
@@ -234,7 +243,7 @@
         page: location.href, ownerPage: proof.owner.location.href,
         group: proof.fields.length > 1 ? proof.fields.map(field => field.node) : null, written: 0 };
       const field = proof.fields.find(field => field.node === proof.item.node);
-      return { ticket: active.ticket, boxes: proof.fields.length, rect: field.rect };
+      return { ticket: active.ticket, boxes: proof.fields.length, rect: field.rect, renderer };
     }
     if (operation === 'input-secure-clear') {
       const ticket = options.ticket;

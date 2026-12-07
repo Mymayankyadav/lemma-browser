@@ -48,7 +48,7 @@ function eventTarget() {
   };
 }
 
-function renderer() {
+function renderer({ kind = 'password', pageInput = () => {} } = {}) {
   const chrome = eventTarget();
   const window = { ...eventTarget(), windowRoot: chrome, Event: EditEvent };
   const location = new URL('https://fixture.invalid/sign-in');
@@ -56,8 +56,8 @@ function renderer() {
   window.document = document;
   const field = {
     ownerGlobal: window, ownerDocument: document, getRootNode: () => document,
-    parentElement: {}, isConnected: true, localName: 'input', type: 'password', maxLength: -1,
-    value: '', name: 'password', editor: { composing: false }, matches: () => false,
+    parentElement: {}, isConnected: true, localName: 'input', type: kind === 'password' ? 'password' : 'text', maxLength: -1,
+    value: '', name: kind, selectionStart: null, editor: { composing: false }, matches: () => false,
     getAttributeNames: () => ['name'], getAttribute(name) { return this[name] ?? null; },
     focus() { document.activeElement = this; },
     dispatchEvent(probe) {
@@ -68,7 +68,16 @@ function renderer() {
   };
   const uuid = 'fixture-password-id';
   const actor = { _autofillInfos: new WeakMap([[field, { uuid }]]),
-    _autofillElements: new Map([[uuid, { get: () => field }]]) };
+    _autofillElements: new Map([[uuid, { get: () => field }]]),
+    additions: 0, onFocus() {},
+    async addElement(form) {
+      assert.ok(form.elements.includes(field));
+      const uuid = `fixture-password-retry-${++this.additions}`;
+      this._autofillInfos.set(field, { uuid });
+      this._autofillElements.set(uuid, { get: () => field });
+      await Promise.resolve();
+    },
+  };
   window.windowGlobalChild = { getActor: () => actor };
   const messages = [];
   let listen;
@@ -85,6 +94,7 @@ function renderer() {
   };
   const context = createContext({
     window, document, location, crypto: webcrypto, performance, AbortController,
+    lemmaNativeRenderer: () => 'e1111111-b222-4333-a444-b55555555555',
     requestAnimationFrame: () => 1, cancelAnimationFrame() {}, queueMicrotask,
     MutationObserver: class { observe() {} disconnect() {} },
     browser: { runtime: { connectNative: () => port, onMessage: { addListener() {} } } },
@@ -92,12 +102,24 @@ function renderer() {
       unwaiveXrays: value => value,
       exportFunction(fn, sandbox, { defineAs }) { Object.defineProperty(sandbox, defineAs, { value: fn }); },
     },
+    ChromeUtils: { importESModule() { return { FormLikeFactory: {
+      createFromField: node => ({ elements: [node] }), createFromForm: form => form,
+    } }; } },
     pagePrivacy: {
-      sensitive: () => false, declaredAutocomplete: () => ['current-password'], referencedLabels: () => [],
+      sensitive: () => false, declaredAutocomplete: () => [kind === 'password' ? 'current-password' : 'one-time-code'], referencedLabels: () => [],
       plain: value => value ?? '', ownerDocument: node => node.ownerDocument,
       safeUrl: value => value, secretValue: node => node.value,
     },
-    lemmaNativeEditor: (elements, documents, nonce) => nonce,
+    lemmaNativeEditor(elements, documents, nonce, digit, authorize) {
+      if (digit === undefined) return nonce;
+      if (authorize() !== true) return false;
+      field.value += digit;
+      const input = new EditEvent('input', { isTrusted: true, originalTarget: field, inputType: 'insertText', data: digit });
+      chrome.dispatch(input);
+      pageInput(field, input);
+      chrome.dispatch(input, true);
+      return true;
+    },
     lemmaPageInput: { retire() {} }, lemmaPageMap: map,
     lemmaPageCapture: { clear() {} },
   });
@@ -113,20 +135,20 @@ function renderer() {
   }
   function arm() {
     const { ticket } = send('prepare', { ref: 'field', snapshot: 'read', kind: 'password' })();
-    assert.equal(send('password', { ticket })(), uuid);
+    assert.equal(send('password', { ticket })(), actor._autofillInfos.get(field).uuid);
     assert.equal(send('password-dispatch', { ticket })(), true);
     assert.equal(send('password-prove', { ticket })(), true);
     assert.equal(send('password-commit', { ticket, budgetMillis: 1_200 })(), true);
     return ticket;
   }
-  const resolveDataset = () => actor._autofillElements.get(uuid).get();
+  const resolveDataset = (id = actor._autofillInfos.get(field).uuid) => actor._autofillElements.get(id).get();
   const edit = (type, options) => chrome.dispatch(new EditEvent(type, { isTrusted: true, originalTarget: field, ...options }));
   function pagehide(isTrusted, { blockDefault = false, originalTarget = document } = {}) {
     const event = new EditEvent('pagehide', { isTrusted, originalTarget });
     if (!blockDefault) window.dispatch(event);
     chrome.dispatch(event, true);
   }
-  return { arm, send, resolveDataset, field, edit, chrome, pagehide, messages, evaluate };
+  return { arm, send, resolveDataset, field, edit, chrome, pagehide, messages, evaluate, actor, uuid };
 }
 
 const checkpoint = () => new Promise(resolve => setImmediate(resolve));
@@ -214,4 +236,70 @@ test('trusted pagehide acknowledges a revoked ticket before disconnecting the or
   assert.deepEqual(fixture.messages.slice(-2), [{ event: 'secure-editor-retired', ticket }, { event: 'disconnect' }]);
   assert.equal(fixture.resolveDataset(), null);
   assert.equal(fixture.field.value, '');
+});
+
+test('a fresh password approval renews the native Add identity without reviving its old dataset', async () => {
+  const fixture = renderer();
+  const first = fixture.arm();
+  fixture.field.editor.composing = true;
+  assert.equal(fixture.resolveDataset(), null);
+  assert.equal(fixture.send('clear', { ticket: first })(), true);
+  fixture.field.editor.composing = false;
+  const second = fixture.arm();
+  const freshId = fixture.actor._autofillInfos.get(fixture.field).uuid;
+  assert.notEqual(freshId, fixture.uuid);
+  assert.equal(fixture.actor.additions, 1);
+  assert.equal(fixture.resolveDataset(fixture.uuid), null);
+  assert.equal(fixture.resolveDataset(freshId), fixture.field);
+  fixture.field.value = 'SyntheticFixturePassword';
+  const input = fixture.edit('input', { inputType: 'insertReplacementText' });
+  fixture.chrome.dispatch(input, true);
+  await checkpoint();
+  assert.equal(fixture.send('password-filled', { ticket: second })(), true);
+});
+
+function fillCode(fixture) {
+  const { ticket } = fixture.send('prepare', { ref: 'field', snapshot: 'read', kind: 'code' })();
+  assert.equal(fixture.send('start', { ticket, count: 4 })(), true);
+  let committed = 0;
+  for (const [index, digit] of [...'5937'].entries()) {
+    const nonce = webcrypto.randomUUID();
+    if (!fixture.send('prove', { ticket, index, nonce })()) break;
+    if (fixture.send('commit', { ticket, index, nonce, digit: Number(digit), budgetMillis: 1_200 })() !== true) break;
+    committed++;
+  }
+  return committed;
+}
+
+test('a page consuming the final trusted code input preserves success and closes publication', () => {
+  let consumed = false;
+  const fixture = renderer({ kind: 'code', pageInput(field) {
+    if (field.value.length === 4) {
+      consumed = field.value === '5937';
+      field.value = '';
+    }
+  } });
+  assert.equal(fillCode(fixture), 4);
+  assert.equal(consumed, true);
+  assert.equal(fixture.field.value, '');
+  assert.equal(fixture.evaluate('lemmaFillFields.hasProof()'), false);
+});
+
+test('consuming an early code digit prevents the remaining edits', () => {
+  let edits = 0;
+  const fixture = renderer({ kind: 'code', pageInput(field) { edits++; field.value = ''; } });
+  assert.equal(fillCode(fixture), 1);
+  assert.equal(edits, 1);
+  assert.equal(fixture.evaluate('lemmaFillFields.hasProof()'), false);
+});
+
+test('a synthetic or mismatched input cannot acknowledge a code delivery', () => {
+  const fixture = renderer({ kind: 'code' });
+  fixture.evaluate(`globalThis.codeReceipt = edit => lemmaNativeCodeReceipt([lemmaPageMap.currentTarget().node], [document], '5', edit, () => true)`);
+  for (const change of [{ isTrusted: false }, { data: '9' }, { inputType: 'insertReplacementText' }, { originalTarget: {} }]) {
+    assert.equal(fixture.evaluate('codeReceipt')(() => {
+      fixture.edit('input', { inputType: 'insertText', data: '5', ...change });
+      return true;
+    }), false);
+  }
 });

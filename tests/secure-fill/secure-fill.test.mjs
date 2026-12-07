@@ -28,6 +28,7 @@ const autofillActor = (await readFile(new URL('native-autofill.sys.mjs', secure)
 // Chromium fixtures exercise the secure proof protocol with its own native edit.
 // The Android device suite exercises the Gecko system-group implementation.
 const chromiumEditor = `
+  Object.defineProperty(globalThis, 'lemmaNativeRenderer', { value: () => 'e1111111-b222-4333-a444-b55555555555' });
   let fixtureProofAvailable = true;
   let beforeFixtureEdit = () => {};
   Object.defineProperty(globalThis, 'lemmaNativeEditor', { value(elements, documents, nonce, text, canEdit) {
@@ -131,9 +132,9 @@ test('the opted-in map identifies exact and English/Hindi numeric fields, and 4â
   assert.equal(numeric.value, undefined);
   assert.equal(ordinary.elements.filter(entry => entry.name === 'One-time code' && entry.role === 'textbox').length, 0);
   const page = await read();
-  assert.equal(page.elements.filter(entry => entry.name === 'One-time code').length, 15);
+  assert.equal(page.elements.filter(entry => entry.name === 'One-time code').length, 17);
   assert.equal(page.elements.filter(entry => entry.name === 'Password field').length, 1);
-  for (const selector of ['#explicit', '#english', '#hindi']) {
+  for (const selector of ['#explicit', '#english', '#hindi', '#masked-english', '#masked-hindi']) {
     assert.equal((await op('prepare', await ref(selector))).boxes, 1);
   }
   assert.equal((await op('prepare', await ref('#first'))).boxes, 4);
@@ -141,6 +142,20 @@ test('the opted-in map identifies exact and English/Hindi numeric fields, and 4â
   assert.equal((await op('prepare', await ref('#password'))).boxes, 1);
   assert.equal(await op('prepare', await ref('#ordinary')), null);
   assert.equal(await op('prepare', await ref('#postal')), null);
+  assert.equal(await op('prepare', await ref('#card-security')), null);
+});
+
+test('masked English and Hindi OTP fields receive code input and stay private', async t => {
+  const { browser, ref, op, fillCode, read } = await fixture(t);
+  for (const selector of ['#masked-english', '#masked-hindi']) {
+    const target = await ref(selector);
+    assert.equal(target.kind, 'code');
+    assert.equal(await op('prepare', { ...target, kind: 'password' }), null);
+    await fillCode(selector, '5937');
+    assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(selector)}).value`), '5937');
+  }
+  assert.doesNotMatch(JSON.stringify(await read()), /5937/);
+  assert.equal(await browser.evaluate("document.querySelector('#password').value"), '');
 });
 
 test('an asynchronous page map still identifies and prepares secure fields', async t => {

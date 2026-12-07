@@ -37,6 +37,7 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
     private val replacementRequested = CompletableFuture<Unit>()
     private val passwordDelivered = CompletableFuture<Boolean>()
     private val passwordInvalidated = CompletableFuture<Boolean>()
+    private val codeConsumed = CompletableFuture<Boolean>()
     private val invalidatePassword = CountDownLatch(1)
 
     fun testNativeEditorFillsAndCaptureMasksTheCode() = withFixture("/") { browser, page, field ->
@@ -93,6 +94,23 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
             check(runCatching { device.ui { browser.read() }.get(4, TimeUnit.SECONDS) }.isFailure)
         }
 
+    fun testCodeConsumedOnTheFinalInputReportsFilledAndClosesPublication() =
+        consumedCode("/code-consumed", expectedFilled = true)
+
+    fun testCodeConsumedEarlyStopsTheRemainingInputAndClosesPublication() =
+        consumedCode("/code-consumed-early", expectedFilled = false)
+
+    private fun consumedCode(path: String, expectedFilled: Boolean) = withFixture(path) { browser, _, field ->
+        val device = instrumentation
+        val (filled, settled) = device.ui { SecureFillGeckoFixture.typeSyntheticCodeSettled(browser, field) }
+            .toCompletableFuture().get(20, TimeUnit.SECONDS)
+        check(filled == expectedFilled && settled)
+        check(codeConsumed.get(5, TimeUnit.SECONDS))
+        // A timed-out instrumentation wait is not evidence of a redaction refusal.
+        check(device.ui { browser.read(PageRead(PageScope.PAGE, screenshot = true)) }
+            .handle { page, failure -> page == null && failure != null }.get(5, TimeUnit.SECONDS))
+    }
+
     fun testAndroidAutofillWritesTheApprovedPasswordWithoutRunningThePreEditHandler() =
         withFixture("/password-native", password = true) { browser, _, field ->
             val result = instrumentation.ui {
@@ -148,15 +166,51 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
             check(!target.getJSONObject("states").getBoolean("filled"))
         }
 
+    fun testARefusedPasswordDatasetCanRetryWithAFreshVirtualId() =
+        withFixture("/password-native", password = true) { browser, _, field ->
+            val device = instrumentation
+            var oldId = -1
+            val first = device.ui {
+                SecureFillGeckoFixture.requestSyntheticDataset(browser, field) { id, authorized ->
+                    check(authorized())
+                    oldId = id
+                    registerDatasetStructure(browser, id)
+                    deliverDataset(browser, id, "")
+                    CompletableFuture.completedFuture(true)
+                }
+            }
+            check(!first.toCompletableFuture().get(20, TimeUnit.SECONDS))
+            check(!passwordDelivered.isDone)
+            val empty = device.ui { browser.read(PageRead(PageScope.PAGE)) }.get(5, TimeUnit.SECONDS).data
+            val target = checkNotNull(mappedField(empty, "name", "Password field"))
+            check(!target.getJSONObject("states").getBoolean("filled"))
+            val fresh = ElementRef(empty.getString("id"), target.getString("ref"))
+            val second = device.ui {
+                SecureFillGeckoFixture.requestSyntheticDataset(browser, fresh) { id, authorized ->
+                    check(authorized() && id != oldId)
+                    registerDatasetStructure(browser, id)
+                    deliverDataset(browser, oldId, "StaleFixturePassword")
+                    deliverDataset(browser, id)
+                    CompletableFuture.completedFuture(true)
+                }
+            }
+            check(second.toCompletableFuture().get(20, TimeUnit.SECONDS))
+            check(passwordDelivered.get(5, TimeUnit.SECONDS))
+            val mapped = device.ui { browser.read(PageRead(PageScope.PAGE)) }.get(5, TimeUnit.SECONDS).data
+            val filled = checkNotNull(mappedField(mapped, "name", "Password field"))
+            check(filled.getJSONObject("states").getBoolean("filled") && filled.getString("value") == "••••")
+            check(!mapped.toString().contains(SYNTHETIC_PASSWORD) && !mapped.toString().contains("StaleFixturePassword"))
+        }
+
     private fun registerDatasetStructure(browser: GeckoDriveBrowser, id: Int) {
         val structure = FixtureAutofillStructure(browser.view.autofillId)
         browser.view.onProvideAutofillVirtualStructure(structure, 0)
         check(structure.containsVirtualId(id))
     }
 
-    private fun deliverDataset(browser: GeckoDriveBrowser, id: Int) {
+    private fun deliverDataset(browser: GeckoDriveBrowser, id: Int, value: String = SYNTHETIC_PASSWORD) {
         val values = SparseArray<AutofillValue>(1)
-        values.put(id, AutofillValue.forText(SYNTHETIC_PASSWORD))
+        values.put(id, AutofillValue.forText(value))
         browser.view.autofill(values)
     }
 
@@ -177,6 +231,9 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
                                 editorStayedEmpty.complete(route == "/edit-done?empty=true")
                             }
                             if (route == "/continued-after-code") replacementRequested.complete(Unit)
+                            if (route.startsWith("/code-consumed-receipt?ok=")) {
+                                codeConsumed.complete(route == "/code-consumed-receipt?ok=true")
+                            }
                             if (route == "/wait-for-password-change") invalidatePassword.await(8, TimeUnit.SECONDS)
                             if (route.startsWith("/password-delivered?ok=")) {
                                 passwordDelivered.complete(route == "/password-delivered?ok=true")
