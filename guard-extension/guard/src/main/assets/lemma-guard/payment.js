@@ -49,6 +49,9 @@
   let observedRoots = new WeakSet();
   const watchedShadows = new WeakSet();
   const maskCovers = new WeakSet();
+  const captureStyles = new WeakMap();
+  const captureLabelRules = '*::marker, select optgroup::before, select option[label]::before {content:none!important}';
+  let captureLabelRule;
   const maskStyle = {
     position: 'absolute', left: '0px', top: '0px', width: '0px', height: '0px',
     'pointer-events': 'none', 'z-index': '2147483647',
@@ -74,13 +77,36 @@
     return true;
   }
 
+  function isCaptureStyle(element, target) {
+    const captureRoot = target === target.ownerDocument?.documentElement ||
+      target.nodeType === Node.DOCUMENT_FRAGMENT_NODE && target.host;
+    if (!captureRoot || element.localName !== 'style' || element.namespaceURI !== 'http://www.w3.org/1999/xhtml' ||
+        element.attributes.length !== 0 || element.childNodes.length !== 1 ||
+        element.firstChild.nodeType !== Node.TEXT_NODE || element.textContent !== captureLabelRules) return false;
+    // The page mapper installs this rule while capturing an ordinary page read.
+    if (element.sheet) {
+      if (captureLabelRule === undefined) {
+        const template = new CSSStyleSheet();
+        template.replaceSync(captureLabelRules);
+        captureLabelRule = template.cssRules[0]?.cssText;
+      }
+      const rules = element.sheet.cssRules;
+      if (rules.length !== 1 || rules[0].cssText !== captureLabelRule) return false;
+    }
+    captureStyles.set(element, target);
+    return true;
+  }
+
   function recordMutations(records) {
     let changed = false;
     for (const record of records) {
-      // The page mapper briefly paints an empty, opaque redaction overlay outside the body.
-      if (record.type !== 'childList' || record.target !== document.documentElement ||
-          !Array.from(record.addedNodes).every(emptyPaintMask) ||
-          !Array.from(record.removedNodes).every(element => maskCovers.has(element))) changed = true;
+      const target = record.target;
+      const overlay = target === document.documentElement;
+      if (record.type !== 'childList' ||
+          !Array.from(record.addedNodes).every(element => overlay && emptyPaintMask(element) || isCaptureStyle(element, target)) ||
+          !Array.from(record.removedNodes).every(element => overlay && maskCovers.has(element) || captureStyles.get(element) === target)) {
+        changed = true;
+      }
     }
     if (changed) revision++;
     return changed;

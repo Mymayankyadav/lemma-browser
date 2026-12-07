@@ -317,13 +317,30 @@ test('a receipt stays private and a later checkout is a new payment', { timeout:
 test('the real page-map screenshot mask does not invalidate an unchanged page', { timeout: 16000 }, async t => {
   const plan = 'const lemmaPageMap = { screenshotMask: () => ({ view: { width: 960, height: 720, scale: 1, ' +
     'pageLeft: 0, pageTop: 0 }, rectangles: [[40, 40, 120, 120]], clip: null }) }; ' +
-    'const pagePrivacy = { shadowTree: browser.dom.openOrClosedShadowRoot };';
+    'const pagePrivacy = { shadowTree: element => browser.dom.openOrClosedShadowRoot(element) ?? element.shadowRoot, ' +
+    'ownerDocument: node => node.ownerDocument };';
   const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript, plan, captureScript]);
   await page.load('/b24-redirect.html');
+  await page.evaluate(`new Promise(resolve => {
+    const host = document.body.appendChild(document.createElement('div'));
+    host.attachShadow({ mode: 'open' }).innerHTML = '<p>Public text</p>';
+    const frame = document.createElement('iframe');
+    frame.onload = resolve;
+    frame.srcdoc = '<p>Public frame</p>';
+    document.body.append(frame);
+  })`);
   await page.evaluate("respond({ type: 'mode', mode: 'driving' })", true);
   const before = await scan(page, 1, true);
   assert.equal(await page.evaluate("lemmaPageCapture.begin().then(token => !!token && lemmaPageCapture.end(token.id))", true), true);
   assert.equal((await scan(page, 2, true)).revision, before.revision);
+
+  await page.evaluate(`{
+    const style = document.createElement('style');
+    style.textContent = '*::marker, select optgroup::before, select option[label]::before {content:none!important}';
+    document.documentElement.append(style);
+    style.sheet.insertRule('body {color: navy}');
+  }`);
+  assert.ok((await scan(page, 3, true)).revision > before.revision);
 });
 
 test('gateway redirect is refused and the native notice carries only its classification', { timeout: 16000 }, async t => {
