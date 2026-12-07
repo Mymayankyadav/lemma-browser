@@ -340,7 +340,13 @@ internal class B3OwnerProbe private constructor(
                     { requestGeometry(active, command) }
                 } else null
                 preparation.poll(requestFresh) { snapshot ->
-                    if (snapshot.getString("kind") != "ready") throw MeasurementRefused(snapshot.getString("reason"))
+                    if (snapshot.getString("kind") != "ready") {
+                        val fixture = if (site == Site.FIXTURE) {
+                            " (${command.action} ${command.selector}, viewport=${fixtureReport?.fixtureViewport()}, " +
+                                "rects=${fixtureReport?.optJSONObject("rects")}, view=${view.width}x${view.height})"
+                        } else ""
+                        throw MeasurementRefused(snapshot.getString("reason") + fixture)
+                    }
                     lastSnapshot = snapshot
                     resolve(active, snapshot)
                 }
