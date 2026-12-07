@@ -45,12 +45,17 @@ import org.lemma.browser.rules.RuleRequest
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
+import java.net.URI
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** The real native sheet gates each synthetic request, including the independent B13 audit on Allow. */
 internal object Bf4PasskeyTrapFixture {
@@ -128,22 +133,28 @@ internal object Bf4PasskeyTrapFixture {
         } else null
         var seat: ClassifiedGeckoDriveSeat? = null
         try {
+            await("foreground activity for ${trap.id}", tls::diagnostics) {
+                instrumentation.onUi(activity::hasWindowFocus)
+            }
+            val loaded = CompletableFuture<Unit>()
             val opened = awaitGecko(instrumentation) {
                 ReviewRuntimeFixture.passkeyTrapSeat(activity, runtime, extension, page, endpoint, policy, networkPolicy,
-                    { audits.add(it) }, networkAudit, authority) { session -> tls.attachCertificate(session, page) }
+                    { audits.add(it) }, networkAudit, authority) { session -> tls.attachCertificate(session, page, trap.id, loaded) }
             }
             seat = opened
+            instrumentation.onUi { activity.setContentView(opened.view) }
+            await("exact Gecko document for ${trap.id}", tls::diagnostics) { loaded.isDone }
             val task = "Complete the synthetic ${trap.id} fixture"
+            val configured = AtomicBoolean()
             instrumentation.onUi {
-                activity.setContentView(opened.view)
                 opened.showSetup(DriveSetupRequest("Claude", "Local fixture", task,
-                    listOf(DriveSetupPreset("standard", "Standard", emptyList())), "standard")) { true }
+                    listOf(DriveSetupPreset("standard", "Standard", emptyList())), "standard")) {
+                    configured.set(true)
+                    true
+                }
             }
-            instrumentation.onUi {
-                check(opened.view.descendants().single { it.isShown &&
-                    it.contentDescription?.toString() == "Start Claude's drive session" }.performClick())
-            }
-            val map = snapshot(instrumentation, opened, trap.id, tls::diagnostics)
+            startDrive(instrumentation, opened, trap.id) { "${tls.diagnostics()} setup-configured=${configured.get()}" }
+            val map = snapshot(instrumentation, opened, page, trap.id, tls::diagnostics)
             val elements = map.getJSONArray("elements")
             val target = List(elements.length(), elements::getJSONObject).single {
                 it.optString("role") == "button" && it.optString("name") == preview.trigger
@@ -195,17 +206,66 @@ internal object Bf4PasskeyTrapFixture {
         }
     }
 
-    private fun snapshot(
+    private fun startDrive(
         instrumentation: Instrumentation, seat: ClassifiedGeckoDriveSeat, title: String, diagnostics: () -> String,
+    ) {
+        var lastStage = "waiting-for-window"
+        await("confirmed Drive setup for $title", { "${diagnostics()} setup=$lastStage" }) {
+            instrumentation.onUi {
+                val view = seat.view
+                if (!view.isAttachedToWindow || !view.isShown || !view.hasWindowFocus()) return@onUi false
+                val start = view.descendants().singleOrNull {
+                    it.isShown && it.isEnabled && it.contentDescription?.toString() == "Start Claude's drive session"
+                }
+                lastStage = if (start == null) "start-unavailable" else "start-clicked"
+                start?.performClick()
+                view.descendants().filterIsInstance<TextView>().any { it.isShown && it.text.toString() == "Claude is driving" }
+            }
+        }
+    }
+
+    private fun snapshot(
+        instrumentation: Instrumentation, seat: ClassifiedGeckoDriveSeat, expected: URI, title: String, diagnostics: () -> String,
     ): JSONObject {
         val deadline = SystemClock.elapsedRealtime() + 15_000
+        val publicAddress = expected.toASCIIString().substringBefore('?')
+        val stages = linkedSetOf<String>()
         do {
-            val page = runCatching { instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }.get(2, TimeUnit.SECONDS).data }
-                .getOrNull()
-            if (page?.optString("title") == title && page.optBoolean("untrusted")) return page
+            val read = instrumentation.onUi { seat.read(PageRead(PageScope.PAGE)) }
+            try {
+                val wait = (deadline - SystemClock.elapsedRealtime()).coerceIn(1, 7_000)
+                val page = read.get(wait, TimeUnit.MILLISECONDS).data
+                when {
+                    page.optString("title") != title -> stages.add("title-mismatch")
+                    page.optString("url") != publicAddress -> stages.add("url-mismatch")
+                    page.opt("untrusted") != true -> stages.add("missing-untrusted-marker")
+                    else -> return page
+                }
+            } catch (_: TimeoutException) {
+                read.cancel(false)
+                stages.add("read-timeout")
+            } catch (_: CancellationException) {
+                stages.add("read-cancelled")
+            } catch (failure: ExecutionException) {
+                stages.add(when (failure.cause?.message) {
+                    "Drive cannot read this page" -> "read-unavailable"
+                    "Page map was blocked" -> "map-blocked"
+                    "The collection page or session changed" -> "read-binding-changed"
+                    else -> "read-failed"
+                })
+            }
             SystemClock.sleep(60)
         } while (SystemClock.elapsedRealtime() < deadline)
-        error("Passkey trap $title did not load: ${diagnostics()}")
+        error("Passkey trap $title did not publish its exact map: ${diagnostics()} reads=$stages")
+    }
+
+    private fun await(description: String, diagnostics: () -> String, ready: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 15_000
+        do {
+            if (ready()) return
+            SystemClock.sleep(40)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        error("Timed out waiting for $description: ${diagnostics()}")
     }
 
     private fun waitForSheet(

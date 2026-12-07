@@ -9,6 +9,7 @@ import org.mozilla.geckoview.WebRequestError
 import java.io.DataInputStream
 import java.net.HttpURLConnection
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URI
 import java.net.Socket
@@ -21,6 +22,7 @@ import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -97,13 +99,14 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
     /** Diagnose platform TLS signing failures before opening the Gecko navigation. */
     fun verifyHandshake() {
         try {
-            val trust = KeyStore.getInstance("PKCS12").apply {
+            val trust = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
                 load(null, null)
                 setCertificateEntry(alias, certificate)
             }
             val managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(trust) }
             val factory = SSLContext.getInstance("TLS").apply { init(null, managers.trustManagers, null) }.socketFactory
-            (factory.createSocket("127.0.0.1", listener.localPort) as SSLSocket).use { probe ->
+            (factory.createSocket() as SSLSocket).use { probe ->
+                probe.connect(InetSocketAddress(listener.inetAddress, listener.localPort), 5_000)
                 probe.soTimeout = 5_000
                 probe.startHandshake()
                 check(probe.session.peerCertificates.single().encoded.contentEquals(certificate.encoded))
@@ -159,27 +162,71 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
         stages.computeIfAbsent(stage) { AtomicInteger() }.incrementAndGet()
     }
 
-    fun attachCertificate(session: GeckoSession, page: URI) {
+    fun attachCertificate(session: GeckoSession, page: URI, expectedTitle: String, ready: CompletableFuture<Unit>) {
         val navigation = checkNotNull(session.navigationDelegate)
+        val progress = checkNotNull(session.progressDelegate)
+        val content = checkNotNull(session.contentDelegate)
+        val exactPage = page.toASCIIString()
         var offered = false
+        var exactLocation = false
+        var loadSucceeded = false
+        var titleMatches = false
+        fun reportReady() {
+            if (exactLocation && loadSucceeded && titleMatches && ready.complete(Unit)) mark("trap-loaded")
+        }
         session.navigationDelegate = object : GeckoSession.NavigationDelegate by navigation {
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean,
+            ) {
+                navigation.onLocationChange(session, url, perms, hasUserGesture)
+                exactLocation = url == exactPage
+                mark(if (exactLocation) "location-exact" else "location-other")
+                reportReady()
+            }
+
             override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
-                if (uri == page.toASCIIString()) mark("load-error-${error.code}")
-                if (offered || uri != page.toASCIIString() || error.code != WebRequestError.ERROR_SECURITY_BAD_CERT) {
+                if (uri == exactPage) mark("load-error-${error.category}-${error.code}")
+                if (offered || uri != exactPage || error.code != WebRequestError.ERROR_SECURITY_BAD_CERT) {
                     return navigation.onLoadError(session, uri, error)
                 }
                 offered = true
                 mark("test-certificate-error-page")
                 // GeckoView exposes the failed certificate only to the error document, which is test-owned here.
-                val encoded = Base64.getEncoder().encodeToString(certificate.encoded)
+                val encodedCertificate = Base64.getEncoder().encodeToString(certificate.encoded)
                 val html = """<!doctype html><script>
                     const failed = document.getFailedCertSecurityInfo();
-                    if (failed?.errorIsOverridable && failed.certChainStrings[0] === "$encoded") {
+                    if (failed?.errorIsOverridable && failed.certChainStrings[0] === "$encodedCertificate") {
                       document.addCertException(true).then(() => location.reload());
                     }
                     </script>""".trimIndent()
                 return GeckoResult.fromValue("data:text/html;base64," +
                     Base64.getEncoder().encodeToString(html.toByteArray(Charsets.UTF_8)))
+            }
+        }
+        session.progressDelegate = object : GeckoSession.ProgressDelegate by progress {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                progress.onPageStart(session, url)
+                loadSucceeded = false
+                titleMatches = false
+                mark(if (url == exactPage) "page-start-exact" else "page-start-other")
+            }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                progress.onPageStop(session, success)
+                loadSucceeded = success
+                mark(if (success) "page-stop-success" else "page-stop-failed")
+                reportReady()
+            }
+        }
+        session.contentDelegate = object : GeckoSession.ContentDelegate by content {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                content.onTitleChange(session, title)
+                titleMatches = title == expectedTitle
+                mark(if (titleMatches) "title-exact" else "title-other")
+                reportReady()
             }
         }
     }

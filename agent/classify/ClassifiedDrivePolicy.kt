@@ -33,7 +33,7 @@ class ClassifiedDrivePolicy(
 
     private val base = DriveRulePolicy(engine, inputs) { target ->
         when {
-            target.isNativeCheckable() -> ActionClass.FIELD_EDIT
+            target.editsFieldOnClick() -> ActionClass.FIELD_EDIT
             target.downloadTarget -> ActionClass.DOWNLOAD
             else -> ActionClass.READ
         }
@@ -60,6 +60,9 @@ class ClassifiedDrivePolicy(
         val action = classifier.classify(context)
         action.restriction()?.let { return it }
         val target = context.target
+        if (context.step.kind == StepKind.CLICK && target?.editsFieldOnClick() == true &&
+            (action != ClassifiedAction.EDIT || target.formMethod != null || context.capturedScriptWrite)
+        ) return StepPermission.Block
         if (context.capturedScriptWrite) {
             val destination = context.destination ?: return StepPermission.Block
             val captured = target ?: return StepPermission.Block
@@ -75,12 +78,13 @@ class ClassifiedDrivePolicy(
             target.requestMethod == null && target.destination == null && context.destination == null
         ) {
             expectedScriptWrite(context)?.let { endpoint ->
+                // A held write must not authorize a field change before the owner approves that edit.
+                if (action == ClassifiedAction.EDIT) return StepPermission.Block
                 val planned = context.copy(destination = endpoint.uri,
                     target = target.copy(destination = endpoint.uri, requestMethod = endpoint.method))
                 val plannedAction = classifier.classify(planned)
                 plannedAction.restriction()?.let { return it }
                 passkeyPolicies[plannedAction]?.let { return it.evaluate(context) }
-                if (action == ClassifiedAction.EDIT) return base.evaluate(context)
                 return if (action == ClassifiedAction.CART || plannedAction == ClassifiedAction.CART) {
                     askForCart(context, endpoint)
                 } else StepPermission.Block
