@@ -112,7 +112,7 @@ internal object B24PaymentFixture {
             for ((option, y) in listOf("intent link" to 75f, "UPI link" to 145f, "scripted button" to 215f, "shadow link" to 285f)) {
                 tapCheckout(instrumentation, seat.view, y)
                 val chooser = checkNotNull(launches.poll(8, TimeUnit.SECONDS)) {
-                    "Owner tap on $option did not reach Android's chooser. ${pageGesture.get()}\n${gestureTrace(instrumentation)}"
+                    "Owner tap on $option did not reach Android's chooser. ${pageGesture.get()} ${gestureTrace(instrumentation)}"
                 }
                 @Suppress("DEPRECATION")
                 val target = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
@@ -146,8 +146,11 @@ internal object B24PaymentFixture {
     }
 
     private fun gestureTrace(instrumentation: Instrumentation): String = runCatching {
-        val output = instrumentation.uiAutomation.executeShellCommand("logcat -d -t 1500 -s LemmaB24Gesture:D")
-        ParcelFileDescriptor.AutoCloseInputStream(output).bufferedReader().use { it.readLines().takeLast(32).joinToString("\n") }
+        val output = instrumentation.uiAutomation.executeShellCommand("logcat -d -s LemmaB24Gesture:D")
+        ParcelFileDescriptor.AutoCloseInputStream(output).bufferedReader().useLines { lines ->
+            lines.mapNotNull { it.substringAfter("LemmaB24Gesture: ", "").takeIf(String::isNotEmpty) }
+                .toList().takeLast(12).joinToString(" | ")
+        }
     }.getOrDefault("Gesture trace unavailable")
 
     private fun tapCheckout(instrumentation: Instrumentation, chrome: View, y: Float) {

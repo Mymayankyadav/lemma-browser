@@ -27,6 +27,7 @@ import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebRequestError
 
 internal fun interface PaymentReadProof {
     fun verify(): CompletableFuture<Boolean>
@@ -159,8 +160,14 @@ internal class DrivePaymentBoundary(
             ) = paymentNavigation(tab, request) ?: navigation.onSubframeLoadRequest(session, request)
 
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+                traceGesture("new target payment=${PaymentLink.isPayment(uri)}")
                 if (denyPayment(tab, uri) != null) return null
                 return navigation.onNewSession(session, uri)
+            }
+
+            override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
+                traceGesture("error ${error.code} payment=${uri?.let(PaymentLink::isPayment)} tap=${currentTap(tab.document) != null}")
+                return navigation.onLoadError(session, uri, error)
             }
         }
         val progress = checkNotNull(session.progressDelegate)
@@ -178,6 +185,7 @@ internal class DrivePaymentBoundary(
     }
 
     private fun paymentNavigation(tab: Tab, request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
+        traceGesture("request payment=${PaymentLink.isPayment(request.uri)}")
         val denied = denyPayment(tab, request.uri) ?: return null
         val physical = if (selected === tab) currentTap(tab.document) else null
         traceGesture("navigation tap=${physical != null} gesture=${request.hasUserGesture} direct=${request.isDirectNavigation} redirect=${request.isRedirect}")

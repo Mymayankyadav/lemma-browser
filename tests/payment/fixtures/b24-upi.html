@@ -30,7 +30,16 @@
   document.querySelector('#upi').addEventListener('click', () => { sitePayClicks++; });
   document.querySelector('#scripted').addEventListener('click', () => {
     siteActivations++;
-    if (parameters.has('launch')) location.href = 'upi://pay?pa=scripted%40fixture.invalid';
+    if (parameters.has('trace')) document.title = `B24 trace: handler launch=${parameters.has('launch')} active=${navigator.userActivation.isActive}`;
+    if (parameters.has('launch')) {
+      try {
+        location.href = 'upi://pay?pa=scripted%40fixture.invalid';
+        if (parameters.has('trace')) document.title += ' navigated';
+      } catch (error) {
+        if (parameters.has('trace')) document.title += ` ${error.name}`;
+        else throw error;
+      }
+    }
   });
   if (parameters.has('shadow')) {
     const host = checkout.appendChild(document.createElement('div'));
