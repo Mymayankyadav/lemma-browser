@@ -67,7 +67,6 @@ class WatchSession internal constructor(
         view.bindWatch(this)
         try {
             session.webExtensionController.setMessageDelegate(extension, this, NATIVE_APP)
-            session.webExtensionController.setMessageDelegate(extension, this, INPUT_APP)
         } catch (error: RuntimeException) {
             runCatching { close() }
             throw error
@@ -103,16 +102,6 @@ class WatchSession internal constructor(
     fun apply(command: WatchCommand): CompletableFuture<Boolean> = request(command) { it == true }
 
     fun apply(raw: JSONObject): CompletableFuture<Boolean> = apply(WatchCommand.parse(raw))
-
-    override fun onMessage(nativeApp: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
-        if (closed || nativeApp != INPUT_APP || sender.session !== session || sender.webExtension.id != EXTENSION_ID ||
-            sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT ||
-            (message as? JSONObject)?.opt("type") != "owner-input"
-        ) return null
-        // The attached top-level view port handles its own input, including Show.
-        if (!sender.isTopLevel || port == null) pauseFromView()
-        return GeckoResult.fromValue(GeckoBundle(0))
-    }
 
     override fun onConnect(candidate: WebExtension.Port) {
         val sender = candidate.sender
@@ -206,7 +195,6 @@ class WatchSession internal constructor(
         started = false
         view.unbindWatch(this)
         session.webExtensionController.setMessageDelegate(extension, null, NATIVE_APP)
-        session.webExtensionController.setMessageDelegate(extension, null, INPUT_APP)
         val old = port
         port = null
         documentOrigin = null
@@ -263,7 +251,6 @@ class WatchSession internal constructor(
     companion object {
         private const val EXTENSION_ID = "watch-view@lemma.invalid"
         private const val NATIVE_APP = "lemma.watch_view"
-        private const val INPUT_APP = "lemma.watch_input"
         private const val SETTINGS_APP = "lemma.watch_settings"
 
         /** Installs runtime-wide saved filters. Ordinary tabs can read them without attaching Watch. */

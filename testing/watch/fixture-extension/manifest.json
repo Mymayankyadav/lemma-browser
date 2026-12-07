@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Lemma Watch fixture",
-  "version": "1.4",
+  "version": "1.5",
   "incognito": "not_allowed",
   "browser_specific_settings": { "gecko": { "id": "watch-view@lemma.invalid" } },
   "permissions": ["geckoViewAddons", "nativeMessaging", "nativeMessagingFromContent", "webRequest", "webRequestBlocking", "<all_urls>"],
@@ -13,12 +13,5 @@
     "css_origin": "user",
     "css": ["view.css"],
     "js": ["privacy.js", "page-map.js", "lease.js", "view.js", "start.js"]
-  }, {
-    "matches": ["http://*/*", "https://*/*"],
-    "all_frames": true,
-    "match_about_blank": true,
-    "match_origin_as_fallback": true,
-    "run_at": "document_start",
-    "js": ["owner-input.js"]
   }]
 }

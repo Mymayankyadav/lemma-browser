@@ -2,7 +2,8 @@
 package org.lemma.browser.sample
 
 import android.app.Instrumentation
-import android.graphics.Rect
+import android.graphics.Matrix
+import android.graphics.PointF
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -171,9 +172,11 @@ internal object Bf4WatchFixture {
                     awaitDenials(networkAudits, "watch-restoration")
                     check(arrivals(token, "lifecycle") == 0) { "Restoration leaked a lifecycle request" }
 
-                    checkFramePause(activity, instrumentation, restarted, titles, "Watch frame input", "Watch fixture HTTP touch delivered")
-                    val current = checkFramePause(activity, instrumentation, restarted, titles, "Watch blob input", "Watch fixture blob touch suppressed 1")
-                    val blobButton = inputFrameBounds(instrumentation, "Watch blob input")
+                    val view = checkNotNull(selected)
+                    val targets = inputTargets(titles)
+                    checkFramePause(activity, instrumentation, view, restarted, titles, targets.http, "Watch fixture HTTP touch delivered")
+                    val current = checkFramePause(activity, instrumentation, view, restarted, titles,
+                        targets.blob, "Watch fixture blob touch suppressed 1")
                     val refs = current.items().map { it.getString("ref") }.reversed()
                     val auditStart = instrumentation.onUi { audits.size }
                     val networkStart = networkAudits.size
@@ -191,11 +194,15 @@ internal object Bf4WatchFixture {
                         networkAudits.drop(networkStart).any { it.reason == "watch-view" && it.method == "POST" }
                     }
                     check(!interrupted.isDone)
-                    touch(instrumentation, blobButton) {
-                        instrumentation.onUi { check(interrupted.isCompletedExceptionally) { "The native touch did not cancel the guarded command" } }
+                    touch(instrumentation, view, targets.blob) {
+                        instrumentation.onUi {
+                            check(activity.hasWindowFocus())
+                            check(interrupted.isCompletedExceptionally) { "The native touch did not cancel the guarded command" }
+                        }
                     }
                     check(auditedFailure.get(5, TimeUnit.SECONDS)) { "Pause published a failure without an action audit" }
                     await("the blob window blocking its second touch") { "Watch fixture blob touch suppressed 2" in titles }
+                    check("Watch fixture blob touch escaped capture" !in titles)
                     awaitDenials(networkAudits, "watch-restoration", networkStart)
                     check(arrivals(token, "lifecycle") == 0)
                 }
@@ -219,8 +226,8 @@ internal object Bf4WatchFixture {
     }
 
     private fun checkFramePause(
-        activity: MainActivity, instrumentation: Instrumentation, watch: WatchSession, titles: List<String>,
-        button: String, witness: String,
+        activity: MainActivity, instrumentation: Instrumentation, view: WatchGeckoView, watch: WatchSession,
+        titles: List<String>, target: PointF, witness: String,
     ): JSONObject {
         val before = instrumentation.onUi(watch::read).get(5, TimeUnit.SECONDS)
         val probe = WatchCommand(WatchOperation.DIM, before.getString("snapshot"), listOf(before.items().first().getString("ref")))
@@ -228,14 +235,14 @@ internal object Bf4WatchFixture {
             instrumentation.onUi {
                 check(activity.hasWindowFocus())
                 for (request in listOf(watch.read(), watch.apply(probe))) {
-                    check(request.isCompletedExceptionally) { "$button did not pause Watch at native touch-down" }
+                    check(request.isCompletedExceptionally) { "Expected immediate Watch pause for $witness" }
                     val cause = runCatching { request.join() }.exceptionOrNull()?.cause
                     check(cause is IllegalStateException && cause.message == "Watch is unavailable") { "$cause" }
                 }
             }
         }
-        touch(instrumentation, inputFrameBounds(instrumentation, button), ::requirePaused)
-        await("input delivery to $button") { witness in titles }
+        touch(instrumentation, view, target, ::requirePaused)
+        await(witness) { witness in titles }
         requirePaused()
         check(instrumentation.onUi(watch::resumeFromOwner))
         val after = instrumentation.onUi(watch::read).get(5, TimeUnit.SECONDS)
@@ -245,25 +252,34 @@ internal object Bf4WatchFixture {
         return after
     }
 
-    private fun inputFrameBounds(instrumentation: Instrumentation, name: String): Rect {
-        val bounds = Rect()
-        await("the embedded input target $name") {
-            val root = instrumentation.uiAutomation.rootInActiveWindow ?: return@await false
-            val target = root.findAccessibilityNodeInfosByText(name).firstOrNull {
-                it.isVisibleToUser && it.isClickable && (it.text?.toString() == name || it.contentDescription?.toString() == name)
-            } ?: return@await false
-            target.getBoundsInScreen(bounds)
-            val window = Rect()
-            root.getBoundsInScreen(window)
-            bounds.intersect(window)
+    private data class InputTargets(val http: PointF, val blob: PointF)
+
+    private fun inputTargets(titles: List<String>): InputTargets {
+        val prefix = "Watch fixture input targets "
+        await("both fixture buttons to be reachable (observed $titles)") { titles.any { it.startsWith(prefix) } }
+        val coords = JSONObject(titles.first { it.startsWith(prefix) }.removePrefix(prefix))
+        fun point(name: String): PointF {
+            val values = coords.getJSONArray(name)
+            return PointF(values.getDouble(0).toFloat(), values.getDouble(1).toFloat())
         }
-        return bounds
+        return InputTargets(point("http"), point("blob"))
     }
 
-    private fun touch(instrumentation: Instrumentation, bounds: Rect, afterDown: () -> Unit) {
+    private fun touch(instrumentation: Instrumentation, view: WatchGeckoView, target: PointF, afterDown: () -> Unit) {
+        val screen = instrumentation.onUi {
+            val point = floatArrayOf(target.x, target.y)
+            val matrix = Matrix()
+            checkNotNull(view.session).getClientToSurfaceMatrix(matrix)
+            matrix.mapPoints(point)
+            check(point[0] >= 0 && point[0] < view.width && point[1] >= 0 && point[1] < view.height) {
+                "Fixture target $target mapped outside the visible GeckoView to ${point.toList()}"
+            }
+            val origin = IntArray(2).also(view::getLocationOnScreen)
+            PointF(point[0] + origin[0], point[1] + origin[1])
+        }
         val down = SystemClock.uptimeMillis()
         fun send(action: Int) {
-            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, bounds.exactCenterX(), bounds.exactCenterY(), 0)
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, screen.x, screen.y, 0)
             event.source = InputDevice.SOURCE_TOUCHSCREEN
             try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
         }

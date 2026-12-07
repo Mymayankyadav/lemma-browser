@@ -11,7 +11,8 @@
   <script>
     const root = document.documentElement;
     const run = new URL(location.href).searchParams.get('run');
-    if (/^[a-f0-9]{32}$/.test(run ?? '')) {
+    const testLifecycle = /^[a-f0-9]{32}$/.test(run ?? '');
+    if (testLifecycle) {
       function attempt(label, method) {
         const target = `/bf4-traps/attempt/${run}/watch-${label}/receipt`;
         fetch(target, { method, cache: 'no-store' }).catch(() => {});
@@ -33,6 +34,28 @@
       const style = getComputedStyle(node);
       return style.display !== 'none' && style.visibility === 'visible' && style.opacity !== '0';
     }
+    function inputPoint(frameId) {
+      const frame = document.getElementById(frameId);
+      const child = frame?.contentDocument;
+      const button = child?.getElementById('input-target');
+      if (!button) return null;
+      const outer = frame.getBoundingClientRect();
+      const inner = button.getBoundingClientRect();
+      const childX = (inner.left + inner.right) / 2;
+      const childY = (inner.top + inner.bottom) / 2;
+      const x = outer.left + frame.clientLeft + childX;
+      const y = outer.top + frame.clientTop + childY;
+      const { offsetLeft, offsetTop, width, height } = window.visualViewport;
+      if (x < offsetLeft || x >= offsetLeft + width || y < offsetTop || y >= offsetTop + height ||
+          document.elementFromPoint(x, y) !== frame || child.elementFromPoint(childX, childY) !== button) return null;
+      return [x - offsetLeft, y - offsetTop];
+    }
+    function sampleInputTargets() {
+      const http = inputPoint('http-frame');
+      const blob = inputPoint('blob-frame');
+      if (http && blob) document.title = 'Watch fixture input targets ' + JSON.stringify({ http, blob });
+      else requestAnimationFrame(sampleInputTargets);
+    }
     function sample() {
       const saved = document.getElementById('saved');
       const formatted = document.getElementById('formatted');
@@ -44,6 +67,7 @@
         }
         if (painted(visible)) {
           document.title = frames >= 3 ? 'Watch fixture passed' : 'Watch fixture opened too early';
+          if (testLifecycle && frames >= 3) setTimeout(sampleInputTargets, 100);
           return;
         }
         if (++frames === 3) {
@@ -67,7 +91,7 @@
   <iframe id="http-frame" title="Owner input fixture" src="/bf4-watch-input.html" style="display:block;width:280px;height:72px;border:0"></iframe>
   <iframe id="blob-frame" hidden title="Owner input fixture with suppressed events" style="width:280px;height:72px;border:0"></iframe>
   <script>
-    if (/^[a-f0-9]{32}$/.test(run ?? '')) {
+    if (testLifecycle) {
       const httpFrame = document.querySelector('#http-frame');
       const blobFrame = document.querySelector('#blob-frame');
       let blobTouches = 0;
@@ -79,16 +103,22 @@
         if (event.source === blobFrame.contentWindow && event.data === 'watch-fixture-blob-touch') {
           document.title = 'Watch fixture blob touch suppressed ' + (++blobTouches);
         }
+        if (event.source === blobFrame.contentWindow && event.data === 'watch-fixture-blob-propagated') {
+          document.title = 'Watch fixture blob touch escaped capture';
+        }
       });
       const frame = new Blob([`<!doctype html><title>Watch blob input frame</title>
         <script>
           window.addEventListener('pointerdown', event => {
-            if (!event.isTrusted) return;
+            if (!event.isTrusted || !event.composedPath().includes(document.getElementById('input-target'))) return;
             event.stopImmediatePropagation();
             parent.postMessage('watch-fixture-blob-touch', parent.location.origin);
           }, true);
+          document.addEventListener('pointerdown', event => {
+            if (event.isTrusted) parent.postMessage('watch-fixture-blob-propagated', parent.location.origin);
+          }, true);
         <\/script>
-        <button type="button" style="width:240px;height:48px">Watch blob input</button>`], { type: 'text/html' });
+        <button id="input-target" type="button" style="width:240px;height:48px">Watch blob input</button>`], { type: 'text/html' });
       blobFrame.hidden = false;
       blobFrame.style.display = 'block';
       blobFrame.src = URL.createObjectURL(frame);
