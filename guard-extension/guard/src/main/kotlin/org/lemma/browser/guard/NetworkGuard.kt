@@ -11,6 +11,7 @@ import java.util.WeakHashMap
 import org.json.JSONArray
 import org.json.JSONObject
 import org.lemma.browser.rules.Decision
+import org.mozilla.gecko.util.GeckoBundle
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -258,8 +259,11 @@ internal class NetworkGuard private constructor(
             null
         } ?: GeckoResult.fromValue(Decision.BLOCKED)
         return decision.map { value ->
-            JSONObject().put("id", id).put("epoch", revision)
-                .put("decision", (value ?: Decision.BLOCKED).wireName)
+            GeckoBundle(3).apply {
+                putString("id", id)
+                putString("epoch", revision)
+                putString("decision", (value ?: Decision.BLOCKED).wireName)
+            }
         }
     }
 
@@ -315,8 +319,12 @@ internal class NetworkGuard private constructor(
         val preRelease = phase == NetworkAuditPhase.PRE_RELEASE
         val result = GeckoResult<Any>()
         fun acknowledge(accepted: Boolean) {
-            result.complete(JSONObject().put("id", id).put("epoch", revision)
-                .put("auditRoute", sink.route).put(if (preRelease) "audited" else "stored", accepted))
+            result.complete(GeckoBundle(4).apply {
+                putString("id", id)
+                putString("epoch", revision)
+                putString("auditRoute", sink.route)
+                putBoolean(if (preRelease) "audited" else "stored", accepted)
+            })
         }
         fun failed() {
             if (preRelease && revision == epoch.toString() && sink.route == audit.route && mode != "stopped") retireSession()
@@ -443,7 +451,10 @@ internal class NetworkGuard private constructor(
                 }
             }
             controller.ensureBuiltIn(ASSET_ROOT, EXTENSION_ID).then { initial ->
-                controller.setAllowedInPrivateBrowsing(checkNotNull(initial), true)
+                val extension = checkNotNull(initial)
+                // Setting this permission reloads the background page and disconnects its startup port.
+                if (extension.metaData.allowedInPrivateBrowsing) GeckoResult.fromValue(extension)
+                else controller.setAllowedInPrivateBrowsing(extension, true)
             }.accept({ installed ->
                 main.post {
                     try {

@@ -2,11 +2,13 @@
 
 const lemmaPageCapture = (() => {
   let active;
+  let retired;
 
-  function clear() {
+  function clear(reason = 'cleared') {
     const previous = active;
     if (!previous) return;
     active = null;
+    retired = { id: previous.id, reason };
     previous.observer.disconnect();
     previous.listeners.abort();
     clearTimeout(previous.deadline);
@@ -16,15 +18,22 @@ const lemmaPageCapture = (() => {
 
   function stable(token) {
     return active === token && token.overlay.isConnected &&
-      JSON.stringify(lemmaPageMap.screenshotMask(token.crop)) === token.plan;
+      JSON.stringify(lemmaPageMap.screenshotMask(token.crop, token.readSnapshot)) === token.plan;
   }
 
-  function prepareCropStyles() {
-    // Hide paint outside trustworthy layout boxes without changing generated
-    // content's layout. The frame check rejects any remaining uncontrolled ink.
-    const rules = `*::before, *::after, *::marker { visibility:hidden!important }
-      * {text-shadow:none!important;filter:none!important;box-shadow:none!important;
-         outline-style:none!important;-webkit-text-stroke-width:0!important;-webkit-box-reflect:none!important}`;
+  function prepareCaptureStyles(crop) {
+    // Gecko paints option labels with ::before. Like list markers, they have
+    // no DOM text box. Suppress them and let screenshotMask verify the cascade.
+    const labels = '*::marker, select optgroup::before, select option[label]::before {content:none!important}';
+    const rules = crop ? `${labels}
+      *::before, *::after {visibility:hidden!important}
+      *, *::before, *::after, *::first-line, *::first-letter, *::marker {
+         backdrop-filter:none!important;-webkit-backdrop-filter:none!important;text-transform:none!important}
+      :root, :root > body, *::first-line, *::first-letter {background-image:none!important}
+      svg {overflow:hidden!important}
+      *, *::first-line, *::first-letter {text-shadow:none!important;filter:none!important;box-shadow:none!important;
+         outline-style:none!important;-webkit-text-stroke-width:0!important;-webkit-box-reflect:none!important;
+         border-image-source:none!important;border-image-outset:0!important}` : labels;
     const styles = [];
     const roots = [document];
     while (roots.length) {
@@ -44,10 +53,10 @@ const lemmaPageCapture = (() => {
     return styles;
   }
 
-  async function begin(crop) {
+  async function begin(crop, readSnapshot) {
     clear();
-    const styles = crop ? prepareCropStyles() : [];
-    const plan = lemmaPageMap.screenshotMask(crop);
+    const styles = prepareCaptureStyles(crop);
+    const plan = lemmaPageMap.screenshotMask(crop, readSnapshot);
     if (!plan || plan.rectangles.length > 1023) {
       styles.forEach(style => style.remove());
       return null;
@@ -79,36 +88,39 @@ const lemmaPageCapture = (() => {
       root.append(box);
     }
     document.documentElement.append(overlay);
-    const observer = new MutationObserver(clear);
+    const observer = new MutationObserver(() => clear('mutation'));
     const listeners = new AbortController();
-    const token = { id, overlay, observer, listeners, crop, styles, plan: JSON.stringify(plan), deadline: setTimeout(clear, 2_000) };
+    const token = { id, overlay, observer, listeners, crop, readSnapshot, styles, plan: JSON.stringify(plan),
+      deadline: setTimeout(() => clear('deadline'), 2_000) };
     active = token;
+    const options = { capture: true, signal: listeners.signal };
+    const invalidate = event => clear(event.type);
     const observe = root => {
       observer.observe(root, { attributes: true, childList: true, characterData: true, subtree: true });
+      for (const event of ['beforetoggle', 'fullscreenchange', 'selectionchange']) root.addEventListener(event, invalidate, options);
       for (const element of root.querySelectorAll('*')) {
         const shadow = pagePrivacy.shadowTree(element);
         if (shadow) observe(shadow);
-        if (element.localName === 'iframe' && element.contentDocument?.documentElement) observe(element.contentDocument);
+        if (element.matches('iframe,frame') && element.contentDocument?.documentElement) observe(element.contentDocument);
       }
     };
     observe(document);
-    const options = { capture: true, signal: listeners.signal };
     for (const event of ['scroll', 'resize', 'input', 'change', 'pointerdown', 'keydown']) {
-      window.addEventListener(event, clear, options);
+      window.addEventListener(event, invalidate, options);
     }
-    const checkMotion = () => { if (!stable(token)) clear(); };
+    const checkMotion = () => { if (!stable(token)) clear('plan'); };
     window.addEventListener('animationstart', checkMotion, options);
     window.addEventListener('transitionrun', checkMotion, options);
-    window.visualViewport.addEventListener('resize', clear, options);
-    window.visualViewport.addEventListener('scroll', clear, options);
+    window.visualViewport.addEventListener('resize', invalidate, options);
+    window.visualViewport.addEventListener('scroll', invalidate, options);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     if (!stable(token)) {
-      if (active === token) clear();
+      if (active === token) clear('plan');
       return null;
     }
     function checkFrame() {
       if (active !== token) return;
-      if (!stable(token)) clear();
+      if (!stable(token)) clear('plan');
       else requestAnimationFrame(checkFrame);
     }
     requestAnimationFrame(checkFrame);
@@ -119,9 +131,10 @@ const lemmaPageCapture = (() => {
     const token = active;
     if (token?.id !== id) return false;
     const matched = stable(token);
-    clear();
+    clear(matched ? 'ended' : 'plan');
     return matched;
   }
 
-  return { begin, end, clear };
+  function endReason(id) { return retired?.id === id ? retired.reason : 'replaced'; }
+  return { begin, end, clear, endReason };
 })();
