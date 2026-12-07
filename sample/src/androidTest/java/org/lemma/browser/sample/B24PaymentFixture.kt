@@ -6,7 +6,6 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.graphics.Matrix
 import android.os.SystemClock
-import android.os.ParcelFileDescriptor
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
@@ -16,7 +15,6 @@ import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.DriveRulePolicy
 import org.lemma.browser.agent.ElementRef
@@ -38,10 +36,9 @@ import org.mozilla.geckoview.WebExtension
 internal object B24PaymentFixture {
     @JvmStatic
     fun run(activity: MainActivity, instrumentation: Instrumentation) {
-        val initial = URI("http://127.0.0.1:8765/b24-upi.html?show&launch&shadow&trace")
+        val initial = URI("http://127.0.0.1:8765/b24-upi.html?show&launch&shadow")
         val statuses = LinkedBlockingQueue<PaymentStatus>()
         val launches = LinkedBlockingQueue<Intent>()
-        val pageGesture = AtomicReference("")
         val installed = CompletableFuture<WebExtension>()
         val runtime = instrumentation.onUi { DriveRuntimeFixture.runtime(activity) }
         instrumentation.onUi {
@@ -69,15 +66,7 @@ internal object B24PaymentFixture {
                 },
                 audit = {},
                 allowsUri = { it.scheme == "http" && it.host == initial.host && it.port == initial.port },
-                receiveDownload = { false }, onTabSession = { _, session ->
-                    val content = checkNotNull(session.contentDelegate)
-                    session.contentDelegate = object : org.mozilla.geckoview.GeckoSession.ContentDelegate by content {
-                        override fun onTitleChange(session: org.mozilla.geckoview.GeckoSession, title: String?) {
-                            if (title?.startsWith("B24 trace:") == true) pageGesture.set(title)
-                            content.onTitleChange(session, title)
-                        }
-                    }
-                }, onStop = {},
+                receiveDownload = { false }, onTabSession = { _, _ -> }, onStop = {},
                 paymentHandover = PaymentHandover { statuses.add(it) },
             ).also { host ->
                 activity.setContentView(host.view)
@@ -86,6 +75,7 @@ internal object B24PaymentFixture {
             }
         }
         try {
+            val paymentLabel = "Your turn: pay ₹2,349 on 127.0.0.1 in your UPI app"
             until("Drive becomes available") {
                 instrumentation.onUi {
                     if (seat.view.find { it.contentDescription == "Start Claude's drive session" } != null) {
@@ -97,7 +87,7 @@ internal object B24PaymentFixture {
             check(statuses.poll(5, TimeUnit.SECONDS)?.wireValue == "your_turn_payment")
             until("the native payment band shows the amount") {
                 instrumentation.onUi {
-                    seat.view.find { it is TextView && it.text == "Your turn: pay ₹2,349 on 127.0.0.1 in your UPI app" } != null
+                    seat.view.find { it is TextView && it.text == paymentLabel } != null
                 }
             }
             val click = DriveStep.Click(ElementRef("12345:1", "e1"))
@@ -109,19 +99,27 @@ internal object B24PaymentFixture {
             val blockedTabs = runCatching { instrumentation.onUi { seat.listTabs() }.get(5, TimeUnit.SECONDS) }
             check(blockedTabs.exceptionOrNull()?.cause?.message == "your_turn_payment")
 
-            for ((option, y) in listOf("intent link" to 75f, "UPI link" to 145f, "scripted button" to 215f, "shadow link" to 285f)) {
+            val options = listOf(
+                Triple("intent link", 75f, "demo@fixture.invalid"),
+                Triple("UPI link", 145f, "demo@fixture.invalid"),
+                Triple("scripted button", 215f, "scripted@fixture.invalid"),
+                Triple("shadow link", 285f, "shadow@fixture.invalid"),
+            )
+            for ((option, y, payee) in options) {
                 tapCheckout(instrumentation, seat.view, y)
                 val chooser = checkNotNull(launches.poll(8, TimeUnit.SECONDS)) {
-                    "Owner tap on $option did not reach Android's chooser. ${pageGesture.get()} ${gestureTrace(instrumentation)}"
+                    "Owner tap on $option did not reach Android's chooser"
                 }
                 @Suppress("DEPRECATION")
                 val target = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
                 check(target?.action == Intent.ACTION_VIEW && target.data?.scheme == "upi" && target.data?.host == "pay")
+                check(target.data?.getQueryParameter("pa") == payee) { "Wrong chooser destination for $option" }
                 check(target.categories == setOf(Intent.CATEGORY_BROWSABLE) && target.component == null &&
                     target.selector == null && target.`package` == null && target.extras == null)
             }
             check(statuses.isEmpty()) { "App launches aren't payment results" }
             instrumentation.onUi {
+                checkNotNull(seat.view.find { it is TextView && it.text == paymentLabel })
                 checkNotNull(seat.view.find { it is TextView && it.text == "Give back to Claude" }).performClick()
             }
             check(statuses.poll(5, TimeUnit.SECONDS)?.wireValue == "you finished")
@@ -144,14 +142,6 @@ internal object B24PaymentFixture {
             instrumentation.removeMonitor(monitor)
         }
     }
-
-    private fun gestureTrace(instrumentation: Instrumentation): String = runCatching {
-        val output = instrumentation.uiAutomation.executeShellCommand("logcat -d -s LemmaB24Gesture:D")
-        ParcelFileDescriptor.AutoCloseInputStream(output).bufferedReader().useLines { lines ->
-            lines.mapNotNull { it.substringAfter("LemmaB24Gesture: ", "").takeIf(String::isNotEmpty) }
-                .toList().takeLast(12).joinToString(" | ")
-        }
-    }.getOrDefault("Gesture trace unavailable")
 
     private fun tapCheckout(instrumentation: Instrumentation, chrome: View, y: Float) {
         val screen = instrumentation.onUi {

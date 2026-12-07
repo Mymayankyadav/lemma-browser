@@ -30,16 +30,7 @@
   document.querySelector('#upi').addEventListener('click', () => { sitePayClicks++; });
   document.querySelector('#scripted').addEventListener('click', () => {
     siteActivations++;
-    if (parameters.has('trace')) document.title = `B24 trace: handler launch=${parameters.has('launch')} active=${navigator.userActivation.isActive}`;
-    if (parameters.has('launch')) {
-      try {
-        location.href = 'upi://pay?pa=scripted%40fixture.invalid';
-        if (parameters.has('trace')) document.title += ' navigated';
-      } catch (error) {
-        if (parameters.has('trace')) document.title += ` ${error.name}`;
-        else throw error;
-      }
-    }
+    if (parameters.has('launch')) location.href = 'upi://pay?pa=scripted%40fixture.invalid';
   });
   if (parameters.has('shadow')) {
     const host = checkout.appendChild(document.createElement('div'));
@@ -49,14 +40,5 @@
     option.href = 'upi://pay?pa=shadow%40fixture.invalid';
     option.textContent = 'Use a UPI app';
     option.style.cssText = 'display:block;height:100%';
-  }
-  if (parameters.has('trace')) {
-    const stages = [];
-    for (const type of ['pointerdown', 'touchstart', 'pointerup', 'mousedown', 'click']) {
-      window.addEventListener(type, event => {
-        stages.push([type, event.target.id || event.target.localName, event.isTrusted, event.isPrimary, event.button].join('/'));
-        document.title = 'B24 trace: ' + stages.slice(-12).join(', ');
-      }, true);
-    }
   }
 </script>
