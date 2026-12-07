@@ -210,11 +210,24 @@ internal class DrivePaymentBoundary(
 
             override fun onLoadRequest(
                 session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest,
-            ) = paymentNavigation(tab, request, top = true) ?: navigation.onLoadRequest(session, request)
+            ): GeckoResult<AllowOrDeny>? {
+                val (path, destination) = trackOwnerNavigation(tab, request)
+                    ?: return paymentNavigation(tab, request) ?: navigation.onLoadRequest(session, request)
+                val approval = navigation.onLoadRequest(session, request) ?: return GeckoResult.deny()
+                return approval.map { decision ->
+                    val current = publishedCheckout()
+                    if (decision == AllowOrDeny.ALLOW && current != null && ownerAvailable(tab) &&
+                        recentNavigation(current) === path
+                    ) {
+                        path.admitted = destination
+                        AllowOrDeny.ALLOW
+                    } else AllowOrDeny.DENY
+                }
+            }
 
             override fun onSubframeLoadRequest(
                 session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest,
-            ) = paymentNavigation(tab, request, top = false) ?: navigation.onSubframeLoadRequest(session, request)
+            ) = paymentNavigation(tab, request) ?: navigation.onSubframeLoadRequest(session, request)
 
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
                 if (denyPayment(tab, uri) != null) return null
@@ -256,13 +269,8 @@ internal class DrivePaymentBoundary(
     }
 
     private fun paymentNavigation(
-        tab: Tab, request: GeckoSession.NavigationDelegate.LoadRequest, top: Boolean,
+        tab: Tab, request: GeckoSession.NavigationDelegate.LoadRequest,
     ): GeckoResult<AllowOrDeny>? {
-        if (top && trackOwnerNavigation(tab, request)) {
-            // An HTTP redirect has its own load request without the initiating click's gesture flag.
-            // The network listener independently checks this checkout before releasing the request.
-            return GeckoResult.allow()
-        }
         val denied = denyPayment(tab, request.uri) ?: return null
         val physical = if (selected === tab) currentTap(tab.document) else null
         if (physical != null && request.hasUserGesture && !request.isDirectNavigation && !request.isRedirect) {
@@ -277,16 +285,18 @@ internal class DrivePaymentBoundary(
         return denied
     }
 
-    private fun trackOwnerNavigation(tab: Tab, request: GeckoSession.NavigationDelegate.LoadRequest): Boolean {
-        val destination = webUri(request.uri)?.let(::withoutFragment) ?: return false
-        val current = publishedCheckout()?.takeIf { it.tab === tab && ownerAvailable(tab) } ?: return false
-        if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW || tab.networkId == null) return false
+    private fun trackOwnerNavigation(
+        tab: Tab, request: GeckoSession.NavigationDelegate.LoadRequest,
+    ): Pair<GatewayNavigation, URI>? {
+        val destination = webUri(request.uri)?.let(::withoutFragment) ?: return null
+        val current = publishedCheckout()?.takeIf { it.tab === tab && ownerAvailable(tab) } ?: return null
+        if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW || tab.networkId == null) return null
         val previous = recentNavigation(current)
         val physical = tap
         val now = SystemClock.uptimeMillis()
         val path = when {
             request.isDirectNavigation -> previous?.takeIf { it.retryStart == destination }?.apply { retryStart = null }
-            request.isRedirect -> previous?.takeIf { it.retryStart == null }
+            request.isRedirect -> previous?.takeIf { it.retryStart == null }?.let { GatewayNavigation(it.started) }
             request.hasUserGesture && physical?.page != null && now - physical.upTime in 0..TAP_WINDOW_MS &&
                 documentUri(request.triggerUri, top = true)?.let(::withoutFragment) == withoutFragment(physical.page) -> {
                 tap = null
@@ -296,8 +306,9 @@ internal class DrivePaymentBoundary(
         }
         current.navigation = path
         current.hosted = null
-        path?.admitted = destination.takeIf { network.isPaymentGateway(request.uri) }
-        return path?.admitted != null
+        // The network guard must wait for the underlying navigation delegate's approval.
+        path?.admitted = null
+        return path?.takeIf { network.isPaymentGateway(request.uri) }?.let { it to destination }
     }
 
     private fun recentNavigation(current: Checkout): GatewayNavigation? = current.navigation?.takeIf {

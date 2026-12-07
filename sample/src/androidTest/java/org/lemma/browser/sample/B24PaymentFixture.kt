@@ -139,7 +139,7 @@ internal object B24PaymentFixture {
     }
 
     @JvmStatic
-    fun runGateway(activity: MainActivity, instrumentation: Instrumentation, failedOpening: Boolean) {
+    fun runGateway(activity: MainActivity, instrumentation: Instrumentation, failedOpening: Boolean, allowHosted: Boolean) {
         val merchant = URI("http://127.0.0.1:8765/b24-redirect.html" + if (failedOpening) "" else "?owner")
         val gateway = URI("http://localhost:8765/b24-hosted.html")
         val events = LinkedBlockingQueue<String>()
@@ -155,7 +155,7 @@ internal object B24PaymentFixture {
         val extension = installed.get(90, TimeUnit.SECONDS)
         val opened = CompletableFuture<DriveRuntimeFixture.GatewayCheckout>()
         instrumentation.onUi {
-            DriveRuntimeFixture.gatewayCheckout(activity, runtime, extension, merchant, {
+            DriveRuntimeFixture.gatewayCheckout(activity, runtime, extension, merchant, allowHosted, {
                 check(!failAudit.get()) { "Synthetic step audit failure" }
                 events.add("audit")
             }, { networkEvents.add(it) }, PaymentHandover { events.add(it.wireValue) })
@@ -178,6 +178,14 @@ internal object B24PaymentFixture {
             if (failedOpening) instrumentation.onUi {
                 checkNotNull(checkout.view.find { it.contentDescription == "Continue checkout" }).performClick()
             } else tapCheckout(instrumentation, checkout.view, 75f)
+            if (!allowHosted) {
+                until("the host refuses the hosted checkout", detail) {
+                    instrumentation.onUi { checkout.gatewayRefusedByHost }
+                }
+                check(networkEvents.none { it.reason == "owner-payment-gateway" })
+                check(events.isEmpty() && launches.isEmpty())
+                return
+            }
             val hostedLabel = "Your turn: pay ₹125.50 on localhost in your UPI app"
             until("the hosted payment band", detail) {
                 instrumentation.onUi { checkout.view.find { it is TextView && it.text == hostedLabel } != null }

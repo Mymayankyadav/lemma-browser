@@ -35,6 +35,7 @@ import org.lemma.browser.guard.AuditDestination
 import org.lemma.browser.guard.NetworkAudit
 import org.lemma.browser.guard.NetworkGuard
 import org.lemma.browser.guard.endpoint
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -51,17 +52,17 @@ object DriveRuntimeFixture {
 
     /** Use the real payment and network boundaries with a policy limited to the loopback fixture. */
     fun gatewayCheckout(
-        activity: Activity, runtime: GeckoRuntime, extension: WebExtension, merchant: URI,
+        activity: Activity, runtime: GeckoRuntime, extension: WebExtension, merchant: URI, allowHosted: Boolean,
         audit: DriveAudit, networkAudit: NetworkAudit, handover: PaymentHandover,
     ): GeckoResult<GatewayCheckout> = NetworkGuard.paymentMonitor(activity, runtime).then { installed ->
         val network = checkNotNull(installed)
         val sink = AuditDestination("b24-gateway-${UUID.randomUUID()}", networkAudit)
         network.watchPaymentGateways(network.gatewayHosts() + "localhost", AuditChannel(sink.endpoint(activity)))
-            .map { GatewayCheckout(activity, runtime, extension, merchant, network, audit, handover) }
+            .map { GatewayCheckout(activity, runtime, extension, merchant, allowHosted, network, audit, handover) }
     }
 
     class GatewayCheckout internal constructor(
-        activity: Activity, runtime: GeckoRuntime, extension: WebExtension, merchant: URI,
+        activity: Activity, runtime: GeckoRuntime, extension: WebExtension, merchant: URI, allowHosted: Boolean,
         network: NetworkGuard, audit: DriveAudit, handover: PaymentHandover,
     ) : AutoCloseable {
         private val scheduler = AndroidDriveScheduler()
@@ -69,8 +70,12 @@ object DriveRuntimeFixture {
         private lateinit var boundary: DrivePaymentBoundary
         private val stepAudit = PaymentStepAudit()
         private val navigationStages = ArrayDeque<String>()
+        private val hosted = URI("http://localhost:${merchant.port}/b24-hosted.html")
+        var gatewayRefusedByHost = false
+            private set
         private val browser = GeckoDriveBrowser(gecko, runtime, extension, { true }, {
-            it.scheme == "http" && it.host == merchant.host && it.port == merchant.port
+            it.scheme == "http" && it.port == merchant.port &&
+                (it.host == merchant.host || allowHosted && it.host == hosted.host)
         }, { false }) { id, session ->
             val progress = checkNotNull(session.progressDelegate)
             session.progressDelegate = object : GeckoSession.ProgressDelegate {
@@ -86,7 +91,10 @@ object DriveRuntimeFixture {
             val navigation = checkNotNull(session.navigationDelegate)
             session.navigationDelegate = object : GeckoSession.NavigationDelegate {
                 override fun onLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest) =
-                    navigation.onLoadRequest(session, request)
+                    navigation.onLoadRequest(session, request)?.map { decision ->
+                        if (request.uri == hosted.toString() && decision == AllowOrDeny.DENY) gatewayRefusedByHost = true
+                        decision
+                    }
 
                 override fun onSubframeLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest) =
                     navigation.onSubframeLoadRequest(session, request)
