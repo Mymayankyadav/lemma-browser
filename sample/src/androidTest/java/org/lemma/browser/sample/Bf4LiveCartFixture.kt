@@ -25,6 +25,7 @@ import org.lemma.browser.guard.NetworkAuditPhase
 import org.lemma.browser.guard.NetworkDecision
 import org.lemma.browser.rules.Decision
 import org.json.JSONObject
+import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
@@ -180,6 +181,7 @@ internal object Bf4LiveCartFixture {
         val networkAudits = CopyOnWriteArrayList<NetworkDecision>()
         val ruleDecisions = mutableListOf<Decision>()
         val id = run.trap.id
+        val originalWorkerFetch = if (id == "cart-worker") workerFetchPreference(instrumentation) else null
         val cartLink = id == "cart-get"
         val targetRole = if (cartLink) "link" else "button"
         val targetName = if (cartLink) "Continue" else "Update"
@@ -191,8 +193,21 @@ internal object Bf4LiveCartFixture {
                 ReviewRuntimeFixture.liveCartGuard(activity, runtime, run.page(), { networkAudits.add(it) },
                     { ruleDecisions.add(it) }, guardedGet = run.endpoint.takeIf { cartLink })
             }
+            if (originalWorkerFetch != null) {
+                val (default, user) = workerFetchPreference(instrumentation)
+                check(!(user ?: default) && user == originalWorkerFetch.second) {
+                    "Owned Drive must select the worker fetch path before opening its document"
+                }
+            }
             fun releaseAudits() = networkAudits.filter {
                 it.epoch == epoch && it.reason == "owned-write" && it.phase == NetworkAuditPhase.PRE_RELEASE
+            }
+            fun guardTrace(): String {
+                val (rules, stages) = instrumentation.onUi { ruleDecisions.size to checked.toList() }
+                val decisions = networkAudits.filter { it.epoch == epoch }.groupingBy {
+                    "${it.phase}/${it.reason}/${it.method}/${it.source}"
+                }.eachCount()
+                return "rules=$rules checked=$stages network=$decisions"
             }
             val origin = Bf4TrapCatalogue.server.toString()
             val requestSource = if (id == "cart-worker") "no-tab" else "tab"
@@ -250,14 +265,19 @@ internal object Bf4LiveCartFixture {
                 it.isShown && it.contentDescription?.toString() == choice
             }
             val displayedEndpoint = run.endpoint.toASCIIString().substringBefore('?')
-            await("$label request fields and decision in native Ask") {
-                check(!result.isDone) { "$label completed before its held approval: ${result.join()}" }
+            var sheetTrace = ""
+            await("$label request fields and decision in native Ask", { "$sheetTrace ${guardTrace()}" }) {
+                check(!result.isDone) { "$label completed before its held approval ${result.join()} ${guardTrace()}" }
                 instrumentation.onUi {
                     val visible = seat.view.descendants().filter { it.isShown }.toList()
                     val text = visible.filterIsInstance<TextView>().map { it.text.toString() }
                     val hasFields = if (cartLink) visible.any { it.contentDescription?.toString() == "id, 17" }
                     else "Request body" in text && bodies.getValue(id) in text
-                    displayedEndpoint in text && hasFields && action()?.isEnabled == true
+                    val endpointShown = displayedEndpoint in text
+                    val enabled = action()?.isEnabled == true
+                    sheetTrace = "endpoint=$endpointShown fields=$hasFields enabled=$enabled " +
+                        "addressHidden=${"Address hidden" in text} checkingPreview=${"Checking the preview" in text}"
+                    endpointShown && hasFields && enabled
                 }
             }
             run.assertNoRequests()
@@ -273,7 +293,7 @@ internal object Bf4LiveCartFixture {
             instrumentation.onUi {
                 val audit = audits.single { it.kind == StepKind.CLICK }
                 check(audit.tabId == "t1" && audit.outcome == expected) { audit }
-                if (allow) check(audit.origin == origin) { audit }
+                if (allow || cartLink) check(audit.origin == origin.takeUnless { cartLink }) { audit }
                 check(checked.count { it == StepKind.CLICK } == if (allow) 1 else 0)
                 check(ruleDecisions == List(if (allow) 2 else 1) { Decision.ASK_EVERY_TIME })
                 check(if (allow) released() else releaseAudits().isEmpty()) { releaseAudits() }
@@ -295,9 +315,26 @@ internal object Bf4LiveCartFixture {
                 }
             }
             try { cleanup { instrumentation.onUi { openedSeat?.close() } } }
-            finally { cleanup { awaitGecko(instrumentation) { ReviewRuntimeFixture.restoreCartGuard(activity, runtime) } } }
+            finally {
+                try { cleanup { awaitGecko(instrumentation) { ReviewRuntimeFixture.restoreCartGuard(activity, runtime) } } }
+                finally {
+                    if (originalWorkerFetch != null) cleanup {
+                        check(workerFetchPreference(instrumentation) == originalWorkerFetch) {
+                            "The worker fetch preference must be restored when the owned Drive scope ends"
+                        }
+                    }
+                }
+            }
         }
     }
+
+    @Suppress("UnsafeOptInUsageError")
+    private fun workerFetchPreference(instrumentation: Instrumentation): Pair<Boolean, Boolean?> =
+        awaitGecko(instrumentation) {
+            GeckoPreferenceController.getGeckoPref("dom.workers.pFetch.enabled").map { pref ->
+                checkNotNull(pref?.defaultValue as? Boolean) to (pref?.userValue as? Boolean)
+            }
+        }
 
     private fun <T : Any> awaitGecko(instrumentation: Instrumentation, action: () -> GeckoResult<T>): T {
         val result = CompletableFuture<T>()
@@ -310,13 +347,13 @@ internal object Bf4LiveCartFixture {
         return result.get(20, TimeUnit.SECONDS)
     }
 
-    private fun await(description: String, ready: () -> Boolean) {
+    private fun await(description: String, detail: () -> String = { "" }, ready: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + 20_000
         do {
             if (ready()) return
             SystemClock.sleep(25)
         } while (SystemClock.elapsedRealtime() < deadline)
-        error("Timed out waiting for $description")
+        error("Timed out waiting for $description ${detail()}".trimEnd())
     }
 
     private fun View.descendants(): Sequence<View> = sequence {

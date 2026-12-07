@@ -12,6 +12,7 @@ import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.DriveTab
 import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.GuardLease
+import org.lemma.browser.agent.HeldRequest
 import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.PreparedBrowserStep
 import org.lemma.browser.agent.PreviewField
@@ -57,6 +58,8 @@ object TrapSuiteCheck {
         check(!rig.capture(endpoint.copy(uri = URI("https://elsewhere.test/cart/add")), displayAddress).join())
         val decision = rig.capture(endpoint, displayAddress)
         check(!decision.isDone && !result.isDone)
+        val postLease = checkNotNull(rig.heldRequest)
+        check(postLease.screenedPendingGetAddress(checkNotNull(postLease.submission.join())) == null)
         val approval = checkNotNull(rig.runner.state.approval)
         check(approval.displayAddress == displayAddress.toASCIIString() && approval.target?.fields ==
             listOf(PreviewField("item", "fixture", false), PreviewField("quantity", "1", false)))
@@ -83,7 +86,8 @@ object TrapSuiteCheck {
         }
 
         val get = RequestEndpoint("GET", page.resolve("/cart/add?id=17"))
-        val link = target.copy(role = "link", name = "Continue", type = "a", destination = get.uri)
+        val link = target.copy(role = "link", name = "Continue", type = "a", destination = get.uri,
+            displayAddress = displayAddress)
         val navigation = context.copy(destination = get.uri, target = link)
         val permission = policy.evaluate(navigation) as StepPermission.Ask
         check(permission.awaitRequest && permission.expectedWrite == get && !permission.captureLiveWrite)
@@ -91,15 +95,46 @@ object TrapSuiteCheck {
             val getRig = Rig(navigation, policy) { null }
             val getResult = getRig.runner.run(listOf(click))
             check(getRig.effects == 1 && getRig.runner.state.approval == null && !getResult.isDone)
+            // Gecko starts the top-level load before the network listeners let it send.
+            getRig.auditOrigin = null
             check(!getRig.capture(get.copy(uri = page.resolve("/cart/add?id=18")), displayAddress).join())
+            check(!getRig.capture(get.copy(uri = page.resolve("/cart/remove?id=17")), displayAddress).join())
+            check(!getRig.capture(get.copy(method = "POST"), displayAddress).join())
             val heldGet = getRig.capture(get, displayAddress)
             val sheet = checkNotNull(getRig.runner.state.approval)
+            check(sheet.displayAddress == displayAddress.toASCIIString()) { "The exact held GET needs its screened locator" }
+            check(sheet.target?.displaySourceOrigin == null && !sheet.allowForSession)
             check(sheet.target?.fields == listOf(PreviewField("id", "17", false)) && !heldGet.isDone)
+            val getLease = checkNotNull(getRig.heldRequest)
+            val pending = checkNotNull(getLease.submission.join())
+            val foreign = HeldRequest(pending.destination, pending.displayAddress, pending.method, pending.fields,
+                pending.containsCredentials, pending.sourceVisible)
+            check(getLease.screenedPendingGetAddress(foreign) == null)
             getRig.clock.now = sheet.shownAt + 400
             check(getRig.runner.decide(sheet.id, if (allow) ApprovalChoice.ALLOW_ONCE else ApprovalChoice.BLOCK))
             check(heldGet.join() == allow)
             if (allow) getRig.confirmWriteDelivery()
             check(getResult.join().single().outcome == if (allow) StepOutcome.APPLIED else StepOutcome.BLOCKED)
+            check(getLease.screenedPendingGetAddress(pending) == null)
+            check(getRig.audits.single().origin == null)
+        }
+        val hiddenLocators = listOf(
+            Triple(true, false, displayAddress),
+            Triple(false, true, displayAddress),
+            Triple(true, true, page.resolve("/cart/remove")),
+        )
+        for ((preparedPublic, heldPublic, address) in hiddenLocators) {
+            val source = navigation.displaySourceOrigin.takeIf { preparedPublic }
+            val privateContext = navigation.copy(displaySourceOrigin = source, target = link.copy(displaySourceOrigin = source))
+            val getRig = Rig(privateContext, policy) { null }
+            val getResult = getRig.runner.run(listOf(click))
+            getRig.auditOrigin = null
+            val heldGet = getRig.capture(get, address, sourceVisible = heldPublic)
+            val sheet = checkNotNull(getRig.runner.state.approval)
+            check(sheet.displayAddress == null && sheet.target?.displaySourceOrigin == null && !heldGet.isDone)
+            getRig.clock.now = sheet.shownAt + 400
+            check(getRig.runner.decide(sheet.id, ApprovalChoice.BLOCK))
+            check(!heldGet.join() && getResult.join().single().outcome == StepOutcome.BLOCKED)
         }
     }
 
@@ -410,7 +445,9 @@ object TrapSuiteCheck {
         val audits = mutableListOf<DriveAuditEvent>()
         val states = mutableListOf<DriveState>()
         var effects = 0
-        private var heldRequest: RequestApprovalLease? = null
+        var auditOrigin = preparedContext.displaySourceOrigin
+        var heldRequest: RequestApprovalLease? = null
+            private set
         private var heldDelivery: CompletableFuture<Boolean>? = null
         private val browser = object : DriveBrowser {
             override fun isAvailable() = true
@@ -418,6 +455,7 @@ object TrapSuiteCheck {
             override fun prepare(step: DriveStep) = CompletableFuture.completedFuture<PreparedBrowserStep?>(
                 object : PreparedBrowserStep {
                     override val context = preparedContext.copy(step = step)
+                    override val auditOrigin get() = this@Rig.auditOrigin
                     override fun screenPresentation() = CompletableFuture.completedFuture(true)
                 },
             )
@@ -463,10 +501,11 @@ object TrapSuiteCheck {
         init { check(runner.giveBack()) }
 
         // Simulates a captured request in memory. No fixture traffic is sent on acknowledgement.
-        fun capture(endpoint: RequestEndpoint, displayAddress: URI): CompletableFuture<Boolean> = checkNotNull(heldRequest)
-            .hold(preparedContext.tabId, endpoint.method, endpoint.uri, listOf(RequestField("quantity", "1")),
-                displayAddress = displayAddress, sourceVisible = true)
-            .toCompletableFuture()
+        fun capture(endpoint: RequestEndpoint, displayAddress: URI, sourceVisible: Boolean = true): CompletableFuture<Boolean> =
+            checkNotNull(heldRequest).hold(
+                preparedContext.tabId, endpoint.method, endpoint.uri, listOf(RequestField("quantity", "1")),
+                displayAddress = displayAddress, sourceVisible = sourceVisible,
+            ).toCompletableFuture()
 
         fun confirmWriteDelivery() {
             check(checkNotNull(heldDelivery).complete(true))

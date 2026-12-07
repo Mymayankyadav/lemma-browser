@@ -6,12 +6,13 @@ import { runInNewContext } from 'node:vm';
 import { bridge } from '../../testing/guard/test-bridge.mjs';
 
 const pageMapRoot = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
-const [source, ...contentScripts] = await Promise.all(['owned-request.js', 'privacy.js', 'bridge.js'].map(file =>
+const [source, workerSource, ...contentScripts] = await Promise.all(['owned-request.js', 'worker-request-api.js', 'privacy.js', 'bridge.js'].map(file =>
   readFile(new URL(file, pageMapRoot), 'utf8')));
 const page = 'http://127.0.0.1:8765/bf2-approval.html';
 const token = '11111111-1111-4111-8111-111111111111';
 const cropProof = '111-222-333-444';
 const workerScript = new URL('/worker.js', page).href;
+const bypassServiceWorker = 1 << 25;
 
 function contentFixture() {
   const document = { readyState: 'loading', documentElement: {}, addEventListener() {},
@@ -39,6 +40,37 @@ function contentFixture() {
     setCredentials: values => { credentials = values; },
     replaceRoot: () => { document.documentElement = {}; },
   };
+}
+
+function geckoWorkerFixture(encoding = 'application/json; charset=UTF-8') {
+  const privateContext = { geckoViewSessionContextId: 'drive-context', privateBrowsingId: 1 };
+  const principal = { originAttributes: privateContext, equals: other => other === principal };
+  const document = { documentURI: { spec: page }, documentPrincipal: principal, documentStoragePrincipal: principal };
+  const channel = { type: 'xmlhttprequest', channel: { loadFlags: bypassServiceWorker }, loadInfo: { triggeringPrincipal: principal },
+    headers: [{ name: 'Content-Type', value: encoding }], getRequestHeaders() { return this.headers; } };
+  const registration = { unregistered: false, principal, activeWorker: { scriptSpec: workerScript } };
+  const scope = new URL('/', page).href;
+  const remoteTab = {};
+  const policy = {};
+  const extension = { policy, tabManager: { get(id) {
+    assert.equal(id, 17);
+    return { browser: { browsingContext: { currentWindowGlobal: document } } };
+  } } };
+  const background = { frameLoader: { remoteTab }, ownerGlobal: { ChannelWrapper: { getRegisteredChannel(...proof) {
+    assert.deepEqual(proof, [42, policy, remoteTab]);
+    return channel;
+  } } } };
+  const globals = {
+    ExtensionAPI: class { constructor() { this.extension = extension; } },
+    Cc: { '@mozilla.org/serviceworkers/manager;1': { getService: () => ({
+      getScopeForUrl: (origin, url) => origin === principal && url === page ? scope : null,
+      getRegistrationByPrincipal: (origin, candidate) => origin === principal && candidate === scope ? registration : null,
+    }) } },
+    Ci: { nsIChannel: { LOAD_BYPASS_SERVICE_WORKER: bypassServiceWorker } },
+  };
+  runInNewContext(workerSource, globals);
+  const { lemmaWorkerRequest } = new globals.lemmaWorkerRequest().getAPI({ xulBrowser: background });
+  return { ...lemmaWorkerRequest, channel, document, principal, privateContext, registration };
 }
 
 function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, false]), sourceVisible: true }),
@@ -135,22 +167,22 @@ for (const transport of ['fetch', 'beacon', 'worker', 'planned fetch', 'planned 
     let heldNetwork;
     let networkDecision;
     let auditReceived = false;
-    let workerStillOwned = true;
     const content = contentFixture();
+    const geckoWorker = transport === 'worker' ? geckoWorkerFixture('text/plain;charset=UTF-8') : null;
     const workerProofs = [];
     const endpoint = new URL(planned ? '/cart/add?variant=planned' : '/cart/add', page).href;
     const method = get ? 'GET' : 'POST';
     const credentialsInBody = outcome === 'credential in plaintext';
     const body = credentialsInBody ? 'OTP: 000001' : 'Synthetic cart update';
-    const client = fixture(t, undefined, async id => {
+    const client = fixture(t, undefined, async (id, ...owner) => {
       workerProofs.push(id);
-      return workerStillOwned;
+      return geckoWorker?.prove(id, ...owner) ?? false;
     }, {
       screenContent: content.screen,
       contentType: async id => {
         assert.equal(get, false, 'GET has no request body to identify');
         assert.equal(id, '42');
-        return 'text/plain';
+        return geckoWorker?.contentType(id) ?? 'text/plain';
       },
       native(message) {
         if (message.type === 'held') {
@@ -235,7 +267,7 @@ for (const transport of ['fetch', 'beacon', 'worker', 'planned fetch', 'planned 
       assert.equal(released, false, 'B12 must hold until it receives the B13 audit result');
       if (outcome === 'new-credential') content.setCredentials(['Synthetic cart update']);
       if (outcome === 'replaced-document') content.replaceRoot();
-      if (outcome === 'changed-worker') workerStillOwned = false;
+      if (outcome === 'changed-worker') geckoWorker.registration.activeWorker.scriptSpec = new URL('/other-worker.js', page).href;
       client.events.reply({ type: 'network-release', requestId: '42', allow: auditReceived });
     }
     assert.deepEqual(await capture, { cancel: outcome !== 'allow' });
@@ -396,58 +428,51 @@ test('a no-tab service-worker write needs browser ownership proof before it can 
 });
 
 test('the privileged lookup requires the same Gecko channel principal, private context and active registration', async () => {
-  const script = await readFile(new URL('../../guard-extension/pagemap/lemma-page-map/worker-request-api.js', import.meta.url), 'utf8');
-  const privateContext = { geckoViewSessionContextId: 'drive-context', privateBrowsingId: 1 };
-  const principal = { originAttributes: privateContext, equals: other => other === principal };
-  const document = { documentURI: { spec: page }, documentPrincipal: principal, documentStoragePrincipal: principal };
-  let headers = [{ name: 'Content-Type', value: 'application/json; charset=UTF-8' }];
-  const channel = { type: 'xmlhttprequest', channel: { loadFlags: 1 }, loadInfo: { triggeringPrincipal: principal },
-    getRequestHeaders: () => headers };
-  const registration = { unregistered: false, principal, activeWorker: { scriptSpec: workerScript } };
-  const scope = new URL('/', page).href;
-  const remoteTab = {};
-  const policy = {};
-  const extension = { policy, tabManager: { get(id) {
-    assert.equal(id, 17);
-    return { browser: { browsingContext: { currentWindowGlobal: document } } };
-  } } };
-  const background = { frameLoader: { remoteTab }, ownerGlobal: { ChannelWrapper: { getRegisteredChannel(...proof) {
-    assert.deepEqual(proof, [42, policy, remoteTab]);
-    return channel;
-  } } } };
-  const globals = {
-    ExtensionAPI: class { constructor() { this.extension = extension; } },
-    Cc: { '@mozilla.org/serviceworkers/manager;1': { getService: () => ({
-      getScopeForUrl: (origin, url) => origin === principal && url === page ? scope : null,
-      getRegistrationByPrincipal: (origin, candidate) => origin === principal && candidate === scope ? registration : null,
-    }) } },
-    Ci: { nsIChannel: { LOAD_BYPASS_SERVICE_WORKER: 1 } },
-  };
-  runInNewContext(script, globals);
-  const { prove, contentType } = new globals.lemmaWorkerRequest().getAPI({ xulBrowser: background }).lemmaWorkerRequest;
+  const { prove, contentType, channel, document, principal, privateContext, registration } = geckoWorkerFixture();
   assert.equal(await contentType('42'), 'application/json');
   assert.equal(await contentType('042'), null);
   assert.equal(await contentType('9007199254740993'), null);
-  headers = [];
+  channel.headers = [];
   assert.equal(await contentType('42'), null);
-  headers = [{ name: 'content-type', value: 'text/plain' }, { name: 'Content-Type', value: 'application/json' }];
+  channel.headers = [{ name: 'content-type', value: 'text/plain' }, { name: 'Content-Type', value: 'application/json' }];
   assert.equal(await contentType('42'), null);
   const check = () => prove('42', 17, page, workerScript);
   assert.equal(await check(), true);
-  channel.loadInfo.triggeringPrincipal = { equals: () => false, originAttributes: privateContext };
+  const unrelatedContext = { ...privateContext, geckoViewSessionContextId: 'different-private-context' };
+  channel.loadInfo.triggeringPrincipal = { equals: () => false, originAttributes: unrelatedContext };
   assert.equal(await check(), false);
   channel.loadInfo.triggeringPrincipal = principal;
-  channel.channel.loadFlags = 0;
+  channel.browserElement = {};
   assert.equal(await check(), false);
-  channel.channel.loadFlags = 1;
+  delete channel.browserElement;
   privateContext.geckoViewSessionContextId = '';
   assert.equal(await check(), false);
   privateContext.geckoViewSessionContextId = 'drive-context';
+  privateContext.privateBrowsingId = 0;
+  assert.equal(await check(), false);
+  privateContext.privateBrowsingId = 1;
+  registration.unregistered = true;
+  assert.equal(await check(), false);
+  registration.unregistered = false;
   registration.activeWorker.scriptSpec = new URL('/unrelated-worker.js', page).href;
   assert.equal(await check(), false);
   registration.activeWorker.scriptSpec = workerScript;
   document.documentURI.spec = new URL('/another-document', page).href;
   assert.equal(await check(), false);
+});
+
+test('private no-tab fetch cannot borrow the controlling registration without the service-worker channel flag', async t => {
+  const worker = geckoWorkerFixture();
+  assert.equal(await worker.prove('42', 17, page, workerScript), true);
+  worker.channel.channel.loadFlags = 0;
+  const client = fixture(t, undefined, worker.prove);
+  await client.arm(null, page, false, { captureLiveWrite: true, cooperative: true, worker: true });
+  client.dispatch();
+  client.click();
+  const details = client.request({ tabId: -1, frameId: 0, requestId: '42', timeStamp: client.advance() });
+  assert.deepEqual(await client.events.before(details), { cancel: true });
+  assert.equal(await client.preview(), undefined);
+  assert.deepEqual(client.screeningMessages, []);
 });
 
 test('the owned listener passes assembled write fields to one approval and settles the same request', async t => {

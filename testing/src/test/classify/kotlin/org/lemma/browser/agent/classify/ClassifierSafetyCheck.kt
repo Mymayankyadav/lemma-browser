@@ -31,6 +31,7 @@ object ClassifierSafetyCheck {
     @JvmStatic
     fun main(args: Array<String>) {
         OwnedWriteFenceCheck.run()
+        WorkerFetchPreferenceCheck.run()
         val defaults = checkNotNull(RuleDefaults::class.java.getResourceAsStream("/site-rules.defaults.yaml"))
             .bufferedReader().use { RuleDefaults.parse(it.readText() + "  https://shop.test: general\n") }
         val classifier = DriveClassifier({ SiteGroup.GENERAL })

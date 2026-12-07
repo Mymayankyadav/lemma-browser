@@ -16,6 +16,7 @@ import org.json.JSONObject
 import org.lemma.browser.rules.Decision
 import org.mozilla.gecko.util.GeckoBundle
 import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
@@ -63,6 +64,8 @@ internal class NetworkGuard private constructor(
     private var port: WebExtension.Port? = null
     private var registered = false
     private var epoch = 0L
+    private var prepared = 0L
+    private var workerFetchReady = 0L
     private var activated = 0L
     private var acknowledged = 0L
     private var mode = "stopped"
@@ -80,6 +83,7 @@ internal class NetworkGuard private constructor(
     private var paymentOnly = false
     private var documentAudit: GeckoResult<Unit>? = null
     private var ownedWrite: OwnedWriteFence? = null
+    private val workerFetch = geckoWorkerFetchPreference()
     private val unsavedAudits = ArrayDeque<Pair<String, NetworkDecision>>()
     private val nativeAuditInFlight = mutableSetOf<String>()
     private var nativeAuditScheduled = false
@@ -222,14 +226,26 @@ internal class NetworkGuard private constructor(
         audit = auditChannel
         auditChannels[audit.route] = audit
         epoch += 1
-        configuration = data.put("type", "configure").put("mode", mode).put("epoch", epoch.toString())
+        val revision = epoch
+        configuration = data.put("type", "configure").put("mode", mode).put("epoch", revision.toString())
             .put("auditRoute", audit.route)
+        val preference = workerFetch.configure(mode == "drive" && data.opt("ownedWrites") == true)
         scheduleNativeAudits()
         handler.removeCallbacks(timeout)
         handler.postDelayed(timeout, CONFIGURATION_MS)
         old?.completeExceptionally(IllegalStateException("Guard configuration replaced"))
         oldDocument?.completeExceptionally(IllegalStateException("Guard document changed"))
-        sendConfiguration()
+        if (pending === result) sendConfiguration()
+        preference.whenComplete { _, error ->
+            if (pending !== result || epoch != revision) return@whenComplete
+            if (error != null) {
+                failPending("Could not configure worker channel provenance", error)
+                onGuardFailure?.invoke()
+            } else {
+                workerFetchReady = revision
+                port?.let { activateConfiguration(it, revision.toString()) }
+            }
+        }
         return result
     }
 
@@ -253,7 +269,12 @@ internal class NetworkGuard private constructor(
                 registered = true
                 sendConfiguration()
             }
-            "prepared" -> activateConfiguration(candidate, raw.string("epoch") ?: return)
+            "prepared" -> {
+                val revision = raw.string("epoch") ?: return
+                if (!registered || revision != epoch.toString() || pending == null) return
+                prepared = epoch
+                activateConfiguration(candidate, revision)
+            }
             "configured" -> {
                 if (!registered || activated != epoch || raw.opt("epoch") != epoch.toString()) return
                 val result = pending ?: return
@@ -359,7 +380,9 @@ internal class NetworkGuard private constructor(
     }
 
     private fun activateConfiguration(candidate: WebExtension.Port, revision: String) {
-        if (candidate !== port || !registered || pending == null || activated == epoch) return
+        if (candidate !== port || !registered || pending == null || activated == epoch ||
+            prepared != epoch || workerFetchReady != epoch || revision != epoch.toString()
+        ) return
         // Configuration replacement and the durable checkpoint run on the same main thread.
         // Only the current prepared configuration may claim ownership for a later restart.
         try {
@@ -401,11 +424,14 @@ internal class NetworkGuard private constructor(
             .put("tabId", paymentOwnerTabId ?: -1))
     }
 
-    private fun failPending(message: String) {
+    private fun failPending(message: String, cause: Throwable? = null) {
         handler.removeCallbacks(timeout)
         val result = pending
         pending = null
-        result?.completeExceptionally(IllegalStateException(message))
+        mode = "stopped"
+        driveScope = null
+        workerFetch.configure(false)
+        result?.completeExceptionally(IllegalStateException(message, cause))
     }
 
     private fun record(
@@ -653,6 +679,28 @@ internal class NetworkGuard private constructor(
             }
         }
     }
+}
+
+@Suppress("UnsafeOptInUsageError")
+private fun geckoWorkerFetchPreference(): WorkerFetchPreference {
+    // Gecko 145's parent Fetch IPC drops the service-worker bypass flag. The
+    // older worker fetch path carries it on the HTTP channel for the proof.
+    val name = "dom.workers.pFetch.enabled"
+    return WorkerFetchPreference(
+        read = {
+            GeckoPreferenceController.getGeckoPref(name).asFuture().thenApply { pref ->
+                WorkerFetchPreference.Value(checkNotNull(pref?.defaultValue as? Boolean), pref?.userValue as? Boolean)
+            }
+        },
+        writeDefault = { value ->
+            GeckoPreferenceController.setGeckoPref(name, value, GeckoPreferenceController.PREF_BRANCH_DEFAULT)
+                .asFuture().thenApply { Unit }
+        },
+    )
+}
+
+private fun <T> GeckoResult<T>.asFuture(): CompletableFuture<T?> = CompletableFuture<T?>().also { result ->
+    accept({ result.complete(it) }, { result.completeExceptionally(it ?: IllegalStateException("Gecko preference failed")) })
 }
 
 private fun JSONObject.string(key: String): String? = opt(key) as? String

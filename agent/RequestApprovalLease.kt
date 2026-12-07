@@ -66,6 +66,23 @@ class RequestApprovalLease(
         !retired && previewCrop != null && held != null && !held.containsCredentials && !held.decision.isDone
     }
 
+    /** A top-level GET can retire the page map while the original link's channel is still held. */
+    internal fun screenedPendingGetAddress(candidate: HeldRequest): URI? {
+        val expected = endpoint ?: return null
+        val target = context.target ?: return null
+        val source = context.displaySourceOrigin ?: return null
+        val address = candidate.displayAddress ?: return null
+        if (expected.method != "GET" || candidate.method != "GET" || candidate.destination != expected.uri ||
+            target.role != "link" || context.destination != expected.uri || target.destination != expected.uri ||
+            target.displaySourceOrigin != source || address.screenedDriveOrigin() != source ||
+            address != target.displayAddress || address.rawQuery != null || address.rawFragment != null ||
+            !candidate.sourceVisible || candidate.containsCredentials
+        ) return null
+        return synchronized(lock) {
+            address.takeIf { !retired && request === candidate && !candidate.decision.isDone }
+        }
+    }
+
     internal fun screenPreview(): CompletionStage<Boolean> {
         if (!hasPendingPreview()) return blocked()
         return previewScreen?.invoke()?.handle { safe, error -> safe == true && error == null && hasPendingPreview() }

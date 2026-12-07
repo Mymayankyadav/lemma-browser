@@ -506,6 +506,7 @@ class StepRunner(
             }
             val sourceOrigin = heldSourceOrigin(prepared, held.sourceVisible)
             val displayAddress = heldDisplayAddress(prepared.context, held.displayAddress, sourceOrigin)
+                ?: lease.screenedPendingGetAddress(held)
             val captured = prepared.context.copy(destination = held.destination, displaySourceOrigin = sourceOrigin,
                 displayDestinationOrigin = displayAddress?.screenedDriveOrigin(),
                 capturedScriptWrite = approved is StepPermission.Ask && approved.captureLiveWrite,
