@@ -18,8 +18,37 @@ const update = () => new Promise(resolve => setImmediate(resolve));
 test('the installed Watch extension excludes private tabs and upgrades the saved-filter-only version', () => {
   for (const extension of [manifest, fixtureManifest]) {
     assert.equal(extension.incognito, 'not_allowed');
-    assert.equal(extension.version, '1.2');
+    assert.equal(extension.version, '1.3');
   }
+});
+
+test('trusted input in every frame pauses its native Watch session without exposing page data', async () => {
+  for (const extension of [manifest, fixtureManifest]) {
+    const input = extension.content_scripts.find(script => script.js.includes('owner-input.js'));
+    assert.ok(input);
+    assert.equal(input.all_frames, true);
+    assert.equal(input.match_about_blank, true);
+    assert.equal(input.run_at, 'document_start');
+    assert.deepEqual(input.matches, ['http://*/*', 'https://*/*']);
+    assert.equal(extension.content_scripts.find(script => script.js.includes('view.js')).all_frames, false);
+  }
+  const handlers = new Map();
+  const sent = [];
+  const source = await readFile(new URL('owner-input.js', viewRoot), 'utf8');
+  runInNewContext(source, {
+    document: { addEventListener(type, handler, capture) { assert.equal(capture, true); handlers.set(type, handler); } },
+    browser: { runtime: { sendNativeMessage(channel, payload) {
+      sent.push([channel, JSON.parse(JSON.stringify(payload))]);
+      return Promise.resolve();
+    } } },
+  });
+  for (const handler of handlers.values()) handler({ isTrusted: false, target: 'private fixture' });
+  assert.deepEqual(sent, []);
+  handlers.get('pointerdown')({ isTrusted: true, target: 'private iframe fixture' });
+  handlers.get('keydown')({ isTrusted: true, key: 'private key' });
+  assert.deepEqual(sent, [
+    ['lemma.watch_input', { type: 'owner-input' }], ['lemma.watch_input', { type: 'owner-input' }],
+  ]);
 });
 
 test('Watch schema and content adapter expose the same closed view vocabulary', () => {

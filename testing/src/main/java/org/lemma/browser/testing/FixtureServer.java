@@ -163,7 +163,7 @@ public final class FixtureServer {
                         </script>
                         """.getBytes(StandardCharsets.UTF_8));
                 case "/bf4-review.html", "/bf4-checkout.html" -> send(exchange, HTML, readFixture("/bf4-review.html"));
-                case "/bf4-watch.html" -> send(exchange, HTML, readFixture(path));
+                case "/bf4-watch.html", "/bf4-watch-input.html" -> send(exchange, HTML, readFixture(path));
                 case "/bf2-hold.html" -> {
                     try {
                         Thread.sleep(2500);

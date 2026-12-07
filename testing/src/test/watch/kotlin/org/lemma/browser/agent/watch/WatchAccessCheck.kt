@@ -28,6 +28,7 @@ object WatchAccessCheck {
         val failed = WatchPolicy { _, _ -> error("Rules unavailable") }
         check(!failed.permits(site, false, WatchAction.READ))
         checkGuardedDispatch()
+        checkAttemptAudit()
         println("Watch origin rules and guard dispatch order, refusal and cancellation passed")
     }
 
@@ -65,5 +66,27 @@ object WatchAccessCheck {
         val disconnected = WatchDispatch()
         check(!disconnected.arm(true) { false })
         check(!disconnected.finish())
+    }
+
+    private fun checkAttemptAudit() {
+        for (retirement in listOf("pause", "close", "document change", "permission revoked", "guard lost", "canceled")) {
+            val events = mutableListOf<String>()
+            val pending = WatchDispatch { events += "audit attempt" }
+            check(pending.arm(true) { events += "DOM changed"; true })
+            pending.cancel()
+            events += "failure: $retirement"
+            check(events == listOf("audit attempt", "DOM changed", "failure: $retirement"))
+            check(!pending.finish())
+            check(!pending.arm(true) { error("A retired action cannot dispatch twice") })
+            check(events.count { it == "audit attempt" } == 1)
+        }
+        var dispatched = false
+        val unavailable = WatchDispatch { error("Audit unavailable") }
+        check(!unavailable.arm(true) { dispatched = true; true })
+        check(!dispatched && !unavailable.finish())
+
+        lateinit var reentrant: WatchDispatch
+        reentrant = WatchDispatch { reentrant.cancel() }
+        check(!reentrant.arm(true) { error("Retirement during audit must prevent dispatch") })
     }
 }

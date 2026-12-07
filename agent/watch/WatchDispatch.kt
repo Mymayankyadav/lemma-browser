@@ -2,8 +2,8 @@
 package org.lemma.browser.agent.watch
 
 /** Native half of the Watch view transaction, advanced only by the current document's port. */
-internal class WatchDispatch {
-    private enum class Phase { ARMING, DISPATCHED, ENDED }
+internal class WatchDispatch(private val recordAttempt: () -> Unit = {}) {
+    private enum class Phase { ARMING, AUDITING, DISPATCHED, ENDED }
     private var phase = Phase.ARMING
 
     fun arm(authorized: Boolean, dispatch: () -> Boolean): Boolean {
@@ -12,6 +12,15 @@ internal class WatchDispatch {
             cancel()
             return false
         }
+        phase = Phase.AUDITING
+        try {
+            recordAttempt()
+        } catch (_: Exception) {
+            cancel()
+            return false
+        }
+        // The audit callback can synchronously retire the owner session.
+        if (phase != Phase.AUDITING) return false
         phase = Phase.DISPATCHED
         if (dispatch()) return true
         cancel()
