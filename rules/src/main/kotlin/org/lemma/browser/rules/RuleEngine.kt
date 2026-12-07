@@ -189,7 +189,7 @@ class RuleEngine(
         if (request == null || !request.isValid() || request.action.permanentlyBlocked) {
             return RuleEvaluation(Decision.BLOCKED)
         }
-        val now = clock.instant().epochSecond
+        val now = lazy(LazyThreadSafetyMode.NONE) { clock.instant().epochSecond }
         val group = defaults.groupFor(request.origin) ?: run {
             if (!requestable(request.origin)) {
                 return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.NEVER_ASK)
@@ -200,7 +200,7 @@ class RuleEngine(
             }
             val grant = candidates.firstOrNull {
                 it.statement.grantId !in revokedGrantIds &&
-                    phoneAuthority?.verifies(it, request, defaults.revision, now) == true
+                    phoneAuthority?.verifies(it, request, defaults.revision, now.value) == true
             } ?: return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.GRANT_INVALID)
             grant.statement.group
         }
@@ -219,7 +219,7 @@ class RuleEngine(
         siteRule: ScopedRule?,
         sessionRule: ScopedRule?,
         relaxation: SignedRelaxation?,
-        now: Long,
+        now: Lazy<Long>,
     ): Decision {
         val action = request.action
         if (siteRule?.appliesTo(request, RuleScope.SITE) == false ||
@@ -230,7 +230,7 @@ class RuleEngine(
         val permittedBaseline = if (relaxation == null) {
             baseline
         } else {
-            if (phoneAuthority?.verifies(relaxation, request, defaults.revision, baseline, now) != true) {
+            if (phoneAuthority?.verifies(relaxation, request, defaults.revision, baseline, now.value) != true) {
                 return Decision.BLOCKED
             }
             relaxation.statement.to

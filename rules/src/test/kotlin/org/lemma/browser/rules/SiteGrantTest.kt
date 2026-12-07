@@ -10,7 +10,9 @@ import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.time.Clock
+import java.time.DateTimeException
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.Base64
 import java.util.Properties
@@ -47,6 +49,7 @@ internal object SiteGrantTest {
         signaturesAndEnrollment()
         everyFieldIsSigned()
         grantContextAndLifetime()
+        clockOnlyForTimedProofs()
         malformedSignedClaims()
         groupAndStepPolicy()
         neverAskMatching()
@@ -175,6 +178,23 @@ internal object SiteGrantTest {
                 else blocked(GRANT_INVALID, request, listOf(grant), timed)
             }
         }
+    }
+
+    private fun clockOnlyForTimedProofs() {
+        val engine = RuleEngine(defaults, authority, UnavailableClock(ZoneOffset.UTC))
+        val listed = fixture.copy(origin = origin("https://reference.fixture.invalid"))
+        check(engine.evaluate(listed) == Decision.SESSION_ONLY)
+        blocked(NOT_LISTED, engine = engine)
+        blocked(GRANT_INVALID, grants = listOf(sign(session)), engine = engine, revoked = setOf(session.grantId))
+
+        val neverAsk = fixture.copy(origin = origin("https://never-ask.fixture.invalid"))
+        blocked(NEVER_ASK, neverAsk, listOf(sign(session.copy(origin = neverAsk.origin))), engine)
+    }
+
+    private class UnavailableClock(private val zone: ZoneId) : Clock() {
+        override fun getZone(): ZoneId = zone
+        override fun withZone(zone: ZoneId): Clock = UnavailableClock(zone)
+        override fun instant(): Instant = throw DateTimeException("The test clock is unavailable")
     }
 
     private fun malformedSignedClaims() {
