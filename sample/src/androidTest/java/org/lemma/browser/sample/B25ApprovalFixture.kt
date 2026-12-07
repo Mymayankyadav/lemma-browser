@@ -1,19 +1,38 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
+import android.app.Dialog
 import android.app.Instrumentation
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.RectF
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.ScrollView
 import android.widget.TextView
+import org.lemma.browser.agent.AndroidDriveScheduler
+import org.lemma.browser.agent.DriveAuditEvent
+import org.lemma.browser.agent.DriveBrowser
+import org.lemma.browser.agent.DriveGeckoView
+import org.lemma.browser.agent.DriveLifecycle
 import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveState
+import org.lemma.browser.agent.DriveStep
+import org.lemma.browser.agent.DriveTab
 import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.GuardLease
+import org.lemma.browser.agent.PauseReason
+import org.lemma.browser.agent.PreparedBrowserStep
+import org.lemma.browser.agent.StepContext
+import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.StepPermission
+import org.lemma.browser.agent.StepRunner
+import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.TargetRect
 import org.lemma.browser.agent.approval.*
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.LemmaTokens
@@ -22,6 +41,8 @@ import org.lemma.browser.rules.Preset
 import org.lemma.browser.rules.RuleDefaults
 import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.rules.RuleRequest
+import java.net.URI
+import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
@@ -29,6 +50,7 @@ import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 internal object B25ApprovalFixture {
@@ -86,7 +108,7 @@ internal object B25ApprovalFixture {
                 val prompt = offer(summary)
                 val result = prompt.result.toCompletableFuture()
                 if (details is ApprovalDetails.Order) scheduler.advance(120_500)
-                chrome.update(waiting, "Claude", task, 1_800_000L, prompt)
+                chrome.update(waiting.copy(passkeyApproval = prompt), "Claude", task, 1_800_000L)
                 val fill = details is ApprovalDetails.Code || details is ApprovalDetails.Password
                 val approvalLabel = if (fill) "Fill with passkey" else "Approve with passkey"
                 val approve = chrome.buttonStartingWith(approvalLabel)
@@ -133,7 +155,7 @@ internal object B25ApprovalFixture {
             val longOrder = offer(ApprovalSummary("session-1", "long-order", "t1", origin,
                 ElementRef("123-456-789:1", "e1"),
                 ApprovalDetails.Order(List(40) { "Fixture item ${it + 1}" }, "₹1,234.50", "UPI", "Home")))
-            chrome.update(waiting, "Claude", task, 1_800_000L, longOrder)
+            chrome.update(waiting.copy(passkeyApproval = longOrder), "Claude", task, 1_800_000L)
             screenshotHas(chrome, widthDp = 320, heightDp = 420)
             val stop = Bf2ApprovalFixture.approvalStop(chrome)
             val position = IntArray(2).also(stop::getLocationOnScreen)
@@ -147,7 +169,7 @@ internal object B25ApprovalFixture {
 
             val pending = offer(ApprovalSummary("session-1", "step-2", "t1", origin,
                 ElementRef("123-456-789:1", "e2"), ApprovalDetails.Password))
-            chrome.update(waiting, "Claude", task, 1_800_000L, pending)
+            chrome.update(waiting.copy(passkeyApproval = pending), "Claude", task, 1_800_000L)
             screenshotHas(chrome)
             scheduler.advance(400)
             val stale = chrome.buttonStartingWith("Fill with passkey")
@@ -170,7 +192,7 @@ internal object B25ApprovalFixture {
                 CompletableFuture.completedFuture(signature)
             }, { key.public })
             val pendingBack = offer(pending.summary, signedAuthority)
-            chrome.update(waiting, "Claude", task, 1_800_000L, pendingBack)
+            chrome.update(waiting.copy(passkeyApproval = pendingBack), "Claude", task, 1_800_000L)
             check(pending.result.toCompletableFuture().getNow(null) == PasskeyReply.Blocked)
             check(chrome.dismissSheet() && !pendingBack.result.toCompletableFuture().isDone)
             screenshotHas(chrome)
@@ -183,7 +205,7 @@ internal object B25ApprovalFixture {
 
             val native = CompletableFuture<ApprovalSignature?>()
             val detaching = offer(pending.summary, ApprovalAuthority({ native }, { key.public }))
-            chrome.update(waiting, "Claude", task, 1_800_000L, detaching)
+            chrome.update(waiting.copy(passkeyApproval = detaching), "Claude", task, 1_800_000L)
             screenshotHas(chrome)
             scheduler.advance(400)
             chrome.buttonStartingWith("Fill with passkey").performClick()
@@ -192,6 +214,202 @@ internal object B25ApprovalFixture {
             check(detaching.result.toCompletableFuture().getNow(null) == PasskeyReply.Blocked)
             check(native.isCancelled)
         }
+    }
+
+    @JvmStatic
+    fun runtimeFocusAndHandoff(activity: MainActivity, instrumentation: Instrumentation) {
+        lateinit var chrome: DriveChrome
+        lateinit var runner: StepRunner
+        lateinit var lifecycle: DriveLifecycle
+        val scheduler = AndroidDriveScheduler()
+        val defaults = RuleDefaults.bundled()
+        val engine = RuleEngine(defaults, passkeyEnabled = true)
+        val origin = checkNotNull(Origin.parse("https://general.fixture.invalid"))
+        val page = URI(origin.value)
+        val ref = ElementRef("123-456-789:1", "e1")
+        val step = DriveStep.Click(ref)
+        val details = ApprovalDetails.Delete(listOf("Fixture draft"))
+        val target = StepTarget(ref, "button", "Delete fixture draft", "button", false, null, null,
+            emptyList(), true, TargetRect(24f, 40f, 180f, 90f), displaySourceOrigin = origin.value)
+        val key = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        val requests = mutableListOf<NativeAttempt>()
+        val audit = mutableListOf<DriveAuditEvent>()
+        var dispatches = 0
+        val authority = ApprovalAuthority({ frame ->
+            val attempt = NativeAttempt(frame, focusDialog(activity))
+            requests.add(attempt)
+            attempt.reply.whenComplete { _, _ ->
+                if (attempt.reply.isCancelled) attempt.dialog.dismiss()
+            }
+            attempt.reply
+        }, { key.public })
+        instrumentation.awaitUi("focused fixture activity", activity::hasWindowFocus)
+        instrumentation.onUi {
+            val gecko = DriveGeckoView(activity)
+            lifecycle = DriveLifecycle(activity, gecko, { runner.state.passkeyApproval }, { runner.onBrowserAvailable() }) {
+                runner.pause(it)
+            }
+            val browser = object : DriveBrowser {
+                override fun isAvailable() = lifecycle.isAvailable()
+                override fun tabs() = listOf(DriveTab("t1", "", false, true))
+                override fun cancelInput() = Unit
+                override fun prepare(step: DriveStep) = CompletableFuture.completedFuture<PreparedBrowserStep?>(
+                    object : PreparedBrowserStep {
+                        override val context = StepContext(step, "t1", page, target = target)
+                        override fun screenPresentation() = CompletableFuture.completedFuture(true)
+                        override fun screenAuditOrigin() = CompletableFuture.completedFuture<String?>(origin.value)
+                    },
+                )
+                override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
+                    check(isAvailable() && stillAuthorized()) { "Passed the native effect boundary without authority" }
+                    dispatches++
+                    return CompletableFuture.completedFuture(true)
+                }
+            }
+            val finish = scheduler.nowMillis() + 600_000
+            runner = StepRunner(browser, { context ->
+                val summary = ApprovalSummary("session-1", checkNotNull(context.approvalStepId), context.tabId,
+                    origin, checkNotNull(context.target).ref, details)
+                val requirement = engine.evaluateStep(RuleRequest("fixture-owner", "fixture-phone", summary.sessionId,
+                    defaults.revision, origin, details.action, Preset.STANDARD), summary.bytes()).passkey
+                StepPermission.Passkey(summary, checkNotNull(requirement))
+            }, {
+                CompletableFuture.completedFuture(object : GuardLease {
+                    override fun finish() = CompletableFuture.completedFuture(true)
+                    override fun cancel() = Unit
+                })
+            }, { audit.add(it) }, scheduler, onState = { chrome.update(it, "Claude", "Clean up a fixture draft", finish) },
+                approvalAuthority = authority)
+            chrome = DriveChrome(activity, LemmaTokens.warmPaper, scheduler, { runner.pause(PauseReason.TAKE_OVER) },
+                { runner.giveBack() }, { runner.stop() }, runner::decide, { CompletableFuture.completedFuture(null) },
+                { CompletableFuture.completedFuture(RectF(24f, 40f, 180f, 90f)) }, runner::pause)
+            chrome.setBrowserView(gecko)
+            activity.setContentView(chrome)
+        }
+        fun startDrive() {
+            instrumentation.awaitUi("foreground browser", lifecycle::isAvailable)
+            check(instrumentation.onUi(runner::giveBack))
+        }
+        fun review() = instrumentation.onUi { runner.run(listOf(step)) }.also {
+            instrumentation.awaitUi("presented passkey review") {
+                runner.state.passkeyApproval != null && chrome.buttonStartingWith("Approve with passkey").isEnabled
+            }
+        }
+        fun signInDialog(): NativeAttempt {
+            val attempt = instrumentation.onUi {
+                val count = requests.size
+                check(chrome.buttonStartingWith("Approve with passkey").performClick())
+                check(requests.size == count + 1)
+                requests.last()
+            }
+            instrumentation.awaitUi("native signing window focus") {
+                attempt.dialog.window?.decorView?.hasWindowFocus() == true && !lifecycle.isAvailable()
+            }
+            return attempt
+        }
+        fun assertPaused(reason: PauseReason) = instrumentation.onUi {
+            check(runner.state.mode == DriveMode.YOU_ARE_DRIVING && runner.state.pauseReason == reason)
+        }
+        try {
+            startDrive()
+            val manual = review()
+            instrumentation.onUi { check(chrome.buttonStartingWith("I'll do it myself, your turn").performClick()) }
+            check(manual.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.YOUR_TURN)
+            instrumentation.onUi {
+                check(runner.state.mode == DriveMode.YOUR_TURN && requests.isEmpty() && dispatches == 0)
+                check(chrome.buttonStartingWith("Give back to Claude").performClick())
+                check(runner.state.mode == DriveMode.DRIVING)
+            }
+
+            val approved = review()
+            val signed = signInDialog()
+            instrumentation.onUi {
+                check(runner.state.mode == DriveMode.WAITING_FOR_YOU)
+                check(signed.reply.complete(sign(signed.frame, key)))
+                check(dispatches == 0 && !approved.isDone)
+                signed.dialog.dismiss()
+            }
+            check(approved.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
+            instrumentation.onUi {
+                check(dispatches == 1 && audit.last().approval?.frame?.nonce == signed.frame.nonce)
+            }
+
+            val ordinaryFocusLoss = review()
+            val unrelated = instrumentation.onUi { focusDialog(activity) }
+            try {
+                check(ordinaryFocusLoss.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.BLOCKED)
+                assertPaused(PauseReason.LEFT)
+            } finally {
+                instrumentation.onUi(unrelated::dismiss)
+            }
+
+            startDrive()
+            val backgrounded = review()
+            val pending = signInDialog()
+            instrumentation.onUi { lifecycle.onActivityPaused(activity) }
+            check(backgrounded.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.BLOCKED)
+            assertPaused(PauseReason.LEFT)
+            instrumentation.onUi {
+                check(pending.reply.isCancelled && dispatches == 1)
+                check(!pending.reply.complete(sign(pending.frame, key)))
+                lifecycle.onActivityResumed(activity)
+            }
+
+            startDrive()
+            val detached = review()
+            val detachedAttempt = signInDialog()
+            instrumentation.onUi { activity.setContentView(View(activity)) }
+            check(detached.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.BLOCKED)
+            instrumentation.onUi {
+                check(detachedAttempt.reply.isCancelled && dispatches == 1)
+                activity.setContentView(chrome)
+            }
+
+            startDrive()
+            val stopped = review()
+            val stoppedAttempt = signInDialog()
+            instrumentation.onUi {
+                check(stoppedAttempt.reply.complete(sign(stoppedAttempt.frame, key)))
+                check(!stopped.isDone)
+                runner.stop()
+                stoppedAttempt.dialog.dismiss()
+            }
+            check(stopped.get(10, TimeUnit.SECONDS).single().outcome == StepOutcome.BLOCKED)
+            instrumentation.awaitUi("focus restored after Stop", lifecycle::isAvailable)
+            instrumentation.onUi { check(runner.state.mode == DriveMode.STOPPED && dispatches == 1) }
+        } finally {
+            instrumentation.onUi {
+                runner.stop()
+                lifecycle.close()
+                requests.forEach { it.dialog.dismiss() }
+                activity.setContentView(View(activity))
+            }
+        }
+    }
+
+    private class NativeAttempt(val frame: ApprovalFrame, val dialog: Dialog) {
+        val reply = CompletableFuture<ApprovalSignature?>()
+    }
+
+    private fun focusDialog(activity: MainActivity) = Dialog(activity).apply {
+        setContentView(TextView(activity).apply { text = "Fixture dialog" })
+        setCancelable(false)
+        show()
+    }
+
+    private fun sign(frame: ApprovalFrame, key: KeyPair) = Signature.getInstance("SHA256withECDSA").run {
+        initSign(key.private)
+        update(frame.bytes())
+        ApprovalSignature(sign())
+    }
+
+    private fun Instrumentation.awaitUi(description: String, ready: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 10_000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (onUi(ready)) return
+            SystemClock.sleep(20)
+        }
+        error("Timed out waiting for $description")
     }
 
     private fun screenshotHas(root: View, vararg colors: Long, widthDp: Int = 390, heightDp: Int = 844) {

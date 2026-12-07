@@ -8,6 +8,7 @@ import org.lemma.browser.rules.PasskeyRequirement
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -133,9 +134,15 @@ class ApprovalSummary(
 }
 
 class ApprovalRequestCommitment private constructor(internal val hex: String) {
+    override fun equals(other: Any?): Boolean = other is ApprovalRequestCommitment && hex == other.hex
+    override fun hashCode(): Int = hex.hashCode()
+
     /** Keep one binder with the trusted pending request. Only its commitment enters the frame. */
     class Binder {
         private val key = SecretKeySpec(ByteArray(32).also(SecureRandom()::nextBytes), "HmacSHA256")
+        private val claimed = AtomicBoolean()
+
+        internal fun bindLease(): Boolean = claimed.compareAndSet(false, true)
 
         fun commit(canonicalRequest: ByteArray): ApprovalRequestCommitment = Mac.getInstance("HmacSHA256").run {
             init(key)

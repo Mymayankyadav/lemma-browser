@@ -27,6 +27,7 @@ import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.approval.ApprovalAuthority
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
@@ -69,12 +70,32 @@ class GeckoDriveSeat(
     allowsUri: (URI) -> Boolean,
     receiveDownload: (WebResponse) -> Boolean,
     onTabSession: (String, GeckoSession) -> Unit,
+    approvalAuthority: ApprovalAuthority?,
     private val onStop: () -> Unit,
 ) : AutoCloseable {
+    constructor(
+        activity: Activity,
+        runtime: GeckoRuntime,
+        extension: WebExtension,
+        initialPage: URI,
+        theme: LemmaColors,
+        policy: DriveRulePolicy,
+        guard: DriveGuard,
+        audit: DriveAudit,
+        allowsUri: (URI) -> Boolean,
+        receiveDownload: (WebResponse) -> Boolean,
+        onTabSession: (String, GeckoSession) -> Unit,
+        onStop: () -> Unit,
+    ) : this(activity, runtime, extension, initialPage, theme, policy, guard, audit, allowsUri, receiveDownload,
+        onTabSession, null, onStop)
+
     private val scheduler = AndroidDriveScheduler()
     private val gecko = DriveGeckoView(activity)
     private lateinit var runner: StepRunner
-    private val lifecycle = DriveLifecycle(activity, gecko) { reason ->
+    private val lifecycle = DriveLifecycle(activity, gecko,
+        passkeyApproval = { if (::runner.isInitialized) runner.state.passkeyApproval else null },
+        onBrowserAvailable = { if (::runner.isInitialized) runner.onBrowserAvailable() },
+    ) { reason ->
         if (::runner.isInitialized) runner.pause(reason)
     }
     private val browser = GeckoDriveBrowser(gecko, runtime, extension, lifecycle::isAvailable, allowsUri, receiveDownload, onTabSession)
@@ -101,7 +122,8 @@ class GeckoDriveSeat(
         browser::locateForDisplay, { browser.refreshApproval(runner, it) })
 
     init {
-        runner = StepRunner(browser, policy, guard, audit, scheduler, ::display, { view.showBlocked() })
+        runner = StepRunner(browser, policy, guard, audit, scheduler, ::display, { view.showBlocked() },
+            approvalAuthority = approvalAuthority)
         view.setBrowserView(gecko)
         browser.openOwnerPage(initialPage)
     }

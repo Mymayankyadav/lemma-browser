@@ -174,7 +174,7 @@ class DriveChrome(
     }
 
     fun update(state: DriveState, client: String, task: String, expiresAt: Long) =
-        update(state, client, task, expiresAt, null)
+        update(state, client, task, expiresAt, state.passkeyApproval)
 
     fun update(state: DriveState, client: String, task: String, expiresAt: Long, approval: PasskeyPrompt?) {
         require(approval == null || state.mode == DriveMode.WAITING_FOR_YOU && state.approval == null)

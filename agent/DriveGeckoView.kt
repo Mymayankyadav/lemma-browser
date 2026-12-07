@@ -19,11 +19,13 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
 import android.widget.FrameLayout
+import org.lemma.browser.agent.approval.PasskeyPrompt
 import org.mozilla.geckoview.GeckoView
 
 class AndroidDriveScheduler : DriveScheduler {
@@ -44,7 +46,8 @@ class AndroidDriveScheduler : DriveScheduler {
 /** Owner input enters through dispatch. The runner uses the owned Gecko input path below dispatch. */
 class DriveGeckoView(context: Context) : GeckoView(context) {
     internal var ownerAction: ((PauseReason) -> Unit)? = null
-    internal var lifecycleAction: ((PauseReason) -> Unit)? = null
+    internal var windowFocusAction: ((Boolean) -> Unit)? = null
+    internal var detachedAction: (() -> Unit)? = null
     private var keyboardMode = DriveMode.YOU_ARE_DRIVING
     private var handOffInput = false
 
@@ -106,11 +109,11 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (!hasWindowFocus) lifecycleAction?.invoke(PauseReason.LEFT)
+        windowFocusAction?.invoke(hasWindowFocus)
     }
 
     override fun onDetachedFromWindow() {
-        lifecycleAction?.invoke(PauseReason.LEFT)
+        detachedAction?.invoke()
         super.onDetachedFromWindow()
     }
 
@@ -197,21 +200,31 @@ class DriveInputFrame(
     }
 }
 
-/** Bind to the browser activity. Close with the owned seat. PiP also pauses on loss of focus. */
+/** Bind to the browser activity and close with the seat. Supply the seat's current native passkey review. */
 class DriveLifecycle(
     private val activity: Activity,
     private val view: DriveGeckoView,
+    private val passkeyApproval: () -> PasskeyPrompt?,
+    private val onBrowserAvailable: () -> Unit,
     private val pause: (PauseReason) -> Unit,
 ) : Application.ActivityLifecycleCallbacks, AutoCloseable {
+    constructor(activity: Activity, view: DriveGeckoView, pause: (PauseReason) -> Unit) :
+        this(activity, view, { null }, {}, pause)
+
     private var resumed = activity.hasWindowFocus()
     private var closed = false
+    private var windowExitPending = false
+    private val windowEvents = Handler(Looper.getMainLooper())
     private var keyboard = view.keyboardVisible()
     private val keyguard = activity.getSystemService(KeyguardManager::class.java)
     private val power = activity.getSystemService(PowerManager::class.java)
     private val keyboardObserver = ViewTreeObserver.OnGlobalLayoutListener {
         val visible = view.keyboardVisible()
-        if (visible && !keyboard) pause(PauseReason.KEYBOARD)
-        keyboard = visible
+        if (visible != keyboard) {
+            keyboard = visible
+            if (visible && (view.hasWindowFocus() || !waitingForAuthenticator())) pause(exitReason(PauseReason.KEYBOARD))
+            if (!visible) notifyAvailable()
+        }
     }
     private val lockObserver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -224,18 +237,49 @@ class DriveLifecycle(
         activity.registerReceiver(lockObserver, IntentFilter(Intent.ACTION_SCREEN_OFF))
         activity.window.decorView.viewTreeObserver.addOnGlobalLayoutListener(keyboardObserver)
         view.ownerAction = pause
-        view.lifecycleAction = {
-            pause(when {
-                activity.isInPictureInPictureMode -> PauseReason.PICTURE_IN_PICTURE
-                !power.isInteractive || keyguard.isKeyguardLocked -> PauseReason.LOCKED
-                else -> it
-            })
+        view.detachedAction = ::leaveWindow
+        view.windowFocusAction = { focused ->
+            if (focused) {
+                notifyAvailable()
+            } else if (!waitingForAuthenticator()) {
+                leaveWindow()
+            }
         }
     }
 
-    fun isAvailable(): Boolean = !closed && resumed && !activity.isFinishing && !activity.isDestroyed &&
+    // Android is traversing the view hierarchy when Gecko dispatches a window event.
+    // Block effects immediately and let state changes redraw the chrome after that traversal.
+    private fun leaveWindow() {
+        if (windowExitPending) return
+        windowExitPending = true
+        windowEvents.post {
+            try {
+                if (!closed) pause(exitReason(PauseReason.LEFT))
+            } finally {
+                windowExitPending = false
+            }
+        }
+    }
+
+    private fun notifyAvailable() {
+        windowEvents.post { if (isAvailable()) onBrowserAvailable() }
+    }
+
+    // A18's SystemUI window can take focus and open its own keyboard while the
+    // activity stays resumed. Only the current sheet's signing attempt can wait.
+    private fun waitingForAuthenticator(): Boolean = eligibleWindow() && passkeyApproval()?.signing == true
+
+    private fun exitReason(fallback: PauseReason): PauseReason = when {
+        activity.isInPictureInPictureMode -> PauseReason.PICTURE_IN_PICTURE
+        !power.isInteractive || keyguard.isKeyguardLocked -> PauseReason.LOCKED
+        else -> fallback
+    }
+
+    private fun eligibleWindow(): Boolean = !closed && !windowExitPending && resumed && !activity.isFinishing && !activity.isDestroyed &&
         !activity.isInPictureInPictureMode && power.isInteractive && !keyguard.isKeyguardLocked &&
-        view.isAttachedToWindow && view.isShown && view.isEnabled && view.hasWindowFocus() && !view.keyboardVisible()
+        view.isAttachedToWindow && view.windowVisibility == View.VISIBLE && view.isShown && view.isEnabled
+
+    fun isAvailable(): Boolean = eligibleWindow() && view.hasWindowFocus() && !view.keyboardVisible()
 
     /** Forward the activity's PiP callback for immediate state and the specific reason. */
     fun onPictureInPictureModeChanged(inPip: Boolean) {
@@ -249,7 +293,13 @@ class DriveLifecycle(
     override fun onActivityPaused(activity: Activity) {
         if (activity !== this.activity) return
         resumed = false
-        pause(if (activity.isInPictureInPictureMode) PauseReason.PICTURE_IN_PICTURE else PauseReason.LEFT)
+        pause(exitReason(PauseReason.LEFT))
+    }
+
+    override fun onActivityStopped(activity: Activity) {
+        if (activity !== this.activity) return
+        resumed = false
+        pause(exitReason(PauseReason.LEFT))
     }
 
     override fun onActivityDestroyed(activity: Activity) {
@@ -257,16 +307,17 @@ class DriveLifecycle(
     }
 
     override fun onActivityStarted(activity: Activity) = Unit
-    override fun onActivityStopped(activity: Activity) = Unit
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
 
     override fun close() {
         if (closed) return
         closed = true
+        windowEvents.removeCallbacksAndMessages(null)
         pause(PauseReason.LEFT)
         view.ownerAction = null
-        view.lifecycleAction = null
+        view.windowFocusAction = null
+        view.detachedAction = null
         activity.window.decorView.viewTreeObserver.removeOnGlobalLayoutListener(keyboardObserver)
         activity.unregisterReceiver(lockObserver)
         activity.application.unregisterActivityLifecycleCallbacks(this)

@@ -20,10 +20,13 @@ class PasskeyPrompt private constructor(
     val summary: ApprovalSummary,
     private val authority: ApprovalAuthority,
     private val scheduler: DriveScheduler,
+    private val canStartSigning: () -> Boolean,
 ) {
     @Volatile private var shownAtMs: Long? = null
     private val reply = CompletableFuture<PasskeyReply>()
     val result: CompletionStage<PasskeyReply> get() = reply.thenApply { it }
+    private val retiredReply = CompletableFuture<Unit>()
+    internal val retirement: CompletionStage<Unit> get() = retiredReply.thenApply { it }
     var signing = false
         private set
     @Volatile private var retired = false
@@ -55,7 +58,8 @@ class PasskeyPrompt private constructor(
         val now = scheduler.nowMillis()
         if (retired || now - shown !in StepRunner.APPROVAL_TAP_GUARD_MS until StepRunner.APPROVAL_TIMEOUT_MS) return false
         return when (choice) {
-            PasskeyChoice.APPROVE -> !reply.isDone && !signing && codeTimeLeftMs() != 0L
+            PasskeyChoice.APPROVE -> !reply.isDone && !signing && codeTimeLeftMs() != 0L &&
+                runCatching(canStartSigning).getOrDefault(false)
             PasskeyChoice.YOUR_TURN -> !reply.isDone
             PasskeyChoice.BLOCK -> !reply.isDone || signed != null
         }
@@ -118,6 +122,7 @@ class PasskeyPrompt private constructor(
         val request = signingRequest
         signingRequest = null
         reply.complete(outcome)
+        retiredReply.complete(Unit)
         request?.cancel(false)
     }
 
@@ -128,6 +133,9 @@ class PasskeyPrompt private constructor(
             requirement: PasskeyRequirement?,
             authority: ApprovalAuthority,
             scheduler: DriveScheduler,
-        ): PasskeyPrompt? = if (summary.matches(requirement)) PasskeyPrompt(summary, authority, scheduler) else null
+            canStartSigning: () -> Boolean = { true },
+        ): PasskeyPrompt? = if (summary.matches(requirement)) {
+            PasskeyPrompt(summary, authority, scheduler, canStartSigning)
+        } else null
     }
 }

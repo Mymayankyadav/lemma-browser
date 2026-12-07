@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.agent
 
+import org.lemma.browser.agent.approval.ApprovalRequestCommitment
+import org.lemma.browser.agent.approval.ApprovalSummary
+import org.lemma.browser.agent.approval.PasskeyPrompt
+import org.lemma.browser.agent.approval.SignedApproval
+import org.lemma.browser.rules.Origin
+import org.lemma.browser.rules.PasskeyRequirement
 import java.net.URI
 import java.text.Normalizer
+import java.util.Locale
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 
@@ -83,6 +90,10 @@ data class StepContext(
     val target: StepTarget? = null,
     val displaySourceOrigin: String? = page.screenedDriveOrigin()?.takeIf { target == null || target.displaySourceOrigin == it },
     val displayDestinationOrigin: String? = destination?.screenedDriveOrigin(),
+    /** Supplied by the runner only while evaluating an owned native step. */
+    val approvalStepId: String? = null,
+    val requestCommitment: ApprovalRequestCommitment? = null,
+    val approvalRequestBinder: ApprovalRequestCommitment.Binder? = null,
 )
 
 interface PreparedBrowserStep {
@@ -137,6 +148,11 @@ sealed interface StepPermission {
         val awaitRequest: Boolean = false,
         val expectedWrite: RequestEndpoint? = null,
     ) : StepPermission
+    data class Passkey(
+        val summary: ApprovalSummary,
+        val requirement: PasskeyRequirement,
+        val expectedWrite: RequestEndpoint? = null,
+    ) : StepPermission
     data class YourTurn(val prompt: String, val explanation: String) : StepPermission
 }
 
@@ -148,7 +164,13 @@ enum class StepOutcome { APPLIED, BLOCKED, PAUSED, YOUR_TURN, FAILED }
 
 data class StepResult(val kind: StepKind, val outcome: StepOutcome)
 
-data class DriveAuditEvent(val kind: StepKind, val tabId: String?, val origin: String?, val outcome: StepOutcome)
+data class DriveAuditEvent(
+    val kind: StepKind,
+    val tabId: String?,
+    val origin: String?,
+    val outcome: StepOutcome,
+    val approval: SignedApproval? = null,
+)
 
 /** Record synchronously before the corresponding result can leave the runner. */
 fun interface DriveAudit {
@@ -186,9 +208,16 @@ data class DriveState(
     val approval: DriveApproval? = null,
     val handOff: DriveHandOff? = null,
     val activeTarget: StepTarget? = null,
+    val passkeyApproval: PasskeyPrompt? = null,
 )
 
 internal fun URI.driveOrigin(): String = URI(scheme, null, host, port, null, null, null).toASCIIString()
+
+internal fun URI.httpsDriveOrigin(): Origin? {
+    if (!isWebUri() || scheme != "https") return null
+    val originPort = if (port == -1 || port == 443) "" else ":$port"
+    return Origin.parse("https://${host.lowercase(Locale.ROOT)}$originPort")
+}
 
 /** Guard and rule inputs retain the URI. Only an origin cleared for display may enter native output. */
 internal fun URI.screenedDriveOrigin(visible: Boolean = true): String? =
