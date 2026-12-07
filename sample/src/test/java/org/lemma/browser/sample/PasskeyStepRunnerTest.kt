@@ -72,14 +72,19 @@ class PasskeyStepRunnerTest {
     }
 
     @Test fun unsafeReviewMetadataNeverReachesTheSheetSignerOrAuditProof() {
-        val fixture = Fixture(held = true).apply {
-            metadataDetails = { ApprovalDetails.Order(listOf("Fixture mug"), "₹320.00", "Visa 4111 1111 1111 1111", "Home") }
+        val separators = listOf(" ", "\u180F", String(Character.toChars(0xE0100)), String(Character.toChars(0xE01EF)))
+        for (separator in separators) {
+            val fixture = Fixture(held = true).apply {
+                metadataDetails = {
+                    ApprovalDetails.Order(listOf("Fixture mug"), "₹320.00", "Visa 4111 1111${separator}1111 1111", "Home")
+                }
+            }
+            assertEquals(StepOutcome.BLOCKED, outcome(fixture.run()))
+            assertNull(fixture.runner.state.passkeyApproval)
+            assertTrue(fixture.frames.isEmpty())
+            assertFalse(fixture.events.contains("native"))
+            assertNull(fixture.audit.single().approval)
         }
-        assertEquals(StepOutcome.BLOCKED, outcome(fixture.run()))
-        assertNull(fixture.runner.state.passkeyApproval)
-        assertTrue(fixture.frames.isEmpty())
-        assertFalse(fixture.events.contains("native"))
-        assertNull(fixture.audit.single().approval)
     }
 
     @Test fun unsupportedEmptyWritesNeverOpenTheSheetOrDispatchNativeInput() {

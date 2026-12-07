@@ -163,13 +163,13 @@ private fun reviewList(values: List<String>, allowEmpty: Boolean = false): List<
     require(values.size <= 40 && (allowEmpty || values.isNotEmpty()))
     val reviewed = values.map { reviewText(it) }
     val row = reviewed.joinToString("\n")
-    require(!row.containsCardNumber(row.length))
+    require(!row.containsReviewCardNumber())
     return Collections.unmodifiableList(reviewed)
 }
 
 private fun reviewText(value: String, limit: Int = 512, allowEmpty: Boolean = false, multiline: Boolean = false): String {
     require(value.length <= limit && (allowEmpty || value.isNotBlank()))
-    require(!value.containsCardNumber())
+    require(!value.containsReviewCardNumber())
     require(value.codePoints().allMatch { point ->
         when (Character.getType(point)) {
             Character.CONTROL.toInt() -> multiline && point in setOf(10, 13)
@@ -178,6 +178,18 @@ private fun reviewText(value: String, limit: Int = 512, allowEmpty: Boolean = fa
         }
     })
     return value
+}
+
+/** Screen the visible digit sequence, including supplementary Unicode variation selectors. */
+private fun String.containsReviewCardNumber(): Boolean {
+    val screened = buildString {
+        this@containsReviewCardNumber.codePoints().forEach { point ->
+            if (point !in 0x180B..0x180D && point != 0x180F &&
+                point !in 0xFE00..0xFE0F && point !in 0xE0100..0xE01EF
+            ) appendCodePoint(point)
+        }
+    }
+    return screened.containsCardNumber(screened.length)
 }
 
 internal fun sha256(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).hex()
