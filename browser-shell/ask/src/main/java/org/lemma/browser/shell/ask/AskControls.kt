@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.ask
+
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.view.View
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.Toast
+import org.lemma.browser.shell.R
+
+internal class AskControls(
+    private val activity: Activity,
+    private val draftOpened: (String) -> Unit,
+    private val sendToChat: (String) -> Unit,
+    private val openDraft: (String) -> Unit = { address ->
+        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address)).addCategory(Intent.CATEGORY_BROWSABLE))
+    },
+) {
+    private var question: String? = null
+    private var attached = false
+
+    private val send = Button(activity).apply {
+        id = R.id.ask_attached
+        setText(R.string.ask_attached_chat)
+        isAllCaps = false
+        setOnClickListener { question?.let(sendToChat) }
+    }
+
+    val actions = LinearLayout(activity).apply {
+        id = R.id.ask_actions
+        visibility = View.GONE
+        addButton(R.string.ask_claude, R.id.ask_claude, AskProvider.CLAUDE)
+        addButton(R.string.ask_chatgpt, R.id.ask_chatgpt, AskProvider.CHATGPT)
+        addView(send, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    }
+
+    fun update(input: AddressBarInput) {
+        question = (input as? AddressBarInput.Ask)?.question
+        actions.visibility = if (question == null) View.GONE else View.VISIBLE
+        for (index in 0 until actions.childCount) {
+            val item = actions.getChildAt(index)
+            item.visibility = if ((item === send) == attached) View.VISIBLE else View.GONE
+        }
+    }
+
+    fun setAttached(available: Boolean) {
+        attached = available
+        update(question?.let { AddressBarInput.Ask(it) } ?: AddressBarInput.Empty)
+    }
+
+    fun hide() = update(AddressBarInput.Empty)
+
+    private fun LinearLayout.addButton(label: Int, viewId: Int, provider: AskProvider) {
+        addView(Button(activity).apply {
+            id = viewId
+            setText(label)
+            isAllCaps = false
+            setOnClickListener { launch(provider) }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    }
+
+    private fun launch(provider: AskProvider) {
+        val text = question ?: return
+        try {
+            openDraft(provider.draft(text))
+            draftOpened(text)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(activity, R.string.ask_open_failed, Toast.LENGTH_SHORT).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(activity, R.string.ask_open_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+}

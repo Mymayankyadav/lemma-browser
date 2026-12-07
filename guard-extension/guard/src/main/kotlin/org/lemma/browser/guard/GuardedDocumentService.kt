@@ -21,6 +21,7 @@ import org.lemma.browser.core.strictTrackingSettings
 import org.lemma.browser.lookups.MAX_RECIPE_RESULT_CHARS
 import org.lemma.browser.lookups.isDedicatedRecipeProcess
 import org.lemma.browser.lookups.isRecipeDocumentUrl
+import org.mozilla.gecko.util.GeckoBundle
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -224,7 +225,7 @@ private class DocumentLoad(
         when (raw.opt("type")) {
             "ready" -> if (!ready) {
                 ready = true
-                return GeckoResult.fromValue(config)
+                return GeckoResult.fromValue(GeckoBundle.fromJSONObject(config))
             }
             "failed" -> failed()
             "result" -> if (ready && output == null) {

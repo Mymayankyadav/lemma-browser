@@ -6,6 +6,7 @@ The rules are in https://github.com/Mymayankyadav/lemma-control/blob/main/RULES.
 
 - Kotlin Android library on GeckoView and selected Mozilla Android Components; licence MPL-2.0 (D15).
 - Build and unit tests: `./gradlew test lint`. Fixture instrumentation (emulator, API 35 x86_64) runs once per PR on the approved head in `full-e2e`; run it locally only if you changed instrumented code.
+- Emulator check before Ready (Mayank, 6 Dec 2026): Codex and chat environments have no emulator. After a push, add the label `e2e-check` to run the instrumentation on your head in GitHub Actions. A PR body line `Emulator tests: FixtureTest#testName, FixtureTest` runs only those tests and posts the status `e2e-check`. Without that line the whole `full-e2e` runs, and the merge bot accepts its result for that head. The label removes itself; add it again after your next push. At most one check per push.
 - Dependency verification is strict (`gradle/verification-metadata.xml`). A new dependency must be named in the spec.
 - Security-sensitive modules (🔒 tasks need two approvals): `rules/`, `guard-extension/`, `approvals-ui/`, `agent/classify/`, `agent/StepRunner*`.
 - Synthetic fixtures only. No personal accounts, devices or live sites in tests.
@@ -21,7 +22,7 @@ The rules are in https://github.com/Mymayankyadav/lemma-control/blob/main/RULES.
   - protected paths and dependencies.
   When it fails, one PR comment names the rule and how to comply.
 - `pr-gate` runs only with the `ready` label: build, JVM unit tests and lint (`./gradlew :testing:check :sample:testDebugUnitTest :browser-core:lintDebug :sample:lintDebug` and the assemble tasks), plus the gate's own tests.
-- After the approvals, the merge bot starts `full-e2e` once on that head: fixture instrumentation on API 35 and the arm64 APK budget.
+- After the approvals, the merge bot starts `full-e2e` once on that head (fixture instrumentation on API 35 and the arm64 APK budget), unless an `e2e-check` full run has already posted `full-e2e` there.
 - CI merges when all of these hold:
   - `gate`, `pr-gate` and `full-e2e` are green;
   - Ready and the approvals name the head;

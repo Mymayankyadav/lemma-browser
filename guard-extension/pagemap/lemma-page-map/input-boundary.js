@@ -5,8 +5,11 @@
   let active;
   const types = ['pointerdown', 'pointermove', 'pointerup', 'touchstart', 'touchmove', 'touchend',
     'mousedown', 'mouseup', 'click', 'auxclick', 'dblclick', 'contextmenu'];
-  const editTypes = ['beforeinput', 'input', 'focusout'];
+  const editTypes = ['beforeinput', 'textInput', 'input', 'focusout'];
+  const probeType = 'lemma-input-boundary-check';
+  let probe;
   const relayName = 'lemmaFilterNativeInput';
+  const attachedDocument = document;
   const inTop = window === window.top;
   let blocked = !inTop && typeof browser !== 'undefined';
   const eventPath = Event.prototype.composedPath;
@@ -36,6 +39,14 @@
   }
 
   function intercept(event) {
+    if (event.type === probeType) {
+      // Only this world's installed Window listener can attest its presence.
+      if (probe?.event === event && eventPath.call(event)[0] === probe.target) {
+        probe.seen = true;
+        Event.prototype.stopImmediatePropagation.call(event);
+      }
+      return;
+    }
     if (!event.isTrusted) return;
     if (blocked) {
       if (editTypes.includes(event.type)) return;
@@ -53,7 +64,25 @@
       else topDoc.lemmaInputBoundary?.filter(event);
     } catch { /* Opaque frames are made inert before a gesture is dispatched. */ }
   }
-  for (const type of [...types, ...editTypes]) window.addEventListener(type, intercept, { capture: true, passive: false });
+
+  function captures(target = window) {
+    if (probe) return false;
+    probe = { event: new Event(probeType, { composed: true }), target, seen: false };
+    try {
+      EventTarget.prototype.dispatchEvent.call(target, probe.event);
+      return probe.seen;
+    } finally {
+      probe = null;
+    }
+  }
+
+  for (const type of [...types, ...editTypes, probeType]) window.addEventListener(type, intercept, { capture: true, passive: false });
+  // The browser-owned edit gate uses the isolated sandbox of each document.
+  // A surviving document or node does not attest that its listeners survived.
+  Object.defineProperty(globalThis, 'lemmaAttestEditorCapture', { value(node, nonce) {
+    return typeof nonce === 'string' && window.document === attachedDocument && node.ownerDocument === attachedDocument &&
+      node.getRootNode({ composed: true }) === attachedDocument && captures(node) ? nonce : null;
+  } });
   if (inTop) {
     // Gecko keeps Xray expandos private to one frame's sandbox. This immutable
     // relay can only reject a genuine event in dispatch. It exposes no gesture state.
@@ -67,6 +96,7 @@
     Object.defineProperty(document, 'lemmaInputBoundary', { value: Object.freeze({
       filter,
       canRelay,
+      captures,
       arm(check, reject, checkEdit) {
         const stamp = { check, reject, checkEdit };
         active = stamp;
@@ -86,6 +116,10 @@
       registration = port;
       port.onMessage.addListener(message => {
         if (registration !== port || typeof message?.blocked !== 'boolean') return;
+        if (typeof message.token === 'string' && !captures()) {
+          blocked = true;
+          return;
+        }
         blocked = message.blocked;
         if (typeof message.token === 'string') port.postMessage({ type: 'locked', token: message.token });
       });

@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fixture site permissions</title>
+<h1>Fixture site permissions</h1>
+<button id="place">Request fixture location</button>
+<button id="camera">Request fixture camera and microphone</button>
+<script>
+  document.querySelector('#place').onclick = () => navigator.geolocation.getCurrentPosition(
+    () => { document.title = 'Fixture location allowed'; },
+    () => { document.title = 'Fixture location denied'; });
+  document.querySelector('#camera').onclick = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({audio: true, video: true});
+      stream.getTracks().forEach(track => track.stop());
+      document.title = 'Fixture camera allowed';
+    } catch (error) {
+      document.title = 'Fixture camera denied';
+    }
+  };
+</script>
