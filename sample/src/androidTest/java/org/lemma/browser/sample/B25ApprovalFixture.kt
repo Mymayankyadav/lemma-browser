@@ -109,7 +109,9 @@ internal object B25ApprovalFixture {
                 check(approve.createAccessibilityNodeInfo().isClickable && approve.isEnabled)
                 check(approve.contentDescription.contains("general.fixture.invalid"))
                 check(chrome.descendants().filterIsInstance<TextView>().any { it.text.toString() == task })
-                val labels = chrome.descendants().map { it.createAccessibilityNodeInfo().contentDescription.toString() }.toSet()
+                val labels = chrome.descendants().mapNotNull { view ->
+                    view.createAccessibilityNodeInfo()?.contentDescription?.toString()
+                }.toSet()
                 check(labels.containsAll(expectedLabels)) { "${details.action.wireName} missing ${expectedLabels - labels}" }
                 check(labels.none { it.contains("Outside the preview") || it.contains("••••") })
                 check(labels.contains("Approval time left, 2 minutes 0 seconds"))
@@ -212,7 +214,7 @@ internal object B25ApprovalFixture {
     }
 
     private fun View.buttonStartingWith(label: String): Button =
-        descendants().filterIsInstance<Button>().first { it.contentDescription.toString().startsWith(label) }
+        descendants().filterIsInstance<Button>().first { it.contentDescription?.startsWith(label) == true }
 
     private fun View.descendants(): Sequence<View> = sequence {
         if (visibility != View.VISIBLE) return@sequence
