@@ -10,6 +10,9 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.util.Base64
 
+internal fun String.withoutNeverAskSection(): String =
+    replaceFirst(Regex("""(?m)^neverAsk:\n(?:  - [^\n]+\n)+"""), "")
+
 object RuleEngineTest {
     private const val NOW = 1_700_000_000L
     private const val APPROVAL_KEY_ID = "approval-one"
@@ -31,11 +34,13 @@ object RuleEngineTest {
         stepBoundPasskey()
         scopeAndRequestRefusals()
         malformedConfiguration()
+        bundledDefaultsAcceptAppendedSites()
         configurationBounds()
         originBoundaries()
         phoneSignatures()
         passkeyRelaxations()
         A5B11InteropTest.run()
+        SiteGrantTest.run()
         println("Policy matrix, tightening, step binding, defaults and dual-signature tests passed")
     }
 
@@ -135,9 +140,9 @@ object RuleEngineTest {
         check(RuleDefaults.parse(yaml).revision == defaults.revision)
         for (invalid in listOf(
             "",
-            yaml.replace("version: 2", "version: 3"),
-            yaml.replace("version: 2", "version: 02"),
-            yaml.replace("version: 2", "version: 1"),
+            yaml.replaceFirst("version: 3", "version: 4"),
+            yaml.replaceFirst("version: 3", "version: 03"),
+            yaml.replaceFirst("version: 3", "version: 1"),
             yaml.substringBefore("sites:\n"),
             yaml.replace("classDefaults:\n", "classDefaults:\nclassDefaults:\n"),
             yaml.replace("  read: session-only\n", ""),
@@ -187,6 +192,13 @@ object RuleEngineTest {
         check(Origin.parse("https://general.fixture.invalid:8443") != null)
     }
 
+    private fun bundledDefaultsAcceptAppendedSites() {
+        val addedOrigin = origin("https://bf4-fixture.invalid")
+        val extendedDefaults = RuleDefaults.parse(bundledYaml + "  ${addedOrigin.value}: general\n")
+        check(extendedDefaults.groupFor(addedOrigin) == SiteGroup.GENERAL)
+        check(!RuleEngine(extendedDefaults).requestable(origin("https://never-ask.fixture.invalid")))
+    }
+
     private fun configurationBounds() {
         val sitesSection = bundledYaml.substringBefore("sites:\n") + "sites:\n"
         val siteEntries = (1..33).map { "  https://site-$it.fixture.invalid: general\n" }
@@ -198,7 +210,8 @@ object RuleEngineTest {
         check(runCatching { RuleDefaults.parse(sitesSection + siteEntries.joinToString("")) }
             .exceptionOrNull() is IllegalArgumentException)
 
-        val commentPrefix = bundledYaml.trimEnd('\n') + "\n# "
+        val version2 = bundledYaml.withoutNeverAskSection().replaceFirst("version: 3", "version: 2")
+        val commentPrefix = version2 + "# "
         val maxSize = commentPrefix + "x".repeat(16_384 - commentPrefix.length)
         check(RuleDefaults.parse(maxSize).groupFor(general) == SiteGroup.GENERAL)
         check(runCatching { RuleDefaults.parse(maxSize + "x") }.exceptionOrNull() is IllegalArgumentException)

@@ -1,0 +1,13 @@
+ordinary	accept	never-ask.fixture.invalid
+digits and hyphens	accept	04-a.8-sites.invalid
+single DNS label	accept	invalid
+uppercase	reject	Never-ask.fixture.invalid
+wildcard	reject	*.fixture.invalid
+scheme	reject	https://never-ask.fixture.invalid
+port	reject	never-ask.fixture.invalid:8443
+trailing dot	reject	never-ask.fixture.invalid.
+empty label	reject	never-ask..invalid
+leading hyphen	reject	-never-ask.invalid
+trailing hyphen	reject	never-ask-.invalid
+underscore	reject	never_ask.invalid
+IP address	reject	192.0.2.1

@@ -1,4 +1,4 @@
-version: 2
+version: 3
 classDefaults:
   navigate: session-only
   read: session-only
@@ -103,6 +103,10 @@ presets:
     account.change: blocked
     secret.fill.code: blocked
     secret.fill.password: blocked
+neverAsk:
+  - never-ask.fixture.invalid
+  - restricted.fixture.invalid
+# Keep sites last so fixture callers can append synthetic origins.
 sites:
   https://general.fixture.invalid: general
   https://reference.fixture.invalid: reference

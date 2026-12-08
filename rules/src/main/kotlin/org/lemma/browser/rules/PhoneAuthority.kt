@@ -97,6 +97,27 @@ class PhoneAuthority private constructor(
             passkey.verifies(approvalSignature, claims.approvalSigningBytes(passkey.id))
     }
 
+    internal fun verifies(
+        proof: SignedSiteGrant,
+        request: RuleRequest,
+        defaultsRevision: String,
+        now: Long,
+    ): Boolean {
+        val claims = proof.statement
+        val passkey = approvalKey ?: return false
+        val approvalSignature = proof.passkeySignatureBase64 ?: return false
+        val duration = claims.duration
+        if (ownerId != request.ownerId || phoneId != request.phoneId ||
+            claims.ownerId != request.ownerId || claims.phoneId != request.phoneId ||
+            claims.origin != request.origin || claims.defaultsRevision != defaultsRevision ||
+            (duration is SiteGrantDuration.Session && duration.sessionId != request.sessionId) ||
+            !claims.isValid() || now < claims.issuedAtEpochSecond || now >= claims.expiresAtEpochSecond
+        ) return false
+
+        return rulesKey.verifies(proof.signatureBase64, claims.signingBytes()) &&
+            passkey.verifies(approvalSignature, claims.approvalSigningBytes(passkey.id))
+    }
+
     private data class PinnedKey(val id: String, val key: ECPublicKey) {
         fun verifies(encoded: String, bytes: ByteArray): Boolean {
             if (encoded.length !in 12..96) return false
@@ -130,7 +151,7 @@ class PhoneAuthority private constructor(
             0x03, 0x42, 0x00, 0x04,
         )
 
-        /** Pin the A5 rules key. Relaxations also require the approval enrollment. */
+        /** Pin the A5 rules key. Relaxations and site grants also require the approval enrollment. */
         fun fromPinnedKey(ownerId: String, phoneId: String, keyId: String, publicKey: ByteArray): PhoneAuthority? {
             if (!isRuleId(ownerId) || !isRuleId(phoneId)) return null
             val pinned = parsePinnedKey(keyId, publicKey) ?: return null

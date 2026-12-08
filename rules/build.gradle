@@ -25,10 +25,11 @@ def ruleEngineTest = tasks.register('ruleEngineTest', JavaExec) {
 }
 
 def schemaFile = layout.projectDirectory.file('site-rules.schema.json')
+def neverAskBoundaries = layout.projectDirectory.file('src/test/resources/never-ask-host-boundaries.tsv')
 def siteRulesSchemaTest = tasks.register('siteRulesSchemaTest') {
     group = 'verification'
     description = 'Checks the site-rules schema policy constraints at every configuration scope.'
-    inputs.file(schemaFile)
+    inputs.files(schemaFile, neverAskBoundaries)
     doLast {
         def schema = new JsonSlurper().parse(schemaFile.asFile)
         def defs = schema['$defs']
@@ -38,7 +39,7 @@ def siteRulesSchemaTest = tasks.register('siteRulesSchemaTest') {
         def fixedActions = ['payment', 'sensitive.input']
         def table = defs.decisionTable
 
-        assert schema.properties.version.enum == [1, 2]
+        assert schema.properties.version.enum == [1, 2, 3]
         assert schema['if'].properties.version.const == 1
         assert table.required.toSet() == (ordinaryActions + fixedActions + passkeyActions - v2Actions).toSet()
         assert table.properties.keySet() == (ordinaryActions + fixedActions + passkeyActions).toSet()
@@ -65,6 +66,26 @@ def siteRulesSchemaTest = tasks.register('siteRulesSchemaTest') {
         }
         def readOnly = schema['else'].properties.presets.properties['read-only'].properties
         assert readOnly == passkeyActions.collectEntries { [(it): [const: 'blocked']] }
+
+        assert !schema.required.contains('neverAsk')
+        assert schema.allOf == [[
+            'if': [properties: [version: [const: 3]]],
+            'then': [required: ['neverAsk']],
+            'else': [not: [required: ['neverAsk']]],
+        ]]
+        def neverAsk = schema.properties.neverAsk
+        assert neverAsk.subMap(['type', 'minItems', 'maxItems', 'uniqueItems']) ==
+            [type: 'array', minItems: 1, maxItems: 64, uniqueItems: true]
+        assert neverAsk.items.type == 'string'
+        assert neverAsk.items.maxLength == 253
+        def dnsName = ~neverAsk.items.pattern
+        neverAskBoundaries.asFile.eachLine { line ->
+            def (label, expectation, name) = line.split('\t', 3)
+            assert dnsName.matcher(name).find() == (expectation == 'accept') : label
+        }
+        assert dnsName.matcher('a' * 63 + '.invalid').find()
+        assert !dnsName.matcher('a' * 64 + '.invalid').find()
+        assert !dnsName.matcher('blocked.invalid\n').find()
     }
 }
 

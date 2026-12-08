@@ -67,6 +67,8 @@ enum class RuleScope(val wireName: String) {
 /** Canonical exact HTTPS origin. Callers must normalize their URLs before crossing this boundary. */
 @JvmInline
 value class Origin private constructor(val value: String) {
+    internal val host: String get() = value.removePrefix("https://").substringBefore(':')
+
     companion object {
         private val exactHttps = Regex("""https://[a-z0-9][a-z0-9.\-]{0,252}(?::[1-9][0-9]{0,4})?""")
 
@@ -133,13 +135,21 @@ data class PasskeyRequirement internal constructor(
     val stepSummaryDigest: String,
 )
 
+enum class UnlistedOriginBlockReason(val wireName: String) {
+    NOT_LISTED("notListed"),
+    NEVER_ASK("neverAsk"),
+    GRANT_INVALID("grantInvalid"),
+}
+
 @ConsistentCopyVisibility
 data class RuleEvaluation internal constructor(
     val decision: Decision,
     val passkey: PasskeyRequirement? = null,
+    val blockedReason: UnlistedOriginBlockReason? = null,
 ) {
     init {
         require((decision == Decision.PASSKEY) == (passkey != null))
+        require(blockedReason == null || decision == Decision.BLOCKED)
     }
 }
 
@@ -153,13 +163,21 @@ class RuleEngine(
     private val clock: Clock = Clock.systemUTC(),
     private val passkeyEnabled: Boolean = false,
 ) {
+    /**
+     * Whether the installed never-ask list permits requesting an AI site-access grant.
+     * This is not a navigation, payment, or owner-gesture authorization predicate.
+     */
+    fun requestable(origin: Origin): Boolean = defaults.requestable(origin)
+
     /** Existing callers without an exact step summary fail closed on a passkey requirement. */
     fun evaluate(
         request: RuleRequest?,
         siteRule: ScopedRule? = null,
         sessionRule: ScopedRule? = null,
         relaxation: SignedRelaxation? = null,
-    ): Decision = evaluateStep(request, null, siteRule, sessionRule, relaxation).decision
+        grants: List<SignedSiteGrant> = emptyList(),
+        revokedGrantIds: Set<String> = emptySet(),
+    ): Decision = evaluateStep(request, null, siteRule, sessionRule, relaxation, grants, revokedGrantIds).decision
 
     /** The trusted host supplies the canonical, redacted bytes for the step it will display. */
     fun evaluateStep(
@@ -168,9 +186,46 @@ class RuleEngine(
         siteRule: ScopedRule? = null,
         sessionRule: ScopedRule? = null,
         relaxation: SignedRelaxation? = null,
+        grants: List<SignedSiteGrant> = emptyList(),
+        revokedGrantIds: Set<String> = emptySet(),
     ): RuleEvaluation {
-        if (request == null) return RuleEvaluation(Decision.BLOCKED)
-        val decision = decide(request, siteRule, sessionRule, relaxation)
+        if (request == null || !request.isValid() || request.action.permanentlyBlocked) {
+            return RuleEvaluation(Decision.BLOCKED)
+        }
+        val now = lazy(LazyThreadSafetyMode.NONE) { clock.instant().epochSecond }
+        // Installed policy is independent of grant requestability. Never use the
+        // never-ask list as a navigation filter, including for installed transaction
+        // sites. B24's owner-only handover is outside this AI policy API.
+        val installedGroup = defaults.groupFor(request.origin)
+        if (installedGroup != null) {
+            return evaluateGroup(request, canonicalStepSummary, installedGroup, siteRule, sessionRule, relaxation, now)
+        }
+
+        // Only an unlisted origin can obtain a group from a site grant.
+        if (!requestable(request.origin)) {
+            return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.NEVER_ASK)
+        }
+        val candidates = grants.filter { it.statement.origin == request.origin }
+        if (candidates.isEmpty()) {
+            return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.NOT_LISTED)
+        }
+        val grant = candidates.firstOrNull {
+            it.statement.grantId !in revokedGrantIds &&
+                phoneAuthority?.verifies(it, request, defaults.revision, now.value) == true
+        } ?: return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.GRANT_INVALID)
+        return evaluateGroup(request, canonicalStepSummary, grant.statement.group, siteRule, sessionRule, relaxation, now)
+    }
+
+    private fun evaluateGroup(
+        request: RuleRequest,
+        canonicalStepSummary: ByteArray?,
+        group: SiteGroup,
+        siteRule: ScopedRule?,
+        sessionRule: ScopedRule?,
+        relaxation: SignedRelaxation?,
+        now: Lazy<Long>,
+    ): RuleEvaluation {
+        val decision = decide(request, group, siteRule, sessionRule, relaxation, now)
         if (decision != Decision.PASSKEY) return RuleEvaluation(decision)
         if (!passkeyEnabled || canonicalStepSummary == null || canonicalStepSummary.isEmpty()) {
             return RuleEvaluation(Decision.BLOCKED)
@@ -181,12 +236,12 @@ class RuleEngine(
 
     private fun decide(
         request: RuleRequest,
+        group: SiteGroup,
         siteRule: ScopedRule?,
         sessionRule: ScopedRule?,
         relaxation: SignedRelaxation?,
+        now: Lazy<Long>,
     ): Decision {
-        if (!request.isValid() || request.action.permanentlyBlocked) return Decision.BLOCKED
-        val group = defaults.groupFor(request.origin) ?: return Decision.BLOCKED
         val action = request.action
         if (siteRule?.appliesTo(request, RuleScope.SITE) == false ||
             sessionRule?.appliesTo(request, RuleScope.SESSION) == false
@@ -196,9 +251,9 @@ class RuleEngine(
         val permittedBaseline = if (relaxation == null) {
             baseline
         } else {
-            if (phoneAuthority?.verifies(relaxation, request, defaults.revision, baseline, clock.instant().epochSecond)
-                != true
-            ) return Decision.BLOCKED
+            if (phoneAuthority?.verifies(relaxation, request, defaults.revision, baseline, now.value) != true) {
+                return Decision.BLOCKED
+            }
             relaxation.statement.to
         }
 
