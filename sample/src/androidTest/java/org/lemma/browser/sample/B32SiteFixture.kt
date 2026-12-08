@@ -12,6 +12,8 @@ internal class B32SiteFixture : AutoCloseable {
     private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
     val origin = "http://localhost:${listener.localPort}"
     val otherOrigin = "http://127.0.0.1:${listener.localPort}"
+    @Volatile var lastAcceptLanguage: String = ""
+        private set
 
     @Volatile private var client: Socket? = null
     private val worker = thread(name = "B32 loopback fixture", isDaemon = true) {
@@ -39,19 +41,39 @@ internal class B32SiteFixture : AutoCloseable {
             .flatMap { it.substringAfter(':').split(';').asSequence() }
             .any { it.trim() == COOKIE }
         val path = request[1].substringBefore('?')
+        if (path == "/b32/languages") lastAcceptLanguage = headers
+            .firstOrNull { it.startsWith("Accept-Language:", ignoreCase = true) }?.substringAfter(':')?.trim().orEmpty()
         val stage = request[1].substringAfter('?', "fixture").takeIf { SAFE_STAGE.matches(it) } ?: "fixture"
         val html = when (path) {
             "/b32/camera" -> CAMERA_PAGE
+            "/b32/clipboard" -> CLIPBOARD_PAGE
+            "/b32/clipboard-frame" -> """<!doctype html><title>B32 clipboard frame fixture</title>
+                <iframe src="$otherOrigin/b32/clipboard" allow="clipboard-read" title="Fixture embedded page"></iframe>
+                <script>addEventListener('message', event => {
+                  if(event.origin === '$otherOrigin' && typeof event.data?.b32Clipboard === 'string') document.title=event.data.b32Clipboard;
+                });</script>""".trimIndent()
+            "/b32/captions" -> CAPTIONS_PAGE
+            "/b32/captions.vtt" -> "WEBVTT\n\n00:00:00.000 --> 01:00:00.000\nB32 visible fixture caption\n"
+            "/b32/languages" -> "<!doctype html><title>B32 language fixture</title>"
+            "/b32/script" -> "<!doctype html><title>B32 script fixture</title><script>document.title='B32 script ran';</script>"
             "/b32/seed" -> "<!doctype html><title>B32 cookie seeded</title>"
             "/b32/read" -> "<!doctype html><title>B32 cookie $stage ${if (cookiePresent) "present" else "absent"}</title>"
+            "/b32/storage/seed", "/b32/storage/read" -> storagePage(path.endsWith("seed"), stage)
             else -> "<!doctype html><title>Fixture route unavailable</title>"
         }
-        val status = if (path in setOf("/b32/camera", "/b32/seed", "/b32/read")) "200 OK" else "404 Not Found"
-        val body = html.toByteArray(Charsets.UTF_8)
+        val status = if (path in setOf("/b32/camera", "/b32/clipboard", "/b32/seed", "/b32/read",
+                "/b32/storage/seed", "/b32/storage/read", "/b32/clipboard-frame", "/b32/captions", "/b32/captions.vtt",
+                "/b32/languages", "/b32/script", "/b32/fixture.pdf")) "200 OK" else "404 Not Found"
+        val body = if (path == "/b32/fixture.pdf") PDF_DOCUMENT else html.toByteArray(Charsets.UTF_8)
+        val type = when (path) {
+            "/b32/fixture.pdf" -> "application/pdf"
+            "/b32/captions.vtt" -> "text/vtt; charset=utf-8"
+            else -> "text/html; charset=utf-8"
+        }
         val cookieHeader = if (path == "/b32/seed") "Set-Cookie: $COOKIE; Path=/b32; HttpOnly; SameSite=Lax\r\n" else ""
         connection.getOutputStream().apply {
-            write(("HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\n" +
-                "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'\r\n" +
+            write(("HTTP/1.1 $status\r\nContent-Type: $type\r\n" +
+                "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; media-src 'self' blob:; frame-src http://127.0.0.1:*\r\n" +
                 "Cache-Control: no-store\r\n$cookieHeader" +
                 "Connection: close\r\nContent-Length: ${body.size}\r\n\r\n").toByteArray(Charsets.US_ASCII))
             write(body)
@@ -69,6 +91,102 @@ internal class B32SiteFixture : AutoCloseable {
     private companion object {
         const val COOKIE = "b32_fixture=seeded"
         val SAFE_STAGE = Regex("[a-z-]{1,32}")
+        fun storagePage(seed: Boolean, stage: String) = """
+            <!doctype html><title>B32 storage loading</title><script>
+            const opening = indexedDB.open('b32-site-data', 1);
+            opening.onupgradeneeded = () => opening.result.createObjectStore('fixture');
+            opening.onerror = () => { document.title='B32 storage error'; };
+            opening.onsuccess = () => {
+              const database=opening.result;
+              const transaction=database.transaction('fixture', '${if (seed) "readwrite" else "readonly"}');
+              const store=transaction.objectStore('fixture');
+              ${if (seed) """
+              store.put('seeded', 'b32-fixture');
+              localStorage.setItem('b32-fixture', 'seeded');
+              transaction.oncomplete = () => { database.close(); document.title='B32 storage seeded'; };
+              """ else """
+              const reading=store.get('b32-fixture');
+              reading.onsuccess = () => {
+                const quotaPresent=reading.result === 'seeded';
+                const localPresent=localStorage.getItem('b32-fixture') === 'seeded';
+                document.title='B32 storage $stage ' +
+                  (quotaPresent !== localPresent ? 'partial' : quotaPresent ? 'present' : 'absent');
+              };
+              transaction.oncomplete = () => database.close();
+              """}
+              transaction.onerror = () => { database.close(); document.title='B32 storage error'; };
+            };
+            </script>
+        """.trimIndent()
+        val CLIPBOARD_PAGE = """
+            <!doctype html>
+            <html lang="en">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>B32 clipboard fixture</title>
+            <button type="button" id="request">Read fixture clipboard</button>
+            <script>
+            function report(value) {
+                document.title = value;
+                if (parent !== window) parent.postMessage({b32Clipboard: value}, '*');
+            }
+            document.getElementById("request").addEventListener("click", async () => {
+                try {
+                    const text = await navigator.clipboard.readText();
+                    report(text === "B32 synthetic clipboard" ? "B32 clipboard read" : "B32 clipboard mismatch");
+                } catch (error) {
+                    report("B32 clipboard " + error.name);
+                }
+            });
+            </script>
+            </html>
+        """.trimIndent()
+        val CAPTIONS_PAGE = """
+            <!doctype html><html lang="en">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>B32 caption fixture</title>
+            <video controls muted playsinline width="320" height="180">
+              <track kind="captions" src="/b32/captions.vtt" srclang="en" label="Fixture English">
+            </video>
+            <canvas hidden width="320" height="180"></canvas>
+            <button id="play">Start caption fixture video</button>
+            <script>
+            const video = document.querySelector('video');
+            const canvas = document.querySelector('canvas');
+            const context = canvas.getContext('2d');
+            document.querySelector('#play').onclick = async () => {
+              context.fillStyle='#315a7f'; context.fillRect(0,0,320,180);
+              video.srcObject=canvas.captureStream(10);
+              setInterval(() => {
+                context.fillRect(0,0,320,180);
+                const track=video.textTracks[0];
+                document.title=track?.mode==='showing' && track.activeCues?.length > 0
+                  ? 'B32 captions showing' : 'B32 captions off';
+              }, 100);
+              await video.play();
+            };
+            </script></html>
+        """.trimIndent()
+        val PDF_DOCUMENT: ByteArray = run {
+            val stream = "BT /F1 18 Tf 36 100 Td (B32 fixture PDF) Tj ET\n"
+            val objects = listOf(
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 180] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+                "<< /Length ${stream.length} >>\nstream\n${stream}endstream",
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            )
+            val document = StringBuilder("%PDF-1.4\n")
+            val offsets = objects.mapIndexed { index, value ->
+                val offset = document.length
+                document.append("${index + 1} 0 obj\n$value\nendobj\n")
+                offset
+            }
+            val xref = document.length
+            document.append("xref\n0 6\n0000000000 65535 f \n")
+            offsets.forEach { document.append(it.toString().padStart(10, '0')).append(" 00000 n \n") }
+            document.append("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n")
+            document.toString().toByteArray(Charsets.US_ASCII)
+        }
         val CAMERA_PAGE = """
             <!doctype html>
             <html lang="en">

@@ -220,7 +220,7 @@ internal class SiteInformationSheet(
             }
         }
         reset.setOnClickListener {
-            change(siteInformationPermissions.associateWith { null }, R.string.b32_siteinfo_permissions_reset)
+            change(resettableSitePermissions.associateWith { null }, R.string.b32_siteinfo_permissions_reset)
         }
         for ((permission, control) in permissions) {
             control.setOnClickListener {
@@ -254,6 +254,9 @@ internal class SiteInformationSheet(
             }
         }
         rows.addView(usage)
+        rows.addView(text().apply {
+            text = activity.getString(R.string.b32_siteinfo_usage_scope, site.value, site.host)
+        })
         val clear = button(R.string.b32_siteinfo_clear_for_site)
         clear.setOnClickListener {
             if (!backend.matches(site)) return@setOnClickListener

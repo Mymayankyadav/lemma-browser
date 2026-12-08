@@ -10,7 +10,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.view.accessibility.CaptioningManager
 import android.view.autofill.AutofillManager
 import org.lemma.browser.shell.R
 import org.mozilla.geckoview.BuildConfig as GeckoBuild
@@ -173,26 +172,24 @@ internal class BrowserSettingsCatalog(
             listOf("font size", "scaling", "magnify")) { editors.textSize(str(R.string.b32_settings_text_size)) })
         add(toggle(R.string.b32_settings_force_zoom, BrowserPreferences.ForceEnableZoom, keywords = listOf("pinch zoom")))
         if (host.reader?.suggestionAvailable == true) add(toggle(R.string.b32_settings_reader_suggestion, BrowserPreferences.ReaderViewSuggestion))
-        add(row(R.string.b32_settings_captions, {
-            pair(onOff(activity.getSystemService(CaptioningManager::class.java)?.isEnabled == true), str(R.string.b32_settings_system_captions))
-        }, listOf("subtitles", "closed captions")) { openAndroidSettings(Settings.ACTION_CAPTIONING_SETTINGS) })
+        add(toggle(R.string.b32_settings_captions, BrowserPreferences.ShowCaptions,
+            keywords = listOf("subtitles", "closed captions", "WebVTT")))
     }
 
-    private fun languages(): List<SettingRow> {
-        val translations = host.translations ?: return emptyList()
-        return listOf(
-            choice(R.string.b32_settings_translate_pages, BrowserPreferences.TranslatePages, options(
+    private fun languages(): List<SettingRow> = buildList {
+        host.translations?.let { translations ->
+            add(choice(R.string.b32_settings_translate_pages, BrowserPreferences.TranslatePages, options(
                 TranslationMode.OFFER to R.string.b32_settings_offer_translation,
                 TranslationMode.ALWAYS to R.string.b32_settings_always_translate,
                 TranslationMode.NEVER to R.string.b32_settings_never,
-            )),
-            row(R.string.b32_settings_reading_languages, {
-                preferences[BrowserPreferences.ReadingLanguages].sorted().joinToString(", ", transform = ::languageLabel)
-                    .ifEmpty { str(R.string.b32_settings_device_languages) }
-            }) { editors.languages(str(R.string.b32_settings_reading_languages)) },
-            row(R.string.b32_settings_downloaded_models, translations.downloadedModels.currentValue,
-                listOf("offline translation"), translations.downloadedModels.open),
-        )
+            )))
+            add(row(R.string.b32_settings_downloaded_models, translations.downloadedModels.currentValue,
+                listOf("offline translation"), translations.downloadedModels.open))
+        }
+        add(row(R.string.b32_settings_reading_languages, {
+            preferences[BrowserPreferences.ReadingLanguages].sorted().joinToString(", ", transform = ::languageLabel)
+                .ifEmpty { str(R.string.b32_settings_device_languages) }
+        }, listOf("Accept-Language", "languages")) { editors.languages(str(R.string.b32_settings_reading_languages)) })
     }
 
     private fun media(): List<SettingRow> = buildList {

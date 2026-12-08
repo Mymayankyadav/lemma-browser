@@ -9,6 +9,40 @@ import org.junit.Test
 
 class HttpsOnlyExceptionsTest {
     @Test
+    fun engineDisplayUrlsReconcileAcrossAddRemoveUndoAndRestart() {
+        val a = checkNotNull(BrowserOrigin.parse("http://fixture.test"))
+        val b = checkNotNull(BrowserOrigin.parse("http://fixture.test:8080"))
+        val storage = MemoryPreferenceStorage()
+        val preferences = BrowserPreferences(storage)
+        val key = BrowserPreferences.HttpsOnlyExceptions
+        preferences.update(key) { it.add(a) }
+        assertEquals(HttpsOnlyPermissionChanges(emptySet(), setOf(a.value)),
+            httpsOnlyPermissionChanges(emptyList(), preferences[key]))
+
+        // This is the pinned engine's URI.displaySpec shape, not the app's origin spelling.
+        val firstEngineRead = listOf("http://FIXTURE.test:80/")
+        preferences.update(key) { it.add(b) }
+        assertEquals(HttpsOnlyPermissionChanges(emptySet(), setOf(b.value)),
+            httpsOnlyPermissionChanges(firstEngineRead, preferences[key]))
+        val bothEngineRead = listOf("http://fixture.test/", "http://fixture.test:8080/")
+        val removal = checkNotNull(preferences.update(key) { it.remove(a) })
+        assertEquals(HttpsOnlyPermissionChanges(setOf(a.value), emptySet()),
+            httpsOnlyPermissionChanges(bothEngineRead, preferences[key]))
+        assertTrue(removal.undo())
+        assertEquals(HttpsOnlyPermissionChanges(emptySet(), setOf(a.value)),
+            httpsOnlyPermissionChanges(listOf("http://fixture.test:8080/"), BrowserPreferences(storage)[key]))
+        assertEquals(HttpsOnlyPermissionChanges(emptySet(), emptySet()),
+            httpsOnlyPermissionChanges(bothEngineRead, BrowserPreferences(storage)[key]))
+    }
+
+    @Test
+    fun staleExceptionRemovalUsesCanonicalOriginsAndIgnoresInvalidOrHttpsRecords() {
+        assertEquals(HttpsOnlyPermissionChanges(setOf("http://fixture.test:8080"), emptySet()),
+            httpsOnlyPermissionChanges(listOf("http://fixture.test:8080/", "https://fixture.test/",
+                "http://user@fixture.test/", "not a web URL"), OriginExceptions.EMPTY))
+    }
+
+    @Test
     fun onlyCanonicalExactHttpOriginsMatch() {
         val root = checkNotNull(BrowserOrigin.parse(" HTTP://EXAMPLE.TEST:80/some/page?query=a#frag "))
         val alternatePort = checkNotNull(BrowserOrigin.parse("http://example.test:8080/"))

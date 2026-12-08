@@ -52,6 +52,8 @@ import org.lemma.browser.shell.settings.BrowserSettingsHost
 import org.lemma.browser.shell.settings.BrowserSettingsView
 import org.lemma.browser.shell.settings.GeckoBrowserSettings
 import org.lemma.browser.shell.settings.Homepage
+import org.lemma.browser.shell.settings.PdfViewer
+import org.lemma.browser.shell.features.BrowserDownloads
 import org.lemma.browser.shell.settings.SafeBrowsingStatus
 import org.lemma.browser.shell.siteinfo.ClaudeSiteAccessHost
 import org.lemma.browser.shell.siteinfo.GeckoSiteInformation
@@ -162,7 +164,8 @@ class ManualTabView private constructor(
     private var claudeSiteAccessHost: ClaudeSiteAccessHost? = null
     private var browserSettingsDialog: Dialog? = null
     private var siteInformationDialog: Dialog? = null
-    private val downloadSettings = if (privateMode) null else BrowserDownloadSettings(activity, browserPreferences) {
+    private val downloadSettings = if (privateMode) null else BrowserDownloadSettings(activity, browserPreferences,
+        readerAvailable = { PdfViewer.LEMMA_READER in settingsHost.downloads?.pdfViewers.orEmpty() }) {
         browserSettingsDialog?.window?.decorView
     }
     private val siteInformationChip = ImageButton(activity).apply {
@@ -705,6 +708,8 @@ class ManualTabView private constructor(
         var browser: BrowserPage? = null
         var siteInformation: GeckoSiteInformation? = null
         var browserSettings: GeckoBrowserSettings? = null
+        private var documentGeneration = 0L
+        private var pdfOfferedGeneration = -1L
         private val visits = history?.let { store ->
             HistoryVisits(store) { if (!closed) showNotice(R.string.history_unavailable) }
         }
@@ -759,11 +764,36 @@ class ManualTabView private constructor(
         }
 
         override fun onPageStart(location: String) {
+            documentGeneration++
             browserSettings?.apply()
             visits?.onPageStart(location)
         }
 
-        override fun onPageStop(success: Boolean) { visits?.onPageStop(success) }
+        override fun onPageStop(success: Boolean) {
+            visits?.onPageStop(success)
+            if (success) offerCurrentPdf()
+        }
+
+        private fun offerCurrentPdf() {
+            val downloads = downloadSettings ?: return
+            val source = browser ?: return
+            val session = (source.view as GeckoView).session ?: return
+            val generation = documentGeneration
+            fun current() = !closed && attached === this && browser === source &&
+                documentGeneration == generation && session.isOpen && downloads.opensPdfInAndroid
+            if (!current() || pdfOfferedGeneration == generation) return
+            session.isPdfJs().accept({ pdf ->
+                if (pdf == true && current() && pdfOfferedGeneration != generation) {
+                    pdfOfferedGeneration = generation
+                    session.pdfFileSaver.save().accept({ response ->
+                        if (response != null) {
+                            if (current()) downloads.offer(response, ::current)
+                            else BrowserDownloads.discard(response.body)
+                        }
+                    }, { if (current()) showNotice(R.string.b32_pdf_unavailable) })
+                }
+            }, { /* Navigation/teardown can finish while Gecko answers the document query. */ })
+        }
 
         override fun onLoadRequest(request: org.mozilla.geckoview.GeckoSession.NavigationDelegate.LoadRequest) =
             features.links.decide(request)

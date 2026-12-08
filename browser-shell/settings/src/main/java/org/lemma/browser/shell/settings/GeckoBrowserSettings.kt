@@ -94,6 +94,8 @@ internal class GeckoBrowserSettings(
                 }
             }
             session.settings.suspendMediaWhenInactive = policy.suspendBackgroundMedia
+            GeckoCaptionSettings.apply(runtime, preferences[BrowserPreferences.ShowCaptions],
+                preferences[BrowserPreferences.ReadingLanguages], privateMode, onFailure)
         }.onFailure { onFailure() }
         syncHttpsExceptions()
     }
@@ -109,13 +111,12 @@ internal class GeckoBrowserSettings(
         LemmaSessionRuntime.getHttpsOnlyExceptions(session).accept({ stored ->
             if (!closed) {
                 // Read after the async query: an older callback must not restore a revoked exception.
-                val desired = preferences[BrowserPreferences.HttpsOnlyExceptions].origins
-                    .filter { it.scheme == "http" }.mapTo(linkedSetOf(), BrowserOrigin::value)
+                val changes = httpsOnlyPermissionChanges(stored.orEmpty(), preferences[BrowserPreferences.HttpsOnlyExceptions])
                 runCatching {
-                    stored.orEmpty().filterNot(desired::contains).forEach {
+                    changes.remove.forEach {
                         LemmaSessionRuntime.setHttpsOnlyException(session, it, false)
                     }
-                    desired.forEach { LemmaSessionRuntime.setHttpsOnlyException(session, it, true) }
+                    changes.allow.forEach { LemmaSessionRuntime.setHttpsOnlyException(session, it, true) }
                 }.onFailure { onFailure() }
             }
             finishedSync()
@@ -145,6 +146,7 @@ internal class GeckoBrowserSettings(
             BrowserPreferences.SafeBrowsing, BrowserPreferences.GlobalPrivacyControl, BrowserPreferences.SecureDns,
             BrowserPreferences.TextSizePercent, BrowserPreferences.ForceEnableZoom, BrowserPreferences.ReadingLanguages,
             BrowserPreferences.BackgroundPlay,
+            BrowserPreferences.ShowCaptions,
         )
     }
 }

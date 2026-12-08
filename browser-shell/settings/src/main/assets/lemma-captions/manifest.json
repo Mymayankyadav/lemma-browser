@@ -1,0 +1,14 @@
+{
+  "manifest_version": 2,
+  "name": "Lemma browser captions",
+  "version": "1.0",
+  "browser_specific_settings": { "gecko": { "id": "captions@lemma.invalid" } },
+  "permissions": ["geckoViewAddons", "nativeMessaging"],
+  "background": { "scripts": ["bridge.js"] },
+  "content_scripts": [{
+    "matches": ["http://*/*", "https://*/*"],
+    "js": ["captions.js"],
+    "all_frames": true,
+    "run_at": "document_idle"
+  }]
+}

@@ -5,12 +5,33 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.lemma.browser.shell.settings.AutoplayMode
+import org.lemma.browser.shell.settings.BrowserOrigin
 import org.lemma.browser.shell.settings.PermissionState
 import org.lemma.browser.shell.settings.SitePermission
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission
 
 class SitePermissionMappingTest {
+    @Test fun resetIncludesJavascriptAndPersistentStorageEvenThoughTheyAreSettingsOnly() {
+        assertEquals(SitePermission.entries.filterNot { it == SitePermission.NOTIFICATIONS }.toSet(),
+            resettableSitePermissions.toSet())
+        org.junit.Assert.assertTrue(SitePermission.JAVASCRIPT in resettableSitePermissions)
+        org.junit.Assert.assertTrue(SitePermission.STORAGE in resettableSitePermissions)
+    }
+
+    @Test fun unattributedClipboardRequestsKeepNativeAskAndNeverInheritAutomaticAllow() {
+        val top = BrowserOrigin.parse("https://fixture.invalid")!!
+        for (configured in listOf(PermissionState.ON, PermissionState.ASK)) {
+            assertEquals(PermissionState.ASK, clipboardRequestState(top, null, configured, true))
+            assertEquals(PermissionState.ASK, clipboardRequestState(top,
+                BrowserOrigin.parse("https://embedded.invalid"), configured, true))
+        }
+        assertEquals(PermissionState.ON, clipboardRequestState(top, top, PermissionState.ON, true))
+        assertEquals(PermissionState.OFF, clipboardRequestState(top, null, PermissionState.OFF, true))
+        assertEquals(PermissionState.OFF, clipboardRequestState(top, top, PermissionState.ON, false))
+        assertEquals(PermissionState.OFF, clipboardRequestState(null, top, PermissionState.ON, true))
+    }
+
     @Test fun contentPermissionValuesMatchUserFacingStates() {
         assertEquals(ContentPermission.VALUE_ALLOW, PermissionState.ON.toGeckoPermissionValue())
         assertEquals(ContentPermission.VALUE_DENY, PermissionState.OFF.toGeckoPermissionValue())

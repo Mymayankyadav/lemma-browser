@@ -2,6 +2,7 @@
 package org.lemma.browser.shell.siteinfo
 
 import org.lemma.browser.shell.settings.AutoplayMode
+import org.lemma.browser.shell.settings.BrowserOrigin
 import org.lemma.browser.shell.settings.PermissionState
 import org.lemma.browser.shell.settings.SitePermission
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate
@@ -48,4 +49,21 @@ internal fun AutoplayMode.permissionState(audible: Boolean): PermissionState = w
     AutoplayMode.ALLOW -> PermissionState.ON
     AutoplayMode.BLOCK_ALL -> PermissionState.OFF
     AutoplayMode.BLOCK_AUDIBLE -> if (audible) PermissionState.OFF else PermissionState.ON
+}
+
+/** Gecko 145 omits the clipboard request URI. Unattributed requests still need native Paste. */
+internal fun clipboardRequestState(
+    topOrigin: BrowserOrigin?,
+    requestingOrigin: BrowserOrigin?,
+    configured: PermissionState,
+    foreground: Boolean,
+): PermissionState = when {
+    topOrigin == null || !foreground || configured == PermissionState.OFF -> PermissionState.OFF
+    requestingOrigin != topOrigin -> PermissionState.ASK
+    else -> configured
+}
+
+/** Reset covers editable site defaults in Settings as well as the switches visible in this sheet. */
+internal val resettableSitePermissions: List<SitePermission> = SitePermission.entries.filterNot {
+    it == SitePermission.NOTIFICATIONS
 }

@@ -59,5 +59,6 @@ project(':browser-shell').plugins.withId('com.android.library') {
         java.srcDirs(rootProject.file('browser-shell/settings/src/main/java'),
             rootProject.file('browser-shell/siteinfo/src/main/java'))
         assets.srcDir(rootProject.file('browser-shell/siteinfo/src/main/assets'))
+        assets.srcDir(rootProject.file('browser-shell/settings/src/main/assets'))
     }
 }

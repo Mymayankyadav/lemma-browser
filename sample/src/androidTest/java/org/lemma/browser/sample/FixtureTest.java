@@ -236,6 +236,36 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 new B32BrowserFixture(activity, getInstrumentation()).verifyClearData());
     }
 
+    public void testB32ClipboardKeepsNativePasteAndHonoursOff() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                new B32BrowserFixture(activity, getInstrumentation()).verifyClipboard());
+    }
+
+    public void testB32HttpsExceptionsReconcileEngineUrlsAndUndo() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                new B32BrowserFixture(activity, getInstrumentation()).verifyHttpsExceptions());
+    }
+
+    public void testB32ResetIncludesJavascriptAndStorageExceptions() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                new B32BrowserFixture(activity, getInstrumentation()).verifyResetPermissions());
+    }
+
+    public void testB32ReadingLanguagesWorkWithoutTranslations() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                new B32BrowserFixture(activity, getInstrumentation()).verifyReadingLanguages());
+    }
+
+    public void testB32CaptionsApplyToAnExistingWebVttTrack() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                new B32BrowserFixture(activity, getInstrumentation()).verifyCaptions());
+    }
+
+    public void testB32PdfOpensInAndroidAfterOwnerConfirmation() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                new B32BrowserFixture(activity, getInstrumentation()).verifyAndroidPdfViewer());
+    }
+
     public void testB32AddressBarTopMovesThePill() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 new B32BrowserFixture(activity, getInstrumentation()).verifyAddressBar());

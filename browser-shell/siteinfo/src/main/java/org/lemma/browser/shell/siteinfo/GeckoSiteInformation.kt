@@ -53,9 +53,10 @@ internal class GeckoSiteInformation(
     private var allowSoundForPage = false
     private var soundPrompted = false
     private var appliedTracking: Set<BrowserOrigin>? = null
+    private var documentGeneration = 0L
 
     private val previousNavigation = session.navigationDelegate
-    private val navigation = object : NavigationDelegate by (previousNavigation ?: object : NavigationDelegate {}) {
+    private val navigation = object : ForwardingGeckoDelegates.Navigation(previousNavigation) {
         override fun onLoadRequest(session: GeckoSession, request: NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
             val decision = previousNavigation?.onLoadRequest(session, request)
             if (request.target != NavigationDelegate.TARGET_WINDOW_CURRENT) return decision
@@ -81,8 +82,9 @@ internal class GeckoSiteInformation(
     }
 
     private val previousProgress = session.progressDelegate
-    private val progress = object : ProgressDelegate by (previousProgress ?: object : ProgressDelegate {}) {
+    private val progress = object : ForwardingGeckoDelegates.Progress(previousProgress) {
         override fun onPageStart(session: GeckoSession, url: String) {
+            cancelClipboard()
             sheet?.dismiss()
             owner.cancel()
             security = null
@@ -99,7 +101,7 @@ internal class GeckoSiteInformation(
     }
 
     private val previousPermissions = session.permissionDelegate
-    private val permissions = object : PermissionDelegate by (previousPermissions ?: object : PermissionDelegate {}) {
+    private val permissions = object : PermissionDelegate {
         override fun onAndroidPermissionsRequest(
             session: GeckoSession,
             permissions: Array<out String>?,
@@ -173,7 +175,7 @@ internal class GeckoSiteInformation(
     }
 
     private val previousPrompts = session.promptDelegate
-    private val prompts = object : PromptDelegate by (previousPrompts ?: object : PromptDelegate {}) {
+    private val prompts = object : ForwardingGeckoDelegates.Prompts(previousPrompts) {
         override fun onPopupPrompt(session: GeckoSession, prompt: PromptDelegate.PopupPrompt): GeckoResult<PromptDelegate.PromptResponse> =
             popupOrRedirect(prompt, prompt::confirm)
 
@@ -185,27 +187,35 @@ internal class GeckoSiteInformation(
 
     private val previousSelection = session.selectionActionDelegate
     private val selectionActions = previousSelection ?: BasicSelectionActionDelegate(activity)
-    private val selection = object : SelectionActionDelegate by selectionActions {
+    private val selection = object : ForwardingGeckoDelegates.Selection(selectionActions) {
         override fun onShowClipboardPermissionRequest(
             session: GeckoSession,
             permission: SelectionActionDelegate.ClipboardPermission,
         ): GeckoResult<AllowOrDeny> {
-            val origin = BrowserOrigin.parse(permission.uri)
-            if (origin == null || !matches(origin) ||
-                permission.type != SelectionActionDelegate.PERMISSION_CLIPBOARD_READ
-            ) return GeckoResult.deny()
-            return when (configuredState(origin, SitePermission.CLIPBOARD)) {
-                PermissionState.ON -> if (activity.hasWindowFocus()) GeckoResult.allow() else GeckoResult.deny()
+            if (permission.type != SelectionActionDelegate.PERMISSION_CLIPBOARD_READ) return GeckoResult.deny()
+            val origin = currentOrigin ?: return GeckoResult.deny()
+            val generation = documentGeneration
+            val state = clipboardRequestState(origin, BrowserOrigin.parse(permission.uri),
+                configuredState(origin, SitePermission.CLIPBOARD), matches(origin) && activity.hasWindowFocus())
+            return when (state) {
+                PermissionState.ON -> GeckoResult.allow()
                 PermissionState.OFF -> GeckoResult.deny()
                 PermissionState.ASK -> selectionActions.onShowClipboardPermissionRequest(session, permission)
-                    ?.map { if (matches(origin) && it == AllowOrDeny.ALLOW) AllowOrDeny.ALLOW else AllowOrDeny.DENY }
+                    ?.map {
+                        if (matches(origin) && documentGeneration == generation && activity.hasWindowFocus() &&
+                            configuredState(origin, SitePermission.CLIPBOARD) != PermissionState.OFF &&
+                            it == AllowOrDeny.ALLOW
+                        ) {
+                            AllowOrDeny.ALLOW
+                        } else AllowOrDeny.DENY
+                    }
                     ?: GeckoResult.deny()
             }
         }
     }
 
     private val previousMedia = session.mediaSessionDelegate
-    private val media = object : MediaSession.Delegate by (previousMedia ?: object : MediaSession.Delegate {}) {
+    private val media = object : ForwardingGeckoDelegates.Media(previousMedia) {
         override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
             val origin = currentOrigin
             if (!soundPrompted && origin != null && configuredState(origin, SitePermission.SOUND) == PermissionState.ASK) {
@@ -242,6 +252,7 @@ internal class GeckoSiteInformation(
     ): Dialog {
         sheet?.dismiss()
         owner.cancel()
+        cancelClipboard()
         val origin = BrowserOrigin.parse(location)
         val presenter = SiteInformationSheet(activity, this, origin, claudeHost.takeUnless { privateMode })
         val next = presenter.dialog
@@ -256,6 +267,11 @@ internal class GeckoSiteInformation(
     fun unselect() {
         sheet?.dismiss()
         owner.cancel()
+        cancelClipboard()
+    }
+
+    private fun cancelClipboard() {
+        documentGeneration++
         selectionActions.onDismissClipboardPermissionRequest(session)
     }
 
@@ -265,6 +281,7 @@ internal class GeckoSiteInformation(
 
     private fun updateLocation(origin: BrowserOrigin?) {
         if (origin != currentOrigin) {
+            cancelClipboard()
             sheet?.dismiss()
             owner.cancel()
             allowSoundForPage = false

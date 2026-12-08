@@ -26,6 +26,9 @@ enum class AutoplayMode { BLOCK_AUDIBLE, ALLOW, BLOCK_ALL }
 
 enum class PdfViewer { LEMMA_READER, ANDROID_VIEWER }
 
+internal fun effectivePdfViewer(preferred: PdfViewer, readerAvailable: Boolean): PdfViewer =
+    if (preferred == PdfViewer.LEMMA_READER && readerAvailable) PdfViewer.LEMMA_READER else PdfViewer.ANDROID_VIEWER
+
 enum class TranslationMode { OFFER, ALWAYS, NEVER }
 
 enum class AskChat { CLAUDE, CHATGPT }

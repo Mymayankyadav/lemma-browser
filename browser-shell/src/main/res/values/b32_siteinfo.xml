@@ -44,12 +44,13 @@
     <string name="b32_siteinfo_usage">Using %1$s · %2$s</string>
     <string name="b32_siteinfo_usage_size">Using %1$s</string>
     <string name="b32_siteinfo_usage_unavailable">Storage and cookie totals unavailable</string>
+    <string name="b32_siteinfo_usage_scope">Storage shown for %1$s; cookies for %2$s. Clearing also includes subdomains and other addresses for this host.</string>
     <plurals name="b32_siteinfo_cookies">
         <item quantity="one">%d cookie</item>
         <item quantity="other">%d cookies</item>
     </plurals>
     <string name="b32_siteinfo_clear_for_site">Clear data for this site</string>
-    <string name="b32_siteinfo_clear_message">Clear cookies and stored data for %1$s? You may be signed out.</string>
+    <string name="b32_siteinfo_clear_message">Clear cookies and stored data for %1$s and its subdomains? This includes every port, HTTP and HTTPS, and all site containers in this browser profile, beyond the totals shown here. Saved camera and microphone device choices may also reset on other sites. You may be signed out. This cannot be undone.</string>
     <string name="b32_siteinfo_clear">Clear data</string>
     <string name="b32_siteinfo_cleared">Site data cleared</string>
     <string name="b32_siteinfo_clear_failed">Could not clear site data</string>
