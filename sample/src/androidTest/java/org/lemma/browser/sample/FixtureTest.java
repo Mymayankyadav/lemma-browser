@@ -238,12 +238,26 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B39MiniBrowserFixture.dropToClose(getActivity(), getInstrumentation());
     }
 
+    public void testB39MiniBrowserBubbleDragCanMoveAndClose() {
+        B39MiniBrowserFixture.bubbleDragToClose(getActivity(), getInstrumentation());
+    }
+
     public void testB39MiniBrowserNarrowDockKeepsOmniboxTarget() {
         B39MiniBrowserFixture.narrowDockAddress(getActivity(), getInstrumentation());
     }
 
     public void testB39MiniBrowserShortDockKeepsPageVisibleWithCompanion() {
         B39MiniBrowserFixture.shortDockCompanion(getActivity(), getInstrumentation());
+    }
+
+    public void testB39InactiveMiniMemberKeepsFullBrowserDelegates() {
+        B39MiniBrowserFixture.fullTabDelegates(getActivity(), getInstrumentation(), this::clickTabControl);
+    }
+
+    public void testB39InlineAudioLeavesWithoutPictureInPicture() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B39MiniMediaFixture.inlineAudioLeavesWithoutPictureInPicture(
+                        activity, getInstrumentation(), () -> clickTabControl("Play fixture audio")));
     }
 
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {

@@ -2,11 +2,14 @@
 package org.lemma.browser.shell.mini
 
 import android.app.Activity
+import org.json.JSONObject
 import org.lemma.browser.shell.features.AppLinks
+import org.lemma.browser.shell.features.BrowserDownloads
 import org.lemma.browser.shell.features.BrowserMedia
 import org.lemma.browser.shell.features.BrowserPermissions
 import org.lemma.browser.shell.features.BrowserPrompts
 import org.lemma.browser.shell.features.OwnerInteraction
+import org.lemma.browser.shell.features.browserOrigin
 import org.lemma.browser.shell.features.geckoWebAddress
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
@@ -14,12 +17,13 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.WebResponse
 
-/** Retains the full tab's history/navigation callbacks while it is a member of the mini window. */
+/** Keeps mini presentation metadata and installs interactive delegates only on its mini surface. */
 internal class MiniTabBinding(
     activity: Activity,
     val session: GeckoSession,
     initial: MiniTabPresentation,
     initialPlayback: MiniTabPlayback,
+    private val faviconLoader: MiniFaviconLoader,
     private val hasMiniSurface: () -> Boolean,
     private val canInteract: () -> Boolean,
     onDownloaded: (MiniDownloads.SavedDownload) -> Unit,
@@ -39,88 +43,124 @@ internal class MiniTabBinding(
     private val links = AppLinks(activity, owner)
     private val prompts = BrowserPrompts(activity, owner)
     private val permissions = BrowserPermissions(activity, owner)
-    private val originalContent = session.contentDelegate
-    private val originalNavigation = session.navigationDelegate
-    private val originalProgress = session.progressDelegate
-    private val originalPrompt = session.promptDelegate
-    private val originalPermission = session.permissionDelegate
+    private var surface: SurfaceDelegates? = null
+    private var hasHostFavicon = initial.favicon != null
+    private var requestedFavicon: Pair<String, String?>? = null
+    private var iconRequest: AutoCloseable? = null
     private val originalMedia = session.mediaSessionDelegate
     private val sharedMedia = originalMedia ?: BrowserMedia(activity.applicationContext)
     private val suspendMedia = session.settings.suspendMediaWhenInactive
 
-    private val content = object : GeckoSession.ContentDelegate by
-        (originalContent ?: object : GeckoSession.ContentDelegate {}) {
-        override fun onTitleChange(session: GeckoSession, title: String?) {
-            originalContent?.onTitleChange(session, title)
-            update(page.copy(title = title.orEmpty()))
-        }
+    private inner class SurfaceDelegates {
+        private val originalContent = session.contentDelegate
+        private val originalNavigation = session.navigationDelegate
+        private val originalProgress = session.progressDelegate
+        private val originalPrompt = session.promptDelegate
+        private val originalPermission = session.permissionDelegate
 
-        override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
-            downloads.offer(response)
-        }
+        private val content = object : GeckoSession.ContentDelegate by
+            (originalContent ?: object : GeckoSession.ContentDelegate {}) {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                originalContent?.onTitleChange(session, title)
+                publishPage(page.copy(title = title.orEmpty()))
+            }
 
-        override fun onFocusRequest(session: GeckoSession) {
-            if (canInteract()) originalContent?.onFocusRequest(session)
-        }
+            override fun onWebAppManifest(session: GeckoSession, manifest: JSONObject) {
+                originalContent?.onWebAppManifest(session, manifest)
+                faviconLoader.manifestIcon(page.address, manifest)?.let(::requestFavicon)
+            }
 
-        override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
-            // The video can go fullscreen within the mini viewport without hiding host chrome.
-            if (fullScreen && !hasMiniSurface()) session.exitFullScreen()
-        }
-    }
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                when {
+                    hasMiniSurface() -> downloads.offer(response)
+                    originalContent != null -> originalContent.onExternalResponse(session, response)
+                    else -> BrowserDownloads.discard(response.body)
+                }
+            }
 
-    private val navigation = object : GeckoSession.NavigationDelegate by
-        (originalNavigation ?: object : GeckoSession.NavigationDelegate {}) {
-        override fun onLocationChange(
-            session: GeckoSession,
-            url: String?,
-            permissions: List<GeckoSession.PermissionDelegate.ContentPermission>,
-            hasUserGesture: Boolean,
-        ) {
-            originalNavigation?.onLocationChange(session, url, permissions, hasUserGesture)
-            val address = checkedAddress(url.orEmpty())
-            if (address != page.address) {
-                owner.cancel()
-                val sameHost = hostOf(address) == hostOf(page.address)
-                update(page.copy(address = address, favicon = page.favicon.takeIf { sameHost }))
+            override fun onFocusRequest(session: GeckoSession) {
+                if (!hasMiniSurface() || canInteract()) originalContent?.onFocusRequest(session)
+            }
+
+            override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+                // In the mini surface the video enters fullscreen within its viewport.
+                if (!hasMiniSurface()) originalContent?.onFullScreen(session, fullScreen)
             }
         }
 
-        override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
-            originalNavigation?.onCanGoBack(session, canGoBack)
-            update(page.copy(canGoBack = canGoBack))
-        }
-
-        override fun onLoadRequest(
-            session: GeckoSession,
-            request: GeckoSession.NavigationDelegate.LoadRequest,
-        ): GeckoResult<AllowOrDeny>? {
-            if (!canInteract() && request.hasUserGesture) {
-                return GeckoResult.fromValue(AllowOrDeny.DENY)
+        private val navigation = object : GeckoSession.NavigationDelegate by
+            (originalNavigation ?: object : GeckoSession.NavigationDelegate {}) {
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                permissions: List<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean,
+            ) {
+                originalNavigation?.onLocationChange(session, url, permissions, hasUserGesture)
+                val address = checkedAddress(url.orEmpty())
+                if (address != page.address) {
+                    owner.cancel()
+                    val sameOrigin = browserOrigin(address) == browserOrigin(page.address)
+                    if (!sameOrigin) {
+                        hasHostFavicon = false
+                        cancelFavicon()
+                    }
+                    publishPage(page.copy(address = address, favicon = page.favicon.takeIf { sameOrigin }))
+                    requestFavicon()
+                }
             }
-            return originalNavigation?.onLoadRequest(session, request)
-                ?: if (hasMiniSurface()) links.decide(request) else null
+
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+                originalNavigation?.onCanGoBack(session, canGoBack)
+                publishPage(page.copy(canGoBack = canGoBack))
+            }
+
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest,
+            ): GeckoResult<AllowOrDeny>? {
+                if (!hasMiniSurface()) return originalNavigation?.onLoadRequest(session, request)
+                if (!canInteract() && request.hasUserGesture) return GeckoResult.fromValue(AllowOrDeny.DENY)
+                return originalNavigation?.onLoadRequest(session, request) ?: links.decide(request)
+            }
+
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? =
+                if (!hasMiniSurface() || canInteract()) originalNavigation?.onNewSession(session, uri) else null
         }
 
-        override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? =
-            if (canInteract()) originalNavigation?.onNewSession(session, uri) else null
-    }
+        private val progress = object : GeckoSession.ProgressDelegate by
+            (originalProgress ?: object : GeckoSession.ProgressDelegate {}) {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                originalProgress?.onPageStart(session, url)
+                playbackState = playbackState.copy(video = null)
+                publishPage(page.copy(loading = true, progress = 0))
+            }
 
-    private val progress = object : GeckoSession.ProgressDelegate by
-        (originalProgress ?: object : GeckoSession.ProgressDelegate {}) {
-        override fun onPageStart(session: GeckoSession, url: String) {
-            originalProgress?.onPageStart(session, url)
-            update(page.copy(loading = true, progress = 0))
+            override fun onProgressChange(session: GeckoSession, progress: Int) {
+                originalProgress?.onProgressChange(session, progress)
+                publishPage(page.copy(progress = progress.coerceIn(0, 100)))
+            }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                originalProgress?.onPageStop(session, success)
+                publishPage(page.copy(loading = false, progress = 100))
+            }
         }
 
-        override fun onProgressChange(session: GeckoSession, progress: Int) {
-            originalProgress?.onProgressChange(session, progress)
-            update(page.copy(progress = progress.coerceIn(0, 100)))
+        fun install() {
+            session.contentDelegate = content
+            session.navigationDelegate = navigation
+            session.progressDelegate = progress
+            session.promptDelegate = prompts
+            session.permissionDelegate = permissions
         }
 
-        override fun onPageStop(session: GeckoSession, success: Boolean) {
-            originalProgress?.onPageStop(session, success)
-            update(page.copy(loading = false, progress = 100))
+        fun restore() {
+            if (session.contentDelegate === content) session.contentDelegate = originalContent
+            if (session.navigationDelegate === navigation) session.navigationDelegate = originalNavigation
+            if (session.progressDelegate === progress) session.progressDelegate = originalProgress
+            if (session.promptDelegate === prompts) session.promptDelegate = originalPrompt
+            if (session.permissionDelegate === permissions) session.permissionDelegate = originalPermission
         }
     }
 
@@ -171,20 +211,61 @@ internal class MiniTabBinding(
 
     init {
         session.settings.suspendMediaWhenInactive = false
-        session.contentDelegate = content
-        session.navigationDelegate = navigation
-        session.progressDelegate = progress
-        session.promptDelegate = prompts
-        session.permissionDelegate = permissions
         session.mediaSessionDelegate = playback
+    }
+
+    fun syncSurface(latestPresentation: () -> MiniTabPresentation) {
+        if (!hasMiniSurface()) {
+            releaseSurface()
+            return
+        }
+        if (surface != null) return
+        surface = SurfaceDelegates().also(SurfaceDelegates::install)
+        val latest = latestPresentation()
+        if (latest != MiniTabPresentation()) {
+            if (latest.address != page.address) playbackState = playbackState.copy(video = null)
+            update(latest.copy(canGoBack = latest.canGoBack ?: page.canGoBack.takeIf { latest.address == page.address }))
+        } else {
+            requestFavicon()
+        }
     }
 
     fun update(presentation: MiniTabPresentation) {
         val checked = presentation.copy(address = checkedAddress(presentation.address))
-        if (checked != page) {
-            page = checked
-            onChanged()
+        val sameOrigin = browserOrigin(checked.address) == browserOrigin(page.address)
+        if (!sameOrigin || checked.favicon != null) {
+            hasHostFavicon = checked.favicon != null
+            cancelFavicon()
         }
+        publishPage(checked.copy(favicon = checked.favicon ?: page.favicon.takeIf { sameOrigin }))
+        requestFavicon()
+    }
+
+    private fun publishPage(updated: MiniTabPresentation) {
+        if (updated == page) return
+        page = updated
+        onChanged()
+    }
+
+    private fun requestFavicon(preferredIcon: String? = null) {
+        if (surface == null || !hasMiniSurface() || hasHostFavicon) return
+        val origin = browserOrigin(page.address) ?: return
+        val candidate = preferredIcon ?: requestedFavicon?.second
+        val request = origin to candidate
+        if (request == requestedFavicon) return
+        cancelFavicon()
+        requestedFavicon = request
+        iconRequest = faviconLoader.load(page.address, candidate) { bitmap ->
+            if (bitmap != null && request == requestedFavicon && hasMiniSurface() && !hasHostFavicon) {
+                publishPage(page.copy(favicon = bitmap))
+            }
+        }
+    }
+
+    private fun cancelFavicon() {
+        requestedFavicon = null
+        iconRequest?.close()
+        iconRequest = null
     }
 
     fun updateInlinePlayback(mediaSession: MediaSession?, state: MiniPlaybackState) {
@@ -196,16 +277,22 @@ internal class MiniTabBinding(
     fun cancelInteraction() = owner.cancel()
 
     override fun close() {
-        owner.cancel()
+        releaseSurface()
         prompts.clearCaptures()
-        if (session.contentDelegate === content) session.contentDelegate = originalContent
-        if (session.navigationDelegate === navigation) session.navigationDelegate = originalNavigation
-        if (session.progressDelegate === progress) session.progressDelegate = originalProgress
-        if (session.promptDelegate === prompts) session.promptDelegate = originalPrompt
-        if (session.permissionDelegate === permissions) session.permissionDelegate = originalPermission
         // A previously delegate-less tab can keep using the B9 notification after transfer.
         if (session.mediaSessionDelegate === playback) session.mediaSessionDelegate = sharedMedia
         session.settings.suspendMediaWhenInactive = suspendMedia
+    }
+
+    private fun releaseSurface() {
+        val active = surface ?: return
+        surface = null
+        cancelFavicon()
+        try {
+            owner.cancel()
+        } finally {
+            active.restore()
+        }
     }
 
     private fun clearPlayback() {

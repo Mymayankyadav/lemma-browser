@@ -58,6 +58,7 @@ class MiniBrowserView(
     private val colors = MiniColors(activity)
     private val menus = MiniMenus(activity, colors)
     private val fullscreen = BrowserFullscreen(activity, privateMode = false)
+    private val favicons = MiniFaviconLoader()
     private val bindings = linkedMapOf<String, MiniTabBinding>()
     private var selectedId: String? = null
     private val selected get() = selectedId?.let(bindings::get)
@@ -94,16 +95,21 @@ class MiniBrowserView(
         }
     }
     private val title = FrameLayout(activity)
+    private val titleRow = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
     private val favicon = MiniFavicon(activity, colors)
     private val titleText = text(colors.ink, 14f)
     private val tabsButton = text(colors.ink, 14f).apply {
         gravity = Gravity.CENTER
         background = colors.ripple(context)
         isFocusable = true
-        setOnClickListener { showTabs() }
+        setOnClickListener { showTabs(it) }
     }
-    private val expand = button(MiniSymbol.EXPAND, R.string.mini_expand) { perform(MiniAction.EXPAND) }
-    private val close = button(MiniSymbol.CLOSE, R.string.mini_close) { perform(MiniAction.CLOSE) }
+    private val expand = button(MiniSymbol.EXPAND, R.string.mini_expand) { perform(MiniAction.EXPAND) }.apply {
+        id = R.id.mini_expand
+    }
+    private val close = button(MiniSymbol.CLOSE, R.string.mini_close) { perform(MiniAction.CLOSE) }.apply {
+        id = R.id.mini_close
+    }
     private val back = button(MiniSymbol.BACK, R.string.mini_back) { selected?.session?.goBack(true) }
     private val reload = button(MiniSymbol.RELOAD, R.string.reload_page) { selected?.session?.reload() }
     private val address = text(colors.ink, 14f).apply {
@@ -152,7 +158,7 @@ class MiniBrowserView(
         elevation = context.miniPx(4).toFloat()
     }
     private val addressSlot = FrameLayout(activity).apply { visibility = GONE }
-    private val bubble = MiniBubble(activity, colors)
+    private val bubble = MiniBubble(activity, colors).apply { id = R.id.mini_bubble }
     private val closeTarget = FrameLayout(activity).apply {
         id = R.id.mini_drop_target
         elevation = context.miniPx(12).toFloat()
@@ -363,12 +369,18 @@ class MiniBrowserView(
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        if (visibility != VISIBLE && isAttachedToWindow) controller.setPageVisible(false)
+        if (visibility != VISIBLE && isAttachedToWindow) {
+            gestures.reset()
+            controller.setPageVisible(false)
+        }
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (visibility != VISIBLE && isAttachedToWindow) controller.setPageVisible(false)
+        if (visibility != VISIBLE && isAttachedToWindow) {
+            gestures.reset()
+            controller.setPageVisible(false)
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -398,6 +410,7 @@ class MiniBrowserView(
                 observer.close()
                 bindings.values.forEach(MiniTabBinding::close)
                 bindings.clear()
+                favicons.close()
                 download = null
             }
         }
@@ -417,11 +430,9 @@ class MiniBrowserView(
         // The paint boundary is 44 dp; a 4 dp gutter gives both title buttons a 48 dp row.
         val titleRule = View(context).apply { setBackgroundColor(colors.border) }
         title.addView(titleRule, LayoutParams(MATCH_PARENT, context.miniPx(1)).apply { topMargin = context.miniPx(44) })
-        title.addView(LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPaddingRelative(context.miniPx(12), 0, 0, 0)
+        title.addView(titleRow.apply {
             addView(favicon, LinearLayout.LayoutParams(context.miniPx(24), context.miniPx(24)))
-            addView(titleText, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { marginStart = context.miniPx(8) })
+            addView(titleText, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
             addView(tabsButton, buttonSize())
             addView(expand, buttonSize())
             addView(close, buttonSize())
@@ -492,8 +503,9 @@ class MiniBrowserView(
             controller.setPageVisible(false)
             return
         }
-        if (!expanded) releaseControls()
-        else if (snapshot.focus != MiniFocus.BROWSER) dismissAddress()
+        if (!expanded) {
+            if (!showBubble || !snapshot.dragging) releaseControls()
+        } else if (snapshot.focus != MiniFocus.BROWSER) dismissAddress()
         if (snapshot !== controller.snapshot) return
 
         card.visibility = visibleWhen(showWindow || showPip)
@@ -535,16 +547,18 @@ class MiniBrowserView(
         }
         bindings.keys.filter { it !in ids }.forEach { id -> bindings.remove(id)?.close() }
         for (tab in tabs) {
-            if (bindings[tab.id] != null) continue
-            bindings[tab.id] = MiniTabBinding(
-                activity, tab.session, host.presentationFor(tab), host.playbackFor(tab),
-                hasMiniSurface = { geckoView.session === tab.session },
-                canInteract = { isInteractivePage() && geckoView.session === tab.session },
-                onDownloaded = { saved ->
-                    bindings[tab.id]?.downloads?.let { downloads -> showDownloaded(downloads, saved) }
-                },
-                onChanged = { if (selectedId == tab.id) renderTab() },
-            )
+            val binding = bindings.getOrPut(tab.id) {
+                MiniTabBinding(
+                    activity, tab.session, host.presentationFor(tab), host.playbackFor(tab), favicons,
+                    hasMiniSurface = { geckoView.session === tab.session },
+                    canInteract = { isInteractivePage() && geckoView.session === tab.session },
+                    onDownloaded = { saved ->
+                        bindings[tab.id]?.downloads?.let { downloads -> showDownloaded(downloads, saved) }
+                    },
+                    onChanged = { if (selectedId == tab.id) renderTab() },
+                )
+            }
+            binding.syncSurface { host.presentationFor(tab) }
         }
     }
 
@@ -583,11 +597,12 @@ class MiniBrowserView(
         if (titleText.text.isEmpty()) titleText.setText(R.string.mini_browser)
         favicon.render(page?.favicon, domain)
         tabsButton.text = state.tabCount.toString()
-        tabsButton.contentDescription = resources.getQuantityString(R.plurals.tab_count, state.tabCount, state.tabCount)
+        tabsButton.contentDescription = tabCountLabel()
         val showAddress = page?.address.orEmpty().ifBlank { context.getString(R.string.address_hint) }
         address.text = showAddress
         address.contentDescription = context.getString(R.string.mini_address_value, showAddress)
         address.isEnabled = binding != null
+        layoutTitle(state.layout.bounds?.width ?: 0f)
         layoutToolbar(state.layout.bounds?.width ?: 0f)
         back.isEnabled = binding != null && page?.canGoBack != false
         back.alpha = if (back.isEnabled) 1f else 0.45f
@@ -599,6 +614,27 @@ class MiniBrowserView(
             lastPageId = selectedId
             lastPage = page
             host.onMiniPageChanged(selectedId, page)
+        }
+    }
+
+    private fun layoutTitle(windowWidth: Float) {
+        val width = context.miniPx(windowWidth)
+        val target = context.miniPx(TARGET)
+        val leading = context.miniPx(12)
+        val icon = context.miniPx(24)
+        val gap = context.miniPx(8)
+        val titleMinimum = context.miniPx(24)
+        val titleWithIcon = 2 * target + leading + icon + gap + titleMinimum
+        val showFavicon = width >= titleWithIcon
+        val padding = if (showFavicon) leading else 0
+        if (titleRow.paddingStart != padding) titleRow.setPaddingRelative(padding, 0, 0, 0)
+        favicon.visibility = visibleWhen(showFavicon)
+        tabsButton.visibility = visibleWhen(width >= titleWithIcon + target)
+        val labelParams = titleText.layoutParams as LinearLayout.LayoutParams
+        val margin = if (showFavicon) gap else 0
+        if (labelParams.marginStart != margin) {
+            labelParams.marginStart = margin
+            titleText.layoutParams = labelParams
         }
     }
 
@@ -864,6 +900,7 @@ class MiniBrowserView(
             if (askButton.visibility == GONE && (companion != null || host.askTutor != null)) {
                 add(item(R.string.mini_ask, run = ::showAsk))
             }
+            if (tabsButton.visibility == GONE) add(MiniMenuItem(tabCountLabel()) { showTabs(menu) })
             add(item(R.string.mini_full_browser) { perform(MiniAction.FULL_SCREEN) })
             add(item(if (controller.snapshot.state.isDocked) R.string.mini_float else R.string.mini_dock) {
                 perform(MiniAction.DOCK)
@@ -907,12 +944,17 @@ class MiniBrowserView(
         })
     }
 
-    private fun showTabs(): Unit = showItems(tabsButton, controller.miniTabs.mapIndexed { index, tab ->
+    private fun showTabs(anchor: View): Unit = showItems(anchor, controller.miniTabs.mapIndexed { index, tab ->
         val page = bindings[tab.id]?.page
         val label = page?.title.orEmpty().ifBlank { MiniTabBinding.hostOf(page?.address.orEmpty()) }
             .ifBlank { context.getString(R.string.personal_tab_number, index + 1) }
         MiniMenuItem(label, tab.id == selectedId) { controller.selectTab(tab.id) }
     })
+
+    private fun tabCountLabel(): String {
+        val count = controller.snapshot.tabCount
+        return resources.getQuantityString(R.plurals.tab_count, count, count)
+    }
 
     private fun showItems(anchor: View, items: List<MiniMenuItem>) {
         controller.onOwnerInput()

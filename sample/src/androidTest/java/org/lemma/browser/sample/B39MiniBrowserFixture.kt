@@ -4,6 +4,7 @@ package org.lemma.browser.sample
 import android.Manifest
 import android.app.Instrumentation
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PointF
 import android.graphics.Rect
@@ -26,12 +27,15 @@ import org.lemma.browser.shell.tabs.MiniTabOpenResult
 import org.lemma.browser.shell.tabs.TabSessionKind
 import org.lemma.browser.shell.tabs.geckoPersonalTab
 import org.lemma.browser.shell.tabs.geckoTabSessionKind
+import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebResponse
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.function.Consumer
 import kotlin.math.roundToInt
 
 internal object B39MiniBrowserFixture {
@@ -39,7 +43,7 @@ internal object B39MiniBrowserFixture {
 
     @JvmStatic
     fun transfer(activity: MainActivity, instrumentation: Instrumentation) {
-        B1LoopbackPage(page.toByteArray()).use { server ->
+        B39FaviconFixture(page.toByteArray()).use { server ->
             val fixture = instrumentation.onUi { LoadedTab(activity, server.url) }
             try {
                 await("the loaded full tab's document and scroll position") {
@@ -63,6 +67,13 @@ internal object B39MiniBrowserFixture {
                 }
                 await("the original page painting in the mini view") {
                     fixturePagePainted(instrumentation, fixture.mini.geckoView)
+                }
+                await("the origin's favicon in the mini tab presentation") {
+                    instrumentation.onUi {
+                        fixture.latestFavicon?.let { icon ->
+                            icon.getPixel(icon.width / 2, icon.height / 2) == server.iconColor
+                        } == true && server.iconRequests > 0
+                    }
                 }
                 instrumentation.onUi {
                     check(fixture.events.title == title && fixture.events.pageStarts == originalLoads) {
@@ -134,13 +145,43 @@ internal object B39MiniBrowserFixture {
                     ) { "The fixture must exercise the close target where it overlaps the floating browser" }
                     check(target.z > card.z) { "The drag target must draw above the floating browser" }
                     check(target.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
-                    val x = target.x + target.width / 2f
-                    val y = target.y + fixture.px(28)
-                    fixture.touch(down, MotionEvent.ACTION_MOVE, x, y)
-                    fixture.touch(down, MotionEvent.ACTION_UP, x, y)
-                    val snapshot = fixture.mini.controller.snapshot
-                    check(snapshot.closed && snapshot.state == MiniState.BUBBLE && !snapshot.visible)
-                    check(fixture.mini.geckoView.session === fixture.tab.session) { "Closing keeps the Personal tab" }
+                    fixture.finishDrop(down)
+                }
+            } finally {
+                instrumentation.onUi(fixture::close)
+            }
+        }
+    }
+
+    @JvmStatic
+    fun bubbleDragToClose(activity: MainActivity, instrumentation: Instrumentation) {
+        B1LoopbackPage(page.toByteArray()).use { server ->
+            val fixture = instrumentation.onUi { LoadedTab(activity, server.url) }
+            try {
+                instrumentation.onUi { fixture.open(MiniState.BUBBLE) }
+                await("the laid-out mini bubble") {
+                    instrumentation.onUi { fixture.bubble().isShown && fixture.bubble().width == fixture.px(56) }
+                }
+                val down = SystemClock.uptimeMillis()
+                val startingX = instrumentation.onUi {
+                    val bubble = fixture.bubble()
+                    val x = bubble.x + bubble.width / 2f
+                    val y = bubble.y + bubble.height / 2f
+                    val direction = if (x < fixture.mini.width / 2f) 1 else -1
+                    fixture.touch(down, MotionEvent.ACTION_DOWN, x, y)
+                    fixture.touch(down, MotionEvent.ACTION_MOVE, x + direction * fixture.px(28), y)
+                    fixture.touch(down, MotionEvent.ACTION_MOVE, x + direction * fixture.px(56), y)
+                    x - bubble.width / 2f
+                }
+                await("the active bubble gesture visibly moving the bubble") {
+                    instrumentation.onUi {
+                        fixture.mini.controller.snapshot.dragging && fixture.bubble().x != startingX &&
+                            fixture.dropTarget().isShown && fixture.dropTarget().width > 0
+                    }
+                }
+                instrumentation.onUi {
+                    check(fixture.dropTarget().z > fixture.bubble().z)
+                    fixture.finishDrop(down)
                 }
             } finally {
                 instrumentation.onUi(fixture::close)
@@ -162,25 +203,27 @@ internal object B39MiniBrowserFixture {
                 await("the side-docked browser layout") {
                     instrumentation.onUi { fixture.mini.controller.snapshot.pageVisible }
                 }
-                instrumentation.onUi { fixture.mini.controller.snapDock(0.35f) }
-                await("the 35 percent side dock") {
+                for (fraction in listOf(0.65f, 0.50f, 0.35f)) {
+                    instrumentation.onUi { fixture.mini.controller.snapDock(fraction) }
+                    await("the side dock at $fraction") {
+                        instrumentation.onUi {
+                            fixture.mini.controller.snapshot.pageVisible &&
+                                fixture.mini.controller.snapshot.layout.dockFraction == fraction
+                        }
+                    }
                     instrumentation.onUi {
-                        fixture.mini.controller.snapshot.pageVisible &&
-                            fixture.mini.controller.snapshot.layout.dockFraction == 0.35f
+                        fixture.checkTouchTarget(R.id.mini_expand, "Expand")
+                        fixture.checkTouchTarget(R.id.mini_close, "Close")
+                        fixture.checkTouchTarget(R.id.browser_address, "Omnibox")
                     }
                 }
                 instrumentation.onUi {
                     val layout = fixture.mini.controller.snapshot.layout
                     val windowWidth = checkNotNull(layout.bounds).width
                     check(windowWidth in 96f..225f) { "The fixture must use the narrow toolbar, got $windowWidth dp" }
-                    val address = fixture.mini.findViewById<View>(R.id.browser_address)
-                    val target = Rect()
-                    check(address.getGlobalVisibleRect(target) && target.width() >= fixture.px(48) &&
-                        target.height() >= fixture.px(48)
-                    ) { "The visible omnibox must retain a 48 dp target in the 35 percent side dock" }
                     check(layout.pageLayoutWidth == 360f && fixture.mini.geckoView.width == fixture.px(360))
                     check(layout.pageScale < 1f && fixture.mini.geckoView.scaleX < 1f)
-                    check(address.performClick())
+                    check(fixture.mini.findViewById<View>(R.id.browser_address).performClick())
                 }
                 await("the omnibox mounted at the expanded window width") {
                     instrumentation.onUi {
@@ -189,6 +232,45 @@ internal object B39MiniBrowserFixture {
                             omnibox.width == fixture.miniCard().width && !fixture.mini.controller.snapshot.pageVisible
                     }
                 }
+            } finally {
+                instrumentation.onUi(fixture::close)
+            }
+        }
+    }
+
+    @JvmStatic
+    fun fullTabDelegates(
+        activity: MainActivity,
+        instrumentation: Instrumentation,
+        click: Consumer<String>,
+    ) {
+        B1LoopbackPage(fullDelegatePage.toByteArray()).use { server ->
+            val fixture = instrumentation.onUi { FullTabRouting(activity, server.url) }
+            try {
+                await("the full delegate fixture's original tab") {
+                    instrumentation.onUi { fixture.events.title == "B39 original full page" }
+                }
+                instrumentation.onUi(fixture::seatTabsAndShowOriginal)
+                click.accept("B39 open full prompt")
+                await("the full browser's prompt delegate callback") {
+                    instrumentation.onUi { fixture.events.prompt == "B39 full alert" }
+                }
+                click.accept("B39 open full popup")
+                await("the full browser's popup delegate callback") {
+                    instrumentation.onUi { fixture.events.popup == CATALOGUE + "b9-links.html" }
+                }
+                click.accept("B39 open full download")
+                await("the full browser's download response callback") {
+                    instrumentation.onUi { fixture.events.download == CATALOGUE + "b9/download" }
+                }
+                click.accept("B39 follow full link")
+                await("the original full page navigating through its ordinary delegate") {
+                    instrumentation.onUi {
+                        fixture.events.title == "Fixture downloads and app links" &&
+                            CATALOGUE + "b9-links.html" in fixture.events.navigations
+                    }
+                }
+                instrumentation.onUi(fixture::reseatWithUpdatedFullDelegate)
             } finally {
                 instrumentation.onUi(fixture::close)
             }
@@ -271,6 +353,8 @@ internal object B39MiniBrowserFixture {
         val density = activity.resources.displayMetrics.density
         val omniboxSurface = View(activity)
         val companionSurface = View(activity)
+        var latestFavicon: Bitmap? = null
+            private set
         var returned: MiniPersonalTab<GeckoSession>? = null
             private set
         val mini = MiniBrowserView(activity, object : MiniBrowserHost {
@@ -283,6 +367,10 @@ internal object B39MiniBrowserFixture {
 
             override fun presentationFor(tab: MiniPersonalTab<GeckoSession>) =
                 MiniTabPresentation(title = events.title, address = url)
+
+            override fun onMiniPageChanged(tabId: String?, page: MiniTabPresentation?) {
+                latestFavicon = page?.favicon
+            }
         }, MiniOmnibox { _, parent, _ ->
             check(controls) { "The transfer fixture does not open the omnibox" }
             parent.addView(omniboxSurface, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -307,8 +395,28 @@ internal object B39MiniBrowserFixture {
         fun miniCard(): View = generateSequence(mini.geckoView as View) { it.parent as? View }
             .first { it.parent === mini }
         fun dropTarget(): View = mini.findViewById(R.id.mini_drop_target)
+        fun bubble(): View = mini.findViewById(R.id.mini_bubble)
         fun hideAncestor() { layer.visibility = View.INVISIBLE }
         fun showAncestor() { layer.visibility = View.VISIBLE }
+
+        fun checkTouchTarget(id: Int, label: String) {
+            val target = Rect()
+            val control = mini.findViewById<View>(id)
+            check(control.getGlobalVisibleRect(target) && target.width() >= px(48) && target.height() >= px(48)) {
+                "$label must retain a visible 48 dp target, got $target"
+            }
+        }
+
+        fun finishDrop(down: Long) {
+            val target = dropTarget()
+            val x = target.x + target.width / 2f
+            val y = target.y + px(28)
+            touch(down, MotionEvent.ACTION_MOVE, x, y)
+            touch(down, MotionEvent.ACTION_UP, x, y)
+            val snapshot = mini.controller.snapshot
+            check(snapshot.closed && snapshot.state == MiniState.BUBBLE && !snapshot.visible)
+            check(mini.geckoView.session === tab.session) { "Closing keeps the Personal tab" }
+        }
 
         fun touch(down: Long, action: Int, x: Float, y: Float) {
             val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
@@ -354,6 +462,117 @@ internal object B39MiniBrowserFixture {
                     (layer.parent as? ViewGroup)?.removeView(layer)
                 }
             }
+        }
+    }
+
+    private class FullTabRouting(activity: MainActivity, url: String) : AutoCloseable {
+        val events = FullDelegateEvents()
+        private val profiles = ProfileManager(activity)
+        private val pages = listOf(
+            profiles.openPersonal(activity, url, events),
+            profiles.openPersonal(activity, "about:blank") {},
+            profiles.openPersonal(activity, "about:blank") {},
+        )
+        private val tabs = pages.mapIndexed { index, page -> geckoPersonalTab("b39-full-$index", page) }
+        private val original = tabs.first()
+        private val originalDelegates = Delegates(original.session)
+        private val layer = FrameLayout(activity)
+        private var fullTab: MiniPersonalTab<GeckoSession>? = null
+        private val mini = MiniBrowserView(activity, object : MiniBrowserHost {
+            override fun openInFull(tab: MiniPersonalTab<GeckoSession>) {
+                fullTab = tab
+                showFull(tab)
+            }
+
+            override fun openPrivateLink(address: String) = error("Unexpected Private link route")
+        }, MiniOmnibox { _, _, _ -> error("The full routing fixture does not open the omnibox") })
+
+        init {
+            pages.forEach { layer.addView(it.view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)) }
+            showFull(original)
+            layer.addView(mini, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            activity.addContentView(layer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
+
+        fun seatTabsAndShowOriginal() {
+            mini.openTab(original, MiniState.FLOAT)
+            check(Delegates(original.session) != originalDelegates)
+            pages.first().view.visibility = View.GONE
+            mini.openTab(tabs[1], MiniState.FLOAT)
+            mini.openTab(tabs[2], MiniState.FLOAT)
+            mini.show(MiniState.FULL)
+            check(fullTab === tabs[2])
+            check(original.fullView.session === original.session && mini.geckoView.session !== original.session)
+            check(Delegates(original.session) == originalDelegates) { "Inactive mini members keep their full delegates" }
+            showFull(original)
+        }
+
+        fun reseatWithUpdatedFullDelegate() {
+            val prompt = object : GeckoSession.PromptDelegate {}
+            original.session.promptDelegate = prompt
+            val latest = Delegates(original.session)
+            mini.openTab(original, MiniState.FLOAT)
+            check(original.session.promptDelegate !== prompt)
+            mini.openTab(tabs[1], MiniState.FLOAT)
+            check(Delegates(original.session) == latest) { "Reopening captures the full browser's current delegates" }
+        }
+
+        private fun showFull(tab: MiniPersonalTab<GeckoSession>) {
+            pages.forEachIndexed { index, page -> page.view.visibility = if (tabs[index] === tab) View.VISIBLE else View.GONE }
+        }
+
+        override fun close() {
+            try {
+                mini.close()
+            } finally {
+                try {
+                    pages.forEach(BrowserPage::close)
+                } finally {
+                    (layer.parent as? ViewGroup)?.removeView(layer)
+                }
+            }
+        }
+    }
+
+    private data class Delegates(
+        val navigation: GeckoSession.NavigationDelegate?,
+        val content: GeckoSession.ContentDelegate?,
+        val progress: GeckoSession.ProgressDelegate?,
+        val prompts: GeckoSession.PromptDelegate?,
+        val permissions: GeckoSession.PermissionDelegate?,
+    ) {
+        constructor(session: GeckoSession) : this(
+            session.navigationDelegate, session.contentDelegate, session.progressDelegate,
+            session.promptDelegate, session.permissionDelegate,
+        )
+    }
+
+    private class FullDelegateEvents : BrowserPage.Events {
+        var title = ""
+        var prompt: String? = null
+        var popup: String? = null
+        var download: String? = null
+        val navigations = mutableListOf<String>()
+        override val promptDelegate = object : GeckoSession.PromptDelegate {
+            override fun onAlertPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AlertPrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                this@FullDelegateEvents.prompt = prompt.message
+                return GeckoResult.fromValue(prompt.dismiss())
+            }
+        }
+
+        override fun onTitle(title: String) { this.title = title }
+        override fun onLocation(location: String) { navigations += location }
+        override fun onExternalResponse(response: WebResponse): Boolean {
+            download = response.uri
+            return false
+        }
+
+        override fun onPopup(location: String, create: (BrowserPage.Events) -> BrowserPage): BrowserPage? {
+            popup = location
+            return null
         }
     }
 
@@ -405,6 +624,17 @@ internal object B39MiniBrowserFixture {
     }
 
     private const val MATCH_PARENT = ViewGroup.LayoutParams.MATCH_PARENT
+    private val fullDelegatePage = """
+        <!doctype html>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>B39 original full page</title>
+        <button onclick="alert('B39 full alert')">B39 open full prompt</button>
+        <p><a href="${CATALOGUE}b9-links.html" target="_blank">B39 open full popup</a>
+        <p><a href="${CATALOGUE}b9/download">B39 open full download</a>
+        <p><a href="${CATALOGUE}b9-links.html">B39 follow full link</a>
+    """.trimIndent()
+
     private val page = """
         <!doctype html>
         <meta charset="utf-8">

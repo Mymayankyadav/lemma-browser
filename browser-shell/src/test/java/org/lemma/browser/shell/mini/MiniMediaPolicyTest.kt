@@ -6,18 +6,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MiniMediaPolicyTest {
-    @Test fun playingInlineVideoAndUnknownMediaUsePictureInPicture() {
-        for (video in listOf(true, null)) {
-            val playback = MiniPlaybackState(playing = true, video = video)
-            assertTrue(playback.wantsPictureInPicture)
-            assertTrue(miniPictureInPictureAllowed(playback, hasSelectedTab = true, obscured = false, phoneLocked = false))
-        }
+    @Test fun confirmedPlayingVideoUsesPictureInPicture() {
+        val playback = MiniPlaybackState(playing = true, video = true)
+        assertTrue(playback.wantsPictureInPicture)
+        assertTrue(miniPictureInPictureAllowed(playback, hasSelectedTab = true, obscured = false, phoneLocked = false))
     }
 
-    @Test fun knownAudioKeepsOnlyItsExistingMediaNotification() {
-        val audio = MiniPlaybackState(playing = true, video = false)
-        assertFalse(audio.wantsPictureInPicture)
-        assertFalse(miniPictureInPictureAllowed(audio, hasSelectedTab = true, obscured = false, phoneLocked = false))
+    @Test fun unclassifiedPlaybackAndKnownAudioUseOnlyTheMediaNotification() {
+        for (video in listOf(null, false)) {
+            val playback = MiniPlaybackState(playing = true, video = video)
+            assertFalse(playback.wantsPictureInPicture)
+            assertFalse(miniPictureInPictureAllowed(playback, hasSelectedTab = true, obscured = false, phoneLocked = false))
+        }
     }
 
     @Test fun stoppedPlaybackNeverStartsPictureInPicture() {

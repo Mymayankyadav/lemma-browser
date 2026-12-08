@@ -50,6 +50,8 @@
     <item type="id" name="mini_restore" />
     <item type="id" name="mini_full_screen" />
     <item type="id" name="mini_close" />
+    <item type="id" name="mini_expand" />
+    <item type="id" name="mini_bubble" />
     <item type="id" name="mini_drop_target" />
     <item type="id" name="mini_split_small" />
     <item type="id" name="mini_split_medium" />

@@ -40,15 +40,16 @@ def main():
     tests = "browser-shell/src/test/java/org/lemma/browser/shell/"
     sources = [
         mini + "MiniBrowserController.kt", mini + "MiniBrowserLayout.kt", mini + "MiniMediaPolicy.kt",
-        mini + "MiniGestureSession.kt",
+        mini + "MiniGestureSession.kt", mini + "MiniFaviconPolicy.kt", mini + "MiniFaviconImage.kt",
         tabs + "MiniPersonalTabs.kt", shell + "ManualTabs.kt", shell + "PersonalTabStore.kt", shell + "WebAddress.kt",
         tests + "mini/MiniBrowserControllerTest.kt", tests + "mini/MiniMediaPolicyTest.kt",
-        tests + "mini/MiniGestureSessionTest.kt",
+        tests + "mini/MiniGestureSessionTest.kt", tests + "mini/MiniFaviconTest.kt",
         tests + "tabs/MiniPersonalTabsTest.kt", tests + "ManualTabsTest.kt",
         tests + "PersonalTabStoreTest.kt", tests + "WebAddressTest.kt",
     ]
     test_names = [
-        "mini.MiniBrowserControllerTest", "mini.MiniMediaPolicyTest", "mini.MiniGestureSessionTest", "tabs.MiniPersonalTabsTest",
+        "mini.MiniBrowserControllerTest", "mini.MiniMediaPolicyTest", "mini.MiniGestureSessionTest", "mini.MiniFaviconTest",
+        "tabs.MiniPersonalTabsTest",
         "ManualTabsTest", "PersonalTabStoreTest", "WebAddressTest",
     ]
     output_root = repo / "build/mini-offline"
