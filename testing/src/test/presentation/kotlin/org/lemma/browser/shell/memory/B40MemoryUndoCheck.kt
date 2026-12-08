@@ -14,6 +14,7 @@ object B40MemoryUndoCheck {
         rejectUndoAndCategoryChanges()
         interruptedKeepReturnsEditedDraftAfterRestart()
         undoPreservesSuggestionsAddedWhileSnackbarIsVisible()
+        ordinaryWeeklyRefreshKeepsTheExistingCapacityPolicy()
     }
 
     private fun keepUndoRestoresDraftAndPreventsUpload() {
@@ -28,7 +29,7 @@ object B40MemoryUndoCheck {
         check(uploads.isEmpty())
         inbox.propose(listOf(additional, second))
         check(inbox.undo(change))
-        check(inbox.state().pending == listOf(additional, second, first))
+        check(inbox.state().pending == listOf(additional, second.copy(text = "I like bookbinding"), first))
         check(inbox.state().kept.isEmpty())
         val replacement = checkNotNull(inbox.keepForUndo(second.id, "I like bookbinding"))
         check(inbox.commit(change, sink) && uploads.isEmpty())
@@ -60,10 +61,10 @@ object B40MemoryUndoCheck {
         val inbox = inbox()
         val change = checkNotNull(inbox.keepForUndo(first.id, "Edited"))
         check(!inbox.commit(change, KeptMemorySink { false }))
-        check(inbox.state().pending == listOf(first, second) && inbox.state().kept.isEmpty())
+        check(inbox.state().pending == listOf(first.copy(text = "Edited"), second) && inbox.state().kept.isEmpty())
         val retry = checkNotNull(inbox.keepForUndo(first.id, "Edited"))
         check(!inbox.commit(retry, KeptMemorySink { error("simulated unavailable host") }))
-        check(inbox.state().pending == listOf(first, second) && inbox.state().kept.isEmpty())
+        check(inbox.state().pending == listOf(first.copy(text = "Edited"), second) && inbox.state().kept.isEmpty())
     }
 
     private fun rejectUndoAndCategoryChanges() {
@@ -112,9 +113,18 @@ object B40MemoryUndoCheck {
         check(inbox.state().pending.size == 48)
         check(inbox.undo(removed))
         check(inbox.state().pending.toSet() == (originals + additional).toSet())
-        // A later scheduled proposal must not undo the lossless restoration either.
+        // Once Undo has resolved, the existing weekly latest-first policy applies again.
         inbox.propose(listOf(second))
-        check(inbox.state().pending.toSet() == (originals + additional).toSet())
+        check(inbox.state().pending.first() == second && inbox.state().pending.size == 48)
+    }
+
+    private fun ordinaryWeeklyRefreshKeepsTheExistingCapacityPolicy() {
+        val inbox = MemoryInbox(InMemoryFile())
+        inbox.choose(setOf(MemoryCategory.HOBBIES))
+        val originals = (0 until 48).map { first.copy(id = "legacy-inbox-$it") }
+        inbox.propose(originals)
+        inbox.propose(listOf(additional))
+        check(inbox.state().pending == listOf(additional) + originals.take(47))
     }
 
     private fun inbox(file: InMemoryFile = InMemoryFile()) = MemoryInbox(file).apply {

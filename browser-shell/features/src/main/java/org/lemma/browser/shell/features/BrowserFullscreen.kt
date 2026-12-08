@@ -55,7 +55,7 @@ internal class BrowserFullscreen(private val activity: Activity, private val pri
                 window.decorView.systemUiVisibility = legacyVisibility
             }
             rotationState.restore()?.let(::requestOrientation)
-            controls?.let { (it.parent as? FrameLayout)?.removeView(it) }
+            controls?.detach()
             controls = null
             legacyRow?.let { (row, height) -> row.layoutParams = row.layoutParams.apply { this.height = height } }
             legacyRow = null
@@ -86,7 +86,8 @@ internal class BrowserFullscreen(private val activity: Activity, private val pri
     }
 
     private fun addRotationControl(options: BrowserSurfaceOptions) {
-        val viewport = renderedPage()?.parent as? FrameLayout ?: return
+        val media = renderedPage() ?: return
+        val viewport = media.parent as? FrameLayout ?: return
         val shell = viewport.parent as? ManualTabView ?: return
         // ManualTabView's fullscreen row follows the viewport, alongside the existing exit and PiP actions.
         val row = shell.getChildAt(shell.indexOfChild(viewport) + 1) as? LinearLayout ?: return
@@ -105,7 +106,7 @@ internal class BrowserFullscreen(private val activity: Activity, private val pri
             })
         legacyRow = row to row.layoutParams.height
         row.layoutParams = row.layoutParams.apply { height = 0 }
-        viewport.addView(chrome, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        chrome.attachTo(viewport, media)
         controls = chrome
     }
 

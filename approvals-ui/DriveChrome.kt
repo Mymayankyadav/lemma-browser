@@ -505,8 +505,9 @@ class DriveChrome(
         val action = when {
             payment != null && paymentCheckoutVisible && payment.canRetry ->
                 button("Continue checkout", "Continue checkout", press = retryPayment)
-            payment != null && paymentCheckoutVisible && paymentAppOpened ->
-                button("Done, I paid", "Done, I paid. Give back to $client", primary = true, press = giveBack)
+            payment != null && paymentCheckoutVisible ->
+                button(if (paymentAppOpened) "Done, I paid" else "Give back",
+                    "Give back to $client after your payment handover", primary = true, press = giveBack)
             presentation.action == DriveBandAction.TAKE_OVER -> button("Take over", "Take over browsing", press = takeOver)
             presentation.action == DriveBandAction.GIVE_BACK -> button("Give back", "Give back to $client", press = giveBack)
             else -> null
@@ -841,8 +842,10 @@ class DriveChrome(
     private fun showApproval(approval: DriveApproval, version: Long, content: LinearLayout, screenedCrop: Bitmap? = null) {
         val target = approval.target
         if (target?.requestMethod != null && screenedCrop == null) return
-        val action = actionName(approval.kind, target)
         val address = approval.displayAddress ?: "Address hidden"
+        val action = if (usesV8Surfaces && approval.kind in setOf(StepKind.NAVIGATE, StepKind.TAB_OPEN)) {
+            if (approval.kind == StepKind.TAB_OPEN) "Open $address in a new tab?" else "Open $address?"
+        } else actionName(approval.kind, target)
         val table = if (usesV8Surfaces) detailsTable().apply { id = R.id.b40_approval_details } else content
         if (usesV8Surfaces) {
             content.addView(chip("Waiting for approval", palette.statusWarning, palette.statusWarningSubtle))

@@ -17,6 +17,7 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import org.lemma.browser.agent.DriveAudit
 import org.lemma.browser.agent.DriveAuditEvent
+import org.lemma.browser.agent.DriveApproval
 import org.lemma.browser.agent.DriveHandOff
 import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveScheduler
@@ -60,8 +61,9 @@ object B40SurfaceScreenshotFixture {
         val phone = themeContext(context, dark)
         val clock = FixtureClock()
         var stops = 0
+        var handbacks = 0
         val chrome = DriveChrome(phone, LemmaTokens.warmPaper, clock,
-            takeOver = {}, giveBack = {}, stop = { stops++ }, decide = { _, _ -> error("Unexpected step decision") },
+            takeOver = {}, giveBack = { handbacks++ }, stop = { stops++ }, decide = { _, _ -> error("Unexpected step decision") },
             crop = { CompletableFuture.completedFuture(null) }, locate = { CompletableFuture.completedFuture(null) })
         val log = DriveActivityLog(DriveAudit {})
         chrome.setDriveActivityLog(log)
@@ -118,10 +120,14 @@ object B40SurfaceScreenshotFixture {
         check(openUpi.performClick())
         check(chrome.findViewById<View>(R.id.b40_payment_sheet) == null)
         check(chrome.descendants().filterIsInstance<Button>().none { it.text.toString() == "Done, I paid" })
+        // Existing B24 owner completion also works for QR/collect and hosts without app-launch notifications.
+        check(chrome.landmark<View>(R.id.b40_drive_band).visibleButton("Give back").performClick())
+        check(handbacks == 1)
         check(!chrome.onPaymentAppOpened("unrelated.fixture.invalid"))
         check(chrome.onPaymentAppOpened(MERCHANT))
         check(chrome.landmark<View>(R.id.b40_drive_band).visibleButton("Done, I paid").isEnabled)
         verifyCompanionAndReceipt(chrome, phone, page, siteChip)
+        verifyOrdinarySiteApproval(chrome, clock)
     }
 
     private fun verifyBand(chrome: DriveChrome, actual: Bitmap, golden: Bitmap, siteChip: View, page: View) {
@@ -191,6 +197,21 @@ object B40SurfaceScreenshotFixture {
         chrome.update(DriveState(DriveMode.YOUR_TURN), "Claude", TASK, DEADLINE, PaymentPrompt(MERCHANT, AMOUNT))
         check(chrome.dismissSheet())
         check(chrome.descendants().filterIsInstance<Button>().none { it.text.toString() == "Done, I paid" })
+        check(chrome.landmark<View>(R.id.b40_drive_band).visibleButton("Give back").isEnabled)
+    }
+
+    private fun verifyOrdinarySiteApproval(chrome: DriveChrome, clock: FixtureClock) {
+        val address = "https://nursery.fixture.invalid/orchids"
+        for ((index, kind) in listOf(StepKind.NAVIGATE, StepKind.TAB_OPEN).withIndex()) {
+            val approval = DriveApproval(100L + index, kind, null, address, false, clock.now, clock.now + 60_000)
+            chrome.update(DriveState(DriveMode.WAITING_FOR_YOU, approval = approval), "Claude", TASK, DEADLINE)
+            val title = if (kind == StepKind.TAB_OPEN) "Open $address in a new tab?" else "Open $address?"
+            chrome.withScreenshot {
+                val panel = chrome.landmark<View>(R.id.b40_approval_sheet)
+                val heading = panel.visibleLabel(title).boundsIn(chrome)
+                check(heading.bottom <= chrome.landmark<View>(R.id.b40_approval_details).boundsIn(chrome).top)
+            }
+        }
     }
 
     private fun verifySheet(

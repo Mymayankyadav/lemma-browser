@@ -60,7 +60,11 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
         val incoming = memories.filter { it.category in before.categories && it.id !in resolved }
         val existing = before.pending.map(BrowsingMemory::id).toSet()
         val room = (PENDING_LIMIT - before.pending.size).coerceAtLeast(0)
-        val pending = incoming.filterNot { it.id in existing }.distinctBy(BrowsingMemory::id).take(room) + before.pending
+        val pending = if (undoable.values.any { it is MemoryChange.Kept || it is MemoryChange.Rejected }) {
+            incoming.filterNot { it.id in existing }.distinctBy(BrowsingMemory::id).take(room) + before.pending
+        } else {
+            (incoming + before.pending).distinctBy(BrowsingMemory::id).take(PENDING_LIMIT)
+        }
         if (pending != before.pending) stateFile.write(before.copy(pending = pending))
     }
 
@@ -110,7 +114,7 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
         if (undoable[id] !== change) return false
         val before = state()
         val after = when (change) {
-            is MemoryChange.Kept -> before.copy(pending = restoreDraft(before, change), kept = before.kept.filterNot { it.id == id },
+            is MemoryChange.Kept -> before.copy(pending = restoreDraft(before, change.copy(memory = change.saved)), kept = before.kept.filterNot { it.id == id },
                 uncommittedKeeps = before.uncommittedKeeps.filterNot { it.id == id })
             is MemoryChange.Rejected -> before.copy(pending = restoreDraft(before, change), dismissed = before.dismissed - id)
             is MemoryChange.Removed -> before.copy(kept = restore(before.kept, change), dismissed = before.dismissed - id)

@@ -21,6 +21,14 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
         checkNotNull(result).getOrThrow()
     }
 
+    fun testMemoryPagesLeaveTheBrowserToolbarVisible() {
+        var result: Result<Unit>? = null
+        instrumentation.runOnMainSync {
+            result = runCatching { B40MediaSurfaceFixture.verifyContentPage(instrumentation.targetContext) }
+        }
+        checkNotNull(result).getOrThrow()
+    }
+
     private fun checkTheme(theme: String, dark: Boolean) {
         val runner = instrumentation
         fun golden(surface: String): Bitmap = runner.context.assets.open("b40-goldens/$surface-$theme.png").use {

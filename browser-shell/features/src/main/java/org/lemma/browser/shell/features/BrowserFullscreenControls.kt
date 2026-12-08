@@ -7,6 +7,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageButton
@@ -25,6 +26,7 @@ internal class BrowserFullscreenControls(
     onPip: (() -> Unit)?,
     onRotate: () -> Unit,
 ) : FrameLayout(context) {
+    private var mediaLayout: Pair<View, LayoutParams>? = null
     val exit = icon(android.R.drawable.ic_menu_close_clear_cancel, R.string.browser_exit_fullscreen, onExit)
     val rotate = icon(R.drawable.browser_rotation_lock, R.string.browser_lock_rotation, onRotate).apply {
         id = R.id.browser_fullscreen_rotate_lock
@@ -77,6 +79,23 @@ internal class BrowserFullscreenControls(
         rotate.isSelected = locked
         rotate.contentDescription = context.getText(if (locked) R.string.browser_unlock_rotation else R.string.browser_lock_rotation)
         rotate.background = face(if (locked) colors.actionBg.toInt() else CONTROL)
+    }
+
+    fun attachTo(viewport: FrameLayout, media: View) {
+        check(mediaLayout == null && media.parent === viewport)
+        val previous = media.layoutParams as LayoutParams
+        mediaLayout = media to previous
+        media.layoutParams = LayoutParams(previous).apply {
+            topMargin += dp(64)
+            bottomMargin += dp(64)
+        }
+        viewport.addView(this, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    fun detach() {
+        mediaLayout?.let { (media, previous) -> media.layoutParams = previous }
+        mediaLayout = null
+        (parent as? FrameLayout)?.removeView(this)
     }
 
     private fun icon(drawable: Int, label: Int, action: () -> Unit) = ImageButton(context).apply {

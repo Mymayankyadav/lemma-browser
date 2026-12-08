@@ -2,10 +2,7 @@
 package org.lemma.browser.shell.memory
 
 import android.app.Activity
-import android.app.Dialog
 import android.content.res.ColorStateList
-import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
@@ -13,8 +10,6 @@ import android.text.InputFilter
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
-import android.view.Window
-import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -28,7 +23,10 @@ import android.widget.Toast
 import org.lemma.browser.approvals.LemmaColors
 import org.lemma.browser.core.R as CoreR
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.features.BrowserContentOverlay
 import org.lemma.browser.shell.features.BrowserUndoSnackbar
+import org.mozilla.geckoview.GeckoView
 import kotlin.math.roundToInt
 
 internal class MemoryPages(
@@ -46,13 +44,19 @@ internal class MemoryPages(
     }
 
     fun dismiss() {
-        session?.dialog?.dismiss()
+        session?.dismiss()
         session = null
     }
 
     private inner class Session(private val colors: LemmaColors) {
         private val undo = BrowserUndoSnackbar(activity)
-        private val root = FrameLayout(activity).apply { setBackgroundColor(colors.surfacePage.toInt()) }
+        private val root: BrowserContentOverlay = BrowserContentOverlay(activity,
+            onBack = { if (onInbox) dismiss() else if (!busy) showInbox() },
+            onDismiss = {
+                hideKeyboard()
+                undo.dismiss()
+                if (session === this) session = null
+            }).apply { setBackgroundColor(colors.surfacePage.toInt()) }
         private val content = stack().apply { setPadding(dp(16), dp(16), dp(16), dp(80)) }
         private val scroll = ScrollView(activity).apply {
             addView(content)
@@ -62,38 +66,31 @@ internal class MemoryPages(
         private var onInbox = true
         private var revision = 0
         private var busy = false
-        val dialog = object : Dialog(activity) {
-            @Deprecated("Retain the platform dialog Back behavior for older Android releases")
-            override fun onBackPressed() {
-                if (onInbox) super.onBackPressed() else if (!busy) showInbox()
-            }
-        }
-
         fun show() {
-            root.addView(scroll, FrameLayout.LayoutParams(MATCH, MATCH))
-            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-            dialog.setContentView(root)
-            dialog.setOnDismissListener {
-                undo.dismiss()
+            val address = activity.findViewById<View>(R.id.browser_address)
+            val shell = address?.let { generateSequence(it.parent) { parent -> parent.parent }
+                .filterIsInstance<ManualTabView>().firstOrNull() }
+            val viewport = shell?.let { tabs -> (0 until tabs.childCount).asSequence()
+                .mapNotNull { tabs.getChildAt(it) as? FrameLayout }
+                .firstOrNull { it.getChildAt(0) is GeckoView } }
+            if (viewport == null) {
+                showError()
                 if (session === this) session = null
+                return
             }
-            dialog.window?.apply {
-                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-                clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
-                    WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
-            }
-            dialog.show()
-            dialog.window?.setLayout(MATCH, MATCH)
+            root.addView(scroll, FrameLayout.LayoutParams(MATCH, MATCH))
+            root.showIn(viewport)
             showInbox()
         }
+
+        fun dismiss() = root.dismiss()
 
         private fun showInbox() {
             onInbox = true
             busy = true
             val request = ++revision
             BrowserMemoryRuntime.run(inbox::state) { result ->
-                if (session !== this || !dialog.isShowing || request != revision) return@run
+                if (session !== this || !root.isShowing || request != revision) return@run
                 busy = false
                 result.fold(::renderInbox) { showError() }
             }
@@ -250,7 +247,7 @@ internal class MemoryPages(
                     busy = true
                     BrowserMemoryRuntime.run({ inbox.choose(categories) }) { result ->
                         busy = false
-                        if (session !== this@Session || !dialog.isShowing) return@run
+                        if (session !== this@Session || !root.isShowing) return@run
                         if (result.isSuccess) showInbox() else showError()
                     }
                 }, LinearLayout.LayoutParams(0, WRAP, 1f))
@@ -275,7 +272,7 @@ internal class MemoryPages(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
                 }, LinearLayout.LayoutParams(0, WRAP, 1f))
                 if (onInbox) {
-                    addView(button(android.R.string.cancel, plain = true, action = dialog::dismiss).apply {
+                    addView(button(android.R.string.cancel, plain = true, action = ::dismiss).apply {
                         text = "×"
                         contentDescription = activity.getString(R.string.memory_close)
                         textSize = 22f
@@ -295,7 +292,7 @@ internal class MemoryPages(
             BrowserMemoryRuntime.run(apply) { result ->
                 busy = false
                 val change = result.getOrNull()
-                if (session !== this || !dialog.isShowing) {
+                if (session !== this || !root.isShowing) {
                     if (change != null) commit(change, sink)
                     return@run
                 }
@@ -307,7 +304,7 @@ internal class MemoryPages(
                 undo.show(root, colors, activity.getText(if (change is MemoryChange.Kept) R.string.memory_kept else R.string.memory_removed),
                     onUndo = {
                         BrowserMemoryRuntime.run({ inbox.undo(change) }) { undone ->
-                            if (session === this && dialog.isShowing) {
+                            if (session === this && root.isShowing) {
                                 if (!undone.getOrDefault(false)) showError()
                                 if (onInbox) showInbox()
                             }
@@ -321,13 +318,13 @@ internal class MemoryPages(
             BrowserMemoryRuntime.run({ inbox.commit(change, sink) }) { result ->
                 if (!result.getOrDefault(false) && !activity.isFinishing && !activity.isDestroyed) {
                     showError()
-                    if (session === this && dialog.isShowing && onInbox) showInbox()
+                    if (session === this && root.isShowing && onInbox) showInbox()
                 }
             }
         }
 
         private fun hideKeyboard() {
-            dialog.currentFocus?.let { activity.getSystemService(InputMethodManager::class.java)
+            root.findFocus()?.let { activity.getSystemService(InputMethodManager::class.java)
                 .hideSoftInputFromWindow(it.windowToken, 0) }
         }
 
