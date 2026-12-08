@@ -1,0 +1,118 @@
+java.lang.IllegalStateException: Gecko did not send onContextMenu for svg-image; recent native touches=[[Delivery(marked=false, action=0, downTime=122825, touchscreen=true, pointerCount=1, local=PointF(198.26074, 83.478516), screen=PointF(198.26074, 197.47852)), Delivery(marked=false, action=1, downTime=122825, touchscreen=true, pointerCount=1, local=PointF(198.26074, 83.478516), screen=PointF(198.26074, 197.47852))], [Delivery(marked=false, action=0, downTime=128703, touchscreen=true, pointerCount=1, local=PointF(198.26074, 83.478516), screen=PointF(198.26074, 197.47852)), Delivery(marked=false, action=1, downTime=128703, touchscreen=true, pointerCount=1, local=PointF(198.26074, 83.478516), screen=PointF(198.26074, 197.47852))], [Delivery(marked=false, action=0, downTime=131235, touchscreen=true, pointerCount=1, local=PointF(198.26074, 83.478516), screen=PointF(198.26074, 197.47852)), Delivery(marked=false, action=1, downTime=131235, touchscreen=true, pointerCount=1, local=PointF(198.26074, 83.478516), screen=PointF(198.26074, 197.47852))]]; before=window=false, view=true, title=Fixture context svg-image 19, bounds=Rect(0, 114 - 1080, 1365), claimed=MenuEngineTarget(port=org.mozilla.geckoview.WebExtension$Port@f48c0, revision=18, observedAt=129234, token={8008650b-2456-40f9-9a87-c684e152e908}, type=image, source=http://127.0.0.1:33677/b30-swatch.svg, link=, linkText=, elementId={8c30b288-ebb1-4b09-9444-a321fa59493d}, screenX=76, screenY=76, sourceKind=UNKNOWN, position=null, playing=false, seekable=false, loop=false, live=true), candidates={org.mozilla.geckoview.WebExtension$Port@f48c0=MenuEngineTarget(port=org.mozilla.geckoview.WebExtension$Port@f48c0, revision=18, observedAt=129234, token={8008650b-2456-40f9-9a87-c684e152e908}, type=image, source=http://127.0.0.1:33677/b30-swatch.svg, link=, linkText=, elementId={8c30b288-ebb1-4b09-9444-a321fa59493d}, screenX=76, screenY=76, sourceKind=UNKNOWN, position=null, playing=false, seekable=false, loop=false, live=true)}; after=window=true, view=true, title=Fixture context svg-image 19, bounds=Rect(0, 114 - 1080, 1365), claimed=MenuEngineTarget(port=org.mozilla.geckoview.WebExtension$Port@f48c0, revision=18, observedAt=129234, token={8008650b-2456-40f9-9a87-c684e152e908}, type=image, source=http://127.0.0.1:33677/b30-swatch.svg, link=, linkText=, elementId={8c30b288-ebb1-4b09-9444-a321fa59493d}, screenX=76, screenY=76, sourceKind=UNKNOWN, position=null, playing=false, seekable=false, loop=false, live=true), candidates={org.mozilla.geckoview.WebExtension$Port@f48c0=MenuEngineTarget(port=org.mozilla.geckoview.WebExtension$Port@f48c0, revision=18, observedAt=129234, token={8008650b-2456-40f9-9a87-c684e152e908}, type=image, source=http://127.0.0.1:33677/b30-swatch.svg, link=, linkText=, elementId={8c30b288-ebb1-4b09-9444-a321fa59493d}, screenX=76, screenY=76, sourceKind=UNKNOWN, position=null, playing=false, seekable=false, loop=false, live=true)};
+I/GeckoRuntime( 2274): Adding debug configuration from: /data/user/0/org.lemma.browser.sample/no_backup/browser-prefs-1874116353624793134.yaml
+I/Web Content( 2323): B30_INPUT {"epoch":"19","type":"focus","time":112,"trusted":true,"defaultPrevented":false,"target":null,"point":null,"hit":null,"image":[16,12,192,96],"focused":true,"viewport":[0,0,1]}
+I/Gecko   ( 2354): [GPU 2354: WRSceneBuilder#3]: D/apz.controller 7afdff904c00(subframe scrollId=0): running CancelAnimation(0x0) in state NOTHING
+I/Gecko   ( 2354): [GPU 2354: WRSceneBuilder#3]: D/apz.controller 7afdff904c00(subframe scrollId=0): changing from state NOTHING to NOTHING
+I/Gecko   ( 2354): [GPU 2354: WRSceneBuilder#3]: D/apz.controller 7afdff904c00 first-paint at scroll position (0,0)
+I/Gecko   ( 2354): [GPU 2354: WRSceneBuilder#3]: D/apz.controller 7afdff904c00 processing scroll update { gen=40, type=Absolute, mode=Instant, origin=None, dst=(0,0), src=(0,0), delta=(0,0), triggered by script=0 }
+I/Gecko   ( 2354): [GPU 2354: WRSceneBuilder#3]: D/apz.controller 7afdff904c00 updating scroll offset from (0,0) to (0,0)
+I/Gecko   ( 2354): [GPU 2354: WRSceneBuilder#3]: D/apz.controller 7afdff904c00(root scrollId=13): running CancelAnimation(0x0) in state NOTHING
+I/Gecko   ( 2354): [GPU 2354: WRSceneBuilder#3]: D/apz.controller 7afdff904c00(root scrollId=13): changing from state NOTHING to NOTHING
+I/Gecko   ( 2354): [GPU 2354: WRSceneBuilder#3]: D/apz.controller 7afdff904c00 updating visual scroll offset from (0,0) to (0,0) (updateType 0)
+I/Gecko   ( 2354): [GPU 2354: WRSceneBuilder#3]: D/apz.controller 7afdff904c00 updating zoom constraints to 1 0 0.652174 26.086958
+I/Gecko   ( 2354): [GPU 2354: WRSceneBuilder#3]: D/apz.controller 7afe82988500(root scrollId=12): running CancelAnimation(0x2) in state TOUCHING
+I/Gecko   ( 2354): [GPU 2354: WRSceneBuilder#3]: D/apz.controller 7afe82988500(root scrollId=12): changing from state TOUCHING to NOTHING
+I/Gecko   ( 2354): [GPU 2354: WRSceneBuilder#3]: D/apz.controller 7afe82988500 scroll snapping near (0,0)
+I/Gecko   ( 2354): [GPU 2354: WRRenderBackend#3]: D/apz.controller 7afe80365e00 is currently checkerboarding (painted (x=-0.0166667, y=-0.0166667, w=196.3, h=98.1667) visible (x=0, y=0, w=414, h=479.55)):{ [cb=(x=0, y=0, w=1080, h=1251)] [sr=(x=0, y=0, w=414, h=479.55)] [s=(0,0)] [dp=(x=0, y=0, w=49.0667, h=49.0667)] [rcs=(414 x 479.55)] [v=(x=0, y=0, w=414, h=479.55)] [z=(ld=2.609 r=1.000 cr=1 z=2.6087 t=1 )] [u=(0 0)] scrollId=6 }
+I/Gecko   ( 2354): [GPU 2354: WRRenderBackend#3]: D/apz.controller 7afe80365e00 is currently checkerboarding (painted (x=-0.0166667, y=-0.0166667, w=196.3, h=98.1667) visible (x=0, y=0, w=414, h=479.55)):{ [cb=(x=0, y=0, w=1080, h=1251)] [sr=(x=0, y=0, w=414, h=479.55)] [s=(0,0)] [dp=(x=0, y=0, w=49.0667, h=49.0667)] [rcs=(414 x 479.55)] [v=(x=0, y=0, w=414, h=479.55)] [z=(ld=2.609 r=1.000 cr=1 z=2.6087 t=1 )] [u=(0 0)] scrollId=6 }
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afe80365e00 flushing repaint for new input block
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afdff904c00 flushing repaint for new input block
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue started new touch block 7afdff9074c0 id 47 for target 7afdff904c00
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afdff904c00(root scrollId=13): running CancelAnimation(0x3) in state NOTHING
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afdff904c00(root scrollId=13): changing from state NOTHING to NOTHING
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afdff904c00 scroll snapping near (0,0)
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afe80365e00(subframe scrollId=6): running CancelAnimation(0x3) in state NOTHING
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afe80365e00(subframe scrollId=6): changing from state NOTHING to NOTHING
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afe80365e00 scroll snapping near (0,0)
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue not waiting for content response on block 7afdff9074c0
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue processing input from block 7afdff9074c0; preventDefault 0 shouldDropEvents 0 target 7afdff904c00
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afe82988500(root scrollId=12): running CancelAnimation(0x2) in state NOTHING
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afe82988500(root scrollId=12): changing from state NOTHING to NOTHING
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afe82988500 scroll snapping near (0,0)
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.gesture Receiving event type 0 with 1 touches in state GESTURE_NONE
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.gesture State change from GESTURE_NONE to GESTURE_FIRST_SINGLE_TOUCH_DOWN
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afdff904c00(root scrollId=13): got a touch-start in state NOTHING
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afdff904c00(root scrollId=13): changing from state NOTHING to TOUCHING
+I/Gecko   ( 2323): [Child 2323: Main Thread]: D/apz.eventstate ProcessAPZStateChange: can-be-pan-or-zoom=0
+I/Web Content( 2323): B30_INPUT {"epoch":"19","type":"pointerdown","time":221,"trusted":true,"defaultPrevented":false,"pointerType":"touch","target":"img","point":[75.9000015258789,31.816667556762695],"hit":"img","image":[16,12,192,96],"focused":true,"viewport":[0,0,1]}
+I/Web Content( 2323): B30_INPUT {"epoch":"19","type":"touchstart","time":221,"trusted":true,"defaultPrevented":false,"target":"img","point":[76,32],"hit":"img","image":[16,12,192,96],"focused":true,"viewport":[0,0,1]}
+I/Gecko   ( 2323): [Child 2323: Main Thread]: D/apz.eventstate Handling event type 214 isPrevented=0
+I/Gecko   ( 2323): [Child 2323: Main Thread]: D/apz.eventstate Event not prevented; pending response for 47 { l=0x10000000c, p=20, v=13 }
+I/Gecko   ( 2323): [Child 2323: Main Thread]: D/apz.eventstate Pointercancel if 0 1 0 1
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue got allowed touch behaviours; block=47
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue got a target apzc; block=47 guid={ l=0x10000000c, p=20, v=13 }
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.gesture Running max-tap timeout task in state GESTURE_FIRST_SINGLE_TOUCH_DOWN
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.gesture State change from GESTURE_FIRST_SINGLE_TOUCH_DOWN to GESTURE_FIRST_SINGLE_TOUCH_MAX_TAP_DOWN
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.gesture Running long-tap timeout task in state GESTURE_FIRST_SINGLE_TOUCH_MAX_TAP_DOWN
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.gesture State change from GESTURE_FIRST_SINGLE_TOUCH_MAX_TAP_DOWN to GESTURE_LONG_TOUCH_DOWN
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afdff904c00(root scrollId=13): got a long-press in state TOUCHING
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue injecting new touch block 7afe829b6dc0 with id 48 and target 7afdff904c00
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue scheduling main thread timeout for target 7afdff904c00
+I/Gecko   ( 2323): [Child 2323: Main Thread]: D/apz.eventstate Handling long tap at (75.9,31.8167) block id 48
+I/Gecko   ( 2323): [Child 2323: Main Thread]: D/apz.eventstate Sending response 0 for pending guid: { l=0x10000000c, p=20, v=13 } block id: 47 due to long tap
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue got a content response; block=47 preventDefault=0
+I/Web Content( 2323): B30_INPUT {"epoch":"19","type":"contextmenu","time":747,"trusted":true,"defaultPrevented":false,"pointerType":"touch","target":"img","point":[76,32],"hit":"img","image":[16,12,192,96],"focused":true,"viewport":[0,0,1]}
+D/GeckoViewContentDelegateChild[C]( 2323): handleEvent: contextmenu
+I/Gecko   ( 2323): [Child 2323: Main Thread]: D/apz.eventstate Contextmenu event handled-by-chrome
+I/Web Content( 2323): B30_INPUT {"epoch":"19","type":"pointercancel","time":751,"trusted":true,"defaultPrevented":false,"pointerType":"touch","target":"img","point":[75.9000015258789,31.816667556762695],"hit":"img","image":[16,12,192,96],"focused":true,"viewport":[0,0,1]}
+I/Web Content( 2323): B30_INPUT {"epoch":"19","type":"touchcancel","time":751,"trusted":true,"defaultPrevented":false,"target":"img","point":[76,32],"hit":"img","image":[16,12,192,96],"focused":true,"viewport":[0,0,1]}
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue got a content response; block=48 preventDefault=1
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue discarding a touch block 7afe829b6dc0 id 48
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue switching back to the original touch block 7afdff9074c0 id 47
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue received new touch event (type=2) in block 7afdff9074c0
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue processing input from block 7afdff9074c0; preventDefault 1 shouldDropEvents 1 target 7afdff904c00
+I/Gecko   ( 2323): [Child 2323: Main Thread]: D/apz.eventstate Handling event type 216 isPrevented=0
+I/Gecko   ( 2323): [Child 2323: Main Thread]: D/apz.eventstate Pointercancel if 1 1 0 1
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue got a content response; block=47 preventDefault=0
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue got a main thread timeout; block=48
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afe80365e00 flushing repaint for new input block
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afdff904c00 flushing repaint for new input block
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue started new touch block 7afe829b6dc0 id 49 for target 7afdff904c00
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afdff904c00(root scrollId=13): running CancelAnimation(0x3) in state TOUCHING
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afdff904c00(root scrollId=13): changing from state TOUCHING to NOTHING
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afdff904c00 scroll snapping near (0,0)
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afe80365e00(subframe scrollId=6): running CancelAnimation(0x3) in state NOTHING
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afe80365e00(subframe scrollId=6): changing from state NOTHING to NOTHING
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afe80365e00 scroll snapping near (0,0)
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue not waiting for content response on block 7afe829b6dc0
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue processing input from block 7afe829b6dc0; preventDefault 0 shouldDropEvents 0 target 7afdff904c00
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.gesture Receiving event type 0 with 1 touches in state GESTURE_LONG_TOUCH_DOWN
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.gesture State change from GESTURE_LONG_TOUCH_DOWN to GESTURE_NONE
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afdff904c00(root scrollId=13): got a touch-start in state NOTHING
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afdff904c00(root scrollId=13): changing from state NOTHING to TOUCHING
+I/Gecko   ( 2323): [Child 2323: Main Thread]: D/apz.eventstate ProcessAPZStateChange: can-be-pan-or-zoom=0
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue got allowed touch behaviours; block=49
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue got a target apzc; block=49 guid={ l=0x10000000c, p=20, v=13 }
+I/Web Content( 2323): B30_INPUT {"epoch":"19","type":"pointerdown","time":2802,"trusted":true,"defaultPrevented":false,"pointerType":"touch","target":"img","point":[75.9000015258789,31.816667556762695],"hit":"img","image":[16,12,192,96],"focused":true,"viewport":[0,0,1]}
+I/Web Content( 2323): B30_INPUT {"epoch":"19","type":"touchstart","time":2802,"trusted":true,"defaultPrevented":false,"target":"img","point":[76,32],"hit":"img","image":[16,12,192,96],"focused":true,"viewport":[0,0,1]}
+I/Gecko   ( 2323): [Child 2323: Main Thread]: D/apz.eventstate Handling event type 214 isPrevented=0
+I/Gecko   ( 2323): [Child 2323: Main Thread]: D/apz.eventstate Event not prevented; pending response for 49 { l=0x10000000c, p=20, v=13 }
+I/Gecko   ( 2323): [Child 2323: Main Thread]: D/apz.eventstate Pointercancel if 0 1 0 1
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue received new touch event (type=2) in block 7afe829b6dc0
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue processing input from block 7afe829b6dc0; preventDefault 0 shouldDropEvents 0 target 7afdff904c00
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.gesture Receiving event type 2 with 1 touches in state GESTURE_NONE
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afdff904c00(root scrollId=13): got a touch-end in state TOUCHING
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afdff904c00 still has 0 touch points active
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afdff904c00 scroll snapping near (0,0)
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afe80365e00 scroll snapping near (0,0)
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.controller 7afdff904c00(root scrollId=13): changing from state TOUCHING to NOTHING
+I/Web Content( 2323): B30_INPUT {"epoch":"19","type":"pointerup","time":3633,"trusted":true,"defaultPrevented":false,"pointerType":"touch","target":"img","point":[75.9000015258789,31.816667556762695],"hit":"img","image":[16,12,192,96],"focused":true,"viewport":[0,0,1]}
+I/Web Content( 2323): B30_INPUT {"epoch":"19","type":"touchend","time":3633,"trusted":true,"defaultPrevented":false,"target":"img","point":[76,32],"hit":"img","image":[16,12,192,96],"focused":true,"viewport":[0,0,1]}
+I/Gecko   ( 2323): [Child 2323: Main Thread]: D/apz.eventstate Handling event type 216 isPrevented=0
+I/Gecko   ( 2323): [Child 2323: Main Thread]: D/apz.eventstate Pointercancel if 1 1 0 1
+I/Gecko   ( 2354): [GPU 2354: Main Thread]: D/apz.inputqueue got a content response; block=49 preventDefault=0
+at org.lemma.browser.sample.B30MenuFixture$Run.openContext(B30MenuFixture.kt:522)
+at org.lemma.browser.sample.B30MenuFixture.checkRepeatedImageContext(B30MenuFixture.kt:221)
+at org.lemma.browser.sample.B30MenuFixture.contextMenus(B30MenuFixture.kt:204)
+at org.lemma.browser.sample.FixtureTest.lambda$testB30GeckoContextMenusAndOwnerActions$2(FixtureTest.java:231)
+at org.lemma.browser.sample.FixtureTest.$r8$lambda$97rNOQzqw_yifuhl22o26TeMDh0(Unknown Source:0)
+at org.lemma.browser.sample.FixtureTest$$ExternalSyntheticLambda69.run(D8$$SyntheticClass:0)
+at org.lemma.browser.sample.FixtureTest.withFreshPersonalTabs(FixtureTest.java:782)
+at org.lemma.browser.sample.FixtureTest.testB30GeckoContextMenusAndOwnerActions(FixtureTest.java:230)
+at android.test.InstrumentationTestCase.runMethod(InstrumentationTestCase.java:220)
+at android.test.InstrumentationTestCase.runTest(InstrumentationTestCase.java:205)
+at android.test.ActivityInstrumentationTestCase2.runTest(ActivityInstrumentationTestCase2.java:192)
+at android.test.AndroidTestRunner.runTest(AndroidTestRunner.java:195)
+at android.test.AndroidTestRunner.runTest(AndroidTestRunner.java:181)
+at android.test.InstrumentationTestRunner.onStart(InstrumentationTestRunner.java:563)
+at android.app.Instrumentation$InstrumentationThread.run(Instrumentation.java:2594)
