@@ -110,7 +110,8 @@ object B30MenuFixture {
                 run.click("Download image", ShellR.id.browser_menu_sheet)
                 run.downloadPrompt("$format image")
                 run.click("CANCEL")
-                run.openContext(format, ContextElement.TYPE_IMAGE, navigate = false)
+                // Download cancellation and copying are separate assertions on a freshly painted document.
+                run.openContext(format, ContextElement.TYPE_IMAGE)
                 run.click("Copy image", ShellR.id.browser_menu_sheet)
                 run.expectClipboardImage()
             }
@@ -340,6 +341,7 @@ object B30MenuFixture {
         val mediaActions = LinkedBlockingQueue<MenuAskRequest>()
         private val selections = LinkedBlockingQueue<String>()
         private var detachSelectionObserver: (() -> Unit)? = null
+        private var lastGesture: List<B3TouchFixture.Delivery> = emptyList()
         val tray = instrumentation.onUi {
             activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
         }
@@ -398,7 +400,10 @@ object B30MenuFixture {
             }
             try {
                 longPressPage()
-                val element = observed.poll(15, TimeUnit.SECONDS) ?: error("Gecko did not send onContextMenu for $target")
+                val element = observed.poll(15, TimeUnit.SECONDS) ?: error(
+                    "Gecko did not send onContextMenu for $target; native touch=$lastGesture; " +
+                        instrumentation.onUi { "window=${activity.hasWindowFocus()}, view=${gecko().hasFocus()}, title=${activity.title}" },
+                )
                 check(element.type == type) { "Gecko context type for $target was ${element.type}, expected $type" }
                 nativePanel(ShellR.id.browser_menu_sheet)
                 return element
@@ -474,11 +479,16 @@ object B30MenuFixture {
                 }
             }
             val down = SystemClock.uptimeMillis()
-            touch(down, MotionEvent.ACTION_DOWN, point[0], point[1])
+            val observer = instrumentation.onUi { B3TouchFixture(gecko()) }
             try {
-                SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 350)
+                touch(down, MotionEvent.ACTION_DOWN, point[0], point[1])
+                try { SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 350) }
+                finally { touch(down, MotionEvent.ACTION_UP, point[0], point[1]) }
             } finally {
-                touch(down, MotionEvent.ACTION_UP, point[0], point[1])
+                instrumentation.onUi {
+                    lastGesture = observer.since(0)
+                    observer.close()
+                }
             }
         }
 
