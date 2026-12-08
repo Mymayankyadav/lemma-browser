@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="b40_drive_band" />
+    <item type="id" name="b40_approval_sheet" />
+    <item type="id" name="b40_approval_details" />
+    <item type="id" name="b40_approve_action" />
+    <item type="id" name="b40_approval_countdown" />
+    <item type="id" name="b40_payment_sheet" />
+    <item type="id" name="b40_payment_details" />
+    <item type="id" name="b40_open_upi" />
+</resources>

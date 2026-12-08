@@ -38,6 +38,10 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (BrowserPictureInPicture.handlePlaybackCommand(intent)) {
+            if (instance !== this) stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
         instance = this
         refresh()
         when (intent?.action) {
@@ -178,20 +182,25 @@ internal class BrowserMedia(private val context: Context) : MediaSession.Delegat
     private var active: MediaSession? = null
     private var title = ""
     private var playing = false
+    var onPipPlaybackChanged: (() -> Unit)? = null
+    val pipPlayback: PipPlayback<MediaSession>? get() = active?.let { PipPlayback(it, playing) }
 
     override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
         active = mediaSession
+        onPipPlaybackChanged?.invoke()
     }
 
     override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
         active = mediaSession
         playing = true
         MediaPlaybackService.publish(context, Playback(mediaSession, title, true))
+        onPipPlaybackChanged?.invoke()
     }
 
     override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
         playing = false
         MediaPlaybackService.update(Playback(mediaSession, title, false))
+        onPipPlaybackChanged?.invoke()
     }
 
     override fun onMetadata(session: GeckoSession, mediaSession: MediaSession, meta: MediaSession.Metadata) {
@@ -208,5 +217,6 @@ internal class BrowserMedia(private val context: Context) : MediaSession.Delegat
         active = null
         title = ""
         playing = false
+        onPipPlaybackChanged?.invoke()
     }
 }

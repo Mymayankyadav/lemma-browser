@@ -77,8 +77,12 @@ class MemorySignalJob : JobService() {
 internal object BrowserMemoryRuntime {
     private val disk = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
+    private var sharedInbox: MemoryInbox? = null
 
-    fun inbox(context: Context): MemoryInbox = MemoryInbox(MemoryInboxFile(context.applicationContext))
+    @Synchronized
+    fun inbox(context: Context): MemoryInbox = sharedInbox ?: MemoryInbox(MemoryInboxFile(context.applicationContext)).also {
+        sharedInbox = it
+    }
 
     fun <T> run(operation: () -> T, complete: (Result<T>) -> Unit) {
         disk.execute {

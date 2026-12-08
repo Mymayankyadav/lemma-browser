@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.core
+
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Rect
+import android.os.Build
+import android.view.ContextThemeWrapper
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.TextView
+import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DriveScheduler
+import org.lemma.browser.agent.DriveState
+import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.StepRunner
+import org.lemma.browser.agent.approval.ApprovalAuthority
+import org.lemma.browser.agent.approval.ApprovalDetails
+import org.lemma.browser.agent.approval.ApprovalSummary
+import org.lemma.browser.agent.approval.PasskeyPrompt
+import org.lemma.browser.agent.payment.PaymentPrompt
+import org.lemma.browser.approvals.BrowserSurfaceOptions
+import org.lemma.browser.approvals.BrowserSurfaceTheme
+import org.lemma.browser.approvals.DriveChrome
+import org.lemma.browser.approvals.LemmaTokens
+import org.lemma.browser.rules.Origin
+import org.lemma.browser.rules.Preset
+import org.lemma.browser.rules.RuleDefaults
+import org.lemma.browser.rules.RuleEngine
+import org.lemma.browser.rules.RuleRequest
+import java.util.Locale
+import java.util.concurrent.CompletableFuture
+import kotlin.math.abs
+
+/** Device-only capture of the production Android surfaces with a controlled viewport and clock. */
+object B40SurfaceScreenshotFixture {
+    private const val WIDTH = 390
+    private const val HEIGHT = 844
+    private const val TOOLBAR_HEIGHT = 110
+    private const val MERCHANT = "transaction.fixture.invalid"
+    private const val PAYEE = "Fieldwork Nursery"
+    private const val AMOUNT = "₹1,370"
+    private const val TASK = "Find a moth orchid"
+    private const val DEADLINE = 720_000L
+
+    fun verify(context: Context, dark: Boolean, band: Bitmap, approval: Bitmap, payment: Bitmap) {
+        val phone = themeContext(context, dark)
+        val clock = FixtureClock()
+        var stops = 0
+        val chrome = DriveChrome(phone, LemmaTokens.warmPaper, clock,
+            takeOver = {}, giveBack = {}, stop = { stops++ }, decide = { _, _ -> error("Unexpected step decision") },
+            crop = { CompletableFuture.completedFuture(null) }, locate = { CompletableFuture.completedFuture(null) })
+        chrome.setBrowserSurfaceOptions(BrowserSurfaceOptions(true, BrowserSurfaceTheme.SYSTEM))
+        val siteChip = TextView(phone).apply {
+            text = MERCHANT
+            gravity = Gravity.CENTER
+            minHeight = TOOLBAR_HEIGHT
+        }
+        chrome.setBrowserView(View(phone))
+        chrome.setToolbar(siteChip)
+
+        chrome.update(DriveState(DriveMode.DRIVING), "Claude", TASK, DEADLINE)
+        chrome.withScreenshot { verifyBand(chrome, it, band, siteChip) }
+        chrome.landmark<View>(R.id.b40_drive_band).visibleButton("Stop").performClick()
+        check(stops == 1) { "The Drive band's Stop must dispatch on one tap" }
+
+        val prompt = approvalPrompt(clock)
+        chrome.update(DriveState(DriveMode.WAITING_FOR_YOU, passkeyApproval = prompt), "Claude", TASK, DEADLINE)
+        chrome.withScreenshot { actual ->
+            val panel = chrome.landmark<View>(R.id.b40_approval_sheet)
+            val details = chrome.landmark<View>(R.id.b40_approval_details)
+            val action = chrome.landmark<Button>(R.id.b40_approve_action)
+            val headline = panel.visibleLabel("Place order · $AMOUNT · Moth orchid · $MERCHANT")
+            val countdown = chrome.landmark<TextView>(R.id.b40_approval_countdown)
+            check(countdown.text.toString() == "Expires in 1:00" && countdown.boundsIn(chrome).height() > 0)
+            check(action.isEnabled && action.text.toString() == "Approve with fingerprint")
+            check(panel.visibleLabel("Approve only this step").boundsIn(chrome).top >= details.boundsIn(chrome).bottom)
+            check(details.visibleLabel("Moth orchid").boundsIn(chrome).height() > 0)
+            verifySheet(chrome, actual, approval, siteChip, panel, details, action, headline, APPROVAL)
+        }
+
+        chrome.setPaymentPayee(MERCHANT, PAYEE)
+        chrome.update(DriveState(DriveMode.YOUR_TURN), "Claude", TASK, DEADLINE, PaymentPrompt(MERCHANT, AMOUNT))
+        val openUpi = chrome.landmark<Button>(R.id.b40_open_upi)
+        chrome.withScreenshot { actual ->
+            val panel = chrome.landmark<View>(R.id.b40_payment_sheet)
+            val details = chrome.landmark<View>(R.id.b40_payment_details)
+            val headline = panel.visibleLabel("Pay $AMOUNT")
+            val notice = panel.visibleLabel("Claude can't pay. Pay in your UPI app; Claude waits.")
+            check(notice.boundsIn(chrome).top >= headline.boundsIn(chrome).bottom)
+            check(details.visibleLabel(PAYEE).boundsIn(chrome).height() > 0)
+            check(openUpi.isEnabled && openUpi.text.toString() == "Open UPI app")
+            check(chrome.descendants().filterIsInstance<Button>().none { it.text.toString() == "Done, I paid" })
+            verifySheet(chrome, actual, payment, siteChip, panel, details, openUpi, headline, PAYMENT)
+        }
+        check(openUpi.performClick())
+        check(chrome.findViewById<View>(R.id.b40_payment_sheet) == null)
+        check(chrome.landmark<View>(R.id.b40_drive_band).visibleButton("Done, I paid").isEnabled)
+    }
+
+    private fun verifyBand(chrome: DriveChrome, actual: Bitmap, golden: Bitmap, siteChip: View) {
+        val band = chrome.landmark<View>(R.id.b40_drive_band)
+        val bounds = band.boundsIn(chrome)
+        val takeover = band.visibleButton("Take over").boundsIn(chrome)
+        val stop = band.visibleButton("Stop").boundsIn(chrome)
+        val title = band.visibleLabel("Claude is driving").boundsIn(chrome)
+        val task = band.visibleLabel("$TASK · 12 min").boundsIn(chrome)
+        check(bounds.width() == WIDTH && bounds.height() == 56)
+        check(bounds.bottom <= siteChip.boundsIn(chrome).top)
+        check(title.left >= 40 && title.right <= takeover.left && task.top >= title.bottom)
+        check(takeover.width() >= 48 && takeover.height() >= 48 && stop.width() >= 48 && stop.height() >= 48)
+        check(takeover.top == stop.top && takeover.right <= stop.left && bounds.contains(takeover) && bounds.contains(stop))
+
+        val baseline = Region(golden, Rect(0, 0, WIDTH, 64))
+        val capture = Region(actual, bounds)
+        compareFill("Drive band", baseline, capture, golden.getPixel(4, 32), change = .12)
+        val dividerColor = golden.getPixel(4, 63)
+        check(capture.rowCoverage(capture.height - 1, dividerColor) >= .95) { "Drive band bottom divider differs from golden" }
+        compareRounded("Take over", Region(golden, Rect(210, 8, 318, 56)), Region(actual, takeover),
+            golden.getPixel(220, 25), 12, change = .16)
+
+        // The v9 eye uses status-info instead of the v8 icon's rose. Its badge stays in the left 48 px.
+        val badge = Region(actual, Rect(bounds.left, bounds.top, bounds.left + 48, bounds.bottom - 1))
+        val tone = if (capture.colorAt(0, 0) == 0xFFFFFFFF.toInt()) 0xFF2F6DB5.toInt() else 0xFF8DB8EA.toInt()
+        check(badge.coverage(tone, tolerance = 13) > .004) { "The Drive eye lost its status-info ink" }
+    }
+
+    private fun verifySheet(
+        chrome: DriveChrome, actual: Bitmap, golden: Bitmap, siteChip: View, panel: View, details: View,
+        action: View, headline: View, reference: SheetReference,
+    ) {
+        val bounds = panel.boundsIn(chrome)
+        val table = details.boundsIn(chrome)
+        val button = action.boundsIn(chrome)
+        val heading = headline.boundsIn(chrome)
+        check(bounds.left == 16 && bounds.right == WIDTH - 16 && bounds.bottom == siteChip.boundsIn(chrome).top - 12)
+        check(bounds.height() in 310..650 && heading.top in (bounds.top + 50)..(table.top - 1))
+        check(table.left in (bounds.left + 16)..(bounds.left + 18) && table.right in (bounds.right - 18)..(bounds.right - 16))
+        check(table.height() >= 45 && table.top >= heading.bottom && button.top > table.bottom)
+        check(bounds.contains(table) && bounds.contains(button) && button.width() >= 48 && button.height() >= 48)
+
+        compareRounded("${reference.name} sheet", Region(golden, reference.panel), Region(actual, bounds),
+            golden.getPixel(63, reference.panel.top + 10), 16, change = .20)
+        compareRounded("${reference.name} details", Region(golden, reference.table), Region(actual, table),
+            golden.getPixel(39, reference.table.top + 24), 12, change = .12)
+        compareRounded("${reference.name} primary action", Region(golden, reference.action), Region(actual, button),
+            golden.getPixel(reference.action.left + 8, reference.action.top + 12), 12, change = .16)
+        val border = golden.getPixel(reference.panel.left, reference.panel.centerY())
+        val panelCapture = Region(actual, bounds)
+        val detailCapture = Region(actual, table)
+        for (side in listOf(0, 1)) {
+            check(panelCapture.railCoverage(side, 16, border) >= .9) { "${reference.name} sheet border differs from golden" }
+            check(detailCapture.railCoverage(side, 12, border) >= .85) { "${reference.name} details border differs from golden" }
+        }
+    }
+
+    private fun approvalPrompt(clock: FixtureClock): PasskeyPrompt {
+        val defaults = RuleDefaults.bundled()
+        val origin = checkNotNull(Origin.parse("https://$MERCHANT"))
+        val details = ApprovalDetails.Order(listOf("Moth orchid"), AMOUNT, "UPI", "Fixture delivery")
+        val summary = ApprovalSummary("fixture-session", "fixture-order", "fixture-tab", origin,
+            ElementRef("123-456-789:1", "e1"), details)
+        val decision = RuleEngine(defaults, passkeyEnabled = true).evaluateStep(
+            RuleRequest("fixture-owner", "fixture-phone", summary.sessionId, defaults.revision, origin,
+                details.action, Preset.STANDARD), summary.bytes())
+        val authority = ApprovalAuthority({ error("A screenshot cannot start signing") }, { null })
+        return checkNotNull(PasskeyPrompt.open(summary, decision.passkey, authority, clock)).also {
+            check(it.markPresented())
+            clock.now = StepRunner.APPROVAL_TIMEOUT_MS - 60_000L
+        }
+    }
+
+    private fun themeContext(context: Context, dark: Boolean): Context {
+        val configuration = Configuration(context.resources.configuration).apply {
+            densityDpi = 160
+            fontScale = 1f
+            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                (if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO)
+            setLocale(Locale.US)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) fontWeightAdjustment = 0
+        }
+        return ContextThemeWrapper(context.createConfigurationContext(configuration), android.R.style.Theme_Material_Light_NoActionBar)
+    }
+
+    private fun DriveChrome.withScreenshot(verify: (Bitmap) -> Unit) {
+        val widthSpec = View.MeasureSpec.makeMeasureSpec(WIDTH, View.MeasureSpec.EXACTLY)
+        val heightSpec = View.MeasureSpec.makeMeasureSpec(HEIGHT, View.MeasureSpec.EXACTLY)
+        // First layout determines the toolbar height used to position the independently drawn sheet.
+        repeat(2) {
+            measure(widthSpec, heightSpec)
+            layout(0, 0, WIDTH, HEIGHT)
+        }
+        val bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
+        try {
+            draw(Canvas(bitmap))
+            verify(bitmap)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun View.boundsIn(root: ViewGroup) = Rect(0, 0, width, height).also {
+        check(width > 0 && height > 0 && visibility == View.VISIBLE) { "Invisible or empty view in screenshot: $this" }
+        root.offsetDescendantRectToMyCoords(this, it)
+    }
+
+    private inline fun <reified T : View> DriveChrome.landmark(id: Int): T = checkNotNull(findViewById<T>(id)) {
+        "Missing screenshot view ${resources.getResourceEntryName(id)}"
+    }
+
+    private fun View.descendants(): Sequence<View> = sequence {
+        yield(this@descendants)
+        val group = this@descendants as? ViewGroup ?: return@sequence
+        for (index in 0 until group.childCount) yieldAll(group.getChildAt(index).descendants())
+    }
+
+    private fun View.visibleButton(text: String): Button = descendants().filterIsInstance<Button>()
+        .first { it.visibility == View.VISIBLE && it.text.toString() == text }
+
+    private fun View.visibleLabel(text: String): TextView = descendants().filterIsInstance<TextView>()
+        .first { it.visibility == View.VISIBLE && it.text.toString() == text }
+
+    private fun compareFill(name: String, golden: Region, actual: Region, filmColor: Int, change: Double) {
+        val expected = golden.coverage(filmColor)
+        val captured = actual.coverage(filmColor)
+        check(expected > .50 && abs(expected - captured) <= change) {
+            "$name fill coverage differs from golden: captured $captured, expected $expected ±$change"
+        }
+    }
+
+    private fun compareRounded(name: String, golden: Region, actual: Region, color: Int, radius: Int, change: Double) {
+        compareFill(name, golden, actual, color, change)
+        // Compare all four rounded silhouettes at the reference's original dp scale. The 1–2 px
+        // edge raster and glyphs differ between the v8 web renders and native Android.
+        for (corner in 0..3) {
+            check(abs(golden.cornerTipFill(corner, color) - actual.cornerTipFill(corner, color)) <= 3) {
+                "$name corner $corner lost the golden's clipped tip"
+            }
+            val differences = (3..radius).map { offset ->
+                abs(golden.firstCornerFill(corner, offset, color, radius * 2) -
+                    actual.firstCornerFill(corner, offset, color, radius * 2))
+            }
+            check(differences.average() <= 3.0 && differences.max() <= 7) {
+                "$name corner $corner differs from golden: $differences"
+            }
+        }
+    }
+
+    private class Region(image: Bitmap, bounds: Rect) {
+        val width = bounds.width()
+        val height = bounds.height()
+        private val pixels = IntArray(width * height).also {
+            image.getPixels(it, 0, width, bounds.left, bounds.top, width, height)
+        }
+
+        fun colorAt(x: Int, y: Int) = pixels[y * width + x]
+
+        fun coverage(color: Int, tolerance: Int = 2): Double =
+            pixels.count { nearColor(it, color, tolerance) }.toDouble() / pixels.size
+
+        fun rowCoverage(row: Int, color: Int): Double =
+            (0 until width).count { nearColor(colorAt(it, row), color, 3) }.toDouble() / width
+
+        fun railCoverage(side: Int, inset: Int, color: Int): Double =
+            (inset until height - inset).count { y ->
+                (0..1).any { x -> nearColor(colorAt(if (side == 0) x else width - 1 - x, y), color, 4) }
+            }.toDouble() / (height - inset * 2)
+
+        fun firstCornerFill(corner: Int, offset: Int, color: Int, limit: Int): Int {
+            return (0 until limit).firstOrNull { x -> nearColor(cornerPixel(corner, x, offset), color, 2) } ?: limit
+        }
+
+        fun cornerTipFill(corner: Int, color: Int) = (0..3).sumOf { y ->
+            (0..3).count { x -> nearColor(cornerPixel(corner, x, y), color, 2) }
+        }
+
+        private fun cornerPixel(corner: Int, x: Int, y: Int) =
+            colorAt(if (corner % 2 == 0) x else width - 1 - x, if (corner < 2) y else height - 1 - y)
+
+        private fun nearColor(actual: Int, expected: Int, tolerance: Int) =
+            abs(Color.red(actual) - Color.red(expected)) <= tolerance &&
+                abs(Color.green(actual) - Color.green(expected)) <= tolerance &&
+                abs(Color.blue(actual) - Color.blue(expected)) <= tolerance
+    }
+
+    private data class SheetReference(val name: String, val panel: Rect, val table: Rect, val action: Rect)
+
+    private val APPROVAL = SheetReference("Approval", Rect(16, 219, 374, 721), Rect(33, 453, 357, 555), Rect(166, 660, 300, 708))
+    private val PAYMENT = SheetReference("Payment", Rect(16, 199, 374, 721), Rect(33, 397, 357, 499), Rect(33, 660, 185, 708))
+
+    private class FixtureClock(var now: Long = 0) : DriveScheduler {
+        override fun nowMillis() = now
+        override fun after(delayMillis: Long, action: () -> Unit) = AutoCloseable { }
+        override fun dispatch(action: () -> Unit) = action()
+    }
+}

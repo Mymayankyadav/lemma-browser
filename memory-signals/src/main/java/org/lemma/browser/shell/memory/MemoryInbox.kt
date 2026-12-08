@@ -13,8 +13,19 @@ internal interface MemoryStateFile {
     fun write(state: MemoryInboxState)
 }
 
+internal sealed interface MemoryChange {
+    val memory: BrowsingMemory
+    val index: Int
+
+    data class Kept(override val memory: BrowsingMemory, override val index: Int, val saved: BrowsingMemory) : MemoryChange
+    data class Rejected(override val memory: BrowsingMemory, override val index: Int) : MemoryChange
+    data class Removed(override val memory: BrowsingMemory, override val index: Int) : MemoryChange
+}
+
 /** The job and the owner share a serial executor for mutations to this inbox. */
 internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink {
+    private val undoable = mutableMapOf<String, MemoryChange>()
+
     fun state(): MemoryInboxState = stateFile.read()
 
     fun choose(categories: Set<MemoryCategory>) {
@@ -26,23 +37,98 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
         val before = state()
         val resolved = before.dismissed + before.kept.map(BrowsingMemory::id)
         val incoming = memories.filter { it.category in before.categories && it.id !in resolved }
-        val pending = (incoming + before.pending).distinctBy(BrowsingMemory::id).take(48)
+        val pending = (incoming + before.pending).distinctBy(BrowsingMemory::id).take(PENDING_LIMIT)
         if (pending != before.pending) stateFile.write(before.copy(pending = pending))
     }
 
     fun reject(id: String) {
-        val before = state()
-        if (before.pending.none { it.id == id }) return
-        stateFile.write(before.copy(pending = before.pending.filterNot { it.id == id }, dismissed = before.dismissed + id))
+        rejectForUndo(id)?.let { commit(it, null) }
     }
 
     fun keep(id: String, ownerText: String, sink: KeptMemorySink?): Boolean {
         val before = state()
-        val draft = before.pending.firstOrNull { it.id == id } ?: return false
-        val text = ownerText.trim().takeIf { it.isNotEmpty() && it.length <= 512 } ?: return false
-        val kept = draft.copy(text = text)
-        if (sink != null && !sink.keep(kept)) return false
-        stateFile.write(before.copy(pending = before.pending.filterNot { it.id == id }, kept = before.kept + kept))
+        val change = keepChange(before, id, ownerText) ?: return false
+        if (sink != null && !sink.keep(change.saved)) return false
+        saveKeep(before, change)
+        undoable.remove(id)
         return true
+    }
+
+    fun keepForUndo(id: String, ownerText: String): MemoryChange.Kept? {
+        val before = state()
+        val change = keepChange(before, id, ownerText) ?: return null
+        saveKeep(before, change)
+        undoable[id] = change
+        return change
+    }
+
+    fun rejectForUndo(id: String): MemoryChange.Rejected? {
+        val before = state()
+        val index = before.pending.indexOfFirst { it.id == id }
+        if (index < 0) return null
+        val change = MemoryChange.Rejected(before.pending[index], index)
+        stateFile.write(before.copy(pending = before.pending.filterNot { it.id == id }, dismissed = before.dismissed + id))
+        undoable[id] = change
+        return change
+    }
+
+    fun removeForUndo(id: String): MemoryChange.Removed? {
+        val before = state()
+        val index = before.kept.indexOfFirst { it.id == id }
+        if (index < 0) return null
+        val change = MemoryChange.Removed(before.kept[index], index)
+        stateFile.write(before.copy(kept = before.kept.filterNot { it.id == id }, dismissed = before.dismissed + id))
+        undoable[id] = change
+        return change
+    }
+
+    fun undo(change: MemoryChange): Boolean {
+        val id = change.memory.id
+        if (undoable[id] !== change) return false
+        val before = state()
+        val after = when (change) {
+            is MemoryChange.Kept -> before.copy(pending = restoreDraft(before, change), kept = before.kept.filterNot { it.id == id })
+            is MemoryChange.Rejected -> before.copy(pending = restoreDraft(before, change), dismissed = before.dismissed - id)
+            is MemoryChange.Removed -> before.copy(kept = restore(before.kept, change), dismissed = before.dismissed - id)
+        }
+        stateFile.write(after)
+        undoable.remove(id)
+        return true
+    }
+
+    /** Local choices are already on disk; only an un-undone Keep may reach its original host sink. */
+    fun commit(change: MemoryChange, sink: KeptMemorySink?): Boolean {
+        val id = change.memory.id
+        if (undoable[id] !== change) return true
+        if (change is MemoryChange.Kept && sink != null && !runCatching { sink.keep(change.saved) }.getOrDefault(false)) {
+            undo(change)
+            return false
+        }
+        undoable.remove(id)
+        return true
+    }
+
+    private fun keepChange(before: MemoryInboxState, id: String, ownerText: String): MemoryChange.Kept? {
+        val index = before.pending.indexOfFirst { it.id == id }
+        if (index < 0) return null
+        val text = ownerText.trim().takeIf { it.isNotEmpty() && it.length <= 512 } ?: return null
+        val draft = before.pending[index]
+        return MemoryChange.Kept(draft, index, draft.copy(text = text))
+    }
+
+    private fun saveKeep(before: MemoryInboxState, change: MemoryChange.Kept) {
+        stateFile.write(before.copy(pending = before.pending.filterNot { it.id == change.memory.id }, kept = before.kept + change.saved))
+    }
+
+    private fun restoreDraft(before: MemoryInboxState, change: MemoryChange): List<BrowsingMemory> =
+        if (change.memory.category in before.categories) restore(before.pending, change).take(PENDING_LIMIT) else before.pending
+
+    private fun restore(rows: List<BrowsingMemory>, change: MemoryChange) =
+        rows.filterNot { it.id == change.memory.id }.toMutableList().apply {
+            add(change.index.coerceAtMost(size), change.memory)
+        }
+
+    private companion object {
+        const val PENDING_LIMIT = 48
     }
 }

@@ -33,8 +33,9 @@ sourceSets {
     }
     agentTest {
         kotlin.srcDirs(rootProject.file('agent'), rootProject.file('guard-extension/guard/src/policy/kotlin'),
-            rootProject.file('secure-fill/src/main/kotlin'),
-            'src/test/classify/kotlin', 'src/test/collect/kotlin', 'src/test/watch/kotlin')
+            rootProject.file('secure-fill/src/main/kotlin'), rootProject.file('approvals-ui'),
+            rootProject.file('browser-shell/features/src/main/java'), rootProject.file('memory-signals/src/main/java'),
+            'src/test/classify/kotlin', 'src/test/collect/kotlin', 'src/test/watch/kotlin', 'src/test/presentation/kotlin')
         kotlin.include 'DriveStep.kt', 'DriveRulePolicy.kt', 'RequestApprovalLease.kt', 'OwnedWriteFence.kt', 'StepRunner.kt',
             'SecureFill.kt', 'SecureFillRun.kt', 'approval/**',
             'classify/ClassifiedDrivePolicy.kt', 'classify/ClassifiedStepRunner.kt', 'classify/DriveClassifier.kt',
@@ -42,7 +43,12 @@ sourceSets {
             'collect/CollectionDraft.kt', 'collect/Collector.kt', 'watch/WatchAccess.kt', 'watch/WatchDispatch.kt',
             'org/lemma/browser/agent/classify/**', 'org/lemma/browser/agent/collect/**',
             'org/lemma/browser/agent/watch/**',
-            'org/lemma/browser/guard/DrivePolicy.kt', 'org/lemma/browser/guard/WorkerFetchPreference.kt'
+            'org/lemma/browser/guard/DrivePolicy.kt', 'org/lemma/browser/guard/WorkerFetchPreference.kt',
+            'DrivePresentation.kt', 'LemmaTokens.kt', 'org/lemma/browser/approvals/B40DrivePresentationCheck.kt',
+            'org/lemma/browser/shell/features/SendToDevicesState.kt', 'org/lemma/browser/shell/features/BrowserMediaSurfaceState.kt',
+            'org/lemma/browser/shell/features/B40SendToDevicesCheck.kt', 'org/lemma/browser/shell/features/B40MediaSurfaceCheck.kt',
+            'org/lemma/browser/shell/memory/BrowsingMemory.kt', 'org/lemma/browser/shell/memory/MemoryInbox.kt',
+            'org/lemma/browser/shell/memory/B40MemoryUndoCheck.kt'
     }
     paymentTest {
         kotlin.srcDirs(rootProject.file('agent'), 'src/test/payment/kotlin')
@@ -253,11 +259,26 @@ def collectorCheck = tasks.register('collectorCheck', JavaExec) {
     timeout.set(Duration.ofSeconds(20))
 }
 
+def b40Checks = [
+    b40DrivePresentationTest: 'org.lemma.browser.approvals.B40DrivePresentationCheck',
+    b40SendToDevicesTest: 'org.lemma.browser.shell.features.B40SendToDevicesCheck',
+    b40MediaSurfaceTest: 'org.lemma.browser.shell.features.B40MediaSurfaceCheck',
+    b40MemoryUndoTest: 'org.lemma.browser.shell.memory.B40MemoryUndoCheck',
+].collect { taskName, fixture ->
+    tasks.register(taskName, JavaExec) {
+        group = 'verification'
+        classpath = sourceSets.agentTest.runtimeClasspath
+        mainClass.set(fixture)
+        timeout.set(Duration.ofSeconds(20))
+    }
+}
+
 tasks.named('check') {
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
         recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, secureFillPageMapAssetsTest,
         classifierTrapsTest, classifierSafetyTest)
     dependsOn(watchViewTest, watchAccessTest, collectorCheck)
+    dependsOn(b40Checks)
 }
 
 def watchAssetsDirectory = layout.buildDirectory.dir('watch-assets')
@@ -309,4 +330,19 @@ project(':browser-core').plugins.withId('com.android.library') {
 
 project(':browser-core').dependencies {
     api project(':rules')
+}
+
+def sampleProject = project(':sample')
+def registerB40ScreenshotFixture = {
+    def sample = sampleProject.android
+    sample.sourceSets.androidTest.java.srcDir(file('src/androidTest/kotlin'))
+    sample.sourceSets.androidTest.assets.srcDir(file('src/androidTest/assets'))
+    def runnerArguments = sample.defaultConfig.testInstrumentationRunnerArguments
+    def classes = [runnerArguments.get('class'), 'org.lemma.browser.sample.B40SurfaceScreenshotTest']
+    runnerArguments.put('class', classes.findAll().join(','))
+}
+if (sampleProject.state.executed) {
+    registerB40ScreenshotFixture()
+} else {
+    sampleProject.afterEvaluate { registerB40ScreenshotFixture() }
 }
