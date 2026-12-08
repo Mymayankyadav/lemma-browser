@@ -63,7 +63,6 @@ object B30MenuFixture {
     fun contextMenus(activity: MainActivity, instrumentation: Instrumentation) =
         Run(activity, instrumentation).use { run ->
             run.click("1 tab")
-            run.enableInputLogging()
             val link = run.openContext("link", ContextElement.TYPE_NONE)
             check(link.linkUri == LINK && link.textContent == LINK_TEXT)
             run.node(LINK_TEXT, ShellR.id.browser_menu_sheet)
@@ -200,16 +199,29 @@ object B30MenuFixture {
             // The real canvas video must enter Gecko fullscreen before Android PiP can shrink the activity.
             run.openContext("stream", ContextElement.TYPE_VIDEO)
             run.checkPictureInPicture()
-
-            // Reproduce the earlier missing-callback case after the other media actions have been checked.
-            run.openContext("svg-image", ContextElement.TYPE_IMAGE)
-            run.click("Download image", ShellR.id.browser_menu_sheet)
-            run.downloadPrompt("repeated SVG image")
-            run.click("CANCEL")
-            run.openContext("svg-image", ContextElement.TYPE_IMAGE, navigate = false)
-            run.click("Copy image", ShellR.id.browser_menu_sheet)
-            run.expectClipboardImage()
+            // Retain the original post-media reproduction in case earlier actions affect input state.
+            run.enableInputLogging()
+            checkRepeatedImageContext(run)
         }
+
+    @JvmStatic
+    fun repeatedImageContext(activity: MainActivity, instrumentation: Instrumentation) =
+        Run(activity, instrumentation).use { run ->
+            run.click("1 tab")
+            run.enableInputLogging()
+            checkRepeatedImageContext(run)
+        }
+
+    private fun checkRepeatedImageContext(run: Run) {
+        // Keep the same document throughout the owner's download cancellation and second press.
+        run.openContext("svg-image", ContextElement.TYPE_IMAGE)
+        run.click("Download image", ShellR.id.browser_menu_sheet)
+        run.downloadPrompt("repeated SVG image")
+        run.click("CANCEL")
+        run.openContext("svg-image", ContextElement.TYPE_IMAGE, navigate = false)
+        run.click("Copy image", ShellR.id.browser_menu_sheet)
+        run.expectClipboardImage()
+    }
 
     @JvmStatic
     fun accessibility(activity: MainActivity, instrumentation: Instrumentation) =
@@ -858,8 +870,36 @@ object B30MenuFixture {
                 }
                 throw IllegalStateException("${failure.message}; ${mediaDetails()}; windows=$windows; shell=$state", failure)
             }
-            await("returning to the owning activity") { instrumentation.onUi { activity.hasWindowFocus() }.takeIf { it } }
-            if (hasNode("Exit full screen")) click("Exit full screen")
+            awaitOwnerChromeAfterPictureInPicture()
+        }
+
+        private fun awaitOwnerChromeAfterPictureInPicture() {
+            val exitLabel = activity.getString(ShellR.string.browser_exit_fullscreen)
+            var exitAccepted = false
+            try {
+                await("the native browser chrome returning after picture-in-picture") {
+                    val (chromeVisible, exitVisible) = instrumentation.onUi {
+                        val ownerFocused = !activity.isInPictureInPictureMode && activity.hasWindowFocus()
+                        val address = tray.findViewById<View>(ShellR.id.browser_address)
+                        val chrome = ownerFocused && address?.isShown == true && address.getGlobalVisibleRect(Rect())
+                        val exit = ownerFocused && !exitAccepted && tray.descendants().filterIsInstance<Button>().any {
+                            it.spokenLabel() == exitLabel && it.isEnabled && it.isShown && it.getGlobalVisibleRect(Rect())
+                        }
+                        chrome to exit
+                    }
+                    if (chromeVisible) return@await true
+                    if (exitVisible) {
+                        val node = findNode(exitLabel, null)
+                        if (node?.refresh() == true && node.isEnabled && node.isVisibleToUser) {
+                            // An accepted exit only needs time to finish. A stale node can be acquired again.
+                            exitAccepted = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        }
+                    }
+                    null
+                }
+            } catch (failure: IllegalStateException) {
+                throw IllegalStateException("${failure.message}; exitAccepted=$exitAccepted; ${mediaDetails()}", failure)
+            }
         }
 
         private fun systemTap(bounds: Rect) {

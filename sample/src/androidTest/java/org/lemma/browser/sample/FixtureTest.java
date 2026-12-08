@@ -227,9 +227,14 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testB30GeckoContextMenusAndOwnerActions() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B30MenuFixture.contextMenus(activity, getInstrumentation()));
+    }
+
+    public void testB30RepeatedImageContextAfterCancelledDownload() throws Exception {
         try (AutoCloseable inputLogging = B30MenuFixture.nativeInputLogging()) {
             withFreshPersonalTabs((activity, context, snapshot) ->
-                    B30MenuFixture.contextMenus(activity, getInstrumentation()));
+                    B30MenuFixture.repeatedImageContext(activity, getInstrumentation()));
         }
     }
 
