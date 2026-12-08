@@ -817,6 +817,7 @@ class ManualTabView private constructor(
         private val rewind = menuButton(activity, resources.getString(R.string.browser_media_rewind)) { seek(-10.0) }
         private val advance = menuButton(activity, resources.getString(R.string.browser_media_advance)) { seek(10.0) }
         val view = HorizontalScrollView(activity).apply {
+            id = R.id.browser_media_controls_panel
             background = menuBackground(activity, R.color.browser_menu_surface, 18, border = true)
             elevation = menuDp(activity, 6).toFloat()
             isHorizontalScrollBarEnabled = false

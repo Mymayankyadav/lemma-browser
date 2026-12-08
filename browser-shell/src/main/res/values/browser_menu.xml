@@ -2,6 +2,7 @@
 <resources>
     <item type="id" name="browser_menu_sheet" />
     <item type="id" name="browser_selection_toolbar" />
+    <item type="id" name="browser_media_controls_panel" />
 
     <string name="browser_menu_title">Browser menu</string>
     <string name="browser_menu_expand">Expand menu</string>

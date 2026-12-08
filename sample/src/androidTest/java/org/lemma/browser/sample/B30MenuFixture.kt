@@ -153,7 +153,7 @@ object B30MenuFixture {
             run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
             check(run.expose("Loop", ShellR.id.browser_menu_sheet).isChecked)
             run.click("Show controls", ShellR.id.browser_menu_sheet)
-            run.node("Play")
+            run.expectPlayback(playing = false)
             run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
             check(run.expose("Show controls", ShellR.id.browser_menu_sheet).isChecked)
             run.click("Show controls", ShellR.id.browser_menu_sheet)
@@ -161,11 +161,11 @@ object B30MenuFixture {
             run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
             check(!run.expose("Show controls", ShellR.id.browser_menu_sheet).isChecked)
             run.click("Show controls", ShellR.id.browser_menu_sheet)
-            run.click("Play")
-            run.node("Pause")
-            run.click("Pause")
-            run.node("Play")
-            run.click("Hide controls")
+            run.click("Play", ShellR.id.browser_media_controls_panel)
+            run.expectPlayback(playing = true)
+            run.click("Pause", ShellR.id.browser_media_controls_panel)
+            run.expectPlayback(playing = false)
+            run.click("Hide controls", ShellR.id.browser_media_controls_panel)
             run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
             run.checkPictureInPicture()
 
@@ -192,6 +192,15 @@ object B30MenuFixture {
             // The real canvas video must enter Gecko fullscreen before Android PiP can shrink the activity.
             run.openContext("stream", ContextElement.TYPE_VIDEO)
             run.checkPictureInPicture()
+
+            // Reproduce the earlier missing-callback case after the other media actions have been checked.
+            run.openContext("svg-image", ContextElement.TYPE_IMAGE)
+            run.click("Download image", ShellR.id.browser_menu_sheet)
+            run.downloadPrompt("repeated SVG image")
+            run.click("CANCEL")
+            run.openContext("svg-image", ContextElement.TYPE_IMAGE, navigate = false)
+            run.click("Copy image", ShellR.id.browser_menu_sheet)
+            run.expectClipboardImage()
         }
 
     @JvmStatic
@@ -342,6 +351,7 @@ object B30MenuFixture {
         private val selections = LinkedBlockingQueue<String>()
         private var detachSelectionObserver: (() -> Unit)? = null
         private var lastGesture: List<B3TouchFixture.Delivery> = emptyList()
+        private val recentGestures = ArrayDeque<List<B3TouchFixture.Delivery>>()
         private var navigationSequence = 0
         private val navigationEpochs = mutableMapOf<String, Int>()
         val tray = instrumentation.onUi {
@@ -408,7 +418,7 @@ object B30MenuFixture {
             try {
                 longPressPage()
                 val element = observed.poll(15, TimeUnit.SECONDS) ?: error(
-                    "Gecko did not send onContextMenu for $target; native touch=$lastGesture; " +
+                    "Gecko did not send onContextMenu for $target; recent native touches=$recentGestures; " +
                         instrumentation.onUi { "window=${activity.hasWindowFocus()}, view=${gecko().hasFocus()}, title=${activity.title}" },
                 )
                 check(element.type == type) { "Gecko context type for $target was ${element.type}, expected $type" }
@@ -494,6 +504,8 @@ object B30MenuFixture {
             } finally {
                 instrumentation.onUi {
                     lastGesture = observer.since(0)
+                    recentGestures.addLast(lastGesture)
+                    if (recentGestures.size > 3) recentGestures.removeFirst()
                     observer.close()
                 }
             }
@@ -706,12 +718,38 @@ object B30MenuFixture {
 
         fun checkPictureInPicture() {
             click("Picture-in-picture", ShellR.id.browser_menu_sheet)
-            await("element-bound picture-in-picture") { instrumentation.onUi { activity.isInPictureInPictureMode }.takeIf { it } }
+            try {
+                await("element-bound picture-in-picture") { instrumentation.onUi { activity.isInPictureInPictureMode }.takeIf { it } }
+            } catch (failure: IllegalStateException) {
+                throw IllegalStateException("${failure.message}; ${mediaDetails()}", failure)
+            }
             instrumentation.onUi { activity.startActivity(android.content.Intent(activity, MainActivity::class.java)
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) }
             await("returning from picture-in-picture") { instrumentation.onUi { !activity.isInPictureInPictureMode }.takeIf { it } }
             await("returning to the owning activity") { instrumentation.onUi { activity.hasWindowFocus() }.takeIf { it } }
             if (hasNode("Exit full screen")) click("Exit full screen")
+        }
+
+        fun expectPlayback(playing: Boolean) {
+            val label = if (playing) "Pause" else "Play"
+            try { node(label, ShellR.id.browser_media_controls_panel) }
+            catch (failure: IllegalStateException) {
+                throw IllegalStateException("${failure.message}; ${mediaDetails()}", failure)
+            }
+        }
+
+        private fun mediaDetails() = instrumentation.onUi {
+            fun field(owner: Any, name: String): Any? = runCatching {
+                owner.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(owner)
+            }.getOrNull()
+            val page = field(tray, "attached")
+            val panel = findNativePanel(ShellR.id.browser_media_controls_panel)
+            "controls=${panel?.actions()?.map { it.spokenLabel() }?.toList()}, " +
+                "target=${page?.let { field(it, "menuTarget") }}, " +
+                "pending=${(page?.let { field(it, "menuRequests") } as? Map<*, *>)?.size}, " +
+                "fullscreen=${page != null && field(tray, "fullscreenPage") === page}, " +
+                "pipTarget=${page?.let { field(it, "pipTarget") }}, " +
+                "pipConfirmed=${page?.let { field(it, "pipElementConfirmed") }}"
         }
 
         fun checkPendingBookmark() = instrumentation.onUi {

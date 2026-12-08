@@ -75,7 +75,7 @@ function engine(type = 'video', fields = {}) {
   };
   vm.runInNewContext(source.replace('export class LemmaOwnerMenuChild', 'globalThis.Actor = class LemmaOwnerMenuChild'), context);
   const actor = new context.Actor();
-  actor.contentWindow = { document };
+  actor.contentWindow = { document, windowUtils: { setHandlingUserInput: () => ({ destruct() {} }) } };
   actor.docShell = { QueryInterface: () => loadContext };
   const press = (isTrusted = true) => actor.handleEvent({ type: 'contextmenu', isTrusted, composedTarget: node, screenX: 70, screenY: 32 });
   const command = async (operation, extra = {}) => {
@@ -153,6 +153,40 @@ test('inline media controls act on the retained element and looping changes no D
   await e.command('loop');
   assert.equal(e.listeners.has('ended'), false);
   assert.equal(Object.hasOwn(e.node, 'loop'), false);
+});
+
+test('only starting playback enters the Gecko user-input scope', async () => {
+  const e = engine('audio');
+  const activation = [];
+  e.actor.contentWindow.windowUtils.setHandlingUserInput = handling => {
+    assert.equal(handling, true);
+    activation.push('begin');
+    return { destruct: () => activation.push('end') };
+  };
+  let finishPlayback;
+  e.node.play = () => {
+    activation.push('play');
+    return new Promise(resolve => {
+      finishPlayback = () => { e.node.paused = false; resolve(); };
+    });
+  };
+
+  await e.press();
+  await e.command('inspect');
+  assert.equal((await e.command('play', { token: 'stale-token' }))[0].ok, false);
+  assert.deepEqual(activation, []);
+
+  const pending = e.command('play');
+  assert.deepEqual(activation, ['begin', 'play', 'end']);
+  finishPlayback();
+  assert.equal((await pending)[0].state.playing, true);
+  assert.equal((await e.command('play'))[0].state.playing, false);
+  assert.deepEqual(e.calls, ['pause']);
+  assert.deepEqual(activation, ['begin', 'play', 'end']);
+
+  e.node.play = () => { throw new Error('Playback failed'); };
+  await assert.rejects(e.command('play'), /Playback failed/);
+  assert.deepEqual(activation, ['begin', 'play', 'end', 'begin', 'end']);
 });
 
 test('reopening an audio menu renews the target claim and preserves the element loop', async () => {

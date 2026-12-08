@@ -177,7 +177,15 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     if (command.operation === 'public-image') { await this.probePublicImage(command, reply); return; }
     if (!['audio', 'video'].includes(state.type)) { reply({ ok: false }); return; }
     switch (command.operation) {
-      case 'play': if (node.paused) await node.play(); else node.pause(); break;
+      case 'play': {
+        if (!node.paused) { node.pause(); break; }
+        // Like Gecko's context menu, carry the owner's input through the synchronous play call.
+        const input = this.contentWindow.windowUtils.setHandlingUserInput(true);
+        let playback;
+        try { playback = node.play(); } finally { input.destruct(); }
+        await playback;
+        break;
+      }
       case 'seek':
         if (!state.seekable || ![-10, 10].includes(command.delta)) { reply({ ok: false }); return; }
         node.currentTime = Math.max(0, Math.min(node.duration, node.currentTime + command.delta));
