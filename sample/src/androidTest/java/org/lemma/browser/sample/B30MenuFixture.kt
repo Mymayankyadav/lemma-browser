@@ -358,7 +358,10 @@ object B30MenuFixture {
             activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
         }
         init {
-            automation.serviceInfo = automation.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS }
+            automation.serviceInfo = automation.serviceInfo.apply {
+                flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            }
         }
 
         override fun close() {
@@ -723,8 +726,16 @@ object B30MenuFixture {
             } catch (failure: IllegalStateException) {
                 throw IllegalStateException("${failure.message}; ${mediaDetails()}", failure)
             }
-            instrumentation.onUi { activity.startActivity(android.content.Intent(activity, MainActivity::class.java)
-                .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) }
+            // Android supplies this system action on the PiP app's accessibility root.
+            // It expands the existing pinned task; relaunching an activity need not leave PiP.
+            val expand = await("the Android PiP expand action") {
+                automation.windows.asSequence().filter { it.isInPictureInPictureMode }
+                    .mapNotNull { it.root }.firstOrNull { root ->
+                        root.packageName?.toString() == activity.packageName &&
+                            root.actionList.any { it.id == AccessibilityNodeInfo.ACTION_EXPAND }
+                    }
+            }
+            check(expand.performAction(AccessibilityNodeInfo.ACTION_EXPAND)) { "Android refused to expand PiP" }
             await("returning from picture-in-picture") { instrumentation.onUi { !activity.isInPictureInPictureMode }.takeIf { it } }
             await("returning to the owning activity") { instrumentation.onUi { activity.hasWindowFocus() }.takeIf { it } }
             if (hasNode("Exit full screen")) click("Exit full screen")
