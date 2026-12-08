@@ -2,6 +2,7 @@
 package org.lemma.browser.shell
 
 import android.app.Activity
+import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Build
@@ -16,6 +17,7 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -43,6 +45,16 @@ import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.history.HistoryVisits
 import org.lemma.browser.shell.memory.KeptMemorySink
 import org.lemma.browser.shell.memory.MemoryInboxControls
+import org.lemma.browser.shell.settings.AddressBarPosition
+import org.lemma.browser.shell.settings.BrowserDownloadSettings
+import org.lemma.browser.shell.settings.BrowserPreferences
+import org.lemma.browser.shell.settings.BrowserSettingsHost
+import org.lemma.browser.shell.settings.BrowserSettingsView
+import org.lemma.browser.shell.settings.GeckoBrowserSettings
+import org.lemma.browser.shell.settings.Homepage
+import org.lemma.browser.shell.settings.SafeBrowsingStatus
+import org.lemma.browser.shell.siteinfo.ClaudeSiteAccessHost
+import org.lemma.browser.shell.siteinfo.GeckoSiteInformation
 import org.mozilla.geckoview.GeckoView
 import java.io.File
 import java.io.IOException
@@ -56,6 +68,8 @@ class ManualTabView private constructor(
     openPrivate: (() -> Unit)?,
     extraControls: List<View>,
 ) : LinearLayout(activity), AutoCloseable {
+    /** B28/B29 and host features share the same typed, persisted settings. */
+    val browserPreferences = BrowserPreferences.from(activity)
     private val profiles = ProfileManager(activity)
     // Private activities never construct a personal history, memory, or pinned-answer store.
     private val history = if (privateMode) null else HistoryStore.personal(activity)
@@ -144,6 +158,41 @@ class ManualTabView private constructor(
     private var attached: Page? = null
     private var closed = false
     private var trayWasVisible = true
+    private var settingsHost = BrowserSettingsHost()
+    private var claudeSiteAccessHost: ClaudeSiteAccessHost? = null
+    private var browserSettingsDialog: Dialog? = null
+    private var siteInformationDialog: Dialog? = null
+    private val downloadSettings = if (privateMode) null else BrowserDownloadSettings(activity, browserPreferences) {
+        browserSettingsDialog?.window?.decorView
+    }
+    private val siteInformationChip = ImageButton(activity).apply {
+        id = R.id.browser_site_information
+        setImageResource(android.R.drawable.ic_dialog_info)
+        contentDescription = resources.getString(R.string.b32_open_site_information)
+        minimumWidth = (48 * resources.displayMetrics.density).toInt()
+        minimumHeight = minimumWidth
+        setOnClickListener { showSiteInformation() }
+    }
+    private val addressPill = LinearLayout(activity).apply {
+        id = R.id.browser_address_pill
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = (48 * resources.displayMetrics.density).toInt()
+        addView(siteInformationChip, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        addView(address, LayoutParams(0, WRAP_CONTENT, 1f))
+    }
+    private val actionRow = LinearLayout(activity).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        addView(tabsButton)
+        addView(closePopup)
+        addView(Button(activity).apply {
+            setText(R.string.page_menu)
+            isAllCaps = false
+            setOnClickListener { openMenu(this) }
+        })
+    }
+    private val preferenceObserver = browserPreferences.observe { key ->
+        if (key === BrowserPreferences.AddressBar) post { if (!closed) placeAddressBar() }
+    }
 
     private val addressFocusChanged = ViewTreeObserver.OnGlobalFocusChangeListener { old, new ->
         if (new === address) {
@@ -181,8 +230,79 @@ class ManualTabView private constructor(
         if (!closed) memories?.keptSink = sink
     }
 
+    /** Hosts register merged features; unregistered destinations are absent from Settings. */
+    fun setBrowserSettingsHost(host: BrowserSettingsHost) {
+        if (!closed) settingsHost = host
+    }
+
+    /** A default-browser VIEW intent opens a validated web address in a new Personal tab. */
+    fun openExternalAddress(location: String) {
+        if (closed || privateMode) return
+        val target = webAddress(location)?.toASCIIString() ?: return
+        if (tabs.snapshot.tabs.size >= MAX_TABS) {
+            showNotice(R.string.popup_capacity)
+            return
+        }
+        browserSettingsDialog?.dismiss()
+        popups.firstOrNull()?.let(::dismissPopup)
+        update {
+            tabs.open()
+            tabs.snapshot.selected?.let { tabs.remember(it, target) }
+        }
+    }
+
+    /** A20 owns verified grants, durable revocation and phone/passkey approval. */
+    fun setClaudeSiteAccessHost(host: ClaudeSiteAccessHost?) {
+        if (!closed && !privateMode) claudeSiteAccessHost = host
+    }
+
+    /** The B28 site chip and menu call the same origin-bound sheet. */
+    fun showSiteInformation() {
+        if (closed) return
+        val page = attached ?: return
+        val site = page.siteInformation ?: return
+        clearAddressFocus()
+        siteInformationDialog?.dismiss()
+        siteInformationDialog = site.show(page.location, if (privateMode) null else claudeSiteAccessHost) {
+            siteInformationDialog = null
+        }
+    }
+
+    /** Native entry point for the browser menu and A23's host Settings route. */
+    fun showBrowserSettings() {
+        if (closed || browserSettingsDialog?.isShowing == true) return
+        clearAddressFocus()
+        siteInformationDialog?.dismiss()
+        val dialog = Dialog(activity)
+        val host = settingsHost.copy(
+            privateMode = privateMode,
+            siteSettings = if (privateMode) null else attached?.siteInformation,
+            safeBrowsing = settingsHost.safeBrowsing
+                ?: SafeBrowsingStatus.Available("Google Safe Browsing v4 (google4)"),
+            backgroundPlayAvailable = !privateMode,
+            pictureInPictureAvailable = fullscreen.supportsPictureInPicture,
+            downloads = settingsHost.downloads ?: downloadSettings?.controls,
+        )
+        dialog.setContentView(BrowserSettingsView(activity, browserPreferences, host) { dialog.dismiss() })
+        dialog.setOnDismissListener { browserSettingsDialog = null }
+        if (privateMode) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        browserSettingsDialog = dialog
+        dialog.show()
+        dialog.window?.setLayout(MATCH_PARENT, MATCH_PARENT)
+    }
+
+    /** The Activity forwards its platform callback; dialogs/focus changes never trigger picture-in-picture. */
+    fun onUserLeaveHint() {
+        if (!closed && fullscreenPage != null && browserSettingsDialog?.isShowing != true &&
+            siteInformationDialog?.isShowing != true && browserPreferences[BrowserPreferences.PictureInPictureOnLeave]
+        ) {
+            fullscreen.enterPictureInPicture()
+        }
+    }
+
     fun onPictureInPictureModeChanged(enabled: Boolean) {
         pictureInPicture = enabled
+        if (enabled) attached?.siteInformation?.unselect()
         updateChrome()
     }
 
@@ -209,17 +329,9 @@ class ManualTabView private constructor(
         answers?.view?.let(::addView)
         historyControls?.suggestionsView?.let(::addView)
         addView(ask.actions)
-        addView(LinearLayout(activity).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(address, LayoutParams(0, WRAP_CONTENT, 1f))
-            addView(tabsButton)
-            addView(closePopup)
-            addView(Button(activity).apply {
-                setText(R.string.page_menu)
-                isAllCaps = false
-                setOnClickListener { openMenu(this) }
-            })
-        })
+        addView(addressPill)
+        addView(actionRow)
+        placeAddressBar()
         closePopup.visibility = GONE
         update { tabs.initialize() }
         if (restoreFailed) showNotice(R.string.tab_restore_failed)
@@ -243,7 +355,22 @@ class ManualTabView private constructor(
         }
         renderTray(state)
         val selected = state.tabs.first { it.id == state.selected }
-        showPage(pages.getOrPut(selected.id) { Page(selected.id, selected.address ?: startPage) })
+        showPage(pages.getOrPut(selected.id) { Page(selected.id, selected.address ?: homepage()) })
+    }
+
+    private fun homepage(): String = if (privateMode) startPage else when (val value = browserPreferences[BrowserPreferences.Homepage]) {
+        Homepage.LemmaNewTab -> startPage
+        Homepage.Blank -> "about:blank"
+        is Homepage.Url -> value.value
+    }
+
+    private fun placeAddressBar() {
+        removeView(addressPill)
+        val index = if (browserPreferences[BrowserPreferences.AddressBar] == AddressBarPosition.TOP) {
+            indexOfChild(viewport)
+        } else indexOfChild(actionRow)
+        addView(addressPill, index.coerceAtLeast(0))
+        requestLayout()
     }
 
     private fun renderTray(snapshot: TabSnapshot) {
@@ -275,7 +402,10 @@ class ManualTabView private constructor(
 
     private fun showPage(page: Page) {
         if (attached !== page) {
+            siteInformationDialog?.dismiss()
+            downloadSettings?.cancelDownload()
             attached?.features?.unselect()
+            attached?.siteInformation?.unselect()
             leaveFullscreen()
             hideFind()
             clearAddressFocus()
@@ -339,6 +469,8 @@ class ManualTabView private constructor(
         hideFind()
         clearAddressFocus()
         attached?.features?.unselect()
+        attached?.siteInformation?.unselect()
+        downloadSettings?.cancelDownload()
         attached?.browser?.navigate(target)
     }
 
@@ -360,6 +492,9 @@ class ManualTabView private constructor(
         val page = attached ?: return
         val browser = page.browser ?: return
         PopupMenu(activity, anchor).apply {
+            menu.add(R.string.b32_open_site_information).setOnMenuItemClickListener { showSiteInformation(); true }
+            if (!privateMode) menu.add(R.string.b32_open_browser_settings)
+                .setOnMenuItemClickListener { showBrowserSettings(); true }
             historyControls?.let { controls ->
                 menu.add(R.string.history_save_bookmark).setEnabled(page.location != null).setOnMenuItemClickListener {
                     if (attached === page) page.location?.let { controls.saveBookmark(it, page.title) }
@@ -446,7 +581,7 @@ class ManualTabView private constructor(
             return null
         }
         popup.browser = child
-        configureAutofill(child)
+        configurePage(popup, child)
         if (popups.isEmpty()) trayWasVisible = tray.visibility == VISIBLE
         popups.add(popup)
         tray.visibility = GONE
@@ -470,17 +605,32 @@ class ManualTabView private constructor(
 
     private fun closePage(page: Page) {
         if (attached === page) {
+            siteInformationDialog?.dismiss()
+            downloadSettings?.cancelDownload()
             leaveFullscreen()
             hideFind()
             viewport.removeAllViews()
             attached = null
         }
+        page.browserSettings?.close()
+        page.siteInformation?.close()
         page.features.close()
         page.browser?.close()
     }
 
     private fun configureAutofill(page: BrowserPage) {
         AndroidPasswordFilling.configure(page.view as GeckoView, personal = !privateMode)
+    }
+
+    private fun configurePage(page: Page, browser: BrowserPage) {
+        configureAutofill(browser)
+        val session = (browser.view as GeckoView).session ?: return
+        page.siteInformation = GeckoSiteInformation(activity, session, browserPreferences) {
+            !closed && attached === page && !activity.isFinishing && !activity.isDestroyed
+        }
+        page.browserSettings = GeckoBrowserSettings(session, browserPreferences) {
+            if (!closed) showNotice(R.string.b32_runtime_setting_failed)
+        }
     }
 
     private fun leaveFullscreen() {
@@ -527,6 +677,11 @@ class ManualTabView private constructor(
     override fun close() {
         if (closed) return
         closed = true
+        preferenceObserver.close()
+        browserSettingsDialog?.dismiss()
+        siteInformationDialog?.dismiss()
+        claudeSiteAccessHost = null
+        downloadSettings?.close()
         viewTreeObserver.removeOnGlobalFocusChangeListener(addressFocusChanged)
         historyControls?.close()
         memories?.close()
@@ -548,6 +703,8 @@ class ManualTabView private constructor(
         override val permissionDelegate get() = features.permissions
         override val mediaSessionDelegate get() = features.media
         var browser: BrowserPage? = null
+        var siteInformation: GeckoSiteInformation? = null
+        var browserSettings: GeckoBrowserSettings? = null
         private val visits = history?.let { store ->
             HistoryVisits(store) { if (!closed) showNotice(R.string.history_unavailable) }
         }
@@ -557,11 +714,15 @@ class ManualTabView private constructor(
 
         fun open(): BrowserPage? = try {
             val page = if (privateMode) {
-                profiles.openPrivate(activity, initialAddress, this)
+                profiles.openPrivate(activity, "about:blank", this)
             } else {
-                profiles.openPersonal(activity, initialAddress, this)
+                profiles.openPersonal(activity, "about:blank", this)
             }
-            page.also { browser = it; configureAutofill(it) }
+            page.also {
+                browser = it
+                configurePage(this, it)
+                if (initialAddress != "about:blank") it.navigate(initialAddress)
+            }
         } catch (_: IllegalStateException) {
             null
         } catch (_: IOException) {
@@ -579,6 +740,8 @@ class ManualTabView private constructor(
             val changed = this.location != address
             this.location = address
             if (changed) {
+                if (attached === this) siteInformationDialog?.dismiss()
+                if (attached === this) downloadSettings?.cancelDownload()
                 features.unselect()
             }
             visits?.onLocation(location)
@@ -595,7 +758,10 @@ class ManualTabView private constructor(
             }
         }
 
-        override fun onPageStart(location: String) { visits?.onPageStart(location) }
+        override fun onPageStart(location: String) {
+            browserSettings?.apply()
+            visits?.onPageStart(location)
+        }
 
         override fun onPageStop(success: Boolean) { visits?.onPageStop(success) }
 
@@ -603,6 +769,7 @@ class ManualTabView private constructor(
             features.links.decide(request)
 
         override fun onExternalResponse(response: org.mozilla.geckoview.WebResponse): Boolean {
+            if (downloadSettings?.offer(response) { !closed && attached === this } == true) return true
             features.download(response)
             return true
         }

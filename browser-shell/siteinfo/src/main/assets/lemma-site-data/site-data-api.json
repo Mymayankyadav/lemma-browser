@@ -1,0 +1,17 @@
+[
+  {
+    "namespace": "lemmaSiteData",
+    "functions": [
+      {
+        "name": "usage",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          { "name": "origin", "type": "string" },
+          { "name": "contextId", "type": "string" },
+          { "name": "privateMode", "type": "boolean" }
+        ]
+      }
+    ]
+  }
+]

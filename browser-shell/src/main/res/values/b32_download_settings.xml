@@ -1,0 +1,11 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="b32_download_location">Download location</string>
+    <string name="b32_download_choose_folder">Choose a folder</string>
+    <string name="b32_download_selected_folder">Selected folder</string>
+    <string name="b32_download_folder_unavailable">Download folder unavailable</string>
+    <string name="b32_download_picker_unavailable">The Android file picker is unavailable.</string>
+    <string name="b32_download_choose_destination">Choose where to save %1$s.</string>
+    <string name="b32_download_save_to_folder">Save %1$s in %2$s.</string>
+    <string name="b32_download_saved">Download saved.</string>
+</resources>

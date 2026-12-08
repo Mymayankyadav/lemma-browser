@@ -1,0 +1,14 @@
+{
+  "manifest_version": 2,
+  "name": "Lemma site data totals",
+  "version": "1.0",
+  "browser_specific_settings": { "gecko": { "id": "site-data@lemma.invalid" } },
+  "permissions": ["geckoViewAddons", "nativeMessaging"],
+  "background": { "scripts": ["bridge.js"] },
+  "experiment_apis": {
+    "lemmaSiteData": {
+      "schema": "site-data-api.json",
+      "parent": { "scopes": ["addon_parent"], "paths": [["lemmaSiteData"]], "script": "site-data-api.js" }
+    }
+  }
+}

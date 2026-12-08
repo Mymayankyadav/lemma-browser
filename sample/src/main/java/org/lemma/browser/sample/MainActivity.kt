@@ -34,6 +34,17 @@ class MainActivity : ComponentActivity() {
         aiFixture = if (fixtureAvailable) AiFixturePanel(this, ::selectedPersonalTab) else null
         tray = ManualTabView.personal(this, CATALOGUE, privateEntry, b6Fixture + listOfNotNull(aiFixture))
         setContentView(tray)
+        if (savedInstanceState == null) openExternalLink(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openExternalLink(intent)
+    }
+
+    private fun openExternalLink(request: Intent?) {
+        if (request?.action == Intent.ACTION_VIEW) request.dataString?.let(tray::openExternalAddress)
     }
 
     private fun selectedPersonalTab(): ManualTabView.SelectedTab? =
@@ -46,6 +57,11 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         aiFixture?.stop()
         super.onPause()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (::tray.isInitialized) tray.onUserLeaveHint()
     }
 
     override fun onPictureInPictureModeChanged(inPictureInPictureMode: Boolean, newConfig: Configuration) {

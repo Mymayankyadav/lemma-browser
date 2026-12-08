@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.settings
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.os.Build
+import android.text.InputType
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.ScrollView
+import android.widget.SeekBar
+import org.lemma.browser.shell.R
+
+internal class SettingsEditors(
+    private val activity: Activity,
+    private val preferences: BrowserPreferences,
+    private val siteSettings: SiteSettingsBinding?,
+    private val showChange: (String, () -> Unit) -> Unit,
+    private val showFailure: (String) -> Unit,
+) {
+    private var dialog: AlertDialog? = null
+
+    fun close() {
+        dialog?.dismiss()
+        dialog = null
+    }
+
+    fun <T : Any> save(key: BrowserPreferenceKey<T>, value: T, title: String) {
+        preferences.set(key, value)?.let { change -> showChange(title) { change.undo() } }
+    }
+
+    fun <T : Any> choose(title: String, key: BrowserPreferenceKey<T>, options: List<Pair<T, String>>) {
+        val chosen = preferences[key]
+        choose(title, options.map { (value, label) ->
+            Choice(label, chosen == value) { save(key, value, title) }
+        })
+    }
+
+    fun choose(title: String, choices: List<Choice>, remove: (() -> Unit)? = null) {
+        val body = activity.settingsColumn()
+        for (choice in choices) {
+            body.addView(RadioButton(activity).apply {
+                text = choice.label
+                isChecked = choice.checked
+                minimumHeight = activity.settingsDp(48)
+                setPaddingRelative(activity.settingsDp(8), activity.settingsDp(8), 0, activity.settingsDp(8))
+                setOnClickListener {
+                    close()
+                    choice.select()
+                }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        if (remove != null) body.addView(actionButton(text(R.string.b32_settings_remove)) {
+            close()
+            remove()
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        show(title, body)
+    }
+
+    fun actions(title: String, actions: List<Pair<String, () -> Unit>>) {
+        val body = activity.settingsColumn()
+        for ((label, action) in actions) body.addView(actionButton(label) {
+            close()
+            action()
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        show(title, body)
+    }
+
+    @Suppress("DEPRECATION")
+    fun entry(title: String, label: Int, initial: String, error: Int, uri: Boolean = true, submit: (String) -> Boolean) {
+        val body = activity.settingsColumn()
+        val entry = EditText(activity).apply {
+            id = View.generateViewId()
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or if (uri) InputType.TYPE_TEXT_VARIATION_URI else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            setText(initial)
+            setSelectAllOnFocus(true)
+            minimumHeight = activity.settingsDp(48)
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        body.addView(activity.settingsText(text(label), 16f).apply { labelFor = entry.id })
+        body.addView(entry, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        val invalid = activity.settingsText(text(error), 14f).apply {
+            visibility = View.GONE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        body.addView(invalid, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        val window = show(title, body, text(R.string.b32_settings_save))
+        val apply = {
+            if (submit(entry.text.toString())) window.dismiss() else invalid.visibility = View.VISIBLE
+        }
+        window.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { apply() }
+        entry.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId != EditorInfo.IME_ACTION_DONE) false else {
+                apply()
+                true
+            }
+        }
+        window.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        entry.requestFocus()
+    }
+
+    fun textSize(title: String) {
+        val body = activity.settingsColumn()
+        val value = activity.settingsText("", 16f)
+        val preview = activity.settingsText(text(R.string.b32_settings_text_preview), 16f)
+        val initial = preferences[BrowserPreferences.TextSizePercent]
+        val slider = SeekBar(activity).apply {
+            contentDescription = title
+            max = 25
+            progress = (initial - 50) / 10
+            minimumHeight = activity.settingsDp(48)
+            isFocusable = true
+        }
+        fun previewSize(progress: Int) {
+            val percent = 50 + progress * 10
+            val valueLabel = text(R.string.b32_settings_percent, percent)
+            value.text = valueLabel
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) slider.stateDescription = valueLabel
+            else slider.contentDescription = text(R.string.b32_settings_summary_accessible, title, valueLabel)
+            preview.textSize = 16f * percent / 100f
+        }
+        slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) = previewSize(progress)
+            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+            override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+        })
+        previewSize(slider.progress)
+        body.addView(value, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        body.addView(slider, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        body.addView(preview, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        show(title, body, text(R.string.b32_settings_save)) { _ ->
+            save(BrowserPreferences.TextSizePercent, 50 + slider.progress * 10, title)
+        }
+    }
+
+    fun origins(title: String, key: BrowserPreferenceKey<OriginExceptions>, httpOnly: Boolean) {
+        val body = activity.settingsColumn()
+        val exceptions = preferences[key].origins.sortedBy(BrowserOrigin::value)
+        for (origin in exceptions) body.addView(actionButton(origin.value, text(R.string.b32_settings_remove)) {
+            close()
+            preferences.update(key) { it.remove(origin) }?.let { change -> showChange(title) { change.undo() } }
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        if (exceptions.isEmpty()) emptyExceptions(body)
+        body.addView(actionButton(text(R.string.b32_settings_add)) {
+            entry(title, if (httpOnly) R.string.b32_settings_http_address else R.string.b32_settings_web_address,
+                "", if (httpOnly) R.string.b32_settings_http_invalid else R.string.b32_settings_invalid_url) { address ->
+                val origin = BrowserOrigin.fromExceptionInput(address, if (httpOnly) "http" else "https")
+                if (origin == null || (httpOnly && origin.scheme != "http")) return@entry false
+                preferences.update(key) { it.add(origin) }?.let { change -> showChange(title) { change.undo() } }
+                true
+            }
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        show(title, body)
+    }
+
+    fun permission(
+        title: String,
+        permission: SitePermission,
+        defaultLabel: String,
+        changeDefault: () -> Unit,
+        states: List<Pair<PermissionState, String>>,
+    ) {
+        val body = activity.settingsColumn()
+        val key = BrowserPreferences.permissionExceptions(permission)
+        fun populate(native: Map<BrowserOrigin, PermissionState>) {
+            body.removeAllViews()
+            body.addView(actionButton(text(R.string.b32_settings_permission_default), defaultLabel) {
+                close()
+                changeDefault()
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            body.addView(activity.settingsHeading(text(R.string.b32_settings_permission_exceptions, title), 16f).apply {
+                setPaddingRelative(0, activity.settingsDp(12), 0, activity.settingsDp(4))
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            val exceptions = native + preferences[key].entries
+            if (exceptions.isEmpty()) emptyExceptions(body)
+            for ((origin, state) in exceptions.entries.sortedBy { it.key.value }) {
+                val stateLabel = states.firstOrNull { it.first == state }?.second ?: permissionStateLabel(activity, state)
+                body.addView(actionButton(origin.value, stateLabel) {
+                    editPermissionException(title, origin, state, states) { newState ->
+                        changePermissionException(title, permission, origin, native[origin], newState)
+                    }
+                }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            }
+            body.addView(actionButton(text(R.string.b32_settings_add)) {
+                entry(title, R.string.b32_settings_web_address, "", R.string.b32_settings_invalid_url) { address ->
+                    val origin = BrowserOrigin.fromExceptionInput(address, "https") ?: return@entry false
+                    editPermissionException(title, origin, exceptions[origin], states) { state ->
+                        changePermissionException(title, permission, origin, native[origin], state)
+                    }
+                    true
+                }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        populate(emptyMap())
+        val window = show(title, body)
+        siteSettings?.existingExceptions(permission) { native ->
+            activity.runOnUiThread {
+                if (dialog === window && window.isShowing && native.isNotEmpty()) populate(native)
+            }
+        }
+    }
+
+    private fun editPermissionException(
+        title: String,
+        origin: BrowserOrigin,
+        current: PermissionState?,
+        states: List<Pair<PermissionState, String>>,
+        apply: (PermissionState?) -> Unit,
+    ) {
+        val choices = states.map { (state, label) -> Choice(label, state == current) { apply(state) } }
+        val editorTitle = text(R.string.b32_settings_summary_pair, title, origin.value)
+        choose(editorTitle, choices, remove = if (current == null) null else ({ apply(null) }))
+    }
+
+    private fun changePermissionException(
+        title: String,
+        permission: SitePermission,
+        origin: BrowserOrigin,
+        previousNative: PermissionState?,
+        state: PermissionState?,
+    ) {
+        val key = BrowserPreferences.permissionExceptions(permission)
+        val previous = preferences[key].entries[origin] ?: previousNative
+        if (previous == state) return
+        val complete: ((() -> Unit)?) -> Unit = { undoNative ->
+            if (undoNative == null) {
+                showFailure(title)
+            } else {
+                val change = preferences.update(key) {
+                    if (state == null) it.remove(origin) else it.set(origin, state)
+                }
+                showChange(title) {
+                    if (change?.undo() ?: (preferences[key].entries[origin] == state)) undoNative()
+                }
+            }
+        }
+        if (siteSettings == null) complete {}
+        else siteSettings.setExistingException(permission, origin, state) { undoNative ->
+            activity.runOnUiThread { complete(undoNative) }
+        }
+    }
+
+    fun languages(title: String) {
+        val key = BrowserPreferences.ReadingLanguages
+        val body = activity.settingsColumn()
+        for (tag in preferences[key].sorted()) body.addView(actionButton(languageLabel(tag), text(R.string.b32_settings_remove)) {
+            close()
+            preferences.update(key) { it - tag }?.let { change -> showChange(title) { change.undo() } }
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        body.addView(actionButton(text(R.string.b32_settings_add)) {
+            entry(title, R.string.b32_settings_language_tag, "", R.string.b32_settings_language_invalid, uri = false) { value ->
+                val tag = browserLanguageTag(value) ?: return@entry false
+                preferences.update(key) { it + tag }?.let { change -> showChange(title) { change.undo() } }
+                true
+            }
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        show(title, body)
+    }
+
+    private fun emptyExceptions(body: LinearLayout) {
+        body.addView(activity.settingsText(text(R.string.b32_settings_no_exceptions), 14f).apply {
+            setPaddingRelative(0, activity.settingsDp(12), 0, activity.settingsDp(12))
+        })
+    }
+
+    private fun actionButton(label: String, state: String? = null, action: () -> Unit) = activity.settingsButton(
+        if (state == null) label else text(R.string.b32_settings_summary_accessible, label, state), action,
+    )
+
+    private fun show(
+        title: String,
+        body: LinearLayout,
+        positive: String? = null,
+        commit: ((AlertDialog) -> Unit)? = null,
+    ): AlertDialog {
+        close()
+        val heading = activity.settingsHeading(title, 20f).apply {
+            setPaddingRelative(activity.settingsDp(24), activity.settingsDp(18), activity.settingsDp(24), activity.settingsDp(8))
+        }
+        val window = AlertDialog.Builder(activity).setCustomTitle(heading).setView(ScrollView(activity).apply {
+            addView(body, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            setPaddingRelative(activity.settingsDp(24), 0, activity.settingsDp(24), activity.settingsDp(4))
+        }).setNegativeButton(android.R.string.cancel, null).apply {
+            if (positive != null) setPositiveButton(positive) { owner, _ -> commit?.invoke(owner as AlertDialog) }
+        }.create()
+        dialog = window
+        window.setOnDismissListener { if (dialog === window) dialog = null }
+        window.show()
+        return window
+    }
+
+    private fun text(id: Int, vararg arguments: Any): String =
+        if (arguments.isEmpty()) activity.getString(id) else activity.getString(id, *arguments)
+
+    data class Choice(val label: String, val checked: Boolean, val select: () -> Unit)
+}
+
+internal fun permissionStateLabel(activity: Activity, state: PermissionState): String = activity.getString(when (state) {
+    PermissionState.ON -> R.string.b32_settings_on
+    PermissionState.OFF -> R.string.b32_settings_off
+    PermissionState.ASK -> R.string.b32_settings_ask
+})
+
+internal fun languageLabel(tag: String): String = java.util.Locale.forLanguageTag(tag).displayName.ifEmpty { tag }

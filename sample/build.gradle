@@ -52,3 +52,12 @@ dependencies {
 if (providers.gradleProperty('b2Shell').isPresent()) {
     apply from: rootProject.file('spikes/b2/shell.gradle')
 }
+
+// B32 adds source roots to the existing shell AAR from this in-scope build file.
+project(':browser-shell').plugins.withId('com.android.library') {
+    project(':browser-shell').android.sourceSets.main {
+        java.srcDirs(rootProject.file('browser-shell/settings/src/main/java'),
+            rootProject.file('browser-shell/siteinfo/src/main/java'))
+        assets.srcDir(rootProject.file('browser-shell/siteinfo/src/main/assets'))
+    }
+}

@@ -1,0 +1,599 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.siteinfo
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.Dialog
+import org.lemma.browser.shell.R
+import org.lemma.browser.shell.features.OwnerInteraction
+import org.lemma.browser.shell.settings.BrowserOrigin
+import org.lemma.browser.shell.settings.BrowserPreferenceChange
+import org.lemma.browser.shell.settings.BrowserPreferences
+import org.lemma.browser.shell.settings.PermissionState
+import org.lemma.browser.shell.settings.SitePermission
+import org.lemma.browser.shell.settings.SiteSettingsBinding
+import org.lemma.browser.shell.settings.TrackingProtectionMode
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.BasicSelectionActionDelegate
+import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSession.NavigationDelegate
+import org.mozilla.geckoview.GeckoSession.PermissionDelegate
+import org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission
+import org.mozilla.geckoview.GeckoSession.PermissionDelegate.MediaSource
+import org.mozilla.geckoview.GeckoSession.ProgressDelegate
+import org.mozilla.geckoview.GeckoSession.ProgressDelegate.SecurityInformation
+import org.mozilla.geckoview.GeckoSession.PromptDelegate
+import org.mozilla.geckoview.GeckoSession.SelectionActionDelegate
+import org.mozilla.geckoview.LemmaSessionRuntime
+import org.mozilla.geckoview.MediaSession
+import org.mozilla.geckoview.StorageController
+
+/** UI-thread adapter for one manual Gecko session. Private overrides live only in its process. */
+internal class GeckoSiteInformation(
+    private val activity: Activity,
+    private val session: GeckoSession,
+    private val preferences: BrowserPreferences,
+    private val isForeground: () -> Boolean,
+) : SiteSettingsBinding, AutoCloseable {
+    val privateMode = session.settings.usePrivateMode
+    private val storage get() = LemmaSessionRuntime.forSession(session)?.storageController
+    private val contextId = session.settings.contextId
+    private var currentOrigin: BrowserOrigin? = null
+    private var security: SecurityInformation? = null
+    private var closed = false
+    private var sheet: Dialog? = null
+    private val owner = OwnerInteraction(privateMode) {
+        !closed && isForeground() && activity.hasWindowFocus() &&
+            !activity.isFinishing && !activity.isInPictureInPictureMode
+    }
+    private val audio = object : MediaSession(session) {}
+    private var allowSoundForPage = false
+    private var soundPrompted = false
+    private var appliedTracking: Set<BrowserOrigin>? = null
+
+    private val previousNavigation = session.navigationDelegate
+    private val navigation = object : NavigationDelegate by (previousNavigation ?: object : NavigationDelegate {}) {
+        override fun onLoadRequest(session: GeckoSession, request: NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
+            val decision = previousNavigation?.onLoadRequest(session, request)
+            if (request.target != NavigationDelegate.TARGET_WINDOW_CURRENT) return decision
+            if (decision == null) {
+                applyPolicy(BrowserOrigin.parse(request.uri))
+                return null
+            }
+            return decision.map { value ->
+                if (!closed && value != AllowOrDeny.DENY) applyPolicy(BrowserOrigin.parse(request.uri))
+                value
+            }
+        }
+
+        override fun onLocationChange(
+            session: GeckoSession,
+            url: String?,
+            perms: List<ContentPermission>,
+            hasUserGesture: Boolean,
+        ) {
+            updateLocation(BrowserOrigin.parse(url))
+            previousNavigation?.onLocationChange(session, url, perms, hasUserGesture)
+        }
+    }
+
+    private val previousProgress = session.progressDelegate
+    private val progress = object : ProgressDelegate by (previousProgress ?: object : ProgressDelegate {}) {
+        override fun onPageStart(session: GeckoSession, url: String) {
+            sheet?.dismiss()
+            owner.cancel()
+            security = null
+            allowSoundForPage = false
+            soundPrompted = false
+            updateLocation(BrowserOrigin.parse(url))
+            previousProgress?.onPageStart(session, url)
+        }
+
+        override fun onSecurityChange(session: GeckoSession, securityInfo: SecurityInformation) {
+            security = securityInfo
+            previousProgress?.onSecurityChange(session, securityInfo)
+        }
+    }
+
+    private val previousPermissions = session.permissionDelegate
+    private val permissions = object : PermissionDelegate by (previousPermissions ?: object : PermissionDelegate {}) {
+        override fun onAndroidPermissionsRequest(
+            session: GeckoSession,
+            permissions: Array<out String>?,
+            callback: PermissionDelegate.Callback,
+        ) {
+            val blocked = permissions.orEmpty().any { permission ->
+                val kind = when (permission) {
+                    Manifest.permission.CAMERA -> SitePermission.CAMERA
+                    Manifest.permission.RECORD_AUDIO -> SitePermission.MICROPHONE
+                    Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION ->
+                        SitePermission.LOCATION
+                    else -> null
+                }
+                kind != null && configuredState(currentOrigin, kind) == PermissionState.OFF
+            }
+            if (blocked || previousPermissions == null) callback.reject()
+            else previousPermissions.onAndroidPermissionsRequest(session, permissions, callback)
+        }
+
+        override fun onContentPermissionRequest(session: GeckoSession, permission: ContentPermission): GeckoResult<Int>? {
+            if (permission.permission == PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION) {
+                return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
+            }
+            val kind = StoredSitePermission.ofType(permission.permission)
+                ?: return previousPermissions?.onContentPermissionRequest(session, permission)
+            val origin = BrowserOrigin.parse(permission.uri)
+            val requestingOrigin = permission.thirdPartyOrigin?.let { BrowserOrigin.parse(it.substringBefore('^')) }
+            if (origin == null || !matches(origin) || (permission.thirdPartyOrigin != null && origin != requestingOrigin)) {
+                return GeckoResult.fromValue(ContentPermission.VALUE_PROMPT)
+            }
+            return when (val state = effectiveRequestState(origin, kind)) {
+                PermissionState.ON, PermissionState.OFF -> GeckoResult.fromValue(state.toGeckoPermissionValue())
+                PermissionState.ASK -> {
+                    if (kind.sitePermission == SitePermission.LOCATION && previousPermissions != null) {
+                        previousPermissions.onContentPermissionRequest(session, permission)
+                    } else {
+                        val response = GeckoResult<Int>()
+                        prompt(origin, kind.sitePermission.label) { allow ->
+                            response.complete(if (allow) ContentPermission.VALUE_ALLOW else ContentPermission.VALUE_PROMPT)
+                        }
+                        response
+                    }
+                }
+            }
+        }
+
+        override fun onMediaPermissionRequest(
+            session: GeckoSession,
+            uri: String,
+            video: Array<out MediaSource>?,
+            audio: Array<out MediaSource>?,
+            callback: PermissionDelegate.MediaCallback,
+        ) {
+            val origin = BrowserOrigin.parse(uri)
+            val camera = video?.firstOrNull { it.source == MediaSource.SOURCE_CAMERA }
+            val microphone = audio?.firstOrNull { it.source == MediaSource.SOURCE_MICROPHONE }
+            val states = listOfNotNull(
+                video?.let { configuredState(currentOrigin, SitePermission.CAMERA) },
+                audio?.let { configuredState(currentOrigin, SitePermission.MICROPHONE) },
+            )
+            if (PermissionState.OFF in states || states.isEmpty() || (video != null && camera == null) ||
+                (audio != null && microphone == null) || origin == null || !isForeground()
+            ) {
+                callback.reject()
+            } else if (states.all { it == PermissionState.ON } && matches(origin) && activity.hasWindowFocus()) {
+                callback.grant(camera, microphone)
+            } else if (previousPermissions != null) {
+                previousPermissions.onMediaPermissionRequest(session, uri, video, audio, callback)
+            } else callback.reject()
+        }
+    }
+
+    private val previousPrompts = session.promptDelegate
+    private val prompts = object : PromptDelegate by (previousPrompts ?: object : PromptDelegate {}) {
+        override fun onPopupPrompt(session: GeckoSession, prompt: PromptDelegate.PopupPrompt): GeckoResult<PromptDelegate.PromptResponse> =
+            popupOrRedirect(prompt, prompt::confirm)
+
+        override fun onRedirectPrompt(
+            session: GeckoSession,
+            prompt: PromptDelegate.RedirectPrompt,
+        ): GeckoResult<PromptDelegate.PromptResponse> = popupOrRedirect(prompt, prompt::confirm)
+    }
+
+    private val previousSelection = session.selectionActionDelegate
+    private val selectionActions = previousSelection ?: BasicSelectionActionDelegate(activity)
+    private val selection = object : SelectionActionDelegate by selectionActions {
+        override fun onShowClipboardPermissionRequest(
+            session: GeckoSession,
+            permission: SelectionActionDelegate.ClipboardPermission,
+        ): GeckoResult<AllowOrDeny> {
+            val origin = BrowserOrigin.parse(permission.uri)
+            if (origin == null || !matches(origin) ||
+                permission.type != SelectionActionDelegate.PERMISSION_CLIPBOARD_READ
+            ) return GeckoResult.deny()
+            return when (configuredState(origin, SitePermission.CLIPBOARD)) {
+                PermissionState.ON -> if (activity.hasWindowFocus()) GeckoResult.allow() else GeckoResult.deny()
+                PermissionState.OFF -> GeckoResult.deny()
+                PermissionState.ASK -> selectionActions.onShowClipboardPermissionRequest(session, permission)
+                    ?.map { if (matches(origin) && it == AllowOrDeny.ALLOW) AllowOrDeny.ALLOW else AllowOrDeny.DENY }
+                    ?: GeckoResult.deny()
+            }
+        }
+    }
+
+    private val previousMedia = session.mediaSessionDelegate
+    private val media = object : MediaSession.Delegate by (previousMedia ?: object : MediaSession.Delegate {}) {
+        override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+            val origin = currentOrigin
+            if (!soundPrompted && origin != null && configuredState(origin, SitePermission.SOUND) == PermissionState.ASK) {
+                soundPrompted = true
+                prompt(origin, SitePermission.SOUND.label) { allow ->
+                    if (origin == currentOrigin) {
+                        allowSoundForPage = allow
+                        audio.muteAudio(!allow)
+                    }
+                }
+            }
+            previousMedia?.onPlay(session, mediaSession)
+        }
+    }
+
+    private val preferenceObserver = if (privateMode) null else preferences.observe {
+        activity.runOnUiThread { refreshPolicy() }
+    }
+
+    init {
+        if (privateMode) openPrivateSessions++
+        session.navigationDelegate = navigation
+        session.progressDelegate = progress
+        session.permissionDelegate = permissions
+        session.promptDelegate = prompts
+        session.selectionActionDelegate = selection
+        session.mediaSessionDelegate = media
+    }
+
+    fun show(
+        location: String?,
+        claudeHost: ClaudeSiteAccessHost? = null,
+        onDismiss: () -> Unit = {},
+    ): Dialog {
+        sheet?.dismiss()
+        owner.cancel()
+        val origin = BrowserOrigin.parse(location)
+        val presenter = SiteInformationSheet(activity, this, origin, claudeHost.takeUnless { privateMode })
+        val next = presenter.dialog
+        sheet = next
+        presenter.show {
+            if (sheet === next) sheet = null
+            onDismiss()
+        }
+        return next
+    }
+
+    fun unselect() {
+        sheet?.dismiss()
+        owner.cancel()
+        selectionActions.onDismissClipboardPermissionRequest(session)
+    }
+
+    fun refreshPolicy(location: String? = null) {
+        if (!closed) applyPolicy(location?.let(BrowserOrigin::parse) ?: currentOrigin)
+    }
+
+    private fun updateLocation(origin: BrowserOrigin?) {
+        if (origin != currentOrigin) {
+            sheet?.dismiss()
+            owner.cancel()
+            allowSoundForPage = false
+            soundPrompted = false
+        }
+        currentOrigin = origin
+        applyPolicy(origin)
+    }
+
+    private fun applyPolicy(origin: BrowserOrigin?) {
+        val sound = configuredState(origin, SitePermission.SOUND)
+        val soundAllowed = origin == currentOrigin && allowSoundForPage
+        audio.muteAudio(sound == PermissionState.OFF || (sound == PermissionState.ASK && !soundAllowed))
+        session.settings.allowJavascript = configuredState(origin, SitePermission.JAVASCRIPT) != PermissionState.OFF
+        if (privateMode) return
+        val requested = trackingExceptions()
+        session.settings.useTrackingProtection = origin?.let(::trackingSite) !in requested
+        val controller = storage ?: return
+        val previous = appliedTracking
+        if (previous == requested) return
+        appliedTracking = requested
+        (requested - previous.orEmpty()).forEach { writeTracking(it, true) }
+        (previous.orEmpty() - requested).forEach { writeTracking(it, false) }
+        if (previous == null) {
+            // Reconcile legacy Gecko entries after a restart against the current typed preference.
+            controller.allPermissions.accept({ records ->
+                if (!closed) records.orEmpty().filter { record ->
+                    recordInSession(record) && record.permission == PermissionDelegate.PERMISSION_TRACKING
+                }.forEach { record ->
+                    val saved = BrowserOrigin.parse(record.uri)
+                    if (saved != null && saved !in trackingExceptions()) writeTracking(saved, false)
+                }
+            }, { _ -> })
+        }
+    }
+
+    // Gecko keys content blocking exceptions by HTTPS plus the document's host and explicit port.
+    private fun trackingSite(origin: BrowserOrigin): BrowserOrigin =
+        BrowserOrigin.parse("https://" + origin.value.substringAfter("://")) ?: origin
+
+    private fun trackingExceptions(): Set<BrowserOrigin> =
+        preferences[BrowserPreferences.TrackingExceptions].origins.mapTo(linkedSetOf(), ::trackingSite)
+
+    private fun writeTracking(site: BrowserOrigin, excepted: Boolean) {
+        LemmaSessionRuntime.setSitePermission(session, site.value, LemmaSessionRuntime.Permission.TRACKING,
+            if (excepted) ContentPermission.VALUE_ALLOW else 0)
+    }
+
+    private fun siteOverride(origin: BrowserOrigin?, permission: SitePermission): PermissionState? {
+        if (origin == null) return null
+        return if (privateMode) privatePermissions[origin to permission]
+            else preferences[BrowserPreferences.permissionExceptions(permission)].entries[origin]
+    }
+
+    private fun defaultState(permission: SitePermission): PermissionState = if (privateMode) {
+        when (permission) {
+            SitePermission.POP_UPS, SitePermission.NOTIFICATIONS -> PermissionState.OFF
+            SitePermission.SOUND, SitePermission.JAVASCRIPT -> PermissionState.ON
+            else -> PermissionState.ASK
+        }
+    } else preferences[BrowserPreferences.permissionDefault(permission)]
+
+    private fun configuredState(origin: BrowserOrigin?, permission: SitePermission): PermissionState =
+        siteOverride(origin, permission) ?: defaultState(permission)
+
+    private fun engineDefault(kind: StoredSitePermission): PermissionState {
+        if (kind.sitePermission != SitePermission.AUTOPLAY) return defaultState(kind.sitePermission)
+        val audible = kind == StoredSitePermission.AUDIBLE_AUTOPLAY
+        return if (privateMode) {
+            if (audible) PermissionState.OFF else PermissionState.ON
+        } else preferences[BrowserPreferences.Autoplay].permissionState(audible)
+    }
+
+    private fun effectiveRequestState(origin: BrowserOrigin, kind: StoredSitePermission): PermissionState =
+        siteOverride(origin, kind.sitePermission) ?: engineDefault(kind)
+
+    fun matches(origin: BrowserOrigin): Boolean = !closed && isForeground() && session.isOpen && origin == currentOrigin
+
+    fun securityInfo(origin: BrowserOrigin?): SecurityInformation? =
+        security?.takeIf { origin != null && origin == BrowserOrigin.parse(it.origin) }
+
+    fun trackingMode(): TrackingProtectionMode {
+        if (privateMode) return TrackingProtectionMode.STRICT
+        val policy = LemmaSessionRuntime.forSession(session)?.settings?.contentBlocking
+            ?: return preferences[BrowserPreferences.TrackingProtection]
+        return if (policy.enhancedTrackingProtectionCategory == ContentBlocking.EtpCategory.STRICT)
+            TrackingProtectionMode.STRICT else TrackingProtectionMode.STANDARD
+    }
+
+    fun trackingOff(origin: BrowserOrigin): Boolean =
+        !privateMode && trackingSite(origin) in trackingExceptions()
+
+    fun setTracking(origin: BrowserOrigin, off: Boolean): (() -> Unit)? {
+        if (privateMode || !matches(origin)) return null
+        val change = preferences.update(BrowserPreferences.TrackingExceptions) { exceptions ->
+            val site = trackingSite(origin)
+            if (off) exceptions.add(site)
+            else exceptions.origins.filter { trackingSite(it) == site }
+                .fold(exceptions) { remaining, entry -> remaining.remove(entry) }
+        } ?: return null
+        refreshPolicy()
+        return undoWhenCurrent(origin, listOf(change))
+    }
+
+    fun permissionStates(origin: BrowserOrigin, onResult: (Map<SitePermission, PermissionState>?) -> Unit) {
+        if (!matches(origin)) return onResult(null)
+        storedPermissions(origin) { stored ->
+            onResult(stored?.let { permissions ->
+                siteInformationPermissions.associateWith { permission ->
+                    permissionState(origin, permission, permissions)
+                }
+            })
+        }
+    }
+
+    private fun permissionState(
+        origin: BrowserOrigin,
+        permission: SitePermission,
+        stored: List<ContentPermission>,
+    ): PermissionState {
+        siteOverride(origin, permission)?.let { return it }
+        fun state(kind: StoredSitePermission): PermissionState =
+            stored.firstOrNull { it.permission == kind.type }?.let { geckoPermissionState(it.value) }
+                ?: engineDefault(kind)
+        return if (permission == SitePermission.AUTOPLAY) {
+            autoplayPermissionState(state(StoredSitePermission.AUDIBLE_AUTOPLAY), state(StoredSitePermission.SILENT_AUTOPLAY))
+        } else StoredSitePermission.entries.firstOrNull { it.sitePermission == permission }?.let(::state)
+            ?: defaultState(permission)
+    }
+
+    fun changePermissions(
+        origin: BrowserOrigin,
+        changes: Map<SitePermission, PermissionState?>,
+        onResult: (Boolean, (() -> Unit)?) -> Unit,
+    ) {
+        if (!matches(origin)) return onResult(false, null)
+        storedPermissions(origin) { stored ->
+            if (stored == null || !matches(origin)) return@storedPermissions onResult(false, null)
+            val storeChanges = mutableListOf<BrowserPreferenceChange>()
+            val previousStates = changes.keys.associateWith { siteOverride(origin, it) }
+            changes.forEach { (permission, state) ->
+                if (privateMode) setPrivateOverride(origin, permission, state)
+                else editPreference(origin, permission, state)?.let(storeChanges::add)
+                applyStoredChange(origin, permission, state, stored)
+            }
+            val oldSoundAllowed = allowSoundForPage
+            val oldSoundPrompted = soundPrompted
+            if (SitePermission.SOUND in changes) {
+                allowSoundForPage = false
+                soundPrompted = false
+            }
+            refreshPolicy()
+            onResult(true) {
+                if (matches(origin)) {
+                    storeChanges.asReversed().forEach { it.undo() }
+                    if (privateMode) previousStates.forEach { (permission, state) ->
+                        if (siteOverride(origin, permission) == changes[permission]) setPrivateOverride(origin, permission, state)
+                    }
+                    changes.keys.forEach { permission ->
+                        if (siteOverride(origin, permission) == previousStates[permission]) {
+                            restoreStored(origin, permission, stored)
+                            if (permission == SitePermission.SOUND) {
+                                allowSoundForPage = oldSoundAllowed
+                                soundPrompted = oldSoundPrompted
+                            }
+                        }
+                    }
+                    refreshPolicy()
+                }
+            }
+        }
+    }
+
+    private fun editPreference(origin: BrowserOrigin, permission: SitePermission, state: PermissionState?) =
+        preferences.update(BrowserPreferences.permissionExceptions(permission)) { rules ->
+            if (state == null) rules.remove(origin) else rules.set(origin, state)
+        }
+
+    private fun setPrivateOverride(origin: BrowserOrigin, permission: SitePermission, state: PermissionState?) {
+        val key = origin to permission
+        if (state == null) privatePermissions.remove(key) else privatePermissions[key] = state
+    }
+
+    private fun applyStoredChange(
+        origin: BrowserOrigin,
+        permission: SitePermission,
+        state: PermissionState?,
+        stored: List<ContentPermission>,
+    ) {
+        StoredSitePermission.entries.filter { it.sitePermission == permission }.forEach { kind ->
+            val existing = stored.firstOrNull { it.permission == kind.type }
+            if (existing != null && state != null) storage?.setPermission(existing, state.toGeckoPermissionValue())
+            else {
+                LemmaSessionRuntime.setSitePermission(session, origin.value, kind.enginePermission,
+                    state?.toGeckoPermissionValue() ?: 0)
+            }
+        }
+    }
+
+    private fun restoreStored(origin: BrowserOrigin, permission: SitePermission, stored: List<ContentPermission>) {
+        StoredSitePermission.entries.filter { it.sitePermission == permission }.forEach { kind ->
+            val value = stored.firstOrNull { it.permission == kind.type }?.value ?: 0
+            LemmaSessionRuntime.setSitePermission(session, origin.value, kind.enginePermission, value)
+        }
+    }
+
+    private fun undoWhenCurrent(origin: BrowserOrigin, changes: List<BrowserPreferenceChange>): () -> Unit = {
+        if (matches(origin)) {
+            changes.asReversed().forEach { it.undo() }
+            refreshPolicy()
+        }
+    }
+
+    private fun storedPermissions(origin: BrowserOrigin, onResult: (List<ContentPermission>?) -> Unit) {
+        val controller = storage ?: return onResult(null)
+        controller.getPermissions(origin.value, contextId, privateMode).accept({ records ->
+            onResult(records.orEmpty().filter { record ->
+                recordInSession(record) && origin == BrowserOrigin.parse(record.uri) && record.thirdPartyOrigin == null
+            })
+        }, { onResult(null) })
+    }
+
+    override fun existingExceptions(permission: SitePermission, onResult: (Map<BrowserOrigin, PermissionState>) -> Unit) {
+        val controller = storage
+        if (privateMode || closed || controller == null) return onResult(emptyMap())
+        controller.allPermissions.accept({ records ->
+            val byOrigin = records.orEmpty().filter { record ->
+                recordInSession(record) && record.thirdPartyOrigin == null &&
+                    StoredSitePermission.ofType(record.permission)?.sitePermission == permission
+            }.groupBy { BrowserOrigin.parse(it.uri) }
+            onResult(buildMap {
+                byOrigin.forEach { (origin, records) ->
+                    if (origin != null && records.any { it.value != ContentPermission.VALUE_PROMPT }) {
+                        put(origin, permissionState(origin, permission, records))
+                    }
+                }
+            })
+        }, { onResult(emptyMap()) })
+    }
+
+    override fun setExistingException(
+        permission: SitePermission,
+        origin: BrowserOrigin,
+        state: PermissionState?,
+        onResult: (undo: (() -> Unit)?) -> Unit,
+    ) {
+        if (privateMode || closed || storage == null) return onResult(null)
+        storedPermissions(origin) { stored ->
+            if (closed || stored == null) return@storedPermissions onResult(null)
+            applyStoredChange(origin, permission, state, stored)
+            refreshPolicy()
+            onResult {
+                if (!closed) {
+                    restoreStored(origin, permission, stored)
+                    refreshPolicy()
+                }
+            }
+        }
+    }
+
+    private fun recordInSession(record: ContentPermission): Boolean =
+        record.contextId == contextId && record.privateMode == privateMode
+
+    fun readSiteData(origin: BrowserOrigin, onResult: (SiteDataUsage?) -> Unit) {
+        val runtime = LemmaSessionRuntime.forSession(session)
+        if (runtime == null || !matches(origin)) return onResult(null)
+        GeckoSiteData.read(runtime, origin, LemmaSessionRuntime.storageContextId(session), privateMode, onResult)
+    }
+
+    fun clearSiteData(origin: BrowserOrigin, onResult: (Boolean) -> Unit) {
+        val controller = storage
+        if (controller == null || !matches(origin)) return onResult(false)
+        controller.clearDataFromHost(origin.host, StorageController.ClearFlags.COOKIES or StorageController.ClearFlags.DOM_STORAGES)
+            .accept({ onResult(true) }, { onResult(false) })
+    }
+
+    private fun popupOrRedirect(
+        popup: PromptDelegate.BasePrompt,
+        confirm: (AllowOrDeny) -> PromptDelegate.PromptResponse,
+    ): GeckoResult<PromptDelegate.PromptResponse> {
+        val origin = currentOrigin
+        val result = GeckoResult<PromptDelegate.PromptResponse>()
+        fun complete(allow: Boolean) {
+            result.complete(if (popup.isComplete) null else confirm(if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY))
+        }
+        if (origin == null || !matches(origin)) {
+            complete(false)
+            return result
+        }
+        when (configuredState(origin, SitePermission.POP_UPS)) {
+            PermissionState.ON -> complete(activity.hasWindowFocus())
+            PermissionState.OFF -> complete(false)
+            PermissionState.ASK -> prompt(origin, SitePermission.POP_UPS.label, ::complete)
+        }
+        return result
+    }
+
+    private fun prompt(origin: BrowserOrigin, label: Int, resolve: (Boolean) -> Unit): OwnerInteraction.Request? {
+        if (!matches(origin)) {
+            resolve(false)
+            return null
+        }
+        val request = owner.begin { resolve(false) } ?: return null
+        request.show(AlertDialog.Builder(activity)
+            .setTitle(label)
+            .setMessage(activity.getString(R.string.b32_siteinfo_permission_request, origin.host, activity.getString(label)))
+            .setNegativeButton(R.string.browser_deny) { _, _ -> request.finish { resolve(false) } }
+            .setPositiveButton(R.string.browser_allow) { _, _ -> request.finish { resolve(matches(origin)) } }
+            .create())
+        return request
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        unselect()
+        preferenceObserver?.close()
+        if (session.navigationDelegate === navigation) session.navigationDelegate = previousNavigation
+        if (session.progressDelegate === progress) session.progressDelegate = previousProgress
+        if (session.permissionDelegate === permissions) session.permissionDelegate = previousPermissions
+        if (session.promptDelegate === prompts) session.promptDelegate = previousPrompts
+        if (session.selectionActionDelegate === selection) session.selectionActionDelegate = previousSelection
+        if (session.mediaSessionDelegate === media) session.mediaSessionDelegate = previousMedia
+        if (privateMode && --openPrivateSessions == 0) privatePermissions.clear()
+    }
+
+    private companion object {
+        // The Strict host runs in its own PID, and Gecko expires Private permissions with the session.
+        val privatePermissions = mutableMapOf<Pair<BrowserOrigin, SitePermission>, PermissionState>()
+        var openPrivateSessions = 0
+    }
+}

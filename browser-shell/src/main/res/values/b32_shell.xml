@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="b32_open_site_information">Site information</string>
+    <string name="b32_open_browser_settings">Browser settings</string>
+    <string name="b32_runtime_setting_failed">A browser setting could not be applied. Please try again.</string>
+    <item type="id" name="browser_site_information" />
+    <item type="id" name="browser_address_pill" />
+</resources>

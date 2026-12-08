@@ -226,6 +226,55 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B25ApprovalFixture.runtimeFocusAndHandoff(getActivity(), getInstrumentation());
     }
 
+    public void testB32CameraSettingDeniesLiveFixture() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                new B32BrowserFixture(activity, getInstrumentation()).verifyCamera());
+    }
+
+    public void testB32ClearDataRemovesOnlyTheSelectedHostCookie() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                new B32BrowserFixture(activity, getInstrumentation()).verifyClearData());
+    }
+
+    public void testB32AddressBarTopMovesThePill() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                new B32BrowserFixture(activity, getInstrumentation()).verifyAddressBar());
+    }
+
+    public void testB32AskWhereToSaveOpensTheAndroidDocumentPicker() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                new B32BrowserFixture(activity, getInstrumentation()).verifyDownloadPicker());
+    }
+
+    public void testB32DefaultBrowserOpensWebIntentInANewPersonalTab() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            var before = Files.readAllLines(snapshot.toPath(), StandardCharsets.UTF_8);
+            Intent http = new Intent(Intent.ACTION_VIEW, Uri.parse(CATALOGUE + "book.html"))
+                    .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(activity.getPackageName());
+            Intent https = new Intent(http).setData(Uri.parse("https://fixture.invalid/"));
+            for (Intent web : List.of(http, https)) {
+                var handler = web.resolveActivity(activity.getPackageManager());
+                assertNotNull("The sample must qualify to handle both web schemes", handler);
+                assertEquals(MainActivity.class.getName(), handler.getClassName());
+            }
+
+            getInstrumentation().runOnMainSync(() -> activity.startActivity(http));
+            awaitManualTitle(activity, "Sample book record");
+            awaitAddress(activity, CATALOGUE + "book.html");
+            var after = Files.readAllLines(snapshot.toPath(), StandardCharsets.UTF_8);
+            assertEquals(before.size() + 1, after.size());
+            assertTrue("The previous tab's address must be preserved", after.contains(before.get(1)));
+            assertEquals(selectedTab(after) + "\t" + CATALOGUE + "book.html", after.get(after.size() - 1));
+        });
+    }
+
+    public void testB32BrowserControlsRemainAccessibleAtLargeText() throws Exception {
+        try (var fontScale = B32BrowserFixture.useLargeText(getInstrumentation())) {
+            withFreshPersonalTabs((activity, context, snapshot) ->
+                    new B32BrowserFixture(activity, getInstrumentation()).verifyLargeText());
+        }
+    }
+
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
         URL ready = new URL("http://127.0.0.1:8765/ready");
         HttpURLConnection connection = (HttpURLConnection) ready.openConnection();
