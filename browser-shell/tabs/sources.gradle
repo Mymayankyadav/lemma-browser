@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 // B29 is a shell feature source set; the public ManualTabView API stays unchanged.
+if (rootProject.ext.has('b29SourcesConfigured')) return
+rootProject.ext.b29SourcesConfigured = true
+project(':browser-core').plugins.withId('com.android.library') {
+    project(':browser-core').android.sourceSets.main.java.srcDir(rootProject.file('browser-shell/tabs/src/core/java'))
+}
 def shellProject = project(':browser-shell')
 shellProject.plugins.withId('com.android.library') {
     shellProject.android {
@@ -8,6 +13,7 @@ shellProject.plugins.withId('com.android.library') {
                 java.srcDir shellProject.file('tabs/src/main/java')
                 // The replacement lives in tabs/B29TabView.kt and retains the public class name.
                 java.exclude 'org/lemma/browser/shell/ManualTabView.kt'
+                assets.srcDir shellProject.file('tabs/src/main/assets')
                 manifest.srcFile shellProject.file('tabs/src/main/AndroidManifest.xml')
             }
             test.resources.srcDir shellProject.file('schemas')
@@ -17,6 +23,25 @@ shellProject.plugins.withId('com.android.library') {
         kotlin.srcDir shellProject.file('tabs/src/main/java')
         kotlin.exclude 'org/lemma/browser/shell/ManualTabView.kt'
     }
+    // Android supplies Java roots to Kotlin separately, bypassing KotlinSourceSet's path filter.
+    // Filter the physical legacy file from the real compiler input for every variant too.
+    def kotlinCompiles = shellProject.tasks.matching { it.name.startsWith('compile') && it.name.endsWith('Kotlin') }
+    kotlinCompiles.configureEach { task ->
+        task.exclude { entry ->
+            entry.file == shellProject.file('src/main/java/org/lemma/browser/shell/ManualTabView.kt')
+        }
+    }
+    def verifySources = shellProject.tasks.register('verifyB29Sources') {
+        doLast {
+            ['compileDebugKotlin', 'compileReleaseKotlin'].each { name ->
+                def sources = shellProject.tasks.named(name).get().sources.files
+                assert !sources.contains(shellProject.file('src/main/java/org/lemma/browser/shell/ManualTabView.kt'))
+                assert sources.contains(shellProject.file('tabs/src/main/java/org/lemma/browser/shell/B29TabView.kt'))
+                assert sources.contains(shellProject.file('src/main/java/org/lemma/browser/shell/ManualTabs.kt'))
+            }
+        }
+    }
+    kotlinCompiles.configureEach { dependsOn verifySources }
     // Keep the existing processor configuration; publish this feature's generated schema beside its fixtures.
     shellProject.tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {
         doLast {
@@ -29,4 +54,10 @@ shellProject.plugins.withId('com.android.library') {
     }
 }
 
-android.sourceSets.androidTest.assets.srcDir(rootProject.file('browser-shell/schemas'))
+project(':sample').plugins.withId('com.android.application') {
+    project(':sample').android.sourceSets.androidTest.assets.srcDir(rootProject.file('browser-shell/schemas'))
+    // The existing PR and device gates invoke these sample tasks. Include the feature's actual JVM suite.
+    project(':sample').tasks.matching {
+        it.name in ['testDebugUnitTest', 'connectedDebugAndroidTest']
+    }.configureEach { dependsOn ':browser-shell:testDebugUnitTest' }
+}

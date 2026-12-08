@@ -281,6 +281,51 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B29RoomMigrationFixture.run(getInstrumentation());
     }
 
+    public void testB29RecentQueryRestoresFromMemoryWithoutPersistingQuery() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B29TabFixtures.recentQueryRestoresWithoutPersistingQuery(activity, getInstrumentation()));
+    }
+
+    public void testB29RecentRestoreKeepsUsedReplacementSessionAndHistory() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B29TabFixtures.recentRestorePreservesUsedReplacement(activity, getInstrumentation()));
+    }
+
+    public void testB29DeclaredFaviconDoesNotReplayTheDocument() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B29TabFixtures.declaredFaviconUsesLiveDocument(activity, getInstrumentation()));
+    }
+
+    public void testB29PrivateDirectOpenAndRetainedEntryUpdateNewTabStartPage() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enableSwitcherViewIds();
+            try {
+                getInstrumentation().runOnMainSync(() ->
+                        org.lemma.browser.shell.PrivateTabsActivity.Companion.open(activity, CATALOGUE + "book.html"));
+                assertTrue(tabControl("Sample book record", false, 60_000));
+                clickActiveSwitcherView("tab_switcher_toggle", 0);
+                awaitPrivateCards(1);
+                clickActiveSwitcherView("tab_switcher_add", 0);
+                assertTrue("New Private tab lost the direct-open start page",
+                        tabControl("Sample book record", false, 15_000));
+                clickActiveSwitcherView("tab_switcher_toggle", 0);
+                awaitPrivateCards(2);
+                clickTabControl("Personal tabs");
+                awaitActivityFocus(activity, "return before configuring retained Private tray");
+                getInstrumentation().runOnMainSync(() ->
+                        org.lemma.browser.shell.PrivateTabsActivity.Companion.openSwitcher(activity, CATALOGUE));
+                awaitPrivateCards(2);
+                clickActiveSwitcherView("tab_switcher_add", 0);
+                assertTrue("Retained tray did not use its newly supplied start page",
+                        tabControl("Lemma browser fixture", false, 15_000));
+                clickActiveSwitcherView("tab_switcher_toggle", 0);
+                awaitPrivateCards(3);
+            } finally {
+                closePrivateFixtureTabs(activity);
+            }
+        });
+    }
+
     public void testB8RoomDaoSearchSuggestBookmarkAndClear() {
         Bf1HistoryFixtures.runDaoTests(getInstrumentation().getTargetContext());
     }
@@ -297,10 +342,12 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             Bf1HistoryFixtures.awaitVisitCount(context, since, personal, 2);
             getInstrumentation().runOnMainSync(() ->
                     org.lemma.browser.shell.PrivateTabsActivity.Companion.open(activity, privatePage));
-            assertTrue("Private fixture did not navigate",
-                    tabControl("Mobile fixture load 1", false, 60_000));
-            getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
-            awaitActivityFocus(activity, "return to personal tab after private history fixture");
+            try {
+                assertTrue("Private fixture did not navigate",
+                        tabControl("Mobile fixture load 1", false, 60_000));
+            } finally {
+                closePrivateFixtureTabs(activity);
+            }
             Bf1HistoryFixtures.assertPersonalOnly(context, since, personal, privatePage);
         });
     }
@@ -1239,14 +1286,12 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         } finally {
             AtomicReference<Boolean> personalFocused = new AtomicReference<>(false);
             getInstrumentation().runOnMainSync(() -> personalFocused.set(activity.hasWindowFocus()));
-            if (!personalFocused.get()) getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            if (!personalFocused.get()) closePrivateFixtureTabs(activity);
         }
     }
 
     private void verifyB7PrivateTrayControls(File snapshot, String before) throws Exception {
-        var service = getInstrumentation().getUiAutomation().getServiceInfo();
-        service.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
-        getInstrumentation().getUiAutomation().setServiceInfo(service);
+        enableSwitcherViewIds();
         clickTabControl("Private tabs");
         awaitPrivateCards(1);
         assertFalse("Personal tray appeared inside private host", tabControl("Personal tab 1", false, 500));
@@ -1274,9 +1319,44 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         awaitPrivateCards(1);
         clickTabControl("Personal tabs");
         assertTrue("Personal segment did not return to personal", tabControl("Personal tab 1", false, 15_000));
+        clickTabControl("Private tabs");
+        awaitPrivateCards(1);
+        closePrivateFixtureTabs(getActivity());
         assertEquals("Private activity mutated the personal snapshot", before,
                 new String(Files.readAllBytes(snapshot.toPath()), StandardCharsets.UTF_8));
         Log.i("LemmaB6", "B7 manual_private=separate_tray switch close_last_undo ephemeral_reopen personal_snapshot_unchanged");
+    }
+
+    private void enableSwitcherViewIds() {
+        var service = getInstrumentation().getUiAutomation().getServiceInfo();
+        service.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+        getInstrumentation().getUiAutomation().setServiceInfo(service);
+    }
+
+    private void closePrivateFixtureTabs(MainActivity personal) {
+        enableSwitcherViewIds();
+        AtomicReference<Boolean> focused = new AtomicReference<>(false);
+        getInstrumentation().runOnMainSync(() -> focused.set(personal.hasWindowFocus()));
+        if (focused.get()) {
+            getInstrumentation().runOnMainSync(() ->
+                    org.lemma.browser.shell.PrivateTabsActivity.Companion.openSwitcher(personal, CATALOGUE));
+            awaitPrivateSwitcher();
+        }
+        if (activeSwitcherViews("tab_switcher_private").isEmpty()) clickActiveSwitcherView("tab_switcher_toggle", 0);
+        awaitPrivateSwitcher();
+        clickActiveSwitcherView("tab_switcher_overflow", 0);
+        clickTabControl("Close all tabs");
+        awaitActivityFocus(personal, "Private fixture ends after its final Undo window");
+    }
+
+    private void awaitPrivateSwitcher() {
+        long deadline = SystemClock.elapsedRealtime() + 15_000;
+        do {
+            List<AccessibilityNodeInfo> controls = activeSwitcherViews("tab_switcher_private");
+            if (controls.size() == 1 && controls.get(0).isSelected()) return;
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        fail("Private fixture did not expose its selected switcher segment");
     }
 
     private void awaitPrivateCards(int expected) {

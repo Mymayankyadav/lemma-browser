@@ -29,6 +29,7 @@ import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.TextView
 import org.lemma.browser.core.BrowserPage
+import org.lemma.browser.core.ManualTabIcons
 import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.ask.AddressBarInput
 import org.lemma.browser.shell.ask.AskChatTransport
@@ -50,6 +51,7 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebResponse
+import org.mozilla.geckoview.WebExtension
 import java.io.IOException
 
 /** A badge for a Personal tab the host has opened in a mini browser window. */
@@ -62,7 +64,7 @@ fun interface TabBadgeProvider {
 /** The foreground shell owns the switcher, live browser sessions, and their transient windows. */
 class ManualTabView private constructor(
     private val activity: Activity,
-    private val startPage: String,
+    private var startPage: String,
     private val privateMode: Boolean,
     private val store: PersonalTabStore?,
     private val openPrivate: (() -> Unit)?,
@@ -70,6 +72,8 @@ class ManualTabView private constructor(
     private val leavePrivate: () -> Unit = {},
     initiallyLocked: Boolean = false,
     showSwitcherInitially: Boolean = false,
+    private val onSystemOwnerInvalidated: (ManualPageFeatures) -> Unit = {},
+    private val onSystemOwnerReady: () -> Unit = {},
 ) : LinearLayout(activity), AutoCloseable {
     private val profiles = ProfileManager(activity)
     // Private activities never construct a personal history, memory, or pinned-answer store.
@@ -103,7 +107,7 @@ class ManualTabView private constructor(
         now = System::currentTimeMillis,
         startPage = startPage,
     )
-    private var vacantPrivateId = tabs.snapshot.selected.takeIf { privateMode && startPage == "about:blank" }
+    private var vacantPrivateId = tabs.snapshot.selected.takeIf { privateMode }
     private val preferences = TabPreferences(activity)
     private val handler = Handler(Looper.getMainLooper())
     private val style = TabSwitcherStyle(activity, privateMode)
@@ -116,7 +120,10 @@ class ManualTabView private constructor(
     private var movePending = false
     private var undo: PendingClose? = null
     private val expireUndo = Runnable { clearUndo() }
-    private val faviconCache = if (privateMode) null else TabFaviconCache()
+    private val faviconCache = TabFaviconCache()
+    private var iconExtension: WebExtension? = null
+    private var iconsReady = false
+    private val iconInstallTimeout = Runnable { if (!iconsReady) finishIconInstall(null) }
     private val pages = mutableMapOf<String, Page>()
     private val popups = mutableListOf<Page>()
     private val viewport = FrameLayout(activity)
@@ -265,7 +272,32 @@ class ManualTabView private constructor(
         }
         closePopup.visibility = GONE
         change { tabs.initialize() }
+        // Icons are optional presentation. A failed or stalled extension must never block browsing.
+        handler.postDelayed(iconInstallTimeout, 5_000L)
+        try {
+            ManualTabIcons.install(activity, privateMode).accept(
+                { extension -> handler.post { finishIconInstall(extension) } },
+                { _ -> handler.post { finishIconInstall(null) } },
+            )
+        } catch (_: IllegalStateException) {
+            finishIconInstall(null)
+        }
         if (restoreFailed) showNotice(R.string.tab_restore_failed)
+    }
+
+    private fun finishIconInstall(extension: WebExtension?) {
+        if (closed) return
+        handler.removeCallbacks(iconInstallTimeout)
+        iconExtension = extension
+        iconsReady = true
+        (pages.values + popups).forEach { it.bindFavicon() }
+        if (!privateLocked) {
+            attached?.takeIf { it.browser == null }?.let {
+                viewport.removeAllViews()
+                renderPage(it)
+            }
+            syncViews()
+        }
     }
 
     /** The host can group Personal tabs from its UI thread. */
@@ -297,7 +329,7 @@ class ManualTabView private constructor(
         }
         if (!switcherOpen) {
             capturePreview(attached)
-            attached?.features?.unselect()
+            attached?.cancelOwnerInteraction()
             hideFind()
             clearAddressFocus()
             pageMenu?.dismiss()
@@ -386,9 +418,9 @@ class ManualTabView private constructor(
         }
     }
 
-    private fun detachPage() {
+    private fun detachPage(retainOwner: ManualPageFeatures? = null) {
         val page = attached ?: return
-        page.features.unselect()
+        if (page.features !== retainOwner) page.cancelOwnerInteraction()
         leaveFullscreen()
         hideFind()
         viewport.removeAllViews()
@@ -440,23 +472,29 @@ class ManualTabView private constructor(
         } else GONE
     }
 
-    internal fun setPrivateLocked(locked: Boolean) {
+    internal fun currentPrivateSystemOwner(): ManualPageFeatures? = attached?.takeIf {
+        privateMode && !closed && !privateLocked && !switcherOpen && !it.released
+    }?.features
+
+    internal fun setPrivateLocked(locked: Boolean, retainOwner: ManualPageFeatures? = null) {
         if (!privateMode || closed || privateLocked == locked) return
         privateLocked = locked
         if (!locked) {
             change { tabs.initialize() }
+            pages.values.forEach { it.loadFavicon() }
             return
         }
         pageMenu?.dismiss()
         switcher.hide()
-        detachPage()
+        detachPage(retainOwner)
         clearAddressFocus()
         address.text.clear()
         pageTitle.text = ""
         notices.visibility = GONE
         clearUndo()
         if (closed) return
-        pages.values.forEach { it.invalidatePreview() }
+        faviconCache.clear()
+        (pages.values + popups).forEach { it.invalidatePreview(); it.clearFavicon() }
         browserChrome.visibility = INVISIBLE
         browserChrome.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     }
@@ -485,6 +523,10 @@ class ManualTabView private constructor(
         return accepted
     }
 
+    internal fun setPrivateStartPage(address: String) {
+        if (privateMode && !closed) startPage = webAddress(address)?.toASCIIString() ?: return
+    }
+
     internal fun showPrivatePage() {
         if (privateMode && !closed) closeSwitcher()
     }
@@ -492,7 +534,7 @@ class ManualTabView private constructor(
     private fun showPage(page: Page) {
         if (attached !== page) {
             capturePreview(attached)
-            attached?.features?.unselect()
+            attached?.cancelOwnerInteraction()
             leaveFullscreen()
             hideFind()
             clearAddressFocus()
@@ -503,9 +545,14 @@ class ManualTabView private constructor(
         val popupVisible = popups.isNotEmpty()
         tabsButton.visibility = if (popupVisible) GONE else VISIBLE
         closePopup.visibility = if (popupVisible) VISIBLE else GONE
+        if (privateMode) onSystemOwnerReady()
     }
 
     private fun renderPage(page: Page) {
+        if (!iconsReady) {
+            updateTitle(page)
+            return
+        }
         val browser = page.browser ?: page.open()
         if (browser != null) {
             viewport.addView(browser.view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -558,7 +605,7 @@ class ManualTabView private constructor(
         address.error = null
         hideFind()
         clearAddressFocus()
-        attached?.features?.unselect()
+        attached?.cancelOwnerInteraction()
         attached?.let { page ->
             page.invalidatePreview()
             page.browser?.navigate(target)
@@ -691,6 +738,7 @@ class ManualTabView private constructor(
         }
         page.release()
         page.features.close()
+        if (privateMode) onSystemOwnerInvalidated(page.features)
         page.browser?.close()
     }
 
@@ -755,7 +803,7 @@ class ManualTabView private constructor(
         pageMenu?.dismiss()
         switcher.hide()
         handler.removeCallbacksAndMessages(null)
-        faviconCache?.close()
+        faviconCache.close()
         undo = null
         leaveFullscreen()
         hideFind()
@@ -790,7 +838,12 @@ class ManualTabView private constructor(
         var painted = false
         var icon: Bitmap? = null
             private set
-        private var iconOrigin: String? = null
+        private var iconConnection: TabIconConnection? = null
+
+        fun cancelOwnerInteraction() {
+            features.unselect()
+            if (privateMode) onSystemOwnerInvalidated(features)
+        }
 
         fun invalidatePreview() {
             previewGeneration++
@@ -801,23 +854,36 @@ class ManualTabView private constructor(
         fun release() {
             released = true
             invalidatePreview()
+            iconConnection?.close()
+            iconConnection = null
             icon = null
         }
 
         fun loadFavicon() {
-            val cache = faviconCache ?: return
-            val origin = location?.let(cache::origin)
-            if (iconOrigin == origin) return
-            iconOrigin = origin
+            iconConnection?.read()
+        }
+
+        fun clearFavicon() {
+            iconConnection?.suspend()
             icon = null
-            val id = tabId ?: return
-            switcher.updateFavicon(id, null)
-            if (origin == null) return
-            cache.load(origin) { bitmap ->
-                if (closed || released || iconOrigin != origin) return@load
-                icon = bitmap
-                switcher.updateFavicon(id, bitmap)
-            }
+            tabId?.let { switcher.updateFavicon(it, null) }
+        }
+
+        fun bindFavicon() {
+            if (released || iconConnection != null) return
+            val session = (browser?.view as? GeckoView)?.session ?: return
+            val extension = iconExtension ?: return
+            iconConnection = TabIconConnection(session, extension, faviconCache,
+                allowed = { !closed && !released && !privateLocked },
+                canRead = { document ->
+                    !closed && !released && !privateLocked &&
+                        webAddress(document)?.toASCIIString()?.substringBefore('#') == location?.substringBefore('#')
+                },
+                ready = { bitmap ->
+                    icon = bitmap
+                    tabId?.let { id -> switcher.updateFavicon(id, bitmap) }
+                },
+            )
         }
 
         fun open(): BrowserPage? = try {
@@ -826,7 +892,11 @@ class ManualTabView private constructor(
             } else {
                 profiles.openPersonal(activity, initialAddress, this)
             }
-            page.also { browser = it; configureAutofill(it) }
+            page.also {
+                browser = it
+                configureAutofill(it)
+                bindFavicon()
+            }
         } catch (_: IllegalStateException) {
             null
         } catch (_: IOException) {
@@ -855,7 +925,8 @@ class ManualTabView private constructor(
             this.location = address
             if (changed) {
                 invalidatePreview()
-                features.unselect()
+                clearFavicon()
+                cancelOwnerInteraction()
             }
             visits?.onLocation(location)
             if (privateLocked || released) return
@@ -864,13 +935,16 @@ class ManualTabView private constructor(
                 refreshAddress()
             }
             if (tabId != null && location != "about:blank") {
-                val rememberedAddress = if (store == null) address else store.addressFor(location)
-                rememberMetadata { tabs.remember(tabId, rememberedAddress) }
+                // Keep the live address for Undo and Recently closed. The persistence boundary
+                // projects unsafe addresses out of both active and closed snapshots before disk.
+                rememberMetadata { tabs.remember(tabId, address) }
             }
             if (switcherOpen) switcher.refresh()
         }
 
         override fun onPageStart(location: String) {
+            if (privateMode) cancelOwnerInteraction()
+            clearFavicon()
             painted = false
             visits?.onPageStart(location)
         }
@@ -1042,7 +1116,7 @@ class ManualTabView private constructor(
                     ?: resources.getString(R.string.new_tab),
                 host = hostname,
                 preview = page?.preview.takeUnless { privateLocked },
-                favicon = page?.icon ?: address?.let { faviconCache?.get(it) },
+                favicon = page?.icon ?: address?.let { faviconCache.get(it) },
                 badge = if (privateMode) null else badgeProvider?.badgeFor(tab.id),
             )
         }
@@ -1072,8 +1146,11 @@ class ManualTabView private constructor(
             leavePrivate: () -> Unit = { activity.finish() },
             initiallyLocked: Boolean = false,
             showSwitcherInitially: Boolean = false,
+            onSystemOwnerInvalidated: (ManualPageFeatures) -> Unit = {},
+            onSystemOwnerReady: () -> Unit = {},
         ): ManualTabView = ManualTabView(
             activity, startPage, true, null, null, emptyList(), leavePrivate, initiallyLocked, showSwitcherInitially,
+            onSystemOwnerInvalidated, onSystemOwnerReady,
         )
     }
 }

@@ -11,6 +11,16 @@ data class TabGroup(
     val collapsed: Boolean = true,
 )
 
+/** Group cards must use the same visible projection as the regular grid. */
+internal fun visibleTabGroups(
+    groups: List<TabGroup>,
+    active: List<ManualTab>,
+    all: List<ManualTab>,
+): Map<TabGroup, List<ManualTab>> = groups.mapNotNull { group ->
+    val members = active.filter { it.groupId == group.id }
+    if (members.isNotEmpty() || all.none { it.groupId == group.id }) group to members else null
+}.toMap()
+
 /** The foreground personal tab host exposes this API on the UI thread. */
 class TabGroups internal constructor(private val createGroup: (String, TabGroupColour, String?) -> TabGroup) {
     @JvmOverloads

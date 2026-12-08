@@ -694,23 +694,24 @@ internal class TabSwitcher(
     }
 
     private fun cardsWithGroups(active: List<ManualTab>, all: List<ManualTab>): List<View> = buildList {
-        val groups = tabs.snapshot.groups.associateBy(TabGroup::id)
+        val visible = visibleTabGroups(tabs.snapshot.groups, active, all)
+        val groups = visible.keys.associateBy(TabGroup::id)
         val rendered = mutableSetOf<String>()
         for (tab in active) {
             val group = groups[tab.groupId]
             if (group == null) {
                 add(tabCard(tab, compact = listMode))
             } else if (rendered.add(group.id)) {
-                add(groupCard(group, all.filter { it.groupId == group.id }))
+                add(groupCard(group, visible.getValue(group)))
                 if (!group.collapsed) {
-                    active.filter { it.groupId == group.id }.forEach {
+                    visible.getValue(group).forEach {
                         add(tabCard(it, compact = listMode, groupColour = group.colour))
                     }
                 }
             }
         }
         groups.values.filter { it.id !in rendered }.forEach { group ->
-            add(groupCard(group, all.filter { it.groupId == group.id }))
+            add(groupCard(group, visible.getValue(group)))
         }
     }
 
@@ -1005,6 +1006,8 @@ internal class TabSwitcher(
     }
 
     private fun favicon(tabId: String, data: Presentation): FrameLayout = FrameLayout(context).apply {
+        id = R.id.tab_switcher_favicon
+        tag = tabId
         setFavicon(this, data, data.favicon)
         favicons.getOrPut(tabId, ::mutableListOf).add(this)
     }

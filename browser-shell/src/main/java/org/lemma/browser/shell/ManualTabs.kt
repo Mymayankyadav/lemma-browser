@@ -48,6 +48,9 @@ internal class ManualTabs(
 ) {
     // Private only keeps the ID of the current Undo token. The tray owns its short-lived contents.
     private var undoId: String? = null
+    // Only replacements created in this process and never used by the owner may be discarded.
+    // A URL equal to the start page is not evidence that the tab has no live browsing history.
+    private val unusedReplacements = mutableSetOf<String>()
     var snapshot: TabSnapshot = (if (retainLastTab) restored else null) ?: fresh()
         private set
 
@@ -77,14 +80,21 @@ internal class ManualTabs(
 
     fun select(id: String) {
         if (id == snapshot.selected || snapshot.tabs.none { it.id == id }) return
+        unusedReplacements.remove(id)
         val tabs = snapshot.tabs.map { if (it.id == id) it.copy(lastTouchedAt = now()) else it }
         commit(snapshot.copy(tabs = tabs, selected = id))
     }
 
-    fun touch(id: String) = updateTab(id) { it.copy(lastTouchedAt = now()) }
+    fun touch(id: String) {
+        unusedReplacements.remove(id)
+        updateTab(id) { it.copy(lastTouchedAt = now()) }
+    }
 
-    fun remember(id: String, address: String?) = updateTab(id) {
-        if (it.address == address) it else it.copy(address = address, title = "")
+    fun remember(id: String, address: String?) {
+        if (address != null && address != startPage) unusedReplacements.remove(id)
+        updateTab(id) {
+            if (it.address == address) it else it.copy(address = address, title = "")
+        }
     }
 
     fun rememberTitle(id: String, title: String) = updateTab(id) { it.copy(title = title.take(512)) }
@@ -189,6 +199,8 @@ internal class ManualTabs(
                 .take(MAX_RECENTLY_CLOSED)
         }
         commit(snapshot.copy(tabs = open, selected = selected, groups = groups, recentlyClosed = recent))
+        unusedReplacements.removeAll(ids)
+        replacement?.let { unusedReplacements.add(it.id) }
         if (undo != null) undoId = undo.id
         return undo
     }
@@ -208,7 +220,7 @@ internal class ManualTabs(
         val closed = snapshot.recentlyClosed.firstOrNull { it.id == entry.id }
             ?: entry.takeIf { it.id == undoId } ?: return false
         val open = snapshot.tabs.filterNot {
-            snapshot.tabs.size == 1 && it.id == closed.replacementId && (it.address == null || it.address == startPage) &&
+            snapshot.tabs.size == 1 && it.id == closed.replacementId && it.id in unusedReplacements &&
                 !it.pinned && it.groupId == null
         }.toMutableList()
         val restoring = closed.tabs.map(ManualTab::id).toSet()
@@ -227,6 +239,7 @@ internal class ManualTabs(
             recent.id == closed.id || recent.tabs.any { it.id in restoring }
         }
         commit(snapshot.copy(tabs = pinnedFirst(open), selected = selected, groups = groups, recentlyClosed = recent))
+        unusedReplacements.retainAll(open.map(ManualTab::id).toSet())
         if (closed.id == undoId) undoId = null
         return true
     }

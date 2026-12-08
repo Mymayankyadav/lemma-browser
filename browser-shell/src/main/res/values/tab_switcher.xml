@@ -86,6 +86,7 @@
     <item type="id" name="tab_switcher_add" />
     <item type="id" name="tab_switcher_overflow" />
     <item type="id" name="tab_switcher_tab" />
+    <item type="id" name="tab_switcher_favicon" />
     <item type="id" name="tab_switcher_close_tab" />
     <item type="id" name="tab_switcher_group" />
     <item type="id" name="tab_switcher_undo" />

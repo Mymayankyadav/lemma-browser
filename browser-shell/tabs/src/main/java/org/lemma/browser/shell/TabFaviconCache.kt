@@ -3,96 +3,18 @@ package org.lemma.browser.shell
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.os.Handler
-import android.os.Looper
 import android.util.LruCache
-import java.io.IOException
-import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.Executors
 
-/** Small, memory-only first-party icons for successfully loaded Personal pages. */
+/** Small icons for each live document, scoped to this tray and cleared on Private lock. */
 internal class TabFaviconCache : AutoCloseable {
-    private val worker = Executors.newSingleThreadExecutor()
-    private val main = Handler(Looper.getMainLooper())
     private val icons = LruCache<String, Bitmap>(MAX_ORIGINS)
-    private val missing = linkedSetOf<String>()
-    private val requests = mutableMapOf<String, MutableList<(Bitmap?) -> Unit>>()
-    private var closed = false
-
-    fun origin(address: String): String? {
-        val uri = webAddress(address) ?: return null
-        return URI(uri.scheme, null, uri.host, uri.port, "/favicon.ico", null, null).toASCIIString()
-    }
-
-    fun get(address: String): Bitmap? = origin(address)?.let(icons::get)
-
-    fun load(origin: String, ready: (Bitmap?) -> Unit) {
-        if (closed) return
-        val cached = icons.get(origin)
-        if (cached != null || origin in missing) {
-            ready(cached)
-            return
-        }
-        requests[origin]?.let { it.add(ready); return }
-        requests[origin] = mutableListOf(ready)
-        worker.execute {
-            val bitmap = try {
-                fetch(origin)
-            } catch (_: IOException) {
-                null
-            } catch (_: RuntimeException) {
-                null
-            }
-            main.post {
-                val callbacks = requests.remove(origin)
-                if (closed) {
-                    bitmap?.recycle()
-                } else {
-                    if (bitmap != null) icons.put(origin, bitmap)
-                    else {
-                        missing.add(origin)
-                        if (missing.size > MAX_ORIGINS) missing.remove(missing.first())
-                    }
-                    callbacks?.forEach { it(bitmap) }
-                }
-            }
-        }
-    }
-
-    private fun fetch(origin: String): Bitmap? {
-        val connection = URI(origin).toURL().openConnection() as HttpURLConnection
-        try {
-            connection.instanceFollowRedirects = false
-            connection.useCaches = false
-            connection.connectTimeout = 2_000
-            connection.readTimeout = 2_000
-            connection.setRequestProperty("Accept", "image/*")
-            connection.setRequestProperty("Cookie", "")
-            if (connection.responseCode != HttpURLConnection.HTTP_OK || connection.contentLength > MAX_ICON_BYTES) {
-                return null
-            }
-            return connection.inputStream.use(::readIcon)?.let(::decode)
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    private fun readIcon(input: InputStream): ByteArray? {
-        val data = ByteArray(MAX_ICON_BYTES + 1)
-        var size = 0
-        while (size < data.size) {
-            val count = input.read(data, size, data.size - size)
-            if (count == -1) break
-            size += count
-        }
-        return data.copyOf(size).takeIf { size in 1..MAX_ICON_BYTES }
-    }
-
-    private fun decode(data: ByteArray): Bitmap? = decodeImage(data, 0, data.size) ?: decodeIco(data)
+    fun get(address: String): Bitmap? = icons.get(address)
+    fun put(address: String, icon: Bitmap) { icons.put(address, icon) }
+    fun clear() = icons.evictAll()
+    fun decode(data: ByteArray): Bitmap? = if (data.size !in 1..MAX_ICON_BYTES) null
+        else decodeImage(data, 0, data.size) ?: decodeIco(data)
 
     // Modern .ico containers often carry one PNG for each density.
     private fun decodeIco(data: ByteArray): Bitmap? {
@@ -125,11 +47,7 @@ internal class TabFaviconCache : AutoCloseable {
     }
 
     override fun close() {
-        closed = true
-        requests.clear()
-        icons.evictAll()
-        missing.clear()
-        worker.shutdownNow()
+        clear()
     }
 
     private companion object {

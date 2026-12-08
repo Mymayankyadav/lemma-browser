@@ -12,6 +12,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.Process
+import android.os.Handler
+import android.os.Looper
+import android.os.ResultReceiver
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -24,6 +27,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.window.OnBackInvokedDispatcher
+import org.lemma.browser.shell.features.BrowserSystemActivity
+import org.lemma.browser.shell.features.ManualPageFeatures
 
 /** Owns Private sessions in their dedicated task and retains them in memory when the owner leaves it. */
 class PrivateTabsActivity : Activity() {
@@ -40,6 +45,7 @@ class PrivateTabsActivity : Activity() {
     private var resumed = false
     private var topResumed = false
     private var closed = false
+    private var pendingSystemRequest: PrivateSystemRequestGate<ManualPageFeatures, Bundle>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -63,14 +69,6 @@ class PrivateTabsActivity : Activity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerSystemBack()
         handleLaunch(intent)
 
-        // The browser core only offers its dedicated Strict runtime on Android 10 and later.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            lockTitle.setText(R.string.private_tab_unavailable)
-            lockMessage.setText(R.string.private_tab_requires_android_10)
-            unlock.visibility = View.GONE
-            dropLaunch()
-            return
-        }
         preferences = TabPreferences(this)
         authenticator = PlatformPrivateTabAuthenticator(this) { resumed && !closed }
         lock = PrivateTabLock(authenticator, ::render)
@@ -141,6 +139,54 @@ class PrivateTabsActivity : Activity() {
         (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || topResumed)
 
     @Suppress("DEPRECATION")
+    override fun startActivity(intent: Intent) {
+        // Keep the existing picker/permission broker and its upload cleanup. Only gate its reply.
+        val recipient = if (intent.component?.className == BrowserSystemActivity::class.java.name) {
+            intent.getParcelableExtra<ResultReceiver>(SYSTEM_RECEIVER)
+        } else null
+        if (recipient == null) {
+            super.startActivity(intent)
+            return
+        }
+        val owner = tray?.currentPrivateSystemOwner()
+        // A just-dismissed owner dialog can still own window focus during this click callback.
+        // The existing OwnerInteraction verified focus when it began; do not reject that handoff.
+        if (owner == null || !::lock.isInitialized || lock.isLocked || closed || !resumed ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !topResumed)) {
+            recipient.send(RESULT_CANCELED, null)
+            return
+        }
+        pendingSystemRequest?.cancel()
+        val request = PrivateSystemRequestGate<ManualPageFeatures, Bundle>(owner) { accepted, data ->
+            recipient.send(if (accepted) RESULT_OK else RESULT_CANCELED, data)
+        }
+        pendingSystemRequest = request
+        val receiver = object : ResultReceiver(Handler(Looper.getMainLooper())) {
+            override fun onReceiveResult(resultCode: Int, data: Bundle?) {
+                request.receive(resultCode == RESULT_OK, data)
+                drainSystemResult()
+            }
+        }
+        try {
+            super.startActivity(Intent(intent).putExtra(SYSTEM_RECEIVER, receiver))
+        } catch (error: RuntimeException) {
+            request.cancel()
+            throw error
+        }
+    }
+
+    private fun invalidateSystemOwner(owner: ManualPageFeatures) {
+        pendingSystemRequest?.takeIf { it.owner === owner }?.cancel()
+    }
+
+    private fun drainSystemResult() {
+        pendingSystemRequest?.release(
+            tray?.currentPrivateSystemOwner(),
+            ::lock.isInitialized && !lock.isLocked && isForeground() && tray?.isShown == true,
+        )
+    }
+
+    @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (::authenticator.isInitialized) authenticator.onActivityResult(requestCode, resultCode)
@@ -170,11 +216,12 @@ class PrivateTabsActivity : Activity() {
 
     private fun render() {
         if (closed) return
-        if (lock.isLocked) {
+        val surface = privateTabSurface(Build.VERSION.SDK_INT, lock.isLocked)
+        if (surface == PrivateTabSurface.LOCKED) {
             tray?.let {
                 it.visibility = View.INVISIBLE
                 it.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                it.setPrivateLocked(true)
+                it.setPrivateLocked(true, pendingSystemRequest?.takeIf { request -> request.retainsOwner }?.owner)
             }
             val unavailable = preferences.lockPrivateTabsUnavailableReason
             lockTitle.setText(R.string.private_tab_lock_title)
@@ -182,11 +229,21 @@ class PrivateTabsActivity : Activity() {
                 if (lock.authenticationFailed) R.string.private_tab_lock_try_again else R.string.private_tab_lock_description,
             )
             unlock.isEnabled = unavailable == null && !lock.isAuthenticating
+            unlock.visibility = View.VISIBLE
             unlock.setText(if (lock.isAuthenticating) R.string.private_tab_lock_unlocking else R.string.private_tab_lock_unlock)
             lockScreen.visibility = View.VISIBLE
             return
         }
         if (!isForeground()) return
+        if (surface == PrivateTabSurface.UNSUPPORTED) {
+            // Keep the authentication gate reachable on API 26–28 without opening an unsupported runtime.
+            lockTitle.setText(R.string.private_tab_unavailable)
+            lockMessage.setText(R.string.private_tab_requires_android_10)
+            unlock.visibility = View.GONE
+            lockScreen.visibility = View.VISIBLE
+            dropLaunch()
+            return
+        }
         tray?.setPrivateLocked(false)
         if (incoming != null || tray == null) showLaunch()
         tray?.let {
@@ -194,6 +251,7 @@ class PrivateTabsActivity : Activity() {
             it.visibility = View.VISIBLE
             lockScreen.visibility = View.GONE
         }
+        drainSystemResult()
     }
 
     private fun showLaunch() {
@@ -202,13 +260,16 @@ class PrivateTabsActivity : Activity() {
         val addresses = launch?.endpoint?.let(PrivateTabTransfer::receive).orEmpty()
         val view = tray ?: ManualTabView.privateTabs(
             this,
-            startPage = if (launch?.action == SHOW_SWITCHER) addresses.firstOrNull() ?: BLANK else BLANK,
+            startPage = privateLaunchStartPage(launch?.action != MOVE_TABS, addresses) ?: BLANK,
             leavePrivate = ::leavePrivate,
             showSwitcherInitially = true,
+            onSystemOwnerInvalidated = ::invalidateSystemOwner,
+            onSystemOwnerReady = ::drainSystemResult,
         ).also {
             tray = it
             root.addView(it, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }
+        privateLaunchStartPage(launch?.action != MOVE_TABS, addresses)?.let(view::setPrivateStartPage)
         when (launch?.action) {
             OPEN_PAGE -> {
                 view.openPrivateAddresses(addresses)
@@ -300,6 +361,7 @@ class PrivateTabsActivity : Activity() {
     private fun closeTabs() {
         if (closed) return
         closed = true
+        pendingSystemRequest?.cancel()
         dropLaunch()
         if (::authenticator.isInitialized) authenticator.cancel()
         tray?.let {
@@ -333,6 +395,8 @@ class PrivateTabsActivity : Activity() {
         private const val SHOW_SWITCHER = "org.lemma.browser.shell.SHOW_PRIVATE_SWITCHER"
         private const val MOVE_TABS = "org.lemma.browser.shell.MOVE_TO_PRIVATE"
         private const val MAX_ADDRESS_LENGTH = 8_192
+        // BrowserSystemActivity's existing private ResultReceiver extra; never exported to other apps.
+        private const val SYSTEM_RECEIVER = "receiver"
 
         fun open(activity: Activity, startPage: String) =
             launch(activity, OPEN_PAGE, listOfNotNull(privateAddress(startPage)))

@@ -125,6 +125,33 @@ class PrivateTabLockTest {
         assertEquals(PrivateAuthMethod.BIOMETRIC_OR_CREDENTIAL, privateAuthMethod(36))
     }
 
+    @Test fun everySupportedApiReachesAuthenticationBeforeAnyUnsupportedRuntimeMessage() {
+        for (api in listOf(26, 27, 28, 29, 30, 36)) {
+            val auth = FakeAuthenticator()
+            val lock = PrivateTabLock(auth) {}
+            lock.enter(true)
+            lock.setForeground(true)
+            lock.leave(true)
+            lock.enter(true)
+            lock.setForeground(true)
+            assertEquals(PrivateTabSurface.LOCKED, privateTabSurface(api, lock.isLocked))
+            lock.unlock()
+            assertEquals(1, auth.requests.size)
+            auth.answer(true)
+            assertEquals(if (api < 29) PrivateTabSurface.UNSUPPORTED else PrivateTabSurface.TABS,
+                privateTabSurface(api, lock.isLocked))
+        }
+    }
+
+    @Test fun directAndSwitcherEntryUpdateTheDefaultButMovingTabsDoesNot() {
+        val first = "https://example.invalid/first"
+        val next = "https://example.invalid/next"
+        assertEquals(first, privateLaunchStartPage(true, listOf(first)))
+        assertEquals(next, privateLaunchStartPage(true, listOf(next)))
+        assertEquals(null, privateLaunchStartPage(false, listOf(next)))
+        assertEquals(null, privateLaunchStartPage(true, emptyList()))
+    }
+
     private fun enter(enabled: Boolean = true) {
         lock.enter(lockOnLeave = enabled)
         lock.setForeground(true)

@@ -9,6 +9,19 @@ internal interface PrivateTabAuthenticator {
 
 internal enum class PrivateAuthMethod { BIOMETRIC_OR_CREDENTIAL, STRONG_BIOMETRIC_THEN_CREDENTIAL, CREDENTIAL }
 
+internal enum class PrivateTabSurface { LOCKED, UNSUPPORTED, TABS }
+
+// Authentication is available throughout minSdk, even where the core cannot yet create Strict pages.
+internal fun privateTabSurface(api: Int, locked: Boolean): PrivateTabSurface = when {
+    locked -> PrivateTabSurface.LOCKED
+    api < 29 -> PrivateTabSurface.UNSUPPORTED
+    else -> PrivateTabSurface.TABS
+}
+
+/** Both direct open and switcher entry configure future new tabs; a move carries no such setting. */
+internal fun privateLaunchStartPage(configuresStartPage: Boolean, addresses: List<String>): String? =
+    addresses.firstOrNull()?.takeIf { configuresStartPage }
+
 internal fun privateAuthMethod(api: Int): PrivateAuthMethod = when {
     api >= 30 -> PrivateAuthMethod.BIOMETRIC_OR_CREDENTIAL
     api >= 28 -> PrivateAuthMethod.STRONG_BIOMETRIC_THEN_CREDENTIAL

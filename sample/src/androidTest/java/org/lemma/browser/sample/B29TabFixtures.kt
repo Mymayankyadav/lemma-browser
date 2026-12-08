@@ -2,6 +2,9 @@
 package org.lemma.browser.sample
 
 import android.app.Instrumentation
+import android.graphics.Color
+import android.graphics.drawable.BitmapDrawable
+import android.util.Base64
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
@@ -9,6 +12,7 @@ import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.ImageView
 import androidx.room.Room
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertFalse
@@ -23,9 +27,77 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Real gestures and real Gecko documents. No page script is injected by the fixture. */
 object B29TabFixtures {
+    @JvmStatic fun recentQueryRestoresWithoutPersistingQuery(activity: MainActivity, instrumentation: Instrumentation) {
+        FixturePages().use { pages ->
+            val address = pages.origin + "/second?synthetic=b29-live-secret#chapter"
+            navigate(activity, instrumentation, address)
+            awaitTitle(activity, instrumentation, "B29 second page")
+            showSwitcher(activity, instrumentation)
+            closeFirstCard(activity, instrumentation)
+            awaitUndoExpired(activity, instrumentation)
+            val db = Room.databaseBuilder(activity, TabDatabase::class.java,
+                File(activity.noBackupFilesDir, "manual-personal-tabs.db").absolutePath)
+                .addMigrations(TabDatabase.MIGRATION_1_2).build()
+            try {
+                assertFalse("Recently closed persisted a live query", db.snapshot().recent().single().payload
+                    .contains("b29-live-secret"))
+            } finally { db.close() }
+            restoreRecent(activity, instrumentation)
+            onUi(instrumentation) { tabCards(activity).single().performClick() }
+            awaitTitle(activity, instrumentation, "B29 second page")
+            assertEquals("Same-process Recent discarded the query or fragment", address,
+                onUi(instrumentation) { activity.findViewById<EditText>(R.id.browser_address).text.toString() })
+        }
+    }
+
+    @JvmStatic fun recentRestorePreservesUsedReplacement(activity: MainActivity, instrumentation: Instrumentation) {
+        FixturePages().use { pages ->
+            navigate(activity, instrumentation, pages.origin + "/first")
+            awaitTitle(activity, instrumentation, "B29 first page")
+            showSwitcher(activity, instrumentation)
+            val original = onUi(instrumentation) { tabCards(activity).single().tag }
+            closeFirstCard(activity, instrumentation)
+            val replacement = onUi(instrumentation) { tabCards(activity).single().tag }
+            onUi(instrumentation) { tabCards(activity).single().performClick() }
+            awaitTitle(activity, instrumentation, "Lemma browser fixture")
+            navigate(activity, instrumentation, pages.origin + "/second?replacement=synthetic")
+            awaitTitle(activity, instrumentation, "B29 second page")
+            val session = onUi(instrumentation) { checkNotNull(gecko(activity).session) }
+            onUi(instrumentation) { session.goBack() }
+            awaitTitle(activity, instrumentation, "Lemma browser fixture")
+            showSwitcher(activity, instrumentation)
+            awaitUndoExpired(activity, instrumentation)
+            restoreRecent(activity, instrumentation)
+            assertEquals(setOf(original, replacement), onUi(instrumentation) { tabCards(activity).map { it.tag }.toSet() })
+            onUi(instrumentation) { tabCards(activity).single { it.tag == replacement }.performClick() }
+            assertSame("Recent restore destroyed the used replacement session", session,
+                onUi(instrumentation) { gecko(activity).session })
+            onUi(instrumentation) { session.goForward() }
+            awaitTitle(activity, instrumentation, "B29 second page")
+        }
+    }
+
+    @JvmStatic fun declaredFaviconUsesLiveDocument(activity: MainActivity, instrumentation: Instrumentation) {
+        FixturePages().use { pages ->
+            navigate(activity, instrumentation, pages.origin + "/first")
+            awaitTitle(activity, instrumentation, "B29 first page")
+            showSwitcher(activity, instrumentation)
+            awaitCondition {
+                onUi(instrumentation) {
+                    val icon = views(activity.window.decorView).firstOrNull { it.id == R.id.tab_switcher_favicon }
+                        ?.let(::views)?.filterIsInstance<ImageView>()?.firstOrNull()?.drawable as? BitmapDrawable
+                    icon?.bitmap?.getPixel(0, 0) == Color.rgb(18, 171, 52)
+                }
+            }
+            assertEquals("Favicon discovery replayed the document GET", 1, pages.firstRequests.get())
+            assertTrue("The declared favicon resource was never requested", pages.iconRequests.get() > 0)
+        }
+    }
+
     @JvmStatic fun swipeCloseAndUndo(activity: MainActivity, instrumentation: Instrumentation) {
         FixturePages().use { pages ->
             navigate(activity, instrumentation, pages.origin + "/first")
@@ -143,6 +215,27 @@ object B29TabFixtures {
         awaitView(activity, instrumentation, R.id.tab_switcher)
     }
 
+    private fun tabCards(activity: MainActivity): List<View> = views(activity.window.decorView)
+        .filter { it.id == R.id.tab_switcher_tab && it.isShown }
+
+    private fun closeFirstCard(activity: MainActivity, instrumentation: Instrumentation) {
+        onUi(instrumentation) {
+            views(activity.window.decorView).first { it.id == R.id.tab_switcher_close_tab && it.isShown }.performClick()
+        }
+        awaitView(activity, instrumentation, R.id.tab_switcher_undo)
+    }
+
+    private fun awaitUndoExpired(activity: MainActivity, instrumentation: Instrumentation) = awaitCondition {
+        onUi(instrumentation) { activity.findViewById<View>(R.id.tab_switcher_undo)?.isShown != true }
+    }
+
+    private fun restoreRecent(activity: MainActivity, instrumentation: Instrumentation) {
+        onUi(instrumentation) { activity.findViewById<View>(R.id.tab_switcher_overflow).performClick() }
+        clickLabel(instrumentation, "Recently closed")
+        clickLabel(instrumentation, "Restore")
+        instrumentation.waitForIdleSync()
+    }
+
     private fun navigate(activity: MainActivity, instrumentation: Instrumentation, address: String) {
         onUi(instrumentation) {
             activity.findViewById<EditText>(R.id.browser_address).apply {
@@ -253,21 +346,27 @@ object B29TabFixtures {
     private class FixturePages : AutoCloseable {
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val origin = "http://127.0.0.1:${listener.localPort}"
+        val firstRequests = AtomicInteger()
+        val iconRequests = AtomicInteger()
         @Volatile private var closed = false
         private val server = Thread({
             while (!closed) {
                 val connection = try { listener.accept() } catch (_: java.io.IOException) { break }
-                connection.use { socket ->
+                try { connection.use { socket ->
                     socket.soTimeout = 5_000
                     val reader = socket.getInputStream().bufferedReader()
-                    val path = reader.readLine()?.split(' ')?.getOrNull(1)
+                    val path = reader.readLine()?.split(' ')?.getOrNull(1)?.substringBefore('?')
                     while (true) if (reader.readLine().isNullOrEmpty()) break
-                    val content = if (path == "/second") SECOND else FIRST
-                    val body = content.toByteArray(StandardCharsets.UTF_8)
-                    val header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                    if (path == "/first") firstRequests.incrementAndGet()
+                    val icon = path == "/icons/declared.png"
+                    if (icon) iconRequests.incrementAndGet()
+                    val body = if (icon) Base64.decode(ICON_PNG, Base64.DEFAULT)
+                        else (if (path == "/second") SECOND else FIRST).toByteArray(StandardCharsets.UTF_8)
+                    val type = if (icon) "image/png" else "text/html; charset=utf-8"
+                    val header = "HTTP/1.1 200 OK\r\nContent-Type: $type\r\n" +
                         "Cache-Control: no-store\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
                     socket.getOutputStream().apply { write(header.toByteArray()); write(body); flush() }
-                }
+                } } catch (_: java.io.IOException) { /* A canceled favicon request can close its socket. */ }
             }
         }, "B29-synthetic-documents").apply { isDaemon = true; start() }
 
@@ -276,7 +375,9 @@ object B29TabFixtures {
 
     private const val GROUP_NAME = "Fixture study"
     private const val FIRST = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>B29 first page</title><h1>B29 first page</h1><a href="/second">Open second B29 page</a>"""
+        <title>B29 first page</title><link rel="icon" href="/icons/declared.png">
+        <h1>B29 first page</h1><a href="/second">Open second B29 page</a>"""
+    private const val ICON_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGMQWm3yH4QZYAwAQTIHwVpn6YkAAAAASUVORK5CYII="
     private const val SECOND = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
         <title>B29 second page</title><style>body{height:3000px}#panel{position:fixed;top:0;left:0;background:white;padding:16px}</style>
         <div id="panel"><button onclick="kept=true;window.scrollTo(0,900);report()">Remember B29 position</button>

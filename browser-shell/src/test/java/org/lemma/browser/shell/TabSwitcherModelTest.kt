@@ -202,6 +202,46 @@ class TabSwitcherModelTest {
         assertTrue(model.snapshot.recentlyClosed.isEmpty())
     }
 
+    @Test fun recentRestorePreservesAReplacementThatNavigatedBackToStart() {
+        val model = ManualTabs(retainLastTab = true, startPage = START)
+        val original = model.snapshot.tabs.single().id
+        model.remember(original, ARTICLE)
+        val closed = checkNotNull(model.close(original))
+        val replacement = model.snapshot.tabs.single().id
+        model.remember(replacement, START)
+        model.touch(replacement)
+        model.remember(replacement, "$ARTICLE?synthetic=secret#chapter")
+        model.remember(replacement, START)
+        assertTrue(model.restore(closed))
+        assertEquals(setOf(original, replacement), model.snapshot.tabs.map(ManualTab::id).toSet())
+        assertEquals(START, model.snapshot.tabs.single { it.id == replacement }.address)
+    }
+
+    @Test fun recentRestoreRetainsTheFullQueryOnlyInMemory() {
+        val model = ManualTabs(retainLastTab = true)
+        val id = model.snapshot.tabs.single().id
+        val address = "$ARTICLE?synthetic=secret#chapter"
+        model.remember(id, address)
+        val entry = checkNotNull(model.close(id))
+        assertEquals(address, entry.tabs.single().address)
+        assertTrue(model.restore(entry))
+        assertEquals(address, model.snapshot.tabs.single().address)
+    }
+
+    @Test fun regularGroupProjectionExcludesInactiveAndPinnedMembersButKeepsEmptyHostGroups() {
+        val old = TabGroup("old", "Old", TabGroupColour.GREY)
+        val mixed = TabGroup("mixed", "Mixed", TabGroupColour.BLUE)
+        val empty = TabGroup("empty", "Claude", TabGroupColour.PURPLE, "claude")
+        val pinned = TabGroup("pinned", "Pinned", TabGroupColour.GREEN)
+        val activeTab = ManualTab("active", groupId = mixed.id)
+        val all = listOf(activeTab, ManualTab("old-1", groupId = old.id),
+            ManualTab("old-2", groupId = mixed.id), ManualTab("pin", groupId = pinned.id, pinned = true))
+        val projection = visibleTabGroups(listOf(old, mixed, empty, pinned), listOf(activeTab), all)
+        assertEquals(setOf(mixed, empty), projection.keys)
+        assertEquals(listOf(activeTab), projection[mixed])
+        assertTrue(projection.getValue(empty).isEmpty())
+    }
+
     private fun threeTabs(): ManualTabs = ManualTabs(
         retainLastTab = true, newId = (1..3).map(Int::toString).iterator()::next,
     ).apply { repeat(2) { open() } }
