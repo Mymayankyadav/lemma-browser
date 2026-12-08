@@ -94,7 +94,7 @@ class DownloadController private constructor(private val context: Context) {
         }
     }
 
-    fun retry(id: String, regeneratePdf: ((String, (Result<InputStream>) -> Unit) -> Unit)? = null) {
+    fun retry(activity: Activity, id: String, regeneratePdf: ((String, (Result<InputStream>) -> Unit) -> Unit)? = null) {
         disk.execute {
             val entry = runCatching { store.get(id) }.getOrNull() ?: return@execute
             val prior = entry.record
@@ -104,7 +104,8 @@ class DownloadController private constructor(private val context: Context) {
                     if (prepareRetry(entry, retainBytes = true)) retryPublication(entry) else finishNotice(false)
                 }
                 prior.retryAddress != null -> {
-                    if (prepareRetry(entry)) start(entry, { retryDownload(prior.retryAddress, prior) }, ::finishNotice)
+                    if (prepareRetry(entry)) start(entry,
+                        { transfer -> BrowserDownloadRetry.open(activity, prior) { transfer.cancelled } }, ::finishNotice)
                     else finishNotice(false)
                 }
                 prior.generatedPdf && prior.sourceAddress != null && regeneratePdf != null ->
@@ -231,7 +232,7 @@ class DownloadController private constructor(private val context: Context) {
         networkDownload: Boolean,
         result: (Result<DownloadRecord>) -> Unit,
     ) {
-        val source = downloadAddress(geckoWebAddress(address)?.toASCIIString() ?: address)
+        val source = downloadPageAddress(geckoWebAddress(address)?.toASCIIString() ?: address)
         val host = source?.let { URI(it).host }
             ?: geckoWebAddress(address.removePrefix("blob:"))?.host.orEmpty()
         val record = DownloadRecord(
@@ -244,7 +245,7 @@ class DownloadController private constructor(private val context: Context) {
             totalBytes = response.totalBytes,
             state = DownloadState.DOWNLOADING,
             sourceAddress = source,
-            retryAddress = source.takeIf { networkDownload },
+            retryAddress = if (networkDownload) retryDownloadAddress(address) else null,
             location = null,
             generatedPdf = !networkDownload,
             declaredRisk = downloadRisk(response.name, response.mimeType),
@@ -265,7 +266,7 @@ class DownloadController private constructor(private val context: Context) {
 
     private fun start(
         entry: DownloadEntry,
-        open: () -> DownloadResponse,
+        open: (DownloadTransfer) -> DownloadResponse,
         result: (Result<DownloadRecord>) -> Unit,
     ) {
         val initial = entry.record
@@ -299,13 +300,13 @@ class DownloadController private constructor(private val context: Context) {
     private fun transferFile(
         transfer: DownloadTransfer,
         initial: DownloadRecord,
-        open: () -> DownloadResponse,
+        open: (DownloadTransfer) -> DownloadResponse,
         result: (Result<DownloadRecord>) -> Unit,
     ) {
         var pending: DownloadFiles.Pending? = null
         var containsCompleteBody = false
         val saved = runCatching {
-            val input = open()
+            val input = open(transfer)
             input.body.use { source ->
                 if (transfer.cancelled) throw DownloadCancelled()
                 val destination = files.create(initial.id, input.name, input.mimeType).also { pending = it }
@@ -355,7 +356,7 @@ class DownloadController private constructor(private val context: Context) {
             val finished = when {
                 file != null -> previous.copy(name = file.name, state = DownloadState.COMPLETE,
                     bytesDownloaded = transfer.bytes, totalBytes = transfer.bytes,
-                    retryAddress = null, location = file.location, readyToPublish = false)
+                    retryAddress = null, location = file.location, readyToPublish = false, fileIdentity = file.fileIdentity)
                 transfer.cancelled -> previous.copy(state = DownloadState.CANCELLED,
                     bytesDownloaded = transfer.bytes, retryAddress = null, location = null, readyToPublish = false)
                 else -> previous.copy(state = DownloadState.FAILED, bytesDownloaded = transfer.bytes,

@@ -86,7 +86,12 @@ internal abstract class LibraryScreen(
     private val noticeText = ui.libraryText(14f).apply {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
-    private val undoButton = ui.libraryButton(ui.getString(R.string.library_undo)) { undo?.invoke() }
+    private val undoActions = LibraryUndo()
+    private val undoButton = ui.libraryButton(ui.getString(R.string.library_undo)) {
+        notices.removeCallbacks(expireUndo)
+        notices.visibility = View.GONE
+        undoActions.restore()
+    }
     private val notices = LinearLayout(ui).apply {
         gravity = Gravity.CENTER_VERTICAL
         setPaddingRelative(ui.dp(16), ui.dp(4), ui.dp(8), ui.dp(4))
@@ -120,7 +125,6 @@ internal abstract class LibraryScreen(
         addView(notices, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
     private var child: Dialog? = null
-    private var undo: (() -> Unit)? = null
     private val expireUndo = Runnable { clearUndo() }
     protected var active = false
         private set
@@ -211,17 +215,13 @@ internal abstract class LibraryScreen(
 
     protected fun showNotice(message: CharSequence, undoAction: (() -> Unit)? = null) {
         if (!active) return
-        notices.removeCallbacks(expireUndo)
-        undo = undoAction?.let { action ->
-            {
-                clearUndo()
-                action()
-            }
-        }
-        noticeText.text = message
-        undoButton.visibility = if (undoAction == null) View.GONE else View.VISIBLE
+        val preservingUndo = undoAction == null && undoActions.pending
+        undoActions.add(undoAction)
+        noticeText.text = if (preservingUndo) "${noticeText.text}\n$message" else message
+        undoButton.visibility = if (undoActions.pending) View.VISIBLE else View.GONE
         notices.visibility = View.VISIBLE
         if (undoAction != null) {
+            notices.removeCallbacks(expireUndo)
             val timeout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ui.getSystemService(AccessibilityManager::class.java)?.getRecommendedTimeoutMillis(
                     UNDO_MILLIS, AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS,
@@ -233,7 +233,7 @@ internal abstract class LibraryScreen(
 
     private fun clearUndo() {
         notices.removeCallbacks(expireUndo)
-        undo = null
+        undoActions.expire()
         notices.visibility = View.GONE
     }
 

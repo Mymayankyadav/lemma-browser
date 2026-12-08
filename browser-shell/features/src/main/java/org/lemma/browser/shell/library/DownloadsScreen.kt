@@ -100,7 +100,7 @@ internal class DownloadsScreen(
         )
     }
 
-    private fun fileActions(record: DownloadRecord, complete: Boolean, running: Boolean, paused: Boolean) = buildList {
+    private fun fileActions(record: DownloadRecord, complete: Boolean, running: Boolean, paused: Boolean): List<LibraryAction> = buildList {
         if (complete) {
             add(action(R.string.library_open) { open(record, DownloadFileAction.OPEN) })
             add(action(R.string.library_open_with) { open(record, DownloadFileAction.OPEN_WITH) })
@@ -117,7 +117,7 @@ internal class DownloadsScreen(
         if (paused) add(resume(record))
         if (running || paused) add(cancel(record))
         if (record.state == DownloadState.FAILED) add(retry(record))
-        if (!running && !paused) add(action(R.string.library_remove_download) { remove(record) })
+        if (!running && !paused) add(action(R.string.library_remove_download) { this@DownloadsScreen.remove(record) })
     }
 
     private fun pause(record: DownloadRecord) = action(R.string.library_pause) { downloads.pause(record.id) }
@@ -126,7 +126,7 @@ internal class DownloadsScreen(
     private fun retry(record: DownloadRecord) = action(
         if (record.canRetry) R.string.library_retry else R.string.library_retry_unavailable,
         record.canRetry,
-    ) { downloads.retry(record.id, regeneratePdf) }
+    ) { downloads.retry(activity, record.id, regeneratePdf) }
 
     private fun open(record: DownloadRecord, action: DownloadFileAction) {
         val risk = record.risk

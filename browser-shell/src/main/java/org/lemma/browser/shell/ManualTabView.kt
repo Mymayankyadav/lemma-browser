@@ -51,6 +51,7 @@ import org.lemma.browser.shell.library.ClearDataResult
 import org.lemma.browser.shell.library.ClearDataType
 import org.lemma.browser.shell.library.GeckoBrowsingDataStorage
 import org.lemma.browser.shell.library.LibraryPage
+import org.lemma.browser.shell.library.LibraryTabActivity
 import org.lemma.browser.shell.library.LibraryTabTimes
 import org.lemma.browser.shell.memory.KeptMemorySink
 import org.lemma.browser.shell.memory.MemoryInboxControls
@@ -539,8 +540,8 @@ class ManualTabView private constructor(
     }
 
     private fun generateCurrentPdf(address: String, finished: (Result<InputStream>) -> Unit) {
-        val normalized = address.substringBefore('#')
-        val page = (listOfNotNull(attached) + pages.values).firstOrNull { it.location?.substringBefore('#') == normalized }
+        val normalized = webAddress(address)?.toASCIIString()
+        val page = (listOfNotNull(attached) + pages.values).firstOrNull { normalized != null && it.location == normalized }
         val session = (page?.browser?.view as? GeckoView)?.session
         if (privateMode || closed || page == null || session?.isOpen != true) {
             finished(Result.failure(IOException("Open the original page before trying again")))
@@ -550,7 +551,7 @@ class ManualTabView private constructor(
         try {
             session.saveAsPdf().accept({ body ->
                 if (body == null) finished(Result.failure(IOException("No PDF was produced")))
-                else if (closed || page.location?.substringBefore('#') != normalized || page.navigationRevision != revision) {
+                else if (closed || page.location != normalized || page.navigationRevision != revision) {
                     BrowserDownloads.discard(body)
                     finished(Result.failure(IOException("The page changed during saving")))
                 } else finished(Result.success(body))
@@ -568,6 +569,7 @@ class ManualTabView private constructor(
             if (!allowed || closed) return@requestLegacyStorage
             generateCurrentPdf(address) { pdf ->
                 pdf.onSuccess { body ->
+                    controller.requestNotifications(activity)
                     controller.enqueuePagePdf(address, title, body) { result ->
                         val copy = result.getOrNull()?.let(controller::fileUri)
                         if (copy == null) {
@@ -739,7 +741,7 @@ class ManualTabView private constructor(
             private set
         var navigationRevision = 0L
             private set
-        private var initialLoad = true
+        private val tabActivity = LibraryTabActivity { tabId?.let { libraryTabTimes?.noteUse(it) } }
 
         fun open(): BrowserPage? = try {
             val page = if (privateMode) {
@@ -766,7 +768,7 @@ class ManualTabView private constructor(
             this.location = address
             if (changed) {
                 features.unselect()
-                if (!initialLoad && address != null && tabId != null) libraryTabTimes?.noteUse(tabId)
+                tabActivity.locationChanged(address != null)
             }
             visits?.onLocation(location)
             if (attached === this) {
@@ -784,7 +786,10 @@ class ManualTabView private constructor(
 
         override fun onPageStart(location: String) { navigationRevision++; visits?.onPageStart(location) }
 
-        override fun onPageStop(success: Boolean) { initialLoad = false; visits?.onPageStop(success) }
+        override fun onPageStop(success: Boolean) {
+            tabActivity.loaded(success, location != null)
+            visits?.onPageStop(success)
+        }
 
         override fun onLoadRequest(request: org.mozilla.geckoview.GeckoSession.NavigationDelegate.LoadRequest) =
             features.links.decide(request)

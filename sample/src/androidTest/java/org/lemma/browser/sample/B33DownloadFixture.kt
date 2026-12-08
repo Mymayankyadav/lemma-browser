@@ -6,8 +6,11 @@ import android.app.ActivityOptions
 import android.app.Instrumentation
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
@@ -19,6 +22,10 @@ import org.lemma.browser.shell.features.DownloadController
 import org.lemma.browser.shell.features.DownloadFileAction
 import org.lemma.browser.shell.features.DownloadRecord
 import org.lemma.browser.shell.features.DownloadState
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebResponse
+import java.io.FilterInputStream
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -30,13 +37,93 @@ import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 object B33DownloadFixture {
-    @JvmStatic fun pauseAndResume(activity: MainActivity, instrumentation: Instrumentation) {
-        val automation = instrumentation.uiAutomation
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            automation.grantRuntimePermission(activity.packageName, POST_NOTIFICATIONS)
+    @JvmStatic fun retryAfterReadFailure(activity: MainActivity, instrumentation: Instrumentation, blob: Boolean) {
+        val downloads = DownloadController.forContext(activity)
+        val existing = downloads.records().mapTo(hashSetOf()) { it.id }
+        var original: GeckoSession.ContentDelegate? = null
+        var session: GeckoSession? = null
+        ThrottledResponse(failFirstRequest = !blob).use { server ->
+            fun row() = downloads.records().firstOrNull { it.id !in existing }
+            try {
+                instrumentation.runOnMainSync {
+                    val address = activity.findViewById<EditText>(R.id.browser_address)
+                    address.setText(server.address)
+                    address.onEditorAction(EditorInfo.IME_ACTION_GO)
+                }
+                control(activity, instrumentation, if (blob) "Download blob fixture" else "Download throttled fixture")
+                if (blob) instrumentation.runOnMainSync {
+                    val browser = checkNotNull(findGecko(activity.window.decorView)?.session)
+                    val delegate = checkNotNull(browser.contentDelegate)
+                    session = browser
+                    original = delegate
+                    browser.contentDelegate = object : GeckoSession.ContentDelegate by delegate {
+                        override fun onExternalResponse(current: GeckoSession, response: WebResponse) {
+                            if (!response.uri.startsWith("blob:")) {
+                                delegate.onExternalResponse(current, response)
+                                return
+                            }
+                            current.contentDelegate = delegate
+                            val fault = object : FilterInputStream(checkNotNull(response.body)) {
+                                private var delivered = false
+                                override fun read(): Int = throw IOException("Synthetic interrupted blob")
+                                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                                    if (delivered) throw IOException("Synthetic interrupted blob")
+                                    delivered = true
+                                    return super.read(buffer, offset, minOf(length, 512))
+                                }
+                            }
+                            val replacement = WebResponse.Builder(response.uri).statusCode(response.statusCode)
+                                .redirected(response.redirected).isSecure(response.isSecure)
+                                .requestExternalApp(response.requestExternalApp).skipConfirmation(response.skipConfirmation)
+                                .body(fault)
+                            response.headers.forEach { (name, value) -> replacement.header(name, value) }
+                            response.certificate?.let { replacement.certificate(it) }
+                            delegate.onExternalResponse(current, replacement.build())
+                        }
+                    }
+                }
+                control(activity, instrumentation, if (blob) "Download blob fixture" else "Download throttled fixture", click = true)
+                control(activity, instrumentation, "Download file?")
+                control(activity, instrumentation, "Save", click = true)
+                allowNotificationsIfRequested(activity, instrumentation)
+                await("The synthetic first read failed") { row()?.state == DownloadState.FAILED }
+                val failed = checkNotNull(row())
+                assertTrue("Failed source offers Retry", failed.canRetry)
+                control(activity, instrumentation, "Menu", click = true)
+                control(activity, instrumentation, "Downloads", click = true)
+                control(activity, instrumentation, "Retry", click = true)
+                await("Retry completes the same download row") { row()?.let { it.id == failed.id && it.state == DownloadState.COMPLETE } == true }
+                val saved = checkNotNull(row())
+                val uri = checkNotNull(downloads.fileUri(saved))
+                val bytes = activity.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                assertTrue("Retry saved the complete original bytes", bytes?.contentEquals(server.body) == true)
+                if (!blob) assertEquals("Both requests use the browser's cookie container", 2, server.authenticatedRequests.get())
+            } finally {
+                instrumentation.runOnMainSync { session?.let { if (it.isOpen) it.contentDelegate = original } }
+                row()?.let { record ->
+                    if (record.state == DownloadState.COMPLETE) {
+                        val deleted = LinkedBlockingQueue<Boolean>()
+                        downloads.perform(activity, record.id, DownloadFileAction.DELETE) { deleted.add(it) }
+                        assertEquals(true, deleted.poll(10, TimeUnit.SECONDS))
+                    } else {
+                        downloads.cancel(record.id)
+                        downloads.remove(record.id) { }
+                    }
+                }
+            }
         }
+    }
+
+    private fun findGecko(view: View): GeckoView? {
+        if (view is GeckoView) return view
+        if (view is ViewGroup) for (index in 0 until view.childCount) findGecko(view.getChildAt(index))?.let { return it }
+        return null
+    }
+
+    @JvmStatic fun pauseAndResume(activity: MainActivity, instrumentation: Instrumentation) {
         val manager = activity.getSystemService(NotificationManager::class.java)
         val downloads = DownloadController.forContext(activity)
         ThrottledResponse().use { server ->
@@ -51,20 +138,22 @@ object B33DownloadFixture {
                 control(activity, instrumentation, "Download throttled fixture", click = true)
                 control(activity, instrumentation, "Download file?")
                 control(activity, instrumentation, "Save", click = true)
+                // Do not pregrant permission: a fresh install must request it from Save itself.
+                allowNotificationsIfRequested(activity, instrumentation)
                 await("First bytes reached the download row") {
                     row()?.let { it.state == DownloadState.DOWNLOADING && it.bytesDownloaded > 0 } == true
                 }
-                control(activity, instrumentation, "Menu", click = true)
-                control(activity, instrumentation, "Downloads", click = true)
-                control(activity, instrumentation, "Downloading")
-                control(activity, instrumentation, "Cancel")
-
                 val notification = { manager.activeNotifications.firstOrNull {
                     it.notification.extras.getString(Notification.EXTRA_TITLE) == server.filename
                 }?.notification }
                 await("Running notification has Pause and Cancel") {
                     notification()?.actions?.map { it.title.toString().lowercase() } == listOf("pause", "cancel")
                 }
+                // Notification controls must exist before the owner ever opens Downloads.
+                control(activity, instrumentation, "Menu", click = true)
+                control(activity, instrumentation, "Downloads", click = true)
+                control(activity, instrumentation, "Downloading")
+                control(activity, instrumentation, "Cancel")
                 control(activity, instrumentation, "Pause", click = true)
                 await("Download paused") { row()?.state == DownloadState.PAUSED }
                 control(activity, instrumentation, "Paused")
@@ -102,6 +191,15 @@ object B33DownloadFixture {
                 val stored = activity.contentResolver.openInputStream(checkNotNull(uri))?.use { it.readBytes() }
                 assertTrue("The published file exactly matches the throttled response", stored?.contentEquals(server.body) == true)
                 await("The running notification is gone") { notification() == null }
+                control(activity, instrumentation, activity.getString(R.string.library_row_options, server.filename), click = true)
+                control(activity, instrumentation, "Remove from list", click = true)
+                await("The completed download was removed from its row menu") { row() == null }
+                assertTrue("Removing a row preserves its file", activity.contentResolver.openInputStream(checkNotNull(uri))?.use {
+                    it.readBytes().contentEquals(server.body)
+                } == true)
+                control(activity, instrumentation, "Undo", click = true)
+                val completedId = checkNotNull(finished).id
+                await("Undo restored the completed download row") { row()?.id == completedId }
             } finally {
                 val record = finished ?: row()
                 if (record != null) {
@@ -115,6 +213,29 @@ object B33DownloadFixture {
                     }
                 }
             }
+        }
+    }
+
+    @JvmStatic fun allowNotificationsIfRequested(activity: MainActivity, instrumentation: Instrumentation) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            activity.checkSelfPermission(POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        await("Save requested notification permission") {
+            val root = instrumentation.uiAutomation.rootInActiveWindow ?: return@await false
+            if (root.packageName?.toString()?.contains("permissioncontroller") != true) return@await false
+            val nodes = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
+            repeat(128) {
+                val node = nodes.pollFirst() ?: return@await false
+                val allow = node.viewIdResourceName?.endsWith(":id/permission_allow_button") == true ||
+                    node.text?.toString() == "Allow"
+                if (node.isVisibleToUser && allow && clickNode(node)) return@await true
+                repeat(node.childCount.coerceAtMost(128 - nodes.size)) { index ->
+                    node.getChild(index)?.let(nodes::addLast)
+                }
+            }
+            false
+        }
+        await("Notification permission accepted") {
+            activity.checkSelfPermission(POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         }
     }
 
@@ -160,7 +281,7 @@ object B33DownloadFixture {
         assertTrue(description, false)
     }
 
-    private class ThrottledResponse : AutoCloseable {
+    private class ThrottledResponse(private val failFirstRequest: Boolean = false) : AutoCloseable {
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         private val workers = Executors.newCachedThreadPool()
         val filename = "lemma-b33-${UUID.randomUUID()}.bin"
@@ -169,6 +290,8 @@ object B33DownloadFixture {
         val sendWhilePaused = CountDownLatch(1)
         val sentWhilePaused = CountDownLatch(1)
         val sendRest = CountDownLatch(1)
+        val authenticatedRequests = AtomicInteger()
+        private val cookie = "lemma_b33_${UUID.randomUUID().toString().replace('-', '_')}=allowed"
 
         init {
             workers.execute {
@@ -187,14 +310,29 @@ object B33DownloadFixture {
             client.soTimeout = 5_000
             val request = client.getInputStream().bufferedReader()
             val path = request.readLine()?.split(' ')?.getOrNull(1) ?: return
-            while (!request.readLine().isNullOrEmpty()) {
-                // Consume the request headers before writing the response.
+            val headers = mutableListOf<String>()
+            while (true) {
+                val header = request.readLine()
+                if (header.isNullOrEmpty()) break
+                headers.add(header)
             }
             val output = client.getOutputStream()
             if (path == "/$filename") {
+                val attempt = if (failFirstRequest) {
+                    if (headers.none { it.startsWith("Cookie:", ignoreCase = true) && it.contains(cookie) }) {
+                        output.write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                        return
+                    }
+                    authenticatedRequests.incrementAndGet()
+                } else 0
                 output.write(("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" +
                     "Content-Disposition: attachment; filename=$filename\r\nContent-Length: ${body.size}\r\n" +
                     "Cache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray())
+                if (failFirstRequest) {
+                    output.write(body, 0, if (attempt == 1) CHUNK else body.size)
+                    output.flush()
+                    return
+                }
                 for (index in 0 until 48) {
                     when (index) {
                         12 -> if (!sendWhilePaused.await(25, TimeUnit.SECONDS)) return
@@ -209,8 +347,12 @@ object B33DownloadFixture {
                 }
             } else if (path == "/") {
                 val page = ("<!doctype html><title>Throttled download fixture</title>" +
-                    "<a href=\"/$filename\" download>Download throttled fixture</a>").toByteArray()
+                    "<a href=\"/$filename\" download>Download throttled fixture</a>" +
+                    "<p><a id=blob download=\"$filename\">Download blob fixture</a>" +
+                    "<script>const bytes=new Uint8Array(${body.size});for(let i=0;i<bytes.length;i++){bytes[i]=(i*31)^(i>>>8);}" +
+                    "document.getElementById('blob').href=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));</script>").toByteArray()
                 output.write(("HTTP/1.1 200 OK\r\nContent-Type: text/html;charset=utf-8\r\n" +
+                    (if (failFirstRequest) "Set-Cookie: $cookie; Path=/; SameSite=Lax\r\n" else "") +
                     "Content-Length: ${page.size}\r\nConnection: close\r\n\r\n").toByteArray())
                 output.write(page)
             } else {

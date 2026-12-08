@@ -11,13 +11,9 @@ import android.os.Looper
 import android.webkit.URLUtil
 import org.lemma.browser.shell.R
 import org.mozilla.geckoview.WebResponse
-import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URI
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 
 internal class BrowserDownloads(
     private val activity: Activity,
@@ -42,7 +38,11 @@ internal class BrowserDownloads(
                     else request.finish {
                         val download = DownloadResponse(body, filename, mimeType, size)
                         if (privateMode) savePrivate(activity.applicationContext, download)
-                        else DownloadController.forContext(activity).enqueue(response.uri, download)
+                        else DownloadController.forContext(activity).let { controller ->
+                            controller.enqueue(response.uri, download)
+                            // Saving proceeds even if the independent notification request is denied.
+                            controller.requestNotifications(activity)
+                        }
                     }
                 }
             }.create())
@@ -81,60 +81,17 @@ internal data class DownloadResponse(
     val totalBytes: Long?,
 )
 
-internal fun retryDownload(address: String, prior: DownloadRecord): DownloadResponse {
-    val original = URI(address)
-    var uri = original
-    repeat(6) {
-        val connection = (uri.toURL().openConnection() as HttpURLConnection).apply {
-            // Retry issues an explicit GET and lets the app's network security configuration validate TLS.
-            // Gecko cookies, credentials and request bodies stay with the original browser response.
-            requestMethod = "GET"
-            instanceFollowRedirects = false
-            useCaches = false
-            connectTimeout = 15_000
-            readTimeout = 20_000
-        }
-        var streaming = false
-        try {
-            val code = connection.responseCode
-            val disposition = connection.getHeaderField("Content-Disposition")
-            if (code in 300..399) {
-                val redirect = connection.getHeaderField("Location") ?: throw IOException("Missing download redirect")
-                val target = downloadAddress(uri.resolve(redirect).toString())?.let(::URI)
-                    ?: throw IOException("Invalid download redirect")
-                if (!target.host.equals(original.host, ignoreCase = true) ||
-                    (uri.scheme.equals("https", ignoreCase = true) && !target.scheme.equals("https", ignoreCase = true))) {
-                    throw IOException("Download address changed")
-                }
-                uri = target
-            } else {
-                if (code !in 200..299 || code == HttpURLConnection.HTTP_PARTIAL) throw IOException("Download unavailable")
-                val type = normalMimeType(connection.contentType ?: prior.mimeType)
-                if (type == "text/html" && type != prior.mimeType) {
-                    throw IOException("Download source returned a web page")
-                }
-                val suggested = guessDownloadName(uri.toString(), disposition, type)
-                val name = if (disposition != null || downloadRisk(suggested, type) != null) suggested else prior.name
-                val size = responseSize(connection.getHeaderField("Content-Length"), connection.contentEncoding)
-                val body = object : FilterInputStream(connection.inputStream) {
-                    private val closed = AtomicBoolean()
-                    override fun close() {
-                        if (!closed.compareAndSet(false, true)) return
-                        try {
-                            super.close()
-                        } finally {
-                            connection.disconnect()
-                        }
-                    }
-                }
-                streaming = true
-                return DownloadResponse(body, name, type, size)
-            }
-        } finally {
-            if (!streaming) connection.disconnect()
-        }
+internal fun retryDownloadResponse(response: WebResponse, prior: DownloadRecord, body: InputStream): DownloadResponse {
+    if (response.statusCode !in 200..299 && !(response.uri.startsWith("blob:") && response.statusCode == 0)) {
+        throw IOException("Download unavailable")
     }
-    throw IOException("Too many download redirects")
+    val type = normalMimeType(response.headers["Content-Type"] ?: prior.mimeType)
+    if (type == "text/html" && type != prior.mimeType) throw IOException("The source returned a web page")
+    val disposition = response.headers["Content-Disposition"]
+    val suggested = guessDownloadName(response.uri, disposition, type)
+    val name = if (disposition != null || downloadRisk(suggested, type) != null) suggested else prior.name
+    return DownloadResponse(body, name, type,
+        responseSize(response.headers["Content-Length"], response.headers["Content-Encoding"]))
 }
 
 private fun responseSize(length: String?, encoding: String?): Long? =

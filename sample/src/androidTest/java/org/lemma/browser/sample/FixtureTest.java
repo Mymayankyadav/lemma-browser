@@ -272,9 +272,23 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B33MigrationFixture.run(getInstrumentation().getTargetContext());
     }
 
+    public void testB33BookmarkPickerUsesLocalDocumentsOnly() {
+        org.lemma.browser.shell.library.B33BookmarkPickerFixture.verify();
+    }
+
     public void testB33ThrottledDownloadPauseAndResume() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B33DownloadFixture.pauseAndResume(activity, getInstrumentation()));
+    }
+
+    public void testB33AuthenticatedDownloadRetryKeepsSession() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33DownloadFixture.retryAfterReadFailure(activity, getInstrumentation(), false));
+    }
+
+    public void testB33LiveBlobDownloadRetriesAfterReadFailure() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33DownloadFixture.retryAfterReadFailure(activity, getInstrumentation(), true));
     }
 
     public void testB33LibraryAccessibilityAndLastHourDeletion() throws Exception {
@@ -335,6 +349,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 requestFixtureDownload(activity);
                 assertEquals(previous, b9Downloads(context));
                 clickDialogButton("SAVE");
+                B33DownloadFixture.allowNotificationsIfRequested(activity, getInstrumentation());
                 assertB9SavedDownload(context, previous);
             }
         });

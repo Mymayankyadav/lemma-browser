@@ -24,16 +24,28 @@ object B33MigrationFixture {
         val name = "b33-library-v1-${UUID.randomUUID()}.db"
         try {
             createV1(context, name)
-            Room.databaseBuilder(context, HistoryDatabase::class.java, name)
-                .addMigrations(HistoryDatabase.MIGRATION_1_2).build().use { database ->
-                    assertEquals(2, database.openHelper.writableDatabase.version)
-                    database.openHelper.writableDatabase.query("SELECT identity_hash FROM room_master_table WHERE id = 42")
-                        .use { rows ->
-                            assertTrue(rows.moveToFirst())
-                            assertEquals("fcf28514a105e2837cb93a66d0f5968f", rows.getString(0))
-                        }
-                    assertLibraryData(database)
-                }
+            val database = Room.databaseBuilder(context, HistoryDatabase::class.java, name)
+                .addMigrations(HistoryDatabase.MIGRATION_1_2).build()
+            try {
+                assertEquals(2, database.openHelper.writableDatabase.version)
+                database.openHelper.writableDatabase.query("SELECT identity_hash FROM room_master_table WHERE id = 42")
+                    .use { rows ->
+                        assertTrue(rows.moveToFirst())
+                        assertEquals("fcf28514a105e2837cb93a66d0f5968f", rows.getString(0))
+                    }
+                assertLibraryData(database)
+            } finally {
+                database.close()
+            }
+            val reopened = Room.databaseBuilder(context, HistoryDatabase::class.java, name)
+                .addMigrations(HistoryDatabase.MIGRATION_1_2).build()
+            try {
+                assertEquals(2, reopened.openHelper.writableDatabase.version)
+                assertEquals(3, reopened.history().bookmarks("", 10).size)
+                assertEquals("legacy-visit", reopened.history().historyInRange(100, 100).single().id)
+            } finally {
+                reopened.close()
+            }
         } finally {
             context.deleteDatabase(name)
         }

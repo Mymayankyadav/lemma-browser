@@ -9,6 +9,7 @@ import androidx.room.Query;
 import androidx.room.Transaction;
 
 import java.util.List;
+import java.util.ArrayList;
 
 @Dao
 public interface HistoryDao {
@@ -39,6 +40,17 @@ public interface HistoryDao {
 
     @Query("DELETE FROM history_visits WHERE visitedAt BETWEEN :since AND :until")
     int deleteHistoryInRange(long since, long until);
+
+    @Transaction
+    default int deleteLibraryHistoryInRange(long since, long until) {
+        if (since > until) throw new IllegalArgumentException("Invalid history range");
+        List<String> ids = new ArrayList<>();
+        for (HistoryEntry visit : historyInRange(since, until)) {
+            if (visit.visitedAt >= since && visit.visitedAt <= until) ids.add(visit.id);
+        }
+        for (List<String> batch : LibrarySelection.batches(ids)) deleteVisitsById(batch);
+        return ids.size();
+    }
 
     @Query("SELECT * FROM history_visits WHERE instr(lower(address), lower(:text)) > 0 "
             + "OR instr(lower(title), lower(:text)) > 0 ORDER BY visitedAt DESC, id")

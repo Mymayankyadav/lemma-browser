@@ -87,7 +87,10 @@ final class NetscapeBookmarks {
             }
 
             switch (name) {
-                case "script", "style", "iframe", "textarea", "title", "xmp", "noscript", "noembed", "noframes":
+                case "script":
+                    skipScript(input);
+                    return;
+                case "style", "iframe", "textarea", "title", "xmp", "noscript", "noembed", "noframes":
                     skipRawText(input, name);
                     return;
                 case "template", "object", "svg", "math":
@@ -189,13 +192,43 @@ final class NetscapeBookmarks {
                 if (matched < close.length()) continue;
                 c = input.read();
                 if (c == '>') return;
-                if (c == '/' || Character.isWhitespace(c)) {
+                if (tagDelimiter(c)) {
                     readTagBody(input, c);
                     return;
                 }
             }
             matched = c == '<' ? 1 : 0;
         }
+    }
+
+    /** HTML script data has escaped and double-escaped states; an inner </script> is not always an end tag. */
+    private static void skipScript(Reader input) throws IOException {
+        int state = 0; // 0: script data, 1: escaped, 2: double escaped.
+        StringBuilder tail = new StringBuilder();
+        int c;
+        while ((c = input.read()) != -1) {
+            if (tagDelimiter(c)) {
+                String before = tail.toString();
+                if (before.endsWith("</script")) {
+                    if (state == 2) state = 1;
+                    else {
+                        if (c != '>') readTagBody(input, c);
+                        return;
+                    }
+                } else if (state == 1 && before.endsWith("<script")) {
+                    state = 2;
+                }
+            }
+            tail.append((char) Character.toLowerCase(c));
+            if (tail.length() > 16) tail.delete(0, tail.length() - 16);
+            String recent = tail.toString();
+            if (state == 0 && recent.endsWith("<!--")) state = 1;
+            else if (state != 0 && recent.endsWith("-->")) state = 0;
+        }
+    }
+
+    private static boolean tagDelimiter(int c) {
+        return c == '>' || c == '/' || c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
     }
 
     private static Map<String, String> attributes(String source) {

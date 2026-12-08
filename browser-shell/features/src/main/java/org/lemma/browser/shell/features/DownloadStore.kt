@@ -32,6 +32,7 @@ data class DownloadRecord internal constructor(
     internal val generatedPdf: Boolean = false,
     internal val readyToPublish: Boolean = false,
     internal val declaredRisk: DownloadRisk? = null,
+    internal val fileIdentity: String? = null,
 ) {
     val risk: DownloadRisk? get() = downloadRisk(name, mimeType) ?: declaredRisk
     val isPdf: Boolean get() = normalMimeType(mimeType) in PDF_TYPES || fileExtension(name) == "pdf"
@@ -52,11 +53,18 @@ data class DownloadRecord internal constructor(
         }
     }
 
-    fun matchesSource(url: String): Boolean = sourceAddress != null && sourceAddress == downloadAddress(url)
+    fun matchesSource(url: String): Boolean = sourceAddress != null && sourceAddress == downloadPageAddress(url)
 }
 
 internal fun downloadAddress(value: String): String? =
-    value.takeIf { it.length <= 8192 }?.let(::webAddress)?.toASCIIString()?.substringBefore('#')
+    downloadPageAddress(value)?.substringBefore('#')
+
+internal fun downloadPageAddress(value: String): String? =
+    value.takeIf { it.length <= 8192 }?.let(::webAddress)?.toASCIIString()
+
+internal fun retryDownloadAddress(value: String): String? = downloadAddress(value) ?: value.takeIf {
+    it.startsWith("blob:") && it.length <= 8192 && downloadPageAddress(it.removePrefix("blob:")) != null
+}
 
 internal fun downloadRisk(name: String, mimeType: String): DownloadRisk? {
     val extension = fileExtension(name)
@@ -158,10 +166,11 @@ internal class DownloadStore(private val file: File) {
         Files.deleteIfExists(pending.toPath())
         if (!file.exists()) return emptyList()
         return DataInputStream(file.inputStream().buffered()).use { input ->
-            if (input.readUTF() != VERSION) throw IOException("Unsupported downloads list")
+            val version = input.readUTF()
+            if (version != VERSION && version != LEGACY_VERSION) throw IOException("Unsupported downloads list")
             val count = input.readInt()
             if (count < 0 || count > file.length()) throw IOException("Invalid downloads list")
-            val rows = List(count) { DownloadEntry(input.readRecord()) }
+            val rows = List(count) { DownloadEntry(input.readRecord(version)) }
             if (input.read() != -1) throw IOException("Invalid downloads list length")
             rows
         }
@@ -183,7 +192,7 @@ internal class DownloadStore(private val file: File) {
         }
     }
 
-    private fun DataInputStream.readRecord() = DownloadRecord(
+    private fun DataInputStream.readRecord(version: String) = DownloadRecord(
         id = readUTF(),
         name = readUTF(),
         mimeType = readUTF(),
@@ -198,6 +207,7 @@ internal class DownloadStore(private val file: File) {
         generatedPdf = readBoolean(),
         readyToPublish = readBoolean(),
         declaredRisk = readNullable()?.let(DownloadRisk::valueOf),
+        fileIdentity = if (version == VERSION) readNullable() else null,
     )
 
     private fun DataInputStream.readNullable(): String? = if (readBoolean()) readUTF() else null
@@ -217,6 +227,7 @@ internal class DownloadStore(private val file: File) {
         writeBoolean(record.generatedPdf)
         writeBoolean(record.readyToPublish)
         writeNullable(record.declaredRisk?.name)
+        writeNullable(record.fileIdentity)
     }
 
     private fun DataOutputStream.writeNullable(value: String?) {
@@ -225,6 +236,7 @@ internal class DownloadStore(private val file: File) {
     }
 
     private companion object {
-        const val VERSION = "lemma-downloads-v1"
+        const val LEGACY_VERSION = "lemma-downloads-v1"
+        const val VERSION = "lemma-downloads-v2"
     }
 }

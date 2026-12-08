@@ -259,11 +259,7 @@ internal class BookmarksScreen(
     }
 
     private fun transferBookmarks(importing: Boolean) {
-        val picker = Intent(if (importing) Intent.ACTION_OPEN_DOCUMENT else Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = if (importing) "*/*" else "text/html"
-            if (!importing) putExtra(Intent.EXTRA_TITLE, "bookmarks.html")
-        }
+        val picker = bookmarkDocumentPicker(importing)
         BrowserSystemActivity.pickDocument(activity, picker) { document ->
             if (document == null) return@pickDocument
             if (!active) {
@@ -308,3 +304,11 @@ internal class BookmarksScreen(
         BookmarkSort.LAST_OPENED -> R.string.library_last_opened
     }
 }
+
+internal fun bookmarkDocumentPicker(importing: Boolean): Intent =
+    Intent(if (importing) Intent.ACTION_OPEN_DOCUMENT else Intent.ACTION_CREATE_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+        type = if (importing) "*/*" else "text/html"
+        if (!importing) putExtra(Intent.EXTRA_TITLE, "bookmarks.html")
+    }

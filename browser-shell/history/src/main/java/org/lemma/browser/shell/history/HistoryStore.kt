@@ -62,7 +62,7 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
         query({ historyInRange(since, until) }, finished)
 
     fun clearHistory(since: Long, until: Long, finished: (Result<Int>) -> Unit) =
-        query({ deleteHistoryInRange(since, until) }, finished)
+        query({ deleteLibraryHistoryInRange(since, until) }, finished)
 
     fun deleteVisits(ids: Collection<String>, finished: (Result<List<HistoryEntry>>) -> Unit) {
         val batches = LibrarySelection.batches(ids)

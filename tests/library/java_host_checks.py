@@ -129,9 +129,10 @@ def main():
         classes = directory / "classes"
         classes.mkdir()
         sources = [history / f"{name}.java" for name in HISTORY_SOURCES]
+        sources += [ROOT / "browser-shell/features/src/main/java/org/lemma/browser/shell/features/LegacyDownloadFile.java"]
         sources += [test, *runtime_shims(directory / "src")]
         subprocess.run([*compiler, "-encoding", "UTF-8", "-d", str(classes), *map(str, sources)], check=True)
-        subprocess.run([java, "-cp", str(classes), f"{PACKAGE}.RunLibraryDataTest"], check=True)
+        subprocess.run([java, f"-Djava.io.tmpdir={directory}", "-cp", str(classes), f"{PACKAGE}.RunLibraryDataTest"], check=True)
 
 
 if __name__ == "__main__":

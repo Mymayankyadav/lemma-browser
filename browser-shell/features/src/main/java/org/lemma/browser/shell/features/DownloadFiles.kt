@@ -24,7 +24,7 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
 internal class DownloadFiles(private val context: Context) {
-    data class Saved(val location: String, val name: String)
+    data class Saved(val location: String, val name: String, val fileIdentity: String? = null)
     interface Pending {
         val location: String
         fun output(): OutputStream
@@ -85,6 +85,7 @@ internal class DownloadFiles(private val context: Context) {
             override val location = Uri.fromFile(partial).toString()
             override fun output() = partial.outputStream()
             override fun publish(): Saved {
+                val identity = LegacyDownloadFile.identity(partial)
                 val base = name.substringBeforeLast('.', name)
                 val extension = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
                 var suffix = 0
@@ -96,7 +97,7 @@ internal class DownloadFiles(private val context: Context) {
                     file.delete()
                     throw error
                 }
-                return Saved(Uri.fromFile(file).toString(), file.name)
+                return Saved(Uri.fromFile(file).toString(), file.name, identity)
             }
             override fun discard() {
                 Files.deleteIfExists(partial.toPath())
@@ -153,7 +154,8 @@ internal class DownloadFiles(private val context: Context) {
     fun uri(record: DownloadRecord): Uri? {
         if (record.state != DownloadState.COMPLETE) return null
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) mediaUri(record.location)
-        else legacyFileUri(record.location)?.let { CameraCaptureProvider.downloadUri(context, it, record.mimeType) }
+        else legacyFileUri(record.location)?.takeIf { LegacyDownloadFile.matches(it, record.fileIdentity) }
+            ?.let { CameraCaptureProvider.downloadUri(context, it, record.mimeType) }
     }
 
     fun readable(uri: Uri): Boolean = resolver.openFileDescriptor(uri, "r")?.use { true } ?: false
@@ -162,8 +164,7 @@ internal class DownloadFiles(private val context: Context) {
         if (record.state != DownloadState.COMPLETE) return false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             val file = legacyFileUri(record.location) ?: return false
-            Files.deleteIfExists(file.toPath())
-            return true
+            return LegacyDownloadFile.delete(file, record.fileIdentity)
         }
         val uri = mediaUri(record.location) ?: return false
         return resolver.delete(uri, null, null) > 0 || try {

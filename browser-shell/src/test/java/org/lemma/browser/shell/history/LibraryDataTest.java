@@ -4,6 +4,7 @@ package org.lemma.browser.shell.history;
 import androidx.sqlite.db.SupportSQLiteDatabase;
 
 import org.junit.Test;
+import org.lemma.browser.shell.features.LegacyDownloadFile;
 
 import java.io.IOException;
 import java.io.StringReader;
@@ -12,6 +13,8 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -24,6 +27,69 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class LibraryDataTest {
+    @Test public void netscapeImportIgnoresDoubleEscapedScriptData() throws IOException {
+        Archive archive = Archive.read("""
+                <DL><p>
+                <script><!--<script></script>
+                  <A HREF="https://hidden.example.invalid/">still script text</A>
+                </script>
+                <script></script\u2003><A HREF="https://also-hidden.example.invalid/">not an end tag</A></script>
+                <A HREF="https://outside.example.invalid/">Outside</A>
+                </DL><p>
+                """);
+        assertEquals(List.of("https://outside.example.invalid/"), archive.links.stream().map(link -> link.address).toList());
+    }
+
+    @Test public void historyStoreDeletionIncludesBothBoundaryMinutesAndPreservesOutsideRows() {
+        long now = 1_800_000_000_000L;
+        long start = now - 60 * 60_000L;
+        List<HistoryEntry> rows = new ArrayList<>(List.of(
+                new HistoryEntry("older", "https://fixture.invalid/older", "Older", start - 1),
+                new HistoryEntry("start", "https://fixture.invalid/start", "Start", start),
+                new HistoryEntry("recent", "https://fixture.invalid/recent", "Recent", now - 1),
+                new HistoryEntry("now", "https://fixture.invalid/now", "Now", now),
+                new HistoryEntry("future", "https://fixture.invalid/future", "Future", now + 1)));
+        HistoryDao dao = (HistoryDao) Proxy.newProxyInstance(HistoryDao.class.getClassLoader(),
+                new Class<?>[] {HistoryDao.class}, (proxy, method, args) -> {
+                    if (method.isDefault()) return InvocationHandler.invokeDefault(proxy, method, args);
+                    return switch (method.getName()) {
+                        // Return extra rows to verify the production delete guard independently of SQL.
+                        case "historyInRange" -> List.copyOf(rows);
+                        case "deleteVisitsById" -> { rows.removeIf(row -> ((List<?>) args[0]).contains(row.id)); yield null; }
+                        default -> throw new AssertionError("Unexpected DAO call " + method.getName());
+                    };
+                });
+        assertEquals(3, dao.deleteLibraryHistoryInRange(start, now));
+        assertEquals(List.of("older", "future"), rows.stream().map(row -> row.id).toList());
+        assertThrows(IllegalArgumentException.class, () -> dao.deleteLibraryHistoryInRange(now, start));
+        assertEquals(2, rows.size());
+    }
+
+    @Test public void legacyDownloadDeletionRejectsAReplacementAtTheSameName() throws IOException {
+        var directory = Files.createTempDirectory("lemma-download-identity");
+        var original = directory.resolve("report.pdf");
+        var replacement = directory.resolve("replacement.pdf");
+        try {
+            Files.writeString(original, "original");
+            String identity = LegacyDownloadFile.identity(original.toFile());
+            var modified = Files.getLastModifiedTime(original);
+            Files.writeString(replacement, "replaced");
+            Files.setLastModifiedTime(replacement, modified);
+            Files.move(replacement, original, StandardCopyOption.REPLACE_EXISTING);
+            assertFalse(LegacyDownloadFile.matches(original.toFile(), identity));
+            assertFalse(LegacyDownloadFile.delete(original.toFile(), identity));
+            assertEquals("replaced", Files.readString(original));
+            assertFalse(LegacyDownloadFile.delete(original.toFile(), null));
+            String current = LegacyDownloadFile.identity(original.toFile());
+            assertTrue(LegacyDownloadFile.delete(original.toFile(), current));
+            assertFalse(Files.exists(original));
+        } finally {
+            Files.deleteIfExists(original);
+            Files.deleteIfExists(replacement);
+            Files.delete(directory);
+        }
+    }
+
     @Test public void sortsBookmarksWithUnopenedRowsLastAndStableTies() {
         List<Bookmark> rows = List.of(
                 bookmark("b", "beta", 3000, null),

@@ -19,6 +19,15 @@ import java.util.concurrent.TimeoutException
 class DownloadStoreTest {
     @get:Rule val temp = TemporaryFolder()
 
+    @Test fun browserBlobRetryRetainsItsSafeOriginAndRejectsNonWebSources() {
+        val source = "blob:https://fixture.example.invalid/1234-5678"
+        assertEquals(source, retryDownloadAddress(source))
+        assertTrue(record("blob", 0).copy(state = DownloadState.FAILED, retryAddress = retryDownloadAddress(source)).canRetry)
+        assertNull(retryDownloadAddress("blob:file:///private/download"))
+        assertNull(retryDownloadAddress("javascript:alert(1)"))
+        assertNull(retryDownloadAddress("blob:https://user:secret@fixture.example.invalid/token"))
+    }
+
     @Test fun rangeUsesBothMillisecondBoundariesAndPersistsTheRemoval() {
         val file = temp.root.resolve("downloads")
         val store = DownloadStore(file)
@@ -78,14 +87,16 @@ class DownloadStoreTest {
     @Test fun generatedPdfKeepsItsSourceAndPendingPublicationAcrossReloads() {
         val file = temp.root.resolve("downloads")
         val before = record("generated", 17).copy(state = DownloadState.FAILED,
-            sourceAddress = "https://museum.example.invalid/view?room=2", retryAddress = null,
-            generatedPdf = true, readyToPublish = true)
+            sourceAddress = "https://museum.example.invalid/view?room=2#second", retryAddress = null,
+            generatedPdf = true, readyToPublish = true, fileIdentity = "device:inode|created|modified|200")
         DownloadStore(file).add(DownloadEntry(before))
 
         val after = DownloadStore(file).records().single()
         assertEquals(before, after)
         assertTrue(after.canRetry)
-        assertTrue(after.matchesSource("https://museum.example.invalid/view?room=2#section"))
+        assertTrue(after.matchesSource("https://museum.example.invalid/view?room=2#second"))
+        assertFalse(after.matchesSource("https://museum.example.invalid/view?room=2#first"))
+        assertFalse(after.matchesSource("https://museum.example.invalid/view?room=2"))
         assertFalse(after.matchesSource("https://museum.example.invalid/view?room=3"))
     }
 
