@@ -1015,8 +1015,9 @@ class ManualTabView private constructor(
                     file?.let(::deleteMenuImage)
                 } else if (file == null) {
                     showNotice(R.string.browser_image_unavailable)
-                } else awaitMenuOwnerFocus(stamp, accepted = {
+                } else {
                     if (privateMode) privateMenuImages.add(file)
+                    awaitMenuOwnerFocus(stamp, accepted = {
                     val uri = CameraCaptureProvider.uri(app, file)
                     val label = resources.getString(R.string.browser_image_menu)
                     val clip = ClipData.newUri(activity.contentResolver, label, uri)
@@ -1032,7 +1033,11 @@ class ManualTabView private constructor(
                         privateMenuImages.remove(file)
                         deleteMenuImage(file)
                     }, if (privateMode) 300_000L else 3_600_000L)
-                }, cancelled = { deleteMenuImage(file) })
+                    }, cancelled = {
+                        privateMenuImages.remove(file)
+                        deleteMenuImage(file)
+                    })
+                }
             }
             }
         }
@@ -2183,7 +2188,10 @@ private class BrowserMenuSheet(
     private fun sizeToWindow() {
         val bounds = activity.window.decorView.height
         val screen = menuDp(activity, activity.resources.configuration.screenHeightDp)
-        val available = if (bounds > 0) minOf(bounds, screen) else screen
+        val visible = android.graphics.Rect().also(activity.window.decorView::getWindowVisibleDisplayFrame)
+        // A floating dialog must fit the visible window, not the activity's edge-to-edge decor.
+        // Otherwise its ScrollView measures behind system insets and its last rows cannot be reached.
+        val available = listOf(bounds, screen, visible.height()).filter { it > 0 }.minOrNull() ?: screen
         dialog.window?.setLayout(MATCH_PARENT, (if (expanded) available else available / 2).coerceAtLeast(1))
     }
 }

@@ -109,7 +109,7 @@ object B30MenuFixture {
                 run.openContext(format, ContextElement.TYPE_IMAGE)
                 run.click("Download image", ShellR.id.browser_menu_sheet)
                 run.downloadPrompt("$format image")
-                run.click("Cancel")
+                run.click("CANCEL")
                 run.openContext(format, ContextElement.TYPE_IMAGE, navigate = false)
                 run.click("Copy image", ShellR.id.browser_menu_sheet)
                 run.expectClipboardImage()
@@ -124,7 +124,7 @@ object B30MenuFixture {
             run.click("Download link", ShellR.id.browser_menu_sheet)
             run.downloadPrompt("authenticated link")
             check(run.assets.authenticated.contains("b30-auth-download.txt"))
-            run.click("Cancel")
+            run.click("CANCEL")
             run.openContext("protected-link", ContextElement.TYPE_NONE)
             run.click("Download link", ShellR.id.browser_menu_sheet)
             run.node("Could not save the download.")
@@ -455,6 +455,9 @@ object B30MenuFixture {
         private fun gecko(): GeckoView = tray.descendants().filterIsInstance<GeckoView>().single { it.isShown }
 
         private fun longPressPage() {
+            await("the owning window before the next long press") {
+                instrumentation.onUi { activity.hasWindowFocus() }.takeIf { it }
+            }
             // The fixture target begins at (16, 12) client CSS pixels in each variant.
             val point = instrumentation.onUi {
                 val gecko = gecko()
@@ -536,6 +539,12 @@ object B30MenuFixture {
             await("the expanded sheet height") {
                 instrumentation.onUi { sheet.height }.takeIf { it > initialHeight }
             }
+            instrumentation.onUi {
+                val visible = Rect()
+                check(sheet.getLocalVisibleRect(visible) && visible.height() == sheet.height) {
+                    "The expanded owner sheet is clipped: $visible of ${sheet.height}"
+                }
+            }
         }
 
         fun checkNativeActions(panel: Int) {
@@ -591,9 +600,11 @@ object B30MenuFixture {
                         val control = view.actions().first { it.spokenLabel() == label }
                         val bounds = Rect(0, 0, control.width, control.height)
                         (view as ViewGroup).offsetDescendantRectToMyCoords(control, bounds)
+                        val visible = Rect()
+                        check(view.getLocalVisibleRect(visible)) { "The menu viewport is not visible" }
                         when (view) {
-                            is android.widget.ScrollView -> view.scrollTo(0, (bounds.centerY() - view.height / 2).coerceAtLeast(0))
-                            is android.widget.HorizontalScrollView -> view.scrollTo((bounds.centerX() - view.width / 2).coerceAtLeast(0), 0)
+                            is android.widget.ScrollView -> view.scrollBy(0, bounds.centerY() - visible.centerY())
+                            is android.widget.HorizontalScrollView -> view.scrollBy(bounds.centerX() - visible.centerX(), 0)
                             else -> control.requestRectangleOnScreen(Rect(0, 0, control.width, control.height), true)
                         }
                     }
@@ -605,7 +616,9 @@ object B30MenuFixture {
                     val bounds = Rect()
                     val visible = control.getGlobalVisibleRect(bounds)
                     val info = control.createAccessibilityNodeInfo()
-                    "scroll=${view.scrollX},${view.scrollY}; local=$visible $bounds " +
+                    val clip = Rect().also(view::getLocalVisibleRect)
+                    "scroll=${view.scrollX},${view.scrollY}; viewport=${view.width}x${view.height}; " +
+                        "content=${(view as? ViewGroup)?.getChildAt(0)?.height}; clip=$clip; more=${view.canScrollVertically(1)}; local=$visible $bounds " +
                         "text=${info.text} description=${info.contentDescription} state=${info.stateDescription}"
                 }
                 val remote = automation.rootInActiveWindow?.descendants()?.filter {
