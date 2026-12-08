@@ -38,6 +38,7 @@
     <item name="omnibox_suggestion_rows" type="id" />
     <item name="omnibox_scopes" type="id" />
     <item name="omnibox_edit_actions" type="id" />
+    <item name="omnibox_ask_status" type="id" />
     <item name="omnibox_paste_and_go" type="id" />
     <item name="omnibox_copy_link" type="id" />
     <item name="omnibox_share" type="id" />

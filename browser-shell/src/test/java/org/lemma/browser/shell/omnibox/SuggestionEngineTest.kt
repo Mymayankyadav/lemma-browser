@@ -173,6 +173,28 @@ class SuggestionEngineTest {
         assertTrue(web.calls.isEmpty())
     }
 
+    @Test fun labelledAlphanumericSecretsNeverReachTheWebProvider() {
+        val web = TestProvider(SuggestionScope.WEB)
+        for (query in listOf("one time code A7F3Q9", "OTP abcdef", "verification code aBcDeF",
+            "one-time password qRsTuV", "login code Q7Z2R9", "backup code Az7pqR")) {
+            assertFalse(maySendWebSuggestion(query))
+            engine.query(omniboxQuery(query), personal, listOf(web)) { }
+            scheduler.advance(500)
+        }
+        assertTrue(web.calls.isEmpty())
+        assertTrue(maySendWebSuggestion("orchid growing advice"))
+    }
+
+    @Test fun restoredNativeHomesNeverBecomeDomainSuggestionsOrInlineCompletions() {
+        val tabs = listOf(OmniboxTab("restored-home", "https://new-tab.lemma.invalid/"),
+            OmniboxTab("real", "https://orchids.invalid/", "Orchids"))
+        val matches = runImmediate { TabSuggestions(tabs, false).suggest("new-tab", 6) }
+        assertTrue(matches.isEmpty())
+        assertEquals(null, completeInline("new-tab", omniboxQuery("new-tab"),
+            listOf(SuggestionSection(SuggestionGroup.TABS, matches))))
+        assertEquals(listOf("real"), runImmediate { TabSuggestions(tabs, false).suggest("", 6) }.map(Suggestion::id))
+    }
+
     @Test fun finalActionsWaitForAllProvidersEvenWhenTheFinalResponseIsEmpty() {
         val history = TestProvider(SuggestionScope.HISTORY)
         val later = TestProvider(SuggestionScope.MONEY)

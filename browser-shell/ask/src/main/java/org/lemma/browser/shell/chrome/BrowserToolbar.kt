@@ -171,7 +171,7 @@ internal class BrowserToolbar(
         gravity = Gravity.CENTER_VERTICAL
         background = GradientDrawable().apply {
             cornerRadius = dp(24).toFloat()
-            setColor(colors.pill)
+            setColor(this@BrowserToolbar.colors.pill)
         }
         addView(site, LinearLayout.LayoutParams(WRAP_CONTENT, dp(48)))
         addView(address, LinearLayout.LayoutParams(0, dp(48), 1f))

@@ -100,6 +100,13 @@ internal class OmniboxOverlay(
         addView(field, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         addView(closeButton)
     }
+    private val askStatus = TextView(activity).apply {
+        id = R.id.omnibox_ask_status
+        textSize = 14f
+        setPadding(dp(16), dp(4), dp(16), dp(4))
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        visibility = View.GONE
+    }
 
     private val paste = button(R.id.omnibox_paste_and_go, R.string.omnibox_paste_and_go) {
         val text = (clipboard?.readOmniboxClipboard() as? OmniboxClipboard.Text)?.value ?: return@button
@@ -255,10 +262,15 @@ internal class OmniboxOverlay(
         }
     }
 
+    fun showAskStatus(message: Int?) {
+        askStatus.text = message?.let(activity::getString).orEmpty()
+        askStatus.visibility = if (message == null || privateMode) View.GONE else View.VISIBLE
+    }
+
     private fun placeSheet() {
         val top = position == AddressBarPosition.TOP
         controls.removeAllViews()
-        val controlOrder = listOf(fieldRow, editActions, scopes)
+        val controlOrder = listOf(fieldRow, askStatus, editActions, scopes)
         (if (top) controlOrder else controlOrder.asReversed()).forEach { controls.addView(it) }
         sheet.place(position)
         results.fromBottom = !top

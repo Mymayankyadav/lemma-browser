@@ -251,6 +251,7 @@ object B28ToolbarFixtures {
     }
 
     @JvmStatic fun errors(activity: MainActivity, instrumentation: Instrumentation) {
+        B28NetworkFixtures.verifyOfflineWithoutUplink()
         // Offline is an injected engine event: the emulator's network stays untouched for other tests.
         // The shell observer, native page, primary action and Details are the real implementation.
         instrumentation.onMain {
@@ -273,6 +274,12 @@ object B28ToolbarFixtures {
         HttpFixture().use { server ->
             val blocked = server.address("/blocked-by-rule")
             val reason = "site-rule fixture-block: navigation denied"
+            val previousToolbar = instrumentation.onMain {
+                activity.findViewById<TextView>(R.id.browser_omnibox).text.toString()
+            }
+            val previousSecurity = instrumentation.onMain {
+                activity.findViewById<View>(R.id.browser_site_chip).contentDescription.toString()
+            }
             instrumentation.onMain {
                 shell(activity).setNavigationRules(BrowserNavigationRules { address ->
                     reason.takeIf { address == blocked }
@@ -287,6 +294,23 @@ object B28ToolbarFixtures {
                     activity.findViewById<View>(R.id.browser_error_page)?.isShown != true &&
                         shell(activity).selectedPersonalTab()?.address == CATALOGUE
                 }
+                instrumentation.onMain {
+                    assertEquals("The denied address remained in the toolbar", previousToolbar,
+                        activity.findViewById<TextView>(R.id.browser_omnibox).text.toString())
+                    assertEquals(previousSecurity, activity.findViewById<View>(R.id.browser_site_chip).contentDescription.toString())
+                    openNewTab(activity)
+                }
+                navigate(activity, instrumentation, blocked)
+                assertError(activity, instrumentation, R.string.browser_error_rule, R.string.browser_back, reason)
+                instrumentation.onMain {
+                    assertFalse("A first-load denial must not be covered by GeckoView",
+                        descendants(shell(activity)).filterIsInstance<GeckoView>().any { it.isShown })
+                    activity.findViewById<View>(R.id.browser_error_action).performClick()
+                }
+                await(instrumentation, "A first-load denial did not return to native home") {
+                    activity.findViewById<View>(R.id.new_tab_search)?.isShown == true
+                }
+                assertEquals("A denied first navigation reached the server", 0, server.requests.get())
             } finally {
                 instrumentation.onMain { shell(activity).setNavigationRules(null) }
             }

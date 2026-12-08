@@ -604,14 +604,23 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             getInstrumentation().runOnMainSync(() -> {
                 Bf1AskFixtures.attach(activity, chat);
                 Bf1AskFixtures.edit(activity, question);
+            });
+            assertTrue("The attached Ask action did not finish loading", tabControl("Ask attached chat", false, 5_000));
+            getInstrumentation().runOnMainSync(() -> {
                 View send = activity.findViewById(org.lemma.browser.shell.R.id.ask_attached);
+                assertNotNull(send);
+                assertTrue(send.isShown());
                 assertTrue("The attached Ask button must accept keyboard focus", send.requestFocusFromTouch());
                 Bf1AskFixtures.assertDraft(activity, question);
             });
             clickTabControl("Ask attached chat");
             assertEquals(question, chat.takeMessage().getPayload().getText());
             assertTrue(tabControl("Could not send your question.", false, 5_000));
-            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.assertDraft(activity, question));
+            getInstrumentation().runOnMainSync(() -> {
+                Bf1AskFixtures.assertDraft(activity, question);
+                View feedback = activity.findViewById(org.lemma.browser.shell.R.id.omnibox_ask_status);
+                assertTrue("A retained draft needs visible, accessible error feedback", feedback.isShown());
+            });
         });
     }
 
@@ -625,6 +634,8 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 Bf1AskFixtures.edit(activity, question);
             });
             assertTrue(tabControl("The attached chat is unavailable.", false, 5_000));
+            getInstrumentation().runOnMainSync(() -> assertTrue(
+                    activity.findViewById(org.lemma.browser.shell.R.id.omnibox_ask_status).isShown()));
             clickTabControl("Ask attached chat");
             assertEquals(question, chat.takeMessage().getPayload().getText());
             String title = "Fixture reply after reconnecting";

@@ -149,7 +149,7 @@ class ManualTabView private constructor(
     private val newTab = button(R.string.new_tab) { openNewTab() }.apply { id = R.id.browser_new_tab }
     private val tray = LinearLayout(activity).apply {
         id = R.id.browser_tab_tray
-        orientation = VERTICAL
+        orientation = LinearLayout.VERTICAL
         visibility = GONE
         addView(TextView(activity).apply {
             setText(if (privateMode) R.string.private_tabs else R.string.personal_tabs)
@@ -204,6 +204,7 @@ class ManualTabView private constructor(
     )
 
     init {
+        answers?.statusChanged = omnibox::showAskStatus
         isSaveFromParentEnabled = false
         isFocusableInTouchMode = true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -411,7 +412,8 @@ class ManualTabView private constructor(
         wideTabs.removeAllViews()
         snapshot.tabs.forEachIndexed { index, tab ->
             val label = pages[tab.id]?.let(::pageTitle)?.takeUnless { it == resources.getString(R.string.tab_loading) }
-                ?: tab.address?.let(::browserDisplayAddress)?.first ?: tabNumber(index)
+                ?: if (tab.address == NATIVE_NEW_TAB_ADDRESS) resources.getString(R.string.new_tab)
+                else tab.address?.let(::browserDisplayAddress)?.first ?: tabNumber(index)
             wideTabs.addView(tabButton(label, tab.id == snapshot.selected) {
                 if (popups.isEmpty()) update { tabs.select(tab.id) }
             }.apply {
@@ -463,7 +465,11 @@ class ManualTabView private constructor(
             page.navigation.atNativeHome -> viewport.addView(homePage.value, LayoutParams(MATCH_PARENT, MATCH_PARENT))
             else -> {
                 val browser = page.browser ?: page.open()
-                if (browser != null) {
+                if (page.failure != null || page.navigation.atNativeHome) {
+                    // The initial Gecko load may deny synchronously and render native UI.
+                    // Re-check after open so the engine view cannot cover that result.
+                    renderPage(page)
+                } else if (browser != null) {
                     viewport.addView(browser.view, LayoutParams(MATCH_PARENT, MATCH_PARENT))
                 } else {
                     page.title = resources.getString(R.string.tab_open_failed)
@@ -516,6 +522,7 @@ class ManualTabView private constructor(
         setTrayVisible(false)
         setAutoHidden(false)
         content.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        omnibox.showAskStatus(answers?.status)
         omnibox.show(if (forAsk) null else attached?.displayAddress, effectiveAddressPosition(), toolbar.address)
         if (forAsk) findViewById<EditText>(R.id.browser_address)?.apply {
             setText(ASK_PREFIX)
@@ -531,6 +538,7 @@ class ManualTabView private constructor(
     private fun omniboxTabs(): List<OmniboxTab> = tabs.snapshot.tabs.mapNotNull { row ->
         val page = pages[row.id]
         val address = (if (page == null) row.address else page.actionAddress) ?: return@mapNotNull null
+        if (address == NATIVE_NEW_TAB_ADDRESS) return@mapNotNull null
         OmniboxTab(row.id, address, page?.title.orEmpty(), privateMode)
     }
 
@@ -921,6 +929,7 @@ class ManualTabView private constructor(
                 val address = displayAddress ?: return R.string.browser_site_info_title
                 if (address.startsWith("file:")) return R.string.browser_site_file
                 if (failure != null || !address.startsWith("https:")) return R.string.browser_connection_insecure
+                if (pendingAddress != null && pendingAddress != location) return R.string.browser_connection_checking
                 val current = security ?: return R.string.browser_connection_checking
                 return if (current.isSecure && !current.isException) R.string.browser_connection_secure
                     else R.string.browser_connection_insecure
@@ -983,7 +992,6 @@ class ManualTabView private constructor(
                 title = resources.getString(R.string.tab_loading)
             }
             pendingAddress = address
-            security = null
             if (browser == null) initialAddress = address
             else browser?.navigate(address)
             if (attached !== this) return
@@ -995,6 +1003,7 @@ class ManualTabView private constructor(
             if (back && failureRetainsPage) {
                 failure = null
                 failureRetainsPage = false
+                pendingAddress = null
                 if (!navigation.hasWebPage) showHome()
                 else if (attached === this) renderPage(this)
                 return true

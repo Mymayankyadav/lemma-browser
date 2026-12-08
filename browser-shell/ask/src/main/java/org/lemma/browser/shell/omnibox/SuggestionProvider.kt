@@ -138,7 +138,14 @@ internal fun submitOmnibox(
 }
 
 private val pinOrOtp = Regex("\\p{Nd}(?:[\\s\\p{Z}.\\-]*\\p{Nd}){3,}")
+// Suppress labelled secrets even when the code is alphabetic or mixed, not just digits.
+// The owner can still explicitly submit the full search; this guards background suggestions.
+private val secretLabel = Regex(
+    "\\b(?:otp|pin|passcode|password|verification[\\s-]+code|one[\\s-]+time[\\s-]+(?:code|password)|" +
+        "(?:security|login|sign[\\s-]*in|auth(?:entication)?|backup|recovery)[\\s-]+code)\\b",
+    RegexOption.IGNORE_CASE,
+)
 
 internal fun maySendWebSuggestion(query: String): Boolean =
     query.length in 2..200 && '@' !in query && '/' !in query && ':' !in query &&
-        !pinOrOtp.containsMatchIn(query) && addressBarInput(query) is AddressBarInput.Ask
+        !pinOrOtp.containsMatchIn(query) && !secretLabel.containsMatchIn(query) && addressBarInput(query) is AddressBarInput.Ask

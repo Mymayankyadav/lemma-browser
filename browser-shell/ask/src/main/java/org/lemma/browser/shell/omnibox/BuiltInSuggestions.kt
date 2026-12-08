@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import org.json.JSONArray
 import org.lemma.browser.shell.ask.AddressBarInput
 import org.lemma.browser.shell.ask.addressBarInput
+import org.lemma.browser.shell.NATIVE_NEW_TAB_ADDRESS
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.webAddress
 import java.io.IOException
@@ -40,12 +41,15 @@ internal fun ClipboardManager.readOmniboxClipboard(): OmniboxClipboard? = try {
 
 internal fun Context.omniboxOnline(): Boolean = try {
     val manager = getSystemService(ConnectivityManager::class.java)
-    manager == null || manager.getNetworkCapabilities(manager.activeNetwork)
-        ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    manager == null || hasValidatedInternet(manager.getNetworkCapabilities(manager.activeNetwork))
 } catch (_: SecurityException) {
     // Hosts can opt in to connectivity status with ACCESS_NETWORK_STATE.
     true
 }
+
+internal fun hasValidatedInternet(capabilities: NetworkCapabilities?): Boolean =
+    capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
+        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
 
 internal class ClipboardSuggestions(
     private val clipboard: OmniboxClipboard?,
@@ -80,7 +84,7 @@ internal class TabSuggestions(private val tabs: List<OmniboxTab>, private val pr
     override val scope = SuggestionScope.TABS
 
     override suspend fun suggest(query: String, limit: Int): List<Suggestion> = tabs.asSequence()
-        .filter { it.privateMode == privateMode && webAddress(it.address) != null }
+        .filter { it.privateMode == privateMode && it.address != NATIVE_NEW_TAB_ADDRESS && webAddress(it.address) != null }
         .mapNotNull { tab -> localMatch(query, tab.title, tab.address)?.let { score ->
             Suggestion(tab.id, tab.title.ifBlank { tab.address }, SuggestionAction.SwitchTab(tab.id, tab.address), tab.address, score)
         } }

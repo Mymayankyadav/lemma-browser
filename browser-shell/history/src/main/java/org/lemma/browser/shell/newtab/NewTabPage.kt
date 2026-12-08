@@ -80,7 +80,7 @@ internal class NewTabPage(
                 super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightMeasureSpec)
             }
         }.apply {
-            orientation = VERTICAL
+            orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(40), dp(16), dp(20))
             if (privateMode) {
                 addView(privateHome())
@@ -307,7 +307,7 @@ internal class NewTabPage(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) stateDescription = state
             else contentDescription = resources.getString(R.string.new_tab_shortcut_state, label, state)
         }
-        orientation = VERTICAL
+        orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
         minimumHeight = dp(76)
         setPadding(dp(2), dp(5), dp(2), dp(6))
@@ -472,7 +472,7 @@ internal class NewTabPage(
         setOnClickListener { onClick() }
     }
 
-    private fun stack() = LinearLayout(activity).apply { orientation = VERTICAL }
+    private fun stack() = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
     private fun sectionSpace(top: Int) = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
         topMargin = dp(top)
