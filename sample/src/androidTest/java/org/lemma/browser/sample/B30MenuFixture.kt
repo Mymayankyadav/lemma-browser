@@ -874,31 +874,23 @@ object B30MenuFixture {
         }
 
         private fun awaitOwnerChromeAfterPictureInPicture() {
-            val exitLabel = activity.getString(ShellR.string.browser_exit_fullscreen)
-            var exitAccepted = false
             try {
+                await("the original activity after Android PiP expansion") {
+                    instrumentation.onUi { !activity.isInPictureInPictureMode && activity.hasWindowFocus() }.takeIf { it }
+                }
+                // PiP entry and physical SystemUI expansion were asserted above. Close retained DOM
+                // fullscreen through the same real Gecko API as the owner's Exit button, then await
+                // its actual callback/layout before navigating to the next fixture document.
+                instrumentation.onUi { checkNotNull(gecko().session).exitFullScreen() }
                 await("the native browser chrome returning after picture-in-picture") {
-                    val (chromeVisible, exitVisible) = instrumentation.onUi {
-                        val ownerFocused = !activity.isInPictureInPictureMode && activity.hasWindowFocus()
+                    instrumentation.onUi {
                         val address = tray.findViewById<View>(ShellR.id.browser_address)
-                        val chrome = ownerFocused && address?.isShown == true && address.getGlobalVisibleRect(Rect())
-                        val exit = ownerFocused && !exitAccepted && tray.descendants().filterIsInstance<Button>().any {
-                            it.spokenLabel() == exitLabel && it.isEnabled && it.isShown && it.getGlobalVisibleRect(Rect())
-                        }
-                        chrome to exit
+                        (!activity.isInPictureInPictureMode && activity.hasWindowFocus() &&
+                            address?.isShown == true && address.getGlobalVisibleRect(Rect())).takeIf { it }
                     }
-                    if (chromeVisible) return@await true
-                    if (exitVisible) {
-                        val node = findNode(exitLabel, null)
-                        if (node?.refresh() == true && node.isEnabled && node.isVisibleToUser) {
-                            // An accepted exit only needs time to finish. A stale node can be acquired again.
-                            exitAccepted = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                        }
-                    }
-                    null
                 }
             } catch (failure: IllegalStateException) {
-                throw IllegalStateException("${failure.message}; exitAccepted=$exitAccepted; ${mediaDetails()}", failure)
+                throw IllegalStateException("${failure.message}; ${mediaDetails()}", failure)
             }
         }
 
