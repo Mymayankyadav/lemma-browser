@@ -91,6 +91,30 @@ class B30MenuStateTest {
         assertFalse(menuSameMediaElement(first.copy(mediaElementId = null), first.copy(mediaElementId = null)))
     }
 
+    @Test fun repeatedPressWaitsForItsOwnClaimWhileRepliesCannotRearmThePreviousGesture() {
+        val claims = MenuGestureClaims<String>()
+        claims.observe("frame", "copy-press")
+        assertTrue(claims.canOpen("frame", "copy-press"))
+        claims.consume("frame", "copy-press")
+        // Inspect/command replies and media events may update this target, but cannot open another sheet.
+        assertTrue(claims.acceptsUpdate("frame", "copy-press"))
+        claims.observe("frame", "copy-press")
+        assertFalse(claims.canOpen("frame", "copy-press"))
+        assertFalse(claims.canOpen("frame", "loop-press"))
+        // The new actor proof arrives after the next native context callback starts waiting.
+        claims.observe("frame", "loop-press")
+        assertFalse(claims.acceptsUpdate("frame", "copy-press"))
+        assertTrue(claims.canOpen("frame", "loop-press"))
+        claims.consume("frame", "loop-press")
+        assertFalse(claims.canOpen("frame", "loop-press"))
+        claims.observe("other-frame", "other-press")
+        assertTrue(claims.canOpen("other-frame", "other-press"))
+        claims.forget("frame")
+        assertFalse(claims.acceptsUpdate("frame", "loop-press"))
+        claims.clear()
+        assertFalse(claims.canOpen("other-frame", "other-press"))
+    }
+
     @Test fun protectedBytesAreRejectedBeforeAnyTemporaryFileIsOpened() {
         val mp4 = byteArrayOf(0, 0, 0, 24) + "ftypisom".toByteArray() + ByteArray(700)
         for (type in listOf("video/mp4", "text/plain", "image/png", "application/octet-stream")) {

@@ -155,6 +155,55 @@ test('inline media controls act on the retained element and looping changes no D
   assert.equal(Object.hasOwn(e.node, 'loop'), false);
 });
 
+test('reopening an audio menu renews the target claim and preserves the element loop', async () => {
+  const e = engine('audio', { currentSrc: 'https://fixture.invalid/tone.wav' });
+  await e.press();
+  const first = e.notifications.at(-1);
+  await e.press();
+  const second = e.notifications.at(-1);
+  assert.notEqual(second.token, first.token);
+  assert.equal(second.elementId, first.elementId);
+
+  assert.equal((await e.command('inspect', { token: first.token }))[0].ok, false);
+  assert.equal((await e.command('loop', { token: first.token }))[0].ok, false);
+  assert.equal(e.listeners.has('ended'), false);
+
+  const toggled = (await e.command('loop', { token: second.token }))[0];
+  assert.equal(toggled.ok, true);
+  assert.equal(toggled.state.loop, true);
+  const repeat = e.listeners.get('ended');
+
+  await e.press();
+  const third = e.notifications.at(-1);
+  assert.notEqual(third.token, second.token);
+  assert.equal(third.elementId, second.elementId);
+  assert.equal(third.loop, true);
+  assert.equal(e.listeners.get('ended'), repeat);
+});
+
+test('an earlier decoder result cannot overwrite a newer context claim', async () => {
+  let resolveEarlier;
+  const earlierDecoder = new Promise(resolve => { resolveEarlier = resolve; });
+  const wave = { decoder: { containerType: 'audio/wave' } };
+  let decoderRequests = 0;
+  const e = engine('audio', {
+    currentSrc: 'https://fixture.invalid/tone.wav',
+    mozRequestDebugInfo: () => ++decoderRequests === 1 ? earlierDecoder : Promise.resolve(wave),
+  });
+
+  const earlierPress = e.press();
+  const earlierToken = e.actor.target.token;
+  await e.press();
+  const newer = e.notifications.at(-1);
+  assert.notEqual(newer.token, earlierToken);
+  assert.equal(newer.live, true);
+  assert.equal(newer.kind, 'DIRECT_FILE');
+
+  resolveEarlier(wave);
+  await earlierPress;
+  assert.deepEqual(e.notifications, [newer]);
+});
+
 test('PiP fullscreen acknowledges the exact retained video or audio after Gecko fullscreen succeeds', async () => {
   const e = engine();
   await e.press();

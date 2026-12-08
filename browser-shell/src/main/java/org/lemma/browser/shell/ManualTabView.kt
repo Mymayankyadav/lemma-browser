@@ -621,7 +621,7 @@ class ManualTabView private constructor(
             menuUi.postDelayed(retry, 1_500)
             return
         }
-        page.menuTarget = target
+        page.claimMenuTarget(target)
         val link = safeMenuUrl(element.linkUri)
         val description = element.altText?.takeIf(String::isNotBlank) ?: element.title
         when (element.type) {
@@ -1279,6 +1279,7 @@ class ManualTabView private constructor(
         private var menuBridgeFinished = false
         private val menuPorts = mutableSetOf<WebExtension.Port>()
         private val menuTargets = mutableMapOf<WebExtension.Port, MenuEngineTarget>()
+        private val menuClaims = MenuGestureClaims<WebExtension.Port>()
         private val menuRequests = mutableMapOf<Long, Pair<WebExtension.Port, (JSONObject) -> Boolean>>()
         private var menuRequestId = 0L
         var menuTarget: MenuEngineTarget? = null
@@ -1304,14 +1305,22 @@ class ManualTabView private constructor(
         fun isMediaPlaying(context: MenuContext) = targetFor(context)?.playing ?: mediaPlaying
 
         fun matchMenuTarget(element: ContextElement, x: Int, y: Int): MenuEngineTarget? = menuTargets.values.lastOrNull {
-            it.revision == documentRevision && it.live && SystemClock.elapsedRealtime() - it.observedAt <= 2_000 &&
+            menuClaims.canOpen(it.port, it.token) && it.revision == documentRevision && it.live &&
+                SystemClock.elapsedRealtime() - it.observedAt <= 2_000 &&
                 kotlin.math.abs(it.screenX - x) <= 2 && kotlin.math.abs(it.screenY - y) <= 2 &&
                 it.matches(element)
         }
 
-        private fun updateMenuTarget(port: WebExtension.Port, data: JSONObject) {
+        fun claimMenuTarget(target: MenuEngineTarget?) {
+            target?.let { menuClaims.consume(it.port, it.token) }
+            menuTarget = target
+        }
+
+        private fun updateMenuTarget(port: WebExtension.Port, data: JSONObject, contextEvent: Boolean = false) {
             val previous = menuTargets[port]
             val next = MenuEngineTarget.read(port, documentRevision, data, previous) ?: return
+            if (contextEvent) menuClaims.observe(port, next.token)
+            else if (!menuClaims.acceptsUpdate(port, next.token)) return
             menuTargets[port] = next
             if (menuTarget?.token == next.token) menuTarget = next
             contextPending?.invoke()
@@ -1510,6 +1519,7 @@ class ManualTabView private constructor(
             pipTarget = null
             pipElementConfirmed = false
             menuTargets.clear()
+            menuClaims.clear()
             val requests = menuRequests.values.toList()
             menuRequests.clear()
             requests.forEach { it.second(JSONObject().put("ok", false)) }
@@ -1542,7 +1552,7 @@ class ManualTabView private constructor(
                                 if (text.length > 360_000) return
                                 val data = runCatching { JSONObject(text) }.getOrNull() ?: return
                                 when (data.optString("type")) {
-                                    "context" -> updateMenuTarget(port, data)
+                                    "context" -> updateMenuTarget(port, data, contextEvent = true)
                                     "reply" -> {
                                         val request = data.optLong("request", -1)
                                         val pending = menuRequests[request]?.takeIf { it.first === port } ?: return
@@ -1553,6 +1563,7 @@ class ManualTabView private constructor(
                             override fun onDisconnect(port: WebExtension.Port) {
                                 menuPorts -= port
                                 menuTargets.remove(port)
+                                menuClaims.forget(port)
                                 if (menuTarget?.port === port) menuTarget = null
                                 menuRequests.filterValues { it.first === port }.keys.toList().forEach {
                                     menuRequests.remove(it)?.second?.invoke(JSONObject().put("ok", false))
@@ -2412,6 +2423,26 @@ internal class MenuBookmarkState {
         private set
     fun loaded(value: Boolean) { saved = value }
     fun requestedValue(): Boolean? = saved?.not()
+}
+
+/** A context event can open one sheet; subsequent state replies cannot rearm that gesture. */
+internal class MenuGestureClaims<T> {
+    private data class Claim(val token: String, var consumed: Boolean = false)
+    private val current = mutableMapOf<T, Claim>()
+
+    fun observe(source: T, token: String) {
+        if (current[source]?.token != token) current[source] = Claim(token)
+    }
+
+    fun acceptsUpdate(source: T, token: String) = current[source]?.token == token
+    fun canOpen(source: T, token: String) = current[source]?.let { it.token == token && !it.consumed } == true
+
+    fun consume(source: T, token: String) {
+        current[source]?.takeIf { it.token == token }?.consumed = true
+    }
+
+    fun forget(source: T) { current.remove(source) }
+    fun clear() = current.clear()
 }
 
 internal class MenuInitialNavigation(private var address: String?) {

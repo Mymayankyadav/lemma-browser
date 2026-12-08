@@ -101,6 +101,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       Promise.resolve().then(() => this.command(command, reply)).catch(() => reply({ ok: false }));
     }, sandbox, { defineAs: 'lemmaOwnerMenuCommand' });
     const post = () => {
+      if (this.target !== target) return;
       const data = state();
       try {
         sandbox.lemmaOwnerMenuPost(JSON.stringify({ ...data, targetType: data?.type, type: 'context', token: target.token,
