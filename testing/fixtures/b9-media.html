@@ -32,7 +32,7 @@
   (() => {
     const parameters = new URLSearchParams(location.search);
     const target = parameters.get('b30');
-    if (!['link', 'image', 'audio', 'stream', 'protected', 'selection'].includes(target)) return;
+    if (!['link', 'auth-link', 'protected-link', 'image', 'auth-image', 'audio', 'stream', 'protected', 'selection'].includes(target)) return;
     const assetPort = Number(parameters.get('assets'));
     const assetOrigin = Number.isInteger(assetPort) && assetPort > 0 && assetPort <= 65535
       ? `http://127.0.0.1:${assetPort}` : null;
@@ -48,7 +48,8 @@
     const surface = document.createElement('main');
     surface.style.cssText = 'position:fixed;top:12px;left:16px;font:24px/48px monospace';
     const element = document.createElement({
-      link: 'a', image: 'img', audio: 'audio', stream: 'video', protected: 'video', selection: 'span',
+      link: 'a', 'auth-link': 'a', 'protected-link': 'a', image: 'img', 'auth-image': 'img',
+      audio: 'audio', stream: 'video', protected: 'video', selection: 'span',
     }[target]);
     surface.append(element);
     document.body.replaceChildren(surface);
@@ -63,12 +64,19 @@
         element.textContent = '<b>Read</b> the book';
         ready();
         break;
+      case 'auth-link':
+      case 'protected-link':
+        element.href = `${assetOrigin}/${target === 'auth-link' ? 'b30-auth-download.txt' : 'b30-protected.mp4'}`;
+        element.textContent = 'Synthetic fixture download';
+        ready();
+        break;
       case 'image':
+      case 'auth-image':
         element.alt = 'Synthetic orange swatch';
         element.width = 192;
         element.height = 96;
         element.addEventListener('load', ready, { once: true });
-        element.src = assetOrigin ? `${assetOrigin}/b30-swatch.png` : imageSrc;
+        element.src = assetOrigin ? `${assetOrigin}/${target === 'auth-image' ? 'b30-auth-swatch.png' : 'b30-swatch.png'}` : imageSrc;
         break;
       case 'audio':
         element.controls = true;

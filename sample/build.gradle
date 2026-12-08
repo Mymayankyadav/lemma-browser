@@ -50,8 +50,15 @@ dependencies {
 }
 
 // The PR gate enters the browser shell's JVM checks through the sample's debug unit test task.
+def b30MenuEngineTest = tasks.register('b30MenuEngineTest', Exec) {
+    group = 'verification'
+    description = 'Checks the packaged owner-menu actor and its resource and media boundaries.'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', 'tests/b30/menu-engine.test.mjs'
+}
 tasks.matching { it.name == 'testDebugUnitTest' }.configureEach {
     dependsOn ':browser-shell:testDebugUnitTest'
+    dependsOn b30MenuEngineTest
 }
 
 if (providers.gradleProperty('b2Shell').isPresent()) {

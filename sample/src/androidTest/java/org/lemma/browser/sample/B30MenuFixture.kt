@@ -6,6 +6,7 @@ import android.annotation.TargetApi
 import android.app.Instrumentation
 import android.content.ClipboardManager
 import android.graphics.Matrix
+import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -63,12 +64,19 @@ object B30MenuFixture {
             run.click("Copy link text", ShellR.id.browser_menu_sheet)
             run.expectClipboard(LINK_TEXT)
             run.openContext("link", ContextElement.TYPE_NONE, navigate = false)
-            val first = instrumentation.onUi { run.tray.selectedPersonalTab()?.id }
+            val first = instrumentation.onUi { checkNotNull(run.tray.selectedPersonalTab()) }
             run.click("Open in new tab", ShellR.id.browser_menu_sheet)
+            run.node("2 tabs")
+            check(instrumentation.onUi { run.tray.selectedPersonalTab() == first && activity.title.toString() == "Fixture context link" })
+            run.click("2 tabs")
+            check(run.node("Personal tab 1").isSelected)
+            check(!run.node("Personal tab 2").isSelected)
+            run.click("Personal tab 2")
             await("the book opening in a separate Gecko tab") {
                 instrumentation.onUi { activity.title.toString() == "Sample book record" }.takeIf { it }
             }
-            check(instrumentation.onUi { run.tray.selectedPersonalTab()?.let { it.id != first && it.address == LINK } } == true)
+            check(instrumentation.onUi { run.tray.selectedPersonalTab()?.let { it.id != first.id && it.address == LINK } } == true)
+            run.click("2 tabs")
 
             val image = run.openContext("image", ContextElement.TYPE_IMAGE)
             check(image.altText == "Synthetic orange swatch" && image.srcUri == run.assets.swatchUrl)
@@ -80,15 +88,40 @@ object B30MenuFixture {
             run.rowsInOrder("Google Lens", "Bing", "TinEye", "Yandex")
             run.backFromSheet()
 
+            run.load("auth-seed")
+            run.openContext("auth-image", ContextElement.TYPE_IMAGE)
+            run.click("Copy image", ShellR.id.browser_menu_sheet)
+            run.expectClipboardImage()
+            check(run.assets.authenticated.contains("b30-auth-swatch.png"))
+            run.openContext("auth-link", ContextElement.TYPE_NONE)
+            run.click("Download link", ShellR.id.browser_menu_sheet)
+            run.node("Download file?")
+            check(run.assets.authenticated.contains("b30-auth-download.txt"))
+            run.click("Cancel")
+            run.openContext("protected-link", ContextElement.TYPE_NONE)
+            run.click("Download link", ShellR.id.browser_menu_sheet)
+            run.node("Could not save the download.")
+            check(!run.hasNode("Download file?"))
+
             val audio = run.openContext("audio", ContextElement.TYPE_AUDIO)
             check(audio.srcUri == TONE)
             check(run.node("Audio", ShellR.id.browser_menu_sheet).isHeading)
-            run.noRows("Copy media address", "Ask about this moment")
-            run.backFromSheet()
-            instrumentation.onUi { run.tray.menuHost.classifyMedia = { run.fixtureMediaSource(it.url, it.mediaUrl) } }
-            run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
+            run.noRows("Ask about this moment")
+            run.rowsInOrder("Save this moment", "Copy media address", "Loop", "Show controls")
             run.click("Copy media address", ShellR.id.browser_menu_sheet)
             run.expectClipboard(TONE)
+
+            run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
+            run.click("Loop", ShellR.id.browser_menu_sheet)
+            run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
+            check(run.node("Loop", ShellR.id.browser_menu_sheet).isChecked)
+            run.click("Show controls", ShellR.id.browser_menu_sheet)
+            run.node("Play")
+            run.click("Play")
+            run.node("Pause")
+            run.click("Pause")
+            run.node("Play")
+            run.click("Hide controls")
 
             run.attachMediaObserver()
             for (target in listOf("stream", "protected")) {
@@ -100,13 +133,25 @@ object B30MenuFixture {
                     await("Gecko requesting the encrypted MP4") { run.assets.served.contains("b30-protected.mp4").takeIf { it } }
                 } else {
                     check(source.isNullOrEmpty() || source.startsWith("blob:"))
+                    run.node("127.0.0.1", ShellR.id.browser_menu_sheet)
                 }
                 run.noRows("Copy media address", "Save options…")
                 run.click("Ask about this moment", ShellR.id.browser_menu_sheet)
                 val result = run.mediaActions.poll(10, TimeUnit.SECONDS)
-                val classified = if (target == "protected") MenuMediaSource.PROTECTED else MenuMediaSource.STREAM
-                check(result != null && result.context.url == run.url(target) && result.context.mediaSource == classified)
+                check(result != null && result.context.url == run.url(target) && result.context.mediaPositionSeconds != null)
+                if (target == "stream") check(result.context.mediaSource == MenuMediaSource.STREAM)
+                else check(result.context.mediaSource != MenuMediaSource.DIRECT_FILE)
             }
+
+            // The real canvas video must enter Gecko fullscreen before Android PiP can shrink the activity.
+            run.openContext("stream", ContextElement.TYPE_VIDEO)
+            run.click("Picture-in-picture", ShellR.id.browser_menu_sheet)
+            await("element-bound picture-in-picture") { instrumentation.onUi { activity.isInPictureInPictureMode }.takeIf { it } }
+            instrumentation.onUi { activity.startActivity(android.content.Intent(activity, MainActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) }
+            await("returning from picture-in-picture") { instrumentation.onUi { !activity.isInPictureInPictureMode }.takeIf { it } }
+            run.node("Exit full screen")
+            run.click("Exit full screen")
         }
 
     @JvmStatic
@@ -116,12 +161,13 @@ object B30MenuFixture {
             run.load("link")
             run.load("image")
             run.goBackToLink()
-            run.click("Menu")
+            run.checkPendingBookmark()
             run.rowsInOrder("Forward", "Bookmark", "Download page", "Site information", "Reload", "New tab",
                 "Bookmarks", "History", "Find in page", "Desktop site")
             run.noRows("Last 15 minutes", "Watch with Claude", "Let Claude drive")
-            val star = run.expose("Bookmark", ShellR.id.browser_menu_sheet)
-            check(star.stateDescription.toString() == "Not bookmarked") { "Bookmark has the wrong TalkBack state" }
+            await("the initial bookmark state") {
+                run.expose("Bookmark", ShellR.id.browser_menu_sheet).takeIf { it.isEnabled && it.stateDescription.toString() == "Not bookmarked" }
+            }
             run.expandSheet()
             run.checkNativeActions(ShellR.id.browser_menu_sheet)
             val desktop = run.expose("Desktop site", ShellR.id.browser_menu_sheet)
@@ -153,7 +199,6 @@ object B30MenuFixture {
             run.checkNativeActions(ShellR.id.browser_menu_sheet)
             run.backFromSheet()
             run.attachMediaObserver()
-            instrumentation.onUi { run.tray.menuHost.classifyMedia = { run.fixtureMediaSource(it.url, it.mediaUrl) } }
             run.openContext("audio", ContextElement.TYPE_AUDIO)
             run.checkNativeActions(ShellR.id.browser_menu_sheet)
             run.backFromSheet()
@@ -275,7 +320,7 @@ object B30MenuFixture {
             }
         }
 
-        fun url(target: String) = "$ORIGIN/b9-media.html?b30=$target&assets=${assets.port}"
+        fun url(target: String) = if (target == "auth-seed") assets.seedUrl else "$ORIGIN/b9-media.html?b30=$target&assets=${assets.port}"
 
         fun load(target: String) {
             instrumentation.onUi {
@@ -304,12 +349,12 @@ object B30MenuFixture {
                 val session = gecko().session ?: error("No active Gecko session")
                 val delegate = checkNotNull(session.contentDelegate)
                 // Observe the Gecko callback and forward it to the live shell delegate.
-                session.contentDelegate = object : GeckoSession.ContentDelegate by delegate {
+                session.contentDelegate = forwarding(GeckoSession.ContentDelegate::class.java, delegate, object : GeckoSession.ContentDelegate {
                     override fun onContextMenu(session: GeckoSession, screenX: Int, screenY: Int, element: ContextElement) {
                         observed.add(element)
                         delegate.onContextMenu(session, screenX, screenY, element)
                     }
-                }
+                })
                 session to delegate
             }
             try {
@@ -327,13 +372,6 @@ object B30MenuFixture {
             tray.menuHost.askAbout = { mediaActions.add(it) }
         }
 
-        fun fixtureMediaSource(pageUrl: String?, mediaUrl: String?): MenuMediaSource = when {
-            pageUrl == url("audio") && mediaUrl == TONE -> MenuMediaSource.DIRECT_FILE
-            pageUrl == url("stream") -> MenuMediaSource.STREAM
-            pageUrl == url("protected") && mediaUrl == assets.protectedUrl -> MenuMediaSource.PROTECTED
-            else -> MenuMediaSource.UNKNOWN
-        }
-
         fun checkSelection(withAsk: Boolean = false) {
             await("the previous selection toolbar to be gone") {
                 instrumentation.onUi { findNativePanel(ShellR.id.browser_selection_toolbar) == null }.takeIf { it }
@@ -342,12 +380,12 @@ object B30MenuFixture {
                 if (detachSelectionObserver == null) {
                     val session = checkNotNull(gecko().session)
                     val delegate = checkNotNull(session.selectionActionDelegate)
-                    val observer = object : GeckoSession.SelectionActionDelegate by delegate {
+                    val observer = forwarding(GeckoSession.SelectionActionDelegate::class.java, delegate, object : GeckoSession.SelectionActionDelegate {
                         override fun onShowActionRequest(session: GeckoSession, selection: GeckoSession.SelectionActionDelegate.Selection) {
                             if (selection.text.isNotBlank()) selections.add(selection.text)
                             delegate.onShowActionRequest(session, selection)
                         }
-                    }
+                    })
                     session.selectionActionDelegate = observer
                     detachSelectionObserver = {
                         if (session.isOpen && session.selectionActionDelegate === observer) session.selectionActionDelegate = delegate
@@ -541,6 +579,19 @@ object B30MenuFixture {
         fun node(label: String, panel: Int? = null): AccessibilityNodeInfo =
             await("the Android accessibility node for $label") { findNode(label, panel) }
 
+        fun hasNode(label: String) = findNode(label, null) != null
+
+        fun checkPendingBookmark() = instrumentation.onUi {
+            val menu = tray.descendants().filterIsInstance<Button>().first { it.text.toString() == "Menu" }
+            check(menu.performClick())
+            val sheet = WindowInspector.getGlobalWindowViews().firstNotNullOfOrNull { it.findViewById<View>(ShellR.id.browser_menu_sheet) }
+            val bookmark = checkNotNull(sheet).actions().first { it.spokenLabel() == "Bookmark" }
+            check(!bookmark.isEnabled) { "The bookmark star accepted input before its stored state was loaded" }
+            // Programmatic activation bypasses Android's disabled touch dispatch; the action guard must also refuse it.
+            bookmark.performClick()
+            check(sheet.isShown) { "A pending bookmark click was dispatched" }
+        }
+
         private fun findNode(label: String, panel: Int?): AccessibilityNodeInfo? =
             (if (panel == null) automation.rootInActiveWindow else accessiblePanel(panel))
                 ?.descendants()?.firstOrNull { it.isVisibleToUser && it.spokenLabel() == label }
@@ -565,6 +616,20 @@ object B30MenuFixture {
                 instrumentation.onUi { clipboard?.clearPrimaryClip() }
             }
         }
+
+        fun expectClipboardImage() {
+            val clipboard = activity.getSystemService(ClipboardManager::class.java)
+            try {
+                val uri = await("the authenticated image on Android's clipboard") {
+                    instrumentation.onUi { clipboard?.primaryClip?.getItemAt(0)?.uri }
+                }
+                val bitmap = activity.contentResolver.openInputStream(uri)?.use(BitmapFactory::decodeStream)
+                check(bitmap != null && bitmap.width > 0 && bitmap.height > 0) { "The clipboard did not contain a decoded image" }
+                bitmap.recycle()
+            } finally {
+                instrumentation.onUi { clipboard?.clearPrimaryClip() }
+            }
+        }
     }
 
     /** Serves the synthetic assets the shared fixture server's fixed route table does not include. */
@@ -574,9 +639,11 @@ object B30MenuFixture {
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         @Volatile private var active: Socket? = null
         val served = ConcurrentHashMap.newKeySet<String>()
+        val authenticated = ConcurrentHashMap.newKeySet<String>()
         val port = listener.localPort
         val swatchUrl = "http://127.0.0.1:$port/b30-swatch.png"
         val protectedUrl = "http://127.0.0.1:$port/b30-protected.mp4"
+        val seedUrl = "http://127.0.0.1:$port/b30-auth-seed.html"
         private val worker = thread(name = "B30 loopback assets", isDaemon = true) {
             while (!listener.isClosed) {
                 val connection = try { listener.accept() } catch (failure: IOException) {
@@ -600,17 +667,38 @@ object B30MenuFixture {
             connection.soTimeout = 5_000
             val input = connection.getInputStream().bufferedReader(Charsets.US_ASCII)
             val request = input.readLine()?.split(' ') ?: return
-            while (input.readLine()?.isNotEmpty() == true) Unit
+            val headers = mutableMapOf<String, String>()
+            while (true) {
+                val line = input.readLine()?.takeIf { it.isNotEmpty() } ?: break
+                headers[line.substringBefore(':').lowercase()] = line.substringAfter(':').trim()
+            }
             val name = request.getOrNull(1)?.removePrefix("/") ?: return
-            val (type, bytes) = resources[name] ?: return
             val method = request.first()
             if (method != "GET" && method != "HEAD") return
+            val needsCookie = name in setOf("b30-auth-swatch.png", "b30-auth-download.txt")
+            val signedIn = headers["cookie"]?.split(';')?.any { it.trim() == "lemma_b30=fixture" } == true
             val output = connection.getOutputStream()
+            if (needsCookie && !signedIn) {
+                output.write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                return
+            }
+            val (type, bytes) = when (name) {
+                "b30-auth-seed.html" -> "text/html" to "<!doctype html><title>Fixture context auth-seed</title>Cookie seeded".toByteArray()
+                "b30-auth-swatch.png" -> checkNotNull(resources["b30-swatch.png"])
+                "b30-auth-download.txt" -> "text/plain" to "Synthetic B30 authenticated download\n".toByteArray()
+                else -> resources[name] ?: return
+            }
+            val extra = when (name) {
+                "b30-auth-seed.html" -> "Set-Cookie: lemma_b30=fixture; Path=/; HttpOnly; SameSite=Lax\r\n"
+                "b30-auth-download.txt" -> "Content-Disposition: attachment; filename=lemma-fixture-b30.txt\r\n"
+                else -> ""
+            }
             output.write(("HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${bytes.size}\r\n" +
-                "Connection: close\r\nCache-Control: no-store\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                extra + "Connection: close\r\nCache-Control: no-store\r\n\r\n").toByteArray(Charsets.US_ASCII))
             if (method == "GET") {
                 output.write(bytes)
                 served.add(name)
+                if (needsCookie) authenticated.add(name)
             }
         }
 
@@ -650,4 +738,17 @@ object B30MenuFixture {
         } while (SystemClock.elapsedRealtime() < deadline)
         error("Timed out waiting for $description")
     }
+
+    /** Java interface default methods must reach the real shell, including title, navigation and clipboard callbacks. */
+    private fun <T : Any> forwarding(type: Class<T>, original: T, observer: T): T = checkNotNull(type.cast(
+        java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, arguments ->
+            val override = observer.javaClass.declaredMethods.firstOrNull {
+                it.name == method.name && it.parameterTypes.contentEquals(method.parameterTypes) && !it.isSynthetic
+            }
+            try {
+                if (override == null) method.invoke(original, *(arguments ?: emptyArray()))
+                else { override.isAccessible = true; override.invoke(observer, *(arguments ?: emptyArray())) }
+            } catch (failure: java.lang.reflect.InvocationTargetException) { throw failure.targetException }
+        },
+    ))
 }

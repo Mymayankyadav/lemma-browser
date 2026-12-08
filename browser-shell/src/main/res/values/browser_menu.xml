@@ -21,6 +21,7 @@
     <string name="browser_bookmark_label">Bookmark</string>
     <string name="browser_bookmark_on">Bookmarked</string>
     <string name="browser_bookmark_off">Not bookmarked</string>
+    <string name="browser_bookmark_loading">Checking bookmark</string>
     <string name="browser_bookmark_state">%1$s, %2$s</string>
     <string name="browser_bookmark_saved">Saved to Bookmarks</string>
     <string name="browser_bookmark_removed">Removed from Bookmarks</string>

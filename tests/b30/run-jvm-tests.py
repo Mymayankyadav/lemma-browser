@@ -55,7 +55,8 @@ def main():
         subprocess.run([
             "java", "-Djava.io.tmpdir=" + temporary, "-cp", classpath, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
             "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath", classpath,
-            "-d", str(classes), str(model_file), *(str(test) for test in tests),
+            "-d", str(classes), str(model_file), str(root / "browser-shell/src/main/java/org/lemma/browser/shell/ManualTabs.kt"),
+            *(str(test) for test in tests),
         ], check=True)
         subprocess.run([
             "java", "-Djava.io.tmpdir=" + temporary, "-cp", str(classes) + os.pathsep + classpath, "org.junit.runner.JUnitCore",

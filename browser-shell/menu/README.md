@@ -42,3 +42,9 @@ An additional action uses a feature-owned ID and appears after the group's reser
 ## Tests
 
 Run the registry suite with `./gradlew :browser-shell:testDebugUnitTest --tests '*B30MenuRegistryTest'`. An SDK-free check of the exact production model is available with `python3 tests/b30/run-jvm-tests.py /path/to/pinned-jars`. The script validates supplied jar checksums against Gradle's verification metadata. The sample fixture also exercises the owner UI and Gecko delegates in `full-e2e`.
+
+## Native element and resource bridge
+
+The packaged `res/raw` extension is installed into the existing foreground Gecko runtime before the first web navigation. A privileged Gecko window actor retains only an element from a trusted context event. The isolated transport has a closed command vocabulary; it accepts no script, selector, arbitrary request URL or request body. Menus and playback controls remain Android views. The actor uses native decoder encryption state and current-source checks; fullscreen is confirmed for the chosen element before Android PiP. Downloads use the document principal and cookie-jar settings, bounded chunk transfer and native download confirmation. The module does not expose cookies or authorization headers.
+
+`tests/b30/menu-engine.test.mjs` exercises the actual actor. The two B30 device fixtures verify real callbacks, cookie-protected image/link actions, the direct WAV without a fixture classifier, blocked encrypted downloads, inline playback/looping, PiP, private exclusions and text/accessibility behavior.
