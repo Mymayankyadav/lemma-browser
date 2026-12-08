@@ -1,0 +1,53 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="new_tab_wordmark">lemma.</string>
+    <string name="new_tab_search_hint">Search or type web address</string>
+    <string name="new_tab_voice_search">Voice search</string>
+    <string name="new_tab_add_shortcut">Add shortcut</string>
+    <string name="new_tab_edit_shortcut">Edit shortcut</string>
+    <string name="new_tab_shortcut_name">Name</string>
+    <string name="new_tab_shortcut_name_required">Enter a name</string>
+    <string name="new_tab_shortcut_duplicate">This address already has a shortcut</string>
+    <string name="new_tab_shortcuts_full">You can save up to eight shortcuts</string>
+    <string name="new_tab_shortcuts_unavailable">Could not save the shortcut</string>
+    <string name="new_tab_shortcut_options">Shortcut options</string>
+    <string name="new_tab_shortcut_edit">Edit</string>
+    <string name="new_tab_shortcut_remove">Remove</string>
+    <string name="new_tab_shortcut_pin">Pin to this place</string>
+    <string name="new_tab_shortcut_unpin">Unpin shortcut</string>
+    <string name="new_tab_shortcut_pinned">Pinned</string>
+    <string name="new_tab_shortcut_state">%1$s, %2$s</string>
+    <string name="new_tab_shortcut_open_new">Open in new tab</string>
+    <string name="new_tab_shortcut_open_private">Open in Private tab</string>
+    <string name="new_tab_shortcut_open_mini">Open in mini browser</string>
+    <string name="new_tab_continue_heading">Continue</string>
+    <string name="new_tab_reading_list">Reading list</string>
+    <plurals name="new_tab_reading_list_unread">
+        <item quantity="one">%d unread item</item>
+        <item quantity="other">%d unread items</item>
+    </plurals>
+    <string name="new_tab_private_title">You’re browsing in Private</string>
+    <string name="new_tab_private_history">Private visits stay out of browsing history.</string>
+    <string name="new_tab_private_cookies">Cookies clear when you close all Private tabs.</string>
+    <string name="new_tab_private_downloads">Downloaded files stay on this device.</string>
+    <string name="new_tab_private_lock">Lock Private tabs when you leave Lemma</string>
+    <item type="id" name="new_tab_layout" />
+    <item type="id" name="new_tab_search" />
+    <item type="id" name="new_tab_shortcuts" />
+    <item type="id" name="new_tab_shortcut_tile" />
+    <item type="id" name="new_tab_shortcut_add" />
+    <item type="id" name="new_tab_continue" />
+    <item type="id" name="new_tab_private_explanation" />
+
+    <color name="new_tab_page">#F5F3EF</color>
+    <color name="new_tab_card">#FFFFFF</color>
+    <color name="new_tab_sunk">#ECE9E2</color>
+    <color name="new_tab_border">#D4D1C9</color>
+    <color name="new_tab_ink">#181716</color>
+    <color name="new_tab_secondary">#5E5D59</color>
+    <color name="new_tab_rose">#A8476D</color>
+    <color name="new_tab_on_rose">#FFFFFF</color>
+    <color name="new_tab_private_page">#F3F0F8</color>
+    <color name="new_tab_private_surface">#EFE9F8</color>
+    <color name="new_tab_private_ink">#6B4FA0</color>
+</resources>

@@ -1,0 +1,63 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <item type="id" name="browser_omnibox" />
+    <item type="id" name="browser_omnibox_pill" />
+    <item type="id" name="browser_site_chip" />
+    <item type="id" name="browser_back" />
+    <item type="id" name="browser_forward" />
+    <item type="id" name="browser_reload_stop" />
+    <item type="id" name="browser_tabs" />
+    <item type="id" name="browser_ask" />
+    <item type="id" name="browser_menu" />
+    <item type="id" name="browser_bookmark" />
+    <item type="id" name="browser_action_row" />
+    <item type="id" name="browser_tab_strip" />
+    <item type="id" name="browser_load_progress" />
+    <item type="id" name="browser_slow_load" />
+    <item type="id" name="browser_error_page" />
+    <item type="id" name="browser_error_title" />
+    <item type="id" name="browser_error_action" />
+    <item type="id" name="browser_error_details" />
+    <item type="id" name="browser_error_reason" />
+    <item type="id" name="browser_tab_tray" />
+    <item type="id" name="browser_new_tab" />
+
+    <string name="browser_back">Go back</string>
+    <string name="browser_forward">Go forward</string>
+    <string name="browser_back_history">Back history</string>
+    <string name="browser_forward_history">Forward history</string>
+    <string name="browser_ask">Ask</string>
+    <string name="browser_new_private_tab">New private tab</string>
+    <string name="browser_edit_address">Edit web address</string>
+    <string name="browser_edit_current_address">Edit web address, %1$s</string>
+    <string name="browser_search_or_address">Search or enter address</string>
+    <string name="browser_site_info">Open site information</string>
+    <string name="browser_site_info_title">Site information</string>
+    <string name="browser_site_info_status">%1$s, %2$s</string>
+    <string name="browser_connection_secure">Connection is secure</string>
+    <string name="browser_connection_insecure">Not secure</string>
+    <string name="browser_connection_checking">Checking connection</string>
+    <string name="browser_site_file">Local file</string>
+    <string name="browser_site_private">Private tab</string>
+    <string name="browser_stop">Stop loading</string>
+    <string name="browser_slow">Still loading · Stop</string>
+    <string name="browser_show_toolbar">Show browser toolbar</string>
+    <string name="browser_back_to_workspace">Back to workspace</string>
+    <string name="browser_try_again">Try again</string>
+    <string name="browser_details">Details</string>
+    <string name="browser_expanded">Expanded</string>
+    <string name="browser_collapsed">Collapsed</string>
+    <string name="browser_error_offline">No connection</string>
+    <string name="browser_offline_detail">Connect to a network and try loading the page again.</string>
+    <string name="browser_error_dns">Couldn’t find this site</string>
+    <string name="browser_dns_detail">The site’s hostname could not be resolved.</string>
+    <string name="browser_error_certificate">Connection isn’t secure</string>
+    <string name="browser_certificate_detail">Lemma could not verify the site’s certificate.</string>
+    <string name="browser_error_rule">Blocked by a rule</string>
+    <string name="browser_rule_detail">A browser rule prevented this navigation.</string>
+    <string name="browser_error_safe_browsing">Blocked by Safe Browsing</string>
+    <string name="browser_safe_browsing_detail">Safe Browsing identified this page as unsafe.</string>
+    <string name="browser_error_network">Couldn’t load this page</string>
+    <string name="browser_network_detail">Check the web address or try loading the page again.</string>
+    <string name="browser_gecko_error">Gecko error %1$d</string>
+</resources>

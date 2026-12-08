@@ -35,6 +35,13 @@ internal class ManualTabs(
         if (id != snapshot.selected && snapshot.tabs.any { it.id == id }) commit(snapshot.tabs, id)
     }
 
+    fun selectAdjacent(direction: Int) {
+        if (direction != -1 && direction != 1) return
+        val index = snapshot.tabs.indexOfFirst { it.id == snapshot.selected }
+        if (index < 0) return
+        snapshot.tabs.getOrNull(index + direction)?.let { select(it.id) }
+    }
+
     fun close(id: String) {
         val index = snapshot.tabs.indexOfFirst { it.id == id }
         if (index < 0) return

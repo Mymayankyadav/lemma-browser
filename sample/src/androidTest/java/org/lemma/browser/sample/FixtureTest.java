@@ -83,6 +83,34 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         super(MainActivity.class);
     }
 
+    public void testB28OmniboxKeyboardTopBottomAndLabels() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.overlay(activity, getInstrumentation()));
+    }
+
+    public void testB28NativeNewTabTilesAndContinue() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.newTab(activity, getInstrumentation()));
+    }
+
+    public void testB28HistoryAndSystemBack() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.navigation(activity, getInstrumentation()));
+    }
+
+    public void testB28SwipeSwitchScrollHideAndReload() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.gestures(activity, getInstrumentation()));
+    }
+
+    public void testB28OfflineDnsAndCertificatePages() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.errors(activity, getInstrumentation()));
+    }
+
+    public void testB28SlowPageStop() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.slowPage(activity, getInstrumentation()));
+    }
+
+    public void testB28LargeTextLabelsAndTargets() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.largeText(activity, getInstrumentation()));
+    }
+
     public void testB1PassiveLifecycleFixture() {
         B1LifecycleFixture.run(getActivity(), getInstrumentation());
     }
@@ -109,7 +137,6 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     public void testB3OwnedViewInput() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
-            clickTabControl("1 tab");
             B3InputFixture.run(activity, getInstrumentation());
         });
     }
@@ -117,7 +144,6 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     public void testB3OwnerProbeOnLoopback() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             // The probe adds its own footer and measures the full scroll panel.
-            clickTabControl("1 tab");
             B3OwnerProbe.verifyFixture(activity, getInstrumentation());
         });
     }
@@ -246,6 +272,13 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private void awaitCatalogueTitle(MainActivity activity) {
+        // B28's New tab opens native home. These older page fixtures explicitly need the catalogue.
+        AtomicBoolean nativeHome = new AtomicBoolean();
+        getInstrumentation().runOnMainSync(() -> {
+            View search = activity.findViewById(org.lemma.browser.shell.R.id.new_tab_search);
+            nativeHome.set(search != null && search.isShown());
+        });
+        if (nativeHome.get()) enterAddress(activity, CATALOGUE);
         AtomicReference<String> title = new AtomicReference<>();
         long deadline = SystemClock.elapsedRealtime() + 180000;
         do {
@@ -662,7 +695,6 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     public void testB7ToolbarActsOnTheSelectedPage() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
-            clickTabControl("1 tab");
             assertFalse(tabControl("Personal tab 1", false, 500));
             clickTabControl("1 tab");
             assertTrue(tabControl("Personal tab 1", false, 5_000));
@@ -771,6 +803,8 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     private void enterAddress(MainActivity activity, String location) {
         getInstrumentation().runOnMainSync(() -> {
+            ViewGroup content = activity.findViewById(android.R.id.content);
+            ((org.lemma.browser.shell.ManualTabView) content.getChildAt(0)).openOmnibox();
             EditText field = activity.findViewById(org.lemma.browser.shell.R.id.browser_address);
             field.setText(location);
             field.onEditorAction(EditorInfo.IME_ACTION_GO);
@@ -782,8 +816,12 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         long deadline = SystemClock.elapsedRealtime() + 10_000;
         do {
             getInstrumentation().runOnMainSync(() -> {
+                ViewGroup content = activity.findViewById(android.R.id.content);
+                var shell = (org.lemma.browser.shell.ManualTabView) content.getChildAt(0);
+                shell.openOmnibox();
                 EditText field = activity.findViewById(org.lemma.browser.shell.R.id.browser_address);
                 actual.set(field.getText().toString());
+                shell.handleBack();
             });
             if (expected.equals(actual.get())) return;
             SystemClock.sleep(100);
@@ -912,7 +950,66 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private void clickTabControl(String label) {
+        // The B28 toolbar starts with its tray closed and closes it after opening a tab.
+        // Reach the same existing tab controls through the visible Tabs button.
+        boolean inTray = label.equals("New tab") || label.equals("Private tabs") || label.equals("Done")
+                || label.matches("(?:Close )?(?:Personal|Private) tab [0-9]+");
+        if (inTray && !tabControl(label, false, 100)) openTabTray();
         assertTrue("Could not select fixture control " + label, tabControl(label, true, 15_000));
+        getInstrumentation().waitForIdleSync();
+    }
+
+    private void openTabTray() {
+        if (tabControl("Close address bar", true, 100)) getInstrumentation().waitForIdleSync();
+        AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
+        assertNotNull("No active browser window", root);
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        boolean opened = false;
+        while (!queue.isEmpty()) {
+            AccessibilityNodeInfo node = queue.removeFirst();
+            String text = String.valueOf(node.getText());
+            String description = String.valueOf(node.getContentDescription());
+            if (!opened && node.isVisibleToUser()
+                    && (text.matches("[0-9]+ tabs?") || description.matches("[0-9]+ tabs?"))) {
+                opened = node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            }
+            if (!opened) {
+                for (int index = 0; index < node.getChildCount(); index++) {
+                    AccessibilityNodeInfo child = node.getChild(index);
+                    if (child != null) queue.add(child);
+                }
+            }
+            node.recycle();
+        }
+        assertTrue("Could not open the tab tray", opened);
+        getInstrumentation().waitForIdleSync();
+    }
+
+    private void enterActiveAddress(String address) {
+        // Private tabs live in another process; use the actual owner's editable accessibility node.
+        AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
+        assertNotNull("No active omnibox", root);
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        boolean entered = false;
+        while (!queue.isEmpty()) {
+            AccessibilityNodeInfo node = queue.removeFirst();
+            if (!entered && node.isVisibleToUser() && node.isEditable()) {
+                android.os.Bundle arguments = new android.os.Bundle();
+                arguments.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, address);
+                entered = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments);
+            }
+            if (!entered) {
+                for (int index = 0; index < node.getChildCount(); index++) {
+                    AccessibilityNodeInfo child = node.getChild(index);
+                    if (child != null) queue.add(child);
+                }
+            }
+            node.recycle();
+        }
+        assertTrue("The private omnibox did not accept the fixture address", entered);
+        getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
         getInstrumentation().waitForIdleSync();
     }
 
@@ -1157,10 +1254,15 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     private void verifyB7PrivateTrayControls(File snapshot, String before) throws Exception {
         clickTabControl("Private tabs");
+        assertTrue("Private toolbar was not shown", tabControl("New private tab", false, 15_000));
+        openTabTray();
         assertTrue("Private tab was not shown", tabControl("Private tab 1", false, 15_000));
         assertFalse("Personal tray appeared inside private host", tabControl("Personal tab 1", false, 500));
         clickTabControl("New tab");
+        enterActiveAddress(CATALOGUE);
+        openTabTray();
         assertTrue("Private tab did not open", tabControl("Private tab 2", false, 15_000));
+        clickTabControl("2 tabs");
         clickTabControl("Read the sample book record");
         assertTrue("Private book did not render", tabControl("Sample book record", false, 15_000));
         clickTabControl("Private tab 1");
@@ -1183,6 +1285,8 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private void awaitSinglePrivateTab() {
+        assertTrue("Private toolbar was not shown", tabControl("New private tab", false, 15_000));
+        if (!tabControl("Private tab 1", false, 100)) openTabTray();
         var automation = getInstrumentation().getUiAutomation();
         String samplePackage = getInstrumentation().getTargetContext().getPackageName();
         List<String> visibleTabs = new ArrayList<>();

@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.omnibox
+
+import android.content.SharedPreferences
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.lang.reflect.Proxy
+
+class BrowserChromePreferencesTest {
+    @Test fun defaultsAndPersistedValuesAreTheSettingsContract() {
+        val values = mutableMapOf<String, Any?>()
+        val store = fakePreferences(values)
+        val preferences = BrowserChromePreferences(store)
+        assertEquals("lemma.browser.chrome", BrowserChromePreferences.FILE_NAME)
+        assertEquals(AddressBarPosition.BOTTOM, preferences.addressBarPosition)
+        assertEquals(ToolbarShortcut.FORWARD, preferences.toolbarShortcut)
+        assertEquals(BrowserSearchEngine.GOOGLE, preferences.searchEngine)
+        assertFalse(preferences.searchSuggestionsEnabled)
+        assertNull(preferences.customSearchUrl)
+
+        preferences.addressBarPosition = AddressBarPosition.TOP
+        preferences.toolbarShortcut = ToolbarShortcut.BOOKMARK
+        preferences.searchSuggestionsEnabled = true
+        preferences.searchEngine = BrowserSearchEngine.CUSTOM
+        preferences.customSearchUrl = "https://search.invalid/results?language=en&query=%s"
+        assertEquals(mapOf(
+            "address_bar_position" to "top",
+            "toolbar_shortcut" to "bookmark",
+            "search_suggestions" to true,
+            "search_engine" to "custom",
+            "custom_search_url" to "https://search.invalid/results?language=en&query=%s",
+        ), values)
+
+        val restored = BrowserChromePreferences(store)
+        assertEquals(AddressBarPosition.TOP, restored.addressBarPosition)
+        assertEquals(ToolbarShortcut.BOOKMARK, restored.toolbarShortcut)
+        assertEquals(BrowserSearchEngine.CUSTOM, restored.searchEngine)
+        assertTrue(restored.searchSuggestionsEnabled)
+        assertEquals("https://search.invalid/results?language=en&query=orchid%20%2B%20lotus", restored.searchAddress("orchid + lotus"))
+        values["address_bar_position"] = "future value"
+        values["toolbar_shortcut"] = "future value"
+        assertEquals(AddressBarPosition.BOTTOM, restored.addressBarPosition)
+        assertEquals(ToolbarShortcut.FORWARD, restored.toolbarShortcut)
+        assertEquals(listOf("forward", "new_tab", "share", "bookmark"), ToolbarShortcut.entries.map(ToolbarShortcut::value))
+    }
+
+    @Test fun searchTermsAreShownOnlyForTheSelectedEngineResults() {
+        val google = BrowserSearchEngine.GOOGLE
+        assertEquals("https://www.google.com/search?q=orchid%20%26%20lotus", google.searchAddress("orchid & lotus", null))
+        assertEquals("orchid & lotus", google.searchTerms("https://www.google.com/search?q=orchid+%26+lotus&source=test", null))
+        assertNull(google.searchTerms("https://not-google.invalid/search?q=orchid", null))
+        assertNull(google.searchTerms("https://www.google.com/images?q=orchid", null))
+
+        val custom = BrowserSearchEngine.CUSTOM
+        val template = "https://search.invalid/find/%s"
+        assertTrue(BrowserSearchEngine.isValidCustomSearchUrl(template))
+        assertEquals("orchid + lotus", custom.searchTerms(custom.searchAddress("orchid + lotus", template)!!, template))
+        assertNull(custom.searchAddress("orchid", null))
+        assertNull(custom.searchAddress("orchid", "https://user:fixture@search.invalid/?q=%s"))
+        assertFalse(BrowserSearchEngine.isValidCustomSearchUrl("https://%s.search.invalid/"))
+        assertFalse(BrowserSearchEngine.isValidCustomSearchUrl("javascript:%s"))
+        assertFalse(BrowserSearchEngine.isValidCustomSearchUrl("https://search.invalid/?q=%s#%s"))
+    }
+
+    private fun fakePreferences(values: MutableMap<String, Any?>): SharedPreferences = fake { method, args ->
+        when (method) {
+            "getString", "getBoolean" -> values.getOrDefault(args[0] as String, args[1])
+            "edit" -> fake<SharedPreferences.Editor> { edit, fields ->
+                when (edit) {
+                    "putString", "putBoolean" -> {
+                        values[fields[0] as String] = fields[1]
+                        editorFinish()
+                    }
+                    else -> error("Unexpected editor operation $edit")
+                }
+            }
+            else -> error("Unexpected preference operation $method")
+        }
+    }
+
+    private fun editorFinish(): SharedPreferences.Editor = fake { method, _ ->
+        check(method == "apply")
+        null
+    }
+
+    private inline fun <reified T> fake(crossinline handler: (String, List<Any?>) -> Any?): T =
+        T::class.java.cast(Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, args ->
+            handler(method.name, args?.toList().orEmpty())
+        })
+}

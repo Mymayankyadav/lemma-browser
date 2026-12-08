@@ -1,0 +1,415 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.sample
+
+import android.app.Instrumentation
+import android.content.res.Configuration
+import android.os.Build
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
+import android.widget.TextView
+import androidx.room.Room
+import junit.framework.Assert.assertEquals
+import junit.framework.Assert.assertFalse
+import junit.framework.Assert.assertNotNull
+import junit.framework.Assert.assertTrue
+import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.R
+import org.lemma.browser.shell.history.HistoryDatabase
+import org.lemma.browser.shell.history.HistoryEntry
+import org.lemma.browser.shell.newtab.NewTabHooks
+import org.lemma.browser.shell.newtab.NewTabPreferences
+import org.lemma.browser.shell.newtab.NewTabReadingList
+import org.lemma.browser.shell.newtab.NewTabRow
+import org.lemma.browser.shell.newtab.NewTabRowProvider
+import org.lemma.browser.shell.newtab.NewTabShortcutMode
+import org.lemma.browser.shell.omnibox.AddressBarPosition
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.shell.omnibox.ToolbarShortcut
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebRequestError
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
+
+/** Exercises the shipped shell, real native widgets and Gecko on synthetic fixture pages. */
+object B28ToolbarFixtures {
+    @JvmStatic fun overlay(activity: MainActivity, instrumentation: Instrumentation) {
+        val preferences = BrowserChromePreferences(activity)
+        val previous = preferences.addressBarPosition
+        try {
+            for (position in listOf(AddressBarPosition.BOTTOM, AddressBarPosition.TOP)) {
+                instrumentation.onMain {
+                    preferences.addressBarPosition = position
+                    shell(activity).openOmnibox()
+                    val input = activity.findViewById<EditText>(R.id.browser_address)
+                    assertTrue(input.isShown)
+                    assertEquals(CATALOGUE, input.text.toString())
+                    assertEquals(0, input.selectionStart)
+                    assertEquals(input.length(), input.selectionEnd)
+                }
+                await(instrumentation, "The omnibox did not raise the keyboard") {
+                    val input = activity.findViewById<EditText>(R.id.browser_address)
+                    input.hasFocus() && (Build.VERSION.SDK_INT < 30 ||
+                        input.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true)
+                }
+                instrumentation.onMain {
+                    val input = activity.findViewById<EditText>(R.id.browser_address)
+                    val rows = activity.findViewById<View>(R.id.omnibox_suggestions)
+                    assertTrue("The overlay must dim the live page", activity.findViewById<View>(R.id.omnibox_overlay).isShown)
+                    val fieldY = screenY(input)
+                    if (position == AddressBarPosition.BOTTOM) assertTrue(screenY(rows) < fieldY)
+                    else assertTrue(fieldY < screenY(rows))
+                    for (id in listOf(R.id.omnibox_scope_all, R.id.omnibox_scope_tabs,
+                        R.id.omnibox_scope_bookmarks, R.id.omnibox_scope_history,
+                        R.id.omnibox_copy_link, R.id.omnibox_share, R.id.omnibox_edit_url)) {
+                        labelledTarget(activity.findViewById(id))
+                    }
+                    assertFalse("Voice must be absent without its host", activity.findViewById<View>(R.id.omnibox_voice).isShown)
+                    assertFalse("Image search must be absent without its host", activity.findViewById<View>(R.id.omnibox_search_image).isShown)
+                    assertTrue(shell(activity).handleBack())
+                    assertFalse(activity.findViewById<View>(R.id.omnibox_overlay).isShown)
+                    assertEquals(CATALOGUE, shell(activity).selectedPersonalTab()?.address)
+                }
+            }
+        } finally {
+            instrumentation.onMain { preferences.addressBarPosition = previous }
+        }
+    }
+
+    @JvmStatic fun newTab(activity: MainActivity, instrumentation: Instrumentation) {
+        val database = Room.databaseBuilder(activity, HistoryDatabase::class.java,
+            File(activity.noBackupFilesDir, "lemma-browsing.db").absolutePath).build()
+        val previous = NewTabPreferences.shortcutMode(activity)
+        try {
+            val dao = database.history()
+            dao.clearHistory()
+            repeat(8) { index ->
+                repeat(10 - index) { visit ->
+                    dao.visit(HistoryEntry("b28-tile-$index-$visit", "https://b28-$index.example.invalid/",
+                        "B28 site $index", 10_000L + visit))
+                }
+            }
+            instrumentation.onMain {
+                NewTabPreferences.setShortcutMode(activity, NewTabShortcutMode.MOST_VISITED)
+                shell(activity).setNewTabHooks(NewTabHooks(
+                    readingList = NewTabReadingList({ 2 }, {}),
+                    rowProviders = (1..4).map { number -> NewTabRowProvider { NewTabRow("B28 Continue $number", open = {}) } },
+                ))
+                openNewTab(activity)
+                assertTrue(activity.findViewById<View>(R.id.omnibox_overlay).isShown)
+                assertTrue(shell(activity).handleBack())
+            }
+            await(instrumentation, "The eight locally ranked shortcut tiles did not render") {
+                descendants(shell(activity)).count { it.id == R.id.new_tab_shortcut_tile && it.isShown } == 8
+            }
+            instrumentation.onMain {
+                labelledTarget(activity.findViewById(R.id.new_tab_search))
+                val tiles = descendants(shell(activity)).filter { it.id == R.id.new_tab_shortcut_tile && it.isShown }.toList()
+                assertEquals((0..7).map { "b28-$it.example.invalid" }, tiles.map { it.contentDescription.toString() })
+                tiles.forEach(::labelledTarget)
+                val continueTitles = descendants(shell(activity)).filterIsInstance<TextView>().filter(View::isShown)
+                    .map { it.text.toString() }.filter { it.startsWith("B28 Continue") }.toList()
+                assertEquals(listOf("B28 Continue 1", "B28 Continue 2"), continueTitles)
+                assertTrue(descendants(shell(activity)).filterIsInstance<TextView>().any {
+                    it.isShown && it.text.toString().contains("Reading list")
+                })
+                shell(activity).setNewTabHooks(NewTabHooks())
+            }
+            await(instrumentation, "Empty Continue must be hidden") {
+                descendants(shell(activity)).filterIsInstance<TextView>().none { it.isShown && it.text.toString() == "Continue" }
+            }
+            instrumentation.onMain {
+                NewTabPreferences.setShortcutMode(activity, NewTabShortcutMode.HIDE)
+                shell(activity).setNewTabHooks(NewTabHooks())
+            }
+            await(instrumentation, "Hide shortcuts did not remove the grid") {
+                !activity.findViewById<View>(R.id.new_tab_shortcuts).isShown
+            }
+        } finally {
+            database.history().clearHistory()
+            database.close()
+            instrumentation.onMain { NewTabPreferences.setShortcutMode(activity, previous) }
+        }
+    }
+
+    @JvmStatic fun navigation(activity: MainActivity, instrumentation: Instrumentation) {
+        val book = CATALOGUE + "book.html"
+        navigate(activity, instrumentation, book)
+        await(instrumentation, "The book did not load") { shell(activity).selectedPersonalTab()?.address == book }
+        await(instrumentation, "Back should be available after navigation") { activity.findViewById<View>(R.id.browser_back).isEnabled }
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        await(instrumentation, "System back did not return within the tab") { shell(activity).selectedPersonalTab()?.address == CATALOGUE }
+        instrumentation.onMain {
+            assertFalse(activity.isFinishing)
+            assertTrue(activity.findViewById<View>(R.id.browser_forward).isEnabled)
+            assertTrue(activity.findViewById<View>(R.id.browser_forward).performClick())
+        }
+        await(instrumentation, "Forward did not restore the document") { shell(activity).selectedPersonalTab()?.address == book }
+        instrumentation.onMain { assertTrue(activity.findViewById<View>(R.id.browser_back).performLongClick()) }
+        instrumentation.waitForIdleSync()
+        assertTrue("The Back history menu is not accessible", accessibleText(instrumentation, "Back history"))
+        assertTrue("The history entry title is missing", accessibleText(instrumentation, "Lemma browser fixture"))
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+    }
+
+    @JvmStatic fun gestures(activity: MainActivity, instrumentation: Instrumentation) {
+        HttpFixture().use { server ->
+            val first = instrumentation.onMain { checkNotNull(shell(activity).selectedPersonalTab()).id }
+            instrumentation.onMain { openNewTab(activity) }
+            navigate(activity, instrumentation, server.address("/scroll"))
+            await(instrumentation, "The scroll fixture did not load") { activity.title.toString().startsWith("B28 scroll") }
+            val second = instrumentation.onMain { checkNotNull(shell(activity).selectedPersonalTab()).id }
+            assertTrue(first != second)
+            gesture(instrumentation, instrumentation.onMain { activity.findViewById(R.id.browser_omnibox) }, .15f, .5f, .85f, .5f)
+            await(instrumentation, "Swiping right did not select the preceding tab") { shell(activity).selectedPersonalTab()?.id == first }
+            gesture(instrumentation, instrumentation.onMain { activity.findViewById(R.id.browser_omnibox) }, .85f, .5f, .15f, .5f)
+            await(instrumentation, "Swiping left did not select the following tab") { shell(activity).selectedPersonalTab()?.id == second }
+            val gecko = instrumentation.onMain { descendants(shell(activity)).filterIsInstance<GeckoView>().first { it.isShown } }
+            gesture(instrumentation, gecko, .5f, .8f, .5f, .25f)
+            await(instrumentation, "Downward page scroll did not hide the chrome") {
+                val row = activity.findViewById<View>(R.id.browser_action_row)
+                !row.isShown || row.alpha < .1f || !row.getGlobalVisibleRect(android.graphics.Rect())
+            }
+            gesture(instrumentation, gecko, .5f, .25f, .5f, .8f)
+            await(instrumentation, "Upward page scroll did not restore the chrome") {
+                val row = activity.findViewById<View>(R.id.browser_action_row)
+                row.isShown && row.alpha > .9f && row.getGlobalVisibleRect(android.graphics.Rect())
+            }
+            val loaded = server.requests.get()
+            instrumentation.onMain { activity.findViewById<View>(R.id.browser_reload_stop).performClick() }
+            await(instrumentation, "Reload did not reach the fixture server") { server.requests.get() > loaded }
+            gesture(instrumentation, instrumentation.onMain { activity.findViewById(R.id.browser_omnibox) }, .5f, .9f, .5f, -.8f)
+            await(instrumentation, "Swipe up did not open the tab tray") { activity.findViewById<View>(R.id.browser_tab_tray).isShown }
+        }
+    }
+
+    @JvmStatic fun errors(activity: MainActivity, instrumentation: Instrumentation) {
+        // Offline is an injected engine event: the emulator's network stays untouched for other tests.
+        // The shell observer, native page, primary action and Details are the real implementation.
+        instrumentation.onMain {
+            val gecko = descendants(shell(activity)).filterIsInstance<GeckoView>().first { it.isShown }
+            val session = checkNotNull(gecko.session)
+            session.navigationDelegate?.onLoadError(session, "https://offline.fixture.invalid/",
+                WebRequestError(WebRequestError.ERROR_OFFLINE, WebRequestError.ERROR_CATEGORY_NETWORK))
+        }
+        assertError(activity, instrumentation, R.string.browser_error_offline, R.string.browser_try_again)
+        navigate(activity, instrumentation, "https://b28-missing.example.invalid/")
+        assertError(activity, instrumentation, R.string.browser_error_dns, R.string.browser_try_again)
+        Bf4PasskeyTlsFixture().use { tls ->
+            navigate(activity, instrumentation, tls.origin.resolve("/b28-untrusted").toASCIIString())
+            assertError(activity, instrumentation, R.string.browser_error_certificate, R.string.browser_site_info)
+        }
+    }
+
+    @JvmStatic fun slowPage(activity: MainActivity, instrumentation: Instrumentation) {
+        HttpFixture().use { server ->
+            navigate(activity, instrumentation, server.address("/slow"))
+            await(instrumentation, "A slow page did not expose Stop after eight seconds", 12_000) {
+                activity.findViewById<View>(R.id.browser_slow_load).isShown
+            }
+            instrumentation.onMain {
+                val stop = activity.findViewById<View>(R.id.browser_slow_load)
+                labelledTarget(stop)
+                assertTrue(stop.performClick())
+            }
+            await(instrumentation, "Stop did not clear the slow loading state") {
+                !activity.findViewById<View>(R.id.browser_slow_load).isShown
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @JvmStatic fun largeText(activity: MainActivity, instrumentation: Instrumentation) {
+        val original = Configuration(activity.resources.configuration)
+        val oldShortcut = BrowserChromePreferences(activity).toolbarShortcut
+        var enlarged: ManualTabView? = null
+        try {
+            instrumentation.onMain {
+                shell(activity).close()
+                val config = Configuration(original).apply { fontScale = 2f }
+                activity.resources.updateConfiguration(config, activity.resources.displayMetrics)
+                BrowserChromePreferences(activity).toolbarShortcut = ToolbarShortcut.FORWARD
+                enlarged = ManualTabView.personal(activity, "about:blank")
+                activity.setContentView(enlarged)
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.onMain {
+                for (id in listOf(R.id.browser_back, R.id.browser_forward, R.id.browser_tabs,
+                    R.id.browser_ask, R.id.browser_menu, R.id.browser_omnibox, R.id.new_tab_search)) {
+                    labelledTarget(activity.findViewById(id))
+                }
+                for (text in descendants(checkNotNull(enlarged)).filterIsInstance<TextView>().filter(View::isShown)) {
+                    val layout = text.layout ?: continue
+                    if (text is EditText || text.id == R.id.browser_omnibox) continue
+                    assertTrue("Text clipped at 200%: ${text.text}",
+                        layout.height <= text.height - text.compoundPaddingTop - text.compoundPaddingBottom)
+                }
+            }
+        } finally {
+            instrumentation.onMain {
+                enlarged?.close()
+                BrowserChromePreferences(activity).toolbarShortcut = oldShortcut
+                activity.resources.updateConfiguration(original, activity.resources.displayMetrics)
+            }
+        }
+    }
+
+    private fun assertError(activity: MainActivity, instrumentation: Instrumentation, title: Int, action: Int) {
+        await(instrumentation, "The expected Lemma error page did not appear") {
+            activity.findViewById<TextView>(R.id.browser_error_title)?.text?.toString() == activity.getString(title)
+        }
+        instrumentation.onMain {
+            val primary = activity.findViewById<TextView>(R.id.browser_error_action)
+            assertEquals(activity.getString(action), primary.text.toString())
+            labelledTarget(primary)
+            val details = activity.findViewById<View>(R.id.browser_error_details)
+            labelledTarget(details)
+            assertFalse(activity.findViewById<View>(R.id.browser_error_reason).isShown)
+            details.performClick()
+            val reason = activity.findViewById<TextView>(R.id.browser_error_reason)
+            assertTrue(reason.isShown)
+            assertTrue("Technical details must name the engine failure", reason.text.toString().contains("Gecko error"))
+        }
+    }
+
+    private fun openNewTab(activity: MainActivity) {
+        val tray = activity.findViewById<View>(R.id.browser_tab_tray)
+        if (!tray.isShown) activity.findViewById<View>(R.id.browser_tabs).performClick()
+        check(activity.findViewById<View>(R.id.browser_new_tab).performClick())
+    }
+
+    private fun navigate(activity: MainActivity, instrumentation: Instrumentation, address: String) {
+        instrumentation.onMain {
+            shell(activity).openOmnibox()
+            activity.findViewById<EditText>(R.id.browser_address).apply {
+                setText(address)
+                onEditorAction(EditorInfo.IME_ACTION_GO)
+            }
+        }
+        instrumentation.waitForIdleSync()
+    }
+
+    private fun shell(activity: MainActivity): ManualTabView =
+        activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
+
+    private fun labelledTarget(view: View?) {
+        assertNotNull("A new control is missing", view)
+        val target = checkNotNull(view)
+        val label = target.contentDescription?.toString().orEmpty().ifBlank { (target as? TextView)?.text?.toString().orEmpty() }
+        assertTrue("A new control has no TalkBack label", label.isNotBlank())
+        val minimum = (48 * target.resources.displayMetrics.density).toInt()
+        assertTrue("Touch target smaller than 48dp: $label (${target.width}x${target.height})",
+            target.width >= minimum && target.height >= minimum)
+    }
+
+    private fun screenY(view: View): Int = IntArray(2).also(view::getLocationOnScreen)[1]
+
+    private fun descendants(view: View): Sequence<View> = sequence {
+        yield(view)
+        if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(descendants(view.getChildAt(index)))
+    }
+
+    private fun accessibleText(instrumentation: Instrumentation, text: String): Boolean {
+        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return false
+        val matches = root.findAccessibilityNodeInfosByText(text)
+        val found = matches.any { it.isVisibleToUser }
+        matches.forEach { it.recycle() }
+        root.recycle()
+        return found
+    }
+
+    private fun <T> Instrumentation.onMain(block: () -> T): T {
+        val result = AtomicReference<T>()
+        runOnMainSync { result.set(block()) }
+        return result.get()
+    }
+
+    private fun await(instrumentation: Instrumentation, message: String, timeout: Long = 15_000, condition: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + timeout
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (instrumentation.onMain(condition)) return
+            SystemClock.sleep(50)
+        }
+        assertTrue(message, instrumentation.onMain(condition))
+    }
+
+    private fun gesture(instrumentation: Instrumentation, view: View, x0: Float, y0: Float, x1: Float, y1: Float) {
+        val bounds = instrumentation.onMain {
+            val location = IntArray(2).also(view::getLocationOnScreen)
+            floatArrayOf(location[0].toFloat(), location[1].toFloat(), view.width.toFloat(), view.height.toFloat())
+        }
+        val down = SystemClock.uptimeMillis()
+        for (step in 0..12) {
+            val fraction = step / 12f
+            val action = when (step) { 0 -> MotionEvent.ACTION_DOWN; 12 -> MotionEvent.ACTION_UP; else -> MotionEvent.ACTION_MOVE }
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                bounds[0] + bounds[2] * (x0 + (x1 - x0) * fraction),
+                bounds[1] + bounds[3] * (y0 + (y1 - y0) * fraction), 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            instrumentation.sendPointerSync(event)
+            event.recycle()
+            SystemClock.sleep(20)
+        }
+        instrumentation.waitForIdleSync()
+    }
+
+    private class HttpFixture : AutoCloseable {
+        private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        private val stopped = CountDownLatch(1)
+        val requests = AtomicInteger()
+        @Volatile private var client: Socket? = null
+        fun address(path: String) = "http://127.0.0.1:${listener.localPort}$path"
+        private val worker = thread(name = "B28 loopback fixture", isDaemon = true) {
+            while (!listener.isClosed) {
+                try {
+                    listener.accept().use { socket ->
+                        client = socket
+                        socket.soTimeout = 2_000
+                        val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        val request = reader.readLine().orEmpty()
+                        while (reader.readLine()?.isNotEmpty() == true) Unit
+                        if (request.startsWith("GET /slow ")) {
+                            stopped.await(20, TimeUnit.SECONDS)
+                            return@use
+                        }
+                        val count = requests.incrementAndGet()
+                        val body = "<!doctype html><meta name='viewport' content='width=device-width'><title>B28 scroll $count</title>" +
+                            "<style>body{height:12000px;margin:24px;font:20px sans-serif}</style><h1>B28 scroll fixture</h1>" +
+                            "<p>Synthetic content for native gestures and reload.</p>"
+                        val bytes = body.toByteArray(Charsets.UTF_8)
+                        socket.getOutputStream().apply {
+                            write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n" +
+                                "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                            write(bytes)
+                            flush()
+                        }
+                    }
+                } catch (_: java.io.IOException) {
+                    // Stop/reload can close a speculative connection before its request arrives.
+                } finally {
+                    client = null
+                }
+            }
+        }
+        override fun close() {
+            stopped.countDown()
+            listener.close()
+            client?.close()
+            worker.join(3_000)
+            check(!worker.isAlive) { "B28 fixture server did not stop" }
+        }
+    }
+}

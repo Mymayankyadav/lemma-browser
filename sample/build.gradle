@@ -52,3 +52,11 @@ dependencies {
 if (providers.gradleProperty('b2Shell').isPresent()) {
     apply from: rootProject.file('spikes/b2/shell.gradle')
 }
+
+// The PR gate invokes the sample tasks. Include the shell's behavior tests and lint in that graph.
+tasks.matching { it.name == 'testDebugUnitTest' }.configureEach {
+    dependsOn ':browser-shell:testDebugUnitTest'
+}
+tasks.matching { it.name == 'lintDebug' }.configureEach {
+    dependsOn ':browser-shell:lintDebug'
+}
