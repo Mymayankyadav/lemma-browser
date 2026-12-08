@@ -13,6 +13,8 @@ import android.os.Looper
 import android.os.SystemClock
 import android.widget.Toast
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.history.HistoryStore
+import org.mozilla.geckoview.GeckoSession
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -94,7 +96,10 @@ class DownloadController private constructor(private val context: Context) {
         }
     }
 
-    fun retry(activity: Activity, id: String, regeneratePdf: ((String, (Result<InputStream>) -> Unit) -> Unit)? = null) {
+    fun retry(activity: Activity, id: String,
+        regeneratePdf: ((String, (Result<InputStream>) -> Unit) -> Unit)? = null,
+        sourceSession: (String) -> GeckoSession? = { null },
+    ) {
         disk.execute {
             val entry = runCatching { store.get(id) }.getOrNull() ?: return@execute
             val prior = entry.record
@@ -105,7 +110,7 @@ class DownloadController private constructor(private val context: Context) {
                 }
                 prior.retryAddress != null -> {
                     if (prepareRetry(entry)) start(entry,
-                        { transfer -> BrowserDownloadRetry.open(activity, prior) { transfer.cancelled } }, ::finishNotice)
+                        { transfer -> BrowserDownloadRetry.open(activity, prior, sourceSession) { transfer.cancelled } }, ::finishNotice)
                     else finishNotice(false)
                 }
                 prior.generatedPdf && prior.sourceAddress != null && regeneratePdf != null ->
@@ -212,6 +217,7 @@ class DownloadController private constructor(private val context: Context) {
         }
     }
 
+    @JvmName("enqueuePagePdf")
     internal fun enqueuePagePdf(
         address: String,
         title: String,
@@ -220,7 +226,7 @@ class DownloadController private constructor(private val context: Context) {
     ) {
         val base = title.trim().ifBlank { "page" }.removeSuffix(".pdf")
         enqueue(address, DownloadResponse(body, downloadFileName("$base.pdf"), "application/pdf", null),
-            networkDownload = false, result = result)
+            networkDownload = false, sourceTitle = title, result = result)
     }
 
     internal fun enqueue(address: String, response: DownloadResponse) =
@@ -230,6 +236,7 @@ class DownloadController private constructor(private val context: Context) {
         address: String,
         response: DownloadResponse,
         networkDownload: Boolean,
+        sourceTitle: String? = null,
         result: (Result<DownloadRecord>) -> Unit,
     ) {
         val source = downloadPageAddress(geckoWebAddress(address)?.toASCIIString() ?: address)
@@ -249,6 +256,7 @@ class DownloadController private constructor(private val context: Context) {
             location = null,
             generatedPdf = !networkDownload,
             declaredRisk = downloadRisk(response.name, response.mimeType),
+            sourceTitle = sourceTitle,
         )
         disk.execute {
             val entry = DownloadEntry(record)
@@ -315,6 +323,7 @@ class DownloadController private constructor(private val context: Context) {
                     if (transfer.cancelled) throw DownloadCancelled()
                     updateTransfer(transfer, row.copy(name = input.name, mimeType = input.mimeType,
                         totalBytes = input.totalBytes, location = destination.location,
+                        sourceHost = input.sourceHost ?: row.sourceHost,
                         declaredRisk = downloadRisk(input.name, input.mimeType) ?: row.declaredRisk))
                 }.get()
                 var lastUpdate = 0L
@@ -362,9 +371,22 @@ class DownloadController private constructor(private val context: Context) {
                 else -> previous.copy(state = DownloadState.FAILED, bytesDownloaded = transfer.bytes,
                     location = retained, readyToPublish = retained != null)
             }
-            updateTransfer(transfer, finished)
-            if (!transfer.cancelled) ui.post { result(saved.map { finished }) }
-            else ui.post { result(Result.failure(DownloadCancelled())) }
+            fun deliver(outcome: Result<DownloadRecord>) {
+                disk.execute {
+                    updateTransfer(transfer, finished)
+                    ui.post { result(outcome) }
+                }
+            }
+            val address = finished.sourceAddress
+            if (file != null && finished.generatedPdf && address != null) {
+                val copy = fileUri(finished)
+                if (copy == null) deliver(Result.failure(IOException("The offline copy is unavailable")))
+                else HistoryStore.personal(context).saveReadingListOfflineCopy(address,
+                    finished.sourceTitle ?: finished.name.removeSuffix(".pdf"), copy.toString()) { linked ->
+                    deliver(linked.map { finished })
+                }
+            } else if (transfer.cancelled) deliver(Result.failure(DownloadCancelled()))
+            else deliver(saved.map { finished })
         }
     }
 

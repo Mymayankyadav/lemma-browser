@@ -5,9 +5,11 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Build
+import android.widget.LinearLayout
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.history.HistoryEntry
 import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.history.groupHistoryByTopic
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -27,10 +29,31 @@ internal class HistoryScreen(
     private var selecting = false
     private var sections = emptyList<Section>()
     private val selected = linkedSetOf<String>()
+    private var offset = 0
+    private var hasMore = false
+    private val pageLabel = ui.libraryText(14f, secondary = true)
+    private val newer = ui.libraryButton(ui.getString(R.string.library_history_newer)) { turnPage(-1) }
+    private val older = ui.libraryButton(ui.getString(R.string.library_history_older)) { turnPage(1) }
 
-    override fun shown() = load(scrollToTop = true)
+    override fun shown() {
+        controls.addView(pageLabel)
+        controls.addView(LinearLayout(ui).apply {
+            addView(newer, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(older, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        })
+        load(scrollToTop = true)
+    }
 
     override fun searchChanged() {
+        selected.clear()
+        offset = 0
+        load(scrollToTop = true)
+    }
+
+    private fun turnPage(direction: Int) {
+        if (direction < 0 && offset == 0 || direction > 0 && !hasMore) return
+        offset = (offset + direction * HistoryStore.HISTORY_PAGE_SIZE).coerceAtLeast(0)
+        selecting = false
         selected.clear()
         load(scrollToTop = true)
     }
@@ -59,26 +82,33 @@ internal class HistoryScreen(
 
     private fun load(scrollToTop: Boolean = false) {
         val revision = ++request
+        newer.isEnabled = false
+        older.isEnabled = false
         if (scrollToTop) {
             sections = emptyList()
             display(emptyList(), R.string.library_loading, scrollToTop = true)
         }
-        fun apply(result: Result<List<Section>>) {
-            if (!active || request != revision) return
-            result.onSuccess { sections = it }.onFailure { failed() }
-            render(scrollToTop)
-        }
-        if (topics) {
-            store.historyTopics(query) { result ->
-                apply(result.map { rows ->
-                    rows.map { topic ->
+        store.historyPage(query, offset) { result ->
+            if (!active || request != revision) return@historyPage
+            result.onSuccess { page ->
+                hasMore = page.hasMore
+                if (page.entries.isEmpty() && offset > 0) {
+                    offset = (offset - HistoryStore.HISTORY_PAGE_SIZE).coerceAtLeast(0)
+                    load(scrollToTop = true)
+                    return@historyPage
+                }
+                sections = if (topics) {
+                    groupHistoryByTopic(page.entries).map { topic ->
                         val label = topic.title ?: ui.getString(R.string.library_topic_other)
                         Section(ui.resources.getQuantityString(R.plurals.library_topic_count, topic.pageCount, label,
                             topic.pageCount), topic.entries)
                     }
-                })
-            }
-        } else store.historyEntries(query) { apply(it.map(::days)) }
+                } else days(page.entries)
+            }.onFailure { hasMore = false; failed() }
+            newer.isEnabled = offset > 0
+            older.isEnabled = hasMore
+            render(scrollToTop)
+        }
     }
 
     private fun days(entries: List<HistoryEntry>): List<Section> {
@@ -96,6 +126,8 @@ internal class HistoryScreen(
 
     private fun render(scrollToTop: Boolean = false) {
         setSelectedCount(if (selecting) selected.size else null)
+        pageLabel.text = ui.getString(R.string.library_history_page, offset / HistoryStore.HISTORY_PAGE_SIZE + 1) +
+            if (topics) " · ${ui.getString(R.string.library_history_page_topics)}" else ""
         val rows = buildList {
             sections.forEach { section ->
                 add(LibraryRow.Heading(section.title))

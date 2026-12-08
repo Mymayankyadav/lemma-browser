@@ -276,6 +276,18 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         org.lemma.browser.shell.library.B33BookmarkPickerFixture.verify();
     }
 
+    public void testB33LegacyOfflineAndSharedGrantsRejectReplacement() {
+        B33LegacyGrantFixture.run(getInstrumentation().getTargetContext());
+    }
+
+    public void testB33LargeHistoryRemainsPagedAndClearsInSql() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> B33LargeHistoryFixture.run(activity, getInstrumentation()));
+    }
+
+    public void testB33OfflinePdfRetryFinishesReadingListSave() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> B33DownloadFixture.retryOfflinePdf(activity, getInstrumentation()));
+    }
+
     public void testB33ThrottledDownloadPauseAndResume() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B33DownloadFixture.pauseAndResume(activity, getInstrumentation()));
@@ -289,6 +301,16 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     public void testB33LiveBlobDownloadRetriesAfterReadFailure() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B33DownloadFixture.retryAfterReadFailure(activity, getInstrumentation(), true));
+    }
+
+    public void testB33InlineTextDownloadRetriesAfterReadFailure() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33DownloadFixture.retryAfterReadFailure(activity, getInstrumentation(), false, true, false));
+    }
+
+    public void testB33RedirectedRetryShowsTheSupplyingHost() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33DownloadFixture.retryAfterReadFailure(activity, getInstrumentation(), false, false, true));
     }
 
     public void testB33LibraryAccessibilityAndLastHourDeletion() throws Exception {

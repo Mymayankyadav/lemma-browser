@@ -15,6 +15,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 
 data class HistorySuggestion(val address: String, val title: String, val bookmarked: Boolean)
+data class LibraryHistoryPage(val entries: List<HistoryEntry>, val hasMore: Boolean)
 
 /** The personal shell shares one writer queue, including across activity recreation. */
 class HistoryStore private constructor(private val database: HistoryDatabase) {
@@ -52,17 +53,23 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
         query({ recent(since, limit) }, finished)
 
     fun historyEntries(text: String, finished: (Result<List<HistoryEntry>>) -> Unit) =
-        query({ libraryHistory(text.trim()) }, finished)
+        historyPage(text, 0) { finished(it.map { page -> page.entries }) }
 
     fun historyTopics(text: String, finished: (Result<List<HistoryTopic>>) -> Unit) =
-        query({ groupHistoryByTopic(libraryHistory(text.trim())) }, finished)
+        historyPage(text, 0) { finished(it.map { page -> groupHistoryByTopic(page.entries) }) }
+
+    fun historyPage(text: String, offset: Int, finished: (Result<LibraryHistoryPage>) -> Unit) =
+        query({
+            val rows = libraryHistoryPage(text.trim(), HISTORY_PAGE_SIZE + 1, offset.coerceAtLeast(0))
+            LibraryHistoryPage(rows.take(HISTORY_PAGE_SIZE), rows.size > HISTORY_PAGE_SIZE)
+        }, finished)
 
     /** Both ends of the time range are included. */
     fun historyInRange(since: Long, until: Long, finished: (Result<List<HistoryEntry>>) -> Unit) =
         query({ historyInRange(since, until) }, finished)
 
     fun clearHistory(since: Long, until: Long, finished: (Result<Int>) -> Unit) =
-        query({ deleteLibraryHistoryInRange(since, until) }, finished)
+        query({ deleteHistoryInRange(since, until) }, finished)
 
     fun deleteVisits(ids: Collection<String>, finished: (Result<List<HistoryEntry>>) -> Unit) {
         val batches = LibrarySelection.batches(ids)
@@ -138,7 +145,7 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
             if (existing == null) {
                 bookmark(newBookmark(safeAddress, title, System.currentTimeMillis(), BookmarkFolder.MOBILE_ID))
             } else {
-                editBookmark(existing.id, title.take(512), safeAddress)
+                bookmark(existing.savedAgain(title.take(512), safeAddress, System.currentTimeMillis()))
             }
         }, finished)
 
@@ -183,10 +190,19 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
             setReadingListOfflineCopy(requireWebAddress(address), copyUri)
         }, finished)
 
+    fun saveReadingListOfflineCopy(address: String, title: String, copyUri: String, finished: (Result<Unit>) -> Unit) =
+        transaction({
+            require(URI(copyUri).scheme == "content") { "Choose a local copy" }
+            val safeAddress = requireWebAddress(address)
+            addReadingList(ReadingListEntry(safeAddress, title.take(512), System.currentTimeMillis(), null, null))
+            setReadingListOfflineCopy(safeAddress, copyUri)
+        }, finished)
+
     fun removeReadingList(address: String, finished: (Result<Unit>) -> Unit) =
         query({ removeReadingList(requireWebAddress(address)) }, finished)
 
     companion object {
+        const val HISTORY_PAGE_SIZE = 200
         private val disk = Executors.newSingleThreadExecutor()
         @Volatile private var instance: HistoryStore? = null
 

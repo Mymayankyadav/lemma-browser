@@ -15,6 +15,8 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -40,29 +42,44 @@ public class LibraryDataTest {
         assertEquals(List.of("https://outside.example.invalid/"), archive.links.stream().map(link -> link.address).toList());
     }
 
-    @Test public void historyStoreDeletionIncludesBothBoundaryMinutesAndPreservesOutsideRows() {
-        long now = 1_800_000_000_000L;
-        long start = now - 60 * 60_000L;
-        List<HistoryEntry> rows = new ArrayList<>(List.of(
-                new HistoryEntry("older", "https://fixture.invalid/older", "Older", start - 1),
-                new HistoryEntry("start", "https://fixture.invalid/start", "Start", start),
-                new HistoryEntry("recent", "https://fixture.invalid/recent", "Recent", now - 1),
-                new HistoryEntry("now", "https://fixture.invalid/now", "Now", now),
-                new HistoryEntry("future", "https://fixture.invalid/future", "Future", now + 1)));
-        HistoryDao dao = (HistoryDao) Proxy.newProxyInstance(HistoryDao.class.getClassLoader(),
-                new Class<?>[] {HistoryDao.class}, (proxy, method, args) -> {
-                    if (method.isDefault()) return InvocationHandler.invokeDefault(proxy, method, args);
-                    return switch (method.getName()) {
-                        // Return extra rows to verify the production delete guard independently of SQL.
-                        case "historyInRange" -> List.copyOf(rows);
-                        case "deleteVisitsById" -> { rows.removeIf(row -> ((List<?>) args[0]).contains(row.id)); yield null; }
-                        default -> throw new AssertionError("Unexpected DAO call " + method.getName());
-                    };
-                });
-        assertEquals(3, dao.deleteLibraryHistoryInRange(start, now));
-        assertEquals(List.of("older", "future"), rows.stream().map(row -> row.id).toList());
-        assertThrows(IllegalArgumentException.class, () -> dao.deleteLibraryHistoryInRange(now, start));
-        assertEquals(2, rows.size());
+    @Test public void historyStoreDeletionIncludesBothBoundaryMinutesAndPreservesOutsideRows() throws Exception {
+        // The repository already uses host Python/SQLite. Run the exact Room query constants;
+        // neither a fake DAO nor a copied predicate can conceal an incorrect SQL boundary.
+        String script = """
+                import sqlite3, sys
+                db = sqlite3.connect(':memory:')
+                db.execute('CREATE TABLE history_visits (id TEXT PRIMARY KEY, address TEXT, title TEXT, visitedAt INTEGER)')
+                now = 1800000000000
+                start = now - 3600000
+                db.executemany('INSERT INTO history_visits VALUES (?, ?, ?, ?)',
+                    [(name, 'https://fixture.invalid/' + name, name, timestamp) for name, timestamp in
+                     [('older', start-1), ('start', start), ('recent', now-1), ('now', now), ('future', now+1)]])
+                assert db.execute(sys.argv[1], {'since': start, 'until': now}).rowcount == 3
+                assert {row[0] for row in db.execute('SELECT id FROM history_visits')} == {'older', 'future'}
+                db.executemany('INSERT INTO history_visits VALUES (?, ?, ?, ?)',
+                    ((str(i), 'https://fixture.invalid/' + 'a'*4096 + str(i), 'Large history', i) for i in range(40000)))
+                page = db.execute(sys.argv[2], {'text': '', 'limit': 201, 'offset': 200}).fetchall()
+                assert len(page) == 201
+                assert db.execute(sys.argv[1], {'since': -(2**63), 'until': 2**63-1}).rowcount == 40002
+                assert db.execute('SELECT count(*) FROM history_visits').fetchone()[0] == 0
+                """;
+        Process process = new ProcessBuilder("python3", "-c", script, HistoryDao.DELETE_HISTORY_RANGE,
+                HistoryDao.LIBRARY_HISTORY_PAGE).redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue(process.waitFor(20, TimeUnit.SECONDS));
+        if (process.exitValue() != 0) throw new AssertionError(output);
+    }
+
+    @Test public void resavingBookmarkRefreshesNewestOrderAndPreservesItsFolder() {
+        Bookmark a = new Bookmark("stable-a", "A", 100, "orchids", 50L, "https://fixture.invalid/a");
+        Bookmark b = new Bookmark("stable-b", "B", 200, "mobile", null, "https://fixture.invalid/b");
+        Bookmark saved = a.savedAgain("A updated", a.address, 300);
+        assertEquals(List.of("stable-a", "stable-b"), ids(BookmarkSort.NEWEST.sorted(List.of(b, saved))));
+        assertEquals(a.id, saved.id);
+        assertEquals(a.folderId, saved.folderId);
+        assertEquals(a.lastOpenedAt, saved.lastOpenedAt);
+        assertEquals(300, saved.savedAt);
+        assertEquals(100, a.savedAt);
     }
 
     @Test public void legacyDownloadDeletionRejectsAReplacementAtTheSameName() throws IOException {

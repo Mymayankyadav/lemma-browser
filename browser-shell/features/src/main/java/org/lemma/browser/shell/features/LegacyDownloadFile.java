@@ -15,9 +15,18 @@ public final class LegacyDownloadFile {
     public static String identity(File file) throws IOException {
         BasicFileAttributes attributes = Files.readAttributes(file.toPath(), BasicFileAttributes.class,
                 LinkOption.NOFOLLOW_LINKS);
+        return identity(attributes);
+    }
+
+    private static String identity(BasicFileAttributes attributes) throws IOException {
         Object key = attributes.fileKey();
         if (!attributes.isRegularFile() || key == null) throw new IOException("File identity unavailable");
         return key + "|" + attributes.lastModifiedTime() + "|" + attributes.size();
+    }
+
+    /** /proc/self/fd is supplied only by the provider after opening its own descriptor. */
+    public static boolean matchesOpened(File descriptor, String expected) throws IOException {
+        return expected != null && expected.equals(identity(Files.readAttributes(descriptor.toPath(), BasicFileAttributes.class)));
     }
 
     public static boolean matches(File file, String expected) throws IOException {

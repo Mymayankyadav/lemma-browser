@@ -13,12 +13,14 @@ import org.lemma.browser.shell.features.DownloadRisk
 import org.lemma.browser.shell.features.DownloadState
 import java.io.InputStream
 import java.text.NumberFormat
+import org.mozilla.geckoview.GeckoSession
 
 internal class DownloadsScreen(
     activity: Activity,
     private val downloads: DownloadController,
     private val reader: () -> ((Uri, String) -> Unit)?,
     private val regeneratePdf: (String, (Result<InputStream>) -> Unit) -> Unit,
+    private val downloadContext: (String) -> GeckoSession?,
 ) : LibraryListScreen(activity, R.string.library_downloads, R.string.library_downloads_search) {
     private var allRecords = emptyList<DownloadRecord>()
     private var category = DownloadCategory.ALL
@@ -126,7 +128,7 @@ internal class DownloadsScreen(
     private fun retry(record: DownloadRecord) = action(
         if (record.canRetry) R.string.library_retry else R.string.library_retry_unavailable,
         record.canRetry,
-    ) { downloads.retry(activity, record.id, regeneratePdf) }
+    ) { downloads.retry(activity, record.id, regeneratePdf, downloadContext) }
 
     private fun open(record: DownloadRecord, action: DownloadFileAction) {
         val risk = record.risk

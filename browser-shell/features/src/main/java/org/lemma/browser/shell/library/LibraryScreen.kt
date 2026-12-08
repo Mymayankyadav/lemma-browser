@@ -87,12 +87,12 @@ internal abstract class LibraryScreen(
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
     private val undoActions = LibraryUndo()
-    private val undoButton = ui.libraryButton(ui.getString(R.string.library_undo)) {
+    private val undoButton: Button = ui.libraryButton(ui.getString(R.string.library_undo)) {
         notices.removeCallbacks(expireUndo)
         notices.visibility = View.GONE
         undoActions.restore()
     }
-    private val notices = LinearLayout(ui).apply {
+    private val notices: LinearLayout = LinearLayout(ui).apply {
         gravity = Gravity.CENTER_VERTICAL
         setPaddingRelative(ui.dp(16), ui.dp(4), ui.dp(8), ui.dp(4))
         addView(noticeText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))

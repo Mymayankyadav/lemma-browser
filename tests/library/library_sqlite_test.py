@@ -27,7 +27,13 @@ def query(method):
     annotations = re.finditer(r"@Query\((.*?)\)\s*(?:@\w+\s+)*[\w<>]+\s+(\w+)\(", source, re.S)
     for annotation in annotations:
         if annotation.group(2) == method:
-            return java_strings(annotation.group(1))
+            expression = annotation.group(1).strip()
+            if re.fullmatch(r"[A-Z_]+", expression):
+                constant = re.search(r"String\s+" + expression + r"\s*=\s*(.*?);", source, re.S)
+                if constant is None:
+                    raise AssertionError(f"Missing SQL constant: {expression}")
+                expression = constant.group(1)
+            return java_strings(expression)
     raise AssertionError(f"Production DAO query not found: {method}")
 
 

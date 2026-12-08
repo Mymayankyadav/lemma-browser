@@ -41,4 +41,8 @@ public final class Bookmark {
         this.targetAddress = targetAddress;
         this.address = targetAddress == null ? id : targetAddress;
     }
+
+    public Bookmark savedAgain(String title, String address, long savedAt) {
+        return new Bookmark(id, title, savedAt, folderId, lastOpenedAt, address);
+    }
 }

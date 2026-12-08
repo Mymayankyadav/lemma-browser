@@ -41,6 +41,7 @@ import org.lemma.browser.shell.features.BrowserFullscreen
 import org.lemma.browser.shell.features.DownloadController
 import org.lemma.browser.shell.features.ManualPageFeatures
 import org.lemma.browser.shell.features.geckoWebAddress
+import org.lemma.browser.shell.features.downloadOrigin
 import org.lemma.browser.shell.history.HistoryControls
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.history.HistoryVisits
@@ -224,7 +225,7 @@ class ManualTabView private constructor(
         attached?.features?.unselect()
         val current = library ?: BrowserLibrary(activity, store, checkNotNull(downloads), checkNotNull(browsingData),
             ::currentLibraryPage, ::navigate, ::openLibraryTabs, { PrivateTabsActivity.open(activity, it) },
-            { downloadReader }, ::generateCurrentPdf).also { library = it }
+            { downloadReader }, ::generateCurrentPdf, ::downloadContext).also { library = it }
         current.show(page)
     }
 
@@ -500,6 +501,15 @@ class ManualTabView private constructor(
 
     private fun personalSession() = if (privateMode || closed) null else (attached?.browser?.view as? GeckoView)?.session
 
+    private fun downloadContext(address: String): org.mozilla.geckoview.GeckoSession? {
+        if (privateMode || closed) return null
+        val origin = downloadOrigin(address) ?: return null
+        return (listOfNotNull(attached) + pages.values + popups).asSequence()
+            .filter { it.location?.let(::downloadOrigin) == origin }
+            .mapNotNull { (it.browser?.view as? GeckoView)?.session }
+            .firstOrNull { it.isOpen }
+    }
+
     private fun openLibraryTabs(addresses: List<String>): Int {
         if (privateMode || closed) return 0
         val targets = addresses.mapNotNull { webAddress(it)?.toASCIIString() }
@@ -564,25 +574,13 @@ class ManualTabView private constructor(
     private fun saveCurrentPageForOfflineReading() {
         val (address, title) = currentLibraryPage() ?: return
         val controller = downloads ?: return
-        val store = history ?: return
         DownloadController.requestLegacyStorage(activity) { allowed ->
             if (!allowed || closed) return@requestLegacyStorage
             generateCurrentPdf(address) { pdf ->
                 pdf.onSuccess { body ->
                     controller.requestNotifications(activity)
                     controller.enqueuePagePdf(address, title, body) { result ->
-                        val copy = result.getOrNull()?.let(controller::fileUri)
-                        if (copy == null) {
-                            if (!closed) showNotice(R.string.library_error)
-                            return@enqueuePagePdf
-                        }
-                        store.addReadingList(address, title) { added ->
-                            if (added.isFailure) {
-                                if (!closed) showNotice(R.string.library_error)
-                            } else store.setReadingListOfflineCopy(address, copy.toString()) { linked ->
-                                if (!closed) showNotice(if (linked.isSuccess) R.string.library_offline_saved else R.string.library_error)
-                            }
-                        }
+                        if (!closed) showNotice(if (result.isSuccess) R.string.library_offline_saved else R.string.library_error)
                     }
                 }.onFailure { if (!closed) showNotice(R.string.library_error) }
             }

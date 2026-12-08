@@ -9,10 +9,12 @@ import androidx.room.Query;
 import androidx.room.Transaction;
 
 import java.util.List;
-import java.util.ArrayList;
 
 @Dao
 public interface HistoryDao {
+    String DELETE_HISTORY_RANGE = "DELETE FROM history_visits WHERE visitedAt BETWEEN :since AND :until";
+    String LIBRARY_HISTORY_PAGE = "SELECT * FROM history_visits WHERE instr(lower(address), lower(:text)) > 0 "
+            + "OR instr(lower(title), lower(:text)) > 0 ORDER BY visitedAt DESC, id LIMIT :limit OFFSET :offset";
     @Insert void visit(HistoryEntry entry);
 
     @Query("UPDATE history_visits SET title = :title WHERE id = :id")
@@ -38,23 +40,11 @@ public interface HistoryDao {
             + "ORDER BY visitedAt DESC, rowid DESC")
     List<HistoryEntry> historyInRange(long since, long until);
 
-    @Query("DELETE FROM history_visits WHERE visitedAt BETWEEN :since AND :until")
+    @Query(DELETE_HISTORY_RANGE)
     int deleteHistoryInRange(long since, long until);
 
-    @Transaction
-    default int deleteLibraryHistoryInRange(long since, long until) {
-        if (since > until) throw new IllegalArgumentException("Invalid history range");
-        List<String> ids = new ArrayList<>();
-        for (HistoryEntry visit : historyInRange(since, until)) {
-            if (visit.visitedAt >= since && visit.visitedAt <= until) ids.add(visit.id);
-        }
-        for (List<String> batch : LibrarySelection.batches(ids)) deleteVisitsById(batch);
-        return ids.size();
-    }
-
-    @Query("SELECT * FROM history_visits WHERE instr(lower(address), lower(:text)) > 0 "
-            + "OR instr(lower(title), lower(:text)) > 0 ORDER BY visitedAt DESC, id")
-    List<HistoryEntry> libraryHistory(String text);
+    @Query(LIBRARY_HISTORY_PAGE)
+    List<HistoryEntry> libraryHistoryPage(String text, int limit, int offset);
 
     @Query("SELECT * FROM history_visits WHERE id IN (:ids) ORDER BY visitedAt DESC, id")
     List<HistoryEntry> visitsById(List<String> ids);

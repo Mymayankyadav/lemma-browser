@@ -155,7 +155,7 @@ internal class DownloadFiles(private val context: Context) {
         if (record.state != DownloadState.COMPLETE) return null
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) mediaUri(record.location)
         else legacyFileUri(record.location)?.takeIf { LegacyDownloadFile.matches(it, record.fileIdentity) }
-            ?.let { CameraCaptureProvider.downloadUri(context, it, record.mimeType) }
+            ?.let { CameraCaptureProvider.downloadUri(context, record.id, it, record.mimeType, checkNotNull(record.fileIdentity)) }
     }
 
     fun readable(uri: Uri): Boolean = resolver.openFileDescriptor(uri, "r")?.use { true } ?: false

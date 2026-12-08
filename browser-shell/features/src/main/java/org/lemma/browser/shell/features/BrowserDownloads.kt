@@ -79,6 +79,7 @@ internal data class DownloadResponse(
     val name: String,
     val mimeType: String,
     val totalBytes: Long?,
+    val sourceHost: String? = null,
 )
 
 internal fun retryDownloadResponse(response: WebResponse, prior: DownloadRecord, body: InputStream): DownloadResponse {
@@ -90,8 +91,9 @@ internal fun retryDownloadResponse(response: WebResponse, prior: DownloadRecord,
     val disposition = response.headers["Content-Disposition"]
     val suggested = guessDownloadName(response.uri, disposition, type)
     val name = if (disposition != null || downloadRisk(suggested, type) != null) suggested else prior.name
+    val host = geckoWebAddress(response.uri.removePrefix("blob:"))?.host ?: throw IOException("Invalid download source")
     return DownloadResponse(body, name, type,
-        responseSize(response.headers["Content-Length"], response.headers["Content-Encoding"]))
+        responseSize(response.headers["Content-Length"], response.headers["Content-Encoding"]), host)
 }
 
 private fun responseSize(length: String?, encoding: String?): Long? =

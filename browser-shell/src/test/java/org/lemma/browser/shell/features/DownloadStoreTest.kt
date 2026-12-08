@@ -26,6 +26,8 @@ class DownloadStoreTest {
         assertNull(retryDownloadAddress("blob:file:///private/download"))
         assertNull(retryDownloadAddress("javascript:alert(1)"))
         assertNull(retryDownloadAddress("blob:https://user:secret@fixture.example.invalid/token"))
+        assertEquals("https://fixture.example.invalid:443", downloadOrigin(source))
+        assertEquals("http://fixture.example.invalid:8000", downloadOrigin("http://fixture.example.invalid:8000/a"))
     }
 
     @Test fun rangeUsesBothMillisecondBoundariesAndPersistsTheRemoval() {
@@ -88,7 +90,8 @@ class DownloadStoreTest {
         val file = temp.root.resolve("downloads")
         val before = record("generated", 17).copy(state = DownloadState.FAILED,
             sourceAddress = "https://museum.example.invalid/view?room=2#second", retryAddress = null,
-            generatedPdf = true, readyToPublish = true, fileIdentity = "device:inode|created|modified|200")
+            generatedPdf = true, readyToPublish = true, fileIdentity = "device:inode|modified|200",
+            sourceTitle = "The second gallery room")
         DownloadStore(file).add(DownloadEntry(before))
 
         val after = DownloadStore(file).records().single()

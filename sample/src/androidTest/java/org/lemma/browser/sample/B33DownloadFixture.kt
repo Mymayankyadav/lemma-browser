@@ -7,6 +7,7 @@ import android.app.Instrumentation
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.view.View
@@ -22,6 +23,9 @@ import org.lemma.browser.shell.features.DownloadController
 import org.lemma.browser.shell.features.DownloadFileAction
 import org.lemma.browser.shell.features.DownloadRecord
 import org.lemma.browser.shell.features.DownloadState
+import org.lemma.browser.shell.features.B33DownloadTestHooks
+import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.history.ReadingListEntry
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebResponse
@@ -40,12 +44,14 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 object B33DownloadFixture {
-    @JvmStatic fun retryAfterReadFailure(activity: MainActivity, instrumentation: Instrumentation, blob: Boolean) {
+    @JvmStatic @JvmOverloads fun retryAfterReadFailure(activity: MainActivity, instrumentation: Instrumentation,
+        blob: Boolean, inline: Boolean = false, redirect: Boolean = false,
+    ) {
         val downloads = DownloadController.forContext(activity)
         val existing = downloads.records().mapTo(hashSetOf()) { it.id }
         var original: GeckoSession.ContentDelegate? = null
         var session: GeckoSession? = null
-        ThrottledResponse(failFirstRequest = !blob).use { server ->
+        ThrottledResponse(failFirstRequest = !blob, inlineDownload = inline, redirectRetry = redirect).use { server ->
             fun row() = downloads.records().firstOrNull { it.id !in existing }
             try {
                 instrumentation.runOnMainSync {
@@ -101,6 +107,15 @@ object B33DownloadFixture {
                 val bytes = activity.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 assertTrue("Retry saved the complete original bytes", bytes?.contentEquals(server.body) == true)
                 if (!blob) assertEquals("Both requests use the browser's cookie container", 2, server.authenticatedRequests.get())
+                if (redirect) {
+                    assertEquals("localhost", saved.sourceHost)
+                    assertTrue("The redirected response is identified as an APK", saved.name.endsWith(".apk"))
+                    control(activity, instrumentation, saved.name, click = true)
+                    control(activity, instrumentation, activity.getString(R.string.library_risky_file))
+                    control(activity, instrumentation, activity.getString(R.string.library_item_details,
+                        activity.getString(R.string.library_risk_apk), "localhost"))
+                    control(activity, instrumentation, "Cancel", click = true)
+                }
             } finally {
                 instrumentation.runOnMainSync { session?.let { if (it.isOpen) it.contentDelegate = original } }
                 row()?.let { record ->
@@ -113,6 +128,71 @@ object B33DownloadFixture {
                         downloads.remove(record.id) { }
                     }
                 }
+            }
+        }
+    }
+
+    @JvmStatic fun retryOfflinePdf(activity: MainActivity, instrumentation: Instrumentation) {
+        val downloads = DownloadController.forContext(activity)
+        val store = HistoryStore.personal(activity)
+        ThrottledResponse().use { server ->
+            val address = server.address + "#offline-${UUID.randomUUID()}"
+            val title = "Offline PDF retry fixture"
+            fun row() = downloads.records().firstOrNull { it.matchesSource(address) && it.isPdf }
+            fun entries(): List<ReadingListEntry> {
+                val result = LinkedBlockingQueue<List<ReadingListEntry>>()
+                store.readingList(false, address) { result.add(it.getOrThrow()) }
+                return checkNotNull(result.poll(10, TimeUnit.SECONDS))
+            }
+            try {
+                instrumentation.runOnMainSync {
+                    activity.findViewById<EditText>(R.id.browser_address).apply {
+                        setText(address)
+                        onEditorAction(EditorInfo.IME_ACTION_GO)
+                    }
+                }
+                control(activity, instrumentation, "Download throttled fixture")
+                assertTrue("The page starts outside Reading list", entries().isEmpty())
+                instrumentation.runOnMainSync { B33DownloadTestHooks.enqueueFailedPdf(downloads, address, title) }
+                await("The original offline PDF save failed") { row()?.state == DownloadState.FAILED }
+                val failedId = checkNotNull(row()).id
+                assertTrue("A failed first save did not create a broken Reading list entry", entries().isEmpty())
+                control(activity, instrumentation, "Menu", click = true)
+                control(activity, instrumentation, "Downloads", click = true)
+                allowNotificationsIfRequested(activity, instrumentation)
+                control(activity, instrumentation, "Retry", click = true)
+                await("PDF regeneration completes the same download") {
+                    row()?.let { it.id == failedId && it.state == DownloadState.COMPLETE } == true
+                }
+                val entry = entries().single()
+                assertEquals(address, entry.address)
+                assertEquals(title, entry.title)
+                val offline = Uri.parse(checkNotNull(entry.offlineCopyUri))
+                val prefix = activity.contentResolver.openInputStream(offline)!!.use { input ->
+                    val bytes = ByteArray(5)
+                    var count = 0
+                    while (count < bytes.size) {
+                        val read = input.read(bytes, count, bytes.size - count)
+                        if (read < 0) break
+                        count += read
+                    }
+                    String(bytes, Charsets.US_ASCII)
+                }
+                assertEquals("The linked offline copy is a readable PDF", "%PDF-", prefix)
+            } finally {
+                row()?.let { record ->
+                    if (record.state == DownloadState.COMPLETE) {
+                        val deleted = LinkedBlockingQueue<Boolean>()
+                        downloads.perform(activity, record.id, DownloadFileAction.DELETE) { deleted.add(it) }
+                        assertEquals(true, deleted.poll(10, TimeUnit.SECONDS))
+                    } else {
+                        downloads.cancel(record.id)
+                        downloads.remove(record.id) { }
+                    }
+                }
+                val removed = LinkedBlockingQueue<Boolean>()
+                store.removeReadingList(address) { removed.add(it.isSuccess) }
+                assertEquals(true, removed.poll(10, TimeUnit.SECONDS))
             }
         }
     }
@@ -239,7 +319,7 @@ object B33DownloadFixture {
         }
     }
 
-    private fun control(activity: MainActivity, instrumentation: Instrumentation, label: String, click: Boolean = false) {
+    fun control(activity: MainActivity, instrumentation: Instrumentation, label: String, click: Boolean = false) {
         await("Accessible control: $label") {
             val root = instrumentation.uiAutomation.rootInActiveWindow ?: return@await false
             if (root.packageName?.toString() != activity.packageName) return@await false
@@ -247,10 +327,11 @@ object B33DownloadFixture {
             repeat(192) {
                 val node = queue.pollFirst() ?: return@await false
                 val summary = node.contentDescription?.toString()
-                val matches = node.text?.toString().equals(label, ignoreCase = true) ||
-                    summary.equals(label, ignoreCase = true) || !click && summary?.lineSequence()?.any {
+                val text = node.text?.toString()
+                val matches = text.equals(label, ignoreCase = true) || summary.equals(label, ignoreCase = true) ||
+                    !click && listOfNotNull(summary, text).any { value -> value.lineSequence().any {
                         it.equals(label, ignoreCase = true) || it.startsWith("$label · ", ignoreCase = true)
-                    } == true
+                    } }
                 if (node.isVisibleToUser && matches && (!click || clickNode(node))) return@await true
                 repeat(node.childCount.coerceAtMost(192 - queue.size)) { index ->
                     node.getChild(index)?.let(queue::addLast)
@@ -281,10 +362,12 @@ object B33DownloadFixture {
         assertTrue(description, false)
     }
 
-    private class ThrottledResponse(private val failFirstRequest: Boolean = false) : AutoCloseable {
+    private class ThrottledResponse(private val failFirstRequest: Boolean = false,
+        private val inlineDownload: Boolean = false, private val redirectRetry: Boolean = false,
+    ) : AutoCloseable {
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         private val workers = Executors.newCachedThreadPool()
-        val filename = "lemma-b33-${UUID.randomUUID()}.bin"
+        val filename = "lemma-b33-${UUID.randomUUID()}." + if (inlineDownload) "txt" else "bin"
         val address = "http://127.0.0.1:${listener.localPort}/"
         val body = ByteArray(48 * CHUNK) { ((it * 31) xor (it ushr 8)).toByte() }
         val sendWhilePaused = CountDownLatch(1)
@@ -325,8 +408,15 @@ object B33DownloadFixture {
                     }
                     authenticatedRequests.incrementAndGet()
                 } else 0
-                output.write(("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" +
-                    "Content-Disposition: attachment; filename=$filename\r\nContent-Length: ${body.size}\r\n" +
+                if (redirectRetry && attempt > 1) {
+                    output.write(("HTTP/1.1 302 Found\r\nLocation: http://localhost:${listener.localPort}/redirected.apk\r\n" +
+                        "Content-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray())
+                    return
+                }
+                output.write(("HTTP/1.1 200 OK\r\nContent-Type: " +
+                    (if (inlineDownload) "text/plain" else "application/octet-stream") + "\r\n" +
+                    (if (inlineDownload) "" else "Content-Disposition: attachment; filename=$filename\r\n") +
+                    "Content-Length: ${body.size}\r\n" +
                     "Cache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray())
                 if (failFirstRequest) {
                     output.write(body, 0, if (attempt == 1) CHUNK else body.size)
@@ -350,11 +440,16 @@ object B33DownloadFixture {
                     "<a href=\"/$filename\" download>Download throttled fixture</a>" +
                     "<p><a id=blob download=\"$filename\">Download blob fixture</a>" +
                     "<script>const bytes=new Uint8Array(${body.size});for(let i=0;i<bytes.length;i++){bytes[i]=(i*31)^(i>>>8);}" +
-                    "document.getElementById('blob').href=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));</script>").toByteArray()
+                    "document.getElementById('blob').href=URL.createObjectURL(new Blob([bytes],{type:'text/plain'}));</script>").toByteArray()
                 output.write(("HTTP/1.1 200 OK\r\nContent-Type: text/html;charset=utf-8\r\n" +
                     (if (failFirstRequest) "Set-Cookie: $cookie; Path=/; SameSite=Lax\r\n" else "") +
                     "Content-Length: ${page.size}\r\nConnection: close\r\n\r\n").toByteArray())
                 output.write(page)
+            } else if (path == "/redirected.apk") {
+                output.write(("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\n" +
+                    "Content-Disposition: attachment; filename=redirected.apk\r\nContent-Length: ${body.size}\r\n" +
+                    "Cache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray())
+                output.write(body)
             } else {
                 output.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
             }

@@ -6,6 +6,7 @@ import android.net.Uri
 import org.lemma.browser.shell.features.DownloadController
 import org.lemma.browser.shell.history.HistoryStore
 import java.io.InputStream
+import org.mozilla.geckoview.GeckoSession
 
 enum class LibraryPage { BOOKMARKS, READING_LIST, HISTORY, DOWNLOADS, DELETE_BROWSING_DATA }
 
@@ -20,6 +21,7 @@ internal class BrowserLibrary(
     private val openPrivate: (String) -> Unit,
     private val reader: () -> ((Uri, String) -> Unit)?,
     private val regeneratePdf: (String, (Result<InputStream>) -> Unit) -> Unit,
+    private val downloadContext: (String) -> GeckoSession?,
 ) : AutoCloseable {
     private var screen: LibraryScreen? = null
 
@@ -31,7 +33,7 @@ internal class BrowserLibrary(
             LibraryPage.HISTORY -> HistoryScreen(activity, history, openHere, openTabs, openPrivate) {
                 show(LibraryPage.DELETE_BROWSING_DATA, fromHistory = true)
             }
-            LibraryPage.DOWNLOADS -> DownloadsScreen(activity, downloads, reader, regeneratePdf)
+            LibraryPage.DOWNLOADS -> DownloadsScreen(activity, downloads, reader, regeneratePdf, downloadContext)
             LibraryPage.DELETE_BROWSING_DATA -> ClearBrowsingDataScreen(activity, clearData::clearData,
                 if (fromHistory) ({ show(LibraryPage.HISTORY) }) else null)
         }.also { it.show() }

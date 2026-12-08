@@ -4,6 +4,8 @@ package org.lemma.browser.shell.features
 import android.app.Activity
 import android.os.Handler
 import android.os.Looper
+import android.net.Uri
+import org.json.JSONObject
 import org.lemma.browser.core.BrowserPage
 import org.lemma.browser.core.ProfileManager
 import org.mozilla.geckoview.AllowOrDeny
@@ -17,10 +19,13 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import java.util.UUID
 
 /** Replays in the existing personal Gecko container, including its cookies and live blob URLs. */
 internal object BrowserDownloadRetry {
-    fun open(activity: Activity, prior: DownloadRecord, cancelled: () -> Boolean): DownloadResponse {
+    fun open(activity: Activity, prior: DownloadRecord, sourceSession: (String) -> GeckoSession?,
+        cancelled: () -> Boolean,
+    ): DownloadResponse {
         check(Looper.myLooper() != Looper.getMainLooper())
         val address = prior.retryAddress?.let(::retryDownloadAddress) ?: throw IOException("Download source unavailable")
         val ui = Handler(Looper.getMainLooper())
@@ -35,6 +40,8 @@ internal object BrowserDownloadRetry {
                 return
             }
             response.offer(result)
+            // Cancellation may win between the first check and offering the response.
+            if (abandoned.get()) response.poll()?.getOrNull()?.body?.let(::discardBody)
             if (result.isFailure) closePage()
         }
         ui.post {
@@ -43,6 +50,17 @@ internal object BrowserDownloadRetry {
                 return@post
             }
             try {
+                var inheriting = false
+                var issued = false
+                var committed = "about:blank"
+                var target = address
+                var script: String? = null
+                val blank = "about:blank?lemma-download=${UUID.randomUUID()}"
+                var retrySession: GeckoSession? = null
+                fun inherit(origin: GeckoSession) {
+                    inheriting = true
+                    checkNotNull(retrySession).load(GeckoSession.Loader().uri(blank).referrer(origin))
+                }
                 val retryPage = ProfileManager(activity).openPersonal(activity, "about:blank", object : BrowserPage.Events {
                     private var targetStarted = false
                     override fun onTitle(title: String) = Unit
@@ -51,8 +69,12 @@ internal object BrowserDownloadRetry {
                         if (retryDownloadAddress(location) != null) targetStarted = true
                     }
 
+                    override fun onLocation(location: String) { committed = location }
+
                     override fun onLoadRequest(request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny> =
-                        GeckoResult.fromValue(if (retryDownloadAddress(request.uri) != null) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
+                        GeckoResult.fromValue(if (request.uri == "about:blank" || request.uri == blank ||
+                            (issued && request.uri == script) || retryDownloadAddress(request.uri) != null)
+                            AllowOrDeny.ALLOW else AllowOrDeny.DENY)
 
                     override fun onExternalResponse(external: WebResponse): Boolean {
                         val body = external.body
@@ -74,17 +96,31 @@ internal object BrowserDownloadRetry {
                     }
 
                     override fun onPageStop(success: Boolean) {
-                        if (!success || !targetStarted) return
-                        // An inline login/error page is not a replacement download.
-                        ui.postDelayed({
-                            if (!delivered.get()) complete(Result.failure(IOException("The source did not return a download")))
-                        }, 500)
+                        if (!success || delivered.get() || issued) return
+                        if (inheriting && committed == blank) {
+                            // Only our clean inherited document runs code; the fetched resource never does.
+                            val body = "void (function(){const target=${JSONObject.quote(target)};" +
+                                "if(document.URL!==${JSONObject.quote(blank)}||self.origin!==new URL(target).origin)return;" +
+                                "const link=document.createElement('a');link.href=target;" +
+                                "link.download=${JSONObject.quote(prior.name)};document.body.appendChild(link);link.click();link.remove();})()"
+                            script = "javascript:" + Uri.encode(body)
+                            issued = true
+                            checkNotNull(retrySession).settings.allowJavascript = true
+                            checkNotNull(retrySession).loadUri(checkNotNull(script))
+                        } else if (!inheriting && targetStarted) {
+                            val resolved = retryDownloadAddress(committed)
+                            if (resolved == null) complete(Result.failure(IOException("Invalid download source")))
+                            else { target = resolved; inherit(checkNotNull(retrySession)) }
+                        }
                     }
                 })
                 page.set(retryPage)
                 val session = checkNotNull((retryPage.view as GeckoView).session)
+                retrySession = session
                 session.settings.allowJavascript = false
-                session.load(GeckoSession.Loader().uri(address).flags(GeckoSession.LOAD_FLAGS_BYPASS_CACHE))
+                val source = sourceSession(address)?.takeIf { it.isOpen }
+                if (source != null) inherit(source)
+                else session.load(GeckoSession.Loader().uri(address).flags(GeckoSession.LOAD_FLAGS_BYPASS_CACHE))
             } catch (error: Exception) {
                 complete(Result.failure(error))
             }
