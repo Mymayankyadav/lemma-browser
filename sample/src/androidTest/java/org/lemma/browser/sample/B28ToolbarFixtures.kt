@@ -189,7 +189,7 @@ object B28ToolbarFixtures {
     }
 
     @TargetApi(Build.VERSION_CODES.TIRAMISU)
-    @JvmStatic fun navigation(activity: MainActivity, instrumentation: Instrumentation) {
+    @JvmStatic fun navigation(activity: MainActivity, instrumentation: Instrumentation, openBook: Runnable) {
         val book = CATALOGUE + "book.html"
         val browser = instrumentation.onMain { shell(activity) }
         val root = activity.findViewById<FrameLayout>(android.R.id.content)
@@ -211,7 +211,7 @@ object B28ToolbarFixtures {
             await(instrumentation, "The fixture title is missing") {
                 activity.title.toString() == "Lemma browser fixture"
             }
-            clickAccessibleText(instrumentation, "Read the sample book record")
+            openBook.run()
             await(instrumentation, "The book did not load") { browser.selectedPersonalTab()?.address == book }
             await(instrumentation, "Back should be available after navigation") { activity.findViewById<View>(R.id.browser_back).isEnabled }
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
@@ -281,7 +281,12 @@ object B28ToolbarFixtures {
                 shell(activity).handleBack()
                 activity.findViewById<View>(R.id.browser_tabs).performClick()
                 val tray = activity.findViewById<View>(R.id.browser_tab_tray)
-                descendants(tray).filterIsInstance<TextView>().first { it.text.toString() == "Personal tab 1" }.performClick()
+                descendants(tray).first { it.contentDescription?.toString() == "Close Personal tab 1" }.performClick()
+                openNewTab(activity)
+                assertTrue(activity.findViewById<View>(R.id.omnibox_paste_and_go).performClick())
+            }
+            await(instrumentation, "Explicit Paste and go did not navigate") { shell(activity).selectedPersonalTab()?.address == book }
+            instrumentation.onMain {
                 shell(activity).openOmnibox()
             }
             await(instrumentation, "Sensitive content must stay available to explicit paste") {
@@ -293,12 +298,14 @@ object B28ToolbarFixtures {
                     descendants(rows).any { it.contentDescription?.contains(activity.getString(R.string.omnibox_clipboard_link)) == true })
                 activity.findViewById<View>(R.id.omnibox_scope_tabs).performClick()
                 val nativeTab = descendants(rows).first { it.isClickable && it.contentDescription?.toString() == "New tab" }
-                assertTrue(nativeTab.performClick())
-                assertTrue(activity.findViewById<View>(R.id.new_tab_search).isShown)
-                shell(activity).openOmnibox()
-                assertTrue(activity.findViewById<View>(R.id.omnibox_paste_and_go).performClick())
+                assertTrue(nativeTab.isShown)
+                // The preselected address was never edited. Enter still selects the first Tabs result.
+                activity.findViewById<EditText>(R.id.browser_address).onEditorAction(EditorInfo.IME_ACTION_GO)
             }
-            await(instrumentation, "Explicit Paste and go did not navigate") { shell(activity).selectedPersonalTab()?.address == book }
+            await(instrumentation, "Enter in Tabs did not switch to the title-only native home") {
+                activity.findViewById<View>(R.id.new_tab_search).isShown &&
+                    !activity.findViewById<View>(R.id.omnibox_overlay).isShown
+            }
         } finally {
             instrumentation.onMain {
                 if (previousClip != null) manager.setPrimaryClip(previousClip)

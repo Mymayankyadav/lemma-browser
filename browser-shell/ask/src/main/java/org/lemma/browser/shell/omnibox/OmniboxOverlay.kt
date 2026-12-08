@@ -431,7 +431,7 @@ internal class OmniboxOverlay(
         val complete = completion?.takeIf { it.text == field.text.toString() }
         val input = complete?.text?.take(complete.suffixStart) ?: field.text.toString()
         val query = omniboxQuery(input, chipScope)
-        submit(submitOmnibox(query, complete, if (untouched) emptyList() else sections, allowPrefixedAsk = !privateMode && hooks.onAsk != null))
+        submit(submitOmnibox(query, complete, sections, allowPrefixedAsk = !privateMode && hooks.onAsk != null))
     }
 
     private fun submit(submission: OmniboxSubmission) = when (submission) {

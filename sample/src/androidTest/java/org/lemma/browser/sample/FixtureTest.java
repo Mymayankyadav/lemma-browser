@@ -96,7 +96,8 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testB28HistoryAndSystemBack() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.navigation(activity, getInstrumentation()));
+        withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.navigation(
+                activity, getInstrumentation(), () -> clickTabControl("Read the sample book record")));
     }
 
     public void testB28SwipeSwitchScrollHideAndReload() throws Exception {
