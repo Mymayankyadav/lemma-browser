@@ -25,6 +25,8 @@ class ResearchPublicPolicyTest {
                     commands = run
                 }
                 override fun stop(runId: String) = Unit
+                override fun sourceAdded(runId: String, source: ResearchSourceRead) = Unit
+                override fun siteSkipped(runId: String, origin: String) = Unit
             },
             scheduler = object : ResearchScheduler {
                 override fun nowMillis() = 0L
@@ -32,6 +34,7 @@ class ResearchPublicPolicyTest {
                 override fun dispatch(action: () -> Unit) = action()
             },
             tabGroups = ResearchTabGroups { _, _, _ -> error("Background research has no visible group") },
+            sitePolicy = testResearchSites("https://news.fixture.invalid"),
         )
         controller.start(ResearchRequest(
             question = "🧭".repeat(1_000), subQuestions = listOf("🧭".repeat(300)),

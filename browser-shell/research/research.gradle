@@ -8,6 +8,12 @@ shell.plugins.withId('com.android.library') {
         rootProject.file('browser-shell/tabs/src/main/java'))
 }
 
+def core = project(':browser-core')
+core.plugins.withId('com.android.library') {
+    core.android.sourceSets.main.java.srcDir(rootProject.file('browser-shell/research/gecko/src/main/kotlin'))
+    core.android.sourceSets.debug.java.srcDir(rootProject.file('browser-shell/research/gecko/src/debug/kotlin'))
+}
+
 // pr-gate already invokes the sample JVM tests; include B38's library tests there.
 tasks.matching { it.name == 'testDebugUnitTest' }.configureEach {
     dependsOn ':browser-shell:testDebugUnitTest'

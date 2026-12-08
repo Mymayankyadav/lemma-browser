@@ -23,6 +23,8 @@ class ResearchWatchView(context: Context, private val controller: ResearchRunCon
     private var foreground = false
     private var bubble = false
     private var receiverRegistered = false
+    private var startHandoff: String? = null
+    private var startDismissed = false
     private val screenChanges = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             refreshWatchState()
@@ -39,20 +41,49 @@ class ResearchWatchView(context: Context, private val controller: ResearchRunCon
         refreshWatchState()
     }
 
+    /** A positive setup submission, consumed once after that dialog has been dismissed. */
+    fun armStartHandoff(runId: String) {
+        startHandoff = runId
+        startDismissed = false
+    }
+
+    fun completeStartHandoff() {
+        startDismissed = true
+        refreshWatchState()
+    }
+
+    fun cancelStartHandoff() {
+        startHandoff = null
+        startDismissed = false
+    }
+
     fun refreshWatchState() {
         val keyguard = context.getSystemService(KeyguardManager::class.java)
         val power = context.getSystemService(PowerManager::class.java)
         val locked = keyguard?.isKeyguardLocked != false || power?.isInteractive != true
-        controller.ownerWatchChanged(ResearchWatchState(
+        val state = ResearchWatchState(
             isWatching = mounted && isShown && hasWindowFocus(),
             isForeground = foreground && mounted,
             isLocked = locked,
             isBubble = bubble,
-        ))
+        )
+        controller.ownerWatchChanged(state)
+        if (!mounted || !isShown || !foreground || locked || bubble) cancelStartHandoff()
+        val submitted = startHandoff
+        if (submitted != null && startDismissed && state.isWatching) {
+            cancelStartHandoff()
+            val progress = controller.progress()
+            if (progress?.runId == submitted && progress.state == ResearchState.PAUSED &&
+                progress.pauseReason == ResearchPauseReason.NOT_WATCHING
+            ) controller.resume()
+        }
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) controller.ownerTouched()
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            cancelStartHandoff()
+            controller.ownerTouched()
+        }
         return super.dispatchTouchEvent(event)
     }
 

@@ -14,25 +14,30 @@ const browserRunnable = fixtureBrowser != null &&
 
 const source = path => readFile(new URL(path, repository), 'utf8');
 
-test('research can only enter the B20 audited document reader with the dedicated ai:public context', async () => {
+test('research authorizes reads before its audited no-cookie ai:public service', async () => {
   const [feature, lookup, client, service, manifest] = await Promise.all([
     source('browser-shell/research/src/main/java/org/lemma/browser/shell/research/ResearchFeature.kt'),
     source('lookups/src/main/kotlin/org/lemma/browser/lookups/GuardedPublicResearchLookup.kt'),
-    source('guard-extension/guard/src/main/kotlin/org/lemma/browser/guard/GuardedDocuments.kt'),
-    source('guard-extension/guard/src/main/kotlin/org/lemma/browser/guard/GuardedDocumentService.kt'),
-    source('browser-core/src/main/AndroidManifest.xml'),
+    source('browser-shell/research/gecko/src/main/kotlin/org/lemma/browser/guard/ResearchDocuments.kt'),
+    source('browser-shell/research/gecko/src/main/kotlin/org/lemma/browser/guard/ResearchDocumentService.kt'),
+    source('sample/src/main/AndroidManifest.xml'),
   ]);
-  assert.match(feature, /val documents = GuardedPublicResearchLookup\(activity, audit\)/);
+  assert.match(feature, /val documents = GuardedPublicResearchLookup\(activity, audit, access\)/);
   assert.match(feature, /val read = documents\.read\(url\)/);
   assert.match(feature, /if \(mapped\.isCancelled\) read\.cancel\(false\)/);
   assert.match(lookup, /fun read\(url: String\)/);
-  assert.match(lookup, /PublicResearchPolicy\.sourceUrl\(url\)/);
-  assert.match(lookup, /documents\.read\("ai:public", document,/);
+  assert.match(lookup, /access\.read\(document, documents::read\)/);
   assert.doesNotMatch(lookup, /\b(?:ProfileManager|BrowserPage|BrowserRuntime|BrowserProfile)\b/);
   assert.match(lookup, /if \(result\.isCancelled\) guarded\.cancel\(false\)/);
+  assert.match(client, /ResearchDocumentService::class\.java/);
   assert.match(client, /DocumentProtocol\.CANCEL/);
-  assert.match(manifest, /<service[^>]*GuardedDocumentService"[^>]*android:exported="false"[^>]*android:process=":lemma_recipe"/s);
-  assert.match(service, /\.contextId\(profile\)\.usePrivateMode\(true\)/);
+  assert.doesNotMatch(client, /putString\("profile"/);
+  assert.match(manifest, /<service[^>]*ResearchDocumentService"[^>]*android:exported="false"[^>]*android:process=":lemma_research"/s);
+  assert.match(service, /require\(data\.keySet\(\) == setOf\("document", "audit"\)\)/);
+  assert.match(service, /\.contextId\("ai:public"\)\.usePrivateMode\(true\)/);
+  assert.match(service, /\.contentBlocking\(researchContentBlockingSettings\(\)\)/);
+  assert.match(service, /\.setCookieBehavior\(ContentBlocking\.CookieBehavior\.ACCEPT_NONE\)/);
+  assert.match(service, /\.setCookieBehaviorPrivateMode\(ContentBlocking\.CookieBehavior\.ACCEPT_NONE\)/);
   assert.match(service, /if \(!active \|\| !audited\) return\s+cancel\(\)\s+client\.reply\(DocumentProtocol\.RESULT/);
 });
 

@@ -26,6 +26,8 @@ class ResearchRunController(
         val cached = linkedMapOf<String, ResearchSourceRead>()
         val queued = linkedMapOf<String, Load>()
         val skippedSites = mutableSetOf<String>()
+        val ownerSources = linkedSetOf<String>()
+        val deliveredOwnerSources = mutableSetOf<String>()
         var phase = ResearchPhase.PLANNING
         var state = ResearchState.RUNNING
         var pauseReason: ResearchPauseReason? = null
@@ -73,16 +75,8 @@ class ResearchRunController(
         scheduleTick(run)
         publish(run)
         if (!active(run)) return run.id
-        try {
-            run.startedTransport = true
-            transport.start(run.id, prepared, Commands(run))
-        } catch (_: RuntimeException) {
-            terminate(run, ResearchState.FAILED, notifyTransport = true)
-        }
-        if (active(run)) {
-            if (run.state == ResearchState.PAUSED) runCatching { transport.pause(run.id) }
-            prepared.seedUrl?.let { enqueue(run, it, null, allowPaused = true) }
-        }
+        prepared.seedUrl?.let { enqueue(run, it, null, allowPaused = true, ownerAdded = true) }
+        startTransport(run)
         return run.id
     }
 
@@ -114,7 +108,7 @@ class ResearchRunController(
     fun addSource(url: String, usedFor: String? = null): CompletableFuture<ResearchSourceRead?> {
         scheduler.requireCurrentThread()
         val run = current ?: return noSource()
-        return enqueue(run, url, usedFor, allowPaused = true)
+        return enqueue(run, url, usedFor, allowPaused = true, ownerAdded = true)
     }
 
     fun skipSite(url: String? = null): Boolean {
@@ -134,6 +128,8 @@ class ResearchRunController(
                 ResearchSourceRead(result.source.copy(status = ResearchSourceStatus.SKIPPED, usedFor = null), null)
             } else result
         }
+        run.ownerSources.removeAll { sourceOrigin(it) == origin }
+        if (run.startedTransport) runCatching { transport.siteSkipped(run.id, origin) }
         publish(run)
         pending?.reply?.complete(null)
         removed.forEach { it.reply.complete(null) }
@@ -152,8 +148,11 @@ class ResearchRunController(
         if (!inTime(run) || run.state != ResearchState.PAUSED || run.visible && watchPauseReason() != null) return false
         run.pauseReason = null
         run.state = ResearchState.RUNNING
-        if (run.startedTransport) runCatching { transport.resume(run.id) }
         publish(run)
+        if (!run.startedTransport) startTransport(run) else {
+            deliverOwnerSources(run)
+            if (running(run)) runCatching { transport.resume(run.id) }
+        }
         drain(run)
         return true
     }
@@ -207,6 +206,7 @@ class ResearchRunController(
             scheduler.requireCurrentThread()
             if (!running(run)) return false
             val canonical = sitePolicy.sourceUrl(url) ?: return false
+            if (!permitted(run, canonical)) return false
             val read = run.cached[canonical]?.takeIf { it.source.status == ResearchSourceStatus.READ } ?: return false
             run.cached[canonical] = read.copy(source = read.source.copy(usedFor = tidyLabel(usedFor, 120)))
             publish(run)
@@ -223,12 +223,19 @@ class ResearchRunController(
         override fun stop(): Boolean = terminate(run, ResearchState.STOPPED, notifyTransport = false)
     }
 
-    private fun enqueue(run: Run, raw: String, usedFor: String?, allowPaused: Boolean): CompletableFuture<ResearchSourceRead?> {
+    private fun enqueue(run: Run, raw: String, usedFor: String?, allowPaused: Boolean,
+        ownerAdded: Boolean = false): CompletableFuture<ResearchSourceRead?> {
         if (!inTime(run) || !allowPaused && !running(run)) return noSource()
         val url = sitePolicy.sourceUrl(raw) ?: return noSource()
         if (!permitted(run, url) || !canQueue(run, url)) return noSource()
+        if (ownerAdded && url !in run.deliveredOwnerSources) run.ownerSources.add(url)
         run.cached[url]?.let {
-            return CompletableFuture.completedFuture(if (run.state == ResearchState.PAUSED) it.copy(publicText = null) else it)
+            deliverOwnerSources(run)
+            return CompletableFuture.completedFuture(when {
+                !active(run) || !permitted(run, url) -> null
+                run.state == ResearchState.PAUSED -> it.copy(publicText = null)
+                else -> it
+            })
         }
         val job = run.pending?.takeIf { it.url == url } ?: run.queued.getOrPut(url) {
             Load(url, tidyLabel(usedFor, 120))
@@ -244,13 +251,49 @@ class ResearchRunController(
 
     private fun permitted(run: Run, url: String): Boolean {
         val origin = sourceOrigin(url)
-        return origin !in run.request.avoid && origin !in run.skippedSites
+        return origin !in run.request.avoid && origin !in run.skippedSites && sitePolicy.canRead(url)
+    }
+
+    private fun startTransport(run: Run) {
+        if (run.startedTransport || !running(run)) return
+        try {
+            run.startedTransport = true
+            transport.start(run.id, run.request, Commands(run))
+        } catch (_: RuntimeException) {
+            terminate(run, ResearchState.FAILED, notifyTransport = true)
+        }
+        deliverOwnerSources(run)
+        drain(run)
+    }
+
+    private fun deliverOwnerSources(run: Run) {
+        if (!run.startedTransport || !running(run)) return
+        for (url in run.ownerSources.toList()) {
+            if (!running(run)) return
+            if (!permitted(run, url)) {
+                run.ownerSources.remove(url)
+                continue
+            }
+            val read = run.cached[url] ?: continue
+            run.ownerSources.remove(url)
+            if (read.source.status == ResearchSourceStatus.SKIPPED || !run.deliveredOwnerSources.add(url)) continue
+            try { transport.sourceAdded(run.id, read) } catch (_: RuntimeException) {
+                terminate(run, ResearchState.FAILED, notifyTransport = true)
+                return
+            }
+        }
     }
 
     private fun drain(run: Run) {
-        if (!running(run) || run.pending != null || run.phase == ResearchPhase.WRITING) return
+        if (!running(run) || !run.startedTransport || run.pending != null || run.phase == ResearchPhase.WRITING) return
         val job = run.queued.values.firstOrNull() ?: return
         run.queued.remove(job.url)
+        if (!permitted(run, job.url)) {
+            run.ownerSources.remove(job.url)
+            job.reply.complete(null)
+            drain(run)
+            return
+        }
         run.pending = job
         run.lastSource = job.url
         run.pages += 1
@@ -281,14 +324,15 @@ class ResearchRunController(
 
     private fun accept(run: Run, job: Load, document: ResearchDocument?) {
         if (run.pending !== job || !running(run)) return
-        val result = if (document?.url == job.url) ResearchSourceScreen.inspect(job.url, document, job.usedFor)
+        val result = if (document?.url == job.url && permitted(run, job.url)) ResearchSourceScreen.inspect(job.url, document, job.usedFor)
             else skipped(job.url)
         run.pending = null
         run.cached[job.url] = result
         checkPageLimit(run)
         runCatching { job.tab?.show(result.source, result.publicText) }
         publish(run)
-        val currentRead = run.cached[job.url]?.takeIf { active(run) && run.state != ResearchState.PAUSED }
+        deliverOwnerSources(run)
+        val currentRead = run.cached[job.url]?.takeIf { running(run) && permitted(run, job.url) }
         job.reply.complete(currentRead)
         drain(run)
     }
@@ -309,6 +353,7 @@ class ResearchRunController(
     private fun cancelLoad(run: Run, load: Load) {
         run.pending = null
         run.cached[load.url] = skipped(load.url)
+        run.ownerSources.remove(load.url)
         checkPageLimit(run)
         load.request?.cancel(false)
         runCatching { load.tab?.close() }
@@ -341,6 +386,7 @@ class ResearchRunController(
         val citations = linkedSetOf<String>()
         for (url in citedUrls) {
             val canonical = sitePolicy.sourceUrl(url) ?: return false
+            if (!permitted(run, canonical)) return false
             if (run.cached[canonical]?.source?.status != ResearchSourceStatus.READ) return false
             citations.add(canonical)
         }
@@ -361,6 +407,7 @@ class ResearchRunController(
         val pending = run.pending
         val queued = run.queued.values.toList()
         run.queued.clear()
+        run.ownerSources.clear()
         if (pending != null) cancelLoad(run, pending)
         if (state != ResearchState.DONE) closeGroup(run)
         // Keep source metadata for the card and release read text as soon as the run ends.

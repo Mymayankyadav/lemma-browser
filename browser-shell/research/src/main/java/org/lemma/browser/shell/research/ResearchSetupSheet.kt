@@ -37,6 +37,7 @@ class ResearchSetupSheet(
     private val sites: ResearchSitePolicy = ResearchSitePolicy.DEFAULT,
     private val suggest: ResearchQuestionSuggester? = null,
     private val liveAvailable: () -> Boolean = { false },
+    private val afterStarted: () -> Unit = {},
     private val start: (ResearchRequest) -> Boolean,
 ) {
     private val style = ResearchUiStyle(activity)
@@ -377,6 +378,7 @@ class ResearchSetupSheet(
             }
             if (started) {
                 dialog.dismiss()
+                afterStarted()
             } else {
                 startButton.isEnabled = true
                 showError(R.string.research_start_unavailable)

@@ -10,6 +10,8 @@ interface ResearchContractHost {
     fun pause(runId: String)
     fun resume(runId: String)
     fun stop(runId: String)
+    fun sourceAdded(runId: String, source: ResearchSourceRead)
+    fun siteSkipped(runId: String, origin: String)
 }
 
 /** Deliver callbacks for this run on the browser controller thread that called [ResearchContractHost.start]. */
@@ -85,6 +87,11 @@ class ResearchContractAdapter(private val host: ResearchContractHost) : Research
     override fun resume(runId: String) = host.resume(runId)
 
     override fun stop(runId: String) = host.stop(runId)
+
+    override fun sourceAdded(runId: String, source: ResearchSourceRead) = host.sourceAdded(runId,
+        if (source.source.status == ResearchSourceStatus.READ) source else source.copy(publicText = null))
+
+    override fun siteSkipped(runId: String, origin: String) = host.siteSkipped(runId, origin)
 
     companion object {
         private val id = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")

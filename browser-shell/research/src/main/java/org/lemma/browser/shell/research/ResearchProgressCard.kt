@@ -20,11 +20,6 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import org.lemma.browser.shell.R
 
-interface ResearchReportHost {
-    fun openResearchReport(readerRef: String)
-    fun openResearchSources(question: String, citedUrls: List<String>)
-}
-
 /** A native card for either the browser or the Companion. The favicon resolver reads a local cache. */
 class ResearchProgressCard(
     context: Context,

@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <service android:name="org.lemma.browser.guard.ResearchCookieFixtureService"
+            android:exported="false" android:process=":lemma_research_cookie_fixture" />
+    </application>
+</manifest>

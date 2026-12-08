@@ -2,9 +2,12 @@
 package org.lemma.browser.sample
 
 import android.app.Instrumentation
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.os.SystemClock
 import android.view.MotionEvent
-import android.widget.LinearLayout
+import android.view.accessibility.AccessibilityNodeInfo
+import org.lemma.browser.guard.AuditDestination
+import org.lemma.browser.guard.NetworkAudit
 import org.lemma.browser.shell.research.*
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
@@ -17,43 +20,65 @@ internal object B38ResearchFixture {
         val loads = CopyOnWriteArrayList<CompletableFuture<ResearchDocument>>()
         val tabs = CopyOnWriteArrayList<FixtureTab>()
         val stops = CopyOnWriteArrayList<String>()
+        lateinit var feature: ResearchFeature
         lateinit var controller: ResearchRunController
         lateinit var view: ResearchWatchView
+        var starts = 0
         instrumentation.b38OnUi {
-            controller = ResearchRunController(
-                lookup = ResearchPageLookup { _ -> CompletableFuture<ResearchDocument>().also(loads::add) },
-                transport = object : ResearchRunTransport {
-                    override fun start(runId: String, request: ResearchRequest, run: ResearchRunCommands) = Unit
+            feature = checkNotNull(ResearchFeature.install(
+                activity, ResearchDistribution.CANARY, privateHost = false,
+                audit = AuditDestination("b38-device-fixture", NetworkAudit {}), access = b38FixtureAccess(activity),
+                fixtureLookup = ResearchPageLookup { _ -> CompletableFuture<ResearchDocument>().also(loads::add) },
+                ownerChat = object : ResearchContractHost {
+                    override fun start(mode: ResearchStart, seedUrl: String?, run: Map<String, Any>, updates: ResearchContractUpdates) {
+                        check(view.hasWindowFocus()) { "Started the chat before Watch regained focus" }
+                        starts++
+                        check(updates.setPhase(ResearchPhase.READING))
+                        updates.addSource("https://reference.fixture.invalid/touch")
+                    }
+                    override fun pause(runId: String) = Unit
+                    override fun resume(runId: String) = Unit
                     override fun stop(runId: String) { stops.add(runId) }
+                    override fun sourceAdded(runId: String, source: ResearchSourceRead) = Unit
+                    override fun siteSkipped(runId: String, origin: String) = Unit
                 },
-                scheduler = AndroidResearchScheduler(),
                 tabGroups = ResearchTabGroups { name, _, badge ->
                     check(name == "Research · Fixture research")
                     check(badge == "claude")
                     object : ResearchTabGroup {
                         override fun open(url: String): ResearchTab = FixtureTab().also(tabs::add)
+                        override fun openSource(url: String) = Unit
                         override fun close() { tabs.forEach(FixtureTab::close) }
                     }
-                },
-            )
-            view = ResearchWatchView(activity, controller)
-            view.addView(LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(ResearchProgressCard(activity, controller, object : ResearchReportHost {
-                    override fun openResearchReport(readerRef: String) = Unit
-                    override fun openResearchSources(question: String, citedUrls: List<String>) = Unit
-                }))
-            })
+                }, reportHost = ResearchReaderHost {},
+            ))
+            controller = feature.controller
+            view = feature.watchView
+            // Companion mounts a separate card observing the same production run.
+            feature.addBrowserContent(feature.companionProgress(activity))
             activity.setContentView(view)
             view.setForeground(true)
         }
         try {
             waitFor("research surface focus") { instrumentation.b38OnUi { view.hasWindowFocus() } }
             instrumentation.b38OnUi {
-                view.refreshWatchState()
-                controller.start(ResearchRequest("Fixture research", depth = ResearchDepth.QUICK))
-                check(controller.progress()?.state == ResearchState.RUNNING)
-                controller.addSource("https://research.fixture.invalid/touch")
+                check(feature.entryPoints.onOmniboxSubmit("/research Fixture research", ResearchPageContext(false)))
+            }
+            waitFor("setup owns focus") { instrumentation.b38OnUi { !view.hasWindowFocus() } }
+            check(instrumentation.b38OnUi { starts == 0 })
+            val accessibility = instrumentation.uiAutomation.serviceInfo
+            accessibility.flags = accessibility.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+            instrumentation.uiAutomation.serviceInfo = accessibility
+            waitFor("setup Start action") {
+                val root = instrumentation.uiAutomation.rootInActiveWindow
+                val button = root?.findAccessibilityNodeInfosByViewId("org.lemma.browser.sample:id/research_start_button")?.firstOrNull()
+                button?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            }
+            waitFor("positive dismissal starts watched research") {
+                instrumentation.b38OnUi { starts == 1 && controller.progress()?.state == ResearchState.RUNNING }
+            }
+            instrumentation.b38OnUi {
+                check(loads.size == 1)
                 val now = SystemClock.uptimeMillis()
                 val event = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 8f, 8f, 0)
                 try { view.dispatchTouchEvent(event) } finally { event.recycle() }
@@ -63,7 +88,7 @@ internal object B38ResearchFixture {
 
                 view.refreshWatchState()
                 check(controller.resume())
-                controller.addSource("https://research.fixture.invalid/bubble")
+                controller.addSource("https://reference.fixture.invalid/bubble")
                 view.setBubble(true)
                 check(controller.progress()?.state == ResearchState.PAUSED)
                 check(loads.last().isCancelled)
@@ -72,7 +97,7 @@ internal object B38ResearchFixture {
                 check(controller.progress()?.state == ResearchState.PAUSED)
                 check(controller.resume())
 
-                controller.addSource("https://research.fixture.invalid/leave")
+                controller.addSource("https://reference.fixture.invalid/leave")
                 view.setForeground(false)
                 check(controller.progress()?.state == ResearchState.PAUSED)
                 check(loads.last().isCancelled)
@@ -80,7 +105,7 @@ internal object B38ResearchFixture {
                 view.setForeground(true)
                 check(controller.progress()?.state == ResearchState.PAUSED)
                 check(controller.resume())
-                controller.addSource("https://research.fixture.invalid/lock")
+                controller.addSource("https://reference.fixture.invalid/lock")
             }
 
             // A real screen-off broadcast exercises lock observation in the native view.
@@ -100,7 +125,7 @@ internal object B38ResearchFixture {
                 view.setForeground(true)
                 view.refreshWatchState()
                 check(controller.resume())
-                controller.addSource("https://research.fixture.invalid/stop")
+                controller.addSource("https://reference.fixture.invalid/stop")
                 val before = SystemClock.elapsedRealtime()
                 controller.stop()
                 check(SystemClock.elapsedRealtime() - before < 2_000)
@@ -111,7 +136,7 @@ internal object B38ResearchFixture {
         } finally {
             instrumentation.uiAutomation.executeShellCommand("input keyevent 224").close()
             instrumentation.uiAutomation.executeShellCommand("wm dismiss-keyguard").close()
-            instrumentation.b38OnUi { controller.stop() }
+            instrumentation.b38OnUi { feature.close() }
         }
     }
 

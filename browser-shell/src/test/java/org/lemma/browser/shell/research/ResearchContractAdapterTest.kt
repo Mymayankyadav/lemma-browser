@@ -120,6 +120,8 @@ class ResearchContractAdapterTest {
         override fun pause(runId: String) { controls += "pause" to runId }
         override fun resume(runId: String) { controls += "resume" to runId }
         override fun stop(runId: String) { controls += "stop" to runId }
+        override fun sourceAdded(runId: String, source: ResearchSourceRead) = Unit
+        override fun siteSkipped(runId: String, origin: String) = Unit
     }
 
     private class RecordingRun : ResearchRunCommands {

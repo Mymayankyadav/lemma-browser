@@ -3,14 +3,17 @@ package org.lemma.browser.shell.research
 
 import org.lemma.browser.agent.classify.DriveClassifier
 import org.lemma.browser.lookups.PublicResearchPolicy
+import org.lemma.browser.lookups.PublicResearchAccess
 import java.net.URI
 import java.text.Normalizer
 import java.util.Locale
 
-class ResearchSitePolicy private constructor() {
-    fun siteOrigin(raw: String): String? = PublicResearchPolicy.siteOrigin(raw)
+class ResearchSitePolicy private constructor(private val access: PublicResearchAccess? = null) {
+    fun siteOrigin(raw: String): String? = if (access == null) PublicResearchPolicy.siteOrigin(raw) else access.siteOrigin(raw)
 
-    fun sourceUrl(raw: String): String? = PublicResearchPolicy.sourceUrl(raw)
+    fun sourceUrl(raw: String): String? = if (access == null) PublicResearchPolicy.sourceUrl(raw) else access.sourceUrl(raw)
+
+    fun canRead(raw: String): Boolean = access?.allows(raw) == true
 
     internal fun prepare(request: ResearchRequest): ResearchRequest {
         val question = request.question.trim()
@@ -27,7 +30,7 @@ class ResearchSitePolicy private constructor() {
             subQuestions = subQuestions,
             prefer = origins(request.prefer).filterNot(avoid::contains),
             avoid = avoid,
-            seedUrl = request.seedUrl?.let(::sourceUrl)?.takeUnless { sourceOrigin(it) in avoid },
+            seedUrl = request.seedUrl?.let(::sourceUrl)?.takeIf(::canRead)?.takeUnless { sourceOrigin(it) in avoid },
         )
     }
 
@@ -36,7 +39,9 @@ class ResearchSitePolicy private constructor() {
     private fun validQuestion(value: String) = value.none { it.isISOControl() && it !in "\r\n\t" }
 
     companion object {
+        /** Syntax-only setup policy. Without trusted host authorization every source read is denied. */
         val DEFAULT = ResearchSitePolicy()
+        fun authorized(access: PublicResearchAccess) = ResearchSitePolicy(access)
     }
 }
 

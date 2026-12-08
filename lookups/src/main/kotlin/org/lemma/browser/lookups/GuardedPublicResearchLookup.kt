@@ -2,10 +2,9 @@
 package org.lemma.browser.lookups
 
 import android.content.Context
-import org.json.JSONObject
 import org.lemma.browser.agent.classify.ReviewElement
 import org.lemma.browser.guard.AuditDestination
-import org.lemma.browser.guard.GuardedDocuments
+import org.lemma.browser.guard.ResearchDocuments
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 
@@ -18,18 +17,15 @@ data class PublicResearchDocument(
 )
 
 /**
- * The B20 reader opens one isolated session for one audited HTTPS GET and closes it before
+ * The research reader opens one cookie-disabled session for one audited HTTPS GET and closes it before
  * delivering the result. Research never receives a browser session or a caller-selected profile.
  */
-class GuardedPublicResearchLookup(context: Context, audit: AuditDestination) {
-    private val documents = GuardedDocuments(context, audit)
+class GuardedPublicResearchLookup(context: Context, audit: AuditDestination, private val access: PublicResearchAccess) {
+    private val documents = ResearchDocuments(context, audit)
 
     fun read(url: String): CompletableFuture<PublicResearchDocument> {
-        val document = requireNotNull(PublicResearchPolicy.sourceUrl(url)) { "Source URL is outside research policy" }
-        val guarded = documents.read("ai:public", document, JSONObject()
-            .put("publicReadability", true)
-            .put("research", true)
-            .put("timeoutMs", 6_000))
+        val document = requireNotNull(access.sourceUrl(url)) { "Source URL is outside research policy" }
+        val guarded = access.read(document, documents::read)
         val result = guarded.thenApply { raw ->
             val uri = URI.create(document)
             val review = raw.getJSONArray("review")

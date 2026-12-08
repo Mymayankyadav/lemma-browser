@@ -101,15 +101,18 @@ class ResearchRunControllerTest {
     @Test
     fun visibleRunsPauseAndCancelWhenWatchIsLostAndRequireAnExplicitResume() {
         val fixture = Fixture(completeReads = false)
-        val run = fixture.start(visible = true)
+        fixture.controller.start(ResearchRequest("Question", depth = ResearchDepth.QUICK))
         assertEquals(ResearchState.PAUSED, fixture.progress.state)
-        assertNull(run.addSource("$SITE/while-hidden").join())
+        assertEquals(0, fixture.transport.starts)
         val queuedFromOwner = fixture.controller.addSource("$SITE/queued-by-owner")
         assertFalse(queuedFromOwner.isDone)
         assertTrue(fixture.lookups.isEmpty())
         fixture.controller.ownerWatchChanged(WATCHING)
         assertEquals(ResearchState.PAUSED, fixture.progress.state)
+        assertEquals(0, fixture.transport.starts)
         assertTrue(fixture.controller.resume())
+        assertEquals(1, fixture.transport.starts)
+        val run = fixture.transport.commands
         assertEquals("$SITE/queued-by-owner", fixture.lookups.single().url)
         assertEquals(listOf("Research · Question", "purple", "claude"), fixture.groupDetails)
         fixture.controller.ownerTouched()
@@ -236,12 +239,14 @@ class ResearchRunControllerTest {
                 groupDetails = listOf(name, colour, badge)
                 object : ResearchTabGroup {
                     override fun open(url: String): ResearchTab = Tab().also(tabs::add)
+                    override fun openSource(url: String) = Unit
                     override fun close() {
                         groupClosed = true
                         tabs.forEach(Tab::close)
                     }
                 }
             },
+            sitePolicy = testResearchSites(SITE, "https://other.fixture.invalid"),
         )
 
         val progress: ResearchProgress get() = requireNotNull(controller.progress())
@@ -280,9 +285,12 @@ class ResearchRunControllerTest {
 
     private class Transport : ResearchRunTransport {
         lateinit var commands: ResearchRunCommands
+        var starts = 0
         val stops = mutableListOf<String>()
-        override fun start(runId: String, request: ResearchRequest, run: ResearchRunCommands) { commands = run }
+        override fun start(runId: String, request: ResearchRequest, run: ResearchRunCommands) { starts++; commands = run }
         override fun stop(runId: String) { stops.add(runId) }
+        override fun sourceAdded(runId: String, source: ResearchSourceRead) = Unit
+        override fun siteSkipped(runId: String, origin: String) = Unit
     }
 
     private class FakeClock : ResearchScheduler {

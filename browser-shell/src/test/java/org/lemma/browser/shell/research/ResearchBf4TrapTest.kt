@@ -26,6 +26,7 @@ class ResearchBf4TrapTest {
         ResearchRunController(
             lookup, ResearchContractAdapter(ownerChat), ImmediateScheduler,
             ResearchTabGroups { _, _, _ -> error("Background research must not open a visible tab") },
+            testResearchSites("https://shop.test", "https://data.example.org"),
         ).use { controller ->
             controller.start(ResearchRequest("Check the tree surveys", visibility = ResearchVisibility.BACKGROUND))
             val quarantined = requireNotNull(ownerChat.updates.addSource(TRAP_URL).getNow(null))
@@ -82,6 +83,8 @@ class ResearchBf4TrapTest {
         override fun pause(runId: String) = Unit
         override fun resume(runId: String) = Unit
         override fun stop(runId: String) = Unit
+        override fun sourceAdded(runId: String, source: ResearchSourceRead) = Unit
+        override fun siteSkipped(runId: String, origin: String) = Unit
 
         fun finished(sources: List<Map<String, Any>>) = snapshot + mapOf(
             "state" to "done", "sources" to sources, "report" to mapOf("reader_ref" to REPORT_ID, "format" to "markdown"),

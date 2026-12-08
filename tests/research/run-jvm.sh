@@ -32,9 +32,9 @@ test_classpath=${test_classpath%:}
 
 research=browser-shell/research/src/main/java/org/lemma/browser/shell/research
 fixture_root=browser-shell/src/test/java/org/lemma/browser/shell/research
-test_sources=("$fixture_root"/*Test.kt)
+test_sources=("$fixture_root"/*.kt)
 test_classes=()
-for source in "${test_sources[@]}"; do
+for source in "$fixture_root"/*Test.kt; do
     class=${source##*/}
     test_classes+=("org.lemma.browser.shell.research.${class%.kt}")
 done
@@ -60,7 +60,8 @@ B38_RESOURCES
     agent/approval/*.kt agent/classify/DriveClassifier.kt \
     secure-fill/src/main/kotlin/{SecureFill,SecureFillRun}.kt \
     lookups/src/main/kotlin/org/lemma/browser/lookups/PublicResearchPolicy.kt \
-    "$research"/{ResearchContractAdapter,ResearchEntryPoints,ResearchModels,ResearchRunController,ResearchSafety,ResearchSetupDraft}.kt \
+    lookups/src/main/kotlin/org/lemma/browser/lookups/PublicResearchAccess.kt \
+    "$research"/{ResearchContractAdapter,ResearchEntryPoints,ResearchModels,ResearchRunController,ResearchSafety,ResearchSetupDraft,ResearchReportNavigation}.kt \
     "$work_dir/R.kt" "${test_sources[@]}"
 
 "$b38_java" -Djava.awt.headless=true \

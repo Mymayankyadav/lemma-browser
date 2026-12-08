@@ -91,12 +91,22 @@ fun interface ResearchTabGroups {
 interface ResearchTabGroup : AutoCloseable {
     /** Show the pending public source. The controller owns the only network load. */
     fun open(url: String): ResearchTab
+    /** Owner-requested navigation to a cited URL, independent of the run's cached read projection. */
+    fun openSource(url: String)
     override fun close()
 }
 
 interface ResearchTab : AutoCloseable {
     fun show(source: ResearchSource, publicText: String?)
     override fun close()
+}
+
+fun interface ResearchReaderHost {
+    fun openResearchReport(readerRef: String)
+}
+
+interface ResearchReportHost : ResearchReaderHost {
+    fun openResearchSources(question: String, citedUrls: List<String>)
 }
 
 /** Commands bound to a single run. Call on the controller's dispatch thread. */
@@ -116,4 +126,7 @@ interface ResearchRunTransport {
     fun stop(runId: String)
     fun pause(runId: String) = Unit
     fun resume(runId: String) = Unit
+    /** Owner-added, screened source for the attached Claude session. Never called while paused. */
+    fun sourceAdded(runId: String, source: ResearchSourceRead)
+    fun siteSkipped(runId: String, origin: String)
 }

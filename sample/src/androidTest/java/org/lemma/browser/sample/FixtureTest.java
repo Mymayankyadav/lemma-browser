@@ -87,6 +87,20 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B38ResearchFixture.run(getActivity(), getInstrumentation());
     }
 
+    public void testB38ResearchRejectsResponseCookiesAndPersonalProfileCookies() throws Exception {
+        MainActivity activity = getActivity();
+        ProfileManager profiles = new ProfileManager(activity, () -> true);
+        PageOpener<BrowserPage> personal = (url, onTitle) -> show(activity, profiles.openPersonal(activity, url, onTitle));
+        AutoCloseable seed = openAndExpect(personal, "seed-personal", "seeded-personal");
+        try {
+            assertTrue("Research accepted a response cookie or inherited the personal jar",
+                    org.lemma.browser.guard.ResearchCookieFixture.check(activity).get(75, TimeUnit.SECONDS));
+            verifyCookie(personal, "personal");
+        } finally {
+            closeOnMain(seed);
+        }
+    }
+
     public void testB1PassiveLifecycleFixture() {
         B1LifecycleFixture.run(getActivity(), getInstrumentation());
     }
