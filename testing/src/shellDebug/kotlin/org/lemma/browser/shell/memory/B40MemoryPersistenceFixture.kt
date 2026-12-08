@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.memory
+
+import android.content.Context
+import android.util.AtomicFile
+import java.io.File
+
+/** Round-trips the actual additive JSON fields in a fresh, synthetic cache file. */
+object B40MemoryPersistenceFixture {
+    fun verify(context: Context) {
+        val snapshot = File.createTempFile("b40-memory-fixture-", ".json", context.cacheDir)
+        try {
+            val generated = BrowsingMemory("fixture-edited", MemoryCategory.HOBBIES, "Generated fixture suggestion")
+            val edited = generated.copy(text = "The owner's fixture edit")
+            val storage = MemoryInboxFile(snapshot)
+            storage.write(MemoryInboxState(categories = setOf(MemoryCategory.HOBBIES), pending = listOf(generated)))
+            val inbox = MemoryInbox(storage)
+            val keep = checkNotNull(inbox.keepForUndo(generated.id, edited.text))
+            check(inbox.undo(keep))
+            val reopened = MemoryInbox(MemoryInboxFile(snapshot))
+            reopened.propose(listOf(generated))
+            check(reopened.state().pending == listOf(edited))
+            checkNotNull(reopened.keepForUndo(edited.id, edited.text))
+            val recovered = MemoryInbox(MemoryInboxFile(snapshot))
+            recovered.propose(listOf(generated))
+            check(recovered.state().pending == listOf(edited))
+            check(recovered.state().kept.isEmpty() && recovered.state().uncommittedKeeps.isEmpty())
+        } finally {
+            AtomicFile(snapshot).delete()
+        }
+    }
+}

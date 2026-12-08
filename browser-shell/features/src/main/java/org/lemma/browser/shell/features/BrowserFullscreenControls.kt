@@ -85,11 +85,20 @@ internal class BrowserFullscreenControls(
         check(mediaLayout == null && media.parent === viewport)
         val previous = media.layoutParams as LayoutParams
         mediaLayout = media to previous
-        media.layoutParams = LayoutParams(previous).apply {
-            topMargin += dp(64)
-            bottomMargin += dp(64)
-        }
+        setPictureInPicture(false)
         viewport.addView(this, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    fun setPictureInPicture(active: Boolean) {
+        mediaLayout?.let { (media, previous) ->
+            media.layoutParams = LayoutParams(previous).apply {
+                if (!active) {
+                    topMargin += dp(64)
+                    bottomMargin += dp(64)
+                }
+            }
+        }
+        visibility = if (active) GONE else VISIBLE
     }
 
     fun detach() {

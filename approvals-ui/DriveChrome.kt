@@ -103,6 +103,7 @@ class DriveChrome(
     private var paymentPayee: Pair<String, String>? = null
     private var paymentCheckoutVisible = false
     private var paymentAppOpened = false
+    private val paymentReturn = PaymentReturnState()
     private var retryPayment: () -> Unit = {}
     private class Receipt(val confirmation: DriveOrderConfirmation, val openOrder: () -> Unit)
     private var orderReceipt: Receipt? = null
@@ -291,6 +292,21 @@ class DriveChrome(
         return true
     }
 
+    internal fun onPaymentWindowLeft(eligible: Boolean = true) {
+        paymentReturn.left(eligible && usesV8Surfaces && paymentCheckoutVisible && paymentPrompt?.canRetry == false)
+    }
+
+    internal fun onPaymentWindowReturned(): Boolean {
+        val available = usesV8Surfaces && paymentCheckoutVisible && paymentPrompt?.canRetry == false
+        if (!paymentReturn.returned(available)) return false
+        // Returning offers an owner acknowledgement; it is not evidence that any payment succeeded.
+        paymentAppOpened = true
+        render()
+        return true
+    }
+
+    internal fun resetPaymentWindow() = paymentReturn.reset()
+
     /** Present a trusted merchant confirmation while the owner has control of the browser. */
     fun setOrderConfirmation(confirmation: DriveOrderConfirmation?, openOrder: () -> Unit = {}) {
         orderReceipt = confirmation?.let { Receipt(it.copy(items = it.items.toList()), openOrder) }
@@ -318,9 +334,13 @@ class DriveChrome(
         if (payment == null || payment.site != paymentPrompt?.site) {
             paymentCheckoutVisible = false
             paymentAppOpened = false
+            paymentReturn.reset()
             if (paymentPrompt != null) paymentPayee = null
         }
-        if (payment?.canRetry == true) paymentAppOpened = false
+        if (payment?.canRetry == true) {
+            paymentAppOpened = false
+            paymentReturn.reset()
+        }
         this.paymentPrompt = payment
         this.retryPayment = retry
         this.client = client
@@ -394,6 +414,7 @@ class DriveChrome(
     }
 
     override fun onDetachedFromWindow() {
+        paymentReturn.reset()
         val retired = passkey
         passkey = null
         ticker?.close()
@@ -430,7 +451,10 @@ class DriveChrome(
         if (visible) {
             val payment = paymentPrompt
             if (payment != null) {
-                if (usesV8Surfaces) showV8Band() else showPaymentBand(payment)
+                if (usesV8Surfaces) {
+                    showV8Band()
+                    if (paymentCheckoutVisible && payment.canRetry) showPaymentRetry()
+                } else showPaymentBand(payment)
             } else {
                 when (state.mode) {
                     DriveMode.DRIVING -> highlight.set(palette.trustAi, null, palette.trustYours)
@@ -503,8 +527,6 @@ class DriveChrome(
     private fun buildV8Band(presentation: DriveBandPresentation): V8DriveBand {
         val payment = paymentPrompt
         val action = when {
-            payment != null && paymentCheckoutVisible && payment.canRetry ->
-                button("Continue checkout", "Continue checkout", press = retryPayment)
             payment != null && paymentCheckoutVisible ->
                 button(if (paymentAppOpened) "Done, I paid" else "Give back",
                     "Give back to $client after your payment handover", primary = true, press = giveBack)
@@ -522,6 +544,8 @@ class DriveChrome(
             if (rev == version && paymentPrompt === payment) revealPaymentCheckout()
         }, {
             if (rev == version && paymentPrompt === payment) retryPayment()
+        }, {
+            if (rev == version && paymentPrompt === payment) giveBack()
         })
         val header = approvalHeader("UPI payment") { if (rev == version && paymentPrompt === payment) stop() }
         modal(body, "UPI payment", header, surfaceId = R.id.b40_payment_sheet)
@@ -531,6 +555,15 @@ class DriveChrome(
         // The B24 boundary launches the chooser from a physical tap on the site's own UPI option.
         paymentCheckoutVisible = true
         render()
+    }
+
+    private fun showPaymentRetry() {
+        handOffOverlay.visibility = VISIBLE
+        companionStrip.visibility = if (companionStripHost == null) VISIBLE else GONE
+        handOff.setPadding(dp(16), dp(10), dp(16), dp(12))
+        handOff.background = round(palette.surfaceRaised, LemmaTokens.Shape.radius3, palette.borderSubtle)
+        handOff.addView(label("Checkout is paused. Continue when you're ready.", LemmaTokens.Type.supporting, palette.textSecondary))
+        handOff.addView(button("Continue checkout", "Continue checkout", press = retryPayment))
     }
 
     private fun observeActivity() {

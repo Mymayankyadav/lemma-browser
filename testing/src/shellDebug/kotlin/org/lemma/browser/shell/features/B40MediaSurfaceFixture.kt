@@ -52,6 +52,16 @@ object B40MediaSurfaceFixture {
         check(controls.rotate.isSelected && controls.rotate.contentDescription.toString() == "Unlock rotation")
         controls.setRotationLocked(false)
         check(!controls.rotate.isSelected && controls.rotate.contentDescription.toString() == "Lock rotation")
+        controls.setPictureInPicture(true)
+        viewport.measure(View.MeasureSpec.makeMeasureSpec(220, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(128, View.MeasureSpec.EXACTLY))
+        viewport.layout(0, 0, 220, 128)
+        check(controls.visibility == View.GONE && media.height == 128 && media.top == 0)
+        controls.setPictureInPicture(false)
+        viewport.measure(View.MeasureSpec.makeMeasureSpec(390, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(844, View.MeasureSpec.EXACTLY))
+        viewport.layout(0, 0, 390, 844)
+        check(media.top == 64 && media.bottom == 780 && controls.visibility == View.VISIBLE)
         controls.detach()
         check(media.layoutParams === originalLayout && viewport.childCount == 1)
     }

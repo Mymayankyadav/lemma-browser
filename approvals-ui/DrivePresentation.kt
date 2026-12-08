@@ -59,6 +59,18 @@ internal class YourTurnTimeout {
     }
 }
 
+/** One presentation-only leave/return cycle for the current owner checkout. */
+internal class PaymentReturnState {
+    private var departed = false
+    fun reset() { departed = false }
+    fun left(checkoutVisible: Boolean) { departed = checkoutVisible }
+    fun returned(checkoutVisible: Boolean): Boolean {
+        val resumed = departed && checkoutVisible
+        departed = false
+        return resumed
+    }
+}
+
 /** A display of the runtime's own deadline, rounded up until its last millisecond. */
 internal class ApprovalCountdown(remainingMillis: Long) {
     val seconds = if (remainingMillis <= 0) 0 else 1 + (remainingMillis - 1) / 1_000

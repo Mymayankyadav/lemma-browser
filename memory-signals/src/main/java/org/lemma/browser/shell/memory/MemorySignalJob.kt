@@ -92,8 +92,9 @@ internal object BrowserMemoryRuntime {
     }
 }
 
-private class MemoryInboxFile(context: Context) : MemoryStateFile {
-    private val file = AtomicFile(File(context.noBackupFilesDir, "lemma-browsing-memories.v1.json"))
+internal class MemoryInboxFile(snapshot: File) : MemoryStateFile {
+    constructor(context: Context) : this(File(context.noBackupFilesDir, "lemma-browsing-memories.v1.json"))
+    private val file = AtomicFile(snapshot)
 
     override fun read(): MemoryInboxState {
         val snapshot = try { JSONObject(String(file.readFully(), Charsets.UTF_8)) }
@@ -104,6 +105,7 @@ private class MemoryInboxFile(context: Context) : MemoryStateFile {
             kept = snapshot.getJSONArray("kept").map { getJSONObject(it).memory() },
             dismissed = snapshot.getJSONArray("dismissed").map { getString(it) }.toSet(),
             uncommittedKeeps = snapshot.optJSONArray("uncommittedKeeps")?.map { getJSONObject(it).memory() }.orEmpty(),
+            editedDrafts = snapshot.optJSONArray("editedDrafts")?.map { getString(it) }.orEmpty().toSet(),
         )
     }
 
@@ -114,6 +116,7 @@ private class MemoryInboxFile(context: Context) : MemoryStateFile {
             .put("kept", JSONArray(state.kept.map(::json)))
             .put("dismissed", JSONArray(state.dismissed.toList()))
             .put("uncommittedKeeps", JSONArray(state.uncommittedKeeps.map(::json)))
+            .put("editedDrafts", JSONArray(state.editedDrafts.toList()))
         val output = file.startWrite()
         try {
             output.write(snapshot.toString().toByteArray(Charsets.UTF_8))

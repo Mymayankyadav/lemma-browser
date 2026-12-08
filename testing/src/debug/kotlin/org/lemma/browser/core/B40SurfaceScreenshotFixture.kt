@@ -124,10 +124,24 @@ object B40SurfaceScreenshotFixture {
         check(chrome.landmark<View>(R.id.b40_drive_band).visibleButton("Give back").performClick())
         check(handbacks == 1)
         check(!chrome.onPaymentAppOpened("unrelated.fixture.invalid"))
-        check(chrome.onPaymentAppOpened(MERCHANT))
+        check(!chrome.onPaymentWindowReturned())
+        chrome.onPaymentWindowLeft()
+        check(chrome.onPaymentWindowReturned())
         check(chrome.landmark<View>(R.id.b40_drive_band).visibleButton("Done, I paid").isEnabled)
         verifyCompanionAndReceipt(chrome, phone, page, siteChip)
         verifyOrdinarySiteApproval(chrome, clock)
+        var retries = 0
+        chrome.update(DriveState(DriveMode.YOUR_TURN), "Claude", TASK, DEADLINE,
+            PaymentPrompt(MERCHANT, AMOUNT, canRetry = true)) { retries++ }
+        check(chrome.landmark<View>(R.id.b40_payment_sheet).visibleButton("Give back").performClick())
+        check(handbacks == 2)
+        check(chrome.dismissSheet())
+        check(chrome.landmark<View>(R.id.b40_drive_band).visibleButton("Give back").performClick())
+        check(handbacks == 3)
+        check(chrome.visibleButton("Continue checkout").performClick() && retries == 1)
+        chrome.onPaymentWindowLeft()
+        check(!chrome.onPaymentWindowReturned())
+        chrome.update(DriveState(DriveMode.STOPPED), "Claude", TASK, DEADLINE)
     }
 
     private fun verifyBand(chrome: DriveChrome, actual: Bitmap, golden: Bitmap, siteChip: View, page: View) {

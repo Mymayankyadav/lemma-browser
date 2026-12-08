@@ -7,6 +7,7 @@ internal data class MemoryInboxState(
     val kept: List<BrowsingMemory> = emptyList(),
     val dismissed: Set<String> = emptySet(),
     val uncommittedKeeps: List<BrowsingMemory> = emptyList(),
+    val editedDrafts: Set<String> = emptySet(),
 )
 
 internal interface MemoryStateFile {
@@ -38,11 +39,13 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
         // than silently claiming delivery or replaying it to a different host/account.
         val interrupted = before.uncommittedKeeps
         val ids = interrupted.map(BrowsingMemory::id).toSet()
+        val restored = interrupted.filter { it.category in before.categories }
         val after = before.copy(
-            pending = (interrupted.filter { it.category in before.categories } + before.pending)
+            pending = (restored + before.pending)
                 .distinctBy(BrowsingMemory::id),
             kept = before.kept.filterNot { it.id in ids },
             uncommittedKeeps = emptyList(),
+            editedDrafts = before.editedDrafts + restored.map(BrowsingMemory::id),
         )
         stateFile.write(after)
         recovered = true
@@ -51,19 +54,26 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
 
     fun choose(categories: Set<MemoryCategory>) {
         val before = state()
-        stateFile.write(before.copy(categories = categories, pending = before.pending.filter { it.category in categories }))
+        val pending = before.pending.filter { it.category in categories }
+        stateFile.write(before.copy(categories = categories, pending = pending,
+            editedDrafts = before.editedDrafts.intersect(pending.map(BrowsingMemory::id).toSet())))
     }
 
     override fun propose(memories: List<BrowsingMemory>) {
         val before = state()
         val resolved = before.dismissed + before.kept.map(BrowsingMemory::id)
+        val edited = before.pending.filter { it.id in before.editedDrafts }.associateBy(BrowsingMemory::id)
         val incoming = memories.filter { it.category in before.categories && it.id !in resolved }
+            .map { edited[it.id] ?: it }
         val existing = before.pending.map(BrowsingMemory::id).toSet()
         val room = (PENDING_LIMIT - before.pending.size).coerceAtLeast(0)
         val pending = if (undoable.values.any { it is MemoryChange.Kept || it is MemoryChange.Rejected }) {
             incoming.filterNot { it.id in existing }.distinctBy(BrowsingMemory::id).take(room) + before.pending
         } else {
-            (incoming + before.pending).distinctBy(BrowsingMemory::id).take(PENDING_LIMIT)
+            val merged = (incoming + before.pending).distinctBy(BrowsingMemory::id)
+            val generated = merged.filterNot { it.id in edited }
+                .take((PENDING_LIMIT - edited.size).coerceAtLeast(0)).map(BrowsingMemory::id).toSet()
+            merged.filter { it.id in edited || it.id in generated }
         }
         if (pending != before.pending) stateFile.write(before.copy(pending = pending))
     }
@@ -115,7 +125,8 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
         val before = state()
         val after = when (change) {
             is MemoryChange.Kept -> before.copy(pending = restoreDraft(before, change.copy(memory = change.saved)), kept = before.kept.filterNot { it.id == id },
-                uncommittedKeeps = before.uncommittedKeeps.filterNot { it.id == id })
+                uncommittedKeeps = before.uncommittedKeeps.filterNot { it.id == id },
+                editedDrafts = if (change.saved.category in before.categories) before.editedDrafts + id else before.editedDrafts - id)
             is MemoryChange.Rejected -> before.copy(pending = restoreDraft(before, change), dismissed = before.dismissed - id)
             is MemoryChange.Removed -> before.copy(kept = restore(before.kept, change), dismissed = before.dismissed - id)
         }
@@ -136,6 +147,10 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
             val before = state()
             stateFile.write(before.copy(uncommittedKeeps = before.uncommittedKeeps.filterNot { it.id == id }))
         }
+        if (change is MemoryChange.Rejected) {
+            val before = state()
+            if (id in before.editedDrafts) stateFile.write(before.copy(editedDrafts = before.editedDrafts - id))
+        }
         undoable.remove(id)
         return true
     }
@@ -150,6 +165,7 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
 
     private fun saveKeep(before: MemoryInboxState, change: MemoryChange.Kept, undoable: Boolean) {
         stateFile.write(before.copy(pending = before.pending.filterNot { it.id == change.memory.id }, kept = before.kept + change.saved,
+            editedDrafts = before.editedDrafts - change.memory.id,
             uncommittedKeeps = before.uncommittedKeeps.filterNot { it.id == change.memory.id } +
                 if (undoable) listOf(change.saved) else emptyList()))
     }

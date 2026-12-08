@@ -15,6 +15,7 @@ object B40MemoryUndoCheck {
         interruptedKeepReturnsEditedDraftAfterRestart()
         undoPreservesSuggestionsAddedWhileSnackbarIsVisible()
         ordinaryWeeklyRefreshKeepsTheExistingCapacityPolicy()
+        ownerEditsSurviveRegenerationAndCapacityPressure()
     }
 
     private fun keepUndoRestoresDraftAndPreventsUpload() {
@@ -125,6 +126,24 @@ object B40MemoryUndoCheck {
         inbox.propose(originals)
         inbox.propose(listOf(additional))
         check(inbox.state().pending == listOf(additional) + originals.take(47))
+    }
+
+    private fun ownerEditsSurviveRegenerationAndCapacityPressure() {
+        for (interrupted in listOf(false, true)) {
+            val file = InMemoryFile()
+            var inbox = inbox(file)
+            val ownerText = "The owner's edited orchid preference"
+            val keep = checkNotNull(inbox.keepForUndo(first.id, ownerText))
+            if (interrupted) inbox = MemoryInbox(file) else check(inbox.undo(keep))
+            inbox.propose(listOf(first, second))
+            check(inbox.state().pending.single { it.id == first.id }.text == ownerText)
+            inbox = MemoryInbox(file)
+            inbox.propose((0 until 48).map { additional.copy(id = "new-week-$it") } + first)
+            check(inbox.state().pending.single { it.id == first.id }.text == ownerText)
+            check(inbox.state().pending.size == 48)
+            inbox.reject(first.id)
+            check(first.id !in inbox.state().editedDrafts)
+        }
     }
 
     private fun inbox(file: InMemoryFile = InMemoryFile()) = MemoryInbox(file).apply {

@@ -29,6 +29,7 @@ object B40DrivePresentationCheck {
         countdownUsesTheExistingApprovalDeadline()
         activityUsesTheRecordedStepList()
         confirmationUsesMerchantDetails()
+        paymentReturnBelongsToTheVisibleCheckout()
         println("B40 Drive presentation checks passed")
     }
 
@@ -46,6 +47,22 @@ object B40DrivePresentationCheck {
         check(roles(LemmaTokens.v8Palette(BrowserSurfaceTheme.SYSTEM, true)) == graphite)
         check(roles(LemmaTokens.v8Palette(BrowserSurfaceTheme.DAY, true)) == paper)
         check(roles(LemmaTokens.v8Palette(BrowserSurfaceTheme.NIGHT, false)) == graphite)
+    }
+
+    private fun paymentReturnBelongsToTheVisibleCheckout() {
+        val state = PaymentReturnState()
+        check(!state.returned(true))
+        state.left(false)
+        check(!state.returned(true))
+        state.left(true)
+        check(state.returned(true))
+        check(!state.returned(true))
+        state.left(true)
+        state.reset()
+        check(!state.returned(true))
+        state.left(true)
+        check(!state.returned(false))
+        check(!state.returned(true))
     }
 
     private fun bandFollowsRuntimeModes() {

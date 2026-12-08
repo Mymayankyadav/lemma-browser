@@ -6,9 +6,13 @@ import android.graphics.BitmapFactory
 import android.test.InstrumentationTestCase
 import org.lemma.browser.core.B40SurfaceScreenshotFixture
 import org.lemma.browser.shell.features.B40MediaSurfaceFixture
+import org.lemma.browser.shell.memory.B40MemoryPersistenceFixture
 
 @Suppress("DEPRECATION")
 class B40SurfaceScreenshotTest : InstrumentationTestCase() {
+    fun testEditedMemoryDraftsSurviveDiskReloadAndWeeklyRefresh() =
+        B40MemoryPersistenceFixture.verify(instrumentation.targetContext)
+
     fun testWarmPaperProductionSurfacesMatchGoldens() = checkTheme("day", false)
 
     fun testWarmGraphiteProductionSurfacesMatchGoldens() = checkTheme("night", true)

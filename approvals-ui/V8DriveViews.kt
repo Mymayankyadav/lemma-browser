@@ -121,6 +121,7 @@ internal fun DriveChrome.createPaymentSheet(
     payee: String?,
     openCheckout: () -> Unit,
     retry: () -> Unit,
+    giveBack: () -> Unit,
 ): LinearLayout = sheetBody().apply {
     addView(chip("Owner action", palette.statusWarning, palette.statusWarningSubtle))
     addView(sheetHeadline(payment.amount?.let { "Pay $it" } ?: "Pay in your UPI app"))
@@ -139,6 +140,8 @@ internal fun DriveChrome.createPaymentSheet(
         id = R.id.b40_open_upi
         isEnabled = !payment.canRetry
     }, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(12) })
+    addView(button("Give back", "Give back to Claude after your payment handover", press = giveBack),
+        LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(8) })
 }
 
 internal fun DriveChrome.createOrderConfirmation(

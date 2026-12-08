@@ -65,11 +65,11 @@ internal class BrowserFullscreen(private val activity: Activity, private val pri
 
     fun enterPictureInPicture() {
         if (!supportsPictureInPicture || activity.isInPictureInPictureMode) return
-        controls?.visibility = View.GONE
+        controls?.setPictureInPicture(true)
         val entered = try {
             if (BrowserSurfaceOptions.from(activity).enabled) {
                 BrowserPictureInPicture(activity, renderedPage(), windowFlags != null) {
-                    controls?.visibility = View.VISIBLE
+                    controls?.setPictureInPicture(false)
                 }.enter()
             } else {
                 activity.enterPictureInPictureMode(PictureInPictureParams.Builder().build())
@@ -80,7 +80,7 @@ internal class BrowserFullscreen(private val activity: Activity, private val pri
             false
         }
         if (!entered) {
-            controls?.visibility = View.VISIBLE
+            controls?.setPictureInPicture(false)
             Toast.makeText(activity, R.string.browser_pip_unavailable, Toast.LENGTH_SHORT).show()
         }
     }
