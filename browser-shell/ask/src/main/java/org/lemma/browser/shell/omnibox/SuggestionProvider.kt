@@ -26,7 +26,7 @@ data class Suggestion(
 
 sealed interface SuggestionAction {
     data class Navigate(val address: String) : SuggestionAction
-    data class SwitchTab(val tabId: String, val address: String) : SuggestionAction
+    data class SwitchTab(val tabId: String, val address: String?) : SuggestionAction
     data class Search(val query: String) : SuggestionAction
     data class Ask(val question: String) : SuggestionAction
     data object SearchImage : SuggestionAction
@@ -35,7 +35,7 @@ sealed interface SuggestionAction {
     data class Host(val open: () -> Unit) : SuggestionAction
 }
 
-data class OmniboxTab(val id: String, val address: String, val title: String = "", val privateMode: Boolean = false)
+data class OmniboxTab(val id: String, val address: String?, val title: String = "", val privateMode: Boolean = false)
 
 data class OmniboxHostHooks(
     val onVoiceSearch: (() -> Unit)? = null,

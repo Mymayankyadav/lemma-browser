@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
+import android.annotation.TargetApi
 import android.app.Instrumentation
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.res.Configuration
+import android.graphics.Rect
 import android.os.Build
+import android.os.PersistableBundle
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -14,7 +20,10 @@ import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import androidx.room.Room
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertFalse
@@ -179,19 +188,59 @@ object B28ToolbarFixtures {
         }
     }
 
+    @TargetApi(Build.VERSION_CODES.TIRAMISU)
     @JvmStatic fun navigation(activity: MainActivity, instrumentation: Instrumentation) {
         val book = CATALOGUE + "book.html"
-        navigate(activity, instrumentation, book)
-        await(instrumentation, "The book did not load") { shell(activity).selectedPersonalTab()?.address == book }
-        await(instrumentation, "Back should be available after navigation") { activity.findViewById<View>(R.id.browser_back).isEnabled }
-        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        await(instrumentation, "System back did not return within the tab") { shell(activity).selectedPersonalTab()?.address == CATALOGUE }
-        instrumentation.onMain {
-            assertFalse(activity.isFinishing)
-            assertTrue(activity.findViewById<View>(R.id.browser_forward).isEnabled)
-            assertTrue(activity.findViewById<View>(R.id.browser_forward).performClick())
+        val browser = instrumentation.onMain { shell(activity) }
+        val root = activity.findViewById<FrameLayout>(android.R.id.content)
+        val hostSheet = TextView(activity).apply { text = "Fixture host sheet" }
+        val hostBackCalls = AtomicInteger()
+        val hostBack = OnBackInvokedCallback {
+            hostBackCalls.incrementAndGet()
+            root.removeView(hostSheet)
+            root.addView(browser)
         }
-        await(instrumentation, "Forward did not restore the document") { shell(activity).selectedPersonalTab()?.address == book }
+        // Like the installed Activity, the Manual shell is nested in a host and is detached
+        // when the host handles its own sheet. The host has no callback into the tab history.
+        instrumentation.onMain {
+            root.removeView(browser)
+            activity.onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, hostBack)
+            root.addView(browser)
+        }
+        try {
+            await(instrumentation, "The fixture title is missing") {
+                activity.title.toString() == "Lemma browser fixture"
+            }
+            clickAccessibleText(instrumentation, "Read the sample book record")
+            await(instrumentation, "The book did not load") { browser.selectedPersonalTab()?.address == book }
+            await(instrumentation, "Back should be available after navigation") { activity.findViewById<View>(R.id.browser_back).isEnabled }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await(instrumentation, "System Back did not return within the tab") {
+                browser.selectedPersonalTab()?.address == CATALOGUE && activity.findViewById<View>(R.id.browser_forward).isEnabled
+            }
+            assertEquals("Back reached the host while the browser had history", 0, hostBackCalls.get())
+            instrumentation.onMain {
+                assertFalse(activity.isFinishing)
+                assertTrue(activity.findViewById<View>(R.id.browser_forward).performClick())
+            }
+            await(instrumentation, "Forward did not restore the document") { browser.selectedPersonalTab()?.address == book }
+            instrumentation.onMain {
+                root.removeView(browser)
+                root.addView(hostSheet)
+            }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await(instrumentation, "Back did not dismiss the detached browser's host sheet") {
+                hostBackCalls.get() == 1 && browser.isShown && browser.selectedPersonalTab()?.address == book
+            }
+        } finally {
+            instrumentation.onMain {
+                activity.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(hostBack)
+                if (browser.parent == null) {
+                    root.removeView(hostSheet)
+                    root.addView(browser)
+                }
+            }
+        }
         instrumentation.onMain { assertTrue(activity.findViewById<View>(R.id.browser_back).performLongClick()) }
         instrumentation.waitForIdleSync()
         assertTrue("The Back history menu is not accessible", accessibleText(instrumentation, "Back history"))
@@ -216,6 +265,45 @@ object B28ToolbarFixtures {
         instrumentation.onMain { activity.findViewById<View>(R.id.browser_forward).performClick() }
         await(instrumentation, "Forward from native home skipped the first history entry") {
             shell(activity).selectedPersonalTab()?.address == CATALOGUE
+        }
+    }
+
+    @JvmStatic fun titleOnlyTabAndClipboard(activity: MainActivity, instrumentation: Instrumentation) {
+        val manager = checkNotNull(activity.getSystemService(ClipboardManager::class.java))
+        val previousClip = instrumentation.onMain { manager.primaryClip }
+        val book = CATALOGUE + "book.html"
+        try {
+            instrumentation.onMain {
+                val clip = ClipData.newPlainText("B28 sensitive fixture", book)
+                clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+                manager.setPrimaryClip(clip)
+                openNewTab(activity)
+                shell(activity).handleBack()
+                activity.findViewById<View>(R.id.browser_tabs).performClick()
+                val tray = activity.findViewById<View>(R.id.browser_tab_tray)
+                descendants(tray).filterIsInstance<TextView>().first { it.text.toString() == "Personal tab 1" }.performClick()
+                shell(activity).openOmnibox()
+            }
+            await(instrumentation, "Sensitive content must stay available to explicit paste") {
+                activity.findViewById<View>(R.id.omnibox_paste_and_go).isShown
+            }
+            instrumentation.onMain {
+                val rows = activity.findViewById<View>(R.id.omnibox_suggestion_rows)
+                assertFalse("A sensitive clip was offered as an automatic suggestion",
+                    descendants(rows).any { it.contentDescription?.contains(activity.getString(R.string.omnibox_clipboard_link)) == true })
+                activity.findViewById<View>(R.id.omnibox_scope_tabs).performClick()
+                val nativeTab = descendants(rows).first { it.isClickable && it.contentDescription?.toString() == "New tab" }
+                assertTrue(nativeTab.performClick())
+                assertTrue(activity.findViewById<View>(R.id.new_tab_search).isShown)
+                shell(activity).openOmnibox()
+                assertTrue(activity.findViewById<View>(R.id.omnibox_paste_and_go).performClick())
+            }
+            await(instrumentation, "Explicit Paste and go did not navigate") { shell(activity).selectedPersonalTab()?.address == book }
+        } finally {
+            instrumentation.onMain {
+                if (previousClip != null) manager.setPrimaryClip(previousClip)
+                else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) manager.clearPrimaryClip()
+            }
         }
     }
 
@@ -333,17 +421,21 @@ object B28ToolbarFixtures {
         }
     }
 
+    @TargetApi(Build.VERSION_CODES.R)
     @Suppress("DEPRECATION")
     @JvmStatic fun largeText(activity: MainActivity, instrumentation: Instrumentation) {
         val original = Configuration(activity.resources.configuration)
-        val oldShortcut = BrowserChromePreferences(activity).toolbarShortcut
+        val preferences = BrowserChromePreferences(activity)
+        val oldShortcut = preferences.toolbarShortcut
+        val oldPosition = preferences.addressBarPosition
         var enlarged: ManualTabView? = null
         try {
             instrumentation.onMain {
                 shell(activity).close()
                 val config = Configuration(original).apply { fontScale = 2f }
                 activity.resources.updateConfiguration(config, activity.resources.displayMetrics)
-                BrowserChromePreferences(activity).toolbarShortcut = ToolbarShortcut.FORWARD
+                preferences.toolbarShortcut = ToolbarShortcut.FORWARD
+                preferences.addressBarPosition = AddressBarPosition.BOTTOM
                 enlarged = ManualTabView.personal(activity, "about:blank")
                 // A split-screen-width viewport must retain 48dp actions at 200% text scale.
                 activity.setContentView(enlarged, ViewGroup.LayoutParams(
@@ -373,11 +465,42 @@ object B28ToolbarFixtures {
                 assertTrue("The compact site chip must retain its security label",
                     activity.findViewById<View>(R.id.browser_site_chip).contentDescription.toString()
                         .contains(activity.getString(R.string.browser_connection_insecure)))
+                shell(activity).openOmnibox()
+                val overlay = activity.findViewById<View>(R.id.omnibox_overlay)
+                val height = (145 * overlay.resources.displayMetrics.density).toInt()
+                overlay.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height, Gravity.BOTTOM)
+            }
+            await(instrumentation, "The keyboard did not open at 200% font scale") {
+                val field = activity.findViewById<EditText>(R.id.browser_address)
+                field.hasFocus() && field.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
+            }
+            instrumentation.onMain {
+                val field = activity.findViewById<EditText>(R.id.browser_address)
+                val bounds = Rect()
+                assertTrue("The address field was clipped by other controls", field.getGlobalVisibleRect(bounds))
+                assertEquals(field.height, bounds.height())
+                assertTrue("The address field is smaller than its touch target",
+                    field.height >= (48 * field.resources.displayMetrics.density).toInt())
+                for (id in listOf(R.id.omnibox_scope_history, R.id.omnibox_edit_url)) {
+                    val control = activity.findViewById<View>(id)
+                    control.requestRectangleOnScreen(Rect(0, 0, control.width, control.height), true)
+                    labelledTarget(control)
+                    assertTrue("The action could not be scrolled into view", control.getGlobalVisibleRect(bounds))
+                    assertEquals(control.height, bounds.height())
+                    assertEquals(control.width, bounds.width())
+                    assertTrue("Scrolling actions obscured the field", field.getGlobalVisibleRect(bounds))
+                    assertEquals(field.height, bounds.height())
+                }
+            }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await(instrumentation, "Back with the IME open did not close the omnibox") {
+                !activity.findViewById<View>(R.id.omnibox_overlay).isShown
             }
         } finally {
             instrumentation.onMain {
                 enlarged?.close()
-                BrowserChromePreferences(activity).toolbarShortcut = oldShortcut
+                preferences.toolbarShortcut = oldShortcut
+                preferences.addressBarPosition = oldPosition
                 activity.resources.updateConfiguration(original, activity.resources.displayMetrics)
             }
         }
@@ -460,9 +583,9 @@ object B28ToolbarFixtures {
     }
 
     private fun <T> Instrumentation.onMain(block: () -> T): T {
-        val result = AtomicReference<T>()
-        runOnMainSync { result.set(block()) }
-        return result.get()
+        val result = AtomicReference<Result<T>>()
+        runOnMainSync { result.set(runCatching(block)) }
+        return result.get().getOrThrow()
     }
 
     private fun await(instrumentation: Instrumentation, message: String, timeout: Long = 15_000, condition: () -> Boolean) {

@@ -345,13 +345,16 @@ internal class NewTabPage(
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         background = surface(if (shortcut == null) R.color.new_tab_sunk else R.color.new_tab_card, 16, bordered = true)
         val size = dp(28)
-        addView(TextView(activity).apply {
-            gravity = Gravity.CENTER
-            if (shortcut == null) {
-                text = "+"
-                setTextColor(color(R.color.new_tab_secondary))
-                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 22f)
-            } else {
+        val icon = if (shortcut == null) {
+            ImageView(activity).apply {
+                setImageResource(R.drawable.new_tab_add_icon)
+                imageTintList = ColorStateList.valueOf(color(R.color.new_tab_secondary))
+                scaleType = ImageView.ScaleType.CENTER
+            }
+        } else {
+            TextView(activity).apply {
+                gravity = Gravity.CENTER
+                includeFontPadding = false
                 val codePoint = shortcut.name.codePointAt(0)
                 text = String(Character.toChars(Character.toUpperCase(codePoint)))
                 setTextColor(Color.WHITE)
@@ -363,7 +366,8 @@ internal class NewTabPage(
                     cornerRadius = dp(8).toFloat()
                 }
             }
-        }, FrameLayout.LayoutParams(size, size, Gravity.CENTER))
+        }
+        addView(icon, FrameLayout.LayoutParams(size, size, Gravity.CENTER))
         if (pinned) addView(ImageView(activity).apply {
             setImageResource(R.drawable.new_tab_pushpin)
             imageTintList = ColorStateList.valueOf(color(R.color.new_tab_on_rose))

@@ -91,6 +91,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.newTab(activity, getInstrumentation()));
     }
 
+    public void testB28TitleOnlyTabAndSensitiveClipboard() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.titleOnlyTabAndClipboard(activity, getInstrumentation()));
+    }
+
     public void testB28HistoryAndSystemBack() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.navigation(activity, getInstrumentation()));
     }

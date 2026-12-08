@@ -186,14 +186,22 @@ class SuggestionEngineTest {
         assertTrue(maySendWebSuggestion("orchid growing advice"))
     }
 
-    @Test fun restoredNativeHomesNeverBecomeDomainSuggestionsOrInlineCompletions() {
-        val tabs = listOf(OmniboxTab("restored-home", "https://new-tab.lemma.invalid/"),
-            OmniboxTab("real", "https://orchids.invalid/", "Orchids"))
-        val matches = runImmediate { TabSuggestions(tabs, false).suggest("new-tab", 6) }
-        assertTrue(matches.isEmpty())
-        assertEquals(null, completeInline("new-tab", omniboxQuery("new-tab"),
-            listOf(SuggestionSection(SuggestionGroup.TABS, matches))))
-        assertEquals(listOf("real"), runImmediate { TabSuggestions(tabs, false).suggest("", 6) }.map(Suggestion::id))
+    @Test fun nativeHomesSwitchByTitleWithoutExposingTheRestoreMarker() {
+        val tabs = TabSuggestions(listOf(
+            OmniboxTab("live-home", null, "New tab"),
+            OmniboxTab("restored-home", "https://new-tab.lemma.invalid/", "New tab"),
+            OmniboxTab("real", "https://orchids.invalid/", "Orchids"),
+            OmniboxTab("private-home", null, "New private tab", privateMode = true),
+        ), privateMode = false)
+        val homes = runImmediate { tabs.suggest("new", 6) }
+        assertEquals(listOf("live-home", "restored-home"), homes.map(Suggestion::id))
+        assertEquals(listOf(SuggestionAction.SwitchTab("live-home", null), SuggestionAction.SwitchTab("restored-home", null)),
+            homes.map(Suggestion::action))
+        assertTrue(homes.all { it.title == "New tab" && it.subtitle == null })
+        assertTrue(runImmediate { tabs.suggest("new-tab.lemma.invalid", 6) }.isEmpty())
+        assertEquals(null, completeInline("new", omniboxQuery("new"),
+            listOf(SuggestionSection(SuggestionGroup.TABS, homes))))
+        assertEquals(listOf("live-home", "restored-home", "real"), runImmediate { tabs.suggest("", 6) }.map(Suggestion::id))
     }
 
     @Test fun finalActionsWaitForAllProvidersEvenWhenTheFinalResponseIsEmpty() {

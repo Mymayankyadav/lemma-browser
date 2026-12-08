@@ -37,21 +37,18 @@ internal class OmniboxField(context: Context) : EditText(context) {
     }
 }
 
-/** Measure the field and its controls first, leaving the remaining room for scrollable results. */
-internal class OmniboxSheet(context: Context, private val controls: View, private val results: View) : ViewGroup(context) {
-    private var position = AddressBarPosition.BOTTOM
-
-    init { place(position) }
+/** The field stays at the keyboard edge; the other controls and results share a scroll viewport. */
+internal class OmniboxSheet(context: Context, private val field: View, private val scroll: View) : ViewGroup(context) {
+    init { place(AddressBarPosition.BOTTOM) }
 
     fun place(position: AddressBarPosition) {
-        this.position = position
         removeAllViews()
         if (position == AddressBarPosition.TOP) {
-            addView(controls)
-            addView(results)
+            addView(field)
+            addView(scroll)
         } else {
-            addView(results)
-            addView(controls)
+            addView(scroll)
+            addView(field)
         }
     }
 
@@ -59,9 +56,9 @@ internal class OmniboxSheet(context: Context, private val controls: View, privat
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val availableHeight = MeasureSpec.getSize(heightMeasureSpec)
         val childWidth = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY)
-        controls.measure(childWidth, MeasureSpec.makeMeasureSpec(availableHeight, MeasureSpec.AT_MOST))
-        results.measure(childWidth, MeasureSpec.makeMeasureSpec(availableHeight - controls.measuredHeight, MeasureSpec.AT_MOST))
-        setMeasuredDimension(width, controls.measuredHeight + results.measuredHeight)
+        field.measure(childWidth, MeasureSpec.makeMeasureSpec(availableHeight, MeasureSpec.AT_MOST))
+        scroll.measure(childWidth, MeasureSpec.makeMeasureSpec(availableHeight - field.measuredHeight, MeasureSpec.AT_MOST))
+        setMeasuredDimension(width, field.measuredHeight + scroll.measuredHeight)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {

@@ -96,7 +96,7 @@ class ManualTabView private constructor(
     private var autoHidden = false
     private var wide = resources.configuration.screenWidthDp > WIDE_DP
     private var preferenceObserver: AutoCloseable? = null
-    private var privateBackRegistration: AutoCloseable? = null
+    private var backRegistration: AutoCloseable? = null
     private var navigationDialog: AlertDialog? = null
     private val fullscreenControls = LinearLayout(activity).apply {
         visibility = GONE
@@ -311,29 +311,36 @@ class ManualTabView private constructor(
         if (closed) return
         updatePlacement()
         preferenceObserver = preferences.observeChromeChanges { updatePlacement() }
-        if (privateMode && Build.VERSION.SDK_INT >= 33) {
-            privateBackRegistration = registerPrivateBack()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backRegistration = registerBack()
         }
     }
 
     override fun onDetachedFromWindow() {
-        privateBackRegistration?.close()
-        privateBackRegistration = null
+        backRegistration?.close()
+        backRegistration = null
+        omnibox.dismiss()
         preferenceObserver?.close()
         preferenceObserver = null
         super.onDetachedFromWindow()
     }
 
-    @TargetApi(33)
-    private fun registerPrivateBack(): AutoCloseable {
+    @TargetApi(Build.VERSION_CODES.TIRAMISU)
+    @Suppress("DEPRECATION")
+    private fun registerBack(): AutoCloseable {
         val dispatcher = activity.onBackInvokedDispatcher
-        val callback = OnBackInvokedCallback { if (!handleBack()) leaveBrowser() }
+        val callback = OnBackInvokedCallback {
+            if (!handleBack()) {
+                if (privateMode) leaveBrowser() else activity.onBackPressed()
+            }
+        }
+        // The canary host detaches the manual shell when it mounts its guarded page and sheets.
         dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
         return AutoCloseable { dispatcher.unregisterOnBackInvokedCallback(callback) }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (privateMode && event.keyCode == KeyEvent.KEYCODE_BACK && !event.isCanceled &&
+        if (event.keyCode == KeyEvent.KEYCODE_BACK && !event.isCanceled &&
             event.action == KeyEvent.ACTION_UP && handleBack()
         ) return true
         return super.dispatchKeyEvent(event)
@@ -537,8 +544,12 @@ class ManualTabView private constructor(
 
     private fun omniboxTabs(): List<OmniboxTab> = tabs.snapshot.tabs.mapNotNull { row ->
         val page = pages[row.id]
-        val address = (if (page == null) row.address else page.actionAddress) ?: return@mapNotNull null
-        if (address == NATIVE_NEW_TAB_ADDRESS) return@mapNotNull null
+        val initialAddress = manualTabStartAddress(row, startPage)
+        if (page?.navigation?.atNativeHome ?: (initialAddress == null)) {
+            val title = if (privateMode) R.string.browser_new_private_tab else R.string.new_tab
+            return@mapNotNull OmniboxTab(row.id, address = null, title = resources.getString(title), privateMode = privateMode)
+        }
+        val address = (if (page == null) initialAddress else page.actionAddress) ?: return@mapNotNull null
         OmniboxTab(row.id, address, page?.title.orEmpty(), privateMode)
     }
 
@@ -869,8 +880,8 @@ class ManualTabView private constructor(
         navigationRules = null
         preferenceObserver?.close()
         preferenceObserver = null
-        privateBackRegistration?.close()
-        privateBackRegistration = null
+        backRegistration?.close()
+        backRegistration = null
         navigationDialog?.dismiss()
         omnibox.close()
         historyControls?.close()

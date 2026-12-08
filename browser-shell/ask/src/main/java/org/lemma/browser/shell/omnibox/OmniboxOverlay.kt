@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.omnibox
 
+import android.annotation.TargetApi
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -25,6 +26,8 @@ import android.view.WindowInsets
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -64,6 +67,7 @@ internal class OmniboxOverlay(
     private val keyboard = activity.getSystemService(InputMethodManager::class.java)
     private val clipboard = activity.getSystemService(ClipboardManager::class.java)
     private var clip: OmniboxClipboard? = null
+    private var pasteAvailable = false
     private var position = AddressBarPosition.BOTTOM
     private var chipScope = SuggestionScope.ALL
     private var hooks = OmniboxHostHooks()
@@ -76,7 +80,8 @@ internal class OmniboxOverlay(
     private var sections = emptyList<SuggestionSection>()
     private var untouched = true
     private var changingField = false
-    private var keyboardWasVisible = false
+    private var keyboardGeneration = 0L
+    private var backRegistration: AutoCloseable? = null
     private var closed = false
     private var searchPreferencesObserver: AutoCloseable? = null
 
@@ -110,7 +115,7 @@ internal class OmniboxOverlay(
     }
 
     private val paste = button(R.id.omnibox_paste_and_go, R.string.omnibox_paste_and_go) {
-        val text = (clipboard?.readOmniboxClipboard() as? OmniboxClipboard.Text)?.value ?: return@button
+        val text = (clipboard?.readOmniboxClipboard(explicitPaste = true) as? OmniboxClipboard.Text)?.value ?: return@button
         submit(submitOmnibox(OmniboxQuery(text, SuggestionScope.ALL, scopedByPrefix = false)))
     }
     private val copy = button(R.id.omnibox_copy_link, R.string.omnibox_copy_link, ::copyLink)
@@ -144,14 +149,14 @@ internal class OmniboxOverlay(
         SuggestionScope.ASK to scopeButton(SuggestionScope.ASK, R.id.omnibox_scope_ask, R.string.omnibox_ask),
     )
     private val scopes = scrollRow(R.id.omnibox_scopes, LinearLayout(activity).apply { chips.values.forEach(::addView) })
-    private val controls = verticalLayout()
     private val rows = verticalLayout().apply { id = R.id.omnibox_suggestion_rows }
+    private val scrollContent = verticalLayout()
     private val results = OmniboxResults(activity).apply {
         id = R.id.omnibox_suggestions
         isFocusable = false
-        addView(rows, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        addView(scrollContent, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
-    private val sheet = OmniboxSheet(activity, controls, results).apply {
+    private val sheet = OmniboxSheet(activity, fieldRow, results).apply {
         id = R.id.omnibox_sheet
         isClickable = true
         elevation = dp(12).toFloat()
@@ -164,12 +169,6 @@ internal class OmniboxOverlay(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) accessibilityPaneTitle = activity.getString(R.string.omnibox_pane_title)
         setOnClickListener { dismiss() }
         addView(sheet, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setOnApplyWindowInsetsListener { _, insets ->
-            val visible = insets.isVisible(WindowInsets.Type.ime())
-            if (isShowing && keyboardWasVisible && !visible) dismiss()
-            keyboardWasVisible = isShowing && visible
-            insets
-        }
     }
 
     val isShowing: Boolean get() = view.visibility == View.VISIBLE
@@ -210,33 +209,37 @@ internal class OmniboxOverlay(
         currentAddress = address?.let { geckoWebAddress(it)?.toASCIIString() }
         chipScope = SuggestionScope.ALL
         untouched = true
-        keyboardWasVisible = false
         placeSheet()
+        pasteAvailable = clipboard?.hasOmniboxPasteText() == true
         clip = clipboard?.readOmniboxClipboard()
         updateControls()
         view.visibility = View.VISIBLE
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) backRegistration = registerBack()
         val initial = currentAddress.orEmpty()
         setField(initial, 0, initial.length)
         field.requestFocus()
         field.setSelection(0, initial.length)
         refresh(initial, allowInline = false)
-        field.post {
-            if (isShowing && field.hasFocus()) keyboard?.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT)
-        }
+        val generation = ++keyboardGeneration
+        field.post { if (generation == keyboardGeneration && isShowing && field.hasFocus()) showKeyboard() }
         view.requestApplyInsets()
     }
 
     fun dismiss(): Boolean {
         if (!isShowing) return false
+        backRegistration?.close()
+        backRegistration = null
+        keyboardGeneration++
+        hideKeyboard()
         view.visibility = View.GONE
         engine.cancel()
-        keyboard?.hideSoftInputFromWindow(field.windowToken, 0)
         field.clearFocus()
         field.error = null
         setField("", 0)
         completion = null
         currentAddress = null
         clip = null
+        pasteAvailable = false
         sections = emptyList()
         rows.removeAllViews()
         onQueryChanged("")
@@ -244,6 +247,30 @@ internal class OmniboxOverlay(
         returnFocus?.takeIf(View::isShown)?.requestFocus()
         returnFocus = null
         return true
+    }
+
+    private fun showKeyboard() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && field.windowInsetsController != null) {
+            field.windowInsetsController?.show(WindowInsets.Type.ime())
+        } else {
+            keyboard?.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    private fun hideKeyboard() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && field.windowInsetsController != null) {
+            field.windowInsetsController?.hide(WindowInsets.Type.ime())
+        } else {
+            keyboard?.hideSoftInputFromWindow(field.windowToken, 0)
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.TIRAMISU)
+    private fun registerBack(): AutoCloseable? {
+        val dispatcher = view.findOnBackInvokedDispatcher() ?: return null
+        val callback = OnBackInvokedCallback { dismiss() }
+        dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback)
+        return AutoCloseable { dispatcher.unregisterOnBackInvokedCallback(callback) }
     }
 
     override fun close() {
@@ -276,9 +303,9 @@ internal class OmniboxOverlay(
 
     private fun placeSheet() {
         val top = position == AddressBarPosition.TOP
-        controls.removeAllViews()
-        val controlOrder = listOf(fieldRow, askStatus, editActions, scopes)
-        (if (top) controlOrder else controlOrder.asReversed()).forEach { controls.addView(it) }
+        scrollContent.removeAllViews()
+        val controlOrder = listOf(askStatus, editActions, scopes, rows)
+        (if (top) controlOrder else controlOrder.asReversed()).forEach { scrollContent.addView(it) }
         sheet.place(position)
         results.fromBottom = !top
         sheet.layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, if (top) Gravity.TOP else Gravity.BOTTOM)
@@ -477,7 +504,7 @@ internal class OmniboxOverlay(
     }
 
     private fun updateControls() {
-        paste.visibility = if (clip is OmniboxClipboard.Text) View.VISIBLE else View.GONE
+        paste.visibility = if (pasteAvailable) View.VISIBLE else View.GONE
         val addressActions = if (currentAddress == null) View.GONE else View.VISIBLE
         listOf(copy, shareAction, edit).forEach { it.visibility = addressActions }
         voice.visibility = if (hooks.onVoiceSearch == null) View.GONE else View.VISIBLE
@@ -499,7 +526,7 @@ internal class OmniboxOverlay(
     private fun copyLink() {
         val address = currentAddress ?: return
         val payload = ClipData.newPlainText(activity.getString(R.string.omnibox_copy_link), address)
-        if (privateMode) payload.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+        if (privateMode) payload.description.extras = PersistableBundle().apply { putBoolean(SENSITIVE_CLIP_EXTRA, true) }
         val manager = clipboard ?: return
         try {
             manager.setPrimaryClip(payload)
@@ -507,7 +534,8 @@ internal class OmniboxOverlay(
             field.error = activity.getString(R.string.omnibox_copy_failed)
             return
         }
-        clip = OmniboxClipboard.Text(address)
+        pasteAvailable = true
+        clip = if (privateMode) null else OmniboxClipboard.Text(address)
         updateControls()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) Toast.makeText(activity, R.string.omnibox_link_copied, Toast.LENGTH_SHORT).show()
     }

@@ -2,6 +2,7 @@
 package org.lemma.browser.shell.omnibox
 
 import android.content.ClipboardManager
+import android.content.ClipDescription
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -27,17 +28,31 @@ internal sealed interface OmniboxClipboard {
     data object Image : OmniboxClipboard
 }
 
-internal fun ClipboardManager.readOmniboxClipboard(): OmniboxClipboard? = try {
+internal const val SENSITIVE_CLIP_EXTRA = "android.content.extra.IS_SENSITIVE"
+
+internal fun ClipboardManager.hasOmniboxPasteText(): Boolean = try {
+    primaryClipDescription?.hasMimeType("text/*") == true
+} catch (_: SecurityException) {
+    false
+}
+
+internal fun ClipboardManager.readOmniboxClipboard(explicitPaste: Boolean = false): OmniboxClipboard? = try {
     val description = primaryClipDescription
     when {
-        description?.hasMimeType("image/*") == true -> OmniboxClipboard.Image
-        description?.hasMimeType("text/*") == true -> primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
+        description == null || !canReadOmniboxClip(description, explicitPaste) -> null
+        description.hasMimeType("image/*") -> OmniboxClipboard.Image
+        description.hasMimeType("text/*") -> primaryClip?.takeIf {
+            it.itemCount > 0 && canReadOmniboxClip(it.description, explicitPaste)
+        }?.getItemAt(0)?.text
             ?.toString()?.trim()?.takeIf { it.isNotEmpty() && it.length <= 2000 }?.let { OmniboxClipboard.Text(it) }
         else -> null
     }
 } catch (_: SecurityException) {
     null
 }
+
+private fun canReadOmniboxClip(description: ClipDescription, explicitPaste: Boolean): Boolean =
+    explicitPaste || description.extras?.getBoolean(SENSITIVE_CLIP_EXTRA) != true
 
 internal fun Context.omniboxOnline(): Boolean = try {
     val manager = getSystemService(ConnectivityManager::class.java)
@@ -85,10 +100,14 @@ internal class TabSuggestions(private val tabs: List<OmniboxTab>, private val pr
     override val scope = SuggestionScope.TABS
 
     override suspend fun suggest(query: String, limit: Int): List<Suggestion> = tabs.asSequence()
-        .filter { it.privateMode == privateMode && it.address != NATIVE_NEW_TAB_ADDRESS && webAddress(it.address) != null }
-        .mapNotNull { tab -> localMatch(query, tab.title, tab.address)?.let { score ->
-            Suggestion(tab.id, tab.title.ifBlank { tab.address }, SuggestionAction.SwitchTab(tab.id, tab.address), tab.address, score)
-        } }
+        .filter { it.privateMode == privateMode }
+        .mapNotNull { tab ->
+            val address = tab.address?.takeUnless { it == NATIVE_NEW_TAB_ADDRESS }
+            if (address != null && webAddress(address) == null) return@mapNotNull null
+            val title = tab.title.ifBlank { address ?: return@mapNotNull null }
+            val score = localMatch(query, title, address.orEmpty()) ?: return@mapNotNull null
+            Suggestion(tab.id, title, SuggestionAction.SwitchTab(tab.id, address), address, score)
+        }
         .sortedByDescending(Suggestion::score)
         .take(limit.coerceAtLeast(0))
         .toList()
