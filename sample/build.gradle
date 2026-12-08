@@ -53,5 +53,16 @@ if (providers.gradleProperty('b2Shell').isPresent()) {
     apply from: rootProject.file('spikes/b2/shell.gradle')
 }
 
-// B39 keeps its canary kit source and test wiring with its in-scope module.
-apply from: rootProject.file('browser-shell/mini/mini.gradle')
+def browserShell = project(':browser-shell')
+browserShell.apply from: browserShell.file('mini/mini.gradle')
+
+// pr-gate invokes the sample unit suite; include the kit's executable state/transfer tests.
+def miniBoundaryTest = tasks.register('miniBoundaryTest', Exec) {
+    group = 'verification'
+    description = 'Checks that mini sessions retain the existing runtime and permission boundary.'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', 'tests/mini/mini-boundary.test.mjs'
+}
+tasks.matching { it.name == 'testDebugUnitTest' }.configureEach {
+    dependsOn(':browser-shell:testDebugUnitTest', miniBoundaryTest)
+}

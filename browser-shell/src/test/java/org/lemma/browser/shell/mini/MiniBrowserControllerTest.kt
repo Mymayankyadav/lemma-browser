@@ -305,6 +305,7 @@ class MiniBrowserControllerTest {
             val controller = fixture.controller
             val tab = fixture.tab("tab")
             controller.openTab(tab, MiniState.FLOAT)
+            controller.setPageVisible(true)
             val clock = FakeClock()
             val watch = controller.attachWatch { FakeWatch(clock, it) }
             assertTrue(controller.resumeWatchFromOwner())
@@ -330,8 +331,52 @@ class MiniBrowserControllerTest {
             assertTrue(controller.snapshot.watchAttached)
             assertFalse(watch.active)
             assertEquals(1, watch.ownerResumes)
+            assertFalse(controller.resumeWatchFromOwner())
+            controller.setPageVisible(true)
             assertTrue(controller.resumeWatchFromOwner())
         }
+    }
+
+    @Test fun watchRequiresVisiblePageAndRestoringPixelsWaitsForOwnerResume() {
+        val fixture = Fixture()
+        val controller = fixture.controller
+        controller.openTab(fixture.tab("tab"))
+        val clock = FakeClock()
+        val watch = controller.attachWatch { FakeWatch(clock, it) }
+        assertEquals(MiniState.DOCK_BOTTOM, controller.snapshot.state)
+        assertTrue(controller.snapshot.visible)
+        assertFalse(controller.snapshot.pageVisible)
+        assertFalse(controller.snapshot.canResumeWatch)
+        assertFalse(watch.mayWatch())
+        assertFalse(controller.resumeWatchFromOwner())
+
+        controller.setPageVisible(true)
+        assertTrue(controller.snapshot.pageVisible)
+        assertTrue(controller.snapshot.canResumeWatch)
+        assertTrue(controller.resumeWatchFromOwner())
+
+        clock.advance(50)
+        controller.setPageVisible(false)
+        assertEquals(listOf(clock.now), watch.pauses)
+        assertFalse(watch.active)
+        assertFalse(watch.mayWatch())
+        assertFalse(controller.resumeWatchFromOwner())
+        assertTrue(controller.snapshot.visible)
+        assertFalse(controller.snapshot.pageVisible)
+
+        controller.setPageVisible(true)
+        assertTrue(controller.snapshot.canResumeWatch)
+        assertFalse(watch.active)
+        assertEquals(1, watch.ownerResumes)
+        assertTrue(controller.resumeWatchFromOwner())
+
+        clock.advance(50)
+        controller.setViewport(400f, 170f, wide = false)
+        assertTrue(controller.snapshot.visible)
+        assertFalse(controller.snapshot.pageVisible)
+        assertEquals(listOf(50L, clock.now), watch.pauses)
+        assertFalse(watch.active)
+        assertFalse(controller.resumeWatchFromOwner())
     }
 
     @Test fun watchStopsForInputObscuringDetachmentAndTabTransfer() {
@@ -340,6 +385,7 @@ class MiniBrowserControllerTest {
         val first = fixture.tab("first")
         val second = fixture.tab("second")
         controller.openTab(first)
+        controller.setPageVisible(true)
         val watch = controller.attachWatch { FakeWatch(FakeClock(), it) }
         assertTrue(controller.resumeWatchFromOwner())
         controller.onOwnerInput()
@@ -358,6 +404,7 @@ class MiniBrowserControllerTest {
             assertFalse(watch.mayWatch())
             assertFalse(controller.resumeWatchFromOwner())
             unblock()
+            controller.setPageVisible(true)
             assertFalse(watch.active)
         }
 
@@ -366,6 +413,8 @@ class MiniBrowserControllerTest {
         assertTrue(watch.closed)
         assertFalse(watch.mayWatch())
         assertFalse(controller.snapshot.watchAttached)
+        assertFalse(controller.snapshot.pageVisible)
+        controller.setPageVisible(true)
         val next = controller.attachWatch { FakeWatch(FakeClock(), it) }
         assertTrue(controller.resumeWatchFromOwner())
         assertSame(second, controller.perform(MiniAction.FULL_SCREEN))

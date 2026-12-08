@@ -17,6 +17,7 @@ data class MiniBrowserSnapshot(
     val foreground: Boolean,
     val focus: MiniFocus,
     val dragging: Boolean,
+    val pageVisible: Boolean,
     val watchAttached: Boolean,
     val canResumeWatch: Boolean,
 ) {
@@ -44,6 +45,7 @@ class MiniBrowserController<S : Any>(private val tabs: MiniPersonalTabs<S>) : Ta
     private var workspaceKeyboard = false
     private var omniboxFocused = false
     private var focus = MiniFocus.WORKSPACE
+    private var pageVisible = false
     private var watch: MiniWatchBinding? = null
     private var watchToken: Any? = null
 
@@ -55,7 +57,9 @@ class MiniBrowserController<S : Any>(private val tabs: MiniPersonalTabs<S>) : Ta
     private val foreground: Boolean get() = appVisible && !phoneLocked
     private val localOpen: Boolean get() = state != MiniState.FULL && !closed && tabs.selected != null
     private val localVisible: Boolean get() = localOpen && foreground && viewAttached && !obscured
-    private val canWatch: Boolean get() = localVisible && state.isWindow && geometry.hasViewport &&
+    private val pageExpected: Boolean get() = localVisible && state.isWindow && geometry.hasViewport &&
+        (!state.isDocked || !workspaceKeyboard || omniboxFocused)
+    private val canWatch: Boolean get() = pageVisible && pageExpected &&
         !geometry.dragging && !geometry.adjustingDock && !workspaceKeyboard && !omniboxFocused
 
     fun observe(observer: (MiniBrowserSnapshot) -> Unit): AutoCloseable {
@@ -315,6 +319,15 @@ class MiniBrowserController<S : Any>(private val tabs: MiniPersonalTabs<S>) : Ta
         publish()
     }
 
+    /** Report whether the selected Gecko page has visible pixels after layout. */
+    fun setPageVisible(visible: Boolean) {
+        val actual = visible && pageExpected
+        if (actual == pageVisible) return
+        pageVisible = actual
+        if (!actual) pauseWatch()
+        publish()
+    }
+
     fun onOwnerInput() = pauseWatch()
 
     fun resumeWatchFromOwner(): Boolean = canWatch && watch?.resumeFromOwner() == true
@@ -423,12 +436,19 @@ class MiniBrowserController<S : Any>(private val tabs: MiniPersonalTabs<S>) : Ta
         foreground = foreground,
         focus = focus,
         dragging = geometry.dragging,
+        pageVisible = pageVisible && pageExpected,
         watchAttached = watch != null,
         canResumeWatch = canWatch && watch != null,
     )
 
     private fun publish() {
-        val next = currentSnapshot()
+        var next = currentSnapshot()
+        if (pageVisible && (!pageExpected || next.selectedTabId != snapshot.selectedTabId ||
+                next.layout.bounds != snapshot.layout.bounds)) {
+            pageVisible = false
+            pauseWatch()
+            next = currentSnapshot()
+        }
         if (next == snapshot) return
         snapshot = next
         for (observer in observers.toList()) {

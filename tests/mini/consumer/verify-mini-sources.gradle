@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: MPL-2.0
+def shell = project(':browser-shell')
+shell.apply from: shell.file('mini/mini.gradle')
+
+def debugJavaSources
+shell.plugins.withId('com.android.library') {
+    shell.androidComponents.onVariants(shell.androidComponents.selector().withBuildType('debug')) { variant ->
+        debugJavaSources = variant.sources.java.static
+    }
+}
+
+tasks.register('verifyPinnedMiniSources') {
+    doLast {
+        assert findProject(':sample') == null
+        assert shell.projectDir.canonicalFile != file('browser-shell').canonicalFile
+        def sources = debugJavaSources.get().collect { it.asFile.canonicalFile }.toSet()
+        [
+            'mini': 'mini/MiniBrowserView.kt',
+            'tabs': 'tabs/GeckoPersonalTabs.kt',
+        ].each { directory, type ->
+            def root = shell.file("${directory}/src/main/java").canonicalFile
+            assert sources.contains(root) : "${root} is missing from the pinned shell Android variant"
+            assert new File(root, "org/lemma/browser/shell/${type}").isFile()
+        }
+    }
+}

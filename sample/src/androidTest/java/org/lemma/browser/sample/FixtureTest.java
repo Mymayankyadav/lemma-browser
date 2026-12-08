@@ -234,6 +234,18 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B39MiniBrowserFixture.noOverlayPermission(getActivity());
     }
 
+    public void testB39MiniBrowserDragClosesAboveFloatingPage() {
+        B39MiniBrowserFixture.dropToClose(getActivity(), getInstrumentation());
+    }
+
+    public void testB39MiniBrowserNarrowDockKeepsOmniboxTarget() {
+        B39MiniBrowserFixture.narrowDockAddress(getActivity(), getInstrumentation());
+    }
+
+    public void testB39MiniBrowserShortDockKeepsPageVisibleWithCompanion() {
+        B39MiniBrowserFixture.shortDockCompanion(getActivity(), getInstrumentation());
+    }
+
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
         URL ready = new URL("http://127.0.0.1:8765/ready");
         HttpURLConnection connection = (HttpURLConnection) ready.openConnection();

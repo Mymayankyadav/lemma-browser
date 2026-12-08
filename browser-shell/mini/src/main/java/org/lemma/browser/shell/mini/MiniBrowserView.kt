@@ -6,6 +6,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Rect
 import android.os.Build
 import android.text.TextUtils
 import android.view.Gravity
@@ -13,6 +14,9 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -81,7 +85,14 @@ class MiniBrowserView(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) accessibilityPaneTitle = contentDescription
         isFocusableInTouchMode = true
     }
-    private val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+    private val column = object : LinearLayout(activity) {
+        init { orientation = VERTICAL }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            measureDockCompanion(widthMeasureSpec, heightMeasureSpec)
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
     private val title = FrameLayout(activity)
     private val favicon = MiniFavicon(activity, colors)
     private val titleText = text(colors.ink, 14f)
@@ -97,6 +108,7 @@ class MiniBrowserView(
     private val reload = button(MiniSymbol.RELOAD, R.string.reload_page) { selected?.session?.reload() }
     private val address = text(colors.ink, 14f).apply {
         id = R.id.browser_address
+        minWidth = context.miniPx(TARGET)
         setPadding(context.miniPx(8), 0, context.miniPx(8), 0)
         background = colors.ripple(context, colors.sunk, 24)
         isFocusable = true
@@ -127,6 +139,11 @@ class MiniBrowserView(
     }
     private val pageArea = FrameLayout(activity)
     private val pageFrame = MiniPageFrame(activity)
+    private val visiblePageBounds = Rect()
+    private val checkPageVisibility = ViewTreeObserver.OnPreDrawListener {
+        updatePageVisibility()
+        true
+    }
     private val findSlot = FrameLayout(activity)
     private val dockCompanion = FrameLayout(activity)
     private val floatCompanion = FrameLayout(activity).apply {
@@ -137,6 +154,8 @@ class MiniBrowserView(
     private val addressSlot = FrameLayout(activity).apply { visibility = GONE }
     private val bubble = MiniBubble(activity, colors)
     private val closeTarget = FrameLayout(activity).apply {
+        id = R.id.mini_drop_target
+        elevation = context.miniPx(12).toFloat()
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         val closeIcon = android.widget.ImageView(context).apply {
             setImageDrawable(MiniIcon(context, MiniSymbol.CLOSE, colors.danger))
@@ -330,12 +349,26 @@ class MiniBrowserView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (!closed) controller.setViewAttached(true)
+        if (!closed) {
+            viewTreeObserver.addOnPreDrawListener(checkPageVisibility)
+            controller.setViewAttached(true)
+        }
     }
 
     override fun onDetachedFromWindow() {
+        removePageVisibilityListener()
         controller.setViewAttached(false)
         super.onDetachedFromWindow()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility != VISIBLE && isAttachedToWindow) controller.setPageVisible(false)
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE && isAttachedToWindow) controller.setPageVisible(false)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -345,12 +378,15 @@ class MiniBrowserView(
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (!hasWindowFocus) controller.pauseWatch()
+        if (hasWindowFocus) invalidate()
+        else controller.setPageVisible(false)
     }
 
     override fun close() {
         if (closed) return
         closed = true
+        removePageVisibilityListener()
+        controller.setPageVisible(false)
         removeCallbacks(hideDownload)
         removeCallbacks(finishPipRequest)
         try {
@@ -399,7 +435,7 @@ class MiniBrowserView(
         column.addView(loadProgress, LinearLayout.LayoutParams(MATCH_PARENT, context.miniPx(2)))
         column.addView(findSlot, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         column.addView(pageArea, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        column.addView(dockCompanion, LinearLayout.LayoutParams(MATCH_PARENT, context.miniPx(COMPANION_HEIGHT)))
+        column.addView(dockCompanion, LinearLayout.LayoutParams(MATCH_PARENT, 0))
         pageFrame.addView(geckoView)
         pageArea.addView(pageFrame, LayoutParams(MATCH_PARENT, MATCH_PARENT))
         pageArea.addView(resize, LayoutParams(context.miniPx(TARGET), context.miniPx(TARGET), Gravity.BOTTOM or Gravity.RIGHT))
@@ -452,6 +488,10 @@ class MiniBrowserView(
         val showWindow = !closed && bounds != null && snapshot.state.isWindow && !inPip
         val showBubble = !closed && bounds != null && snapshot.state == MiniState.BUBBLE && !inPip
         val expanded = showWindow && !snapshot.layout.dockCollapsed
+        if (snapshot.pageVisible && (!expanded || openingAddress || addressOverlay != null)) {
+            controller.setPageVisible(false)
+            return
+        }
         if (!expanded) releaseControls()
         else if (snapshot.focus != MiniFocus.BROWSER) dismissAddress()
         if (snapshot !== controller.snapshot) return
@@ -508,6 +548,32 @@ class MiniBrowserView(
         }
     }
 
+    private fun updatePageVisibility() {
+        controller.setPageVisible(
+            isInteractivePage() && !openingAddress && addressOverlay == null && hasWindowFocus() &&
+                windowVisibility == VISIBLE && geckoView.isShown && !pageArea.isLayoutRequested &&
+                generateSequence<View>(geckoView) { it.parent as? View }.all { it.alpha > 0f } &&
+                pageArea.width > 0 && pageArea.height > 0 && geckoView.width > 0 && geckoView.height > 0 &&
+                selected?.session?.let { it === geckoView.session } == true &&
+                geckoView.getGlobalVisibleRect(visiblePageBounds) && !visiblePageBounds.isEmpty,
+        )
+    }
+
+    private fun removePageVisibilityListener() {
+        val observer = viewTreeObserver
+        if (observer.isAlive) observer.removeOnPreDrawListener(checkPageVisibility)
+    }
+
+    private fun measureDockCompanion(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (dockCompanion.visibility != VISIBLE) return
+        val height = MeasureSpec.getSize(heightMeasureSpec)
+        findSlot.measure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.AT_MOST))
+        val chromeHeight = title.layoutParams.height + toolbar.layoutParams.height +
+            loadProgress.layoutParams.height + findSlot.measuredHeight
+        val available = height - chromeHeight - context.miniPx(MIN_PAGE_HEIGHT)
+        dockCompanion.layoutParams.height = available.coerceIn(0, context.miniPx(COMPANION_HEIGHT))
+    }
+
     private fun renderTab() {
         val binding = selected
         val state = controller.snapshot
@@ -522,7 +588,7 @@ class MiniBrowserView(
         address.text = showAddress
         address.contentDescription = context.getString(R.string.mini_address_value, showAddress)
         address.isEnabled = binding != null
-        askButton.visibility = visibleWhen(companion != null || host.askTutor != null)
+        layoutToolbar(state.layout.bounds?.width ?: 0f)
         back.isEnabled = binding != null && page?.canGoBack != false
         back.alpha = if (back.isEnabled) 1f else 0.45f
         reload.isEnabled = binding != null
@@ -534,6 +600,14 @@ class MiniBrowserView(
             lastPage = page
             host.onMiniPageChanged(selectedId, page)
         }
+    }
+
+    private fun layoutToolbar(windowWidth: Float) {
+        val extraTargets = context.miniPx(windowWidth) / context.miniPx(TARGET) - 2
+        val hasAsk = companion != null || host.askTutor != null
+        back.visibility = visibleWhen(extraTargets >= 1)
+        askButton.visibility = visibleWhen(hasAsk && extraTargets >= 2)
+        reload.visibility = visibleWhen(extraTargets >= if (hasAsk) 3 else 2)
     }
 
     private fun updateViewport(w: Int = width, h: Int = height) {
@@ -692,7 +766,7 @@ class MiniBrowserView(
         if (!isInteractivePage()) return
         val tutor = host.askTutor
         when {
-            tutor != null && companion != null -> showItems(askButton, listOf(
+            tutor != null && companion != null -> showItems(if (askButton.visibility == VISIBLE) askButton else menu, listOf(
                 item(R.string.mini_ask_tutor) { controller.setFocus(MiniFocus.WORKSPACE); tutor() },
                 item(R.string.mini_ask_claude, run = ::toggleCompanion),
             ))
@@ -783,6 +857,13 @@ class MiniBrowserView(
         val tab = selected ?: return
         val desktop = tab.session.settings.userAgentMode == GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
         val actions = buildList {
+            if (back.visibility == GONE && back.isEnabled) {
+                add(item(R.string.mini_back) { tab.session.goBack(true) })
+            }
+            if (reload.visibility == GONE) add(item(R.string.reload_page) { tab.session.reload() })
+            if (askButton.visibility == GONE && (companion != null || host.askTutor != null)) {
+                add(item(R.string.mini_ask, run = ::showAsk))
+            }
             add(item(R.string.mini_full_browser) { perform(MiniAction.FULL_SCREEN) })
             add(item(if (controller.snapshot.state.isDocked) R.string.mini_float else R.string.mini_dock) {
                 perform(MiniAction.DOCK)
@@ -804,7 +885,7 @@ class MiniBrowserView(
         showItems(menu, actions)
     }
 
-    private fun showResizeSizes() = showSizes(resize)
+    private fun showResizeSizes(): Unit = showSizes(resize)
 
     private fun showSizes(anchor: View, split: Boolean = controller.snapshot.state.isDocked) {
         val labels = if (split) {
@@ -826,7 +907,7 @@ class MiniBrowserView(
         })
     }
 
-    private fun showTabs() = showItems(tabsButton, controller.miniTabs.mapIndexed { index, tab ->
+    private fun showTabs(): Unit = showItems(tabsButton, controller.miniTabs.mapIndexed { index, tab ->
         val page = bindings[tab.id]?.page
         val label = page?.title.orEmpty().ifBlank { MiniTabBinding.hostOf(page?.address.orEmpty()) }
             .ifBlank { context.getString(R.string.personal_tab_number, index + 1) }
@@ -978,6 +1059,7 @@ class MiniBrowserView(
     private companion object {
         const val TARGET = 48
         const val WIDE_DP = 700
+        const val MIN_PAGE_HEIGHT = 48
         const val COMPANION_HEIGHT = 128
         const val COMPANION_GAP = 4
         const val PIP_CALLBACK_TIMEOUT_MS = 800L

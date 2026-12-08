@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.mini
 
+import android.graphics.Rect
 import org.lemma.browser.agent.watch.WatchAudit
 import org.lemma.browser.agent.watch.WatchGeckoView
 import org.lemma.browser.agent.watch.WatchPolicy
@@ -17,8 +18,12 @@ fun MiniBrowserController<GeckoSession>.attachGeckoWatch(
     ownerWatching: () -> Boolean = { true },
 ): WatchSession {
     check(view.session != null && view.session === selectedTab?.session) { "Mount the selected mini tab first" }
+    val visibleBounds = Rect()
     return attachWatch { mayWatch ->
-        GeckoWatchBinding(WatchSession(view, extension, { mayWatch() && ownerWatching() }, audit, policy))
+        GeckoWatchBinding(WatchSession(view, extension, {
+            mayWatch() && view.isLaidOut && view.measuredWidth > 0 && view.measuredHeight > 0 &&
+                view.getGlobalVisibleRect(visibleBounds) && !visibleBounds.isEmpty && ownerWatching()
+        }, audit, policy))
     }.session
 }
 

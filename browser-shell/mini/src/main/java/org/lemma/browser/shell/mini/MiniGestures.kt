@@ -6,18 +6,15 @@ import android.view.VelocityTracker
 import android.view.ViewConfiguration
 import kotlin.math.hypot
 
-internal enum class MiniGesture { MOVE, RESIZE, DIVIDER }
-
 /** Gesture tracking uses screen coordinates because a dragged child is being relaid out. */
 internal class MiniGestures(
     private val configuration: ViewConfiguration,
-    private val start: (MiniGesture) -> Unit,
+    start: (MiniGesture) -> Unit,
     private val move: (MiniGesture, MotionEvent, Float, Float) -> Unit,
     private val finish: (MiniGesture, MotionEvent, Float, Float) -> Unit,
-    private val cancel: (MiniGesture) -> Unit,
+    cancel: (MiniGesture) -> Unit,
 ) {
-    private var candidate: MiniGesture? = null
-    private var dragging = false
+    private val session = MiniGestureSession(start, cancel)
     private var lastX = 0f
     private var lastY = 0f
     private var velocity: VelocityTracker? = null
@@ -25,7 +22,7 @@ internal class MiniGestures(
     fun startTracking(gesture: MiniGesture?, event: MotionEvent) {
         reset()
         if (gesture == null) return
-        candidate = gesture
+        session.track(gesture)
         lastX = event.rawX
         lastY = event.rawY
         if (gesture == MiniGesture.MOVE) {
@@ -36,7 +33,8 @@ internal class MiniGestures(
 
     fun shouldIntercept(event: MotionEvent): Boolean = when (event.actionMasked) {
         MotionEvent.ACTION_MOVE -> beginIfMoved(event)
-        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+        MotionEvent.ACTION_UP -> session.dragging.also { if (!it) reset() }
+        MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
             reset()
             false
         }
@@ -44,7 +42,7 @@ internal class MiniGestures(
     }
 
     fun onTouch(event: MotionEvent): Boolean {
-        val gesture = candidate ?: return false
+        val gesture = session.candidate ?: return false
         when (event.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
                 if (beginIfMoved(event)) {
@@ -57,14 +55,14 @@ internal class MiniGestures(
                 }
             }
             MotionEvent.ACTION_UP -> {
-                if (dragging) {
+                if (session.dragging) {
                     record(event)
                     val tracker = velocity
                     tracker?.computeCurrentVelocity(1000, configuration.scaledMaximumFlingVelocity.toFloat())
                     val vx = tracker?.xVelocity ?: 0f
                     val vy = tracker?.yVelocity ?: 0f
-                    reset()
-                    finish(gesture, event, vx, vy)
+                    releaseVelocity()
+                    session.finish { completed -> finish(completed, event, vx, vy) }
                 } else reset()
             }
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> reset()
@@ -73,21 +71,21 @@ internal class MiniGestures(
     }
 
     fun reset() {
-        val before = candidate.takeIf { dragging }
-        candidate = null
-        dragging = false
+        releaseVelocity()
+        session.reset()
+    }
+
+    private fun releaseVelocity() {
         velocity?.recycle()
         velocity = null
-        before?.let(cancel)
     }
 
     private fun beginIfMoved(event: MotionEvent): Boolean {
-        val gesture = candidate ?: return false
-        if (!dragging && hypot(event.rawX - lastX, event.rawY - lastY) > configuration.scaledTouchSlop) {
-            dragging = true
-            start(gesture)
+        if (session.candidate == null) return false
+        if (!session.dragging && hypot(event.rawX - lastX, event.rawY - lastY) > configuration.scaledTouchSlop) {
+            session.begin()
         }
-        return dragging
+        return session.dragging
     }
 
     private fun record(event: MotionEvent) {
