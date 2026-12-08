@@ -41,6 +41,7 @@ import org.lemma.browser.shell.ask.addressBarSubmission
 import org.lemma.browser.shell.autofill.AndroidPasswordFilling
 import org.lemma.browser.shell.features.BrowserFullscreen
 import org.lemma.browser.shell.features.ManualPageFeatures
+import org.lemma.browser.shell.features.MediaPlaybackService
 import org.lemma.browser.shell.features.geckoWebAddress
 import org.lemma.browser.shell.history.HistoryControls
 import org.lemma.browser.shell.history.HistoryStore
@@ -415,6 +416,9 @@ class ManualTabView private constructor(
         val openId = tabs.snapshot.tabs.mapTo(mutableSetOf(), ManualTab::id)
         val retained = undo?.entry?.tabs?.map(ManualTab::id).orEmpty()
         if (attached?.tabId?.let { it !in openId } == true) detachPage()
+        pages.forEach { (id, page) ->
+            if (id in openId || id in retained) page.setRetainedForUndo(id !in openId)
+        }
         (pages.keys - openId - retained.toSet()).forEach { id ->
             pages.remove(id)?.let(::closePage)
         }
@@ -828,9 +832,12 @@ class ManualTabView private constructor(
         val features = ManualPageFeatures(activity, privateMode) {
             !closed && !privateLocked && !switcherOpen && attached === this
         }
+        private val media = TabMediaDelegate(features.media) { engine ->
+            if (!privateMode) MediaPlaybackService.clear(engine)
+        }
         override val promptDelegate get() = features.prompts
         override val permissionDelegate get() = features.permissions
-        override val mediaSessionDelegate get() = features.media
+        override val mediaSessionDelegate get() = media
         var browser: BrowserPage? = null
         private val visits = history?.let { store ->
             HistoryVisits(store) { if (!closed) showNotice(R.string.history_unavailable) }
@@ -845,6 +852,26 @@ class ManualTabView private constructor(
         var icon: Bitmap? = null
             private set
         private var iconConnection: TabIconConnection? = null
+        private var retainedForUndo = false
+        private var previousSuspendMedia: Boolean? = null
+
+        fun setRetainedForUndo(retained: Boolean) {
+            if (retainedForUndo == retained) return
+            retainedForUndo = retained
+            media.setRetained(retained)
+            val session = (browser?.view as? GeckoView)?.session
+            if (retained) {
+                cancelOwnerInteraction()
+                if (session != null) {
+                    previousSuspendMedia = session.settings.suspendMediaWhenInactive
+                    session.settings.setSuspendMediaWhenInactive(true)
+                    session.setActive(false)
+                }
+            } else {
+                previousSuspendMedia?.let { session?.settings?.setSuspendMediaWhenInactive(it) }
+                previousSuspendMedia = null
+            }
+        }
 
         fun navigateTo(target: String) {
             val live = browser
@@ -872,6 +899,7 @@ class ManualTabView private constructor(
 
         fun release() {
             released = true
+            media.setRetained(true)
             invalidatePreview()
             iconConnection?.close()
             iconConnection = null

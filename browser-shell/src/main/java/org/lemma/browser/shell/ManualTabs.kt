@@ -107,13 +107,32 @@ internal class ManualTabs(
         commit(snapshot.copy(tabs = tabs))
     }
 
-    fun reorder(id: String, targetId: String) {
-        val from = snapshot.tabs.indexOfFirst { it.id == id }
-        val to = snapshot.tabs.indexOfFirst { it.id == targetId }
-        if (from == to || from < 0 || to < 0) return
-        val tabs = snapshot.tabs.toMutableList()
-        tabs.add(to, tabs.removeAt(from))
-        commit(snapshot.copy(tabs = pinnedFirst(tabs)))
+    fun reorder(id: String, targetId: String, grouped: Boolean = true, groupMembers: Set<String>? = null) {
+        val order = if (grouped) groupedTabOrder(snapshot.tabs, groupMembers) else snapshot.tabs
+        val from = order.indexOfFirst { it.id == id }
+        val targetIndex = order.indexOfFirst { it.id == targetId }
+        if (from == targetIndex || from < 0 || targetIndex < 0) return
+        val moving = order[from]
+        val target = order[targetIndex]
+        if (moving.pinned != target.pinned) return
+        fun visibleGroup(tab: ManualTab) = tab.groupId.takeIf {
+            grouped && !tab.pinned && (groupMembers == null || tab.id in groupMembers)
+        }
+        val targetGroup = visibleGroup(target)
+        val crossesGroup = grouped && !moving.pinned && visibleGroup(moving) != targetGroup
+        // A short drop reorders; joining the target group requires the separate 500 ms dwell.
+        // Place outside its whole block, never at an invisible position between its members.
+        val to = if (crossesGroup && targetGroup != null) {
+            if (from < targetIndex) order.indexOfLast { visibleGroup(it) == targetGroup }
+            else order.indexOfFirst { visibleGroup(it) == targetGroup }
+        } else targetIndex
+        val tabs = order.toMutableList()
+        tabs.removeAt(from)
+        tabs.add(to, if (crossesGroup) moving.copy(groupId = null) else moving)
+        val groups = snapshot.groups.filter { group ->
+            group.id != moving.groupId || tabs.any { it.groupId == group.id }
+        }
+        commit(snapshot.copy(tabs = pinnedFirst(tabs), groups = groups))
     }
 
     fun search(query: String): List<ManualTab> {

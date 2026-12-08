@@ -84,6 +84,7 @@ internal class TabSwitcher(
     private var popup: PopupMenu? = null
     private var dialog: AlertDialog? = null
     private var dirty = false
+    private var groupedTabIds = emptySet<String>()
     private val previews = mutableMapOf<String, MutableList<ImageView>>()
     private val favicons = mutableMapOf<String, MutableList<FrameLayout>>()
     private val redrawWhenIdle = Runnable { if (dirty && visibility == VISIBLE) refresh() }
@@ -112,7 +113,7 @@ internal class TabSwitcher(
             override fun reorder(source: TabSwitcherGestures.Card, target: TabSwitcherGestures.Card) {
                 val from = source.tabId ?: return
                 val to = target.tabId ?: return
-                host.change { tabs.reorder(from, to) }
+                host.change { tabs.reorder(from, to, grouped = showingGroups(), groupMembers = groupedTabIds) }
             }
 
             override fun group(source: TabSwitcherGestures.Card, target: TabSwitcherGestures.Card) {
@@ -210,6 +211,7 @@ internal class TabSwitcher(
         val days = preferences.inactiveTabsDays
         val inactive = if (query.isBlank() && days != null) tabs.inactiveTabs(days) else emptyList()
         val active = visible.filterNot { it.pinned || it in inactive }
+        groupedTabIds = active.mapTo(mutableSetOf(), ManualTab::id)
         if (pinned.isNotEmpty()) {
             sectionHeading(R.string.switcher_pinned)
             addCards(pinned.map { tabCard(it, compact = true) }, columns = 1)
@@ -697,7 +699,7 @@ internal class TabSwitcher(
         val visible = visibleTabGroups(tabs.snapshot.groups, active, all)
         val groups = visible.keys.associateBy(TabGroup::id)
         val rendered = mutableSetOf<String>()
-        for (tab in active) {
+        for (tab in groupedTabOrder(active)) {
             val group = groups[tab.groupId]
             if (group == null) {
                 add(tabCard(tab, compact = listMode))
@@ -714,6 +716,8 @@ internal class TabSwitcher(
             add(groupCard(group, visible.getValue(group)))
         }
     }
+
+    private fun showingGroups(): Boolean = preferences.tabGroupsEnabled && !selecting && query.isBlank()
 
     private fun sectionHeading(label: Int) {
         content.addView(style.text(context.getString(label), color = style.secondary).apply {
@@ -977,7 +981,9 @@ internal class TabSwitcher(
                 R.id.tab_switcher_move_earlier, R.id.tab_switcher_move_later -> {
                     val offset = if (action == R.id.tab_switcher_move_earlier) -1 else 1
                     val target = neighbour(tab, offset) ?: return false
-                    host.change { tabs.reorder(tab.id, target.id) }
+                    host.change {
+                        tabs.reorder(tab.id, target.id, grouped = showingGroups(), groupMembers = groupedTabIds)
+                    }
                 }
                 else -> return super.performAccessibilityAction(view, action, arguments)
             }
@@ -985,8 +991,9 @@ internal class TabSwitcher(
         }
 
         private fun neighbour(tab: ManualTab, offset: Int): ManualTab? {
-            val visibleIds = scroll.cards.filter { it.menuAnchor != null }.mapNotNull(TabSwitcherGestures.Card::tabId)
-            val peers = tabs.snapshot.tabs.filter { it.id in visibleIds && it.pinned == tab.pinned }
+            val byId = tabs.snapshot.tabs.associateBy(ManualTab::id)
+            val peers = scroll.cards.mapNotNull { byId[it.tabId] }.distinctBy(ManualTab::id)
+                .filter { it.pinned == tab.pinned }
             return peers.getOrNull(peers.indexOfFirst { it.id == tab.id } + offset)
         }
     }

@@ -2,6 +2,7 @@
 package org.lemma.browser.sample
 
 import android.app.Instrumentation
+import android.app.NotificationManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
@@ -38,6 +39,42 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Real gestures and real Gecko documents. No page script is injected by the fixture. */
 object B29TabFixtures {
+    @JvmStatic fun closingBackgroundMediaStopsItDuringUndo(activity: MainActivity, instrumentation: Instrumentation) {
+        val notifications = activity.getSystemService(NotificationManager::class.java)
+        fun hasMediaControls() = notifications.activeNotifications.any {
+            it.notification.channelId == "lemma_browser_media"
+        }
+        navigate(activity, instrumentation, CATALOGUE + "b9-media.html")
+        awaitTitle(activity, instrumentation, "Fixture browser media")
+        clickLabel(instrumentation, "Play fixture audio")
+        awaitTitle(activity, instrumentation, "Fixture audio playing")
+        awaitCondition(::hasMediaControls)
+        val liveSession = onUi(instrumentation) { gecko(activity).session }
+        assertNotNull(liveSession)
+
+        showSwitcher(activity, instrumentation)
+        onUi(instrumentation) { activity.findViewById<View>(R.id.tab_switcher_add).performClick() }
+        awaitTitle(activity, instrumentation, "Lemma browser fixture")
+        assertTrue("An open background tab lost its B9 media controls", hasMediaControls())
+        showSwitcher(activity, instrumentation)
+        closeFirstCard(activity, instrumentation)
+        awaitCondition { !hasMediaControls() }
+        assertTrue("Media was only removed when the Undo window expired", onUi(instrumentation) {
+            activity.findViewById<View>(R.id.tab_switcher_undo).isShown
+        })
+        onUi(instrumentation) {
+            activity.findViewById<View>(R.id.tab_switcher_undo).performClick()
+            tabCards(activity).first().performClick()
+        }
+        awaitTitle(activity, instrumentation, "Fixture audio paused")
+        assertSame("Stopping closed-tab playback replaced its live Gecko document", liveSession,
+            onUi(instrumentation) { gecko(activity).session })
+        assertFalse("Undo resumed audio without the owner", hasMediaControls())
+        clickLabel(instrumentation, "Play fixture audio")
+        awaitTitle(activity, instrumentation, "Fixture audio playing")
+        awaitCondition(::hasMediaControls)
+    }
+
     @JvmStatic fun navigationBeforeIconReadyIsRetained(activity: MainActivity, instrumentation: Instrumentation) {
         FixturePages().use { pages ->
             var replacement: ManualTabView? = null

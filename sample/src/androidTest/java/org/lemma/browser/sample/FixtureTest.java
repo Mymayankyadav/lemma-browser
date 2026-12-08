@@ -263,6 +263,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 B29TabFixtures.swipeCloseAndUndo(activity, getInstrumentation()));
     }
 
+    public void testB29ClosingBackgroundMediaStopsBeforeUndoExpires() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B29TabFixtures.closingBackgroundMediaStopsItDuringUndo(activity, getInstrumentation()));
+    }
+
     public void testB29GroupsRestoreAfterRestartAndExposeLabels() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             B29TabFixtures.createGroup(activity, getInstrumentation());

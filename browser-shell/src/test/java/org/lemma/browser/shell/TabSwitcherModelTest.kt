@@ -96,6 +96,72 @@ class TabSwitcherModelTest {
         assertEquals(tabs.size, model.snapshot.tabs.size)
     }
 
+    @Test fun shortDropOutOfExpandedGroupChangesVisibleOrderAndSurvivesRestart() {
+        var persisted: TabSnapshot? = null
+        val persistence = object : PersonalTabStore.Persistence {
+            override fun load() = persisted
+            override fun save(previous: TabSnapshot, next: TabSnapshot) {
+                assertEquals(persisted?.revision ?: 0L, previous.revision)
+                persisted = next
+            }
+            override fun close() = Unit
+        }
+        val file = File(folder.root, "reordered-group")
+        val store = PersonalTabStore(file, START, persistence)
+        val model = ManualTabs(retainLastTab = true, save = store::save)
+        model.initialize()
+        repeat(2) { model.open() }
+        val (first, member, outside) = model.snapshot.tabs.map(ManualTab::id)
+        val group = model.createGroup("Reading", TabGroupColour.BLUE, listOf(first, member))
+        model.setGroupCollapsed(group.id, false)
+        model.reorder(member, outside)
+        val restarted = ManualTabs(restored = PersonalTabStore(file, START, persistence).load(), retainLastTab = true)
+        for (snapshot in listOf(model.snapshot, restarted.snapshot)) {
+            assertEquals(listOf(first, outside, member), groupedTabOrder(snapshot.tabs).map(ManualTab::id))
+            assertNull(snapshot.tabs.single { it.id == member }.groupId)
+            assertEquals(group.id, snapshot.tabs.single { it.id == first }.groupId)
+            assertEquals(outside, snapshot.selected)
+        }
+    }
+
+    @Test fun shortDropsUseRenderedGroupBoundariesAndNeverJoinTheTargetGroup() {
+        val tabs = listOf("source", "b1", "between", "b2").map(::ManualTab)
+        val model = ManualTabs(restored = TabSnapshot(1, tabs, "source"), retainLastTab = true)
+        val group = model.createGroup("B", TabGroupColour.GREEN, listOf("b1", "b2"))
+        model.reorder("source", "b1")
+        assertEquals(listOf("b1", "b2", "source", "between"), model.snapshot.tabs.map(ManualTab::id))
+        assertNull(model.snapshot.tabs.single { it.id == "source" }.groupId)
+        model.reorder("source", "b2")
+        assertEquals(listOf("source", "b1", "b2", "between"), model.snapshot.tabs.map(ManualTab::id))
+        model.reorder("b2", "b1")
+        assertEquals(listOf("source", "b2", "b1", "between"), model.snapshot.tabs.map(ManualTab::id))
+        assertEquals(listOf("b2", "b1"), model.snapshot.tabs.filter { it.groupId == group.id }.map(ManualTab::id))
+    }
+
+    @Test fun separatedMembersUseVisualDirectionAndInactiveMembersCannotAnchorADrop() {
+        val model = threeTabs()
+        model.createGroup("A", TabGroupColour.PINK, listOf("1", "3"))
+        assertEquals(listOf("1", "3", "2"), groupedTabOrder(model.snapshot.tabs).map(ManualTab::id))
+        model.reorder("3", "2")
+        assertEquals(listOf("1", "2", "3"), model.snapshot.tabs.map(ManualTab::id))
+        assertNull(model.snapshot.tabs.last().groupId)
+
+        val withInactive = threeTabs()
+        val group = withInactive.createGroup("A", TabGroupColour.PINK, listOf("1", "3"))
+        withInactive.reorder("3", "2", groupMembers = setOf("2", "3"))
+        assertEquals(listOf("1", "3", "2"), withInactive.snapshot.tabs.map(ManualTab::id))
+        assertNull(withInactive.snapshot.tabs.single { it.id == "3" }.groupId)
+        assertEquals(group.id, withInactive.snapshot.tabs.single { it.id == "1" }.groupId)
+    }
+
+    @Test fun flatSearchOrDisabledGroupsReorderWithoutChangingStoredMembership() {
+        val model = threeTabs()
+        val group = model.createGroup("A", TabGroupColour.ORANGE, listOf("1", "2"))
+        model.reorder("2", "3", grouped = false)
+        assertEquals(listOf("1", "3", "2"), model.snapshot.tabs.map(ManualTab::id))
+        assertEquals(group.id, model.snapshot.tabs.last().groupId)
+    }
+
     @Test fun searchMatchesTitleAndHostCaseInsensitively() {
         val model = threeTabs()
         model.remember("1", ARTICLE)

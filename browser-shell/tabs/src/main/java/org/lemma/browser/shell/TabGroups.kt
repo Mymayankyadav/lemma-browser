@@ -11,6 +11,18 @@ data class TabGroup(
     val collapsed: Boolean = true,
 )
 
+/** Match the switcher's order even when group members were created apart in the saved tab list. */
+internal fun groupedTabOrder(tabs: List<ManualTab>, groupMembers: Set<String>? = null): List<ManualTab> = buildList {
+    val rendered = mutableSetOf<String>()
+    for (tab in tabs) {
+        val group = tab.groupId.takeUnless { tab.pinned || (groupMembers != null && tab.id !in groupMembers) }
+        if (group == null) add(tab)
+        else if (rendered.add(group)) addAll(tabs.filter {
+            !it.pinned && it.groupId == group && (groupMembers == null || it.id in groupMembers)
+        })
+    }
+}
+
 /** Group cards must use the same visible projection as the regular grid. */
 internal fun visibleTabGroups(
     groups: List<TabGroup>,
