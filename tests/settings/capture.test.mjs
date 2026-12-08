@@ -56,7 +56,8 @@ test('the parent checks the exact session origin, container and Private state be
     getActor(name) { assert.equal(name, 'LemmaSiteCapture'); return { sendQuery: async (operation, data) => { commands.push([operation, data.expectedTopId]); return true; } }; },
   };
   const window = { browser: { browsingContext: { currentWindowGlobal: frame, children: [] } } };
-  const context = vm.createContext({ ExtensionAPI: class {}, ChromeUtils: { registerWindowActor() {} },
+  const context = vm.createContext({ ExtensionAPI: class {}, ExtensionCommon: { EventManager: class { api() { return {}; } } },
+    ChromeUtils: { registerWindowActor() {} },
     Services: { ww: { getWindowByName: id => id === 'owned-session' ? window : null } } });
   vm.runInContext(parentSource, context);
   const extension = new context.lemmaSiteData();

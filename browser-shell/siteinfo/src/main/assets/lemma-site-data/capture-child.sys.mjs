@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 // Only the native parent experiment can call this fixed actor; no web messages are accepted.
 export class LemmaSiteCaptureChild extends JSWindowActorChild {
+  handleEvent(event) {
+    const media = event.target;
+    if (!this.manager.isCurrentGlobal || !event.isTrusted ||
+        !(media instanceof this.contentWindow.HTMLMediaElement) || media.paused || media.muted || media.volume === 0) return;
+    if (event.type === "play" || event.type === "volumechange") this.sendAsyncMessage("MediaStarted");
+  }
+
   receiveMessage({ name, data }) {
     if (name !== "StopCapture" || !this.manager.isCurrentGlobal ||
         String(this.browsingContext.top.currentWindowContext?.innerWindowId) !== data.expectedTopId) return false;

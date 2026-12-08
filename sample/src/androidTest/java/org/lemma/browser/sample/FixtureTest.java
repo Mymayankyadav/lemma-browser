@@ -243,12 +243,16 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         withFreshPersonalTabs((activity, context, snapshot) -> new B32BrowserFixture(activity, getInstrumentation()).verifyAutoplayReload());
     }
 
+    public void testB32SoundAskPromptsForShortTabMutedAudio() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> new B32BrowserFixture(activity, getInstrumentation()).verifySoundAsk());
+    }
+
     public void testB32ClearDataRemovesOnlyTheSelectedHostCookie() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 new B32BrowserFixture(activity, getInstrumentation()).verifyClearData());
     }
 
-    public void testB32ClipboardKeepsNativePasteAndHonoursOff() throws Exception {
+    public void testB32ClipboardAttributesOnKeepsAskAndHonoursOff() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 new B32BrowserFixture(activity, getInstrumentation()).verifyClipboard());
     }

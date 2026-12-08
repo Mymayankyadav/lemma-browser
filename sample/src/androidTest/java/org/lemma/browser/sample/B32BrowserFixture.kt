@@ -158,15 +158,19 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
                 onMain { activity.getSystemService(ClipboardManager::class.java)
                     .setPrimaryClip(ClipData.newPlainText("B32 fixture", "B32 synthetic clipboard")) }
                 click("Read fixture clipboard")
-                // The pinned engine omits the request URI, so even On needs native owner Paste.
-                click("Paste", allWindows = true)
+                if (state == "Ask") click("Paste", allWindows = true)
                 awaitTitle("B32 clipboard read")
+                assertTrue("Clipboard On must complete without a Paste confirmation", appNodes(allWindows = true)
+                    .none { it.text?.toString().equals("Paste", ignoreCase = true) })
             }
             navigate("${fixture.origin}/b32/clipboard-frame", "B32 clipboard frame fixture")
             click("Read fixture clipboard")
             click("Paste", allWindows = true)
             awaitTitle("B32 clipboard read")
             navigate("${fixture.origin}/b32/clipboard?navigation", "B32 clipboard fixture")
+            onMain { preferences.update(key) { it.set(origin, PermissionState.ASK) } }
+            onMain { activity.getSystemService(ClipboardManager::class.java)
+                .setPrimaryClip(ClipData.newPlainText("B32 fixture", "B32 synthetic clipboard")) }
             click("Read fixture clipboard")
             requireNode("Paste", allWindows = true)
             navigate("${fixture.origin}/b32/camera?after-clipboard", "B32 camera fixture")
@@ -342,6 +346,10 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
     }
 
     fun verifyHttpsExceptions() = B32SiteFixture().use { first ->
+        // Execute the production Android ICU encoder, not the injected JVM test encoder.
+        assertEquals("https://xn--strae-oqa.test", BrowserOrigin.parse("https://straße.test:443/page")?.value)
+        assertTrue(BrowserOrigin.parse("https://straße.test") != BrowserOrigin.parse("https://strasse.test"))
+        assertEquals(null, BrowserOrigin.parse("https://device.3rd-floor"))
         B32SiteFixture().use { second ->
             val a = checkNotNull(BrowserOrigin.parse(first.origin))
             val b = checkNotNull(BrowserOrigin.parse(second.origin))
@@ -456,9 +464,42 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             assertControl("Autoplay", "Off", checkable = true, scroll = true)
             click("Undo")
             awaitTitle("B32 autoplay allowed")
+            click("Autoplay", scroll = true)
+            click("Ask")
+            click("Apply and reload")
+            // The retained Site information sheet owns focus while the fresh document asks.
+            // The activity alone has no focus here; the browser must still show its owner prompt.
+            requireNode("Allow")
+            click("Allow")
+            awaitTitle("B32 autoplay allowed")
+            assertControl("Autoplay", "Ask", checkable = true, scroll = true)
+            click("Undo")
+            awaitTitle("B32 autoplay allowed")
             dismissDialog()
         } finally {
             onMain { preferences.set(siteKey, oldExceptions); preferences.set(key, previous) }
+        }
+    }
+
+    fun verifySoundAsk() = B32SiteFixture().use { fixture ->
+        val preferences = BrowserPreferences.from(activity)
+        val key = BrowserPreferences.permissionExceptions(SitePermission.SOUND)
+        val previous = preferences[key]
+        try {
+            navigate("${fixture.origin}/b32/sound", "B32 sound fixture")
+            click("Site information")
+            click("Sound", scroll = true)
+            click("Ask")
+            dismissDialog()
+            await("Sound fixture did not regain focus", 8_000) { onMain(activity::hasWindowFocus) }
+            // This ordinary 200ms audio has no Media Session API or metadata. Tab mute prevents
+            // Gecko's media-control onPlay, but the trusted DOM event must still offer Ask.
+            click("Play short fixture audio")
+            requireNode("Allow")
+            click("Allow")
+            awaitTitle("B32 sound played")
+        } finally {
+            onMain { preferences.set(key, previous) }
         }
     }
 

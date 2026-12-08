@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Lemma native site controls",
-  "version": "1.1",
+  "version": "1.2",
   "browser_specific_settings": { "gecko": { "id": "site-data@lemma.invalid" } },
   "permissions": ["geckoViewAddons", "nativeMessaging"],
   "background": { "scripts": ["bridge.js"] },

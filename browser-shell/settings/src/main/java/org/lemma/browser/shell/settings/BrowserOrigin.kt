@@ -6,6 +6,8 @@ import java.net.InetAddress
 import java.net.URI
 import java.util.Collections
 import java.util.Locale
+import org.lemma.browser.shell.features.geckoWebAddress
+import org.lemma.browser.shell.webAddress
 
 /** A web origin including its scheme and any non-default port. Paths and credentials cannot become exceptions. */
 class BrowserOrigin private constructor(val scheme: String, val host: String, val port: Int?) {
@@ -20,7 +22,10 @@ class BrowserOrigin private constructor(val scheme: String, val host: String, va
     override fun toString(): String = value
 
     companion object {
-        fun parse(raw: String?): BrowserOrigin? {
+        fun parse(raw: String?): BrowserOrigin? = parse(raw) { host -> geckoWebAddress("https://$host")?.host }
+
+        /** The injected encoder lets JVM tests exercise the parser; production uses Gecko's UTS46 rules. */
+        internal fun parse(raw: String?, encodeDisplayHost: (String) -> String?): BrowserOrigin? {
             val uri = raw?.let { runCatching { URI(it.trim()) }.getOrNull() } ?: return null
             val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
             val defaultPort = when (scheme) {
@@ -40,8 +45,11 @@ class BrowserOrigin private constructor(val scheme: String, val host: String, va
                 if (digits.isEmpty() || digits.any { it !in '0'..'9' }) return null
                 digits.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
             }
-            val host = if (ipv6) ipv6Host(rawHost) else domainHost(rawHost)
-            return BrowserOrigin(scheme, host ?: return null, port?.takeUnless { it == defaultPort })
+            val host = if (ipv6) ipv6Host(rawHost) else domainHost(rawHost, encodeDisplayHost)
+            val origin = BrowserOrigin(scheme, host ?: return null, port?.takeUnless { it == defaultPort })
+            // The permission bridge uses java.net.URI.getHost too. Reject unsupported hosts before
+            // they can enter preferences and trigger an exception from a synchronous UI observer.
+            return origin.takeIf { webAddress(it.value) != null }
         }
 
         /** A bare hostname entered in the HTTPS-Only editor means its default HTTP origin. */
@@ -51,8 +59,12 @@ class BrowserOrigin private constructor(val scheme: String, val host: String, va
             else input.takeIf { it.none { char -> char in "/?#@" } }?.let { parse("$defaultScheme://$it") }
         }
 
-        private fun domainHost(raw: String): String? {
-            val ascii = runCatching { IDN.toASCII(raw, IDN.USE_STD3_ASCII_RULES) }.getOrNull()
+        private fun domainHost(raw: String, encodeDisplayHost: (String) -> String?): String? {
+            // java.net.IDN implements transitional IDNA2003 (straße becomes strasse). Only use its
+            // ASCII syntax checks after the same nontransitional encoder used for Gecko display URLs.
+            val encoded = if (raw.any { it.code >= 128 }) encodeDisplayHost(raw) ?: return null else raw
+            if (encoded.any { it.code >= 128 }) return null
+            val ascii = runCatching { IDN.toASCII(encoded, IDN.USE_STD3_ASCII_RULES) }.getOrNull()
                 ?.lowercase(Locale.ROOT)?.takeUnless { it.isEmpty() || it == "." || it.length > 254 }
                 ?: return null
             val labels = ascii.removeSuffix(".").split('.')

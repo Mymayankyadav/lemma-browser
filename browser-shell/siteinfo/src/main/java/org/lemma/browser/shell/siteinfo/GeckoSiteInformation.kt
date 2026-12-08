@@ -51,7 +51,7 @@ internal class GeckoSiteInformation(
     private var pendingPolicyReload: Pair<BrowserOrigin, Long>? = null
     private var policyReloadOrigin: BrowserOrigin? = null
     private val owner = OwnerInteraction(privateMode) {
-        !closed && isForeground() && activity.hasWindowFocus() &&
+        !closed && isForeground() && hasOwnedWindowFocus() &&
             !activity.isFinishing && !activity.isInPictureInPictureMode
     }
     private val audio = object : MediaSession(session) {}
@@ -59,6 +59,10 @@ internal class GeckoSiteInformation(
     private var soundPrompted = false
     private var appliedTracking: Set<BrowserOrigin>? = null
     private var documentGeneration = 0L
+    private var playbackSubscription: AutoCloseable? = null
+
+    private fun hasOwnedWindowFocus(): Boolean = activity.hasWindowFocus() ||
+        (sheet?.isShowing == true && sheet?.window?.decorView?.hasWindowFocus() == true)
 
     private val previousNavigation = session.navigationDelegate
     private val navigation = object : ForwardingGeckoDelegates.Navigation(previousNavigation) {
@@ -253,16 +257,7 @@ internal class GeckoSiteInformation(
     private val previousMedia = session.mediaSessionDelegate
     private val media = object : ForwardingGeckoDelegates.Media(previousMedia) {
         override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
-            val origin = currentOrigin
-            if (!soundPrompted && origin != null && configuredState(origin, SitePermission.SOUND) == PermissionState.ASK) {
-                soundPrompted = true
-                prompt(origin, SitePermission.SOUND.label) { allow ->
-                    if (origin == currentOrigin) {
-                        allowSoundForPage = allow
-                        audio.muteAudio(!allow)
-                    }
-                }
-            }
+            promptForSound()
             previousMedia?.onPlay(session, mediaSession)
         }
     }
@@ -273,6 +268,12 @@ internal class GeckoSiteInformation(
 
     init {
         if (privateMode) openPrivateSessions++
+        LemmaSessionRuntime.forSession(session)?.let { runtime ->
+            playbackSubscription = GeckoSiteData.observePlayback(runtime, LemmaSessionRuntime.sessionId(session)) { event ->
+                if (matches(event.origin) && event.privateMode == privateMode &&
+                    event.contextId == LemmaSessionRuntime.storageContextId(session).orEmpty()) promptForSound()
+            }
+        }
         session.navigationDelegate = navigation
         session.progressDelegate = progress
         session.permissionDelegate = permissions
@@ -683,10 +684,26 @@ internal class GeckoSiteInformation(
         return request
     }
 
+    private fun promptForSound() {
+        val origin = currentOrigin ?: return
+        if (soundPrompted || !matches(origin) || !hasOwnedWindowFocus() ||
+            configuredState(origin, SitePermission.SOUND) != PermissionState.ASK) return
+        val generation = documentGeneration
+        val request = prompt(origin, SitePermission.SOUND.label) { allow ->
+            if (matches(origin) && generation == documentGeneration &&
+                configuredState(origin, SitePermission.SOUND) == PermissionState.ASK) {
+                allowSoundForPage = allow
+                audio.muteAudio(!allow)
+            }
+        }
+        soundPrompted = request?.pending == true
+    }
+
     override fun close() {
         if (closed) return
         closed = true
         unselect()
+        playbackSubscription?.close()
         preferenceObserver?.close()
         if (session.navigationDelegate === navigation) session.navigationDelegate = previousNavigation
         if (session.progressDelegate === progress) session.progressDelegate = previousProgress

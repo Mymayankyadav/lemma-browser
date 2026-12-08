@@ -51,7 +51,7 @@ internal fun AutoplayMode.permissionState(audible: Boolean): PermissionState = w
     AutoplayMode.BLOCK_AUDIBLE -> if (audible) PermissionState.OFF else PermissionState.ON
 }
 
-/** Gecko 145 omits the clipboard request URI. Unattributed requests still need native Paste. */
+/** The native experiment attributes only a current top-level requester. Everything else needs Paste. */
 internal fun clipboardRequestState(
     topOrigin: BrowserOrigin?,
     requestingOrigin: BrowserOrigin?,

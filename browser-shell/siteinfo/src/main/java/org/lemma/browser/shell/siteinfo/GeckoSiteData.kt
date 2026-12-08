@@ -9,6 +9,7 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
 
 internal data class SiteDataUsage(val storageBytes: Long?, val cookies: Int?)
+internal data class SitePlayback(val origin: BrowserOrigin, val contextId: String, val privateMode: Boolean)
 
 /** Native-only site totals and capture revocation in the explicitly owned Gecko session. */
 internal object GeckoSiteData {
@@ -17,6 +18,9 @@ internal object GeckoSiteData {
     private const val ROOT = "resource://android/assets/lemma-site-data/"
     private const val TIMEOUT_MS = 5_000L
     private val readers = mutableMapOf<GeckoRuntime, Reader>()
+
+    fun observePlayback(runtime: GeckoRuntime, sessionId: String, onPlayback: (SitePlayback) -> Unit): AutoCloseable =
+        readers.getOrPut(runtime) { Reader(runtime) }.observePlayback(sessionId, onPlayback)
 
     fun read(
         runtime: GeckoRuntime,
@@ -45,6 +49,7 @@ internal object GeckoSiteData {
         private var ready = false
         private var unavailable = false
         private val pending = mutableMapOf<Int, Query>()
+        private val playback = mutableMapOf<String, (SitePlayback) -> Unit>()
 
         init {
             runtime.webExtensionController.ensureBuiltIn(ROOT, EXTENSION_ID).accept({ extension ->
@@ -66,6 +71,11 @@ internal object GeckoSiteData {
                                 if (!ready && message.optBoolean("ready")) {
                                     ready = true
                                     pending.values.forEach { port.postMessage(it.message) }
+                                    playback.keys.forEach { watchMedia(it, true) }
+                                    return
+                                }
+                                if (ready && message.optString("event") == "mediaStarted") {
+                                    mediaStarted(message)
                                     return
                                 }
                                 val id = message.optInt("id", -1)
@@ -83,6 +93,35 @@ internal object GeckoSiteData {
                     }
                 }, NATIVE_APP)
             }, { markUnavailable() })
+        }
+
+        fun observePlayback(sessionId: String, onPlayback: (SitePlayback) -> Unit): AutoCloseable {
+            playback[sessionId] = onPlayback
+            if (ready) watchMedia(sessionId, true)
+            return AutoCloseable {
+                if (playback[sessionId] === onPlayback) {
+                    playback.remove(sessionId)
+                    if (ready) watchMedia(sessionId, false)
+                }
+            }
+        }
+
+        private fun watchMedia(sessionId: String, enabled: Boolean) {
+            request(JSONObject().put("operation", "watchMedia").put("sessionId", sessionId).put("enabled", enabled)) {}
+        }
+
+        private fun mediaStarted(message: JSONObject) {
+            val sessionId = message.optString("sessionId")
+            val callback = playback[sessionId] ?: return
+            val origin = BrowserOrigin.parse(message.optString("origin")) ?: return
+            val event = SitePlayback(origin, message.optString("contextId"), message.optBoolean("privateMode"))
+            // Revalidate in the parent after crossing the native port: navigation or tab switching
+            // must not turn an old playback event into a permission prompt on a new document.
+            request(JSONObject().put("operation", "validateMedia").put("sessionId", sessionId)
+                .put("origin", origin.value).put("contextId", event.contextId).put("privateMode", event.privateMode)
+                .put("documentId", message.optString("documentId"))) { response ->
+                if (response?.optBoolean("ok") == true && playback[sessionId] === callback) callback(event)
+            }
         }
 
         fun read(origin: BrowserOrigin, contextId: String?, privateMode: Boolean, onResult: (SiteDataUsage?) -> Unit) {

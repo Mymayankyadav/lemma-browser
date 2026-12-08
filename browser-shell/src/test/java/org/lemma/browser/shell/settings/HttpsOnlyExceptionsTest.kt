@@ -77,7 +77,10 @@ class HttpsOnlyExceptionsTest {
 
     @Test
     fun parsingNormalizesIdnIpv6AndExplicitDefaultPorts() {
-        assertEquals(BrowserOrigin.parse("http://xn--bcher-kva.test/"), BrowserOrigin.parse("http://BÜCHER.test:80/page"))
+        assertEquals(BrowserOrigin.parse("http://xn--bcher-kva.test/"), BrowserOrigin.parse("http://BÜCHER.test:80/page") {
+            assertEquals("BÜCHER.test", it)
+            "xn--bcher-kva.test"
+        })
         assertEquals(BrowserOrigin.parse("https://[2001:db8::1]:443/"), BrowserOrigin.parse("https://[2001:0DB8:0:0:0:0:0:1]/path"))
         assertEquals("https://[2001:db8::1]", BrowserOrigin.parse("https://[2001:db8::1]:443/")?.value)
         assertEquals("http://[::ffff:7f00:1]", BrowserOrigin.parse("http://[::ffff:127.0.0.1]/")?.value)
@@ -93,8 +96,42 @@ class HttpsOnlyExceptionsTest {
         val invalid = listOf("", "file:///tmp/file", "about:blank", "https:example.test", "http:///missing.test",
             "http://user@example.test", "http://example.test@other.test", "http://example%2etest",
             "http://example.test:", "http://example.test:0", "http://example.test:65536", "http://example.test:-1",
-            "http://example.test\\@other.test", "http://.example.test", "http://foo..example.test", "http://[fe80::1%25eth0]")
+            "http://example.test\\@other.test", "http://.example.test", "http://foo..example.test", "http://[fe80::1%25eth0]",
+            "https://device.3rd-floor", "https://device.42-test", "https://device.0xg")
         invalid.forEach { url -> assertNull(url, BrowserOrigin.parse(url)) }
+    }
+
+    @Test fun internationalizedOriginsRetainNontransitionalIdentityAndLiteralAsciiChoices() {
+        val unicode = checkNotNull(BrowserOrigin.parse("https://straße.test:443/page") { host ->
+            assertEquals("straße.test", host)
+            "xn--strae-oqa.test"
+        })
+        assertEquals("https://xn--strae-oqa.test", unicode.value)
+        val ascii = BrowserOrigin.parse("https://strasse.test")!!
+        assertFalse(unicode == ascii)
+        val storage = MemoryPreferenceStorage()
+        val preferences = BrowserPreferences(storage)
+        val key = BrowserPreferences.permissionExceptions(SitePermission.CAMERA)
+        preferences.update(key) { it.set(unicode, PermissionState.ON).set(ascii, PermissionState.OFF) }
+        assertEquals(mapOf(unicode to PermissionState.ON, ascii to PermissionState.OFF),
+            BrowserPreferences(storage)[key].entries)
+        assertNull(BrowserOrigin.parse("https://straße.test") { null })
+    }
+
+    @Test fun unsupportedPersistedHostsCannotReachPermissionObserversOrReturnAfterReopen() {
+        val permission = BrowserPreferences.permissionExceptions(SitePermission.CAMERA)
+        val storage = MemoryPreferenceStorage(mapOf(
+            BrowserPreferences.SchemaId to BrowserPreferences.SchemaVersion,
+            BrowserPreferences.TrackingExceptions.storageId to setOf("https://device.3rd-floor", "https://fixture.test"),
+            BrowserPreferences.HttpsOnlyExceptions.storageId to setOf("http://device.3rd-floor", "http://fixture.test"),
+            permission.storageId to setOf("https://device.3rd-floor\tON", "https://fixture.test\tOFF"),
+        ))
+        repeat(2) {
+            val preferences = BrowserPreferences(storage)
+            assertEquals(setOf("https://fixture.test"), preferences[BrowserPreferences.TrackingExceptions].origins.map { it.value }.toSet())
+            assertEquals(setOf("http://fixture.test"), preferences[BrowserPreferences.HttpsOnlyExceptions].origins.map { it.value }.toSet())
+            assertEquals(mapOf(BrowserOrigin.parse("https://fixture.test")!! to PermissionState.OFF), preferences[permission].entries)
+        }
     }
 
     @Test

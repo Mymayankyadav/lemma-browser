@@ -52,6 +52,7 @@ internal class B32SiteFixture : AutoCloseable {
         val html = when (path) {
             "/b32/camera", "/b32/microphone" -> { captureLoads++; capturePage(path.substringAfterLast('/')) }
             "/b32/autoplay" -> { autoplayLoads++; AUTOPLAY_PAGE }
+            "/b32/sound" -> SOUND_PAGE
             "/b32/clipboard" -> CLIPBOARD_PAGE
             "/b32/clipboard-frame" -> """<!doctype html><title>B32 clipboard frame fixture</title>
                 <iframe src="$otherOrigin/b32/clipboard" allow="clipboard-read" title="Fixture embedded page"></iframe>
@@ -69,7 +70,7 @@ internal class B32SiteFixture : AutoCloseable {
         }
         val status = if (path in setOf("/b32/camera", "/b32/microphone", "/b32/autoplay", "/b32/tone.wav", "/b32/clipboard", "/b32/seed", "/b32/read",
                 "/b32/storage/seed", "/b32/storage/read", "/b32/clipboard-frame", "/b32/captions", "/b32/captions.vtt",
-                "/b32/languages", "/b32/script", "/b32/fixture.pdf")) "200 OK" else "404 Not Found"
+                "/b32/languages", "/b32/script", "/b32/sound", "/b32/fixture.pdf")) "200 OK" else "404 Not Found"
         val body = when (path) { "/b32/fixture.pdf" -> PDF_DOCUMENT; "/b32/tone.wav" -> SILENT_WAV; else -> html.toByteArray(Charsets.UTF_8) }
         val type = when (path) {
             "/b32/tone.wav" -> "audio/wav"
@@ -205,6 +206,12 @@ internal class B32SiteFixture : AutoCloseable {
             <script>document.querySelector('audio').play().then(() => {
               document.title='B32 autoplay allowed';
             }).catch(error => { document.title=error.name==='NotAllowedError' ? 'B32 autoplay blocked' : 'B32 autoplay '+error.name; });</script>
+        """.trimIndent()
+        val SOUND_PAGE = """
+            <!doctype html><title>B32 sound fixture</title>
+            <audio src="/b32/tone.wav"></audio><button id="play">Play short fixture audio</button>
+            <script>document.getElementById('play').onclick=() => document.querySelector('audio').play()
+              .then(() => { document.title='B32 sound played'; });</script>
         """.trimIndent()
         fun capturePage(kind: String) = """
             <!doctype html><html lang="en">

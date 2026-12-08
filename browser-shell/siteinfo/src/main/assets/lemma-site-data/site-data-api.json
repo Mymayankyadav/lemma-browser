@@ -2,6 +2,15 @@
   {
     "namespace": "lemmaSiteData",
     "functions": [
+      { "name": "initialize", "type": "function", "async": true, "parameters": [] },
+      { "name": "watchMedia", "type": "function", "async": true, "parameters": [
+        {"name":"sessionId","type":"string"}, {"name":"enabled","type":"boolean"}
+      ] },
+      { "name": "validateMedia", "type": "function", "async": true, "parameters": [
+        {"name":"sessionId","type":"string"}, {"name":"origin","type":"string"},
+        {"name":"contextId","type":"string"}, {"name":"privateMode","type":"boolean"},
+        {"name":"documentId","type":"string"}
+      ] },
       {
         "name": "revokeCapture", "type": "function", "async": true,
         "parameters": [
@@ -20,6 +29,12 @@
           { "name": "privateMode", "type": "boolean" }
         ]
       }
-    ]
+    ],
+    "events": [{"name":"onMediaStarted","type":"function","parameters":[
+      {"name":"event","type":"object","properties":{
+        "sessionId":{"type":"string"}, "documentId":{"type":"string"}, "origin":{"type":"string"},
+        "contextId":{"type":"string"}, "privateMode":{"type":"boolean"}
+      }}
+    ]}]
   }
 ]

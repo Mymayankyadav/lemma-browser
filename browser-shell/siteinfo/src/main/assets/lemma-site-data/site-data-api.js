@@ -2,16 +2,69 @@
 "use strict";
 
 this.lemmaSiteData = class extends ExtensionAPI {
-  getAPI() {
+  getAPI(context) {
     if (!this.captureActorRegistered) {
       ChromeUtils.registerWindowActor("LemmaSiteCapture", {
         allFrames: true,
-        child: { esModuleURI: this.extension.rootURI.resolve("capture-child.sys.mjs") },
+        parent: { esModuleURI: this.extension.rootURI.resolve("capture-parent.sys.mjs") },
+        child: { esModuleURI: this.extension.rootURI.resolve("capture-child.sys.mjs"),
+          events: { play: { capture: true }, volumechange: { capture: true } } },
       });
       this.captureActorRegistered = true;
     }
+    this.mediaSessions ||= new Set();
+    const mediaSessions = this.mediaSessions;
+    const mediaModule = () => ChromeUtils.importESModule(this.extension.rootURI.resolve("capture-parent.sys.mjs"));
+    const currentMediaDocument = (sessionId, origin, contextId, privateMode, documentId) => {
+      const top = Services.ww.getWindowByName(sessionId)?.browser?.browsingContext;
+      const global = top?.currentWindowGlobal;
+      const principal = global?.documentPrincipal;
+      return mediaSessions.has(sessionId) && global?.isCurrentGlobal && global.isActiveInTab &&
+        String(global.innerWindowId) === documentId && principal?.isContentPrincipal &&
+        principal.originNoSuffix === origin &&
+        (principal.originAttributes.geckoViewSessionContextId || "") === contextId &&
+        principal.originAttributes.privateBrowsingId === (privateMode ? 1 : 0);
+    };
     return {
       lemmaSiteData: {
+        initialize: async () => {
+          if (!this.uninstallClipboard) {
+            const { installClipboardAttribution } = ChromeUtils.importESModule(
+              this.extension.rootURI.resolve("clipboard-attribution.sys.mjs"));
+            const { GeckoViewClipboardPermission } = ChromeUtils.importESModule(
+              "resource://gre/modules/GeckoViewClipboardPermission.sys.mjs");
+            const { PromptUtils } = ChromeUtils.importESModule("resource://gre/modules/PromptUtils.sys.mjs");
+            this.uninstallClipboard = installClipboardAttribution(GeckoViewClipboardPermission,
+              () => PromptUtils.objectToPropBag({ ok: false }));
+          }
+        },
+        async watchMedia(sessionId, enabled) {
+          if (enabled) mediaSessions.add(sessionId); else mediaSessions.delete(sessionId);
+        },
+        async validateMedia(sessionId, origin, contextId, privateMode, documentId) {
+          return Boolean(currentMediaDocument(sessionId, origin, contextId, privateMode, documentId));
+        },
+        onMediaStarted: new ExtensionCommon.EventManager({
+          context, name: "lemmaSiteData.onMediaStarted", register: fire => {
+            const listeners = mediaModule().playbackListeners;
+            const listener = frame => {
+              if (!frame.isCurrentGlobal) return;
+              const top = frame.browsingContext.top;
+              const global = top.currentWindowGlobal;
+              const principal = global?.documentPrincipal;
+              if (!global?.isCurrentGlobal || !global.isActiveInTab || !principal?.isContentPrincipal ||
+                  (!principal.URI.schemeIs("http") && !principal.URI.schemeIs("https"))) return;
+              for (const sessionId of mediaSessions) {
+                if (Services.ww.getWindowByName(sessionId)?.browser?.browsingContext !== top) continue;
+                fire.async({ sessionId, documentId: String(global.innerWindowId), origin: principal.originNoSuffix,
+                  contextId: principal.originAttributes.geckoViewSessionContextId || "",
+                  privateMode: principal.originAttributes.privateBrowsingId === 1 });
+              }
+            };
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+        }).api(),
         async revokeCapture(sessionId, origin, contextId, privateMode, cameraOff, microphoneOff) {
           const window = Services.ww.getWindowByName(sessionId);
           const top = window?.browser?.browsingContext;
@@ -75,6 +128,7 @@ this.lemmaSiteData = class extends ExtensionAPI {
   }
 
   onShutdown() {
+    this.uninstallClipboard?.();
     if (this.captureActorRegistered) ChromeUtils.unregisterWindowActor("LemmaSiteCapture");
   }
 };
