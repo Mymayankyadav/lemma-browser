@@ -60,6 +60,28 @@
       document.title = title;
     }));
 
+    if (target === 'svg-image') {
+      const traceInput = event => {
+        if (!event.isTrusted || ((event.type === 'focus' || event.type === 'blur') && event.target !== window)) return;
+        const input = event.changedTouches?.[0] ?? event;
+        const point = Number.isFinite(input.clientX) && Number.isFinite(input.clientY)
+          ? [input.clientX, input.clientY] : null;
+        const rect = element.getBoundingClientRect();
+        const visual = window.visualViewport;
+        console.log('B30_INPUT ' + JSON.stringify({
+          epoch: parameters.get('epoch'), type: event.type, time: event.timeStamp,
+          trusted: event.isTrusted, defaultPrevented: event.defaultPrevented, pointerType: event.pointerType,
+          target: event.composedPath()[0]?.localName ?? null,
+          point, hit: point ? document.elementFromPoint(...point)?.localName ?? null : null,
+          image: [rect.left, rect.top, rect.width, rect.height], focused: document.hasFocus(),
+          viewport: visual ? [visual.offsetLeft, visual.offsetTop, visual.scale] : null,
+        }));
+      };
+      for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'touchstart', 'touchend', 'touchcancel', 'contextmenu', 'focus', 'blur']) {
+        window.addEventListener(type, traceInput, { capture: true, passive: true });
+      }
+    }
+
     switch (target) {
       case 'link':
       case 'loading-link':

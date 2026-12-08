@@ -8,6 +8,7 @@ import android.content.ClipboardManager
 import android.graphics.Matrix
 import android.graphics.BitmapFactory
 import android.graphics.Rect
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.InputDevice
@@ -34,6 +35,7 @@ import org.lemma.browser.shell.R as ShellR
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.ContentDelegate.ContextElement
 import org.mozilla.geckoview.GeckoView
+import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -339,6 +341,70 @@ object B30MenuFixture {
         return restore
     }
 
+    @JvmStatic
+    fun nativeInputLogging(instrumentation: Instrumentation): AutoCloseable {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return AutoCloseable {}
+        val config = "/data/local/tmp/org.lemma.browser.sample-geckoview-config.yaml"
+        val directory = shell(instrumentation, "mktemp -d /data/local/tmp/lemma-b30-logging.XXXXXX")
+        check(Regex("/data/local/tmp/lemma-b30-logging\\.[a-zA-Z0-9]+").matches(directory)) {
+            "Could not create the Gecko input logging directory"
+        }
+        val previous = "$directory/previous"
+        val staged = "$directory/trace.yaml"
+        val originallyAbsent = "$directory/absent"
+        val restore = AutoCloseable {
+            val result = shellScript(instrumentation, """
+                set -e
+                if [ -e '$previous' ] || [ -L '$previous' ]; then
+                    mv '$previous' '$config'
+                elif [ -e '$originallyAbsent' ]; then
+                    rm -f '$config'
+                fi
+                rm -f '$originallyAbsent' '$staged'
+                rmdir '$directory'
+                printf restored
+            """)
+            check(result == "restored") { "Could not restore the Gecko input logging configuration" }
+        }
+        try {
+            val result = shellScript(instrumentation, """
+                set -e
+                cat > '$staged' <<'GECKO_INPUT_LOGGING'
+                env:
+                  MOZ_LOG: "timestamp,apz.gesture:4,apz.inputqueue:4,apz.controller:4,apz.eventstate:4"
+                prefs:
+                  geckoview.logging: Debug
+                  geckoview.console.enabled: true
+                GECKO_INPUT_LOGGING
+                chmod 644 '$staged'
+                if [ -e '$config' ] || [ -L '$config' ]; then
+                    [ ! -d '$config' ] || [ -L '$config' ]
+                    mv '$config' '$previous'
+                else
+                    touch '$originallyAbsent'
+                fi
+                mv '$staged' '$config'
+                printf installed
+            """)
+            check(result == "installed" && File(config).canRead()) { "Gecko cannot read its input logging configuration" }
+        } catch (error: Throwable) {
+            runCatching(restore::close).exceptionOrNull()?.let(error::addSuppressed)
+            throw error
+        }
+        return restore
+    }
+
+    @TargetApi(Build.VERSION_CODES.S)
+    private fun shellScript(instrumentation: Instrumentation, script: String): String {
+        val (output, input) = instrumentation.uiAutomation.executeShellCommandRw("sh")
+        return ParcelFileDescriptor.AutoCloseInputStream(output).bufferedReader().use { reader ->
+            ParcelFileDescriptor.AutoCloseOutputStream(input).use { writer ->
+                writer.write((script.trimIndent() + "\n").toByteArray(Charsets.UTF_8))
+            }
+            reader.readText().trim()
+        }
+    }
+
     private fun shell(instrumentation: Instrumentation, command: String): String =
         ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
             .bufferedReader().use { it.readText().trim() }
@@ -419,11 +485,16 @@ object B30MenuFixture {
                 session to delegate
             }
             try {
+                val before = inputDetails()
                 longPressPage()
-                val element = observed.poll(15, TimeUnit.SECONDS) ?: error(
-                    "Gecko did not send onContextMenu for $target; recent native touches=$recentGestures; " +
-                        instrumentation.onUi { "window=${activity.hasWindowFocus()}, view=${gecko().hasFocus()}, title=${activity.title}" },
-                )
+                val element = observed.poll(15, TimeUnit.SECONDS) ?: run {
+                    val trace = shell(instrumentation, "logcat -d -v brief").lineSequence().filter {
+                        "B30_INPUT" in it || "apz.gesture" in it || "apz.inputqueue" in it || "apz.eventstate" in it ||
+                            "ContentDelegateChild" in it && "contextmenu" in it || "Adding debug configuration" in it
+                    }.toList().takeLast(180).joinToString("\n")
+                    error("Gecko did not send onContextMenu for $target; recent native touches=$recentGestures; " +
+                        "before=$before; after=${inputDetails()};\n$trace")
+                }
                 check(element.type == type) { "Gecko context type for $target was ${element.type}, expected $type" }
                 nativePanel(ShellR.id.browser_menu_sheet)
                 return element
@@ -478,6 +549,17 @@ object B30MenuFixture {
         }
 
         private fun gecko(): GeckoView = tray.descendants().filterIsInstance<GeckoView>().single { it.isShown }
+
+        private fun inputDetails() = instrumentation.onUi {
+            fun field(owner: Any, name: String): Any? = runCatching {
+                owner.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(owner)
+            }.getOrNull()
+            val page = field(tray, "attached")
+            val view = gecko()
+            val bounds = Rect().also(view::getGlobalVisibleRect)
+            "window=${activity.hasWindowFocus()}, view=${view.hasFocus()}, title=${activity.title}, bounds=$bounds, " +
+                "claimed=${page?.let { field(it, "menuTarget") }}, candidates=${page?.let { field(it, "menuTargets") }}"
+        }
 
         private fun longPressPage() {
             await("the owning window before the next long press") {
