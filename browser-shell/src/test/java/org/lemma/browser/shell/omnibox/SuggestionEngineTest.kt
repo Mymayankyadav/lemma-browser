@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.omnibox
 
+import android.net.NetworkCapabilities
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -227,7 +228,7 @@ class SuggestionEngineTest {
 
     @Test fun builtInWebProviderPicksTheEngineFiltersTheResponseAndHonorsLimit() {
         var address = ""
-        val provider = SearchEngineSuggestions(BrowserSearchEngine.STARTPAGE) { url, limit ->
+        val provider = SearchEngineSuggestions(BrowserSearchEngine.STARTPAGE, enabled = { true }) { url, limit ->
             address = url
             assertEquals(2, limit)
             listOf("orchid garden", "orchid garden", "https://user:sample@orchids.invalid", "orchid care", "orchid seed")
@@ -236,6 +237,42 @@ class SuggestionEngineTest {
         assertEquals("https://www.startpage.com/osuggestions?q=orchid%20%26%20garden", address)
         assertEquals(listOf(SuggestionAction.Search("orchid garden"), SuggestionAction.Search("orchid care")), rows.map(Suggestion::action))
         assertTrue(runImmediate { provider.suggest("123456", 2) }.isEmpty())
+    }
+
+    @Test fun optingOutBeforeTheDebouncePreventsTheFetchEvenWithAnOlderPolicySnapshot() {
+        var enabled = true
+        var requests = 0
+        val web = SearchEngineSuggestions(BrowserSearchEngine.GOOGLE, enabled = { enabled }) { _, _ ->
+            requests++
+            listOf("orchid flowers")
+        }
+        engine.query(omniboxQuery("orchid flowers"), personal, listOf(web)) { }
+        enabled = false
+        scheduler.advance(500)
+        assertEquals(0, requests)
+        assertTrue(engine.isComplete)
+        enabled = true
+        assertEquals(1, runProvider { web.suggest("orchid flowers", 6) }.size)
+        assertEquals(1, requests)
+    }
+
+    @Test fun wifiWithoutValidatedInternetKeepsLocalResultsAndShowsOffline() {
+        val wifiWithoutWan = setOf(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val online = hasValidatedInternet(wifiWithoutWan::contains)
+        assertFalse(online)
+        assertFalse(hasValidatedInternet(emptySet<Int>()::contains))
+        assertFalse(hasValidatedInternet(setOf(NetworkCapabilities.NET_CAPABILITY_VALIDATED)::contains))
+        assertTrue(hasValidatedInternet(setOf(NetworkCapabilities.NET_CAPABILITY_INTERNET,
+            NetworkCapabilities.NET_CAPABILITY_VALIDATED)::contains))
+        val history = TestProvider(SuggestionScope.HISTORY)
+        val web = TestProvider(SuggestionScope.WEB)
+        var groups = emptyList<SuggestionSection>()
+        engine.query(omniboxQuery("orchid flowers"), personal.copy(online = online), listOf(history, web)) { groups = it }
+        history.answer(Suggestion("local", "Orchid flowers", SuggestionAction.Navigate("https://orchids.invalid/")))
+        scheduler.advance(500)
+        assertTrue(web.calls.isEmpty())
+        assertTrue(groups.any { it.group == SuggestionGroup.LIBRARY && it.rows.single().id == "local" })
+        assertTrue(groups.any { it.group == SuggestionGroup.WEB && it.offline })
     }
 
     private class TestProvider(override val scope: SuggestionScope) : SuggestionProvider {

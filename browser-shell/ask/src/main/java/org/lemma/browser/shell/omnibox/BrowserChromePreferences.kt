@@ -51,6 +51,16 @@ class BrowserChromePreferences internal constructor(private val store: SharedPre
 
     internal fun searchAddress(query: String): String? = searchEngine.searchAddress(query, customSearchUrl)
 
+    internal fun observeSearchChanges(onChanged: () -> Unit): AutoCloseable {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == KEY_SEARCH_SUGGESTIONS || key == KEY_SEARCH_ENGINE || key == KEY_CUSTOM_SEARCH_URL) {
+                onChanged()
+            }
+        }
+        store.registerOnSharedPreferenceChangeListener(listener)
+        return AutoCloseable { store.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
     internal fun observeChromeChanges(onChanged: () -> Unit): AutoCloseable {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == null || key == KEY_ADDRESS_BAR_POSITION || key == KEY_TOOLBAR_SHORTCUT || key == KEY_SEARCH_ENGINE ||

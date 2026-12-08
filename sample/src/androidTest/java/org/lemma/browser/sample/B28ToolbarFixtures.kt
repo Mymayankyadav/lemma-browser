@@ -251,7 +251,6 @@ object B28ToolbarFixtures {
     }
 
     @JvmStatic fun errors(activity: MainActivity, instrumentation: Instrumentation) {
-        B28NetworkFixtures.verifyOfflineWithoutUplink()
         // Offline is an injected engine event: the emulator's network stays untouched for other tests.
         // The shell observer, native page, primary action and Details are the real implementation.
         instrumentation.onMain {
@@ -362,6 +361,18 @@ object B28ToolbarFixtures {
                     assertTrue("Text clipped at 200%: ${text.text}",
                         layout.height <= text.height - text.compoundPaddingTop - text.compoundPaddingBottom)
                 }
+            }
+            navigate(activity, instrumentation, CATALOGUE)
+            await(instrumentation, "The large-text HTTP page did not load") {
+                shell(activity).selectedPersonalTab()?.address == CATALOGUE
+            }
+            instrumentation.onMain {
+                labelledTarget(activity.findViewById(R.id.browser_site_chip))
+                labelledTarget(activity.findViewById(R.id.browser_omnibox))
+                labelledTarget(activity.findViewById(R.id.browser_reload_stop))
+                assertTrue("The compact site chip must retain its security label",
+                    activity.findViewById<View>(R.id.browser_site_chip).contentDescription.toString()
+                        .contains(activity.getString(R.string.browser_connection_insecure)))
             }
         } finally {
             instrumentation.onMain {

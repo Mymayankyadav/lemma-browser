@@ -41,15 +41,16 @@ internal fun ClipboardManager.readOmniboxClipboard(): OmniboxClipboard? = try {
 
 internal fun Context.omniboxOnline(): Boolean = try {
     val manager = getSystemService(ConnectivityManager::class.java)
-    manager == null || hasValidatedInternet(manager.getNetworkCapabilities(manager.activeNetwork))
+    manager == null || manager.getNetworkCapabilities(manager.activeNetwork)
+        ?.let { hasValidatedInternet(it::hasCapability) } == true
 } catch (_: SecurityException) {
     // Hosts can opt in to connectivity status with ACCESS_NETWORK_STATE.
     true
 }
 
-internal fun hasValidatedInternet(capabilities: NetworkCapabilities?): Boolean =
-    capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
-        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+internal fun hasValidatedInternet(hasCapability: (Int) -> Boolean): Boolean =
+    hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+        hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
 
 internal class ClipboardSuggestions(
     private val clipboard: OmniboxClipboard?,
@@ -132,19 +133,21 @@ private fun localMatch(query: String, title: String, address: String): Double? {
 
 internal class SearchEngineSuggestions(
     private val engine: BrowserSearchEngine,
+    private val enabled: () -> Boolean,
     private val fetch: (String, Int) -> List<String> = ::fetchWebSuggestions,
 ) : SuggestionProvider {
     override val id = "web"
     override val scope = SuggestionScope.WEB
 
     override suspend fun suggest(query: String, limit: Int): List<Suggestion> {
-        if (limit <= 0 || !maySendWebSuggestion(query)) return emptyList()
+        if (limit <= 0 || !maySendWebSuggestion(query) || !enabled()) return emptyList()
         val address = engine.suggestionAddress(query) ?: return emptyList()
         val cancellation = coroutineContext[SuggestionCancellation]
         return suspendCoroutine { continuation ->
             try {
                 webWorkers.execute {
-                    val rows = if (cancellation?.cancelled == true) emptyList() else runCatching {
+                    val rows = runCatching {
+                        if (cancellation?.cancelled == true || !enabled()) emptyList() else
                         fetch(address, limit).asSequence().map(String::trim)
                             .filter { it.isNotEmpty() && addressBarInput(it) !is AddressBarInput.Invalid }
                             .distinct().take(limit).map { Suggestion(it, it, SuggestionAction.Search(it)) }.toList()

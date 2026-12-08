@@ -138,6 +138,7 @@ internal class BrowserToolbar(
     }
     val address = TextView(context).apply {
         id = R.id.browser_omnibox
+        minimumWidth = dp(48)
         gravity = Gravity.CENTER_VERTICAL
         ellipsize = TextUtils.TruncateAt.END
         maxLines = 1
@@ -173,7 +174,7 @@ internal class BrowserToolbar(
             cornerRadius = dp(24).toFloat()
             setColor(this@BrowserToolbar.colors.pill)
         }
-        addView(site, LinearLayout.LayoutParams(WRAP_CONTENT, dp(48)))
+        addView(site, LinearLayout.LayoutParams(dp(48), dp(48)))
         addView(address, LinearLayout.LayoutParams(0, dp(48), 1f))
     }
     private val actionRow = ToolbarGestureRow(context, upwards = actions.openTray, phoneActions = true).apply {
@@ -310,17 +311,11 @@ internal class BrowserToolbar(
     private fun updateSite(glyph: Glyph, label: Int, enabled: Boolean) {
         if (site.tag != glyph) {
             site.tag = glyph
-            if (glyph == Glyph.WARNING) {
-                site.setText(label)
-                site.setPadding(site.dp(8), 0, site.dp(8), 0)
-                site.setCompoundDrawables(null, null, null, null)
-            } else {
-                site.text = ""
-                site.setPadding(site.dp(12), 0, site.dp(12), 0)
-                site.setCompoundDrawablesRelativeWithIntrinsicBounds(
-                    ToolbarIcon(glyph, colors.ink, site.dp(24), 0), null, null, null,
-                )
-            }
+            site.text = ""
+            site.setPadding(site.dp(12), 0, site.dp(12), 0)
+            site.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                ToolbarIcon(glyph, colors.ink, site.dp(24), 0), null, null, null,
+            )
         }
         site.isEnabled = enabled
         site.contentDescription = context.getString(

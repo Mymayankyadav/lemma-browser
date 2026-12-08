@@ -65,24 +65,46 @@ class BrowserChromePreferencesTest {
         assertFalse(BrowserSearchEngine.isValidCustomSearchUrl("https://search.invalid/?q=%s#%s"))
     }
 
-    private fun fakePreferences(values: MutableMap<String, Any?>): SharedPreferences = fake { method, args ->
-        when (method) {
-            "getString", "getBoolean" -> values.getOrDefault(args[0] as String, args[1])
-            "edit" -> fake<SharedPreferences.Editor> { edit, fields ->
-                when (edit) {
-                    "putString", "putBoolean" -> {
-                        values[fields[0] as String] = fields[1]
-                        editorFinish()
-                    }
-                    else -> error("Unexpected editor operation $edit")
-                }
-            }
-            else -> error("Unexpected preference operation $method")
-        }
+    @Test fun searchOptOutNotifiesTheLiveObserverAndClosingUnregistersIt() {
+        val preferences = BrowserChromePreferences(fakePreferences(mutableMapOf()))
+        val observed = mutableListOf<Boolean>()
+        val observer = preferences.observeSearchChanges { observed.add(preferences.searchSuggestionsEnabled) }
+        preferences.searchSuggestionsEnabled = true
+        preferences.searchSuggestionsEnabled = false
+        preferences.addressBarPosition = AddressBarPosition.TOP
+        assertEquals(listOf(true, false), observed)
+        observer.close()
+        preferences.searchSuggestionsEnabled = true
+        assertEquals(listOf(true, false), observed)
     }
 
-    private fun editorFinish(): SharedPreferences.Editor = fake { method, _ ->
+    private fun fakePreferences(values: MutableMap<String, Any?>): SharedPreferences {
+        val listeners = mutableSetOf<SharedPreferences.OnSharedPreferenceChangeListener>()
+        lateinit var store: SharedPreferences
+        store = fake { method, args ->
+            when (method) {
+                "getString", "getBoolean" -> values.getOrDefault(args[0] as String, args[1])
+                "registerOnSharedPreferenceChangeListener" -> { listeners.add(args[0] as SharedPreferences.OnSharedPreferenceChangeListener); null }
+                "unregisterOnSharedPreferenceChangeListener" -> { listeners.remove(args[0] as SharedPreferences.OnSharedPreferenceChangeListener); null }
+                "edit" -> fake<SharedPreferences.Editor> { edit, fields ->
+                    when (edit) {
+                        "putString", "putBoolean" -> {
+                            val key = fields[0] as String
+                            values[key] = fields[1]
+                            editorFinish { listeners.toList().forEach { it.onSharedPreferenceChanged(store, key) } }
+                        }
+                        else -> error("Unexpected editor operation $edit")
+                    }
+                }
+                else -> error("Unexpected preference operation $method")
+            }
+        }
+        return store
+    }
+
+    private fun editorFinish(onApply: () -> Unit = {}): SharedPreferences.Editor = fake { method, _ ->
         check(method == "apply")
+        onApply()
         null
     }
 

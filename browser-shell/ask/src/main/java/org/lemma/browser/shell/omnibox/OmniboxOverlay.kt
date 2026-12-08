@@ -78,6 +78,7 @@ internal class OmniboxOverlay(
     private var changingField = false
     private var keyboardWasVisible = false
     private var closed = false
+    private var searchPreferencesObserver: AutoCloseable? = null
 
     private val field = OmniboxField(activity).apply {
         id = R.id.browser_address
@@ -174,6 +175,10 @@ internal class OmniboxOverlay(
     val isShowing: Boolean get() = view.visibility == View.VISIBLE
 
     init {
+        searchPreferencesObserver = preferences.observeSearchChanges {
+            val update = { if (!closed && isShowing) refresh(typedText(), allowInline = false) }
+            if (Looper.myLooper() == ui.looper) update() else ui.post { update() }
+        }
         field.addTextChangedListener(object : TextWatcher {
             private var deleting = false
             override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -243,6 +248,8 @@ internal class OmniboxOverlay(
 
     override fun close() {
         closed = true
+        searchPreferencesObserver?.close()
+        searchPreferencesObserver = null
         dismiss()
     }
 
@@ -316,7 +323,10 @@ internal class OmniboxOverlay(
                 add(RoomSuggestions(it, bookmarks = true))
                 add(RoomSuggestions(it, bookmarks = false))
             }
-            add(SearchEngineSuggestions(preferences.searchEngine))
+            val selectedEngine = preferences.searchEngine
+            add(SearchEngineSuggestions(selectedEngine, enabled = {
+                !privateMode && preferences.searchSuggestionsEnabled && preferences.searchEngine == selectedEngine
+            }))
             addAll(hostProviders)
             hooks.onAsk?.let { add(HostActionSuggestions(SuggestionScope.ASK, R.string.omnibox_ask, it)) }
             hooks.onCommand?.let { add(HostActionSuggestions(SuggestionScope.COMMANDS, R.string.omnibox_run_command, it)) }
