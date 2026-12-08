@@ -54,9 +54,7 @@ internal class HistoryControls(
     }
 
     fun saveBookmark(location: String, title: String) {
-        val address = historyAddress(location) ?: return
-        val bookmark = Bookmark(address, title.take(512), System.currentTimeMillis())
-        store.query({ bookmark(bookmark) }) { result ->
+        store.saveBookmark(location, title) { result ->
             toast(if (result.isSuccess) R.string.history_bookmark_saved else R.string.history_unavailable)
         }
     }

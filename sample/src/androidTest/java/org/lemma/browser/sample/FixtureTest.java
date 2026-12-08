@@ -264,6 +264,24 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         Bf1HistoryFixtures.runDaoTests(getInstrumentation().getTargetContext());
     }
 
+    public void testB33DeleteLastHourKeepsOlderFixtureHistory() {
+        B33ClearDataFixture.lastHour(getInstrumentation().getTargetContext(), getInstrumentation());
+    }
+
+    public void testB33RoomMigrationPreservesHistoryAndBookmarks() {
+        B33MigrationFixture.run(getInstrumentation().getTargetContext());
+    }
+
+    public void testB33ThrottledDownloadPauseAndResume() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33DownloadFixture.pauseAndResume(activity, getInstrumentation()));
+    }
+
+    public void testB33LibraryAccessibilityAndLastHourDeletion() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33LibraryFixture.verify(getInstrumentation(), activity));
+    }
+
     public void testB8PrivateTabsNeverReachPersonalHistory() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             long since = System.currentTimeMillis();

@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.library
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Build
+import org.lemma.browser.shell.R
+import org.lemma.browser.shell.history.HistoryEntry
+import org.lemma.browser.shell.history.HistoryStore
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+internal class HistoryScreen(
+    activity: Activity,
+    private val store: HistoryStore,
+    private val openPage: (String) -> Unit,
+    private val openTabs: (List<String>) -> Int,
+    private val openPrivate: (String) -> Unit,
+    private val clearData: () -> Unit,
+) : LibraryListScreen(activity, R.string.history_visits, R.string.history_search_visits) {
+    private data class Section(val title: String, val rows: List<HistoryEntry>)
+
+    private var request = 0
+    private var topics = false
+    private var selecting = false
+    private var sections = emptyList<Section>()
+    private val selected = linkedSetOf<String>()
+
+    override fun shown() = load(scrollToTop = true)
+
+    override fun searchChanged() {
+        selected.clear()
+        load(scrollToTop = true)
+    }
+
+    override fun goUp(): Boolean {
+        if (!selecting) return false
+        selectMode(false)
+        return true
+    }
+
+    override fun topActions(): List<LibraryAction> = if (selecting) {
+        val selection = sections.flatMap { section -> section.rows.filter { it.id in selected } }
+        listOf(
+            action(R.string.library_delete, selection.isNotEmpty()) { delete(selection.map { it.id }) },
+            action(R.string.library_open_new_tabs, selection.isNotEmpty()) { openNewTabs(selection.map { it.address }) },
+            action(R.string.library_done_selecting) { selectMode(false) },
+        )
+    } else listOf(
+        action(R.string.library_select, sections.isNotEmpty()) { selectMode(true) },
+        action(if (topics) R.string.library_group_days else R.string.library_group_topics) {
+            topics = !topics
+            load(scrollToTop = true)
+        },
+        action(R.string.library_clear_data, run = clearData),
+    )
+
+    private fun load(scrollToTop: Boolean = false) {
+        val revision = ++request
+        if (scrollToTop) {
+            sections = emptyList()
+            display(emptyList(), R.string.library_loading, scrollToTop = true)
+        }
+        fun apply(result: Result<List<Section>>) {
+            if (!active || request != revision) return
+            result.onSuccess { sections = it }.onFailure { failed() }
+            render(scrollToTop)
+        }
+        if (topics) {
+            store.historyTopics(query) { result ->
+                apply(result.map { rows ->
+                    rows.map { topic ->
+                        val label = topic.title ?: ui.getString(R.string.library_topic_other)
+                        Section(ui.resources.getQuantityString(R.plurals.library_topic_count, topic.pageCount, label,
+                            topic.pageCount), topic.entries)
+                    }
+                })
+            }
+        } else store.historyEntries(query) { apply(it.map(::days)) }
+    }
+
+    private fun days(entries: List<HistoryEntry>): List<Section> {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        return entries.groupBy { Instant.ofEpochMilli(it.visitedAt).atZone(zone).toLocalDate() }.map { (date, rows) ->
+            val label = when (date) {
+                today -> ui.getString(R.string.library_today)
+                today.minusDays(1) -> ui.getString(R.string.library_yesterday)
+                else -> ui.libraryDate(rows.first().visitedAt)
+            }
+            Section(label, rows)
+        }
+    }
+
+    private fun render(scrollToTop: Boolean = false) {
+        setSelectedCount(if (selecting) selected.size else null)
+        val rows = buildList {
+            sections.forEach { section ->
+                add(LibraryRow.Heading(section.title))
+                section.rows.mapTo(this, ::historyRow)
+            }
+        }
+        display(rows, if (query.isEmpty()) R.string.library_history_empty else R.string.library_no_matches, scrollToTop)
+    }
+
+    private fun historyRow(row: HistoryEntry): LibraryRow.Item {
+        val title = row.title.ifBlank { row.address }
+        val time = if (topics) ui.getString(R.string.library_label_value, ui.libraryDate(row.visitedAt),
+            ui.libraryTime(row.visitedAt)) else ui.libraryTime(row.visitedAt)
+        val details = ui.getString(R.string.library_item_details, libraryHost(row.address), time)
+        if (selecting) return LibraryRow.Item(title, details, checked = row.id in selected, open = { tick(row.id) })
+        val delete = action(R.string.library_delete) { delete(listOf(row.id)) }
+        return LibraryRow.Item(
+            title = title,
+            details = details,
+            open = { dismiss(); openPage(row.address) },
+            longPress = { selecting = true; tick(row.id) },
+            swipe = delete,
+            actions = listOf(
+                action(R.string.library_open_new_tab) { openNewTabs(listOf(row.address)) },
+                action(R.string.library_open_private_tab, Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    dismiss()
+                    openPrivate(row.address)
+                },
+                action(R.string.library_copy_link) { copy(row.address) },
+                delete,
+            ),
+        )
+    }
+
+    private fun tick(id: String) {
+        if (!selected.add(id)) selected.remove(id)
+        render()
+    }
+
+    private fun selectMode(enabled: Boolean) {
+        selecting = enabled
+        selected.clear()
+        render()
+    }
+
+    private fun openNewTabs(addresses: List<String>) {
+        if (openTabs(addresses) == 0) showNotice(R.string.library_tabs_full) else dismiss()
+    }
+
+    private fun copy(address: String) {
+        val clipboard = ui.getSystemService(ClipboardManager::class.java)
+        if (clipboard == null) {
+            failed()
+            return
+        }
+        clipboard.setPrimaryClip(ClipData.newPlainText(ui.getString(R.string.library_copy_link), address))
+        showNotice(R.string.library_link_copied)
+    }
+
+    private fun delete(ids: List<String>) {
+        store.deleteVisits(ids) { result ->
+            if (!active) return@deleteVisits
+            result.onSuccess { removed ->
+                selected.clear()
+                selecting = false
+                load()
+                if (removed.isNotEmpty()) {
+                    val message = ui.resources.getQuantityString(R.plurals.library_visits_deleted, removed.size, removed.size)
+                    showNotice(message) {
+                        store.restoreVisits(removed) {
+                            if (active && it.isFailure) failed()
+                            if (active) load()
+                        }
+                    }
+                }
+            }.onFailure { failed() }
+        }
+    }
+}

@@ -4,6 +4,7 @@ package org.lemma.browser.shell
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.text.Editable
 import android.text.InputType
@@ -35,17 +36,28 @@ import org.lemma.browser.shell.ask.AttachedAskPanel
 import org.lemma.browser.shell.ask.addressBarInput
 import org.lemma.browser.shell.ask.addressBarSubmission
 import org.lemma.browser.shell.autofill.AndroidPasswordFilling
+import org.lemma.browser.shell.features.BrowserDownloads
 import org.lemma.browser.shell.features.BrowserFullscreen
+import org.lemma.browser.shell.features.DownloadController
 import org.lemma.browser.shell.features.ManualPageFeatures
 import org.lemma.browser.shell.features.geckoWebAddress
 import org.lemma.browser.shell.history.HistoryControls
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.history.HistoryVisits
+import org.lemma.browser.shell.library.BrowserLibrary
+import org.lemma.browser.shell.library.ClearBrowsingData
+import org.lemma.browser.shell.library.ClearDataRange
+import org.lemma.browser.shell.library.ClearDataResult
+import org.lemma.browser.shell.library.ClearDataType
+import org.lemma.browser.shell.library.GeckoBrowsingDataStorage
+import org.lemma.browser.shell.library.LibraryPage
+import org.lemma.browser.shell.library.LibraryTabTimes
 import org.lemma.browser.shell.memory.KeptMemorySink
 import org.lemma.browser.shell.memory.MemoryInboxControls
 import org.mozilla.geckoview.GeckoView
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 
 /** The foreground shell owns regular tabs, their views, and the transient windows they open. */
 class ManualTabView private constructor(
@@ -60,6 +72,18 @@ class ManualTabView private constructor(
     // Private activities never construct a personal history, memory, or pinned-answer store.
     private val history = if (privateMode) null else HistoryStore.personal(activity)
     private val historyControls = history?.let { HistoryControls(activity, it, ::navigate) }
+    private val libraryTabTimes = history?.let { LibraryTabTimes(activity) }
+    private val downloads by lazy { history?.let { DownloadController.forContext(activity) } }
+    private val browsingData by lazy {
+        history?.let { store ->
+            val controller = checkNotNull(downloads)
+            ClearBrowsingData(store, { since, until, finished ->
+                controller.removeInRange(since, until) { finished(it.map { rows -> rows.count }) }
+            }, ::clearLibraryTabs, GeckoBrowsingDataStorage { personalSession()?.isOpen == true })
+        }
+    }
+    private var library: BrowserLibrary? = null
+    private var downloadReader: ((Uri, String) -> Unit)? = null
     private val memories = if (privateMode) null else MemoryInboxControls(activity)
     private val answers = if (privateMode) null else AttachedAskPanel(activity, ::navigate)
     private var attachedChat: AskChatTransport? = null
@@ -84,7 +108,10 @@ class ManualTabView private constructor(
             null
         },
         retainLastTab = !privateMode,
-        save = { before, after -> store?.save(before, after) },
+        save = { before, after ->
+            store?.save(before, after)
+            libraryTabTimes?.synchronize(before, after)
+        },
     )
     private val pages = mutableMapOf<String, Page>()
     private val popups = mutableListOf<Page>()
@@ -181,6 +208,40 @@ class ManualTabView private constructor(
         if (!closed) memories?.keptSink = sink
     }
 
+    /** The host can supply an on-device Reader for saved PDFs in personal Downloads. */
+    fun setDownloadReader(reader: ((Uri, String) -> Unit)?) {
+        if (privateMode || closed) return
+        downloadReader = reader
+        library?.readerChanged()
+    }
+
+    /** Open the same personal library surface used by the browser menu. */
+    fun openLibrary(page: LibraryPage) {
+        val store = history ?: return
+        if (closed) return
+        clearAddressFocus()
+        attached?.features?.unselect()
+        val current = library ?: BrowserLibrary(activity, store, checkNotNull(downloads), checkNotNull(browsingData),
+            ::currentLibraryPage, ::navigate, ::openLibraryTabs, { PrivateTabsActivity.open(activity, it) },
+            { downloadReader }, ::generateCurrentPdf).also { library = it }
+        current.show(page)
+    }
+
+    /** B30's host menu can add the current personal page to the same Reading list. */
+    fun addCurrentPageToReadingList() {
+        val (address, title) = currentLibraryPage() ?: return
+        history?.addReadingList(address, title) { result ->
+            if (!closed) showNotice(if (result.isSuccess) R.string.library_added_to_reading_list else R.string.library_error)
+        }
+    }
+
+    /** B30's Quick delete calls the same range policy as the library confirmation. */
+    fun clearData(range: ClearDataRange, types: Set<ClearDataType>, finished: (Result<ClearDataResult>) -> Unit) {
+        val coordinator = if (closed) null else browsingData
+        if (coordinator == null) finished(Result.failure(IllegalStateException("Personal browser is unavailable")))
+        else coordinator.clearData(range, types, finished)
+    }
+
     fun onPictureInPictureModeChanged(enabled: Boolean) {
         pictureInPicture = enabled
         updateChrome()
@@ -232,6 +293,10 @@ class ManualTabView private constructor(
         } catch (_: IOException) {
             showNotice(R.string.tab_save_failed)
         }
+        refreshTabs()
+    }
+
+    private fun refreshTabs() {
         val state = tabs.snapshot
         val surviving = state.tabs.mapTo(mutableSetOf(), ManualTab::id)
         (pages.keys - surviving).forEach { id ->
@@ -259,7 +324,10 @@ class ManualTabView private constructor(
                     text = label
                     isAllCaps = false
                     isSelected = tab.id == snapshot.selected
-                    setOnClickListener { update { tabs.select(tab.id) } }
+                    setOnClickListener { update {
+                        tabs.select(tab.id)
+                        libraryTabTimes?.noteUse(tab.id)
+                    } }
                 })
                 addView(ImageButton(activity).apply {
                     setImageResource(android.R.drawable.ic_menu_close_clear_cancel)
@@ -339,6 +407,7 @@ class ManualTabView private constructor(
         hideFind()
         clearAddressFocus()
         attached?.features?.unselect()
+        attached?.tabId?.let { libraryTabTimes?.noteUse(it) }
         attached?.browser?.navigate(target)
     }
 
@@ -357,22 +426,36 @@ class ManualTabView private constructor(
     }
 
     private fun openMenu(anchor: View) {
-        val page = attached ?: return
-        val browser = page.browser ?: return
+        val page = attached
+        val browser = page?.browser
         PopupMenu(activity, anchor).apply {
             historyControls?.let { controls ->
-                menu.add(R.string.history_save_bookmark).setEnabled(page.location != null).setOnMenuItemClickListener {
-                    if (attached === page) page.location?.let { controls.saveBookmark(it, page.title) }
+                menu.add(R.string.history_save_bookmark).setEnabled(page?.location != null).setOnMenuItemClickListener {
+                    if (page != null && attached === page) page.location?.let { controls.saveBookmark(it, page.title) }
                     true
                 }
-                menu.add(R.string.history_visits).setOnMenuItemClickListener { controls.showHistory(); true }
-                menu.add(R.string.history_bookmarks).setOnMenuItemClickListener { controls.showBookmarks(); true }
+                menu.add(R.string.history_visits).setOnMenuItemClickListener { openLibrary(LibraryPage.HISTORY); true }
+                menu.add(R.string.history_bookmarks).setOnMenuItemClickListener { openLibrary(LibraryPage.BOOKMARKS); true }
+                menu.add(R.string.library_reading_list).setOnMenuItemClickListener { openLibrary(LibraryPage.READING_LIST); true }
+                menu.add(R.string.library_downloads).setOnMenuItemClickListener { openLibrary(LibraryPage.DOWNLOADS); true }
+                menu.add(R.string.library_add_to_reading_list).setEnabled(page?.location != null).setOnMenuItemClickListener {
+                    if (attached === page) addCurrentPageToReadingList()
+                    true
+                }
+                menu.add(R.string.library_save_offline).setEnabled(page?.location != null).setOnMenuItemClickListener {
+                    if (attached === page) saveCurrentPageForOfflineReading()
+                    true
+                }
             }
             memories?.let { controls ->
                 menu.add(R.string.memory_browsing).setOnMenuItemClickListener { controls.open(); true }
             }
             answers?.let { panel ->
                 menu.add(R.string.ask_pinned_answers).setOnMenuItemClickListener { panel.showPins(); true }
+            }
+            if (page == null || browser == null) {
+                if (menu.size() > 0) show()
+                return@apply
             }
             if (fullscreen.supportsPictureInPicture) {
                 menu.add(R.string.browser_picture_in_picture).setOnMenuItemClickListener {
@@ -383,6 +466,7 @@ class ManualTabView private constructor(
             menu.add(R.string.reload_page).setOnMenuItemClickListener {
                 if (attached === page) {
                     hideFind()
+                    page.tabId?.let { libraryTabTimes?.noteUse(it) }
                     browser.reload()
                 }
                 true
@@ -404,6 +488,102 @@ class ManualTabView private constructor(
                 true
             }
             show()
+        }
+    }
+
+    private fun currentLibraryPage(): Pair<String, String>? {
+        if (privateMode || closed) return null
+        val page = attached ?: return null
+        return (page.location ?: return null) to page.title
+    }
+
+    private fun personalSession() = if (privateMode || closed) null else (attached?.browser?.view as? GeckoView)?.session
+
+    private fun openLibraryTabs(addresses: List<String>): Int {
+        if (privateMode || closed) return 0
+        val targets = addresses.mapNotNull { webAddress(it)?.toASCIIString() }
+        val capacity = MAX_TABS - tabs.snapshot.tabs.size
+        if (capacity == 0 || targets.isEmpty()) return 0
+        popups.firstOrNull()?.let(::dismissPopup)
+        var opened = 0
+        update {
+            for (address in targets.take(capacity)) {
+                tabs.open()
+                val id = checkNotNull(tabs.snapshot.selected)
+                pages[id] = Page(id, address)
+                opened++
+                tabs.remember(id, store?.addressFor(address))
+            }
+        }
+        if (opened > 0 && opened < targets.size) {
+            notices.text = resources.getString(R.string.library_tabs_partially_opened, opened, targets.size)
+            notices.visibility = VISIBLE
+        }
+        return opened
+    }
+
+    private fun clearLibraryTabs(since: Long, until: Long): Int {
+        check(!closed)
+        val before = tabs.snapshot.tabs.map(ManualTab::id)
+        val removing = libraryTabTimes?.inWindow(before, since, until).orEmpty()
+        if (removing.isEmpty()) return 0
+        if (tabs.snapshot.selected in removing) popups.firstOrNull()?.let(::dismissPopup)
+        try {
+            removing.forEach(tabs::close)
+        } finally {
+            val replacement = tabs.snapshot.tabs.singleOrNull()?.id
+            if (replacement != null && replacement !in before) pages[replacement] = Page(replacement, "about:blank")
+            refreshTabs()
+        }
+        return removing.size
+    }
+
+    private fun generateCurrentPdf(address: String, finished: (Result<InputStream>) -> Unit) {
+        val normalized = address.substringBefore('#')
+        val page = (listOfNotNull(attached) + pages.values).firstOrNull { it.location?.substringBefore('#') == normalized }
+        val session = (page?.browser?.view as? GeckoView)?.session
+        if (privateMode || closed || page == null || session?.isOpen != true) {
+            finished(Result.failure(IOException("Open the original page before trying again")))
+            return
+        }
+        val revision = page.navigationRevision
+        try {
+            session.saveAsPdf().accept({ body ->
+                if (body == null) finished(Result.failure(IOException("No PDF was produced")))
+                else if (closed || page.location?.substringBefore('#') != normalized || page.navigationRevision != revision) {
+                    BrowserDownloads.discard(body)
+                    finished(Result.failure(IOException("The page changed during saving")))
+                } else finished(Result.success(body))
+            }, { error -> finished(Result.failure(error ?: IOException("Could not create a PDF"))) })
+        } catch (error: RuntimeException) {
+            finished(Result.failure(error))
+        }
+    }
+
+    private fun saveCurrentPageForOfflineReading() {
+        val (address, title) = currentLibraryPage() ?: return
+        val controller = downloads ?: return
+        val store = history ?: return
+        DownloadController.requestLegacyStorage(activity) { allowed ->
+            if (!allowed || closed) return@requestLegacyStorage
+            generateCurrentPdf(address) { pdf ->
+                pdf.onSuccess { body ->
+                    controller.enqueuePagePdf(address, title, body) { result ->
+                        val copy = result.getOrNull()?.let(controller::fileUri)
+                        if (copy == null) {
+                            if (!closed) showNotice(R.string.library_error)
+                            return@enqueuePagePdf
+                        }
+                        store.addReadingList(address, title) { added ->
+                            if (added.isFailure) {
+                                if (!closed) showNotice(R.string.library_error)
+                            } else store.setReadingListOfflineCopy(address, copy.toString()) { linked ->
+                                if (!closed) showNotice(if (linked.isSuccess) R.string.library_offline_saved else R.string.library_error)
+                            }
+                        }
+                    }
+                }.onFailure { if (!closed) showNotice(R.string.library_error) }
+            }
         }
     }
 
@@ -528,6 +708,9 @@ class ManualTabView private constructor(
         if (closed) return
         closed = true
         viewTreeObserver.removeOnGlobalFocusChangeListener(addressFocusChanged)
+        library?.close()
+        library = null
+        downloadReader = null
         historyControls?.close()
         memories?.close()
         answers?.close()
@@ -554,6 +737,9 @@ class ManualTabView private constructor(
         var title: String = resources.getString(R.string.tab_loading)
         var location: String? = null
             private set
+        var navigationRevision = 0L
+            private set
+        private var initialLoad = true
 
         fun open(): BrowserPage? = try {
             val page = if (privateMode) {
@@ -580,6 +766,7 @@ class ManualTabView private constructor(
             this.location = address
             if (changed) {
                 features.unselect()
+                if (!initialLoad && address != null && tabId != null) libraryTabTimes?.noteUse(tabId)
             }
             visits?.onLocation(location)
             if (attached === this) {
@@ -595,9 +782,9 @@ class ManualTabView private constructor(
             }
         }
 
-        override fun onPageStart(location: String) { visits?.onPageStart(location) }
+        override fun onPageStart(location: String) { navigationRevision++; visits?.onPageStart(location) }
 
-        override fun onPageStop(success: Boolean) { visits?.onPageStop(success) }
+        override fun onPageStop(success: Boolean) { initialLoad = false; visits?.onPageStop(success) }
 
         override fun onLoadRequest(request: org.mozilla.geckoview.GeckoSession.NavigationDelegate.LoadRequest) =
             features.links.decide(request)
