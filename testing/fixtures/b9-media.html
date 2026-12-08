@@ -27,3 +27,88 @@
     video.requestFullscreen();
   };
 </script>
+<script>
+  // The fixture server already serves this route. The B30 cases are opt-in.
+  (() => {
+    const parameters = new URLSearchParams(location.search);
+    const target = parameters.get('b30');
+    if (!['link', 'image', 'audio', 'stream', 'protected', 'selection'].includes(target)) return;
+    const assetPort = Number(parameters.get('assets'));
+    const assetOrigin = Number.isInteger(assetPort) && assetPort > 0 && assetPort <= 65535
+      ? `http://127.0.0.1:${assetPort}` : null;
+
+    const viewport = document.createElement('meta');
+    viewport.name = 'viewport';
+    viewport.content = 'width=device-width,initial-scale=1';
+    document.head.append(viewport);
+
+    const imageSrc = 'data:image/svg+xml,' + encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 96">' +
+      '<rect width="192" height="96" fill="#315a7f"/><circle cx="58" cy="48" r="25" fill="#ffd276"/></svg>');
+    const surface = document.createElement('main');
+    surface.style.cssText = 'position:fixed;top:12px;left:16px;font:24px/48px monospace';
+    const element = document.createElement({
+      link: 'a', image: 'img', audio: 'audio', stream: 'video', protected: 'video', selection: 'span',
+    }[target]);
+    surface.append(element);
+    document.body.replaceChildren(surface);
+    document.title = 'Loading fixture context ' + target;
+    const ready = () => requestAnimationFrame(() => requestAnimationFrame(() => {
+      document.title = 'Fixture context ' + target;
+    }));
+
+    switch (target) {
+      case 'link':
+        element.href = '/book.html?from=b30';
+        element.textContent = '<b>Read</b> the book';
+        ready();
+        break;
+      case 'image':
+        element.alt = 'Synthetic orange swatch';
+        element.width = 192;
+        element.height = 96;
+        element.addEventListener('load', ready, { once: true });
+        element.src = assetOrigin ? `${assetOrigin}/b30-swatch.png` : imageSrc;
+        break;
+      case 'audio':
+        element.controls = true;
+        element.preload = 'metadata';
+        // Keep the press point on the audio element above its built-in playback buttons.
+        element.style.cssText = 'display:block;width:240px;height:48px;padding-top:28px;background:#315a7f';
+        element.addEventListener('loadedmetadata', ready, { once: true });
+        element.src = '/b9/tone.wav';
+        break;
+      case 'stream': {
+        element.width = 192;
+        element.height = 96;
+        element.poster = imageSrc;
+        element.muted = true;
+        element.playsInline = true;
+        const canvas = document.createElement('canvas');
+        canvas.width = 192;
+        canvas.height = 96;
+        const paint = canvas.getContext('2d');
+        paint.fillStyle = '#315a7f';
+        paint.fillRect(0, 0, canvas.width, canvas.height);
+        element.srcObject = canvas.captureStream(10);
+        ready();
+        break;
+      }
+      case 'protected':
+        element.width = 192;
+        element.height = 96;
+        element.poster = imageSrc;
+        element.preload = 'metadata';
+        // A 16×16 synthetic CENC sample served by the device fixture. It requests no license or key.
+        if (assetOrigin) {
+          element.addEventListener('loadstart', ready, { once: true });
+          element.src = `${assetOrigin}/b30-protected.mp4`;
+        }
+        break;
+      case 'selection':
+        element.textContent = 'Chromatic fern';
+        ready();
+        break;
+    }
+  })();
+</script>

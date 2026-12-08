@@ -226,6 +226,18 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B25ApprovalFixture.runtimeFocusAndHandoff(getActivity(), getInstrumentation());
     }
 
+    public void testB30GeckoContextMenusAndOwnerActions() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B30MenuFixture.contextMenus(activity, getInstrumentation()));
+    }
+
+    public void testB30MenuAndSelectionAccessibilityAt200Percent() throws Exception {
+        try (AutoCloseable fontScale = B30MenuFixture.largeText(getInstrumentation())) {
+            withFreshPersonalTabs((activity, context, snapshot) ->
+                    B30MenuFixture.accessibility(activity, getInstrumentation()));
+        }
+    }
+
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
         URL ready = new URL("http://127.0.0.1:8765/ready");
         HttpURLConnection connection = (HttpURLConnection) ready.openConnection();
@@ -681,7 +693,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                     new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null),
                     true);
             try {
-                clickPageMenu("Share");
+                clickPageMenu("Share…");
                 assertEquals("Share did not launch the Android chooser", 1, chooser.getHits());
             } finally {
                 getInstrumentation().removeMonitor(chooser);
@@ -793,7 +805,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     private void clickPageMenu(String item) {
         clickTabControl("Menu");
-        clickTabControl(item);
+        B30MenuFixture.clickPageMenuItem(getInstrumentation(), item);
     }
 
     private void setFindQuery(MainActivity activity, String query) {

@@ -49,6 +49,11 @@ dependencies {
     testImplementation 'junit:junit:4.13.2'
 }
 
+// The PR gate enters the browser shell's JVM checks through the sample's debug unit test task.
+tasks.matching { it.name == 'testDebugUnitTest' }.configureEach {
+    dependsOn ':browser-shell:testDebugUnitTest'
+}
+
 if (providers.gradleProperty('b2Shell').isPresent()) {
     apply from: rootProject.file('spikes/b2/shell.gradle')
 }

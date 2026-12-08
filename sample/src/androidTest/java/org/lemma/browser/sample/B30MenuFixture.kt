@@ -1,0 +1,653 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.sample
+
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.annotation.TargetApi
+import android.app.Instrumentation
+import android.content.ClipboardManager
+import android.graphics.Matrix
+import android.graphics.Rect
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.EditorInfo
+import android.view.inspector.WindowInspector
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.TextView
+import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.MenuAskIntent
+import org.lemma.browser.shell.MenuAskRequest
+import org.lemma.browser.shell.MenuMediaSource
+import org.lemma.browser.shell.MenuQuote
+import org.lemma.browser.shell.PrivateTabsActivity
+import org.lemma.browser.shell.R as ShellR
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSession.ContentDelegate.ContextElement
+import org.mozilla.geckoview.GeckoView
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+import kotlin.math.roundToInt
+
+@TargetApi(30)
+object B30MenuFixture {
+    private const val ORIGIN = "http://127.0.0.1:8765"
+    private const val LINK = "$ORIGIN/book.html?from=b30"
+    private const val LINK_TEXT = "<b>Read</b> the book"
+    private const val TONE = "$ORIGIN/b9/tone.wav"
+    private const val QUOTE = "Chromatic"
+
+    @JvmStatic
+    fun contextMenus(activity: MainActivity, instrumentation: Instrumentation) =
+        Run(activity, instrumentation).use { run ->
+            run.click("1 tab")
+            val link = run.openContext("link", ContextElement.TYPE_NONE)
+            check(link.linkUri == LINK && link.textContent == LINK_TEXT)
+            run.node(LINK_TEXT, ShellR.id.browser_menu_sheet)
+            run.rowsInOrder("Open in new tab", "Open in private tab", "Copy link", "Copy link text", "Share link", "Download link")
+            run.noRows("Open in mini browser", "Ask about this link")
+            run.click("Copy link text", ShellR.id.browser_menu_sheet)
+            run.expectClipboard(LINK_TEXT)
+            run.openContext("link", ContextElement.TYPE_NONE, navigate = false)
+            val first = instrumentation.onUi { run.tray.selectedPersonalTab()?.id }
+            run.click("Open in new tab", ShellR.id.browser_menu_sheet)
+            await("the book opening in a separate Gecko tab") {
+                instrumentation.onUi { activity.title.toString() == "Sample book record" }.takeIf { it }
+            }
+            check(instrumentation.onUi { run.tray.selectedPersonalTab()?.let { it.id != first && it.address == LINK } } == true)
+
+            val image = run.openContext("image", ContextElement.TYPE_IMAGE)
+            check(image.altText == "Synthetic orange swatch" && image.srcUri == run.assets.swatchUrl)
+            check(run.node("Image", ShellR.id.browser_menu_sheet).isHeading)
+            run.rowsInOrder("Open image in new tab", "Download image", "Copy image", "Share image", "Search with…")
+            run.noRows("Ask about this image", "Find where this image comes from", "Save to Lemma")
+            run.click("Search with…", ShellR.id.browser_menu_sheet)
+            run.node("Google Lens", ShellR.id.browser_menu_sheet)
+            run.rowsInOrder("Google Lens", "Bing", "TinEye", "Yandex")
+            run.backFromSheet()
+
+            val audio = run.openContext("audio", ContextElement.TYPE_AUDIO)
+            check(audio.srcUri == TONE)
+            check(run.node("Audio", ShellR.id.browser_menu_sheet).isHeading)
+            run.noRows("Copy media address", "Ask about this moment")
+            run.backFromSheet()
+            instrumentation.onUi { run.tray.menuHost.classifyMedia = { run.fixtureMediaSource(it.url, it.mediaUrl) } }
+            run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
+            run.click("Copy media address", ShellR.id.browser_menu_sheet)
+            run.expectClipboard(TONE)
+
+            run.attachMediaObserver()
+            for (target in listOf("stream", "protected")) {
+                val video = run.openContext(target, ContextElement.TYPE_VIDEO)
+                check(run.node("Video", ShellR.id.browser_menu_sheet).isHeading)
+                val source = video.srcUri
+                if (target == "protected") {
+                    check(source == run.assets.protectedUrl) { "Gecko reported $source for the encrypted MP4" }
+                    await("Gecko requesting the encrypted MP4") { run.assets.served.contains("b30-protected.mp4").takeIf { it } }
+                } else {
+                    check(source.isNullOrEmpty() || source.startsWith("blob:"))
+                }
+                run.noRows("Copy media address", "Save options…")
+                run.click("Ask about this moment", ShellR.id.browser_menu_sheet)
+                val result = run.mediaActions.poll(10, TimeUnit.SECONDS)
+                val classified = if (target == "protected") MenuMediaSource.PROTECTED else MenuMediaSource.STREAM
+                check(result != null && result.context.url == run.url(target) && result.context.mediaSource == classified)
+            }
+        }
+
+    @JvmStatic
+    fun accessibility(activity: MainActivity, instrumentation: Instrumentation) =
+        Run(activity, instrumentation).use { run ->
+            run.click("1 tab")
+            run.load("link")
+            run.load("image")
+            run.goBackToLink()
+            run.click("Menu")
+            run.rowsInOrder("Forward", "Bookmark", "Download page", "Site information", "Reload", "New tab",
+                "Bookmarks", "History", "Find in page", "Desktop site")
+            run.noRows("Last 15 minutes", "Watch with Claude", "Let Claude drive")
+            val star = run.expose("Bookmark", ShellR.id.browser_menu_sheet)
+            check(star.stateDescription.toString() == "Not bookmarked") { "Bookmark has the wrong TalkBack state" }
+            run.expandSheet()
+            run.checkNativeActions(ShellR.id.browser_menu_sheet)
+            val desktop = run.expose("Desktop site", ShellR.id.browser_menu_sheet)
+            check(desktop.isCheckable && !desktop.isChecked) { "The desktop site switch has the wrong TalkBack state" }
+            run.click("Bookmark", ShellR.id.browser_menu_sheet)
+            run.node("Saved to Bookmarks")
+            run.node("Edit")
+            run.click("Menu")
+            await("the bookmarked TalkBack state") {
+                run.expose("Bookmark", ShellR.id.browser_menu_sheet).stateDescription.toString().takeIf { it == "Bookmarked" }
+            }
+            run.click("Bookmark", ShellR.id.browser_menu_sheet)
+            run.click("Menu")
+            await("the restored TalkBack bookmark state") {
+                run.expose("Bookmark", ShellR.id.browser_menu_sheet).stateDescription.toString().takeIf { it == "Not bookmarked" }
+            }
+            run.backFromSheet()
+
+            val deleteRequests = LinkedBlockingQueue<Int>()
+            instrumentation.onUi { run.tray.menuHost.clearData = { deleteRequests.add(it) } }
+            run.click("Menu")
+            run.click("Last 15 minutes", ShellR.id.browser_menu_sheet)
+            check(deleteRequests.poll(10, TimeUnit.SECONDS) == 15)
+
+            run.openContext("link", ContextElement.TYPE_NONE, navigate = false)
+            run.checkNativeActions(ShellR.id.browser_menu_sheet)
+            run.backFromSheet()
+            run.openContext("image", ContextElement.TYPE_IMAGE)
+            run.checkNativeActions(ShellR.id.browser_menu_sheet)
+            run.backFromSheet()
+            run.attachMediaObserver()
+            instrumentation.onUi { run.tray.menuHost.classifyMedia = { run.fixtureMediaSource(it.url, it.mediaUrl) } }
+            run.openContext("audio", ContextElement.TYPE_AUDIO)
+            run.checkNativeActions(ShellR.id.browser_menu_sheet)
+            run.backFromSheet()
+            run.openContext("stream", ContextElement.TYPE_VIDEO)
+            run.checkNativeActions(ShellR.id.browser_menu_sheet)
+            run.backFromSheet()
+
+            val cards = LinkedBlockingQueue<MenuQuote>()
+            val highlights = LinkedBlockingQueue<MenuQuote>()
+            val asks = LinkedBlockingQueue<MenuAskRequest>()
+            instrumentation.onUi {
+                run.tray.menuHost.askAbout = null
+                run.tray.menuHost.makeCard = { cards.add(it) }
+                run.tray.menuHost.highlight = { highlights.add(it) }
+            }
+            run.load("selection")
+            run.checkSelection()
+            instrumentation.onUi { run.tray.menuHost.askAbout = { asks.add(it) } }
+            run.click("Make a card", ShellR.id.browser_selection_toolbar)
+            run.expectQuote(cards)
+            check(highlights.isEmpty() && asks.isEmpty())
+            run.checkSelection(withAsk = true)
+            run.click("Highlight", ShellR.id.browser_selection_toolbar)
+            run.expectQuote(highlights)
+            check(cards.isEmpty() && asks.isEmpty())
+            run.checkSelection(withAsk = true)
+            run.click("Explain", ShellR.id.browser_selection_toolbar)
+            val explained = asks.poll(10, TimeUnit.SECONDS)
+            check(explained != null && explained.intent == MenuAskIntent.EXPLAIN && explained.context.quote == QUOTE)
+
+            instrumentation.onUi { PrivateTabsActivity.open(activity, run.url("link")) }
+            try {
+                run.node(LINK_TEXT)
+                run.click("Menu")
+                run.node("New tab", ShellR.id.browser_menu_sheet)
+                val rows = run.privateMenuLabels()
+                check(listOf("Bookmarks", "History", "Downloads", "Reading list", "Watch with Claude", "Pinned answers", "Settings")
+                    .none { it in rows }) { "Private menu leaked personal actions $rows" }
+                run.click("Back to workspace")
+                await("the private menu returning to the personal workspace") {
+                    instrumentation.onUi { activity.hasWindowFocus() }.takeIf { it }
+                }
+            } finally {
+                if (!instrumentation.onUi { activity.hasWindowFocus() }) {
+                    if (run.privateMenuIsOpen()) instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                    instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                }
+            }
+        }
+
+    @JvmStatic
+    fun clickPageMenuItem(instrumentation: Instrumentation, label: String) {
+        val control = await("the native menu row $label") {
+            instrumentation.onUi {
+                findNativePanel(ShellR.id.browser_menu_sheet)?.actions()?.firstOrNull { it.spokenLabel() == label }
+            }
+        }
+        instrumentation.onUi { control.requestRectangleOnScreen(Rect(0, 0, control.width, control.height), true) }
+        val node = await("the visible menu row $label") {
+            instrumentation.uiAutomation.rootInActiveWindow?.descendants()
+                ?.firstOrNull { it.isVisibleToUser && it.spokenLabel() == label }
+        }
+        check(node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not activate $label" }
+        instrumentation.waitForIdleSync()
+    }
+
+    @JvmStatic
+    fun largeText(instrumentation: Instrumentation): AutoCloseable {
+        val prior = shell(instrumentation, "settings get system font_scale").toFloatOrNull()
+        val restore = AutoCloseable {
+            val command = if (prior == null) "settings delete system font_scale" else "settings put system font_scale $prior"
+            shell(instrumentation, command)
+            await("restoring the emulator font scale") {
+                val scale = instrumentation.onUi { instrumentation.targetContext.resources.configuration.fontScale }
+                scale.takeIf { it == (prior ?: 1f) }
+            }
+            Unit
+        }
+        try {
+            shell(instrumentation, "settings put system font_scale 2.0")
+            await("Android font scale 200%") {
+                val scale = instrumentation.onUi { instrumentation.targetContext.resources.configuration.fontScale }
+                scale.takeIf { it == 2f }
+            }
+        } catch (error: Throwable) {
+            restore.close()
+            throw error
+        }
+        return restore
+    }
+
+    private fun shell(instrumentation: Instrumentation, command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+            .bufferedReader().use { it.readText().trim() }
+
+    private class Run(private val activity: MainActivity, private val instrumentation: Instrumentation) : AutoCloseable {
+        private val automation = instrumentation.uiAutomation
+        private val originalFlags = automation.serviceInfo.flags
+        val assets = Assets(instrumentation)
+        val mediaActions = LinkedBlockingQueue<MenuAskRequest>()
+        private val selections = LinkedBlockingQueue<String>()
+        private var detachSelectionObserver: (() -> Unit)? = null
+        val tray = instrumentation.onUi {
+            activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
+        }
+        init {
+            automation.serviceInfo = automation.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS }
+        }
+
+        override fun close() {
+            try {
+                instrumentation.onUi { detachSelectionObserver?.invoke() }
+            } finally {
+                try {
+                    assets.close()
+                } finally {
+                    automation.serviceInfo = automation.serviceInfo.apply { flags = originalFlags }
+                }
+            }
+        }
+
+        fun url(target: String) = "$ORIGIN/b9-media.html?b30=$target&assets=${assets.port}"
+
+        fun load(target: String) {
+            instrumentation.onUi {
+                val address = activity.findViewById<EditText>(ShellR.id.browser_address)
+                address.setText(url(target))
+                address.onEditorAction(EditorInfo.IME_ACTION_GO)
+            }
+            awaitTitle(target)
+        }
+
+        fun goBackToLink() {
+            instrumentation.onUi { checkNotNull(gecko().session).goBack() }
+            awaitTitle("link")
+        }
+
+        private fun awaitTitle(target: String) {
+            await("Gecko painting $target") {
+                instrumentation.onUi { activity.title.toString() == "Fixture context $target" }.takeIf { it }
+            }
+        }
+
+        fun openContext(target: String, type: Int, navigate: Boolean = true): ContextElement {
+            if (navigate) load(target)
+            val observed = LinkedBlockingQueue<ContextElement>()
+            val (session, delegate) = instrumentation.onUi {
+                val session = gecko().session ?: error("No active Gecko session")
+                val delegate = checkNotNull(session.contentDelegate)
+                // Observe the Gecko callback and forward it to the live shell delegate.
+                session.contentDelegate = object : GeckoSession.ContentDelegate by delegate {
+                    override fun onContextMenu(session: GeckoSession, screenX: Int, screenY: Int, element: ContextElement) {
+                        observed.add(element)
+                        delegate.onContextMenu(session, screenX, screenY, element)
+                    }
+                }
+                session to delegate
+            }
+            try {
+                longPressPage()
+                val element = observed.poll(15, TimeUnit.SECONDS) ?: error("Gecko did not send onContextMenu for $target")
+                check(element.type == type) { "Gecko context type for $target was ${element.type}, expected $type" }
+                nativePanel(ShellR.id.browser_menu_sheet)
+                return element
+            } finally {
+                instrumentation.onUi { session.contentDelegate = delegate }
+            }
+        }
+
+        fun attachMediaObserver() = instrumentation.onUi {
+            tray.menuHost.askAbout = { mediaActions.add(it) }
+        }
+
+        fun fixtureMediaSource(pageUrl: String?, mediaUrl: String?): MenuMediaSource = when {
+            pageUrl == url("audio") && mediaUrl == TONE -> MenuMediaSource.DIRECT_FILE
+            pageUrl == url("stream") -> MenuMediaSource.STREAM
+            pageUrl == url("protected") && mediaUrl == assets.protectedUrl -> MenuMediaSource.PROTECTED
+            else -> MenuMediaSource.UNKNOWN
+        }
+
+        fun checkSelection(withAsk: Boolean = false) {
+            await("the previous selection toolbar to be gone") {
+                instrumentation.onUi { findNativePanel(ShellR.id.browser_selection_toolbar) == null }.takeIf { it }
+            }
+            instrumentation.onUi {
+                if (detachSelectionObserver == null) {
+                    val session = checkNotNull(gecko().session)
+                    val delegate = checkNotNull(session.selectionActionDelegate)
+                    val observer = object : GeckoSession.SelectionActionDelegate by delegate {
+                        override fun onShowActionRequest(session: GeckoSession, selection: GeckoSession.SelectionActionDelegate.Selection) {
+                            if (selection.text.isNotBlank()) selections.add(selection.text)
+                            delegate.onShowActionRequest(session, selection)
+                        }
+                    }
+                    session.selectionActionDelegate = observer
+                    detachSelectionObserver = {
+                        if (session.isOpen && session.selectionActionDelegate === observer) session.selectionActionDelegate = delegate
+                    }
+                }
+                selections.clear()
+            }
+            longPressPage()
+            val quote = selections.poll(15, TimeUnit.SECONDS)
+            check(quote == QUOTE) { "Gecko selection callback contained $quote" }
+            if (withAsk) {
+                rowsInOrder("Copy", "Search", "Ask", "Explain", "Define", "Highlight", "Make a card", "Share", "Select all",
+                    panel = ShellR.id.browser_selection_toolbar)
+            } else {
+                rowsInOrder("Copy", "Search", "Highlight", "Make a card", "Share", "Select all", panel = ShellR.id.browser_selection_toolbar)
+                noRows("Ask", "Explain", "Define", panel = ShellR.id.browser_selection_toolbar)
+            }
+            checkNativeActions(ShellR.id.browser_selection_toolbar)
+        }
+
+        fun expectQuote(quotes: LinkedBlockingQueue<MenuQuote>) {
+            val result = quotes.poll(10, TimeUnit.SECONDS)
+            check(result != null && result.quote == QUOTE && result.url == url("selection") && result.title == "Fixture context selection") {
+                "The owner hook received $result"
+            }
+        }
+
+        private fun gecko(): GeckoView = tray.descendants().filterIsInstance<GeckoView>().single { it.isShown }
+
+        private fun longPressPage() {
+            // The fixture target begins at (16, 12) client CSS pixels in each variant.
+            val point = instrumentation.onUi {
+                val gecko = gecko()
+                val matrix = Matrix()
+                checkNotNull(gecko.session).getClientToSurfaceMatrix(matrix)
+                floatArrayOf(76f, 32f).also { point ->
+                    matrix.mapPoints(point)
+                    check(point[0] in 0f..gecko.width.toFloat() && point[1] in 0f..gecko.height.toFloat()) {
+                        "Fixture press is outside Gecko (${gecko.width}×${gecko.height})"
+                    }
+                    val origin = IntArray(2).also(gecko::getLocationOnScreen)
+                    point[0] += origin[0]
+                    point[1] += origin[1]
+                }
+            }
+            val down = SystemClock.uptimeMillis()
+            touch(down, MotionEvent.ACTION_DOWN, point[0], point[1])
+            try {
+                SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 350)
+            } finally {
+                touch(down, MotionEvent.ACTION_UP, point[0], point[1])
+            }
+        }
+
+        private fun touch(down: Long, action: Int, x: Float, y: Float) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            try {
+                instrumentation.sendPointerSync(event)
+            } finally {
+                event.recycle()
+            }
+        }
+
+        fun rowsInOrder(vararg expected: String, panel: Int = ShellR.id.browser_menu_sheet) {
+            val labels = nativeLabels(panel)
+            check(labels.filter { it in expected } == expected.toList()) { "Expected ${expected.toList()} in order, got $labels" }
+        }
+
+        fun noRows(vararg absent: String, panel: Int = ShellR.id.browser_menu_sheet) {
+            val labels = nativeLabels(panel)
+            check(absent.none { it in labels }) { "Found unavailable actions in $labels" }
+        }
+
+        private fun nativeLabels(panel: Int): List<String> {
+            val view = nativePanel(panel)
+            return instrumentation.onUi { view.actions().map { it.spokenLabel() }.toList() }
+        }
+
+        fun expandSheet() {
+            val scroll = nativePanel(ShellR.id.browser_menu_sheet)
+            val sheet = scroll.parent as View
+            val initialHeight = instrumentation.onUi { sheet.height }
+            // Expand and close sit above the scrolling rows in their own focus order.
+            val target = (48 * activity.resources.displayMetrics.density).roundToInt()
+            for (label in listOf("Expand menu", "Close menu")) {
+                val control = node(label)
+                val bounds = Rect().also { control.getBoundsInScreen(it) }
+                check(bounds.height() >= target && bounds.width() >= target) { "$label has an undersized target $bounds" }
+            }
+            val swipe = instrumentation.onUi {
+                val position = IntArray(2).also(scroll::getLocationOnScreen)
+                val x = position[0] + scroll.width / 2f
+                val y = position[1] + scroll.height * 0.75f
+                Triple(x, y, scroll.height / 2f)
+            }
+            val (x, y, distance) = swipe
+            val down = SystemClock.uptimeMillis()
+            touch(down, MotionEvent.ACTION_DOWN, x, y)
+            try {
+                for (step in 1..6) {
+                    SystemClock.sleep(16)
+                    touch(down, MotionEvent.ACTION_MOVE, x, y - distance * step / 6)
+                }
+            } finally {
+                touch(down, MotionEvent.ACTION_UP, x, y - distance)
+            }
+            node("Collapse menu")
+            await("the expanded sheet height") {
+                instrumentation.onUi { sheet.height }.takeIf { it > initialHeight }
+            }
+        }
+
+        fun checkNativeActions(panel: Int) {
+            val root = nativePanel(panel)
+            val actions = instrumentation.onUi {
+                val minimum = (48 * activity.resources.displayMetrics.density).roundToInt()
+                val controls = root.actions().toList()
+                check(controls.isNotEmpty()) { "No native actions in ${root.resources.getResourceName(panel)}" }
+                for ((first, next) in controls.zipWithNext()) {
+                    val origin = IntArray(2).also(first::getLocationOnScreen)
+                    val following = IntArray(2).also(next::getLocationOnScreen)
+                    val row = (first.parent as? LinearLayout)?.takeIf { it == next.parent && it.orientation == LinearLayout.HORIZONTAL }
+                    val ordered = when (row?.layoutDirection) {
+                        View.LAYOUT_DIRECTION_LTR -> origin[0] < following[0]
+                        View.LAYOUT_DIRECTION_RTL -> origin[0] > following[0]
+                        else -> origin[1] < following[1]
+                    }
+                    check(ordered) { "${first.spokenLabel()} and ${next.spokenLabel()} are out of visual order" }
+                }
+                controls.map { view ->
+                    val label = view.spokenLabel()
+                    check(view.resources.configuration.fontScale == 2f && label.isNotBlank())
+                    check(view.measuredWidth >= minimum && view.measuredHeight >= minimum) {
+                        "$label touch target is ${view.measuredWidth}×${view.measuredHeight}; 48 dp is $minimum px"
+                    }
+                    if (view is TextView && view.text.isNotBlank()) {
+                        val layout = checkNotNull(view.layout) { "No text layout for $label" }
+                        val width = view.width - view.compoundPaddingLeft - view.compoundPaddingRight
+                        val height = view.height - view.compoundPaddingTop - view.compoundPaddingBottom
+                        check(layout.height <= height && layout.getLineEnd(layout.lineCount - 1) == view.text.length &&
+                            (0 until layout.lineCount).all { line ->
+                            layout.getEllipsisCount(line) == 0 && layout.getLineWidth(line) <= width + 1
+                        }) { "$label clips at 200%" }
+                    }
+                    label
+                }
+            }
+            for (label in actions) {
+                val node = expose(label, panel)
+                check(node.isVisibleToUser && node.isFocusable && node.spokenLabel() == label) { "TalkBack cannot focus $label" }
+                val visibleOrder = accessiblePanel(panel)?.descendants()
+                    ?.filter { it.isVisibleToUser && it.spokenLabel() in actions }
+                    ?.map { it.spokenLabel() }?.toList().orEmpty()
+                check(visibleOrder == actions.filter { it in visibleOrder }) { "TalkBack focus order $visibleOrder differs from $actions" }
+            }
+        }
+
+        fun expose(label: String, panel: Int): AccessibilityNodeInfo {
+            val view = nativePanel(panel)
+            instrumentation.onUi {
+                val control = view.actions().first { it.spokenLabel() == label }
+                control.requestRectangleOnScreen(Rect(0, 0, control.width, control.height), true)
+            }
+            return node(label, panel)
+        }
+
+        private fun nativePanel(id: Int): View = await("the native panel ${activity.resources.getResourceName(id)}") {
+            instrumentation.onUi { findNativePanel(id) }
+        }
+
+        fun click(label: String, panel: Int? = null) {
+            val control = if (panel == null) node(label) else expose(label, panel)
+            check(control.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not activate $label through Android accessibility" }
+        }
+
+        fun privateMenuLabels(): Set<String> {
+            findNode("Expand menu", null)?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val labels = mutableSetOf<String>()
+            repeat(12) {
+                val scroll = checkNotNull(accessiblePanel(ShellR.id.browser_menu_sheet))
+                labels += scroll.descendants().filter { it.isVisibleToUser }.map { it.spokenLabel() }.filter { it.isNotBlank() }
+                if (!scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) return labels
+                SystemClock.sleep(300)
+            }
+            error("Could not reach the end of the private menu")
+        }
+
+        fun privateMenuIsOpen() = accessiblePanel(ShellR.id.browser_menu_sheet) != null
+
+        fun node(label: String, panel: Int? = null): AccessibilityNodeInfo =
+            await("the Android accessibility node for $label") { findNode(label, panel) }
+
+        private fun findNode(label: String, panel: Int?): AccessibilityNodeInfo? =
+            (if (panel == null) automation.rootInActiveWindow else accessiblePanel(panel))
+                ?.descendants()?.firstOrNull { it.isVisibleToUser && it.spokenLabel() == label }
+
+        private fun accessiblePanel(panel: Int): AccessibilityNodeInfo? = automation.rootInActiveWindow
+            ?.findAccessibilityNodeInfosByViewId(activity.resources.getResourceName(panel))?.firstOrNull()
+
+        fun backFromSheet() {
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("the bottom sheet dismissing") {
+                (accessiblePanel(ShellR.id.browser_menu_sheet) == null).takeIf { it }
+            }
+        }
+
+        fun expectClipboard(expected: String) {
+            val clipboard = activity.getSystemService(ClipboardManager::class.java)
+            try {
+                await("the text copied by the native action") {
+                    instrumentation.onUi { clipboard?.primaryClip?.getItemAt(0)?.text?.toString() }.takeIf { it == expected }
+                }
+            } finally {
+                instrumentation.onUi { clipboard?.clearPrimaryClip() }
+            }
+        }
+    }
+
+    /** Serves the synthetic assets the shared fixture server's fixed route table does not include. */
+    private class Assets(instrumentation: Instrumentation) : AutoCloseable {
+        private val resources = listOf("b30-swatch.png" to "image/png", "b30-protected.mp4" to "video/mp4")
+            .associate { (name, type) -> name to (type to instrumentation.context.assets.open(name).use { it.readBytes() }) }
+        private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        @Volatile private var active: Socket? = null
+        val served = ConcurrentHashMap.newKeySet<String>()
+        val port = listener.localPort
+        val swatchUrl = "http://127.0.0.1:$port/b30-swatch.png"
+        val protectedUrl = "http://127.0.0.1:$port/b30-protected.mp4"
+        private val worker = thread(name = "B30 loopback assets", isDaemon = true) {
+            while (!listener.isClosed) {
+                val connection = try { listener.accept() } catch (failure: IOException) {
+                    if (listener.isClosed) return@thread
+                    throw failure
+                }
+                connection.use {
+                    active = connection
+                    try {
+                        if (!listener.isClosed) respond(connection)
+                    } catch (_: IOException) {
+                        // Gecko can cancel an asset request while dismissing the tab.
+                    } finally {
+                        active = null
+                    }
+                }
+            }
+        }
+
+        private fun respond(connection: Socket) {
+            connection.soTimeout = 5_000
+            val input = connection.getInputStream().bufferedReader(Charsets.US_ASCII)
+            val request = input.readLine()?.split(' ') ?: return
+            while (input.readLine()?.isNotEmpty() == true) Unit
+            val name = request.getOrNull(1)?.removePrefix("/") ?: return
+            val (type, bytes) = resources[name] ?: return
+            val method = request.first()
+            if (method != "GET" && method != "HEAD") return
+            val output = connection.getOutputStream()
+            output.write(("HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${bytes.size}\r\n" +
+                "Connection: close\r\nCache-Control: no-store\r\n\r\n").toByteArray(Charsets.US_ASCII))
+            if (method == "GET") {
+                output.write(bytes)
+                served.add(name)
+            }
+        }
+
+        override fun close() {
+            listener.close()
+            active?.close()
+            worker.join(6_000)
+            check(!worker.isAlive) { "The B30 fixture asset listener did not stop" }
+        }
+    }
+
+    private fun findNativePanel(id: Int): View? = WindowInspector.getGlobalWindowViews().asReversed().firstNotNullOfOrNull { root ->
+        root.findViewById<View>(id)?.takeIf { it.isShown && it.width > 0 && it.height > 0 }
+    }
+
+    private fun View.descendants(): Sequence<View> = sequence {
+        yield(this@descendants)
+        if (this@descendants is ViewGroup) for (index in 0 until childCount) yieldAll(getChildAt(index).descendants())
+    }
+
+    private fun View.actions() = descendants().filter { it.visibility == View.VISIBLE && (it is Button || it is ImageButton) }
+
+    private fun View.spokenLabel(): String = contentDescription?.toString() ?: (this as? TextView)?.text?.toString().orEmpty()
+
+    private fun AccessibilityNodeInfo.descendants(): Sequence<AccessibilityNodeInfo> = sequence {
+        yield(this@descendants)
+        for (index in 0 until childCount) getChild(index)?.let { yieldAll(it.descendants()) }
+    }
+
+    private fun AccessibilityNodeInfo.spokenLabel(): String = contentDescription?.toString() ?: text?.toString().orEmpty()
+
+    private fun <T : Any> await(description: String, read: () -> T?): T {
+        val deadline = SystemClock.elapsedRealtime() + 30_000
+        do {
+            read()?.let { return it }
+            SystemClock.sleep(80)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        error("Timed out waiting for $description")
+    }
+}
