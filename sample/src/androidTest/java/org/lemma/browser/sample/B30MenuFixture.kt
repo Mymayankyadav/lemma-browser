@@ -726,19 +726,57 @@ object B30MenuFixture {
             } catch (failure: IllegalStateException) {
                 throw IllegalStateException("${failure.message}; ${mediaDetails()}", failure)
             }
-            // Android supplies this system action on the PiP app's accessibility root.
-            // It expands the existing pinned task; relaunching an activity need not leave PiP.
-            val expand = await("the Android PiP expand action") {
-                automation.windows.asSequence().filter { it.isInPictureInPictureMode }
-                    .mapNotNull { it.root }.firstOrNull { root ->
-                        root.packageName?.toString() == activity.packageName &&
-                            root.actionList.any { it.id == AccessibilityNodeInfo.ACTION_EXPAND }
+            try {
+                // The API 35 Shell disables PiP input until its entry animation has finished.
+                // Its accessibility ACTION_EXPAND reports dispatch even when exit cannot start yet.
+                await("Android Shell finishing the PiP transition") {
+                    val state = shell(instrumentation, "dumpsys activity service SystemUIService WMShell")
+                    (Regex("PipTaskOrganizer[\\s\\S]*?mState=4(?:\\s|$)").containsMatchIn(state) &&
+                        Regex("PipTouchState[\\s\\S]*?mAllowTouches=true").containsMatchIn(state) &&
+                        Regex("PipTouchState[\\s\\S]*?mAllowInputEvents=true").containsMatchIn(state)).takeIf { it }
+                }
+                val bounds = await("the visible PiP window") {
+                    automation.windows.firstOrNull { it.isInPictureInPictureMode }?.let { window ->
+                        Rect().also(window::getBoundsInScreen).takeIf { !it.isEmpty }
                     }
+                }
+                systemTap(bounds)
+                val expand = await("the finished Android PiP menu") {
+                    val button = automation.windows.asSequence().mapNotNull { it.root }
+                        .flatMap { it.findAccessibilityNodeInfosByViewId("com.android.systemui:id/expand_button").asSequence() }
+                        .firstOrNull { it.refresh() && it.isVisibleToUser && it.isEnabled }
+                    val root = automation.windows.firstOrNull { it.isInPictureInPictureMode }?.root?.also { it.refresh() }
+                    // Shell removes its replacement root action when the menu's animation finishes.
+                    button?.takeIf { root?.actionList?.none { it.id == AccessibilityNodeInfo.ACTION_EXPAND } == true }
+                }
+                systemTap(Rect().also(expand::getBoundsInScreen))
+                await("returning from picture-in-picture") {
+                    instrumentation.onUi { !activity.isInPictureInPictureMode }.takeIf { it }
+                }
+            } catch (failure: IllegalStateException) {
+                val state = shell(instrumentation, "dumpsys activity service SystemUIService WMShell").lineSequence()
+                    .filter { "Pip" in it || "mState=" in it || "mAllow" in it || "mMenuState=" in it }.take(80).joinToString(" | ")
+                val windows = automation.windows.map { window ->
+                    val bounds = Rect().also(window::getBoundsInScreen)
+                    "${window.type}/${window.isInPictureInPictureMode}/$bounds/${window.root?.packageName}"
+                }
+                throw IllegalStateException("${failure.message}; ${mediaDetails()}; windows=$windows; shell=$state", failure)
             }
-            check(expand.performAction(AccessibilityNodeInfo.ACTION_EXPAND)) { "Android refused to expand PiP" }
-            await("returning from picture-in-picture") { instrumentation.onUi { !activity.isInPictureInPictureMode }.takeIf { it } }
             await("returning to the owning activity") { instrumentation.onUi { activity.hasWindowFocus() }.takeIf { it } }
             if (hasNode("Exit full screen")) click("Exit full screen")
+        }
+
+        private fun systemTap(bounds: Rect) {
+            check(!bounds.isEmpty) { "The system control has no visible bounds" }
+            val down = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    bounds.exactCenterX(), bounds.exactCenterY(), 0)
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                try { check(automation.injectInputEvent(event, true)) { "Android refused the system tap" } }
+                finally { event.recycle() }
+                if (action == MotionEvent.ACTION_DOWN) SystemClock.sleep(50)
+            }
         }
 
         fun expectPlayback(playing: Boolean) {
