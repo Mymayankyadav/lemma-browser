@@ -5,29 +5,25 @@ import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
-import android.content.res.ColorStateList
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
-import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.Toast
 import org.lemma.browser.approvals.BrowserSurfaceOptions
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R
 import org.mozilla.geckoview.GeckoView
-import kotlin.math.roundToInt
 
 internal class BrowserFullscreen(private val activity: Activity, private val privateMode: Boolean) {
     private var windowFlags: Int? = null
     private var legacyVisibility = 0
-    private val rotation = FullscreenRotation()
-    private var rotateControl: ImageButton? = null
+    private val rotationState = FullscreenRotation()
+    private var controls: BrowserFullscreenControls? = null
+    private var legacyRow: Pair<LinearLayout, Int>? = null
 
     val supportsPictureInPicture: Boolean
         get() = !privateMode && activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
@@ -58,20 +54,22 @@ internal class BrowserFullscreen(private val activity: Activity, private val pri
                 }
                 window.decorView.systemUiVisibility = legacyVisibility
             }
-            rotation.restore()?.let(::requestOrientation)
-            rotateControl?.let { (it.parent as? LinearLayout)?.removeView(it) }
-            rotateControl = null
+            rotationState.restore()?.let(::requestOrientation)
+            controls?.let { (it.parent as? FrameLayout)?.removeView(it) }
+            controls = null
+            legacyRow?.let { (row, height) -> row.layoutParams = row.layoutParams.apply { this.height = height } }
+            legacyRow = null
             windowFlags = null
         }
     }
 
     fun enterPictureInPicture() {
         if (!supportsPictureInPicture || activity.isInPictureInPictureMode) return
-        rotateControl?.visibility = View.GONE
+        controls?.visibility = View.GONE
         val entered = try {
             if (BrowserSurfaceOptions.from(activity).enabled) {
                 BrowserPictureInPicture(activity, renderedPage(), windowFlags != null) {
-                    rotateControl?.visibility = View.VISIBLE
+                    controls?.visibility = View.VISIBLE
                 }.enter()
             } else {
                 activity.enterPictureInPictureMode(PictureInPictureParams.Builder().build())
@@ -82,7 +80,7 @@ internal class BrowserFullscreen(private val activity: Activity, private val pri
             false
         }
         if (!entered) {
-            rotateControl?.visibility = View.VISIBLE
+            controls?.visibility = View.VISIBLE
             Toast.makeText(activity, R.string.browser_pip_unavailable, Toast.LENGTH_SHORT).show()
         }
     }
@@ -92,35 +90,23 @@ internal class BrowserFullscreen(private val activity: Activity, private val pri
         val shell = viewport.parent as? ManualTabView ?: return
         // ManualTabView's fullscreen row follows the viewport, alongside the existing exit and PiP actions.
         val row = shell.getChildAt(shell.indexOfChild(viewport) + 1) as? LinearLayout ?: return
-        val control = ImageButton(activity).apply {
-            id = R.id.browser_fullscreen_rotate_lock
-            setImageResource(R.drawable.browser_rotation_lock)
-            scaleType = android.widget.ImageView.ScaleType.CENTER
-            setOnClickListener {
-                val wasLocked = rotation.locked
-                val orientation = rotation.toggle(activity.requestedOrientation, ActivityInfo.SCREEN_ORIENTATION_LOCKED)
+        val exit = row.getChildAt(0) ?: return
+        val chrome = BrowserFullscreenControls(activity, options.palette(activity), activity.title,
+            onExit = { exit.performClick() },
+            onPip = if (supportsPictureInPicture) ({ enterPictureInPicture() }) else null,
+            onRotate = {
+                val wasLocked = rotationState.locked
+                val orientation = rotationState.toggle(activity.requestedOrientation, ActivityInfo.SCREEN_ORIENTATION_LOCKED)
                 if (!requestOrientation(orientation)) {
-                    if (wasLocked) rotation.toggle(orientation, ActivityInfo.SCREEN_ORIENTATION_LOCKED)
-                    else rotation.restore()
+                    if (wasLocked) rotationState.toggle(orientation, ActivityInfo.SCREEN_ORIENTATION_LOCKED)
+                    else rotationState.restore()
                 }
-                updateRotationControl(this, options)
-            }
-        }
-        updateRotationControl(control, options)
-        row.addView(control, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
-        rotateControl = control
-    }
-
-    private fun updateRotationControl(button: ImageButton, options: BrowserSurfaceOptions) {
-        val colors = options.palette(activity)
-        button.isSelected = rotation.locked
-        button.contentDescription = activity.getText(if (rotation.locked) R.string.browser_unlock_rotation else R.string.browser_lock_rotation)
-        button.setColorFilter((if (rotation.locked) colors.textOnAction else colors.textPrimary).toInt())
-        button.background = RippleDrawable(ColorStateList.valueOf(colors.statePressed.toInt()), GradientDrawable().apply {
-            setColor((if (rotation.locked) colors.actionBg else colors.surfaceOverlay).toInt())
-            cornerRadius = dp(12).toFloat()
-            if (!rotation.locked) setStroke(dp(1), colors.borderSubtle.toInt())
-        }, null)
+                controls?.setRotationLocked(rotationState.locked)
+            })
+        legacyRow = row to row.layoutParams.height
+        row.layoutParams = row.layoutParams.apply { height = 0 }
+        viewport.addView(chrome, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        controls = chrome
     }
 
     private fun renderedPage(): GeckoView? {
@@ -139,5 +125,4 @@ internal class BrowserFullscreen(private val activity: Activity, private val pri
         false
     }
 
-    private fun dp(value: Int) = (value * activity.resources.displayMetrics.density).roundToInt()
 }

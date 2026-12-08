@@ -5,12 +5,21 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.test.InstrumentationTestCase
 import org.lemma.browser.core.B40SurfaceScreenshotFixture
+import org.lemma.browser.shell.features.B40MediaSurfaceFixture
 
 @Suppress("DEPRECATION")
 class B40SurfaceScreenshotTest : InstrumentationTestCase() {
     fun testWarmPaperProductionSurfacesMatchGoldens() = checkTheme("day", false)
 
     fun testWarmGraphiteProductionSurfacesMatchGoldens() = checkTheme("night", true)
+
+    fun testFullscreenUsesTheNativeV8ControlPositions() {
+        var result: Result<Unit>? = null
+        instrumentation.runOnMainSync {
+            result = runCatching { B40MediaSurfaceFixture.verify(instrumentation.targetContext) }
+        }
+        checkNotNull(result).getOrThrow()
+    }
 
     private fun checkTheme(theme: String, dark: Boolean) {
         val runner = instrumentation

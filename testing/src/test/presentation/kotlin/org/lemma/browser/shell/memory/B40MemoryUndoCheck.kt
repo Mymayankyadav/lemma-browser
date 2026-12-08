@@ -12,6 +12,8 @@ object B40MemoryUndoCheck {
         dismissingKeepBeforeRemovingDeliversOnce()
         failedDeliveryReturnsDraft()
         rejectUndoAndCategoryChanges()
+        interruptedKeepReturnsEditedDraftAfterRestart()
+        undoPreservesSuggestionsAddedWhileSnackbarIsVisible()
     }
 
     private fun keepUndoRestoresDraftAndPreventsUpload() {
@@ -22,7 +24,7 @@ object B40MemoryUndoCheck {
         check(inbox.keepForUndo(second.id, "   ") == null)
         val change = checkNotNull(inbox.keepForUndo(second.id, " I like bookbinding "))
         check(inbox.state().pending == listOf(first))
-        check(MemoryInbox(file).state().kept == listOf(second.copy(text = "I like bookbinding")))
+        check(file.read().kept == listOf(second.copy(text = "I like bookbinding")))
         check(uploads.isEmpty())
         inbox.propose(listOf(additional, second))
         check(inbox.undo(change))
@@ -79,6 +81,40 @@ object B40MemoryUndoCheck {
         inbox.choose(setOf(MemoryCategory.HOBBIES))
         inbox.propose(listOf(first))
         check(inbox.state().pending == listOf(first))
+    }
+
+    private fun interruptedKeepReturnsEditedDraftAfterRestart() {
+        val file = InMemoryFile()
+        val beforeRestart = inbox(file)
+        val edited = first.copy(text = "My edited orchid preference")
+        checkNotNull(beforeRestart.keepForUndo(first.id, edited.text))
+        check(file.read().uncommittedKeeps == listOf(edited))
+        val restarted = MemoryInbox(file)
+        check(restarted.state().kept.isEmpty())
+        check(restarted.state().pending == listOf(edited, second))
+        check(restarted.state().uncommittedKeeps.isEmpty())
+        val delivered = mutableListOf<BrowsingMemory>()
+        val choice = checkNotNull(restarted.keepForUndo(first.id, edited.text))
+        check(restarted.commit(choice, KeptMemorySink(delivered::add)))
+        check(delivered == listOf(edited))
+        check(MemoryInbox(file).state().kept == listOf(edited))
+        check(file.read().uncommittedKeeps.isEmpty())
+    }
+
+    private fun undoPreservesSuggestionsAddedWhileSnackbarIsVisible() {
+        val file = InMemoryFile()
+        val inbox = MemoryInbox(file)
+        inbox.choose(setOf(MemoryCategory.HOBBIES))
+        val originals = (0 until 48).map { first.copy(id = "full-inbox-$it") }
+        inbox.propose(originals)
+        val removed = checkNotNull(inbox.rejectForUndo(originals.first().id))
+        inbox.propose(listOf(additional))
+        check(inbox.state().pending.size == 48)
+        check(inbox.undo(removed))
+        check(inbox.state().pending.toSet() == (originals + additional).toSet())
+        // A later scheduled proposal must not undo the lossless restoration either.
+        inbox.propose(listOf(second))
+        check(inbox.state().pending.toSet() == (originals + additional).toSet())
     }
 
     private fun inbox(file: InMemoryFile = InMemoryFile()) = MemoryInbox(file).apply {

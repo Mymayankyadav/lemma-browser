@@ -6,6 +6,7 @@ internal data class MemoryInboxState(
     val pending: List<BrowsingMemory> = emptyList(),
     val kept: List<BrowsingMemory> = emptyList(),
     val dismissed: Set<String> = emptySet(),
+    val uncommittedKeeps: List<BrowsingMemory> = emptyList(),
 )
 
 internal interface MemoryStateFile {
@@ -25,8 +26,28 @@ internal sealed interface MemoryChange {
 /** The job and the owner share a serial executor for mutations to this inbox. */
 internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink {
     private val undoable = mutableMapOf<String, MemoryChange>()
+    private var recovered = false
 
-    fun state(): MemoryInboxState = stateFile.read()
+    fun state(): MemoryInboxState {
+        val before = stateFile.read()
+        if (recovered || before.uncommittedKeeps.isEmpty()) {
+            recovered = true
+            return before
+        }
+        // A callback cannot survive process death. Return its edited text to review, rather
+        // than silently claiming delivery or replaying it to a different host/account.
+        val interrupted = before.uncommittedKeeps
+        val ids = interrupted.map(BrowsingMemory::id).toSet()
+        val after = before.copy(
+            pending = (interrupted.filter { it.category in before.categories } + before.pending)
+                .distinctBy(BrowsingMemory::id),
+            kept = before.kept.filterNot { it.id in ids },
+            uncommittedKeeps = emptyList(),
+        )
+        stateFile.write(after)
+        recovered = true
+        return after
+    }
 
     fun choose(categories: Set<MemoryCategory>) {
         val before = state()
@@ -37,7 +58,9 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
         val before = state()
         val resolved = before.dismissed + before.kept.map(BrowsingMemory::id)
         val incoming = memories.filter { it.category in before.categories && it.id !in resolved }
-        val pending = (incoming + before.pending).distinctBy(BrowsingMemory::id).take(PENDING_LIMIT)
+        val existing = before.pending.map(BrowsingMemory::id).toSet()
+        val room = (PENDING_LIMIT - before.pending.size).coerceAtLeast(0)
+        val pending = incoming.filterNot { it.id in existing }.distinctBy(BrowsingMemory::id).take(room) + before.pending
         if (pending != before.pending) stateFile.write(before.copy(pending = pending))
     }
 
@@ -49,7 +72,7 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
         val before = state()
         val change = keepChange(before, id, ownerText) ?: return false
         if (sink != null && !sink.keep(change.saved)) return false
-        saveKeep(before, change)
+        saveKeep(before, change, undoable = false)
         undoable.remove(id)
         return true
     }
@@ -57,7 +80,7 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
     fun keepForUndo(id: String, ownerText: String): MemoryChange.Kept? {
         val before = state()
         val change = keepChange(before, id, ownerText) ?: return null
-        saveKeep(before, change)
+        saveKeep(before, change, undoable = true)
         undoable[id] = change
         return change
     }
@@ -87,7 +110,8 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
         if (undoable[id] !== change) return false
         val before = state()
         val after = when (change) {
-            is MemoryChange.Kept -> before.copy(pending = restoreDraft(before, change), kept = before.kept.filterNot { it.id == id })
+            is MemoryChange.Kept -> before.copy(pending = restoreDraft(before, change), kept = before.kept.filterNot { it.id == id },
+                uncommittedKeeps = before.uncommittedKeeps.filterNot { it.id == id })
             is MemoryChange.Rejected -> before.copy(pending = restoreDraft(before, change), dismissed = before.dismissed - id)
             is MemoryChange.Removed -> before.copy(kept = restore(before.kept, change), dismissed = before.dismissed - id)
         }
@@ -104,6 +128,10 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
             undo(change)
             return false
         }
+        if (change is MemoryChange.Kept) {
+            val before = state()
+            stateFile.write(before.copy(uncommittedKeeps = before.uncommittedKeeps.filterNot { it.id == id }))
+        }
         undoable.remove(id)
         return true
     }
@@ -116,12 +144,14 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
         return MemoryChange.Kept(draft, index, draft.copy(text = text))
     }
 
-    private fun saveKeep(before: MemoryInboxState, change: MemoryChange.Kept) {
-        stateFile.write(before.copy(pending = before.pending.filterNot { it.id == change.memory.id }, kept = before.kept + change.saved))
+    private fun saveKeep(before: MemoryInboxState, change: MemoryChange.Kept, undoable: Boolean) {
+        stateFile.write(before.copy(pending = before.pending.filterNot { it.id == change.memory.id }, kept = before.kept + change.saved,
+            uncommittedKeeps = before.uncommittedKeeps.filterNot { it.id == change.memory.id } +
+                if (undoable) listOf(change.saved) else emptyList()))
     }
 
     private fun restoreDraft(before: MemoryInboxState, change: MemoryChange): List<BrowsingMemory> =
-        if (change.memory.category in before.categories) restore(before.pending, change).take(PENDING_LIMIT) else before.pending
+        if (change.memory.category in before.categories) restore(before.pending, change) else before.pending
 
     private fun restore(rows: List<BrowsingMemory>, change: MemoryChange) =
         rows.filterNot { it.id == change.memory.id }.toMutableList().apply {

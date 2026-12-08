@@ -13,12 +13,18 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.TextView
+import org.lemma.browser.agent.DriveAudit
+import org.lemma.browser.agent.DriveAuditEvent
+import org.lemma.browser.agent.DriveHandOff
 import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.StepRunner
+import org.lemma.browser.agent.StepKind
+import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.approval.ApprovalAuthority
 import org.lemma.browser.agent.approval.ApprovalDetails
 import org.lemma.browser.agent.approval.ApprovalSummary
@@ -27,6 +33,8 @@ import org.lemma.browser.agent.payment.PaymentPrompt
 import org.lemma.browser.approvals.BrowserSurfaceOptions
 import org.lemma.browser.approvals.BrowserSurfaceTheme
 import org.lemma.browser.approvals.DriveChrome
+import org.lemma.browser.approvals.DriveActivityLog
+import org.lemma.browser.approvals.DriveOrderConfirmation
 import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.rules.Origin
 import org.lemma.browser.rules.Preset
@@ -55,17 +63,25 @@ object B40SurfaceScreenshotFixture {
         val chrome = DriveChrome(phone, LemmaTokens.warmPaper, clock,
             takeOver = {}, giveBack = {}, stop = { stops++ }, decide = { _, _ -> error("Unexpected step decision") },
             crop = { CompletableFuture.completedFuture(null) }, locate = { CompletableFuture.completedFuture(null) })
+        val log = DriveActivityLog(DriveAudit {})
+        chrome.setDriveActivityLog(log)
+        // The audit remains complete when appearance is enabled during an existing session.
+        log.record(DriveAuditEvent(StepKind.TAB_OPEN, "fixture-tab", MERCHANT, StepOutcome.APPLIED))
+        log.record(DriveAuditEvent(StepKind.READ_MAP, "fixture-tab", MERCHANT, StepOutcome.APPLIED))
+        chrome.update(DriveState(DriveMode.DRIVING), "Claude", TASK, DEADLINE)
         chrome.setBrowserSurfaceOptions(BrowserSurfaceOptions(true, BrowserSurfaceTheme.SYSTEM))
         val siteChip = TextView(phone).apply {
             text = MERCHANT
             gravity = Gravity.CENTER
             minHeight = TOOLBAR_HEIGHT
         }
-        chrome.setBrowserView(View(phone))
+        val page = View(phone)
+        chrome.setBrowserView(page)
         chrome.setToolbar(siteChip)
 
         chrome.update(DriveState(DriveMode.DRIVING), "Claude", TASK, DEADLINE)
-        chrome.withScreenshot { verifyBand(chrome, it, band, siteChip) }
+        chrome.withScreenshot { verifyBand(chrome, it, band, siteChip, page) }
+        chrome.landmark<View>(R.id.b40_activity_card).visibleLabel("Opened 1 tab · read 1 page")
         chrome.landmark<View>(R.id.b40_drive_band).visibleButton("Stop").performClick()
         check(stops == 1) { "The Drive band's Stop must dispatch on one tap" }
 
@@ -87,6 +103,7 @@ object B40SurfaceScreenshotFixture {
         chrome.setPaymentPayee(MERCHANT, PAYEE)
         chrome.update(DriveState(DriveMode.YOUR_TURN), "Claude", TASK, DEADLINE, PaymentPrompt(MERCHANT, AMOUNT))
         val openUpi = chrome.landmark<Button>(R.id.b40_open_upi)
+        check(!chrome.onPaymentAppOpened(MERCHANT))
         chrome.withScreenshot { actual ->
             val panel = chrome.landmark<View>(R.id.b40_payment_sheet)
             val details = chrome.landmark<View>(R.id.b40_payment_details)
@@ -100,17 +117,23 @@ object B40SurfaceScreenshotFixture {
         }
         check(openUpi.performClick())
         check(chrome.findViewById<View>(R.id.b40_payment_sheet) == null)
+        check(chrome.descendants().filterIsInstance<Button>().none { it.text.toString() == "Done, I paid" })
+        check(!chrome.onPaymentAppOpened("unrelated.fixture.invalid"))
+        check(chrome.onPaymentAppOpened(MERCHANT))
         check(chrome.landmark<View>(R.id.b40_drive_band).visibleButton("Done, I paid").isEnabled)
+        verifyCompanionAndReceipt(chrome, phone, page, siteChip)
     }
 
-    private fun verifyBand(chrome: DriveChrome, actual: Bitmap, golden: Bitmap, siteChip: View) {
+    private fun verifyBand(chrome: DriveChrome, actual: Bitmap, golden: Bitmap, siteChip: View, page: View) {
         val band = chrome.landmark<View>(R.id.b40_drive_band)
         val bounds = band.boundsIn(chrome)
         val takeover = band.visibleButton("Take over").boundsIn(chrome)
         val stop = band.visibleButton("Stop").boundsIn(chrome)
         val title = band.visibleLabel("Claude is driving").boundsIn(chrome)
         val task = band.visibleLabel("$TASK · 12 min").boundsIn(chrome)
-        check(bounds.width() == WIDTH && bounds.height() == 56)
+        check(bounds.width() == WIDTH && bounds.height() == 56 && bounds.top == 0)
+        val activity = chrome.landmark<View>(R.id.b40_activity_card).boundsIn(chrome)
+        check(activity.top >= bounds.bottom && activity.bottom <= page.boundsIn(chrome).top)
         check(bounds.bottom <= siteChip.boundsIn(chrome).top)
         check(title.left >= 40 && title.right <= takeover.left && task.top >= title.bottom)
         check(takeover.width() >= 48 && takeover.height() >= 48 && stop.width() >= 48 && stop.height() >= 48)
@@ -128,6 +151,46 @@ object B40SurfaceScreenshotFixture {
         val badge = Region(actual, Rect(bounds.left, bounds.top, bounds.left + 48, bounds.bottom - 1))
         val tone = if (capture.colorAt(0, 0) == 0xFFFFFFFF.toInt()) 0xFF2F6DB5.toInt() else 0xFF8DB8EA.toInt()
         check(badge.coverage(tone, tolerance = 13) > .004) { "The Drive eye lost its status-info ink" }
+    }
+
+    private fun verifyCompanionAndReceipt(chrome: DriveChrome, context: Context, page: View, siteChip: View) {
+        val reason = "The site needs your delivery preference."
+        chrome.update(DriveState(DriveMode.YOUR_TURN,
+            handOff = DriveHandOff("Choose delivery", reason, null)), "Claude", TASK, DEADLINE)
+        chrome.withScreenshot {
+            val strip = chrome.landmark<View>(R.id.b40_your_turn_reason)
+            strip.visibleLabel(reason)
+            check(strip.boundsIn(chrome).top >= page.boundsIn(chrome).bottom)
+            check(strip.boundsIn(chrome).bottom <= siteChip.boundsIn(chrome).top)
+        }
+        val companion = FrameLayout(context)
+        chrome.setCompanionStripHost(companion)
+        check(companion.findViewById<View>(R.id.b40_your_turn_reason) != null)
+        companion.visibleLabel(reason)
+        chrome.update(DriveState(DriveMode.YOU_ARE_DRIVING), "Claude", TASK, DEADLINE)
+        check(companion.getChildAt(0).visibility == View.GONE)
+        chrome.setCompanionStripHost(null)
+
+        var opened = 0
+        val receipt = DriveOrderConfirmation(MERCHANT, listOf("Moth orchid"), AMOUNT, "fixture-order")
+        chrome.setOrderConfirmation(receipt) { opened++ }
+        chrome.withScreenshot {
+            chrome.landmark<View>(R.id.b40_order_confirmation).visibleLabel("Order confirmed")
+            check(page.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
+        }
+        val replacement = View(context)
+        chrome.setBrowserView(replacement)
+        check(chrome.findViewById<View>(R.id.b40_order_confirmation) == null && opened == 0)
+        check(page.importantForAccessibility != View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
+        check(replacement.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_AUTO)
+        chrome.setOrderConfirmation(receipt) { opened++ }
+        chrome.landmark<View>(R.id.b40_order_confirmation).visibleButton("Open order").performClick()
+        check(opened == 1 && chrome.findViewById<View>(R.id.b40_order_confirmation) == null)
+
+        // Back only exposes the real checkout; it is not a payment-app launch either.
+        chrome.update(DriveState(DriveMode.YOUR_TURN), "Claude", TASK, DEADLINE, PaymentPrompt(MERCHANT, AMOUNT))
+        check(chrome.dismissSheet())
+        check(chrome.descendants().filterIsInstance<Button>().none { it.text.toString() == "Done, I paid" })
     }
 
     private fun verifySheet(

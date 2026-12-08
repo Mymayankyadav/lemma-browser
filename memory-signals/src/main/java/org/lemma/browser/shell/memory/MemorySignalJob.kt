@@ -103,6 +103,7 @@ private class MemoryInboxFile(context: Context) : MemoryStateFile {
             pending = snapshot.getJSONArray("pending").map { getJSONObject(it).memory() },
             kept = snapshot.getJSONArray("kept").map { getJSONObject(it).memory() },
             dismissed = snapshot.getJSONArray("dismissed").map { getString(it) }.toSet(),
+            uncommittedKeeps = snapshot.optJSONArray("uncommittedKeeps")?.map { getJSONObject(it).memory() }.orEmpty(),
         )
     }
 
@@ -112,6 +113,7 @@ private class MemoryInboxFile(context: Context) : MemoryStateFile {
             .put("pending", JSONArray(state.pending.map(::json)))
             .put("kept", JSONArray(state.kept.map(::json)))
             .put("dismissed", JSONArray(state.dismissed.toList()))
+            .put("uncommittedKeeps", JSONArray(state.uncommittedKeeps.map(::json)))
         val output = file.startWrite()
         try {
             output.write(snapshot.toString().toByteArray(Charsets.UTF_8))

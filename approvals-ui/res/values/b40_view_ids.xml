@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <item type="id" name="b40_drive_band" />
+    <item type="id" name="b40_activity_card" />
+    <item type="id" name="b40_order_confirmation" />
+    <item type="id" name="b40_your_turn_reason" />
     <item type="id" name="b40_approval_sheet" />
     <item type="id" name="b40_approval_details" />
     <item type="id" name="b40_approve_action" />

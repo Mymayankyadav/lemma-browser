@@ -164,7 +164,7 @@ class GeckoDriveSeat(
         browser::locateForDisplay, { browser.refreshApproval(runner, it) })
 
     private val visibleAudit = DriveAudit { event ->
-        if (view.usesV8Surfaces) activityLog.record(event) else audit.record(event)
+        activityLog.record(event)
     }
 
     init {

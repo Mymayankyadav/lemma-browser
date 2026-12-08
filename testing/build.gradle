@@ -332,14 +332,41 @@ project(':browser-core').dependencies {
     api project(':rules')
 }
 
+project(':browser-shell').plugins.withId('com.android.library') {
+    project(':browser-shell').android.sourceSets.debug.java.srcDir(file('src/shellDebug/kotlin'))
+}
+
 def sampleProject = project(':sample')
 def registerB40ScreenshotFixture = {
     def sample = sampleProject.android
     sample.sourceSets.androidTest.java.srcDir(file('src/androidTest/kotlin'))
     sample.sourceSets.androidTest.assets.srcDir(file('src/androidTest/assets'))
-    def runnerArguments = sample.defaultConfig.testInstrumentationRunnerArguments
-    def classes = [runnerArguments.get('class'), 'org.lemma.browser.sample.B40SurfaceScreenshotTest']
-    runnerArguments.put('class', classes.findAll().join(','))
+    // :testing is evaluated after :sample's variants are finalized. AGP 8.11.1's
+    // connected task owns the final runner map; changing defaultConfig here is too late.
+    def selector = providers.gradleProperty('android.testInstrumentationRunnerArguments.class')
+    def classes = [sample.defaultConfig.testInstrumentationRunnerArguments.get('class'),
+        'org.lemma.browser.sample.B40SurfaceScreenshotTest'].findAll().join(',')
+    def connected = sampleProject.tasks.named('connectedDebugAndroidTest')
+    if (!selector.isPresent()) {
+        connected.configure { task -> task.testData.get().instrumentationRunnerArguments.put('class', classes) }
+    }
+    def registrationCheck = tasks.register('b40ScreenshotRegistrationTest') {
+        group = 'verification'
+        description = 'Checks the exact class selector passed by the sample connected test task.'
+        doLast {
+            def actual = connected.get().testData.get().instrumentationRunnerArguments.get().get('class')
+            if (selector.isPresent()) {
+                assert actual == selector.get(): 'Explicit instrumentation selector was changed'
+            } else {
+                assert actual.split(',').toList().containsAll([
+                    'org.lemma.browser.sample.FixtureTest',
+                    'org.lemma.browser.sample.SecureFillDeviceTest',
+                    'org.lemma.browser.sample.B40SurfaceScreenshotTest',
+                ]): 'The default device run is missing a required fixture class'
+            }
+        }
+    }
+    tasks.named('check') { dependsOn(registrationCheck) }
 }
 if (sampleProject.state.executed) {
     registerB40ScreenshotFixture()

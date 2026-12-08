@@ -70,6 +70,8 @@ class DriveChrome(
     private var bandStop: View? = null
     private val bandInput = DriveInputFrame(context, ownerInput, ::stopOnBandTouch, ::stopOnBandKey)
     private val handOff = stack()
+    private val companionStrip = FrameLayout(context)
+    private var companionStripHost: ViewGroup? = null
     private val handOffOverlay = ScrollView(context).apply {
         visibility = GONE
         addView(handOff, LayoutParams(MATCH, WRAP))
@@ -100,6 +102,7 @@ class DriveChrome(
     private var paymentPrompt: PaymentPrompt? = null
     private var paymentPayee: Pair<String, String>? = null
     private var paymentCheckoutVisible = false
+    private var paymentAppOpened = false
     private var retryPayment: () -> Unit = {}
     private class Receipt(val confirmation: DriveOrderConfirmation, val openOrder: () -> Unit)
     private var orderReceipt: Receipt? = null
@@ -136,7 +139,9 @@ class DriveChrome(
         column.addView(activityInput, LinearLayout.LayoutParams(MATCH, WRAP))
         bandInput.addView(band, LayoutParams(MATCH, WRAP))
         column.addView(bandInput, LinearLayout.LayoutParams(MATCH, WRAP))
+        column.addView(companionStrip, LinearLayout.LayoutParams(MATCH, WRAP))
         column.addView(toolbar, LinearLayout.LayoutParams(MATCH, WRAP))
+        arrangeChrome()
         toolbar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> positionSheet?.invoke() }
         addView(column, LayoutParams(MATCH, MATCH))
         trayColumn.addView(trayStatus, LinearLayout.LayoutParams(MATCH, WRAP))
@@ -149,6 +154,7 @@ class DriveChrome(
 
     fun setBrowserView(view: View) {
         clearOrderConfirmation()
+        orderReceipt = null
         browserView?.let(page::removeView)
         browserView = view
         page.addView(view, 0, LayoutParams(MATCH, MATCH))
@@ -158,6 +164,35 @@ class DriveChrome(
     fun setToolbar(view: View?) {
         toolbar.removeAllViews()
         if (view != null) toolbar.addView(view, LayoutParams(MATCH, WRAP))
+    }
+
+    /** B34 may mount the owner-handoff reason in its Companion strip. Null uses the
+     * native strip above the toolbar; this content never follows a page target. */
+    fun setCompanionStripHost(host: ViewGroup?) {
+        require(host !== handOff && host !== handOffOverlay)
+        companionStripHost = host
+        arrangeChrome()
+        render()
+    }
+
+    private fun arrangeChrome() {
+        // Move only chrome children; the live Gecko page must stay attached during theme changes.
+        column.removeView(bandInput)
+        column.removeView(activityInput)
+        if (usesV8Surfaces) {
+            column.addView(bandInput, 0, LinearLayout.LayoutParams(MATCH, WRAP))
+            column.addView(activityInput, 1, LinearLayout.LayoutParams(MATCH, WRAP))
+        } else {
+            val afterPage = column.indexOfChild(page) + 1
+            column.addView(activityInput, afterPage, LinearLayout.LayoutParams(MATCH, WRAP))
+            column.addView(bandInput, afterPage + 1, LinearLayout.LayoutParams(MATCH, WRAP))
+        }
+        val handOffParent: ViewGroup = if (usesV8Surfaces) companionStripHost ?: companionStrip else page
+        if (handOffOverlay.parent !== handOffParent) {
+            (handOffOverlay.parent as? ViewGroup)?.removeView(handOffOverlay)
+            if (handOffParent === page) handOffParent.addView(handOffOverlay, LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+            else handOffParent.addView(handOffOverlay, ViewGroup.LayoutParams(MATCH, WRAP))
+        }
     }
 
     /** Mount the host's tab tray below its native session indicator. */
@@ -226,6 +261,7 @@ class DriveChrome(
     private fun updateSurfacePalette() {
         palette = if (usesV8Surfaces) surfaceOptions.palette(context) else legacyPalette
         setBackgroundColor(palette.surfacePage.toInt())
+        arrangeChrome()
         render()
     }
 
@@ -243,6 +279,16 @@ class DriveChrome(
         if (paymentPayee == value) return
         paymentPayee = value
         if (usesV8Surfaces && paymentPrompt?.site == merchantSite && !paymentCheckoutVisible) render()
+    }
+
+    /** The trusted payment-app integration reports an actual owner handoff. Merely
+     * revealing checkout (including Back) must not display a payment-completed action. */
+    fun onPaymentAppOpened(merchantSite: String): Boolean {
+        val prompt = paymentPrompt ?: return false
+        if (!usesV8Surfaces || !paymentCheckoutVisible || prompt.site != merchantSite || prompt.canRetry) return false
+        paymentAppOpened = true
+        render()
+        return true
     }
 
     /** Present a trusted merchant confirmation while the owner has control of the browser. */
@@ -269,10 +315,12 @@ class DriveChrome(
         val retired = passkey?.takeIf { it !== approval }
         this.state = state
         this.passkey = approval
-        if (payment == null) {
+        if (payment == null || payment.site != paymentPrompt?.site) {
             paymentCheckoutVisible = false
+            paymentAppOpened = false
             if (paymentPrompt != null) paymentPayee = null
         }
+        if (payment?.canRetry == true) paymentAppOpened = false
         this.paymentPrompt = payment
         this.retryPayment = retry
         this.client = client
@@ -374,6 +422,7 @@ class DriveChrome(
         bandInput.visibility = if (visible) VISIBLE else GONE
         bandStop = null
         handOffOverlay.visibility = GONE
+        companionStrip.visibility = GONE
         yourTurnTimeout.update(usesV8Surfaces && visible && state.mode == DriveMode.YOUR_TURN, scheduler.nowMillis())
         renderActivity()
         renderOrderConfirmation()
@@ -456,7 +505,7 @@ class DriveChrome(
         val action = when {
             payment != null && paymentCheckoutVisible && payment.canRetry ->
                 button("Continue checkout", "Continue checkout", press = retryPayment)
-            payment != null && paymentCheckoutVisible ->
+            payment != null && paymentCheckoutVisible && paymentAppOpened ->
                 button("Done, I paid", "Done, I paid. Give back to $client", primary = true, press = giveBack)
             presentation.action == DriveBandAction.TAKE_OVER -> button("Take over", "Take over browsing", press = takeOver)
             presentation.action == DriveBandAction.GIVE_BACK -> button("Give back", "Give back to $client", press = giveBack)
@@ -497,6 +546,7 @@ class DriveChrome(
         if (!visible) return
         val steps = if (activityExpanded) activity?.steps.orEmpty() else emptyList()
         val (card, toggle) = createActivityCard(activity?.summary ?: "No activity yet", steps, activityExpanded, ::toggleActivity)
+        card.id = R.id.b40_activity_card
         activityToggle = toggle
         activityInput.addView(card, LayoutParams(MATCH, WRAP).apply {
             marginStart = dp(12)
@@ -534,6 +584,7 @@ class DriveChrome(
                 receipt.openOrder()
             }
         }
+        view.id = R.id.b40_order_confirmation
         browserView?.let {
             browserAccessibility = it.importantForAccessibility
             it.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -649,7 +700,9 @@ class DriveChrome(
             event.keyCode == KeyEvent.KEYCODE_SPACE)
 
     private fun showHandOff(info: DriveHandOff) {
-        handOffOverlay.visibility = if (info.target == null) VISIBLE else INVISIBLE
+        handOff.id = R.id.b40_your_turn_reason
+        handOffOverlay.visibility = if (usesV8Surfaces || info.target == null) VISIBLE else INVISIBLE
+        companionStrip.visibility = if (usesV8Surfaces && companionStripHost == null) VISIBLE else GONE
         val radius = if (usesV8Surfaces) LemmaTokens.Shape.radius3 else 0f
         handOff.background = round(palette.surfaceRaised, radius, palette.borderSubtle)
         handOff.setPadding(dp(16), dp(10), dp(16), dp(12))
@@ -663,6 +716,7 @@ class DriveChrome(
     }
 
     private fun placeHandOff(bounds: RectF?) {
+        if (usesV8Surfaces) return
         val params = handOffOverlay.layoutParams as LayoutParams
         val top = bounds != null && bounds.centerY() >= page.height / 2f
         val space = if (bounds == null) page.height
