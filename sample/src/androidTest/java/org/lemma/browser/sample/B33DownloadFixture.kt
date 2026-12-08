@@ -242,7 +242,7 @@ object B33DownloadFixture {
                 assertTrue("Some bytes completed before the pause", pausedBytes in 1 until server.body.size.toLong())
 
                 server.sendWhilePaused.countDown()
-                assertTrue("The server sent more bytes while the reader was paused", server.sentWhilePaused.await(8, TimeUnit.SECONDS))
+                assertTrue("Pause closed the original HTTP transfer", server.firstResponseClosed.await(8, TimeUnit.SECONDS))
                 assertEquals(DownloadState.PAUSED, row()?.state)
                 assertEquals("Paused byte count", pausedBytes, row()?.bytesDownloaded)
 
@@ -270,6 +270,7 @@ object B33DownloadFixture {
                 assertNotNull(uri)
                 val stored = activity.contentResolver.openInputStream(checkNotNull(uri))?.use { it.readBytes() }
                 assertTrue("The published file exactly matches the throttled response", stored?.contentEquals(server.body) == true)
+                assertEquals("Resume replayed one request and verified its retained prefix", 2, server.requests.get())
                 await("The running notification is gone") { notification() == null }
                 control(activity, instrumentation, activity.getString(R.string.library_row_options, server.filename), click = true)
                 control(activity, instrumentation, "Remove from list", click = true)
@@ -371,9 +372,10 @@ object B33DownloadFixture {
         val address = "http://127.0.0.1:${listener.localPort}/"
         val body = ByteArray(48 * CHUNK) { ((it * 31) xor (it ushr 8)).toByte() }
         val sendWhilePaused = CountDownLatch(1)
-        val sentWhilePaused = CountDownLatch(1)
+        val firstResponseClosed = CountDownLatch(1)
         val sendRest = CountDownLatch(1)
         val authenticatedRequests = AtomicInteger()
+        val requests = AtomicInteger()
         private val cookie = "lemma_b33_${UUID.randomUUID().toString().replace('-', '_')}=allowed"
 
         init {
@@ -401,6 +403,7 @@ object B33DownloadFixture {
             }
             val output = client.getOutputStream()
             if (path == "/$filename") {
+                val number = requests.incrementAndGet()
                 val attempt = if (failFirstRequest) {
                     if (headers.none { it.startsWith("Cookie:", ignoreCase = true) && it.contains(cookie) }) {
                         output.write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
@@ -423,18 +426,17 @@ object B33DownloadFixture {
                     output.flush()
                     return
                 }
-                for (index in 0 until 48) {
-                    when (index) {
-                        12 -> if (!sendWhilePaused.await(25, TimeUnit.SECONDS)) return
-                        27 -> {
-                            sentWhilePaused.countDown()
-                            if (!sendRest.await(25, TimeUnit.SECONDS)) return
+                try {
+                    for (index in 0 until 48) {
+                        when (index) {
+                            12 -> if (number == 1 && !sendWhilePaused.await(25, TimeUnit.SECONDS)) return
+                            27 -> if (!sendRest.await(25, TimeUnit.SECONDS)) return
                         }
+                        output.write(body, index * CHUNK, CHUNK)
+                        output.flush()
+                        Thread.sleep(110)
                     }
-                    output.write(body, index * CHUNK, CHUNK)
-                    output.flush()
-                    Thread.sleep(110)
-                }
+                } finally { if (number == 1) firstResponseClosed.countDown() }
             } else if (path == "/") {
                 val page = ("<!doctype html><title>Throttled download fixture</title>" +
                     "<a href=\"/$filename\" download>Download throttled fixture</a>" +

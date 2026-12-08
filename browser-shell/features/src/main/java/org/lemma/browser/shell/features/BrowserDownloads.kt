@@ -11,6 +11,7 @@ import android.os.Looper
 import android.webkit.URLUtil
 import org.lemma.browser.shell.R
 import org.mozilla.geckoview.WebResponse
+import org.mozilla.geckoview.GeckoSession
 import java.io.IOException
 import java.io.InputStream
 import java.util.UUID
@@ -19,6 +20,7 @@ internal class BrowserDownloads(
     private val activity: Activity,
     private val owner: OwnerInteraction,
     private val privateMode: Boolean,
+    private val sourceSession: (String) -> GeckoSession?,
 ) {
     fun offer(response: WebResponse) {
         val body = response.body ?: return
@@ -39,7 +41,7 @@ internal class BrowserDownloads(
                         val download = DownloadResponse(body, filename, mimeType, size)
                         if (privateMode) savePrivate(activity.applicationContext, download)
                         else DownloadController.forContext(activity).let { controller ->
-                            controller.enqueue(response.uri, download)
+                            controller.enqueue(response.uri, download, sourceSession)
                             // Saving proceeds even if the independent notification request is denied.
                             controller.requestNotifications(activity)
                         }

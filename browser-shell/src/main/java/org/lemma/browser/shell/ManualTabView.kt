@@ -27,6 +27,7 @@ import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.TextView
+import java.lang.ref.WeakReference
 import org.lemma.browser.core.BrowserPage
 import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.ask.AddressBarInput
@@ -71,6 +72,7 @@ class ManualTabView private constructor(
     extraControls: List<View>,
 ) : LinearLayout(activity), AutoCloseable {
     private val profiles = ProfileManager(activity)
+    private val downloadOwner = WeakReference(this)
     // Private activities never construct a personal history, memory, or pinned-answer store.
     private val history = if (privateMode) null else HistoryStore.personal(activity)
     private val historyControls = history?.let { HistoryControls(activity, it, ::navigate) }
@@ -337,7 +339,12 @@ class ManualTabView private constructor(
                     val minSize = (48 * resources.displayMetrics.density).toInt()
                     minimumWidth = minSize
                     minimumHeight = minSize
-                    setOnClickListener { update { tabs.close(tab.id) } }
+                    setOnClickListener { update {
+                        val previous = tabs.snapshot.selected
+                        tabs.close(tab.id)
+                        val selected = tabs.snapshot.selected
+                        if (selected != null && selected != previous) libraryTabTimes?.noteUse(selected)
+                    } }
                 })
             })
         }
@@ -726,7 +733,9 @@ class ManualTabView private constructor(
 
     private inner class Page(val tabId: String? = null, private val initialAddress: String = startPage) :
         BrowserPage.Events {
-        val features = ManualPageFeatures(activity, privateMode) { !closed && attached === this }
+        val features = ManualPageFeatures(activity, privateMode,
+            sourceSession = downloadOwner.let { owner -> { address -> owner.get()?.downloadContext(address) } },
+        ) { !closed && attached === this }
         override val promptDelegate get() = features.prompts
         override val permissionDelegate get() = features.permissions
         override val mediaSessionDelegate get() = features.media

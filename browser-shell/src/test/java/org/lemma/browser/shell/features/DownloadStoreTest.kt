@@ -15,6 +15,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.atomic.AtomicInteger
+import java.io.IOException
 
 class DownloadStoreTest {
     @get:Rule val temp = TemporaryFolder()
@@ -91,7 +94,7 @@ class DownloadStoreTest {
         val before = record("generated", 17).copy(state = DownloadState.FAILED,
             sourceAddress = "https://museum.example.invalid/view?room=2#second", retryAddress = null,
             generatedPdf = true, readyToPublish = true, fileIdentity = "device:inode|modified|200",
-            sourceTitle = "The second gallery room")
+            sourceTitle = "The second gallery room", offlineLinkPending = true)
         DownloadStore(file).add(DownloadEntry(before))
 
         val after = DownloadStore(file).records().single()
@@ -143,6 +146,73 @@ class DownloadStoreTest {
         } finally {
             worker.shutdownNow()
         }
+    }
+
+    @Test fun networkPauseClosesTheStreamAndVerifiesTheSavedPrefixBeforeAppending() {
+        for (changed in listOf(false, true)) {
+            val bytes = ByteArray(128 * 1024) { (it * 19).toByte() }
+            val prefixSize = 8192
+            val blocked = CountDownLatch(1)
+            val closed = CountDownLatch(1)
+            val original = object : InputStream() {
+                private var first = true
+                override fun read(): Int = error("Use bulk reads")
+                override fun read(target: ByteArray, offset: Int, length: Int): Int {
+                    if (first) {
+                        first = false
+                        bytes.copyInto(target, offset, 0, prefixSize)
+                        return prefixSize
+                    }
+                    blocked.countDown()
+                    check(closed.await(5, TimeUnit.SECONDS))
+                    throw IOException("Native channel cancelled")
+                }
+                override fun close() { closed.countDown() }
+            }
+            val partial = temp.newFile()
+            val replays = AtomicInteger()
+            val transfer = DownloadTransfer(DownloadEntry(record("replay-$changed", 0)), replayable = true)
+            val executor = Executors.newSingleThreadExecutor()
+            try {
+                val done = executor.submit {
+                    partial.outputStream().use { output ->
+                        transfer.copy(original, output, reopen = {
+                            replays.incrementAndGet()
+                            bytes.copyOf().apply { if (changed) this[0] = 77 }.inputStream()
+                        }, savedPrefix = { partial.inputStream() }) { }
+                    }
+                }
+                assertTrue(blocked.await(5, TimeUnit.SECONDS))
+                assertTrue(transfer.pause())
+                assertTrue("Pause releases the live Gecko-like producer", closed.await(5, TimeUnit.SECONDS))
+                assertEquals(prefixSize.toLong(), transfer.bytes)
+                assertTrue(transfer.resume())
+                if (changed) {
+                    assertTrue(assertThrows(ExecutionException::class.java) { done.get(5, TimeUnit.SECONDS) }.cause is IOException)
+                    assertEquals(prefixSize.toLong(), partial.length())
+                } else {
+                    done.get(5, TimeUnit.SECONDS)
+                    assertTrue(bytes.contentEquals(partial.readBytes()))
+                }
+                assertEquals(1, replays.get())
+            } finally { executor.shutdownNow(); original.close() }
+        }
+    }
+
+    @Test fun pdfProducerDrainsToDiskBeforeThePausableReaderStarts() {
+        val directory = temp.newFolder()
+        val bytes = ByteArray(256 * 1024) { (it * 7).toByte() }
+        val drained = CountDownLatch(1)
+        val source = object : java.io.ByteArrayInputStream(bytes) {
+            override fun close() { super.close(); drained.countDown() }
+        }
+        val executor = Executors.newSingleThreadExecutor()
+        val spool = DownloadSpool(directory, source, executor)
+        try {
+            assertTrue("An idle or paused consumer does not park the live PDF producer", drained.await(5, TimeUnit.SECONDS))
+            assertTrue(bytes.contentEquals(spool.readBytes()))
+        } finally { spool.close(); executor.shutdownNow() }
+        assertTrue(directory.listFiles().isNullOrEmpty())
     }
 
     private fun record(id: String, time: Long) = DownloadRecord(

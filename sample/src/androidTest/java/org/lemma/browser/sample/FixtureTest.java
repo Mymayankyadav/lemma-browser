@@ -276,6 +276,14 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         org.lemma.browser.shell.library.B33BookmarkPickerFixture.verify();
     }
 
+    public void testB33WebUploadsKeepSingleAndMultipleFileSelections() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> B33PickerFixture.run(activity, getInstrumentation()));
+    }
+
+    public void testB33ClosingSelectedTabRefreshesTheNextTabsActivity() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> B33ClosedTabFixture.run(activity, getInstrumentation(), snapshot));
+    }
+
     public void testB33LegacyOfflineAndSharedGrantsRejectReplacement() {
         B33LegacyGrantFixture.run(getInstrumentation().getTargetContext());
     }
@@ -286,6 +294,14 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     public void testB33OfflinePdfRetryFinishesReadingListSave() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> B33DownloadFixture.retryOfflinePdf(activity, getInstrumentation()));
+    }
+
+    public void testB33PublishedPdfRecoveryFinishesReadingListSave() {
+        B33PdfRecoveryFixture.recover(getInstrumentation().getTargetContext());
+    }
+
+    public void testB33OfflinePdfRoomFailureRemainsRetryable() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> B33PdfRecoveryFixture.failedLink(activity, getInstrumentation()));
     }
 
     public void testB33ThrottledDownloadPauseAndResume() throws Exception {

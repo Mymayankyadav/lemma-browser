@@ -35,11 +35,12 @@ data class DownloadRecord internal constructor(
     internal val declaredRisk: DownloadRisk? = null,
     internal val fileIdentity: String? = null,
     internal val sourceTitle: String? = null,
+    internal val offlineLinkPending: Boolean = false,
 ) {
     val risk: DownloadRisk? get() = downloadRisk(name, mimeType) ?: declaredRisk
     val isPdf: Boolean get() = normalMimeType(mimeType) in PDF_TYPES || fileExtension(name) == "pdf"
     val canRetry: Boolean get() = state == DownloadState.FAILED &&
-        (readyToPublish || retryAddress != null || (generatedPdf && sourceAddress != null))
+        (offlineLinkPending || readyToPublish || retryAddress != null || (generatedPdf && sourceAddress != null))
 
     val category: DownloadCategory get() {
         val type = normalMimeType(mimeType)
@@ -176,7 +177,7 @@ internal class DownloadStore(private val file: File) {
         if (!file.exists()) return emptyList()
         return DataInputStream(file.inputStream().buffered()).use { input ->
             val version = input.readUTF()
-            if (version !in setOf(VERSION, IDENTITY_VERSION, LEGACY_VERSION)) throw IOException("Unsupported downloads list")
+            if (version !in setOf(VERSION, TITLE_VERSION, IDENTITY_VERSION, LEGACY_VERSION)) throw IOException("Unsupported downloads list")
             val count = input.readInt()
             if (count < 0 || count > file.length()) throw IOException("Invalid downloads list")
             val rows = List(count) { DownloadEntry(input.readRecord(version)) }
@@ -217,7 +218,8 @@ internal class DownloadStore(private val file: File) {
         readyToPublish = readBoolean(),
         declaredRisk = readNullable()?.let(DownloadRisk::valueOf),
         fileIdentity = if (version != LEGACY_VERSION) readNullable() else null,
-        sourceTitle = if (version == VERSION) readNullable() else null,
+        sourceTitle = if (version == VERSION || version == TITLE_VERSION) readNullable() else null,
+        offlineLinkPending = if (version == VERSION) readBoolean() else false,
     )
 
     private fun DataInputStream.readNullable(): String? = if (readBoolean()) readUTF() else null
@@ -239,6 +241,7 @@ internal class DownloadStore(private val file: File) {
         writeNullable(record.declaredRisk?.name)
         writeNullable(record.fileIdentity)
         writeNullable(record.sourceTitle)
+        writeBoolean(record.offlineLinkPending)
     }
 
     private fun DataOutputStream.writeNullable(value: String?) {
@@ -249,6 +252,7 @@ internal class DownloadStore(private val file: File) {
     private companion object {
         const val LEGACY_VERSION = "lemma-downloads-v1"
         const val IDENTITY_VERSION = "lemma-downloads-v2"
-        const val VERSION = "lemma-downloads-v3"
+        const val TITLE_VERSION = "lemma-downloads-v3"
+        const val VERSION = "lemma-downloads-v4"
     }
 }

@@ -19,6 +19,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.OutputStream
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
@@ -28,6 +29,7 @@ internal class DownloadFiles(private val context: Context) {
     interface Pending {
         val location: String
         fun output(): OutputStream
+        fun prefix(): InputStream
         fun publish(): Saved
         fun discard()
     }
@@ -54,6 +56,7 @@ internal class DownloadFiles(private val context: Context) {
         return object : Pending {
             override val location = uri.toString()
             override fun output() = resolver.openOutputStream(uri) ?: throw IOException("Could not open download")
+            override fun prefix() = resolver.openInputStream(uri) ?: throw IOException("Could not read saved prefix")
             override fun publish(): Saved {
                 val published = resolver.update(uri, ContentValues().apply {
                     put(MediaStore.Downloads.IS_PENDING, 0)
@@ -84,6 +87,7 @@ internal class DownloadFiles(private val context: Context) {
         return object : Pending {
             override val location = Uri.fromFile(partial).toString()
             override fun output() = partial.outputStream()
+            override fun prefix() = partial.inputStream()
             override fun publish(): Saved {
                 val identity = LegacyDownloadFile.identity(partial)
                 val base = name.substringBeforeLast('.', name)

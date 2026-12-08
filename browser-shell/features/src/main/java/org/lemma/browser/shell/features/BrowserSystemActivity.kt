@@ -60,7 +60,7 @@ class BrowserSystemActivity : Activity() {
             List(clip.itemCount) { clip.getItemAt(it).uri }.filterNotNull()
         } ?: listOfNotNull(data?.data)
         val action = intent.getParcelableExtra<Intent>(PICKER)?.action
-        if (documentAction(action)) {
+        if (intent.getBooleanExtra(DOCUMENT_PICKER, false)) {
             val uri = selection.singleOrNull()?.takeIf { resultCode == RESULT_OK && it.scheme == "content" }
             if (uri == null) deliver(false) else deliverDocument(uri)
             return
@@ -134,6 +134,7 @@ class BrowserSystemActivity : Activity() {
         private const val RECEIVER = "receiver"
         private const val FILES = "files"
         private const val DOCUMENT = "document"
+        private const val DOCUMENT_PICKER = "document-picker"
         private const val RELEASE_DOCUMENT = "release-document"
         private val uploads = Executors.newSingleThreadExecutor()
 
@@ -143,14 +144,17 @@ class BrowserSystemActivity : Activity() {
             if (directory.parentFile?.name == "lemma-uploads") directory.deleteRecursively()
         }
 
+        @JvmName("pick")
         internal fun pick(activity: Activity, picker: Intent, result: (Boolean, List<Uri>) -> Unit) =
             start(activity, Intent(activity, BrowserSystemActivity::class.java).putExtra(PICKER, picker), result = result)
 
         /** The caller closes the selection when it has finished reading or writing its stream. */
+        @JvmName("pickDocument")
         internal fun pickDocument(activity: Activity, picker: Intent, result: (DocumentSelection?) -> Unit) {
             require(documentAction(picker.action))
             val request = Intent(activity, BrowserSystemActivity::class.java)
                 .putExtra(PICKER, Intent(picker).addCategory(Intent.CATEGORY_OPENABLE))
+                .putExtra(DOCUMENT_PICKER, true)
             val receiver = object : ResultReceiver(Handler(Looper.getMainLooper())) {
                 override fun onReceiveResult(resultCode: Int, data: Bundle?) {
                     val uri = data?.getParcelable<Uri>(DOCUMENT)

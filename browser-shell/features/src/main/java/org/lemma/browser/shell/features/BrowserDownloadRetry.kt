@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.features
 
-import android.app.Activity
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.net.Uri
@@ -23,7 +23,7 @@ import java.util.UUID
 
 /** Replays in the existing personal Gecko container, including its cookies and live blob URLs. */
 internal object BrowserDownloadRetry {
-    fun open(activity: Activity, prior: DownloadRecord, sourceSession: (String) -> GeckoSession?,
+    fun open(context: Context, prior: DownloadRecord, sourceSession: (String) -> GeckoSession?,
         cancelled: () -> Boolean,
     ): DownloadResponse {
         check(Looper.myLooper() != Looper.getMainLooper())
@@ -45,7 +45,7 @@ internal object BrowserDownloadRetry {
             if (result.isFailure) closePage()
         }
         ui.post {
-            if (abandoned.get() || activity.isFinishing || activity.isDestroyed) {
+            if (abandoned.get()) {
                 complete(Result.failure(IOException("The browser is unavailable")))
                 return@post
             }
@@ -61,7 +61,7 @@ internal object BrowserDownloadRetry {
                     inheriting = true
                     checkNotNull(retrySession).load(GeckoSession.Loader().uri(blank).referrer(origin))
                 }
-                val retryPage = ProfileManager(activity).openPersonal(activity, "about:blank", object : BrowserPage.Events {
+                val retryPage = ProfileManager(context).openPersonal(context.applicationContext, "about:blank", object : BrowserPage.Events {
                     private var targetStarted = false
                     override fun onTitle(title: String) = Unit
 
