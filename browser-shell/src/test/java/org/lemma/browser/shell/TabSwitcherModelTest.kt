@@ -242,6 +242,34 @@ class TabSwitcherModelTest {
         assertTrue(projection.getValue(empty).isEmpty())
     }
 
+    @Test fun fullGroupAfterRestartCanRestoreAfterClosingTheCurrentTab() {
+        val model = ManualTabs(retainLastTab = true)
+        repeat(MAX_TABS - 1) { model.open() }
+        val ids = model.snapshot.tabs.map(ManualTab::id)
+        val group = model.createGroup("All tabs", TabGroupColour.GREEN, ids)
+        val closed = checkNotNull(model.closeGroup(group.id))
+        val restarted = ManualTabs(restored = model.snapshot, retainLastTab = true)
+        assertFalse(restarted.restore(closed))
+        // The capacity notice asks to close existing tabs. The fresh start placeholder
+        // produced by that close must not make the full group permanently unrestorable.
+        restarted.close(checkNotNull(restarted.snapshot.selected))
+        assertTrue(restarted.restore(closed))
+        assertEquals(ids, restarted.snapshot.tabs.map(ManualTab::id))
+        assertEquals(listOf(group), restarted.snapshot.groups)
+    }
+
+    @Test fun emptyHostGroupClosesAndUndoesWithoutChangingItsTabsOrBadge() {
+        val model = threeTabs()
+        val before = model.snapshot.tabs
+        val group = model.tabGroups.create("Claude fixture", TabGroupColour.PURPLE, "claude")
+        val closed = checkNotNull(model.closeGroup(group.id))
+        assertTrue(model.snapshot.groups.isEmpty())
+        assertEquals(before, model.snapshot.tabs)
+        assertTrue(model.restore(closed))
+        assertEquals(listOf(group), model.snapshot.groups)
+        assertEquals(before, model.snapshot.tabs)
+    }
+
     private fun threeTabs(): ManualTabs = ManualTabs(
         retainLastTab = true, newId = (1..3).map(Int::toString).iterator()::next,
     ).apply { repeat(2) { open() } }

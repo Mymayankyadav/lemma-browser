@@ -89,6 +89,7 @@
     <item type="id" name="tab_switcher_favicon" />
     <item type="id" name="tab_switcher_close_tab" />
     <item type="id" name="tab_switcher_group" />
+    <item type="id" name="tab_switcher_group_badge" />
     <item type="id" name="tab_switcher_undo" />
     <item type="id" name="tab_switcher_group_name" />
     <item type="id" name="tab_switcher_move_earlier" />

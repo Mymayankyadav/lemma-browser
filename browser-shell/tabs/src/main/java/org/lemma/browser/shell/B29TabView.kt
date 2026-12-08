@@ -9,6 +9,7 @@ import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
@@ -118,7 +119,8 @@ class ManualTabView private constructor(
     private var tabSettingsOpener: (() -> Unit)? = null
     private var pageMenu: PopupMenu? = null
     private var movePending = false
-    private var undo: PendingClose? = null
+    private val undoWindow = TabUndoWindow<PendingClose>(SystemClock::elapsedRealtime)
+    private val undo: PendingClose? get() = undoWindow.retained
     private val expireUndo = Runnable { clearUndo() }
     private val faviconCache = TabFaviconCache()
     private var iconExtension: WebExtension? = null
@@ -274,14 +276,14 @@ class ManualTabView private constructor(
         change { tabs.initialize() }
         // Icons are optional presentation. A failed or stalled extension must never block browsing.
         handler.postDelayed(iconInstallTimeout, 5_000L)
-        try {
+        startIconReader({
             ManualTabIcons.install(activity, privateMode).accept(
                 { extension -> handler.post { finishIconInstall(extension) } },
                 { _ -> handler.post { finishIconInstall(null) } },
             )
-        } catch (_: IllegalStateException) {
+        }, {
             finishIconInstall(null)
-        }
+        })
         if (restoreFailed) showNotice(R.string.tab_restore_failed)
     }
 
@@ -431,7 +433,6 @@ class ManualTabView private constructor(
 
     private fun rememberUndo(entry: ClosedTabs?, label: Int) {
         if (entry == null) return
-        undo = PendingClose(entry, label)
         handler.removeCallbacks(expireUndo)
         val timeout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             activity.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
@@ -441,12 +442,13 @@ class ManualTabView private constructor(
                         android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS,
                 )?.toLong() ?: UNDO_MILLIS
         } else UNDO_MILLIS
+        undoWindow.offer(PendingClose(entry, label), timeout)
         handler.postDelayed(expireUndo, timeout)
     }
 
     private fun clearUndo() {
         handler.removeCallbacks(expireUndo)
-        undo = null
+        undoWindow.clear()
         prunePages()
         updateUndo()
         // B7 ends the empty Private host. Keep the last page only for its Undo window,
@@ -465,8 +467,8 @@ class ManualTabView private constructor(
     }
 
     private fun updateUndo() {
-        val pending = undo
-        undoBar.visibility = if (pending != null && !privateLocked && fullscreenPage == null && !pictureInPicture) {
+        val pending = undoWindow.visible(privateLocked)
+        undoBar.visibility = if (pending != null && fullscreenPage == null && !pictureInPicture) {
             undoMessage.setText(pending.label)
             VISIBLE
         } else GONE
@@ -491,7 +493,7 @@ class ManualTabView private constructor(
         address.text.clear()
         pageTitle.text = ""
         notices.visibility = GONE
-        clearUndo()
+        updateUndo()
         if (closed) return
         faviconCache.clear()
         (pages.values + popups).forEach { it.invalidatePreview(); it.clearFavicon() }
@@ -608,7 +610,11 @@ class ManualTabView private constructor(
         attached?.cancelOwnerInteraction()
         attached?.let { page ->
             page.invalidatePreview()
-            page.browser?.navigate(target)
+            page.navigateTo(target)
+            if (iconsReady && page.browser == null) {
+                viewport.removeAllViews()
+                renderPage(page)
+            }
         }
     }
 
@@ -804,7 +810,7 @@ class ManualTabView private constructor(
         switcher.hide()
         handler.removeCallbacksAndMessages(null)
         faviconCache.close()
-        undo = null
+        undoWindow.clear()
         leaveFullscreen()
         hideFind()
         popups.asReversed().forEach(::closePage)
@@ -816,7 +822,7 @@ class ManualTabView private constructor(
 
     private inner class Page(
         val tabId: String? = null,
-        private val initialAddress: String = startPage,
+        private var initialAddress: String = startPage,
         initialTitle: String = "",
     ) : BrowserPage.Events {
         val features = ManualPageFeatures(activity, privateMode) {
@@ -839,6 +845,19 @@ class ManualTabView private constructor(
         var icon: Bitmap? = null
             private set
         private var iconConnection: TabIconConnection? = null
+
+        fun navigateTo(target: String) {
+            val live = browser
+            if (live != null) {
+                live.navigate(target)
+            } else {
+                // Keep an address submitted during optional icon startup or before a Retry.
+                initialAddress = target
+                location = target
+                tabId?.let { rememberMetadata { tabs.remember(it, target) } }
+                if (attached === this) refreshAddress()
+            }
+        }
 
         fun cancelOwnerInteraction() {
             features.unselect()

@@ -546,7 +546,7 @@ internal class TabSwitcher(
             Choice(R.string.switcher_rename_group) { editGroupName(group) },
             Choice(R.string.switcher_change_colour) { showGroupColours(group) },
             Choice(R.string.switcher_ungroup) { host.change { tabs.ungroup(group.id) } },
-            Choice(R.string.switcher_close_group, enabled = tabs.snapshot.tabs.any { it.groupId == group.id }) {
+            Choice(R.string.switcher_close_group) {
                 host.closeGroup(group.id)
             },
         ))
@@ -829,10 +829,13 @@ internal class TabSwitcher(
                 addView(name, weighted())
                 if (group.badge?.isNotBlank() == true) {
                     addView(style.text(badgeLabel(group.badge).take(1), 13f, style.ink).apply {
+                        id = R.id.tab_switcher_group_badge
                         gravity = Gravity.CENTER
+                        minimumWidth = style.dp(20)
+                        minimumHeight = style.dp(20)
                         background = style.surface(style.accentSoft, radius = 9)
                         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-                    }, LayoutParams(style.dp(20), style.dp(20)))
+                    }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
                 }
                 addView(expand, touch())
             }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))

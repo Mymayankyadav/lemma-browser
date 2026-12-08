@@ -2,9 +2,11 @@
 package org.lemma.browser.sample
 
 import android.app.Instrumentation
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.util.Base64
+import android.util.TypedValue
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
@@ -13,6 +15,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.Button
+import android.widget.TextView
 import androidx.room.Room
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertFalse
@@ -20,6 +24,9 @@ import junit.framework.Assert.assertNotNull
 import junit.framework.Assert.assertSame
 import junit.framework.Assert.assertTrue
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.PrivateTabLockView
+import org.lemma.browser.shell.TabGroupColour
 import org.lemma.browser.shell.tabs.TabDatabase
 import org.mozilla.geckoview.GeckoView
 import java.io.File
@@ -31,6 +38,108 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Real gestures and real Gecko documents. No page script is injected by the fixture. */
 object B29TabFixtures {
+    @JvmStatic fun navigationBeforeIconReadyIsRetained(activity: MainActivity, instrumentation: Instrumentation) {
+        FixturePages().use { pages ->
+            var replacement: ManualTabView? = null
+            try {
+                onUi(instrumentation) {
+                    views(activity.window.decorView).filterIsInstance<ManualTabView>().single().close()
+                    val view = ManualTabView.personal(activity, CATALOGUE)
+                    replacement = view
+                    activity.setContentView(view)
+                    // Icon completion is posted to the UI looper. Submit in this same turn,
+                    // before a Gecko page can be created by that optional presentation step.
+                    activity.findViewById<EditText>(R.id.browser_address).apply {
+                        setText(pages.origin + "/second?queued=synthetic")
+                        onEditorAction(EditorInfo.IME_ACTION_GO)
+                    }
+                }
+                awaitTitle(activity, instrumentation, "B29 second page")
+                assertEquals(pages.origin + "/second?queued=synthetic", onUi(instrumentation) {
+                    activity.findViewById<EditText>(R.id.browser_address).text.toString()
+                })
+            } finally { onUi(instrumentation) { replacement?.close() } }
+        }
+    }
+
+    @JvmStatic fun emptyGroupClosesWithUndoAndLargeBadgeDoesNotClip(activity: MainActivity, instrumentation: Instrumentation) {
+        showSwitcher(activity, instrumentation)
+        val group = onUi(instrumentation) {
+            val view = views(activity.window.decorView).filterIsInstance<ManualTabView>().single()
+            checkNotNull(view.tabGroups).create("Empty Claude fixture", TabGroupColour.PURPLE, "claude")
+        }
+        awaitView(activity, instrumentation, R.id.tab_switcher_group_badge)
+        val badge = onUi(instrumentation) {
+            activity.findViewById<TextView>(R.id.tab_switcher_group_badge).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, textSize * 2f)
+                requestLayout()
+            }
+        }
+        awaitCondition { onUi(instrumentation) {
+            val text = badge.layout
+            text != null && badge.height >= text.height + badge.compoundPaddingTop + badge.compoundPaddingBottom
+        } }
+        onUi(instrumentation) {
+            views(activity.window.decorView).single { it.id == R.id.tab_switcher_group && it.tag == group.id }.performClick()
+        }
+        clickLabel(instrumentation, "Close group")
+        awaitCondition { onUi(instrumentation) {
+            views(activity.window.decorView).none { it.id == R.id.tab_switcher_group && it.tag == group.id }
+        } }
+        onUi(instrumentation) { activity.findViewById<View>(R.id.tab_switcher_undo).performClick() }
+        awaitCondition { onUi(instrumentation) {
+            views(activity.window.decorView).any { it.id == R.id.tab_switcher_group && it.tag == group.id }
+        } }
+        assertEquals("Closing an empty group changed the open tabs", 1, onUi(instrumentation) { tabCards(activity).size })
+    }
+
+    @JvmStatic fun privateLockLabelsAndLargeText(activity: MainActivity, instrumentation: Instrumentation) {
+        val previous = onUi(instrumentation) {
+            activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        }
+        var unlocks = 0
+        var personal = 0
+        val screen = onUi(instrumentation) {
+            val large = activity.createConfigurationContext(Configuration(activity.resources.configuration).apply { fontScale = 2f })
+            PrivateTabLockView(large, { unlocks++ }, { personal++ }).also(activity::setContentView)
+        }
+        try {
+            awaitCondition { onUi(instrumentation) {
+                screen.findViewById<View>(R.id.private_tab_lock_unlock).height >= 48 * screen.resources.displayMetrics.density
+            } }
+            onUi(instrumentation) {
+                val minimum = 48 * screen.resources.displayMetrics.density
+                val heading = screen.findViewById<TextView>(R.id.private_tab_lock_heading)
+                assertEquals("Private tabs are locked", heading.text.toString())
+                val unlock = screen.findViewById<Button>(R.id.private_tab_lock_unlock)
+                val leave = screen.findViewById<Button>(R.id.private_tab_lock_personal)
+                assertEquals("Unlock Private tabs", unlock.text.toString())
+                assertEquals("Personal tabs", leave.text.toString())
+                listOf(unlock, leave).forEach {
+                    assertTrue(it.isEnabled)
+                    assertTrue("Small lock-screen touch target", it.width + 1 >= minimum && it.height + 1 >= minimum)
+                }
+                views(screen).filterIsInstance<TextView>().forEach { text ->
+                    val layout = checkNotNull(text.layout)
+                    assertTrue("Clipped lock-screen text at 200%", text.height >= layout.height +
+                        text.compoundPaddingTop + text.compoundPaddingBottom)
+                    for (line in 0 until layout.lineCount) assertEquals(0, layout.getEllipsisCount(line))
+                }
+                unlock.performClick()
+                leave.performClick()
+                assertEquals(1, unlocks)
+                assertEquals(1, personal)
+                screen.showLocked(null, authenticating = true, failed = false)
+                assertFalse("An active authentication still offered another attempt", unlock.isEnabled)
+                assertEquals("Unlocking Private tabs…", unlock.text.toString())
+                screen.showLocked(null, authenticating = false, failed = true)
+                assertTrue(unlock.isEnabled)
+                assertEquals("Authentication didn’t complete. Try again.",
+                    screen.findViewById<TextView>(R.id.private_tab_lock_message).text.toString())
+            }
+        } finally { onUi(instrumentation) { activity.setContentView(previous) } }
+    }
+
     @JvmStatic fun recentQueryRestoresWithoutPersistingQuery(activity: MainActivity, instrumentation: Instrumentation) {
         FixturePages().use { pages ->
             val address = pages.origin + "/second?synthetic=b29-live-secret#chapter"

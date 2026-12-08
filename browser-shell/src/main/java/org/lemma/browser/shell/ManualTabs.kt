@@ -219,11 +219,13 @@ internal class ManualTabs(
     fun restore(entry: ClosedTabs): Boolean {
         val closed = snapshot.recentlyClosed.firstOrNull { it.id == entry.id }
             ?: entry.takeIf { it.id == undoId } ?: return false
+        val restoring = closed.tabs.map(ManualTab::id).toSet()
+        val needsReplacementSlot = snapshot.tabs.size + restoring.size > MAX_TABS
         val open = snapshot.tabs.filterNot {
-            snapshot.tabs.size == 1 && it.id == closed.replacementId && it.id in unusedReplacements &&
+            snapshot.tabs.size == 1 && (it.id == closed.replacementId || needsReplacementSlot) &&
+                it.id in unusedReplacements &&
                 !it.pinned && it.groupId == null
         }.toMutableList()
-        val restoring = closed.tabs.map(ManualTab::id).toSet()
         if (open.size + restoring.size > MAX_TABS || open.any { it.id in restoring }) return false
         closed.tabs.zip(closed.positions).forEach { (tab, position) -> open.add(position.coerceIn(0, open.size), tab) }
         val groups = snapshot.groups.toMutableList()

@@ -1,5 +1,10 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 <resources>
+    <item type="id" name="private_tab_lock_screen" />
+    <item type="id" name="private_tab_lock_heading" />
+    <item type="id" name="private_tab_lock_message" />
+    <item type="id" name="private_tab_lock_unlock" />
+    <item type="id" name="private_tab_lock_personal" />
     <string name="private_tab_lock_title">Private tabs are locked</string>
     <string name="private_tab_lock_description">Verify your identity to return to your Private tabs.</string>
     <string name="private_tab_lock_unlock">Unlock Private tabs</string>

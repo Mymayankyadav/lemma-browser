@@ -7,7 +7,6 @@ import android.app.ActivityManager
 import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -15,17 +14,10 @@ import android.os.Process
 import android.os.Handler
 import android.os.Looper
 import android.os.ResultReceiver
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.WindowInsets
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
 import android.window.OnBackInvokedDispatcher
 import org.lemma.browser.shell.features.BrowserSystemActivity
 import org.lemma.browser.shell.features.ManualPageFeatures
@@ -33,10 +25,7 @@ import org.lemma.browser.shell.features.ManualPageFeatures
 /** Owns Private sessions in their dedicated task and retains them in memory when the owner leaves it. */
 class PrivateTabsActivity : Activity() {
     private lateinit var root: FrameLayout
-    private lateinit var lockScreen: ScrollView
-    private lateinit var lockTitle: TextView
-    private lateinit var lockMessage: TextView
-    private lateinit var unlock: Button
+    private lateinit var lockScreen: PrivateTabLockView
     private lateinit var preferences: TabPreferences
     private lateinit var authenticator: PlatformPrivateTabAuthenticator
     private lateinit var lock: PrivateTabLock
@@ -63,7 +52,9 @@ class PrivateTabsActivity : Activity() {
                 importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
             }
         }
-        lockScreen = createLockScreen()
+        lockScreen = PrivateTabLockView(this, {
+            if (::lock.isInitialized && preferences.lockPrivateTabsUnavailableReason == null) lock.unlock()
+        }, ::leavePrivate)
         root.addView(lockScreen, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         setContentView(root)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerSystemBack()
@@ -224,22 +215,14 @@ class PrivateTabsActivity : Activity() {
                 it.setPrivateLocked(true, pendingSystemRequest?.takeIf { request -> request.retainsOwner }?.owner)
             }
             val unavailable = preferences.lockPrivateTabsUnavailableReason
-            lockTitle.setText(R.string.private_tab_lock_title)
-            lockMessage.text = unavailable ?: getString(
-                if (lock.authenticationFailed) R.string.private_tab_lock_try_again else R.string.private_tab_lock_description,
-            )
-            unlock.isEnabled = unavailable == null && !lock.isAuthenticating
-            unlock.visibility = View.VISIBLE
-            unlock.setText(if (lock.isAuthenticating) R.string.private_tab_lock_unlocking else R.string.private_tab_lock_unlock)
+            lockScreen.showLocked(unavailable, lock.isAuthenticating, lock.authenticationFailed)
             lockScreen.visibility = View.VISIBLE
             return
         }
         if (!isForeground()) return
         if (surface == PrivateTabSurface.UNSUPPORTED) {
             // Keep the authentication gate reachable on API 26–28 without opening an unsupported runtime.
-            lockTitle.setText(R.string.private_tab_unavailable)
-            lockMessage.setText(R.string.private_tab_requires_android_10)
-            unlock.visibility = View.GONE
+            lockScreen.showUnavailable()
             lockScreen.visibility = View.VISIBLE
             dropLaunch()
             return
@@ -283,54 +266,6 @@ class PrivateTabsActivity : Activity() {
             else -> view.openTabSwitcher()
         }
     }
-
-    private fun createLockScreen(): ScrollView = ScrollView(this).apply {
-        setBackgroundColor(Color.rgb(35, 20, 57))
-        isFillViewport = true
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            setOnApplyWindowInsetsListener { view, insets ->
-                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-                insets
-            }
-        }
-        addView(LinearLayout(this@PrivateTabsActivity).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(24), dp(24), dp(24), dp(24))
-            lockTitle = TextView(this@PrivateTabsActivity).apply {
-                textSize = 26f
-                setTextColor(Color.WHITE)
-                setText(R.string.private_tabs)
-                gravity = Gravity.CENTER
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
-            }
-            addView(lockTitle, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            lockMessage = TextView(this@PrivateTabsActivity).apply {
-                textSize = 16f
-                setTextColor(Color.rgb(231, 218, 248))
-                gravity = Gravity.CENTER
-                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-                setPadding(0, dp(12), 0, dp(20))
-            }
-            addView(lockMessage, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            unlock = gateButton(R.string.private_tab_lock_unlock) {
-                if (::lock.isInitialized && preferences.lockPrivateTabsUnavailableReason == null) lock.unlock()
-            }.apply { isEnabled = false }
-            addView(unlock, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            addView(gateButton(R.string.personal_tabs, ::leavePrivate), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-        }, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-    }
-
-    private fun gateButton(label: Int, action: () -> Unit) = Button(this).apply {
-        setText(label)
-        isAllCaps = false
-        minimumHeight = dp(48)
-        minimumWidth = dp(48)
-        setOnClickListener { action() }
-    }
-
-    private fun dp(value: Int): Int = (resources.displayMetrics.density * value + 0.5f).toInt()
 
     private fun isDedicatedProcess(): Boolean {
         val processName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

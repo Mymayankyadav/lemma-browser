@@ -296,6 +296,21 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 B29TabFixtures.declaredFaviconUsesLiveDocument(activity, getInstrumentation()));
     }
 
+    public void testB29AddressSubmittedBeforeIconStartupIsNotLost() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B29TabFixtures.navigationBeforeIconReadyIsRetained(activity, getInstrumentation()));
+    }
+
+    public void testB29EmptyGroupUndoAndLargeBadgeLayout() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B29TabFixtures.emptyGroupClosesWithUndoAndLargeBadgeDoesNotClip(activity, getInstrumentation()));
+    }
+
+    public void testB29PrivateLockLabelsAndStateAtTwoHundredPercent() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B29TabFixtures.privateLockLabelsAndLargeText(activity, getInstrumentation()));
+    }
+
     public void testB29PrivateDirectOpenAndRetainedEntryUpdateNewTabStartPage() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             enableSwitcherViewIds();
