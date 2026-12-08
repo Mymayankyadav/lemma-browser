@@ -67,11 +67,44 @@
     });
   }
 
+  // Only role, name and form metadata go to the native BF4 classifier. Field values stay in the DOM.
+  function reviewElements() {
+    const result = [];
+    const selector = 'input[type=password], input[autocomplete], form[action], iframe, ' +
+      'h1, h2, h3, h4, h5, h6, [role=heading], button, [role=button], a[href]';
+    for (const element of document.querySelectorAll(selector)) {
+      if (result.length >= 128) break;
+      const type = element.matches('input') ? element.type : '';
+      const role = element.matches('input') ? 'textbox' :
+        element.matches('iframe') ? 'frame' :
+        element.matches('h1, h2, h3, h4, h5, h6, [role=heading]') ? 'heading' :
+        element.matches('a') ? 'link' : element.matches('form') ? 'form' : 'button';
+      const name = role === 'textbox' || role === 'form' ? '' :
+        (element.getAttribute('aria-label') || text(element, 240)).slice(0, 240);
+      const metadata = {
+        role, name, type, autocomplete: (element.getAttribute('autocomplete') || '').slice(0, 100),
+      };
+      if (role === 'form') {
+        try {
+          const target = new URL(element.getAttribute('action'), location.href);
+          if (target.protocol === 'https:' && !target.username && !target.password) {
+            metadata.formAction = (target.origin + target.pathname).slice(0, 2048);
+          }
+        } catch {
+          // A malformed destination contributes no evidence.
+        }
+      }
+      result.push(metadata);
+    }
+    return result;
+  }
+
   function extract(config) {
     if (config.publicReadability) {
       const landmark = document.querySelector('main, article, [role=main]');
       const preferred = landmark && visible(landmark, true) ? text(landmark, 4000, true) : '';
       const publicText = preferred || (document.body ? text(document.body, 4000, true) : '');
+      if (config.research === true) return { publicText, title: document.title.slice(0, 500), review: reviewElements() };
       return { publicText, rows: [] };
     }
     const rows = [];

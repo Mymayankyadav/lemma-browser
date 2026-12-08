@@ -18,6 +18,7 @@ internal const val CATALOGUE = "http://127.0.0.1:8765/"
 class MainActivity : ComponentActivity() {
     private lateinit var tray: ManualTabView
     private var aiFixture: AiFixturePanel? = null
+    private var researchFixture: B38ResearchSamplePanel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -32,8 +33,16 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { openFixture("org.lemma.browser.core.PrivateBrowserFixtureActivity") }
         }) else emptyList()
         aiFixture = if (fixtureAvailable) AiFixturePanel(this, ::selectedPersonalTab) else null
+        researchFixture = if (fixtureAvailable && intent.getBooleanExtra("org.lemma.browser.sample.RESEARCH_FIXTURE", false)) {
+            B38ResearchSamplePanel(this)
+        } else null
         tray = ManualTabView.personal(this, CATALOGUE, privateEntry, b6Fixture + listOfNotNull(aiFixture))
-        setContentView(tray)
+        setContentView(researchFixture ?: tray)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        researchFixture?.setForeground(true)
     }
 
     private fun selectedPersonalTab(): ManualTabView.SelectedTab? =
@@ -44,6 +53,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        researchFixture?.setForeground(false)
         aiFixture?.stop()
         super.onPause()
     }
@@ -51,9 +61,11 @@ class MainActivity : ComponentActivity() {
     override fun onPictureInPictureModeChanged(inPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(inPictureInPictureMode, newConfig)
         if (::tray.isInitialized) tray.onPictureInPictureModeChanged(inPictureInPictureMode)
+        researchFixture?.setBubble(inPictureInPictureMode)
     }
 
     override fun onDestroy() {
+        researchFixture?.close()
         if (::tray.isInitialized) tray.close()
         super.onDestroy()
     }

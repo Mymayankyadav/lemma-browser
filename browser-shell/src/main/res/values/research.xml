@@ -1,0 +1,108 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="research_this">Research this</string>
+    <string name="research_go_deeper">Go deeper</string>
+    <string name="research_setup_title">Research with Claude</string>
+    <string name="research_close">Close</string>
+    <string name="research_question_label">Question</string>
+    <string name="research_question_hint">What do you want to research?</string>
+    <string name="research_question_required">Enter a question</string>
+    <string name="research_starting_page">Starting page · %1$s</string>
+    <string name="research_suggest_questions">Suggest sub-questions</string>
+    <string name="research_suggest_loading">Waiting for Claude’s suggestions…</string>
+    <string name="research_suggest_unavailable">Claude’s suggestions are unavailable. You can start with your question.</string>
+    <string name="research_suggestions_label">Claude suggests</string>
+    <string name="research_sub_question">Sub-question %1$d</string>
+    <string name="research_remove_sub_question">Remove sub-question %1$d</string>
+    <string name="research_depth">Depth</string>
+    <string name="research_quick">Quick</string>
+    <string name="research_standard">Standard</string>
+    <string name="research_deep">Deep</string>
+    <string name="research_depth_budget">%1$d pages · %2$d min</string>
+    <string name="research_prefer">Prefer</string>
+    <string name="research_avoid">Avoid</string>
+    <string name="research_site_hint">example.org</string>
+    <string name="research_add">Add</string>
+    <string name="research_add_prefer">Add preferred site</string>
+    <string name="research_add_avoid">Add avoided site</string>
+    <string name="research_remove">×</string>
+    <string name="research_remove_site">Remove %1$s</string>
+    <string name="research_site_unavailable">Enter a site that permits research</string>
+    <string name="research_site_duplicate">This site is already on the list</string>
+    <string name="research_site_conflict">Remove this site from the other list first</string>
+    <string name="research_site_limit">This list can contain up to %1$d sites</string>
+    <string name="research_show_me">Show me</string>
+    <string name="research_visible">Visible · A tab group you can watch</string>
+    <string name="research_background">In the background · Read-only, no logins</string>
+    <string name="research_claude_connection">Claude connection</string>
+    <string name="research_hand_off">Hand-off · Open your Claude chat</string>
+    <string name="research_live">Live · Use your attached Claude chat</string>
+    <string name="research_live_unavailable">Attach Claude in the Companion to choose Live</string>
+    <string name="research_start">Start in Claude</string>
+    <string name="research_start_unavailable">Could not start the research run. Check your Claude connection and try again.</string>
+    <string name="research_planning">Planning</string>
+    <string name="research_reading">Reading %1$d/%2$d</string>
+    <string name="research_checking">Checking</string>
+    <string name="research_writing">Writing</string>
+    <string name="research_paused">Paused</string>
+    <string name="research_stopped">Stopped</string>
+    <string name="research_done">Research complete</string>
+    <string name="research_failed">Research could not finish</string>
+    <string name="research_time_budget">%1$s elapsed · %2$d min budget</string>
+    <string name="research_time_minutes">%1$d min %2$02d sec</string>
+    <string name="research_time_seconds">%1$d sec</string>
+    <string name="research_page_budget">%1$d of %2$d pages</string>
+    <string name="research_used_for">Used for: %1$s</string>
+    <string name="research_source_skipped">Skipped</string>
+    <string name="research_source_quarantined">Not used: the page tried to give Claude instructions</string>
+    <string name="research_add_source">Add a source</string>
+    <string name="research_source_hint">https://example.org/page</string>
+    <string name="research_source_unavailable">Enter a new source that permits research</string>
+    <string name="research_skip_site">Skip this site</string>
+    <string name="research_pause">Pause</string>
+    <string name="research_resume">Resume</string>
+    <string name="research_stop">Stop</string>
+    <string name="research_resume_unavailable">Keep the browser visible to resume research</string>
+    <string name="research_report_ready">Report ready</string>
+    <string name="research_open_sources">Open sources as a tab group</string>
+
+    <color name="research_surface">#FFFFFF</color>
+    <color name="research_field">#F2EFE9</color>
+    <color name="research_border">#D4D1C9</color>
+    <color name="research_ink">#181716</color>
+    <color name="research_secondary">#5E5D59</color>
+    <color name="research_action">#A8476D</color>
+    <color name="research_on_action">#FFFFFF</color>
+    <color name="research_ai">#2F6DB5</color>
+    <color name="research_ai_soft">#E6EEFA</color>
+    <color name="research_warning">#7C4A00</color>
+    <color name="research_warning_soft">#FBF0DC</color>
+    <color name="research_danger">#A92F25</color>
+    <color name="research_on_danger">#FFFFFF</color>
+
+    <item type="id" name="research_setup" />
+    <item type="id" name="research_question" />
+    <item type="id" name="research_suggest" />
+    <item type="id" name="research_depth_quick" />
+    <item type="id" name="research_depth_standard" />
+    <item type="id" name="research_depth_deep" />
+    <item type="id" name="research_prefer_editor" />
+    <item type="id" name="research_avoid_editor" />
+    <item type="id" name="research_visible_option" />
+    <item type="id" name="research_background_option" />
+    <item type="id" name="research_hand_off_option" />
+    <item type="id" name="research_live_option" />
+    <item type="id" name="research_start_button" />
+    <item type="id" name="research_progress_card" />
+    <item type="id" name="research_progress_phase" />
+    <item type="id" name="research_progress_state" />
+    <item type="id" name="research_progress_sources" />
+    <item type="id" name="research_add_source_button" />
+    <item type="id" name="research_source_editor" />
+    <item type="id" name="research_skip_site_button" />
+    <item type="id" name="research_pause_button" />
+    <item type="id" name="research_resume_button" />
+    <item type="id" name="research_stop_button" />
+    <item type="id" name="research_report_button" />
+    <item type="id" name="research_open_sources_button" />
+</resources>

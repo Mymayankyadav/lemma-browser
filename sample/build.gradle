@@ -52,3 +52,5 @@ dependencies {
 if (providers.gradleProperty('b2Shell').isPresent()) {
     apply from: rootProject.file('spikes/b2/shell.gradle')
 }
+
+apply from: rootProject.file('browser-shell/research/research.gradle')

@@ -83,6 +83,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         super(MainActivity.class);
     }
 
+    public void testB38VisibleResearchPausesOnTouchBubbleLeaveAndLock() {
+        B38ResearchFixture.run(getActivity(), getInstrumentation());
+    }
+
     public void testB1PassiveLifecycleFixture() {
         B1LifecycleFixture.run(getActivity(), getInstrumentation());
     }

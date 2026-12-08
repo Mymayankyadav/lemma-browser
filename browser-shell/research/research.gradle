@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: MPL-2.0
+// The canary sample is the integration host for B38. Keep its library source-set
+// registration beside the feature while the stacked B29 build wiring is absent.
+def shell = project(':browser-shell')
+shell.plugins.withId('com.android.library') {
+    shell.android.sourceSets.main.java.srcDirs(
+        rootProject.file('browser-shell/research/src/main/java'),
+        rootProject.file('browser-shell/tabs/src/main/java'))
+}
+
+// pr-gate already invokes the sample JVM tests; include B38's library tests there.
+tasks.matching { it.name == 'testDebugUnitTest' }.configureEach {
+    dependsOn ':browser-shell:testDebugUnitTest'
+}
