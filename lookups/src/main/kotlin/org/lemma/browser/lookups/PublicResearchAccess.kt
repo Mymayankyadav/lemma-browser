@@ -27,7 +27,7 @@ data class PublicResearchRuleInputs(
 /**
  * Research cannot grant itself site access. The host supplies its installed engine and fresh
  * authenticated, thread-safe snapshots, just as it does for Drive. A preference or Start tap is
- * not an approval. Evaluation runs on the controller thread and the serial document worker.
+ * not an approval. Evaluation runs on the controller thread, the document worker and Binder workers.
  */
 class PublicResearchAccess(
     private val engine: RuleEngine,

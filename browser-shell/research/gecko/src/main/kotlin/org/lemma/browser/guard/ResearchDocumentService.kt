@@ -54,7 +54,7 @@ class ResearchDocumentService : Service() {
             return
         }
         try {
-            require(data.keySet() == setOf("document", "audit", "readySelector", "waitMs"))
+            require(data.keySet() == setOf("document", "audit", "readySelector", "waitMs", "authorization"))
             val uri = data.getString("document").orEmpty()
             require(PublicResearchPolicy.sourceUrl(uri) == uri)
             val readySelector = data.getString("readySelector")
@@ -64,7 +64,8 @@ class ResearchDocumentService : Service() {
             val config = JSONObject().put("type", "read").put("publicReadability", true)
                 .put("research", true).put("readySelector", readySelector).put("timeoutMs", waitMs)
             val sink = AuditChannel(checkNotNull(data.getBundle("audit")))
-            owned = ResearchDocumentLoad(client, uri, config, sink).also { load ->
+            val authorization = checkNotNull(data.getBinder("authorization"))
+            owned = ResearchDocumentLoad(client, uri, config, sink, authorization).also { load ->
                 ResearchDocumentProcess.active = load
                 load.start(applicationContext)
             }
@@ -143,6 +144,7 @@ private class ResearchDocumentLoad(
     private val uri: String,
     private val config: JSONObject,
     private val auditSink: AuditChannel,
+    private val authorization: IBinder,
 ) : WebExtension.MessageDelegate {
     private val handler = Handler(Looper.getMainLooper())
     private val deadline = Runnable(::failed)
@@ -198,9 +200,29 @@ private class ResearchDocumentLoad(
         tab.webExtensionController.setMessageDelegate(installed.extension, this, READER_APP)
         tab.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest):
-                GeckoResult<AllowOrDeny> =
-                if (active && !request.isRedirect && request.isDirectNavigation && request.uri == uri) GeckoResult.allow()
-                else installed.denyNavigation(auditSink, "lookup-navigation")
+                GeckoResult<AllowOrDeny> {
+                if (!active || request.isRedirect || !request.isDirectNavigation || request.uri != uri) {
+                    return installed.denyNavigation(auditSink, "lookup-navigation")
+                }
+                // Gecko/guard startup can outlast the owner's grant. Re-evaluate at the actual
+                // navigation boundary, off the UI thread, before Gecko may release the GET.
+                val decision = GeckoResult<AllowOrDeny>()
+                fun denied() {
+                    installed.denyNavigation(auditSink, "lookup-authorization").accept({
+                        decision.complete(AllowOrDeny.DENY)
+                        failed()
+                    }, {
+                        decision.complete(AllowOrDeny.DENY)
+                        failed()
+                    })
+                }
+                GuardChannel.call(authorization, GuardChannel.EVALUATE,
+                    Bundle().apply { putString("document", uri) }).accept({ answer ->
+                    if (active && answer?.getBoolean("allowed") == true) decision.complete(AllowOrDeny.ALLOW)
+                    else denied()
+                }, { denied() })
+                return decision
+            }
 
             override fun onSubframeLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest):
                 GeckoResult<AllowOrDeny> = installed.denyNavigation(auditSink, "lookup-subframe")

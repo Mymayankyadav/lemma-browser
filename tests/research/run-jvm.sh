@@ -72,6 +72,7 @@ B38_RESOURCES
     lookups/src/main/kotlin/org/lemma/browser/lookups/PublicResearchPolicy.kt \
     lookups/src/main/kotlin/org/lemma/browser/lookups/PublicResearchAccess.kt \
     lookups/src/main/kotlin/org/lemma/browser/lookups/PublicResearchReadRoutes.kt \
+    lookups/src/main/kotlin/org/lemma/browser/lookups/PublicResearchReadPermit.kt \
     lookups/src/main/kotlin/org/lemma/browser/lookups/PublicResearchRecipeSession.kt \
     lookups/src/recipes/kotlin/org/lemma/browser/lookups/{SiteRecipe,RecipeSession}.kt \
     guard-extension/guard/src/policy/kotlin/org/lemma/browser/guard/DrivePolicy.kt \

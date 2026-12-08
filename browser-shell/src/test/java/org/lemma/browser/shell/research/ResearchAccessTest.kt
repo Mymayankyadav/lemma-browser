@@ -131,6 +131,38 @@ class ResearchAccessTest {
         assertTrue(runCatching { sites.prepare(request) }.exceptionOrNull() is IllegalArgumentException)
     }
 
+    @Test fun completedSourcesRemainOwnerOpenableAfterChatApprovalEnds() {
+        val fixture = AccessFixture()
+        val sites = ResearchSitePolicy.authorized(fixture.access)
+        val host = TestResearchHost()
+        var reads = 0
+        val opened = mutableListOf<String>()
+        var groups = 0
+        val tabGroups = ResearchTabGroups { _, _, _ ->
+            groups++
+            object : ResearchTabGroup {
+                override fun open(url: String): ResearchTab = error("Completed citations are owner navigation")
+                override fun openSource(url: String) { opened += url }
+                override fun close() = Unit
+            }
+        }
+        val controller = ResearchRunController(ResearchPageLookup { url ->
+            reads++
+            CompletableFuture.completedFuture(ResearchDocument(url, "Reference", "Public evidence"))
+        }, ResearchContractAdapter(host), TestResearchScheduler, tabGroups, sites)
+        controller.start(ResearchRequest("Completed research", visibility = ResearchVisibility.BACKGROUND))
+        host.updates.addSource(REFERENCE).join()
+        assertTrue(controller.finish(REPORT, listOf(REFERENCE)))
+        fixture.approved = false
+        assertFalse(sites.canRead(REFERENCE))
+        val navigation = ResearchReportNavigation(controller, ResearchReaderHost { }, tabGroups, sites)
+        navigation.openResearchSources("Completed research", listOf(REFERENCE))
+        navigation.openResearchSources("Completed research", listOf(UNLISTED))
+        assertEquals(1, groups)
+        assertEquals(listOf(REFERENCE), opened)
+        assertEquals(1, reads)
+    }
+
     private class AccessFixture {
         val defaults = RuleDefaults.bundled()
         private val rulesKey = key()

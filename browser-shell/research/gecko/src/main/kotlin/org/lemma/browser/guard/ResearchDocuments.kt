@@ -15,14 +15,15 @@ import android.os.Process
 import android.os.RemoteException
 import java.util.concurrent.CompletableFuture
 import org.json.JSONObject
+import org.lemma.browser.lookups.PublicResearchReadPermit
 
 /** One-shot client for the host package's non-exported, isolated reader service. */
 internal class ResearchDocuments(context: Context, audit: AuditDestination) {
     private val app = context.applicationContext
     private val auditEndpoint = audit.endpoint(app)
 
-    fun read(document: String, readySelector: String?, waitMs: Int): CompletableFuture<JSONObject> =
-        Request(app, auditEndpoint, document, readySelector, waitMs).start()
+    fun read(document: String, readySelector: String?, waitMs: Int, permit: PublicResearchReadPermit): CompletableFuture<JSONObject> =
+        Request(app, auditEndpoint, document, readySelector, waitMs, permit).start()
 
     private class Request(
         private val app: Context,
@@ -30,6 +31,7 @@ internal class ResearchDocuments(context: Context, audit: AuditDestination) {
         private val document: String,
         private val readySelector: String?,
         private val waitMs: Int,
+        private val permit: PublicResearchReadPermit,
     ) : ServiceConnection {
         private val result = CompletableFuture<JSONObject>()
         private val handler = Handler(Looper.getMainLooper(), ::receive)
@@ -38,9 +40,17 @@ internal class ResearchDocuments(context: Context, audit: AuditDestination) {
         private var registered = false
         private var service: Messenger? = null
         private var receiving = false
+        private val authorization = GuardChannel { code, payload ->
+            if (code != GuardChannel.EVALUATE || payload.keySet() != setOf("document")) null else {
+                Bundle().apply { putBoolean("allowed", permit.allows(payload.getString("document").orEmpty())) }
+            }
+        }
 
         fun start(): CompletableFuture<JSONObject> {
-            result.whenComplete { _, _ -> handler.post(::release) }
+            result.whenComplete { _, _ ->
+                permit.close()
+                handler.post(::release)
+            }
             handler.post {
                 if (!result.isDone) bind()
             }
@@ -48,6 +58,7 @@ internal class ResearchDocuments(context: Context, audit: AuditDestination) {
         }
 
         private fun bind() {
+            if (!permit.allows(document)) { fail(); return }
             registered = true
             val bound = try {
                 app.bindService(Intent(app, ResearchDocumentService::class.java).setAction(DocumentProtocol.ACTION),
@@ -60,6 +71,7 @@ internal class ResearchDocuments(context: Context, audit: AuditDestination) {
 
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             if (result.isDone) return
+            if (!permit.allows(document)) { fail(); return }
             service = Messenger(binder)
             try {
                 service?.send(Message.obtain(null, DocumentProtocol.READ).apply {
@@ -69,6 +81,7 @@ internal class ResearchDocuments(context: Context, audit: AuditDestination) {
                         putString("readySelector", readySelector)
                         putInt("waitMs", waitMs)
                         putBundle("audit", auditEndpoint)
+                        putBinder("authorization", authorization)
                     }
                 })
             } catch (_: RemoteException) {

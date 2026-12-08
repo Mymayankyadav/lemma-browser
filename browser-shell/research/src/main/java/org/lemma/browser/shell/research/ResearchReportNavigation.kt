@@ -16,8 +16,10 @@ class ResearchReportNavigation(
     override fun openResearchSources(question: String, citedUrls: List<String>) {
         val progress = controller.progress() ?: return
         if (progress.state != ResearchState.DONE || progress.request.question != question ||
-            progress.citedUrls != citedUrls || citedUrls.isEmpty() || citedUrls.any { !sites.canRead(it) }
+            progress.citedUrls != citedUrls || citedUrls.isEmpty() || citedUrls.any { sites.sourceUrl(it) != it }
         ) return
+        // This is the owner's navigation of validated citations after the chat has finished.
+        // It must remain available when the run's session approval has ended.
         val group = tabGroups.create("Research · $question · sources", "purple", "claude")
         try {
             citedUrls.forEach(group::openSource)

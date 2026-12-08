@@ -87,6 +87,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B38ResearchFixture.run(getActivity(), getInstrumentation());
     }
 
+    public void testB38QueuedResearchRechecksApprovalBeforeServiceRead() {
+        org.lemma.browser.guard.ResearchAuthorizationFixture.run(getActivity(), getInstrumentation());
+    }
+
     public void testB38ResearchRejectsResponseCookiesAndPersonalProfileCookies() throws Exception {
         MainActivity activity = getActivity();
         ProfileManager profiles = new ProfileManager(activity, () -> true);

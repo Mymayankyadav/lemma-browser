@@ -33,9 +33,15 @@ test('research authorizes reads before its audited no-cookie ai:public service',
   assert.match(lookup, /if \(result\.isCancelled\) guarded\.cancel\(false\)/);
   assert.match(client, /ResearchDocumentService::class\.java/);
   assert.match(client, /DocumentProtocol\.CANCEL/);
+  assert.match(client, /if \(!permit\.allows\(document\)\) \{ fail\(\); return \}/);
+  assert.match(client, /putBinder\("authorization", authorization\)/);
+  assert.match(client, /putBoolean\("allowed", permit\.allows\(payload\.getString\("document"\)/);
+  assert.match(client, /result\.whenComplete[\s\S]*?permit\.close\(\)/);
   assert.doesNotMatch(client, /putString\("profile"/);
   assert.match(manifest, /<service[^>]*ResearchDocumentService"[^>]*android:exported="false"[^>]*android:process=":lemma_research"/s);
-  assert.match(service, /require\(data\.keySet\(\) == setOf\("document", "audit", "readySelector", "waitMs"\)\)/);
+  assert.match(service, /require\(data\.keySet\(\) == setOf\("document", "audit", "readySelector", "waitMs", "authorization"\)\)/);
+  assert.match(service, /onLoadRequest[\s\S]*?GuardChannel\.call\(authorization, GuardChannel\.EVALUATE/);
+  assert.match(service, /active && answer\?\.getBoolean\("allowed"\) == true/);
   assert.match(service, /\.contextId\("ai:public"\)\.usePrivateMode\(true\)/);
   assert.match(service, /\.contentBlocking\(researchContentBlockingSettings\(\)\)/);
   assert.match(service, /\.setCookieBehavior\(ContentBlocking\.CookieBehavior\.ACCEPT_NONE\)/);

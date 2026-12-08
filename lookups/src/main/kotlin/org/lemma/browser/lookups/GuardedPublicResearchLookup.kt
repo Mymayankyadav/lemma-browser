@@ -40,7 +40,8 @@ class GuardedPublicResearchLookup(context: Context, audit: AuditDestination, pri
 
     private fun readDeclared(route: PublicResearchReadRoute): CompletableFuture<PublicResearchDocument> {
         val document = route.url
-        val guarded = documents.read(document, route.recipe.extraction.readySelector, route.recipe.extraction.waitMs)
+        val guarded = documents.read(document, route.recipe.extraction.readySelector, route.recipe.extraction.waitMs,
+            PublicResearchReadPermit(document, access))
         val result = guarded.thenApply { raw ->
             val uri = URI.create(document)
             val review = raw.getJSONArray("review")
