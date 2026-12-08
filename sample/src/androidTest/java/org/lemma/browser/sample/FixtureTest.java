@@ -227,7 +227,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testB30GeckoContextMenusAndOwnerActions() throws Exception {
-        try (AutoCloseable inputLogging = B30MenuFixture.nativeInputLogging(getInstrumentation())) {
+        try (AutoCloseable inputLogging = B30MenuFixture.nativeInputLogging()) {
             withFreshPersonalTabs((activity, context, snapshot) ->
                     B30MenuFixture.contextMenus(activity, getInstrumentation()));
         }

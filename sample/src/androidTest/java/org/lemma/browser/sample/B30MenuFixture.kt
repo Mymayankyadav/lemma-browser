@@ -8,9 +8,9 @@ import android.content.ClipboardManager
 import android.graphics.Matrix
 import android.graphics.BitmapFactory
 import android.graphics.Rect
-import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.system.Os
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -25,6 +25,7 @@ import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.annotation.OptIn
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.MenuAskIntent
 import org.lemma.browser.shell.MenuAskRequest
@@ -32,10 +33,13 @@ import org.lemma.browser.shell.MenuMediaSource
 import org.lemma.browser.shell.MenuQuote
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.R as ShellR
+import org.mozilla.geckoview.ExperimentalGeckoViewApi
+import org.mozilla.geckoview.GeckoPreferenceController
+import org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference
+import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.ContentDelegate.ContextElement
 import org.mozilla.geckoview.GeckoView
-import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -53,11 +57,13 @@ object B30MenuFixture {
     private const val LINK_TEXT = "<b>Read</b> the book"
     private const val TONE = "$ORIGIN/b9/tone.wav"
     private const val QUOTE = "Chromatic"
+    private val apzLogModules = listOf("apz.gesture", "apz.inputqueue", "apz.controller", "apz.eventstate")
 
     @JvmStatic
     fun contextMenus(activity: MainActivity, instrumentation: Instrumentation) =
         Run(activity, instrumentation).use { run ->
             run.click("1 tab")
+            run.enableInputLogging()
             val link = run.openContext("link", ContextElement.TYPE_NONE)
             check(link.linkUri == LINK && link.textContent == LINK_TEXT)
             run.node(LINK_TEXT, ShellR.id.browser_menu_sheet)
@@ -342,67 +348,65 @@ object B30MenuFixture {
     }
 
     @JvmStatic
-    fun nativeInputLogging(instrumentation: Instrumentation): AutoCloseable {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return AutoCloseable {}
-        val config = "/data/local/tmp/org.lemma.browser.sample-geckoview-config.yaml"
-        val directory = shell(instrumentation, "mktemp -d /data/local/tmp/lemma-b30-logging.XXXXXX")
-        check(Regex("/data/local/tmp/lemma-b30-logging\\.[a-zA-Z0-9]+").matches(directory)) {
-            "Could not create the Gecko input logging directory"
+    fun nativeInputLogging(): AutoCloseable {
+        val previous = Os.getenv("MOZ_LOG")
+        val modules = listOfNotNull(previous?.takeIf { it.isNotBlank() }, "timestamp") + apzLogModules.map { "$it:4" }
+        Os.setenv("MOZ_LOG", modules.joinToString(","), true)
+        return AutoCloseable {
+            if (previous == null) Os.unsetenv("MOZ_LOG") else Os.setenv("MOZ_LOG", previous, true)
         }
-        val previous = "$directory/previous"
-        val staged = "$directory/trace.yaml"
-        val originallyAbsent = "$directory/absent"
+    }
+
+    @OptIn(markerClass = [ExperimentalGeckoViewApi::class])
+    private fun runtimeInputLogging(instrumentation: Instrumentation, session: GeckoSession): AutoCloseable {
+        val settings = instrumentation.onUi {
+            val method = GeckoSession::class.java.getDeclaredMethod("getRuntime").apply { isAccessible = true }
+            (method.invoke(session) as GeckoRuntime).settings
+        }
+        val originalConsole = settings.consoleOutputEnabled
+        val userBranch = GeckoPreferenceController.PREF_BRANCH_USER
+        // Android starts GPU and content processes as services, so the parent environment alone cannot trace them.
+        val changes = apzLogModules.map { SetGeckoPreference.setIntPref("logging.$it", 4, userBranch) } + listOf(
+            SetGeckoPreference.setStringPref("geckoview.logging", "Debug", userBranch),
+            SetGeckoPreference.setBoolPref("consoleservice.logcat", true, userBranch),
+        )
+        val previous = checkNotNull(instrumentation.onUi {
+            GeckoPreferenceController.getGeckoPrefs(changes.map { it.pref })
+        }.poll(10_000))
+        check(previous.map { it.pref }.toSet() == changes.map { it.pref }.toSet())
+
+        fun setLoggingPrefs(prefs: List<SetGeckoPreference<*>>) {
+            if (prefs.isEmpty()) return
+            val result = instrumentation.onUi { GeckoPreferenceController.setGeckoPrefs(prefs) }.poll(10_000)
+            check(prefs.all { result?.get(it.pref) == true }) { "Gecko did not apply the input logging preferences" }
+        }
+
         val restore = AutoCloseable {
-            val result = shellScript(instrumentation, """
-                set -e
-                if [ -e '$previous' ] || [ -L '$previous' ]; then
-                    mv '$previous' '$config'
-                elif [ -e '$originallyAbsent' ]; then
-                    rm -f '$config'
-                fi
-                rm -f '$originallyAbsent' '$staged'
-                rmdir '$directory'
-                printf restored
-            """)
-            check(result == "restored") { "Could not restore the Gecko input logging configuration" }
+            try {
+                val clearing = instrumentation.onUi {
+                    previous.filter { it.userValue == null }.map { GeckoPreferenceController.clearGeckoUserPref(it.pref) }
+                }
+                setLoggingPrefs(previous.mapNotNull { pref ->
+                    when (val value = pref.userValue) {
+                        is Int -> SetGeckoPreference.setIntPref(pref.pref, value, userBranch)
+                        is String -> SetGeckoPreference.setStringPref(pref.pref, value, userBranch)
+                        is Boolean -> SetGeckoPreference.setBoolPref(pref.pref, value, userBranch)
+                        else -> null
+                    }
+                })
+                clearing.forEach { it.poll(10_000) }
+            } finally {
+                instrumentation.onUi { settings.setConsoleOutputEnabled(originalConsole) }
+            }
         }
         try {
-            val result = shellScript(instrumentation, """
-                set -e
-                cat > '$staged' <<'GECKO_INPUT_LOGGING'
-                env:
-                  MOZ_LOG: "timestamp,apz.gesture:4,apz.inputqueue:4,apz.controller:4,apz.eventstate:4"
-                prefs:
-                  geckoview.logging: Debug
-                  geckoview.console.enabled: true
-                GECKO_INPUT_LOGGING
-                chmod 644 '$staged'
-                if [ -e '$config' ] || [ -L '$config' ]; then
-                    [ ! -d '$config' ] || [ -L '$config' ]
-                    mv '$config' '$previous'
-                else
-                    touch '$originallyAbsent'
-                fi
-                mv '$staged' '$config'
-                printf installed
-            """)
-            check(result == "installed" && File(config).canRead()) { "Gecko cannot read its input logging configuration" }
+            instrumentation.onUi { settings.setConsoleOutputEnabled(true) }
+            setLoggingPrefs(changes)
         } catch (error: Throwable) {
             runCatching(restore::close).exceptionOrNull()?.let(error::addSuppressed)
             throw error
         }
         return restore
-    }
-
-    @TargetApi(Build.VERSION_CODES.S)
-    private fun shellScript(instrumentation: Instrumentation, script: String): String {
-        val (output, input) = instrumentation.uiAutomation.executeShellCommandRw("sh")
-        return ParcelFileDescriptor.AutoCloseInputStream(output).bufferedReader().use { reader ->
-            ParcelFileDescriptor.AutoCloseOutputStream(input).use { writer ->
-                writer.write((script.trimIndent() + "\n").toByteArray(Charsets.UTF_8))
-            }
-            reader.readText().trim()
-        }
     }
 
     private fun shell(instrumentation: Instrumentation, command: String): String =
@@ -416,6 +420,7 @@ object B30MenuFixture {
         val mediaActions = LinkedBlockingQueue<MenuAskRequest>()
         private val selections = LinkedBlockingQueue<String>()
         private var detachSelectionObserver: (() -> Unit)? = null
+        private var restoreInputLogging: AutoCloseable? = null
         private var lastGesture: List<B3TouchFixture.Delivery> = emptyList()
         private val recentGestures = ArrayDeque<List<B3TouchFixture.Delivery>>()
         private var navigationSequence = 0
@@ -432,7 +437,11 @@ object B30MenuFixture {
 
         override fun close() {
             try {
-                instrumentation.onUi { detachSelectionObserver?.invoke() }
+                try {
+                    restoreInputLogging?.close()
+                } finally {
+                    instrumentation.onUi { detachSelectionObserver?.invoke() }
+                }
             } finally {
                 try {
                     assets.close()
@@ -440,6 +449,11 @@ object B30MenuFixture {
                     automation.serviceInfo = automation.serviceInfo.apply { flags = originalFlags }
                 }
             }
+        }
+
+        fun enableInputLogging() {
+            val session = instrumentation.onUi { checkNotNull(gecko().session) }
+            restoreInputLogging = runtimeInputLogging(instrumentation, session)
         }
 
         fun url(target: String) = if (target == "auth-seed") assets.seedUrl else
@@ -489,7 +503,7 @@ object B30MenuFixture {
                 longPressPage()
                 val element = observed.poll(15, TimeUnit.SECONDS) ?: run {
                     val trace = shell(instrumentation, "logcat -d -v brief").lineSequence().filter {
-                        "B30_INPUT" in it || "apz.gesture" in it || "apz.inputqueue" in it || "apz.eventstate" in it ||
+                        "B30_INPUT" in it || "apz.gesture" in it || "apz.inputqueue" in it || "apz.controller" in it || "apz.eventstate" in it ||
                             "ContentDelegateChild" in it && "contextmenu" in it || "Adding debug configuration" in it
                     }.toList().takeLast(180).joinToString("\n")
                     error("Gecko did not send onContextMenu for $target; recent native touches=$recentGestures; " +
