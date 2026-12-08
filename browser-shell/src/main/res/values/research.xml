@@ -8,6 +8,7 @@
     <string name="research_question_hint">What do you want to research?</string>
     <string name="research_question_required">Enter a question</string>
     <string name="research_starting_page">Starting page · %1$s</string>
+    <string name="research_starting_page_unavailable">The starting page is no longer available for research. Choose another page or start a new research question.</string>
     <string name="research_suggest_questions">Suggest sub-questions</string>
     <string name="research_suggest_loading">Waiting for Claude’s suggestions…</string>
     <string name="research_suggest_unavailable">Claude’s suggestions are unavailable. You can start with your question.</string>

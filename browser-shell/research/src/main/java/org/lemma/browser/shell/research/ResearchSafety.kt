@@ -25,12 +25,17 @@ class ResearchSitePolicy private constructor(private val access: PublicResearchA
             "Enter up to six sub-questions of up to 300 characters each"
         }
         val avoid = origins(request.avoid)
+        val seed = request.seedUrl?.let { raw ->
+            val url = requireNotNull(sourceUrl(raw)) { "The starting page is unavailable for research" }
+            require(canRead(url) && sourceOrigin(url) !in avoid) { "The starting page is unavailable for research" }
+            url
+        }
         return request.copy(
             question = question,
             subQuestions = subQuestions,
             prefer = origins(request.prefer).filterNot(avoid::contains),
             avoid = avoid,
-            seedUrl = request.seedUrl?.let(::sourceUrl)?.takeIf(::canRead)?.takeUnless { sourceOrigin(it) in avoid },
+            seedUrl = seed,
         )
     }
 

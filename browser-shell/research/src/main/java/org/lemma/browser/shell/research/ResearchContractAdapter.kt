@@ -149,9 +149,10 @@ class ResearchContractAdapter(private val host: ResearchContractHost) : Research
             } else {
                 null
             }
+            require(citations.none(excluded::contains)) { "A cited source also has an excluded status" }
             ResearchContractRun(
                 runId, depth, if (visible) ResearchVisibility.VISIBLE else ResearchVisibility.BACKGROUND,
-                state, readerRef, (citations - excluded).toList(),
+                state, readerRef, citations.toList(),
             )
         } catch (_: IllegalArgumentException) {
             null

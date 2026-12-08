@@ -20,7 +20,7 @@ class ResearchRunController(
 
     private class Subscription(val receive: (ResearchProgress) -> Unit)
 
-    private class Run(val id: String, val request: ResearchRequest, val startAt: Long) {
+    private class Run(val id: String, val request: ResearchRequest, val startAt: Long, val lookup: ResearchPageLookup) {
         val duration = request.depth.minutes * 60_000L
         val visible = request.visibility == ResearchVisibility.VISIBLE
         val cached = linkedMapOf<String, ResearchSourceRead>()
@@ -38,6 +38,7 @@ class ResearchRunController(
         var timer: AutoCloseable? = null
         var group: ResearchTabGroup? = null
         var startedTransport = false
+        var transportReady = false
         var readerRef: String? = null
         var citedUrls = emptyList<String>()
     }
@@ -56,7 +57,7 @@ class ResearchRunController(
         }
         val prepared = sitePolicy.prepare(request)
         previous?.let(::closeGroup)
-        val run = Run(UUID.randomUUID().toString(), prepared, scheduler.nowMillis())
+        val run = Run(UUID.randomUUID().toString(), prepared, scheduler.nowMillis(), lookup.newRun())
         current = run
         if (run.visible) {
             try {
@@ -150,8 +151,13 @@ class ResearchRunController(
         run.state = ResearchState.RUNNING
         publish(run)
         if (!run.startedTransport) startTransport(run) else {
+            if (running(run)) try {
+                transport.resume(run.id)
+                run.transportReady = running(run)
+            } catch (_: RuntimeException) {
+                terminate(run, ResearchState.FAILED, notifyTransport = true)
+            }
             deliverOwnerSources(run)
-            if (running(run)) runCatching { transport.resume(run.id) }
         }
         drain(run)
         return true
@@ -228,7 +234,9 @@ class ResearchRunController(
         if (!inTime(run) || !allowPaused && !running(run)) return noSource()
         val url = sitePolicy.sourceUrl(raw) ?: return noSource()
         if (!permitted(run, url) || !canQueue(run, url)) return noSource()
-        if (ownerAdded && url !in run.deliveredOwnerSources) run.ownerSources.add(url)
+        if (ownerAdded && url !in run.deliveredOwnerSources &&
+            run.cached[url]?.source?.status != ResearchSourceStatus.SKIPPED
+        ) run.ownerSources.add(url)
         run.cached[url]?.let {
             deliverOwnerSources(run)
             return CompletableFuture.completedFuture(when {
@@ -259,6 +267,7 @@ class ResearchRunController(
         try {
             run.startedTransport = true
             transport.start(run.id, run.request, Commands(run))
+            run.transportReady = running(run)
         } catch (_: RuntimeException) {
             terminate(run, ResearchState.FAILED, notifyTransport = true)
         }
@@ -267,7 +276,7 @@ class ResearchRunController(
     }
 
     private fun deliverOwnerSources(run: Run) {
-        if (!run.startedTransport || !running(run)) return
+        if (!run.transportReady || !running(run)) return
         for (url in run.ownerSources.toList()) {
             if (!running(run)) return
             if (!permitted(run, url)) {
@@ -308,7 +317,7 @@ class ResearchRunController(
                 return
             }
             job.tab = tab
-            val request = lookup.read(job.url)
+            val request = run.lookup.read(job.url)
             if (run.pending !== job) {
                 request.cancel(false)
                 return
@@ -341,6 +350,7 @@ class ResearchRunController(
         scheduler.requireCurrentThread()
         if (!inTime(run) || run.state == ResearchState.PAUSED) return false
         run.state = ResearchState.PAUSED
+        run.transportReady = false
         run.pauseReason = reason
         val pending = run.pending
         if (pending != null) cancelLoad(run, pending)
@@ -372,7 +382,7 @@ class ResearchRunController(
     private fun advance(run: Run, phase: ResearchPhase): Boolean {
         scheduler.requireCurrentThread()
         if (!running(run) || phase < run.phase ||
-            phase == ResearchPhase.WRITING && (run.pending != null || run.queued.isNotEmpty())
+            phase == ResearchPhase.WRITING && (run.pending != null || run.queued.isNotEmpty() || run.ownerSources.isNotEmpty())
         ) return false
         run.phase = phase
         publish(run)
@@ -381,7 +391,9 @@ class ResearchRunController(
 
     private fun finish(run: Run, readerRef: String, citedUrls: List<String>): Boolean {
         scheduler.requireCurrentThread()
-        if (!running(run) || run.pending != null || run.queued.isNotEmpty() || !REPORT_ID.matches(readerRef)) return false
+        if (!running(run) || run.pending != null || run.queued.isNotEmpty() || run.ownerSources.isNotEmpty() ||
+            !REPORT_ID.matches(readerRef)
+        ) return false
         if (citedUrls.size > run.request.depth.pages) return false
         val citations = linkedSetOf<String>()
         for (url in citedUrls) {
@@ -400,6 +412,7 @@ class ResearchRunController(
         scheduler.requireCurrentThread()
         if (current !== run || run.endedAt != null) return false
         run.state = state
+        run.transportReady = false
         run.pauseReason = null
         run.endedAt = scheduler.nowMillis()
         run.timer?.close()

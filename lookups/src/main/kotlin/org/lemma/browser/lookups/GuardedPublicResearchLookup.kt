@@ -7,6 +7,8 @@ import org.lemma.browser.guard.AuditDestination
 import org.lemma.browser.guard.ResearchDocuments
 import java.net.URI
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 data class PublicResearchDocument(
     val url: String,
@@ -16,16 +18,29 @@ data class PublicResearchDocument(
     val elements: List<ReviewElement> = emptyList(),
 )
 
+fun interface PublicResearchReader {
+    fun read(url: String): CompletableFuture<PublicResearchDocument>
+}
+
 /**
  * The research reader opens one cookie-disabled session for one audited HTTPS GET and closes it before
  * delivering the result. Research never receives a browser session or a caller-selected profile.
  */
 class GuardedPublicResearchLookup(context: Context, audit: AuditDestination, private val access: PublicResearchAccess) {
     private val documents = ResearchDocuments(context, audit)
+    private val rate = RateBudget(AndroidRateStore(context.applicationContext))
 
-    fun read(url: String): CompletableFuture<PublicResearchDocument> {
-        val document = requireNotNull(access.sourceUrl(url)) { "Source URL is outside research policy" }
-        val guarded = access.read(document, documents::read)
+    fun newRun(): PublicResearchReader {
+        val session = PublicResearchRecipeSession(access, rate, ResearchReadQueue { delay, action ->
+            val task = worker.schedule(Runnable { action() }, delay, TimeUnit.MILLISECONDS)
+            AutoCloseable { task.cancel(false) }
+        }, ::readDeclared)
+        return PublicResearchReader(session::read)
+    }
+
+    private fun readDeclared(route: PublicResearchReadRoute): CompletableFuture<PublicResearchDocument> {
+        val document = route.url
+        val guarded = documents.read(document, route.recipe.extraction.readySelector, route.recipe.extraction.waitMs)
         val result = guarded.thenApply { raw ->
             val uri = URI.create(document)
             val review = raw.getJSONArray("review")
@@ -49,5 +64,11 @@ class GuardedPublicResearchLookup(context: Context, audit: AuditDestination, pri
         }
         result.whenComplete { _, _ -> if (result.isCancelled) guarded.cancel(false) }
         return result
+    }
+
+    private companion object {
+        val worker = ScheduledThreadPoolExecutor(1) { task ->
+            Thread(task, "Lemma research reads").apply { isDaemon = true }
+        }.apply { removeOnCancelPolicy = true }
     }
 }

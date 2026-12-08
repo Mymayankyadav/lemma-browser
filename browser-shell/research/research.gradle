@@ -15,6 +15,15 @@ core.plugins.withId('com.android.library') {
 }
 
 // pr-gate already invokes the sample JVM tests; include B38's library tests there.
+def researchPolicyRegression = tasks.register('researchPolicyRegression', Exec) {
+    def temporary = layout.buildDirectory.dir('research-jvm-tmp')
+    doFirst { temporary.get().asFile.mkdirs() }
+    workingDir rootProject.projectDir
+    environment 'RESEARCH_TEST_TMPDIR', temporary.get().asFile.absolutePath
+    commandLine 'bash', rootProject.file('tests/research/run-jvm.sh').absolutePath,
+        gradle.gradleHomeDir.absolutePath, new File(System.getProperty('java.home'), 'bin/java').absolutePath
+}
 tasks.matching { it.name == 'testDebugUnitTest' }.configureEach {
     dependsOn ':browser-shell:testDebugUnitTest'
+    dependsOn researchPolicyRegression
 }

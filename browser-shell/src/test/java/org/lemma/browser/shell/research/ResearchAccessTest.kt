@@ -90,6 +90,47 @@ class ResearchAccessTest {
         assertTrue(cancellable.isCancelled)
     }
 
+    @Test fun undeclaredSameOriginGetCannotReachTheReaderOrChangeState() {
+        val fixture = AccessFixture()
+        var reads = 0
+        var stateChanges = 0
+        val undeclared = "https://reference.fixture.invalid/activate"
+        val result = fixture.access.read(undeclared) { url ->
+            reads++
+            if (url == undeclared) stateChanges++
+            CompletableFuture.completedFuture("HTML")
+        }
+        assertTrue(result.isCompletedExceptionally)
+        assertEquals(0, reads)
+        assertEquals(0, stateChanges)
+        assertTrue(fixture.access.allows(REFERENCE))
+    }
+
+    @Test fun startingPageHooksRequireApprovalAndRevocationDoesNotSilentlyDropTheSeed() {
+        val fixture = AccessFixture()
+        val sites = ResearchSitePolicy.authorized(fixture.access)
+        val seeds = mutableListOf<ResearchSetupSeed>()
+        val hooks = ResearchEntryPoints(sites, seeds::add)
+        val page = ResearchPageContext(false, REFERENCE)
+        fixture.approved = false
+        assertFalse(hooks.canResearchPage(page))
+        assertFalse(hooks.onResearchThis(page))
+        assertFalse(hooks.canGoDeeper(page))
+        assertTrue(seeds.isEmpty())
+        fixture.approved = true
+        assertTrue(hooks.onResearchThis(page))
+        val draft = ResearchSetupDraft(seeds.single(), sites)
+        assertEquals(REFERENCE, draft.sourceUrl)
+        val request = requireNotNull(draft.request("Question", emptyList(), ResearchDepth.QUICK,
+            ResearchVisibility.BACKGROUND, ResearchStart.HAND_OFF))
+        assertEquals(REFERENCE, sites.prepare(request).seedUrl)
+        fixture.approved = false
+        assertFalse(draft.sourceAvailable())
+        assertNull(draft.request("Question", emptyList(), ResearchDepth.QUICK,
+            ResearchVisibility.BACKGROUND, ResearchStart.HAND_OFF))
+        assertTrue(runCatching { sites.prepare(request) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
     private class AccessFixture {
         val defaults = RuleDefaults.bundled()
         private val rulesKey = key()
@@ -102,7 +143,9 @@ class ResearchAccessTest {
         var mismatch = false
         var grants = emptyList<SignedSiteGrant>()
         var revoked = emptySet<String>()
-        val access = PublicResearchAccess(engine) { origin, action ->
+        val access = PublicResearchAccess(engine, testResearchRoutes(REFERENCE, UNLISTED,
+            "https://transaction.fixture.invalid/article", "https://reference.fixture.invalid/queued",
+            "https://reference.fixture.invalid/cached")) { origin, action ->
             PublicResearchRuleInputs(
                 RuleRequest("owner", "phone", if (mismatch && action == ActionClass.READ) "other-session" else "research",
                     defaults.revision, origin, action, Preset.READ_ONLY),

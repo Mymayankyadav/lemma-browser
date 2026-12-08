@@ -26,10 +26,12 @@ data class PublicResearchRuleInputs(
 
 /**
  * Research cannot grant itself site access. The host supplies its installed engine and fresh
- * authenticated inputs, just as it does for Drive. A preference or Start tap is not an approval.
+ * authenticated, thread-safe snapshots, just as it does for Drive. A preference or Start tap is
+ * not an approval. Evaluation runs on the controller thread and the serial document worker.
  */
 class PublicResearchAccess(
     private val engine: RuleEngine,
+    private val readRoutes: PublicResearchReadRoutes,
     private val inputs: (Origin, ActionClass) -> PublicResearchRuleInputs?,
 ) {
     fun siteOrigin(raw: String): String? = PublicResearchPolicy.siteOrigin(raw)?.takeIf {
@@ -45,7 +47,7 @@ class PublicResearchAccess(
         val url = sourceUrl(raw)
         val uri = url?.let(URI::create)
         val origin = uri?.let { Origin.parse("${it.scheme}://${it.rawAuthority}") }
-        if (origin == null) false else {
+        if (origin == null || !readRoutes.admits(url)) false else {
             val navigate = rules(origin, ActionClass.NAVIGATE)
             val read = rules(origin, ActionClass.READ)
             navigate != null && read != null &&
@@ -55,6 +57,8 @@ class PublicResearchAccess(
     } catch (_: RuntimeException) {
         false
     }
+
+    internal fun route(url: String): PublicResearchReadRoute? = readRoutes.route(url)
 
     /** Authorize before IO and again before releasing a result; cancellation reaches the reader. */
     fun <T> read(raw: String, reader: (String) -> CompletableFuture<T>): CompletableFuture<T> {

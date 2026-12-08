@@ -12,6 +12,10 @@ import org.lemma.browser.guard.AuditDestination
 import org.lemma.browser.guard.NetworkAudit
 import org.lemma.browser.lookups.PublicResearchAccess
 import org.lemma.browser.lookups.PublicResearchRuleInputs
+import org.lemma.browser.lookups.PublicResearchReadRoutes
+import org.lemma.browser.lookups.PublicResearchRecipeCall
+import org.lemma.browser.lookups.RecipeExtraction
+import org.lemma.browser.lookups.SiteRecipe
 import org.lemma.browser.rules.*
 import org.lemma.browser.shell.research.*
 import java.util.concurrent.CompletableFuture
@@ -46,25 +50,37 @@ internal class B38ResearchSamplePanel(private val activity: Activity) : LinearLa
         }
     }
     private val ownerChat = object : ResearchContractHost {
+        private var current: ResearchContractUpdates? = null
+        private var snapshot: Map<String, Any> = emptyMap()
+        private var readsComplete = false
         override fun start(mode: ResearchStart, seedUrl: String?, run: Map<String, Any>, updates: ResearchContractUpdates) {
+            current = updates
+            snapshot = run
+            readsComplete = false
             check(updates.setPhase(ResearchPhase.READING))
             val good = "https://reference.fixture.invalid/public-report"
             val trap = "https://reference.fixture.invalid/visible-injection"
             updates.addSource(good, "the public fixture's finding").thenRun {
                 updates.addSource(trap, "screening the source").thenRun {
-                    if (updates.setPhase(ResearchPhase.CHECKING) && updates.setPhase(ResearchPhase.WRITING)) {
-                        updates.accept(run + mapOf("state" to "done", "sources" to listOf(mapOf(
-                            "url" to good, "title" to "Public fixture report", "used_for" to "the finding", "status" to "read",
-                            "quotes" to listOf(mapOf("text" to "Public fixture finding", "fragment" to "#:~:text=Public")),
-                        )), "report" to mapOf("reader_ref" to "00000000-0000-4000-8000-000000000038", "format" to "markdown")))
-                    }
+                    readsComplete = true
+                    finishReady()
                 }
             }
         }
+        private fun finishReady() {
+            val updates = current ?: return
+            if (readsComplete && updates.setPhase(ResearchPhase.CHECKING) && updates.setPhase(ResearchPhase.WRITING)) {
+                updates.accept(snapshot + mapOf("state" to "done", "sources" to listOf(mapOf(
+                    "url" to "https://reference.fixture.invalid/public-report", "title" to "Public fixture report",
+                    "used_for" to "the finding", "status" to "read",
+                    "quotes" to listOf(mapOf("text" to "Public fixture finding", "fragment" to "#:~:text=Public")),
+                )), "report" to mapOf("reader_ref" to "00000000-0000-4000-8000-000000000038", "format" to "markdown")))
+            }
+        }
         override fun pause(runId: String) = Unit
-        override fun resume(runId: String) = Unit
-        override fun stop(runId: String) = Unit
-        override fun sourceAdded(runId: String, source: ResearchSourceRead) = Unit
+        override fun resume(runId: String) = finishReady()
+        override fun stop(runId: String) { current = null }
+        override fun sourceAdded(runId: String, source: ResearchSourceRead) = finishReady()
         override fun siteSkipped(runId: String, origin: String) = Unit
     }
     private val feature = checkNotNull(ResearchFeature.install(
@@ -132,7 +148,13 @@ internal class B38ResearchSamplePanel(private val activity: Activity) : LinearLa
 internal fun b38FixtureAccess(activity: Activity): PublicResearchAccess {
     check(activity.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
     val defaults = RuleDefaults.bundled()
-    return PublicResearchAccess(RuleEngine(defaults)) { origin, action ->
+    val site = "https://reference.fixture.invalid"
+    val recipes = listOf("public-report", "visible-injection", "touch", "bubble", "leave", "lock", "stop")
+        .map { path -> SiteRecipe("fixture-$path", "ai:public", site, "$site/$path",
+            extraction = RecipeExtraction(publicReadability = true)) }
+    val byUrl = recipes.associateBy(SiteRecipe::urlTemplate)
+    val routes = PublicResearchReadRoutes(recipes) { url -> byUrl[url]?.let { PublicResearchRecipeCall(it.id) } }
+    return PublicResearchAccess(RuleEngine(defaults), routes) { origin, action ->
         PublicResearchRuleInputs(RuleRequest("fixture-owner", "fixture-phone", "fixture-research", defaults.revision,
             origin, action, Preset.READ_ONLY), approvedInSetup = true)
     }

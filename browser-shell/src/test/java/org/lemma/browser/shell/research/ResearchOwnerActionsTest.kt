@@ -54,7 +54,11 @@ class ResearchOwnerActionsTest {
         controller.pause()
         assertNull(controller.addSource(CACHED).join()?.publicText)
         assertEquals(1, host.added.size)
+        val duringResume = controller.observe {
+            if (it.state == ResearchState.RUNNING) controller.addSource(CACHED)
+        }
         controller.resume()
+        duringResume.close()
         assertEquals(listOf(SOURCE, CACHED), host.added.map { it.source.url })
         controller.addSource(TRAP).join()
         assertEquals(ResearchSourceStatus.QUARANTINED, host.added.last().source.status)
@@ -62,6 +66,31 @@ class ResearchOwnerActionsTest {
         assertFalse(host.added.last().source.title.contains("instructions"))
         controller.skipSite(SOURCE)
         assertEquals(listOf("https://reference.fixture.invalid"), host.skipped)
+    }
+
+    @Test fun synchronousHostReceivesTheStartingSourceBeforeItCanFinish() {
+        val host = object : TestResearchHost() {
+            fun done() = snapshot + mapOf("state" to "done", "sources" to listOf(mapOf(
+                "url" to SOURCE, "title" to "Reference", "used_for" to "Evidence", "status" to "read",
+                "quotes" to listOf(mapOf("text" to "Public evidence", "fragment" to "#:~:text=Public")),
+            )), "report" to mapOf("reader_ref" to REPORT, "format" to "markdown"))
+            override fun start(mode: ResearchStart, seedUrl: String?, run: Map<String, Any>, updates: ResearchContractUpdates) {
+                super.start(mode, seedUrl, run, updates)
+                assertEquals(SOURCE, seedUrl)
+                assertNotNull(updates.addSource(SOURCE).join())
+                assertFalse(updates.accept(done()))
+            }
+            override fun sourceAdded(runId: String, source: ResearchSourceRead) {
+                super.sourceAdded(runId, source)
+                assertTrue(updates.accept(done()))
+            }
+        }
+        val reads = mutableListOf<String>()
+        val controller = controller(host, reads)
+        controller.start(ResearchRequest("Question", seedUrl = SOURCE, visibility = ResearchVisibility.BACKGROUND))
+        assertEquals(ResearchState.DONE, controller.progress()?.state)
+        assertEquals(listOf(SOURCE), reads)
+        assertEquals(listOf(SOURCE), host.added.map { it.source.url })
     }
 
     @Test fun pauseDuringPublicationAndStopWithholdOwnerPayloads() {

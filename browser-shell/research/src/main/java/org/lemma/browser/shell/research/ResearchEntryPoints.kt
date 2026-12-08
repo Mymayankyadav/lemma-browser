@@ -64,7 +64,7 @@ class ResearchEntryPoints(
     }
 
     private fun allowedSource(page: ResearchPageContext): String? =
-        if (page.isPrivate) null else page.url?.let(sites::sourceUrl)
+        if (page.isPrivate) null else page.url?.let(sites::sourceUrl)?.takeIf(sites::canRead)
 
     companion object {
         const val OMNIBOX_COMMAND = "/research"

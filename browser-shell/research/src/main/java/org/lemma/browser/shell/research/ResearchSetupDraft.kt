@@ -8,7 +8,9 @@ internal class ResearchSetupDraft(seed: ResearchSetupSeed, private val sites: Re
     private val prefer = linkedSetOf<String>()
     private val avoid = linkedSetOf<String>()
     val question = seed.question.trim().limitResearchCharacters(QUESTION_LIMIT)
-    val sourceUrl = seed.sourceUrl?.let(sites::sourceUrl)
+    val sourceUrl = seed.sourceUrl?.let(sites::sourceUrl)?.takeIf(sites::canRead)
+
+    fun sourceAvailable(): Boolean = sourceUrl == null || sites.canRead(sourceUrl) && sourceOrigin(sourceUrl) !in avoid
 
     fun entries(list: SiteList): List<String> = mutableEntries(list).toList()
 
@@ -34,6 +36,7 @@ internal class ResearchSetupDraft(seed: ResearchSetupSeed, private val sites: Re
         visibility: ResearchVisibility,
         transport: ResearchStart,
     ): ResearchRequest? {
+        if (!sourceAvailable()) return null
         val trimmed = question.trim().takeIf(String::isNotEmpty) ?: return null
         return ResearchRequest(
             question = trimmed.limitResearchCharacters(QUESTION_LIMIT),

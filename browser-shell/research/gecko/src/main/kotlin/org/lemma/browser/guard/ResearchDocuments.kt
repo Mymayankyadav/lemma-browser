@@ -21,13 +21,15 @@ internal class ResearchDocuments(context: Context, audit: AuditDestination) {
     private val app = context.applicationContext
     private val auditEndpoint = audit.endpoint(app)
 
-    fun read(document: String): CompletableFuture<JSONObject> =
-        Request(app, auditEndpoint, document).start()
+    fun read(document: String, readySelector: String?, waitMs: Int): CompletableFuture<JSONObject> =
+        Request(app, auditEndpoint, document, readySelector, waitMs).start()
 
     private class Request(
         private val app: Context,
         private val auditEndpoint: Bundle,
         private val document: String,
+        private val readySelector: String?,
+        private val waitMs: Int,
     ) : ServiceConnection {
         private val result = CompletableFuture<JSONObject>()
         private val handler = Handler(Looper.getMainLooper(), ::receive)
@@ -64,6 +66,8 @@ internal class ResearchDocuments(context: Context, audit: AuditDestination) {
                     replyTo = endpoint
                     data = Bundle().apply {
                         putString("document", document)
+                        putString("readySelector", readySelector)
+                        putInt("waitMs", waitMs)
                         putBundle("audit", auditEndpoint)
                     }
                 })

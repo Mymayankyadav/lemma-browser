@@ -75,6 +75,8 @@ data class ResearchDocument(
 fun interface ResearchPageLookup {
     /** Start one read. Cancelling the future must cancel the underlying page load. */
     fun read(url: String): CompletableFuture<ResearchDocument>
+    /** Production opens a fresh B20 rate session for each run; test readers may be stateless. */
+    fun newRun(): ResearchPageLookup = this
 }
 
 interface ResearchScheduler {

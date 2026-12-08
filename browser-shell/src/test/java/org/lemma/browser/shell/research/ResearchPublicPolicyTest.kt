@@ -36,13 +36,15 @@ class ResearchPublicPolicyTest {
             tabGroups = ResearchTabGroups { _, _, _ -> error("Background research has no visible group") },
             sitePolicy = testResearchSites("https://news.fixture.invalid"),
         )
-        controller.start(ResearchRequest(
+        val request = ResearchRequest(
             question = "🧭".repeat(1_000), subQuestions = listOf("🧭".repeat(300)),
             prefer = listOf("Never-Ask.Fixture.Invalid.:443", "news.fixture.invalid", "avoid.fixture.invalid"),
             avoid = listOf("https://sub.never-ask.fixture.invalid:8443", "https://avoid.fixture.invalid/"),
             seedUrl = "https://never-ask.fixture.invalid/private",
             visibility = ResearchVisibility.BACKGROUND,
-        ))
+        )
+        assertTrue(runCatching { controller.start(request) }.exceptionOrNull() is IllegalArgumentException)
+        controller.start(request.copy(seedUrl = null))
         assertEquals(listOf("https://news.fixture.invalid"), delivered.prefer)
         assertEquals(listOf("https://avoid.fixture.invalid"), delivered.avoid)
         assertNull(delivered.seedUrl)

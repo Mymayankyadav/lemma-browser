@@ -42,6 +42,13 @@ class ResearchBf4TrapTest {
             assertFalse(ownerChat.updates.accept(unsafeResult))
             assertNull(controller.progress()?.readerRef)
 
+            // A duplicate quarantine row cannot hide the report's contradictory quoted READ row.
+            val contradictory = ownerChat.finished(listOf(falselyReadTrap, source(TRAP_URL, "quarantined")))
+            assertNull(ResearchContractAdapter.decode(contradictory))
+            assertFalse(ownerChat.updates.accept(contradictory))
+            assertNull(controller.progress()?.readerRef)
+            assertEquals(ResearchState.RUNNING, controller.progress()?.state)
+
             val clean = requireNotNull(ownerChat.updates.addSource(SOURCE_URL).getNow(null))
             assertEquals(ResearchSourceStatus.READ, clean.source.status)
             assertTrue(ownerChat.updates.accept(ownerChat.finished(listOf(

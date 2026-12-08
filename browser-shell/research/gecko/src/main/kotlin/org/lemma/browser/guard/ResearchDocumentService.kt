@@ -54,11 +54,15 @@ class ResearchDocumentService : Service() {
             return
         }
         try {
-            require(data.keySet() == setOf("document", "audit"))
+            require(data.keySet() == setOf("document", "audit", "readySelector", "waitMs"))
             val uri = data.getString("document").orEmpty()
             require(PublicResearchPolicy.sourceUrl(uri) == uri)
+            val readySelector = data.getString("readySelector")
+            val waitMs = data.getInt("waitMs")
+            require(readySelector == null || readySelector.length in 1..160 && readySelector.none(Char::isISOControl))
+            require(waitMs in 1..12_000)
             val config = JSONObject().put("type", "read").put("publicReadability", true)
-                .put("research", true).put("timeoutMs", 6_000)
+                .put("research", true).put("readySelector", readySelector).put("timeoutMs", waitMs)
             val sink = AuditChannel(checkNotNull(data.getBundle("audit")))
             owned = ResearchDocumentLoad(client, uri, config, sink).also { load ->
                 ResearchDocumentProcess.active = load

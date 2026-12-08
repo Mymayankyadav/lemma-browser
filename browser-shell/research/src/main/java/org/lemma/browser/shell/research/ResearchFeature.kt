@@ -9,6 +9,7 @@ import android.widget.LinearLayout
 import org.lemma.browser.guard.AuditDestination
 import org.lemma.browser.lookups.GuardedPublicResearchLookup
 import org.lemma.browser.lookups.PublicResearchAccess
+import org.lemma.browser.lookups.PublicResearchReader
 import java.util.concurrent.CompletableFuture
 
 /** Build distribution, not a user preference or a new remotely enabled flag. */
@@ -85,18 +86,22 @@ class ResearchFeature private constructor(
             if (distribution != ResearchDistribution.CANARY || privateHost) return null
             require(fixtureLookup == null || activity.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
             val documents = GuardedPublicResearchLookup(activity, audit, access)
-            val lookup = fixtureLookup ?: ResearchPageLookup { url ->
-                val read = documents.read(url)
-                val mapped = CompletableFuture<ResearchDocument>()
-                read.whenComplete { document, failure ->
-                    if (failure != null) mapped.completeExceptionally(failure)
-                    else if (document == null) mapped.completeExceptionally(IllegalStateException("Missing research page"))
-                    else mapped.complete(ResearchDocument(document.url, document.title, document.publicText,
-                        document.favicon, document.elements))
+            fun readerForRun(reader: PublicResearchReader): ResearchPageLookup = object : ResearchPageLookup {
+                override fun newRun() = readerForRun(documents.newRun())
+                override fun read(url: String): CompletableFuture<ResearchDocument> {
+                    val read = reader.read(url)
+                    val mapped = CompletableFuture<ResearchDocument>()
+                    read.whenComplete { document, failure ->
+                        if (failure != null) mapped.completeExceptionally(failure)
+                        else if (document == null) mapped.completeExceptionally(IllegalStateException("Missing research page"))
+                        else mapped.complete(ResearchDocument(document.url, document.title, document.publicText,
+                            document.favicon, document.elements))
+                    }
+                    mapped.whenComplete { _, _ -> if (mapped.isCancelled) read.cancel(false) }
+                    return mapped
                 }
-                mapped.whenComplete { _, _ -> if (mapped.isCancelled) read.cancel(false) }
-                mapped
             }
+            val lookup = fixtureLookup ?: readerForRun(documents.newRun())
             val sites = ResearchSitePolicy.authorized(access)
             return ResearchFeature(activity, ResearchRunController(
                 lookup, ResearchContractAdapter(ownerChat), AndroidResearchScheduler(), tabGroups, sites,

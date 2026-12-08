@@ -358,6 +358,10 @@ class ResearchSetupSheet(
         }
 
         private fun startRun() {
+            if (!draft.sourceAvailable()) {
+                showError(R.string.research_starting_page_unavailable)
+                return
+            }
             val request = draft.request(
                 question.text.toString(), subQuestions.map { it.text.toString() }, depth, researchVisibility, transport,
             )

@@ -33,10 +33,20 @@ test_classpath=${test_classpath%:}
 research=browser-shell/research/src/main/java/org/lemma/browser/shell/research
 fixture_root=browser-shell/src/test/java/org/lemma/browser/shell/research
 test_sources=("$fixture_root"/*.kt)
+recipe_tests=(tests/research/kotlin/org/lemma/browser/lookups/*Test.kt)
+probe_tests=(tests/research/kotlin/org/lemma/browser/guard/*Test.kt)
 test_classes=()
 for source in "$fixture_root"/*Test.kt; do
     class=${source##*/}
     test_classes+=("org.lemma.browser.shell.research.${class%.kt}")
+done
+for source in "${recipe_tests[@]}"; do
+    class=${source##*/}
+    test_classes+=("org.lemma.browser.lookups.${class%.kt}")
+done
+for source in "${probe_tests[@]}"; do
+    class=${source##*/}
+    test_classes+=("org.lemma.browser.guard.${class%.kt}")
 done
 
 # Android's generated IDs are the only SDK types referenced by these entry-point tests.
@@ -61,8 +71,13 @@ B38_RESOURCES
     secure-fill/src/main/kotlin/{SecureFill,SecureFillRun}.kt \
     lookups/src/main/kotlin/org/lemma/browser/lookups/PublicResearchPolicy.kt \
     lookups/src/main/kotlin/org/lemma/browser/lookups/PublicResearchAccess.kt \
+    lookups/src/main/kotlin/org/lemma/browser/lookups/PublicResearchReadRoutes.kt \
+    lookups/src/main/kotlin/org/lemma/browser/lookups/PublicResearchRecipeSession.kt \
+    lookups/src/recipes/kotlin/org/lemma/browser/lookups/{SiteRecipe,RecipeSession}.kt \
+    guard-extension/guard/src/policy/kotlin/org/lemma/browser/guard/DrivePolicy.kt \
+    browser-shell/research/gecko/src/debug/kotlin/org/lemma/browser/guard/ResearchCookiePage.kt \
     "$research"/{ResearchContractAdapter,ResearchEntryPoints,ResearchModels,ResearchRunController,ResearchSafety,ResearchSetupDraft,ResearchReportNavigation}.kt \
-    "$work_dir/R.kt" "${test_sources[@]}"
+    "$work_dir/R.kt" "${test_sources[@]}" "${recipe_tests[@]}" "${probe_tests[@]}"
 
 "$b38_java" -Djava.awt.headless=true \
     -cp "$work_dir/classes:$test_classpath:browser-shell/src/test/resources:rules/src/main/resources" \

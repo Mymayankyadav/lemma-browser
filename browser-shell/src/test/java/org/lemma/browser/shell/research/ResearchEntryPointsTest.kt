@@ -12,7 +12,7 @@ class ResearchEntryPointsTest {
     @Test fun registeredHooksPrefillTheQuestionAndSeedOnlyTheCurrentPublicPage() {
         val seeds = mutableListOf<ResearchSetupSeed>()
         val hooks = Hooks()
-        ResearchEntryPoints.registerCanary(hooks, canaryBuild = true, openSetup = { seeds.add(it) })
+        ResearchEntryPoints.registerCanary(hooks, canaryBuild = true, sites = testResearchSites(), openSetup = { seeds.add(it) })
         val page = ResearchPageContext(isPrivate = false, url = "https://reference.fixture.invalid/guide#heading")
 
         assertEquals("/research", hooks.command)
