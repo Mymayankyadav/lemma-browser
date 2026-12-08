@@ -38,6 +38,7 @@ import org.lemma.browser.shell.ask.addressBarInput
 import org.lemma.browser.shell.autofill.AndroidPasswordFilling
 import org.lemma.browser.shell.chrome.BrowserError
 import org.lemma.browser.shell.chrome.BrowserFailure
+import org.lemma.browser.shell.chrome.BrowserNavigationRules
 import org.lemma.browser.shell.chrome.BrowserToolbar
 import org.lemma.browser.shell.chrome.ChromeScroll
 import org.lemma.browser.shell.chrome.GeckoChromeSession
@@ -46,6 +47,7 @@ import org.lemma.browser.shell.chrome.ToolbarState
 import org.lemma.browser.shell.chrome.browserDisplayAddress
 import org.lemma.browser.shell.chrome.browserErrorPage
 import org.lemma.browser.shell.chrome.dp
+import org.lemma.browser.shell.chrome.navigationDenial
 import org.lemma.browser.shell.features.BrowserFullscreen
 import org.lemma.browser.shell.features.ManualPageFeatures
 import org.lemma.browser.shell.features.geckoWebAddress
@@ -65,6 +67,8 @@ import org.lemma.browser.shell.omnibox.OmniboxTab
 import org.lemma.browser.shell.omnibox.SuggestionProvider
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoResult
 import java.io.File
 import java.io.IOException
 
@@ -113,7 +117,6 @@ class ManualTabView private constructor(
         retainLastTab = !privateMode,
         save = { before, after -> store?.save(before, after) },
     )
-    private val initialTab = tabs.snapshot.selected.takeIf { tabs.snapshot.revision == 0L }
     private val pages = mutableMapOf<String, Page>()
     private val popups = mutableListOf<Page>()
     private var attached: Page? = null
@@ -168,6 +171,7 @@ class ManualTabView private constructor(
     private val findSlot = FrameLayout(activity)
     private var findBar: FindBar? = null
     private var newTabHooks = NewTabHooks()
+    private var navigationRules: BrowserNavigationRules? = null
     private val homePage = lazy {
         NewTabPage(activity, privateMode, history, ::openOmnibox, ::openHomeLink).apply {
             setHooks(newTabHooks)
@@ -256,11 +260,16 @@ class ManualTabView private constructor(
         if (!closed) memories?.keptSink = sink
     }
 
-    /** Presents the outcome of a native navigation rule that already denied this load. */
-    fun showRuleBlockedPage(address: String) {
+    /** Adds host denials to the existing navigation policy; it cannot grant or relax a rule. */
+    fun setNavigationRules(rules: BrowserNavigationRules?) {
+        if (!closed) navigationRules = rules
+    }
+
+    /** Presents an already-denied native navigation together with its technical rule reason. */
+    fun showRuleBlockedPage(address: String, reason: String = resources.getString(R.string.browser_rule_detail)) {
         val page = attached?.takeUnless { closed } ?: return
         val target = webAddress(address)?.toASCIIString() ?: return
-        page.showFailure(BrowserFailure(BrowserError.RULE, target), retainsPage = true)
+        page.showFailure(BrowserFailure(BrowserError.RULE, target, reason = reason), retainsPage = true)
     }
 
     fun openOmnibox() = showOmnibox(forAsk = false)
@@ -375,8 +384,7 @@ class ManualTabView private constructor(
         renderWideTabs(state)
         val selected = state.tabs.first { it.id == state.selected }
         showPage(pages.getOrPut(selected.id) {
-            val initialLocation = if (selected.id == initialTab) webAddress(startPage)?.toASCIIString() else null
-            Page(selected.id, selected.address ?: initialLocation)
+            Page(selected.id, manualTabStartAddress(selected, startPage))
         })
     }
 
@@ -472,7 +480,7 @@ class ManualTabView private constructor(
         if (closed || tabs.snapshot.tabs.size + popups.size >= MAX_TABS) return
         popups.firstOrNull()?.let(::dismissPopup)
         val current = tabs.snapshot.selected
-        update { tabs.open() }
+        update { tabs.open(nativeHome = true) }
         if (current == tabs.snapshot.selected) return
         setTrayVisible(false)
         if (address == null) openOmnibox() else navigate(address)
@@ -648,7 +656,7 @@ class ManualTabView private constructor(
                 }
             }
             if (browser != null || page.failure?.isRetryable() == true) {
-                menu.add(if (page.isLoading) R.string.browser_stop else R.string.reload_page)
+                menu.add(if (page.isLoading) R.string.browser_stop_loading else R.string.reload_page)
                     .setOnMenuItemClickListener { if (attached === page) reloadOrStop(); true }
             }
             if (browser != null) {
@@ -850,6 +858,7 @@ class ManualTabView private constructor(
     override fun close() {
         if (closed) return
         closed = true
+        navigationRules = null
         preferenceObserver?.close()
         preferenceObserver = null
         privateBackRegistration?.close()
@@ -986,14 +995,19 @@ class ManualTabView private constructor(
             if (back && failureRetainsPage) {
                 failure = null
                 failureRetainsPage = false
-                if (attached === this) renderPage(this)
+                if (!navigation.hasWebPage) showHome()
+                else if (attached === this) renderPage(this)
                 return true
             }
             if (!navigation.canMove(back)) return false
             when {
                 navigation.atNativeHome -> {
+                    val first = navigation.firstForwardEntryFromHome()
                     navigation.atNativeHome = false
-                    remember(location)
+                    if (first != null && first.index != navigation.currentIndex) {
+                        pendingAddress = first.address
+                        gecko?.jump(first.index)
+                    } else remember(location)
                     if (attached === this) renderPage(this)
                 }
                 back && !navigation.canGoBack -> showHome()
@@ -1039,7 +1053,7 @@ class ManualTabView private constructor(
             }
             failure = null
             failureRetainsPage = false
-            remember(null)
+            remember(NATIVE_NEW_TAB_ADDRESS)
             if (attached === this) renderPage(this)
         }
 
@@ -1130,8 +1144,17 @@ class ManualTabView private constructor(
             if (attached === this) updateToolbar()
         }
 
-        override fun onLoadRequest(request: GeckoSession.NavigationDelegate.LoadRequest) =
-            features.links.decide(request)
+        override fun onLoadRequest(request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
+            val target = geckoWebAddress(request.uri)?.toASCIIString()
+            val denial = target?.let {
+                navigationDenial(navigationRules, it, resources.getString(R.string.browser_rule_unavailable))
+            }
+            if (denial != null) {
+                showFailure(BrowserFailure(BrowserError.RULE, target, reason = denial), retainsPage = true)
+                return GeckoResult.fromValue(AllowOrDeny.DENY)
+            }
+            return features.links.decide(request)
+        }
 
         override fun onExternalResponse(response: org.mozilla.geckoview.WebResponse): Boolean {
             features.download(response)

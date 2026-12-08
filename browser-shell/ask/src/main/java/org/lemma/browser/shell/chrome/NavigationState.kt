@@ -30,6 +30,8 @@ internal class NavigationState {
         }
     }
 
+    fun firstForwardEntryFromHome(): Entry? = entries.firstOrNull().takeIf { atNativeHome }
+
     fun resetWebHistory() {
         entries = emptyList()
         currentIndex = -1

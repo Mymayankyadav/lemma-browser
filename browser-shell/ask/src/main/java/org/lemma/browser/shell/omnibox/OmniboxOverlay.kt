@@ -284,7 +284,6 @@ internal class OmniboxOverlay(
         onQueryChanged(query.text.takeIf { !privateMode && query.scope in setOf(SuggestionScope.ALL, SuggestionScope.ASK) }.orEmpty())
         sections = emptyList()
         rows.removeAllViews()
-        if (!privateMode) askActions?.let { rows.addView(it) }
         results.resetPosition()
         val lookup = if (untouched) query.copy(text = "") else query
         val policy = SuggestionPolicy(privateMode, activity.omniboxOnline(), preferences.searchSuggestionsEnabled)
@@ -339,11 +338,14 @@ internal class OmniboxOverlay(
             } else section.rows.map(::suggestionRow)
             val bottom = position == AddressBarPosition.BOTTOM
             (if (bottom) children.asReversed() else children).forEach { content.addView(it) }
-            val hasAsk = askActions?.parent === rows
-            val insertion = if (bottom) { if (hasAsk) 1 else 0 } else rows.childCount - if (hasAsk) 1 else 0
-            rows.addView(content, insertion)
+            rows.addView(content, if (bottom) 0 else rows.childCount)
         }
         sections = updated
+        // Ask is the final group. Publishing it early would let a later provider move an
+        // already-visible button, particularly with the field at the top of the screen.
+        if (!privateMode && engine.isComplete && askActions?.parent !== rows) {
+            askActions?.let { rows.addView(it, if (position == AddressBarPosition.BOTTOM) 0 else rows.childCount) }
+        }
     }
 
     private fun suggestionRow(row: Suggestion) = object : LinearLayout(activity) {

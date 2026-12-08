@@ -39,7 +39,8 @@
     <string name="browser_connection_checking">Checking connection</string>
     <string name="browser_site_file">Local file</string>
     <string name="browser_site_private">Private tab</string>
-    <string name="browser_stop">Stop loading</string>
+    <string name="browser_stop_loading">Stop loading</string>
+    <string name="browser_rule_unavailable">The navigation rule could not be evaluated.</string>
     <string name="browser_slow">Still loading · Stop</string>
     <string name="browser_show_toolbar">Show browser toolbar</string>
     <string name="browser_back_to_workspace">Back to workspace</string>

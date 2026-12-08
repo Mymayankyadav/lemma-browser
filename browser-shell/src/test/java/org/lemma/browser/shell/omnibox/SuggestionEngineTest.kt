@@ -162,6 +162,35 @@ class SuggestionEngineTest {
         assertEquals(SuggestionAction.SwitchTab("private", "https://orchids-private.invalid"), private.single().action)
     }
 
+    @Test fun groupedVerificationCodesNeverReachTheWebProvider() {
+        val web = TestProvider(SuggestionScope.WEB)
+        for (query in listOf("verification code 12 34 56", "pin 1-2-3-4", "code १२ ३४ ५६",
+            "code 12\u00a034\u00a056", "card 12 34 56 78 90 12 3")) {
+            assertFalse(maySendWebSuggestion(query))
+            engine.query(omniboxQuery(query), personal, listOf(web)) { }
+            scheduler.advance(500)
+        }
+        assertTrue(web.calls.isEmpty())
+    }
+
+    @Test fun finalActionsWaitForAllProvidersEvenWhenTheFinalResponseIsEmpty() {
+        val history = TestProvider(SuggestionScope.HISTORY)
+        val later = TestProvider(SuggestionScope.MONEY)
+        val published = mutableListOf<Pair<List<SuggestionSection>, Boolean>>()
+        engine.query(omniboxQuery("orchid facts"), personal, listOf(history, later)) {
+            published.add(it to engine.isComplete)
+        }
+        assertFalse(engine.isComplete)
+        history.answer(Suggestion("history", "Orchid facts", SuggestionAction.Navigate("https://orchids.invalid/")))
+        assertFalse(engine.isComplete)
+        assertTrue(published.last().first.isNotEmpty())
+        assertFalse(published.last().second)
+        later.answer()
+        assertTrue(engine.isComplete)
+        assertTrue(published.last().second)
+        assertEquals(published[published.lastIndex - 1].first, published.last().first)
+    }
+
     @Test fun clipboardSuggestionsAreRelatedAndCredentialFree() {
         val text = ClipboardSuggestions(OmniboxClipboard.Text("orchid notes"), "Link", "Text", "Image")
         assertEquals(SuggestionAction.Search("orchid notes"), runImmediate { text.suggest("orch", 2) }.single().action)

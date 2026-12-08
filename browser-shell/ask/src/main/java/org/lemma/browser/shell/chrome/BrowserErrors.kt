@@ -28,7 +28,6 @@ internal enum class BrowserError(
         fun fromGecko(error: WebRequestError, offline: Boolean): BrowserError = when {
             error.category == WebRequestError.ERROR_CATEGORY_SAFEBROWSING -> SAFE_BROWSING
             error.category == WebRequestError.ERROR_CATEGORY_SECURITY -> CERTIFICATE
-            error.code == WebRequestError.ERROR_PORT_BLOCKED -> RULE
             error.code == WebRequestError.ERROR_OFFLINE || offline -> OFFLINE
             error.code == WebRequestError.ERROR_UNKNOWN_HOST || error.code == WebRequestError.ERROR_UNKNOWN_PROXY_HOST -> DNS
             else -> NETWORK
@@ -40,6 +39,7 @@ internal data class BrowserFailure(
     val type: BrowserError,
     val address: String?,
     val code: Int? = null,
+    val reason: String? = null,
 )
 
 internal fun browserErrorPage(activity: Activity, failure: BrowserFailure, primaryAction: () -> Unit): View =
@@ -75,7 +75,8 @@ internal fun browserErrorPage(activity: Activity, failure: BrowserFailure, prima
             val details = TextView(activity).apply {
                 id = R.id.browser_error_reason
                 val host = failure.address?.let(::browserDisplayAddress)?.first
-                text = listOfNotNull(host, failure.code?.let { activity.getString(R.string.browser_gecko_error, it) })
+                text = listOfNotNull(host, failure.reason,
+                    failure.code?.let { activity.getString(R.string.browser_gecko_error, it) })
                     .ifEmpty { listOf(activity.getString(R.string.browser_rule_detail)) }
                     .joinToString("\n")
                 setTextColor(colors.secondary)

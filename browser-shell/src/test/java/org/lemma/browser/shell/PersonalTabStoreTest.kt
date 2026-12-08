@@ -65,6 +65,21 @@ class PersonalTabStoreTest {
         assertEquals(committed, store.load())
     }
 
+    @Test fun oldStartPageRowsAndNewNativeHomesRestoreDistinctly() {
+        val file = File(folder.root, "tabs")
+        file.writeText("lemma-tabs-v1\t3\t$ONE\t1\n$ONE\t\n")
+        val store = PersonalTabStore(file, START)
+        val restored = store.load()!!
+        assertEquals(START, manualTabStartAddress(restored.tabs.single(), START))
+
+        val tray = ManualTabs(restored, retainLastTab = true, save = store::save, newId = { TWO })
+        tray.open(nativeHome = true)
+        val reopened = PersonalTabStore(file, START).load()!!
+        assertEquals(listOf(START, null), reopened.tabs.map { manualTabStartAddress(it, START) })
+        assertEquals(NATIVE_NEW_TAB_ADDRESS, reopened.tabs.last().address)
+        assertEquals(TWO, reopened.selected)
+    }
+
     private companion object {
         const val START = "http://127.0.0.1:8765/"
         const val BOOK = START + "book.html"

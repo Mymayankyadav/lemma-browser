@@ -3,7 +3,6 @@ package org.lemma.browser.shell.omnibox
 
 import org.lemma.browser.shell.ask.AddressBarInput
 import org.lemma.browser.shell.ask.addressBarInput
-import org.lemma.browser.shell.ask.addressBarSubmission
 import org.lemma.browser.shell.webAddress
 
 enum class SuggestionScope { ALL, CLIPBOARD, TABS, BOOKMARKS, HISTORY, LEMMA, MONEY, WEB, ANSWERS, ASK, COMMANDS }
@@ -109,7 +108,9 @@ internal fun submitOmnibox(
     groups: List<SuggestionSection> = emptyList(),
     allowPrefixedAsk: Boolean = false,
 ): OmniboxSubmission {
-    val input = addressBarSubmission(query.text)
+    // The legacy Ask submission deliberately rejects URL-leading phrases. The omnibox searches
+    // phrases, while retaining the same credential/scheme checks and single-host navigation.
+    val input = addressBarInput(query.text, navigateSingleLabel = query.text.none(Char::isWhitespace))
     if (input == AddressBarInput.Invalid) return OmniboxSubmission.Invalid
     if (query.scope == SuggestionScope.ASK) {
         val question = if (allowPrefixedAsk && query.scopedByPrefix) addressBarInput(query.text) as? AddressBarInput.Ask else null
@@ -117,6 +118,11 @@ internal fun submitOmnibox(
     }
     if (query.scope == SuggestionScope.COMMANDS) return OmniboxSubmission.Ignore
     if (completion != null) return OmniboxSubmission.Open(SuggestionAction.Navigate(completion.address))
+    // An address explicitly submitted in All loads in this tab. Matching open tabs remain
+    // selectable rows (and Enter targets them when the owner explicitly scopes to Tabs).
+    if (query.scope == SuggestionScope.ALL && input is AddressBarInput.Web) {
+        return OmniboxSubmission.Open(SuggestionAction.Navigate(input.address))
+    }
     if (input != AddressBarInput.Empty || query.scope != SuggestionScope.ALL) {
         groups.asSequence().flatMap { it.rows.asSequence() }.map(Suggestion::action).firstOrNull {
             it is SuggestionAction.Navigate || it is SuggestionAction.SwitchTab || (it is SuggestionAction.Search && input !is AddressBarInput.Web)
@@ -131,9 +137,8 @@ internal fun submitOmnibox(
     }
 }
 
-private val pinOrOtp = Regex("\\p{Nd}{4,}")
-private val cardNumber = Regex("(?:\\p{Nd}[\\s.\\-]?){13,}")
+private val pinOrOtp = Regex("\\p{Nd}(?:[\\s\\p{Z}.\\-]*\\p{Nd}){3,}")
 
 internal fun maySendWebSuggestion(query: String): Boolean =
     query.length in 2..200 && '@' !in query && '/' !in query && ':' !in query &&
-        !pinOrOtp.containsMatchIn(query) && !cardNumber.containsMatchIn(query) && addressBarInput(query) is AddressBarInput.Ask
+        !pinOrOtp.containsMatchIn(query) && addressBarInput(query) is AddressBarInput.Ask

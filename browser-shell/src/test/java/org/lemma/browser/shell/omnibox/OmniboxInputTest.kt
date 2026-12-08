@@ -79,6 +79,29 @@ class OmniboxInputTest {
         }
     }
 
+    @Test fun explicitAddressesLoadHereWhileTabsScopeCanSwitchToAnExistingTab() {
+        val address = "https://orchids.invalid/"
+        for (id in listOf("current-tab", "another-tab")) {
+            val switch = SuggestionAction.SwitchTab(id, address)
+            val groups = listOf(SuggestionSection(SuggestionGroup.TABS,
+                listOf(Suggestion(id, "Orchids", switch))))
+            assertEquals(OmniboxSubmission.Open(SuggestionAction.Navigate(address)),
+                submitOmnibox(omniboxQuery(address), groups = groups))
+            assertEquals(OmniboxSubmission.Open(switch),
+                submitOmnibox(omniboxQuery("@tabs $address"), groups = groups))
+        }
+    }
+
+    @Test fun hostnameAndUrlLeadingPhrasesSearchWithoutChangingLegacyAskRouting() {
+        for (phrase in listOf("example.org documentation", "https://example.org documentation",
+            "example.org/Team Notes", "https://example.org/Team Notes")) {
+            assertEquals(OmniboxSubmission.Open(SuggestionAction.Search(phrase)),
+                submitOmnibox(omniboxQuery(phrase)))
+        }
+        assertEquals(OmniboxSubmission.Invalid,
+            submitOmnibox(omniboxQuery("https://fixture:password@example.org documentation")))
+    }
+
     @Test fun askIsExplicitAndUnregisteredHostScopesAreNoOps() {
         val phrase = "when do orchids bloom?"
         val ask = SuggestionSection(SuggestionGroup.ASK, listOf(Suggestion("ask", "Ask", SuggestionAction.Ask(phrase))))

@@ -272,13 +272,6 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private void awaitCatalogueTitle(MainActivity activity) {
-        // B28's New tab opens native home. These older page fixtures explicitly need the catalogue.
-        AtomicBoolean nativeHome = new AtomicBoolean();
-        getInstrumentation().runOnMainSync(() -> {
-            View search = activity.findViewById(org.lemma.browser.shell.R.id.new_tab_search);
-            nativeHome.set(search != null && search.isShown());
-        });
-        if (nativeHome.get()) enterAddress(activity, CATALOGUE);
         AtomicReference<String> title = new AtomicReference<>();
         long deadline = SystemClock.elapsedRealtime() + 180000;
         do {
@@ -731,7 +724,6 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             clickTabControl("Close find");
 
             clickTabControl("New tab");
-            awaitCatalogueTitle(activity);
             enterAddress(activity, tools);
             awaitManualTitle(activity, "Mobile fixture load 1");
         });
@@ -846,6 +838,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         String first = tabId(original.get(1));
 
         clickTabControl("New tab");
+        enterAddress(activity, CATALOGUE);
         awaitCatalogueTitle(activity);
         List<String> samePage = Files.readAllLines(snapshot.toPath(), StandardCharsets.UTF_8);
         assertEquals(3, samePage.size());

@@ -5,6 +5,14 @@ import java.util.UUID
 
 internal const val MAX_TABS = 24
 
+// A reserved .invalid address gives new native homes a distinct v1-store representation.
+// Existing empty addresses keep their original meaning: restore the host's start page.
+internal const val NATIVE_NEW_TAB_ADDRESS = "https://new-tab.lemma.invalid/"
+
+internal fun manualTabStartAddress(tab: ManualTab, startPage: String): String? =
+    if (tab.address == NATIVE_NEW_TAB_ADDRESS) null
+    else (tab.address ?: startPage).takeUnless { it == "about:blank" }
+
 internal data class ManualTab(val id: String, val address: String? = null)
 
 internal data class TabSnapshot(val revision: Long, val tabs: List<ManualTab>, val selected: String?)
@@ -22,9 +30,9 @@ internal class ManualTabs(
         if (snapshot.revision == 0L) commit(snapshot.tabs, snapshot.selected)
     }
 
-    fun open() {
+    fun open(nativeHome: Boolean = false) {
         if (snapshot.tabs.size >= MAX_TABS) return
-        val tab = ManualTab(newId())
+        val tab = ManualTab(newId(), NATIVE_NEW_TAB_ADDRESS.takeIf { nativeHome })
         val ordered = snapshot.tabs.toMutableList()
         val index = ordered.indexOfFirst { it.id == snapshot.selected }
         ordered.add(index + 1, tab)

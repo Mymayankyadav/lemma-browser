@@ -54,6 +54,19 @@ class ChromeNavigationTest {
         assertEquals("first", tabs.snapshot.selected)
     }
 
+    @Test fun forwardFromHomeUsesTheFirstEntryEvenAfterJumpingFromTheEnd() {
+        val state = NavigationState().apply {
+            hasNativeHome = true
+            hasWebPage = true
+            entries = listOf(entry(0), entry(1), entry(2))
+            currentIndex = 2
+            atNativeHome = true
+        }
+        assertEquals(entry(0), state.firstForwardEntryFromHome())
+        state.atNativeHome = false
+        assertNull(state.firstForwardEntryFromHome())
+    }
+
     @Test fun scrollNeedsSustainedMotionAndRevealsChromeAtTheTop() {
         val scroll = ChromeScroll(threshold = 16)
         assertNull(scroll.update(8))

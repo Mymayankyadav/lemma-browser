@@ -26,6 +26,8 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
 import android.widget.ImageButton
+import android.widget.HorizontalScrollView
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.lemma.browser.shell.R
@@ -178,6 +180,11 @@ internal class BrowserToolbar(
         id = R.id.browser_action_row
         gravity = Gravity.CENTER
     }
+    private val actionScroll = HorizontalScrollView(context).apply {
+        isFillViewport = true
+        isHorizontalScrollBarEnabled = false
+        addView(actionRow, FrameLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT))
+    }
     private val wideRow = ToolbarGestureRow(context, upwards = actions.openTray).apply {
         gravity = Gravity.CENTER_VERTICAL
     }
@@ -226,7 +233,7 @@ internal class BrowserToolbar(
                     bottomMargin = pill.dp(2)
                 })
                 if (position == AddressBarPosition.TOP) addressRow.addView(progress, progressParams())
-                bottom.addView(actionRow, LinearLayout.LayoutParams(MATCH_PARENT, actionRow.dp(56)))
+                bottom.addView(actionScroll, LinearLayout.LayoutParams(MATCH_PARENT, actionRow.dp(56)))
             }
             updateCollapse(collapsed, animate = false)
         }
@@ -279,7 +286,7 @@ internal class BrowserToolbar(
         }
         reload.update(
             if (state.loading) Glyph.CLOSE else Glyph.RELOAD,
-            if (state.loading) R.string.browser_stop else R.string.reload_page,
+            if (state.loading) R.string.browser_stop_loading else R.string.reload_page,
             state.canReload || state.loading,
         )
         progress.visibility = if (state.loading) View.VISIBLE else View.INVISIBLE
@@ -399,7 +406,7 @@ private class ToolbarGestureRow(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         if (phoneActions && childCount > 0) {
-            val cell = (MeasureSpec.getSize(widthMeasureSpec) / childCount).coerceAtMost(dp(64))
+            val cell = (MeasureSpec.getSize(widthMeasureSpec) / childCount).coerceIn(dp(48), dp(64))
             for (index in 0 until childCount) getChildAt(index).layoutParams.width = cell
         }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)

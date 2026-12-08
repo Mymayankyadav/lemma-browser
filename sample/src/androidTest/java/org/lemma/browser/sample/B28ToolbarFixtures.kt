@@ -12,6 +12,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.EditText
 import android.widget.TextView
 import androidx.room.Room
@@ -20,6 +21,7 @@ import junit.framework.Assert.assertFalse
 import junit.framework.Assert.assertNotNull
 import junit.framework.Assert.assertTrue
 import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.chrome.BrowserNavigationRules
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.history.HistoryDatabase
 import org.lemma.browser.shell.history.HistoryEntry
@@ -32,6 +34,10 @@ import org.lemma.browser.shell.newtab.NewTabShortcutMode
 import org.lemma.browser.shell.omnibox.AddressBarPosition
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.omnibox.ToolbarShortcut
+import org.lemma.browser.shell.omnibox.Suggestion
+import org.lemma.browser.shell.omnibox.SuggestionAction
+import org.lemma.browser.shell.omnibox.SuggestionProvider
+import org.lemma.browser.shell.omnibox.SuggestionScope
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebRequestError
 import java.io.File
@@ -43,6 +49,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 
 /** Exercises the shipped shell, real native widgets and Gecko on synthetic fixture pages. */
 object B28ToolbarFixtures {
@@ -84,8 +93,33 @@ object B28ToolbarFixtures {
                     assertEquals(CATALOGUE, shell(activity).selectedPersonalTab()?.address)
                 }
             }
+            var pending: Continuation<List<Suggestion>>? = null
+            val delayed = object : SuggestionProvider {
+                override val id = "b28-delayed-row"
+                override val scope = SuggestionScope.LEMMA
+                override suspend fun suggest(query: String, limit: Int): List<Suggestion> =
+                    suspendCoroutine { pending = it }
+            }
+            instrumentation.onMain {
+                preferences.addressBarPosition = AddressBarPosition.TOP
+                shell(activity).setSuggestionProviders(listOf(delayed))
+                shell(activity).openOmnibox()
+                activity.findViewById<EditText>(R.id.browser_address).setText("B28 stable result phrase")
+                assertNotNull(pending)
+                assertFalse("Ask must not appear ahead of a pending earlier group",
+                    activity.findViewById<View>(R.id.ask_actions)?.isShown == true)
+                pending?.resume(listOf(Suggestion("late", "B28 delayed result",
+                    SuggestionAction.Navigate("https://b28-stability.example.invalid/"))))
+            }
+            await(instrumentation, "Ask did not appear after the preceding groups completed") {
+                activity.findViewById<View>(R.id.ask_actions)?.isShown == true
+            }
         } finally {
-            instrumentation.onMain { preferences.addressBarPosition = previous }
+            instrumentation.onMain {
+                shell(activity).handleBack()
+                shell(activity).setSuggestionProviders(emptyList())
+                preferences.addressBarPosition = previous
+            }
         }
     }
 
@@ -163,6 +197,26 @@ object B28ToolbarFixtures {
         assertTrue("The Back history menu is not accessible", accessibleText(instrumentation, "Back history"))
         assertTrue("The history entry title is missing", accessibleText(instrumentation, "Lemma browser fixture"))
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+
+        instrumentation.onMain { openNewTab(activity) }
+        navigate(activity, instrumentation, CATALOGUE)
+        await(instrumentation, "The first native-home history entry did not load") {
+            shell(activity).selectedPersonalTab()?.address == CATALOGUE
+        }
+        navigate(activity, instrumentation, book)
+        await(instrumentation, "The second native-home history entry did not load") {
+            shell(activity).selectedPersonalTab()?.address == book
+        }
+        instrumentation.onMain { activity.findViewById<View>(R.id.browser_back).performLongClick() }
+        instrumentation.waitForIdleSync()
+        clickAccessibleText(instrumentation, "New tab")
+        await(instrumentation, "The history jump did not show native home") {
+            activity.findViewById<View>(R.id.new_tab_search)?.isShown == true
+        }
+        instrumentation.onMain { activity.findViewById<View>(R.id.browser_forward).performClick() }
+        await(instrumentation, "Forward from native home skipped the first history entry") {
+            shell(activity).selectedPersonalTab()?.address == CATALOGUE
+        }
     }
 
     @JvmStatic fun gestures(activity: MainActivity, instrumentation: Instrumentation) {
@@ -212,6 +266,31 @@ object B28ToolbarFixtures {
             navigate(activity, instrumentation, tls.origin.resolve("/b28-untrusted").toASCIIString())
             assertError(activity, instrumentation, R.string.browser_error_certificate, R.string.browser_site_info)
         }
+        navigate(activity, instrumentation, CATALOGUE)
+        await(instrumentation, "The page before rule denial did not load") {
+            shell(activity).selectedPersonalTab()?.address == CATALOGUE
+        }
+        HttpFixture().use { server ->
+            val blocked = server.address("/blocked-by-rule")
+            val reason = "site-rule fixture-block: navigation denied"
+            instrumentation.onMain {
+                shell(activity).setNavigationRules(BrowserNavigationRules { address ->
+                    reason.takeIf { address == blocked }
+                })
+            }
+            try {
+                navigate(activity, instrumentation, blocked)
+                assertError(activity, instrumentation, R.string.browser_error_rule, R.string.browser_back, reason)
+                assertEquals("Denied navigation reached the server", 0, server.requests.get())
+                instrumentation.onMain { activity.findViewById<View>(R.id.browser_error_action).performClick() }
+                await(instrumentation, "Go back did not restore the retained page") {
+                    activity.findViewById<View>(R.id.browser_error_page)?.isShown != true &&
+                        shell(activity).selectedPersonalTab()?.address == CATALOGUE
+                }
+            } finally {
+                instrumentation.onMain { shell(activity).setNavigationRules(null) }
+            }
+        }
     }
 
     @JvmStatic fun slowPage(activity: MainActivity, instrumentation: Instrumentation) {
@@ -243,7 +322,9 @@ object B28ToolbarFixtures {
                 activity.resources.updateConfiguration(config, activity.resources.displayMetrics)
                 BrowserChromePreferences(activity).toolbarShortcut = ToolbarShortcut.FORWARD
                 enlarged = ManualTabView.personal(activity, "about:blank")
-                activity.setContentView(enlarged)
+                // A split-screen-width viewport must retain 48dp actions at 200% text scale.
+                activity.setContentView(enlarged, ViewGroup.LayoutParams(
+                    (230 * activity.resources.displayMetrics.density).toInt(), ViewGroup.LayoutParams.MATCH_PARENT))
             }
             instrumentation.waitForIdleSync()
             instrumentation.onMain {
@@ -267,7 +348,8 @@ object B28ToolbarFixtures {
         }
     }
 
-    private fun assertError(activity: MainActivity, instrumentation: Instrumentation, title: Int, action: Int) {
+    private fun assertError(activity: MainActivity, instrumentation: Instrumentation, title: Int, action: Int,
+        technicalReason: String = "Gecko error") {
         await(instrumentation, "The expected Lemma error page did not appear") {
             activity.findViewById<TextView>(R.id.browser_error_title)?.text?.toString() == activity.getString(title)
         }
@@ -281,7 +363,7 @@ object B28ToolbarFixtures {
             details.performClick()
             val reason = activity.findViewById<TextView>(R.id.browser_error_reason)
             assertTrue(reason.isShown)
-            assertTrue("Technical details must name the engine failure", reason.text.toString().contains("Gecko error"))
+            assertTrue("Technical details must name the failure", reason.text.toString().contains(technicalReason))
         }
     }
 
@@ -329,6 +411,17 @@ object B28ToolbarFixtures {
         matches.forEach { it.recycle() }
         root.recycle()
         return found
+    }
+
+    private fun clickAccessibleText(instrumentation: Instrumentation, text: String) {
+        val root = checkNotNull(instrumentation.uiAutomation.rootInActiveWindow)
+        val matches = root.findAccessibilityNodeInfosByText(text)
+        val target = matches.firstOrNull { it.isVisibleToUser && it.text?.toString() == text }
+        assertNotNull("Missing accessible action: $text", target)
+        assertTrue(target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
+        matches.forEach { it.recycle() }
+        root.recycle()
+        instrumentation.waitForIdleSync()
     }
 
     private fun <T> Instrumentation.onMain(block: () -> T): T {

@@ -87,6 +87,9 @@ internal class SuggestionEngine(
 
     private var active: Request? = null
 
+    /** Terminal UI actions must wait until every preceding section has settled. */
+    val isComplete: Boolean get() = active?.nextGroup == SuggestionGroup.entries.size
+
     fun query(query: OmniboxQuery, policy: SuggestionPolicy, providers: List<SuggestionProvider>, publish: (List<SuggestionSection>) -> Unit) {
         cancel()
         val slots = if (addressBarInput(query.text) == AddressBarInput.Invalid) emptyMap() else providers
@@ -138,6 +141,7 @@ internal class SuggestionEngine(
     private fun flush(request: Request) {
         if (active !== request) return
         val previousCount = request.sections.size
+        val wasComplete = request.nextGroup == SuggestionGroup.entries.size
         while (request.nextGroup < SuggestionGroup.entries.size) {
             val group = SuggestionGroup.entries[request.nextGroup]
             val slots = request.slots[group].orEmpty()
@@ -152,7 +156,9 @@ internal class SuggestionEngine(
             if (rows.isNotEmpty() || offline) request.sections.add(SuggestionSection(group, rows, offline))
             request.nextGroup++
         }
-        if (request.sections.size != previousCount) request.publish(request.sections.toList())
+        if (request.sections.size != previousCount || (!wasComplete && isComplete)) {
+            request.publish(request.sections.toList())
+        }
     }
 
     private fun rank(row: Suggestion, query: String, group: SuggestionGroup, now: Long): Double {
