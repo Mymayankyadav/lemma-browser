@@ -63,7 +63,15 @@ object B30MenuFixture {
             run.noRows("Open in mini browser", "Ask about this link")
             run.click("Copy link text", ShellR.id.browser_menu_sheet)
             run.expectClipboard(LINK_TEXT)
-            run.openContext("link", ContextElement.TYPE_NONE, navigate = false)
+            run.openContext("loading-link", ContextElement.TYPE_NONE)
+            check(run.assets.slowServing) { "The context-menu regression must run before page load completes" }
+            run.click("Copy link text", ShellR.id.browser_menu_sheet)
+            run.expectClipboard(LINK_TEXT)
+            val nested = run.openContext("rich-link", ContextElement.TYPE_NONE)
+            check(nested.textContent == "<b>Read</b>")
+            run.click("Copy link text", ShellR.id.browser_menu_sheet)
+            run.expectClipboard(LINK_TEXT)
+            run.openContext("link", ContextElement.TYPE_NONE)
             val first = instrumentation.onUi { checkNotNull(run.tray.selectedPersonalTab()) }
             run.click("Open in new tab", ShellR.id.browser_menu_sheet)
             run.node("2 tabs")
@@ -87,6 +95,16 @@ object B30MenuFixture {
             run.node("Google Lens", ShellR.id.browser_menu_sheet)
             run.rowsInOrder("Google Lens", "Bing", "TinEye", "Yandex")
             run.backFromSheet()
+
+            for (format in listOf("svg-image", "avif-image")) {
+                run.openContext(format, ContextElement.TYPE_IMAGE)
+                run.click("Download image", ShellR.id.browser_menu_sheet)
+                run.node("Download file?")
+                run.click("Cancel")
+                run.openContext(format, ContextElement.TYPE_IMAGE, navigate = false)
+                run.click("Copy image", ShellR.id.browser_menu_sheet)
+                run.expectClipboardImage()
+            }
 
             run.load("auth-seed")
             run.openContext("auth-image", ContextElement.TYPE_IMAGE)
@@ -114,14 +132,23 @@ object B30MenuFixture {
             run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
             run.click("Loop", ShellR.id.browser_menu_sheet)
             run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
-            check(run.node("Loop", ShellR.id.browser_menu_sheet).isChecked)
+            check(run.expose("Loop", ShellR.id.browser_menu_sheet).isChecked)
             run.click("Show controls", ShellR.id.browser_menu_sheet)
             run.node("Play")
+            run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
+            check(run.expose("Show controls", ShellR.id.browser_menu_sheet).isChecked)
+            run.click("Show controls", ShellR.id.browser_menu_sheet)
+            check(!run.hasNode("Hide controls"))
+            run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
+            check(!run.expose("Show controls", ShellR.id.browser_menu_sheet).isChecked)
+            run.click("Show controls", ShellR.id.browser_menu_sheet)
             run.click("Play")
             run.node("Pause")
             run.click("Pause")
             run.node("Play")
             run.click("Hide controls")
+            run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
+            run.checkPictureInPicture()
 
             run.attachMediaObserver()
             for (target in listOf("stream", "protected")) {
@@ -145,13 +172,7 @@ object B30MenuFixture {
 
             // The real canvas video must enter Gecko fullscreen before Android PiP can shrink the activity.
             run.openContext("stream", ContextElement.TYPE_VIDEO)
-            run.click("Picture-in-picture", ShellR.id.browser_menu_sheet)
-            await("element-bound picture-in-picture") { instrumentation.onUi { activity.isInPictureInPictureMode }.takeIf { it } }
-            instrumentation.onUi { activity.startActivity(android.content.Intent(activity, MainActivity::class.java)
-                .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) }
-            await("returning from picture-in-picture") { instrumentation.onUi { !activity.isInPictureInPictureMode }.takeIf { it } }
-            run.node("Exit full screen")
-            run.click("Exit full screen")
+            run.checkPictureInPicture()
         }
 
     @JvmStatic
@@ -546,15 +567,36 @@ object B30MenuFixture {
 
         fun expose(label: String, panel: Int): AccessibilityNodeInfo {
             val view = nativePanel(panel)
-            instrumentation.onUi {
-                val control = view.actions().first { it.spokenLabel() == label }
-                control.requestRectangleOnScreen(Rect(0, 0, control.width, control.height), true)
+            return await("the exposed Android accessibility node for $label") {
+                instrumentation.onUi {
+                    val control = view.actions().first { it.spokenLabel() == label }
+                    // The expand gesture can still be settling. Keep the actual target on screen while
+                    // waiting for Android's accessibility tree to receive the new scroll bounds.
+                    control.requestRectangleOnScreen(Rect(0, 0, control.width, control.height), true)
+                }
+                findNode(label, panel)
             }
-            return node(label, panel)
         }
 
-        private fun nativePanel(id: Int): View = await("the native panel ${activity.resources.getResourceName(id)}") {
-            instrumentation.onUi { findNativePanel(id) }
+        private fun nativePanel(id: Int): View = try {
+            await("the native panel ${activity.resources.getResourceName(id)}") {
+                instrumentation.onUi { findNativePanel(id) }
+            }
+        } catch (failure: IllegalStateException) {
+            val state = instrumentation.onUi {
+                fun field(owner: Any, name: String): Any? = runCatching {
+                    owner.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(owner)
+                }.getOrNull()
+                val page = field(tray, "attached")
+                val windows = WindowInspector.getGlobalWindowViews().map { root ->
+                    root.findViewById<View>(id)?.let { "shown=${it.isShown}, size=${it.width}x${it.height}" } ?: "no panel"
+                }
+                "focus=${activity.hasWindowFocus()}, loading=${page?.let { field(it, "loading") }}, " +
+                    "installing=${page?.let { field(it, "menuInstalling") }}, " +
+                    "extension=${page?.let { field(it, "menuExtension") } != null}, " +
+                    "target=${page?.let { field(it, "menuTarget") } != null}, windows=$windows"
+            }
+            throw IllegalStateException("${failure.message}; $state", failure)
         }
 
         fun click(label: String, panel: Int? = null) {
@@ -580,6 +622,16 @@ object B30MenuFixture {
             await("the Android accessibility node for $label") { findNode(label, panel) }
 
         fun hasNode(label: String) = findNode(label, null) != null
+
+        fun checkPictureInPicture() {
+            click("Picture-in-picture", ShellR.id.browser_menu_sheet)
+            await("element-bound picture-in-picture") { instrumentation.onUi { activity.isInPictureInPictureMode }.takeIf { it } }
+            instrumentation.onUi { activity.startActivity(android.content.Intent(activity, MainActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) }
+            await("returning from picture-in-picture") { instrumentation.onUi { !activity.isInPictureInPictureMode }.takeIf { it } }
+            await("returning to the owning activity") { instrumentation.onUi { activity.hasWindowFocus() }.takeIf { it } }
+            if (hasNode("Exit full screen")) click("Exit full screen")
+        }
 
         fun checkPendingBookmark() = instrumentation.onUi {
             val menu = tray.descendants().filterIsInstance<Button>().first { it.text.toString() == "Menu" }
@@ -634,12 +686,15 @@ object B30MenuFixture {
 
     /** Serves the synthetic assets the shared fixture server's fixed route table does not include. */
     private class Assets(instrumentation: Instrumentation) : AutoCloseable {
-        private val resources = listOf("b30-swatch.png" to "image/png", "b30-protected.mp4" to "video/mp4")
+        private val resources = listOf("b30-swatch.png" to "image/png", "b30-protected.mp4" to "video/mp4",
+            "b30-swatch.svg" to "image/svg+xml", "b30-swatch.avif" to "image/avif")
             .associate { (name, type) -> name to (type to instrumentation.context.assets.open(name).use { it.readBytes() }) }
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         @Volatile private var active: Socket? = null
         val served = ConcurrentHashMap.newKeySet<String>()
         val authenticated = ConcurrentHashMap.newKeySet<String>()
+        @Volatile var slowServing = false
+            private set
         val port = listener.localPort
         val swatchUrl = "http://127.0.0.1:$port/b30-swatch.png"
         val protectedUrl = "http://127.0.0.1:$port/b30-protected.mp4"
@@ -685,6 +740,11 @@ object B30MenuFixture {
             val (type, bytes) = when (name) {
                 "b30-auth-seed.html" -> "text/html" to "<!doctype html><title>Fixture context auth-seed</title>Cookie seeded".toByteArray()
                 "b30-auth-swatch.png" -> checkNotNull(resources["b30-swatch.png"])
+                "b30-slow.png" -> {
+                    slowServing = true
+                    try { Thread.sleep(6_000) } finally { slowServing = false }
+                    checkNotNull(resources["b30-swatch.png"])
+                }
                 "b30-auth-download.txt" -> "text/plain" to "Synthetic B30 authenticated download\n".toByteArray()
                 else -> resources[name] ?: return
             }

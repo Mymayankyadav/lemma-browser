@@ -4,7 +4,11 @@ const { NetUtil } = ChromeUtils.importESModule('resource://gre/modules/NetUtil.s
 const { setTimeout, clearTimeout } = ChromeUtils.importESModule('resource://gre/modules/Timer.sys.mjs');
 const EXTENSION = 'owner-menu@lemma.invalid';
 const LIMIT = 32 * 1024 * 1024;
-ChromeUtils.importGlobalProperties(['btoa']);
+const DIRECT_CONTAINERS = new Set(['audio/wave', 'audio/x-wav', 'audio/wav', 'audio/x-pn-wav',
+  'audio/mp4', 'audio/x-m4a', 'video/mp4', 'video/quicktime', 'video/x-m4v', 'audio/mpeg',
+  'audio/ogg', 'video/ogg', 'application/ogg', 'audio/webm', 'video/webm', 'audio/flac', 'audio/x-flac']);
+const STREAM_CONTAINERS = new Set(['application/vnd.apple.mpegurl', 'application/x-mpegurl',
+  'audio/x-mpegurl', 'audio/mpegurl', 'application/dash+xml', 'application/vnd.ms-sstr+xml']);
 
 function web(value) {
   try {
@@ -18,18 +22,21 @@ function stream(value) {
     /\.(?:m3u8?|mpd|m4s|cmfa|cmfv|ts|ism|isml)(?:[?#]|$)/i.test(value);
 }
 
-function describe(node) {
+function describe(node, container = '') {
   const media = ['audio', 'video'].includes(node.localName);
   const source = media || node.localName === 'img' ? node.currentSrc || node.src || '' : '';
-  const link = node.closest?.('a[href],area[href]')?.href || '';
+  const anchor = node.closest?.('a[href],area[href]');
+  const link = anchor?.href || '';
   const encrypted = media && node.isEncrypted;
   // isEncrypted is Gecko's ChromeOnly decoder state, set before HAVE_METADATA (Firefox 145).
   // No inference from the extension, a MIME label, a page flag, or an anonymous network response.
-  const kind = encrypted === true ? 'PROTECTED' : media && (node.srcObject || stream(source)) ? 'STREAM' :
+  const kind = encrypted === true ? 'PROTECTED' : media &&
+    (node.srcObject || node.mozMediaSourceObject || stream(source) || STREAM_CONTAINERS.has(container)) ? 'STREAM' :
     media && node.readyState >= 1 && encrypted === false && web(source) &&
-      Number.isFinite(node.duration) && node.duration > 0 ? 'DIRECT_FILE' : 'UNKNOWN';
+      Number.isFinite(node.duration) && node.duration > 0 && DIRECT_CONTAINERS.has(container) ? 'DIRECT_FILE' : 'UNKNOWN';
   return {
     type: media ? node.localName : node.localName === 'img' ? 'image' : 'link', source, link,
+    linkText: anchor?.textContent?.slice(0, 65_536) || '',
     kind, position: media && Number.isFinite(node.currentTime) ? node.currentTime : null,
     playing: media && !node.paused && !node.ended,
     seekable: media && Number.isFinite(node.duration) && node.duration > 0 && node.seekable.length > 0,
@@ -52,7 +59,10 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     this.cancelResource();
     this.unobserve?.();
     const initial = describe(node);
+    this.elements ??= new WeakMap();
+    if (!this.elements.has(node)) this.elements.set(node, Services.uuid.generateUUID().toString());
     const target = this.target = { node, document, initial, token: Services.uuid.generateUUID().toString(),
+      elementId: this.elements.get(node),
       screenX: Math.round(event.screenX), screenY: Math.round(event.screenY) };
     const state = () => this.state(target);
     Cu.exportFunction((json, callback) => {
@@ -63,23 +73,48 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     }, sandbox, { defineAs: 'lemmaOwnerMenuCommand' });
     const post = () => {
       const data = state();
-      sandbox.lemmaOwnerMenuPost(JSON.stringify({ ...data, targetType: data?.type, type: 'context', token: target.token,
-        screenX: target.screenX, screenY: target.screenY, live: Boolean(data) }));
+      try {
+        sandbox.lemmaOwnerMenuPost(JSON.stringify({ ...data, targetType: data?.type, type: 'context', token: target.token,
+          screenX: target.screenX, screenY: target.screenY, live: Boolean(data) }));
+      } catch { /* The originating document or native view was closed. */ }
     };
     if (['audio', 'video'].includes(initial.type)) {
-      const events = ['timeupdate', 'play', 'pause', 'durationchange', 'loadedmetadata', 'encrypted', 'emptied'];
-      for (const type of events) node.addEventListener(type, post);
-      this.unobserve = () => { for (const type of events) node.removeEventListener(type, post); };
+      const events = ['timeupdate', 'play', 'pause', 'durationchange', 'loadedmetadata', 'encrypted', 'emptied', 'loadstart'];
+      const update = event => {
+        if (event.type === 'emptied' || event.type === 'loadstart') target.invalid = true;
+        if (target.classified) post();
+      };
+      for (const type of events) node.addEventListener(type, update);
+      this.unobserve = () => { for (const type of events) node.removeEventListener(type, update); };
     }
-    post();
+    return this.prove(target).then(post);
   }
 
   state(target = this.target) {
-    if (!target || this.target !== target || this.contentWindow.document !== target.document ||
+    if (!target || target.invalid || this.target !== target || this.contentWindow.document !== target.document ||
         !target.node.isConnected || target.node.ownerDocument !== target.document) return null;
-    const data = describe(target.node);
+    const data = describe(target.node, target.container);
     if (data.source !== target.initial.source || data.link !== target.initial.link || data.type !== target.initial.type) return null;
-    return { ...data, token: target.token, loop: this.loops?.has(target.node) === true };
+    return { ...data, token: target.token, elementId: target.elementId, loop: this.loops?.has(target.node) === true };
+  }
+
+  async prove(target) {
+    target.container = '';
+    target.classified = false;
+    let timer;
+    try {
+      const state = this.state(target);
+      if (!state || !['audio', 'video'].includes(state.type) || state.kind === 'PROTECTED' || state.kind === 'STREAM') return;
+      // The actual decoder type selects Gecko's HLS decoder even for extensionless or misleading URLs.
+      // The large debug dictionary stays in the system actor; only this allowlisted classification leaves it.
+      const info = await Promise.race([
+        target.node.mozRequestDebugInfo(),
+        new Promise(resolve => { timer = setTimeout(() => resolve(null), 900); }),
+      ]);
+      if (this.state(target)) target.container = typeof info?.decoder?.containerType === 'string'
+        ? info.decoder.containerType.toLowerCase() : '';
+    } catch { /* Missing/failed native decoder evidence remains UNKNOWN. */ }
+    finally { clearTimeout(timer); target.classified = true; }
   }
 
   async command(command, reply) {
@@ -98,8 +133,14 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       reply({ ok: false }); return;
     }
     const { node } = this.target;
-    if (command.operation === 'inspect') { reply({ ok: true, state }); return; }
+    if (command.operation === 'inspect') {
+      await this.prove(this.target);
+      const current = this.state();
+      reply({ ok: Boolean(current), state: current });
+      return;
+    }
     if (command.operation === 'resource') { this.fetchResource(command, reply); return; }
+    if (command.operation === 'raster') { this.rasterImage(command, reply); return; }
     if (!['audio', 'video'].includes(state.type)) { reply({ ok: false }); return; }
     switch (command.operation) {
       case 'play': if (node.paused) await node.play(); else node.pause(); break;
@@ -126,7 +167,6 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
         break;
       }
       case 'fullscreen':
-        if (state.type !== 'video') { reply({ ok: false }); return; }
         // A native owner command in this system actor needs no page-script user-activation grant.
         await node.requestFullscreen();
         if (!this.state() || node.ownerDocument.fullscreenElement !== node) { reply({ ok: false }); return; }
@@ -135,6 +175,48 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       default: reply({ ok: false }); return;
     }
     reply({ ok: true, state: this.state() });
+  }
+
+  rasterImage(command, reply) {
+    this.cancelResource();
+    const target = this.target;
+    const { node, document } = target;
+    if (this.state(target)?.type !== 'image' || !node.complete || node.naturalWidth <= 0 || node.naturalHeight <= 0) {
+      reply({ ok: false }); return;
+    }
+    // Firefox's context-menu actor uses this off-DOM canvas path for decoded images, including SVG/AVIF.
+    // A system-principal caller can read cross-origin pixels; no page UI or DOM tree is changed.
+    const canvas = document.createElement('canvas');
+    const scale = Math.min(1, 2048 / Math.max(node.naturalWidth, node.naturalHeight));
+    canvas.width = Math.max(1, Math.round(node.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(node.naturalHeight * scale));
+    canvas.getContext('2d').drawImage(node, 0, 0, canvas.width, canvas.height);
+    const encoded = canvas.toDataURL('image/jpeg', 0.92);
+    if (!this.state(target) || !encoded.startsWith('data:image/jpeg;base64,') || encoded.length > 11_184_840) {
+      reply({ ok: false }); return;
+    }
+    const payload = encoded.slice(encoded.indexOf(',') + 1);
+    let offset = 0;
+    const resource = this.resource = { request: command.request, waiting: false };
+    const emit = data => reply({ resource: true, ...data });
+    const next = () => {
+      if (this.resource !== resource) return;
+      if (!this.state(target)) { this.cancelResource(); return; }
+      if (offset >= payload.length) {
+        clearTimeout(resource.timer);
+        this.resource = null;
+        emit({ phase: 'end', ok: true });
+        return;
+      }
+      const data = payload.slice(offset, offset + 65_536);
+      offset += data.length;
+      resource.waiting = true;
+      emit({ phase: 'chunk', data });
+    };
+    resource.channel = { resume: next, cancel() {} };
+    resource.timer = setTimeout(() => this.cancelResource(), 30_000);
+    emit({ phase: 'start', url: target.initial.source, mime: 'image/jpeg', disposition: '' });
+    next();
   }
 
   fetchResource(command, reply) {

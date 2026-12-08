@@ -63,6 +63,74 @@ class B30MenuStateTest {
         assertFalse(menuCanEnterPictureInPicture("b", "b", true, true, false))
     }
 
+    @Test fun extensionStartupCannotOverwriteANewerOwnerNavigation() {
+        val unchanged = MenuInitialNavigation("https://fixture.test/start")
+        assertEquals("https://fixture.test/start", unchanged.take())
+        assertNull(unchanged.take())
+        val navigated = MenuInitialNavigation("https://fixture.test/start")
+        navigated.supersede()
+        assertNull(navigated.take())
+        val queued = MenuInitialNavigation("https://fixture.test/start")
+        queued.queue("https://fixture.test/first")
+        queued.queue("https://fixture.test/latest")
+        queued.observedNavigation()
+        assertEquals("https://fixture.test/latest", queued.take())
+        assertNull(queued.take())
+        val external = MenuInitialNavigation("https://fixture.test/start")
+        external.observedNavigation()
+        assertNull(external.take())
+        assertNull(MenuInitialNavigation(null).take())
+    }
+
+    @Test fun controlStateSurvivesANewContextClaimForTheSameElementOnly() {
+        val first = MenuContext(MenuTarget.MEDIA, false, url = "https://fixture.test/", mediaUrl = "https://fixture.test/video",
+            targetToken = "press-one", mediaElementId = "element-one")
+        assertTrue(menuSameMediaElement(first, first.copy(targetToken = "press-two")))
+        assertFalse(menuSameMediaElement(first, first.copy(mediaElementId = "element-two")))
+        assertFalse(menuSameMediaElement(first, first.copy(url = "https://other.test/")))
+        assertFalse(menuSameMediaElement(first.copy(mediaElementId = null), first.copy(mediaElementId = null)))
+    }
+
+    @Test fun protectedBytesAreRejectedBeforeAnyTemporaryFileIsOpened() {
+        val mp4 = byteArrayOf(0, 0, 0, 24) + "ftypisom".toByteArray() + ByteArray(700)
+        for (type in listOf("video/mp4", "text/plain", "image/png", "application/octet-stream")) {
+            var opened = 0
+            val buffer = MenuDownloadBuffer("https://fixture.test/opaque", type, false) {
+                opened++
+                java.io.ByteArrayOutputStream()
+            }
+            try {
+                buffer.write(mp4.copyOfRange(0, 20))
+                assertEquals(0, opened)
+                buffer.write(mp4.copyOfRange(20, mp4.size))
+                fail("The encrypted container must never reach a file")
+            } catch (_: IOException) {
+                assertEquals(0, opened)
+                assertFalse(buffer.finish())
+            } finally { buffer.close() }
+        }
+        val payload = "small authenticated text fixture".toByteArray()
+        val sink = java.io.ByteArrayOutputStream()
+        var opened = 0
+        MenuDownloadBuffer("https://fixture.test/file", "text/plain", false) { opened++; sink }.use { buffer ->
+            payload.forEach { buffer.write(byteArrayOf(it)) }
+            assertEquals(0, opened)
+            assertTrue(buffer.finish())
+            assertEquals(1, opened)
+            assertArrayEquals(payload, sink.toByteArray())
+        }
+    }
+
+    @Test fun imageDownloadsAcceptSvgAndAvifWithoutAcceptingVideoContainers() {
+        val url = "https://fixture.test/image"
+        assertTrue(menuDownloadAllowed(url, "image/svg+xml", "<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"><rect/></svg>".toByteArray(), true))
+        val avif = byteArrayOf(0, 0, 0, 24) + "ftypavif".toByteArray()
+        assertTrue(menuDownloadAllowed(url, "image/avif", avif, true))
+        assertFalse(menuDownloadAllowed(url, "video/mp4", avif, true))
+        assertFalse(menuDownloadAllowed(url, "image/avif", byteArrayOf(0, 0, 0, 24) + "ftypisom".toByteArray(), true))
+        assertFalse(menuDownloadAllowed(url, "text/plain", "\uFEFF#EXTM3U\nsegment.ts".toByteArray(), false))
+    }
+
     @Test fun contextDownloadRejectsProtectedOrUnknownMediaEvenWhenHeadersAreMisleading() {
         val address = "https://example.test/opaque"
         val mp4 = byteArrayOf(0, 0, 0, 24) + "ftypisom".toByteArray()
