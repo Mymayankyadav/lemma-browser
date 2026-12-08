@@ -20,6 +20,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** Exercise the real client and authorization Binder while holding service/guard startup. */
 object ResearchAuthorizationFixture {
+    @JvmStatic fun checkRecipeTemplates() {
+        // Android's ICU regex parser must initialize the real B20 recipe class and retain its
+        // bounded query placeholders. The desktop JVM accepts an unescaped literal end brace.
+        val recipe = SiteRecipe("reference-search", "ai:public", SITE, "$SITE/search?q={topic}",
+            mapOf("topic" to RecipeArgument(24, Regex("[a-z ]+"))), RecipeExtraction(publicReadability = true))
+        check(recipe.resolve(mapOf("topic" to "annual report")) == "$SITE/search?q=annual%20report")
+        check(runCatching { recipe.resolve(mapOf("topic" to "a".repeat(25))) }.isFailure)
+        check(runCatching { recipe.resolve(mapOf("topic" to "report&write=true")) }.isFailure)
+        check(runCatching { recipe.resolve(mapOf("other" to "report")) }.isFailure)
+    }
+
     @JvmStatic fun run(context: Context, instrumentation: Instrumentation) {
         check(Looper.myLooper() != Looper.getMainLooper())
         val approved = AtomicBoolean(true)
