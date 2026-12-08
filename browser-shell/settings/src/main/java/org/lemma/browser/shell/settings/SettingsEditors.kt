@@ -32,7 +32,20 @@ internal class SettingsEditors(
     }
 
     fun <T : Any> save(key: BrowserPreferenceKey<T>, value: T, title: String) {
-        preferences.set(key, value)?.let { change -> showChange(title) { change.undo() } }
+        val commit = { preferences.set(key, value)?.let { change -> showChange(title) { change.undo() } }; Unit }
+        if (key === BrowserPreferences.Autoplay && preferences[key] != value && siteSettings != null) {
+            confirmAutoplayReload(commit)
+        } else commit()
+    }
+
+    private fun confirmAutoplayReload(apply: () -> Unit) {
+        val body = activity.settingsColumn().apply {
+            addView(activity.settingsText(text(R.string.b32_autoplay_reload_message), 16f))
+        }
+        show(text(R.string.b32_autoplay_reload_title), body, text(R.string.b32_autoplay_apply_reload)) {
+            close()
+            apply()
+        }
     }
 
     fun <T : Any> choose(title: String, key: BrowserPreferenceKey<T>, options: List<Pair<T, String>>) {
@@ -243,10 +256,14 @@ internal class SettingsEditors(
                 }
             }
         }
-        if (siteSettings == null) complete {}
-        else siteSettings.setExistingException(permission, origin, state) { undoNative ->
-            activity.runOnUiThread { complete(undoNative) }
+        val commit = {
+            if (siteSettings == null) complete {}
+            else siteSettings.setExistingException(permission, origin, state) { undoNative ->
+                activity.runOnUiThread { complete(undoNative) }
+            }
         }
+        if (permission == SitePermission.AUTOPLAY && siteSettings != null) confirmAutoplayReload(commit)
+        else commit()
     }
 
     fun languages(title: String) {

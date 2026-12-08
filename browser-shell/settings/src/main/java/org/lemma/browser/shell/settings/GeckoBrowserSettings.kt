@@ -55,20 +55,18 @@ internal class GeckoBrowserSettings(
                 when (val dns = preferences[BrowserPreferences.SecureDns]) {
                     SecureDnsMode.Off -> {
                         setDohAutoselectEnabled(false)
-                        setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_DISABLED)
                     }
                     SecureDnsMode.Automatic -> {
                         // Automatic uses Gecko's provider selection; explicit providers never silently fall back.
                         setTrustedRecursiveResolverUri("")
                         setDohAutoselectEnabled(true)
-                        setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_FIRST)
                     }
                     is SecureDnsMode.Provider -> {
                         setDohAutoselectEnabled(false)
                         setTrustedRecursiveResolverUri(dns.endpoint)
-                        setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_ONLY)
                     }
                 }
+                setTrustedRecursiveResolverMode(preferences[BrowserPreferences.SecureDns].engineResolverMode())
                 contentBlocking.apply {
                     setSafeBrowsing(if (preferences[BrowserPreferences.SafeBrowsing] == SafeBrowsingMode.STANDARD)
                         ContentBlocking.SafeBrowsing.DEFAULT else ContentBlocking.SafeBrowsing.NONE)
@@ -95,7 +93,8 @@ internal class GeckoBrowserSettings(
             }
             session.settings.suspendMediaWhenInactive = policy.suspendBackgroundMedia
             GeckoCaptionSettings.apply(runtime, preferences[BrowserPreferences.ShowCaptions],
-                preferences[BrowserPreferences.ReadingLanguages], privateMode, onFailure)
+                preferences[BrowserPreferences.ReadingLanguages], privateMode,
+                preferences[BrowserPreferences.SecureDns] == SecureDnsMode.Automatic, onFailure)
         }.onFailure { onFailure() }
         syncHttpsExceptions()
     }

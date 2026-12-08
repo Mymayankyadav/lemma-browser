@@ -1,10 +1,16 @@
 {
   "manifest_version": 2,
   "name": "Lemma browser captions",
-  "version": "1.0",
+  "version": "1.1",
   "browser_specific_settings": { "gecko": { "id": "captions@lemma.invalid" } },
   "permissions": ["geckoViewAddons", "nativeMessaging"],
   "background": { "scripts": ["bridge.js"] },
+  "experiment_apis": {
+    "lemmaRuntimePolicy": {
+      "schema": "runtime-api.json",
+      "parent": { "scopes": ["addon_parent"], "paths": [["lemmaRuntimePolicy"]], "script": "runtime-api.js" }
+    }
+  },
   "content_scripts": [{
     "matches": ["http://*/*", "https://*/*"],
     "js": ["captions.js"],

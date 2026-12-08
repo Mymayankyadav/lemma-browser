@@ -6,14 +6,15 @@ import org.json.JSONObject
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
 
-/** Sends only the owner's caption preference into frames; no page or caption text comes back. */
+/** Native-only runtime policy plus caption preferences; no page or caption text comes back. */
 internal object GeckoCaptionSettings {
     private const val ID = "captions@lemma.invalid"
     private const val APP = "lemma.caption_settings"
     private val bridges = mutableMapOf<GeckoRuntime, Bridge>()
 
-    fun apply(runtime: GeckoRuntime, enabled: Boolean, languages: Set<String>, privateMode: Boolean, onFailure: () -> Unit) {
-        bridges.getOrPut(runtime) { Bridge(runtime, privateMode) }.update(enabled, languages, onFailure)
+    fun apply(runtime: GeckoRuntime, enabled: Boolean, languages: Set<String>, privateMode: Boolean,
+              automaticDns: Boolean, onFailure: () -> Unit) {
+        bridges.getOrPut(runtime) { Bridge(runtime, privateMode) }.update(enabled, languages, automaticDns, onFailure)
     }
 
     private class Bridge(runtime: GeckoRuntime, privateMode: Boolean) {
@@ -35,16 +36,17 @@ internal object GeckoCaptionSettings {
             }, { fail() })
         }
 
-        fun update(enabled: Boolean, languages: Set<String>, onFailure: () -> Unit) {
+        fun update(enabled: Boolean, languages: Set<String>, automaticDns: Boolean, onFailure: () -> Unit) {
             this.onFailure = onFailure
             configuration = JSONObject().put("enabled", enabled).put("languages", JSONArray(languages.toList()))
-            if (failed && enabled) onFailure()
+                .put("automaticDns", automaticDns)
+            if (failed && (enabled || automaticDns)) onFailure()
             if (ready) port?.postMessage(configuration)
         }
 
         private fun fail() {
             failed = true
-            if (configuration.optBoolean("enabled")) onFailure()
+            if (configuration.optBoolean("enabled") || configuration.optBoolean("automaticDns")) onFailure()
         }
 
         private fun listen(extension: WebExtension) {
@@ -60,6 +62,10 @@ internal object GeckoCaptionSettings {
                     ready = false
                     port.setDelegate(object : WebExtension.PortDelegate {
                         override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                            if (port === this@Bridge.port && message is JSONObject && message.optBoolean("runtimeError")) {
+                                onFailure()
+                                return
+                            }
                             if (port === this@Bridge.port && message is JSONObject && message.optBoolean("ready")) {
                                 ready = true
                                 port.postMessage(configuration)

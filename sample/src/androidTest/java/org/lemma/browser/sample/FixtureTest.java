@@ -231,6 +231,18 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 new B32BrowserFixture(activity, getInstrumentation()).verifyCamera());
     }
 
+    public void testB32MicrophoneOffStopsExistingCapture() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> new B32BrowserFixture(activity, getInstrumentation()).verifyMicrophone());
+    }
+
+    public void testB32AutomaticDnsStartsAfterOffAndRestartsOnUndo() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> new B32BrowserFixture(activity, getInstrumentation()).verifyAutomaticDns());
+    }
+
+    public void testB32AutoplayChangesReloadWithConfirmationAndUndo() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> new B32BrowserFixture(activity, getInstrumentation()).verifyAutoplayReload());
+    }
+
     public void testB32ClearDataRemovesOnlyTheSelectedHostCookie() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 new B32BrowserFixture(activity, getInstrumentation()).verifyClearData());

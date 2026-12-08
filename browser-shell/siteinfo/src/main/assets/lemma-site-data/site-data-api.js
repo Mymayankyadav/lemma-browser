@@ -3,8 +3,39 @@
 
 this.lemmaSiteData = class extends ExtensionAPI {
   getAPI() {
+    if (!this.captureActorRegistered) {
+      ChromeUtils.registerWindowActor("LemmaSiteCapture", {
+        allFrames: true,
+        child: { esModuleURI: this.extension.rootURI.resolve("capture-child.sys.mjs") },
+      });
+      this.captureActorRegistered = true;
+    }
     return {
       lemmaSiteData: {
+        async revokeCapture(sessionId, origin, contextId, privateMode, cameraOff, microphoneOff) {
+          const window = Services.ww.getWindowByName(sessionId);
+          const top = window?.browser?.browsingContext;
+          const global = top?.currentWindowGlobal;
+          const principal = global?.documentPrincipal;
+          const attributes = principal?.originAttributes;
+          if ((!cameraOff && !microphoneOff) || !principal?.isContentPrincipal ||
+              principal.originNoSuffix !== origin ||
+              (attributes.geckoViewSessionContextId || "") !== contextId ||
+              attributes.privateBrowsingId !== (privateMode ? 1 : 0)) return false;
+          const expectedTopId = String(global.innerWindowId);
+          const frames = [];
+          function collect(context) {
+            if (context.currentWindowGlobal) frames.push(context.currentWindowGlobal);
+            for (const child of context.children) collect(child);
+          }
+          collect(top);
+          const results = await Promise.all(frames.map(frame =>
+            frame.getActor("LemmaSiteCapture").sendQuery("StopCapture", {
+              expectedTopId, cameraOff, microphoneOff,
+            }).catch(() => false)
+          ));
+          return top.currentWindowGlobal === global && results.every(Boolean);
+        },
         async usage(origin, contextId, privateMode) {
           const url = Services.io.newURI(origin);
           if ((!url.schemeIs("http") && !url.schemeIs("https")) ||
@@ -41,5 +72,9 @@ this.lemmaSiteData = class extends ExtensionAPI {
         },
       },
     };
+  }
+
+  onShutdown() {
+    if (this.captureActorRegistered) ChromeUtils.unregisterWindowActor("LemmaSiteCapture");
   }
 };

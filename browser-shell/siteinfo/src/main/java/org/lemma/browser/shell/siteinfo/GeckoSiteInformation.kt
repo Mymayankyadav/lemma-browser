@@ -5,6 +5,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
+import android.widget.Toast
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.features.OwnerInteraction
 import org.lemma.browser.shell.settings.BrowserOrigin
@@ -45,6 +46,10 @@ internal class GeckoSiteInformation(
     private var security: SecurityInformation? = null
     private var closed = false
     private var sheet: Dialog? = null
+    private var presentation: SiteInformationSheet? = null
+    private var autoplaySnapshot: Pair<PermissionState, PermissionState>? = null
+    private var pendingPolicyReload: Pair<BrowserOrigin, Long>? = null
+    private var policyReloadOrigin: BrowserOrigin? = null
     private val owner = OwnerInteraction(privateMode) {
         !closed && isForeground() && activity.hasWindowFocus() &&
             !activity.isFinishing && !activity.isInPictureInPictureMode
@@ -84,18 +89,25 @@ internal class GeckoSiteInformation(
     private val previousProgress = session.progressDelegate
     private val progress = object : ForwardingGeckoDelegates.Progress(previousProgress) {
         override fun onPageStart(session: GeckoSession, url: String) {
+            val origin = BrowserOrigin.parse(url)
+            val preserveSheet = origin != null && origin == policyReloadOrigin
+            policyReloadOrigin = null
+            pendingPolicyReload = null
             cancelClipboard()
-            sheet?.dismiss()
+            if (!preserveSheet) sheet?.dismiss()
             owner.cancel()
             security = null
             allowSoundForPage = false
             soundPrompted = false
-            updateLocation(BrowserOrigin.parse(url))
+            updateLocation(origin)
+            autoplaySnapshot = autoplayPolicy(origin)
+            if (preserveSheet) presentation?.refreshConnection()
             previousProgress?.onPageStart(session, url)
         }
 
         override fun onSecurityChange(session: GeckoSession, securityInfo: SecurityInformation) {
             security = securityInfo
+            presentation?.refreshConnection()
             previousProgress?.onSecurityChange(session, securityInfo)
         }
     }
@@ -156,6 +168,21 @@ internal class GeckoSiteInformation(
             callback: PermissionDelegate.MediaCallback,
         ) {
             val origin = BrowserOrigin.parse(uri)
+            val topOrigin = currentOrigin
+            val generation = documentGeneration
+            val guardedCallback = object : PermissionDelegate.MediaCallback {
+                private fun valid() = !closed && isForeground() && topOrigin == currentOrigin &&
+                    generation == documentGeneration &&
+                    (video == null || configuredState(topOrigin, SitePermission.CAMERA) != PermissionState.OFF) &&
+                    (audio == null || configuredState(topOrigin, SitePermission.MICROPHONE) != PermissionState.OFF)
+                override fun grant(video: String?, audio: String?) {
+                    if (valid()) callback.grant(video, audio) else callback.reject()
+                }
+                override fun grant(video: MediaSource?, audio: MediaSource?) {
+                    if (valid()) callback.grant(video, audio) else callback.reject()
+                }
+                override fun reject() = callback.reject()
+            }
             val camera = video?.firstOrNull { it.source == MediaSource.SOURCE_CAMERA }
             val microphone = audio?.firstOrNull { it.source == MediaSource.SOURCE_MICROPHONE }
             val states = listOfNotNull(
@@ -167,10 +194,19 @@ internal class GeckoSiteInformation(
             ) {
                 callback.reject()
             } else if (states.all { it == PermissionState.ON } && matches(origin) && activity.hasWindowFocus()) {
-                callback.grant(camera, microphone)
+                guardedCallback.grant(camera, microphone)
             } else if (previousPermissions != null) {
-                previousPermissions.onMediaPermissionRequest(session, uri, video, audio, callback)
+                previousPermissions.onMediaPermissionRequest(session, uri, video, audio, guardedCallback)
             } else callback.reject()
+        }
+    }
+
+    private val previousRecording = session.mediaDelegate
+    private val recording = object : GeckoSession.MediaDelegate {
+        override fun onRecordingStatusChanged(session: GeckoSession, devices: Array<out GeckoSession.MediaDelegate.RecordingDevice>) {
+            // A grant that was already in flight when Off was selected must also be stopped.
+            revokeDisabledCapture()
+            previousRecording?.onRecordingStatusChanged(session, devices)
         }
     }
 
@@ -243,6 +279,7 @@ internal class GeckoSiteInformation(
         session.promptDelegate = prompts
         session.selectionActionDelegate = selection
         session.mediaSessionDelegate = media
+        session.mediaDelegate = recording
     }
 
     fun show(
@@ -255,9 +292,11 @@ internal class GeckoSiteInformation(
         cancelClipboard()
         val origin = BrowserOrigin.parse(location)
         val presenter = SiteInformationSheet(activity, this, origin, claudeHost.takeUnless { privateMode })
+        presentation = presenter
         val next = presenter.dialog
         sheet = next
         presenter.show {
+            if (presentation === presenter) presentation = null
             if (sheet === next) sheet = null
             onDismiss()
         }
@@ -276,7 +315,56 @@ internal class GeckoSiteInformation(
     }
 
     fun refreshPolicy(location: String? = null) {
-        if (!closed) applyPolicy(location?.let(BrowserOrigin::parse) ?: currentOrigin)
+        if (!closed) {
+            val origin = location?.let(BrowserOrigin::parse) ?: currentOrigin
+            applyPolicy(origin)
+            revokeDisabledCapture()
+            val next = autoplayPolicy(origin)
+            val previous = autoplaySnapshot
+            autoplaySnapshot = next
+            if (origin != null && origin == currentOrigin && previous != null && previous != next) {
+                // The settings editor obtains owner approval before an autoplay edit. Gecko 145
+                // caches its answer for a document; a reload is the supported cache reset.
+                pendingPolicyReload = origin to documentGeneration
+                activity.window.decorView.post {
+                    val pending = pendingPolicyReload
+                    pendingPolicyReload = null
+                    if (!closed && session.isOpen && pending != null && pending.first == currentOrigin &&
+                        pending.second == documentGeneration) {
+                        policyReloadOrigin = pending.first
+                        session.reload()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun autoplayPolicy(origin: BrowserOrigin?): Pair<PermissionState, PermissionState> {
+        val override = siteOverride(origin, SitePermission.AUTOPLAY)
+        return (override ?: engineDefault(StoredSitePermission.AUDIBLE_AUTOPLAY)) to
+            (override ?: engineDefault(StoredSitePermission.SILENT_AUTOPLAY))
+    }
+
+    fun autoplayChangeNeedsReload(origin: BrowserOrigin, state: PermissionState?): Boolean {
+        val next = (state ?: engineDefault(StoredSitePermission.AUDIBLE_AUTOPLAY)) to
+            (state ?: engineDefault(StoredSitePermission.SILENT_AUTOPLAY))
+        return origin == currentOrigin && autoplayPolicy(origin) != next
+    }
+
+    private fun revokeDisabledCapture() {
+        val origin = currentOrigin ?: return
+        if (closed || !session.isOpen) return
+        val cameraOff = configuredState(origin, SitePermission.CAMERA) == PermissionState.OFF
+        val microphoneOff = configuredState(origin, SitePermission.MICROPHONE) == PermissionState.OFF
+        if (!cameraOff && !microphoneOff) return
+        val runtime = LemmaSessionRuntime.forSession(session) ?: return
+        val generation = documentGeneration
+        GeckoSiteData.revokeCapture(runtime, LemmaSessionRuntime.sessionId(session), origin,
+            LemmaSessionRuntime.storageContextId(session), privateMode, cameraOff, microphoneOff) { stopped ->
+            if (!stopped && !closed && generation == documentGeneration && matches(origin)) {
+                Toast.makeText(activity, R.string.b32_siteinfo_capture_stop_failed, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun updateLocation(origin: BrowserOrigin?) {
@@ -286,6 +374,7 @@ internal class GeckoSiteInformation(
             owner.cancel()
             allowSoundForPage = false
             soundPrompted = false
+            autoplaySnapshot = autoplayPolicy(origin)
         }
         currentOrigin = origin
         applyPolicy(origin)
@@ -605,6 +694,7 @@ internal class GeckoSiteInformation(
         if (session.promptDelegate === prompts) session.promptDelegate = previousPrompts
         if (session.selectionActionDelegate === selection) session.selectionActionDelegate = previousSelection
         if (session.mediaSessionDelegate === media) session.mediaSessionDelegate = previousMedia
+        if (session.mediaDelegate === recording) session.mediaDelegate = previousRecording
         if (privateMode && --openPrivateSessions == 0) privatePermissions.clear()
     }
 

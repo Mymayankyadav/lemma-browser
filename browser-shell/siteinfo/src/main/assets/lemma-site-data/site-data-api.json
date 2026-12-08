@@ -3,6 +3,14 @@
     "namespace": "lemmaSiteData",
     "functions": [
       {
+        "name": "revokeCapture", "type": "function", "async": true,
+        "parameters": [
+          {"name":"sessionId","type":"string"}, {"name":"origin","type":"string"},
+          {"name":"contextId","type":"string"}, {"name":"privateMode","type":"boolean"},
+          {"name":"cameraOff","type":"boolean"}, {"name":"microphoneOff","type":"boolean"}
+        ]
+      },
+      {
         "name": "usage",
         "type": "function",
         "async": true,

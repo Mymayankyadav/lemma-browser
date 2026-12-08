@@ -23,6 +23,8 @@ import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertTrue
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.settings.AddressBarPosition
+import org.lemma.browser.shell.settings.AutoplayMode
+import org.lemma.browser.shell.settings.SecureDnsMode
 import org.lemma.browser.shell.settings.BrowserOrigin
 import org.lemma.browser.shell.settings.BrowserPreferences
 import org.lemma.browser.shell.settings.BrowserSettingsView
@@ -43,74 +45,97 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
     private val automation get() = instrumentation.uiAutomation
 
     @ExperimentalGeckoViewApi
-    fun verifyCamera() = B32SiteFixture().use { fixture ->
+    fun verifyCamera() = verifyCapture(SitePermission.CAMERA, "camera", "Camera")
+
+    @ExperimentalGeckoViewApi
+    fun verifyMicrophone() = verifyCapture(SitePermission.MICROPHONE, "microphone", "Microphone")
+
+    @ExperimentalGeckoViewApi
+    private fun verifyCapture(permission: SitePermission, route: String, label: String) = B32SiteFixture().use { fixture ->
         val origin = checkNotNull(BrowserOrigin.parse(fixture.origin))
         val preferences = BrowserPreferences.from(activity)
-        val cameraExceptions = BrowserPreferences.permissionExceptions(SitePermission.CAMERA)
-        // Gecko still calls the site's permission delegate with synthetic devices, without OS camera access.
+        val exceptions = BrowserPreferences.permissionExceptions(permission)
+        val previous = preferences[exceptions]
         geckoResult { GeckoPreferenceController.setGeckoPref(FAKE_CAMERA, true, GeckoPreferenceController.PREF_BRANCH_USER) }
         try {
-            navigate("${fixture.origin}/b32/camera?ask", "B32 camera fixture")
+            navigate("${fixture.origin}/b32/$route?ask", "B32 $route fixture")
             click("Site information")
-            assertControl("Camera", "Ask", checkable = true)
+            assertControl(label, "Ask", checkable = true)
             dismissDialog()
-
-            click("Request fixture camera")
+            click("Request fixture $route")
             requireNode("Site permission")
             click("Allow")
-            awaitTitle("B32 camera granted")
-
+            awaitTitle("B32 $route granted")
+            val loads = fixture.captureLoads
             click("Site information")
-            click("Camera")
+            click(label)
             click("Off")
-            assertControl("Camera", "Off", checkable = true)
+            assertControl(label, "Off", checkable = true)
+            awaitTitle("B32 $route stopped with note intact")
             dismissDialog()
-            navigate("${fixture.origin}/b32/camera?off", "B32 camera fixture")
-
+            assertEquals("Disabling capture must not reload and lose page state", loads, fixture.captureLoads)
+            navigate("${fixture.origin}/b32/$route?off", "B32 $route fixture")
             click("Site information")
-            assertControl("Camera", "Off", checkable = true)
+            assertControl(label, "Off", checkable = true)
             dismissDialog()
-            click("Request fixture camera")
-            awaitTitle("B32 camera NotAllowedError")
+            click("Request fixture $route")
+            awaitTitle("B32 $route NotAllowedError")
         } finally {
-            onMain { preferences.update(cameraExceptions) { it.remove(origin) } }
+            onMain { preferences.set(exceptions, previous) }
             geckoResult { GeckoPreferenceController.clearGeckoUserPref(FAKE_CAMERA) }
         }
     }
 
     fun verifyClearData() = B32SiteFixture().use { fixture ->
         B32SiteFixture().use { anotherPort ->
-        // clearDataFromHost also removes quota data in another origin on the same host.
-        navigate("${anotherPort.origin}/b32/storage/seed", "B32 storage seeded")
-        navigate("${fixture.origin}/b32/storage/seed", "B32 storage seeded")
-        navigate("${fixture.otherOrigin}/b32/storage/seed", "B32 storage seeded")
-        navigate("${fixture.otherOrigin}/b32/seed", "B32 cookie seeded")
-        navigate("${fixture.otherOrigin}/b32/read?other-before", "B32 cookie other-before present")
-        navigate("${fixture.origin}/b32/seed", "B32 cookie seeded")
-        navigate("${fixture.origin}/b32/read?before", "B32 cookie before present")
-
-        click("Site information")
-        requireCookieCount("1 cookie")
-        click("Clear data for this site", scroll = true)
-        requireNode(activity.getString(R.string.b32_siteinfo_clear_message, "localhost"))
-        click("Cancel")
-        dismissDialog()
-        navigate("${anotherPort.origin}/b32/storage/read?cancelled", "B32 storage cancelled present")
-        navigate("${fixture.origin}/b32/storage/read?cancelled", "B32 storage cancelled present")
-        navigate("${fixture.origin}/b32/read?cancelled", "B32 cookie cancelled present")
-
-        click("Site information")
-        click("Clear data for this site", scroll = true)
-        requireNode(activity.getString(R.string.b32_siteinfo_clear_message, "localhost"))
-        click("Clear data")
-        requireNode("Site data cleared", scroll = true)
-        requireCookieCount("0 cookies")
-        dismissDialog()
-        navigate("${fixture.origin}/b32/read?after", "B32 cookie after absent")
-        navigate("${fixture.origin}/b32/storage/read?after", "B32 storage after absent")
-        navigate("${anotherPort.origin}/b32/storage/read?after", "B32 storage after absent")
-        navigate("${fixture.otherOrigin}/b32/read?other-after", "B32 cookie other-after present")
-        navigate("${fixture.otherOrigin}/b32/storage/read?other-after", "B32 storage other-after present")
+            val preferences = BrowserPreferences.from(activity)
+            val key = BrowserPreferences.HttpsOnlyExceptions
+            val previous = preferences[key]
+            val child = checkNotNull(BrowserOrigin.parse(fixture.childOrigin))
+            try {
+                // Gecko resolves *.localhost locally; the exact child host still needs an HTTP exception.
+                onMain { preferences.update(key) { it.add(child) } }
+                await("The child HTTP fixture exception did not reach Gecko", 8_000) { child in engineHttpsOrigins() }
+                for ((origin, stage) in listOf(anotherPort.origin to "port", fixture.origin to "target",
+                    fixture.childOrigin to "child", fixture.otherOrigin to "other")) {
+                    navigate("$origin/b32/storage/seed?$stage", "B32 storage $stage seeded")
+                }
+                for ((origin, stage) in listOf(fixture.otherOrigin to "other", fixture.childOrigin to "child", fixture.origin to "target")) {
+                    navigate("$origin/b32/seed?$stage", "B32 cookie $stage seeded")
+                    navigate("$origin/b32/read?$stage-before", "B32 cookie $stage-before present")
+                }
+                click("Site information")
+                requireCookieCount("1 cookie")
+                click("Clear data for this site", scroll = true)
+                requireNode(activity.getString(R.string.b32_siteinfo_clear_message, "localhost")) {
+                    it.text?.contains("Cookies stored by subdomains remain.") == true
+                }
+                click("Cancel")
+                dismissDialog()
+                for ((origin, stage) in listOf(anotherPort.origin to "port-cancelled", fixture.origin to "target-cancelled",
+                    fixture.childOrigin to "child-cancelled")) {
+                    navigate("$origin/b32/storage/read?$stage", "B32 storage $stage present")
+                }
+                navigate("${fixture.childOrigin}/b32/read?child-cancelled", "B32 cookie child-cancelled present")
+                navigate("${fixture.origin}/b32/read?target-cancelled", "B32 cookie target-cancelled present")
+                click("Site information")
+                click("Clear data for this site", scroll = true)
+                requireNode(activity.getString(R.string.b32_siteinfo_clear_message, "localhost"))
+                click("Clear data")
+                requireNode("Site data cleared", scroll = true)
+                requireCookieCount("0 cookies")
+                dismissDialog()
+                navigate("${fixture.origin}/b32/read?target-after", "B32 cookie target-after absent")
+                for ((origin, stage) in listOf(fixture.origin to "target-after", anotherPort.origin to "port-after",
+                    fixture.childOrigin to "child-after")) {
+                    navigate("$origin/b32/storage/read?$stage", "B32 storage $stage absent")
+                }
+                navigate("${fixture.childOrigin}/b32/read?child-after", "B32 cookie child-after present")
+                navigate("${fixture.otherOrigin}/b32/read?other-after", "B32 cookie other-after present")
+                navigate("${fixture.otherOrigin}/b32/storage/read?other-after", "B32 storage other-after present")
+            } finally {
+                onMain { preferences.set(key, previous) }
+            }
         }
     }
 
@@ -323,28 +348,17 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             val preferences = BrowserPreferences.from(activity)
             val key = BrowserPreferences.HttpsOnlyExceptions
             val previous = preferences[key]
-            fun engineOrigins(): Set<BrowserOrigin> {
-                val completion = CompletableFuture<Set<BrowserOrigin>>()
-                onMain {
-                    val session = checkNotNull(activity.window.decorView.descendants()
-                        .filterIsInstance<GeckoView>().first().session)
-                    LemmaSessionRuntime.getHttpsOnlyExceptions(session).accept({ urls ->
-                        completion.complete(urls.orEmpty().mapNotNull(BrowserOrigin::parse).toSet())
-                    }, { completion.completeExceptionally(checkNotNull(it)) })
-                }
-                return completion.get(10, TimeUnit.SECONDS)
-            }
             try {
                 onMain { preferences.update(key) { it.add(a) } }
-                await("First HTTP exception did not reach Gecko", 8_000) { a in engineOrigins() }
+                await("First HTTP exception did not reach Gecko", 8_000) { a in engineHttpsOrigins() }
                 onMain { preferences.update(key) { it.add(b) } }
                 await("Second HTTP exception failed after Gecko serialized the first", 8_000) {
-                    engineOrigins().containsAll(listOf(a, b))
+                    engineHttpsOrigins().containsAll(listOf(a, b))
                 }
                 val change = onMain { checkNotNull(preferences.update(key) { it.remove(a) }) }
-                await("Removing an HTTP exception did not reach Gecko", 8_000) { engineOrigins().let { a !in it && b in it } }
+                await("Removing an HTTP exception did not reach Gecko", 8_000) { engineHttpsOrigins().let { a !in it && b in it } }
                 assertTrue(onMain { change.undo() })
-                await("Undo did not restore the HTTP exception", 8_000) { engineOrigins().containsAll(listOf(a, b)) }
+                await("Undo did not restore the HTTP exception", 8_000) { engineHttpsOrigins().containsAll(listOf(a, b)) }
                 navigate("${first.origin}/b32/read?exception", "B32 cookie exception absent")
                 navigate("${second.origin}/b32/read?exception", "B32 cookie exception absent")
             } finally {
@@ -369,6 +383,82 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             assertPillPosition(AddressBarPosition.TOP)
         } finally {
             onMain { preferences.set(BrowserPreferences.AddressBar, previous) }
+        }
+    }
+
+    @ExperimentalGeckoViewApi
+    fun verifyAutomaticDns() {
+        val preferences = BrowserPreferences.from(activity)
+        val key = BrowserPreferences.SecureDns
+        val previous = preferences[key]
+        fun engine(name: String): Any? {
+            val result = CompletableFuture<Any?>()
+            onMain { GeckoPreferenceController.getGeckoPref(name).accept(
+                { result.complete(it?.value) }, { result.completeExceptionally(checkNotNull(it)) }) }
+            return result.get(10, TimeUnit.SECONDS)
+        }
+        fun automaticIsRunning() = engine("network.trr.mode") == 0 &&
+            engine("network.android_doh.autoselect_enabled") == true && engine("doh-rollout.doneFirstRun") == true
+        try {
+            onMain { preferences.set(key, SecureDnsMode.Off) }
+            await("Secure DNS did not start Off", 10_000) { engine("network.trr.mode") == 5 }
+            openSettings()
+            searchSettings("Secure DNS")
+            click("Secure DNS")
+            click("Automatic")
+            await("Automatic did not initialize Gecko's provider selection after Off startup", 15_000, ::automaticIsRunning)
+            click("Secure DNS")
+            click("Off")
+            await("Off did not stop automatic provider selection", 10_000) {
+                engine("network.trr.mode") == 5 && engine("doh-rollout.doneFirstRun") != true
+            }
+            click("Undo")
+            await("Undo did not restart Automatic Secure DNS", 15_000, ::automaticIsRunning)
+            click("Back")
+        } finally {
+            onMain { preferences.set(key, previous) }
+        }
+    }
+
+    fun verifyAutoplayReload() = B32SiteFixture().use { fixture ->
+        val preferences = BrowserPreferences.from(activity)
+        val key = BrowserPreferences.Autoplay
+        val previous = preferences[key]
+        val siteKey = BrowserPreferences.permissionExceptions(SitePermission.AUTOPLAY)
+        val oldExceptions = preferences[siteKey]
+        val origin = checkNotNull(BrowserOrigin.parse(fixture.origin))
+        try {
+            onMain { preferences.set(key, AutoplayMode.ALLOW); preferences.update(siteKey) { it.remove(origin) } }
+            navigate("${fixture.origin}/b32/autoplay", "B32 autoplay allowed")
+            val loads = fixture.autoplayLoads
+            openSettings()
+            searchSettings("Media Autoplay")
+            click("Autoplay")
+            click("Block all")
+            requireNode("Apply autoplay and reload?")
+            click("Cancel")
+            assertEquals(AutoplayMode.ALLOW, preferences[key])
+            assertEquals("Cancelling autoplay must preserve the loaded document", loads, fixture.autoplayLoads)
+            click("Autoplay")
+            click("Block all")
+            click("Apply and reload")
+            awaitTitle("B32 autoplay blocked")
+            assertTrue(fixture.autoplayLoads > loads)
+            click("Undo")
+            awaitTitle("B32 autoplay allowed")
+            click("Back")
+            await("Browser focus did not return after autoplay settings", 8_000) { onMain(activity::hasWindowFocus) }
+            click("Site information")
+            click("Autoplay", scroll = true)
+            click("Off")
+            click("Apply and reload")
+            awaitTitle("B32 autoplay blocked")
+            assertControl("Autoplay", "Off", checkable = true, scroll = true)
+            click("Undo")
+            awaitTitle("B32 autoplay allowed")
+            dismissDialog()
+        } finally {
+            onMain { preferences.set(siteKey, oldExceptions); preferences.set(key, previous) }
         }
     }
 
@@ -523,6 +613,8 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
 
     private fun click(label: String, scroll: Boolean = false, allWindows: Boolean = false) {
         requireNode(label, scroll, allWindows = allWindows) { labelled ->
+            // A settings search query can equal the row title; activate the row, not its search field.
+            if (labelled.className?.toString()?.endsWith("EditText") == true) return@requireNode false
             // Android's popup-menu title sits three layouts below its clickable ListMenuItemView.
             var candidate: AccessibilityNodeInfo? = labelled
             var activated = false
@@ -595,6 +687,17 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         if (this@descendants is ViewGroup) {
             for (i in 0 until childCount) yieldAll(getChildAt(i).descendants())
         }
+    }
+
+    private fun engineHttpsOrigins(): Set<BrowserOrigin> {
+        val completion = CompletableFuture<Set<BrowserOrigin>>()
+        onMain {
+            val session = checkNotNull(activity.window.decorView.descendants().filterIsInstance<GeckoView>().first().session)
+            LemmaSessionRuntime.getHttpsOnlyExceptions(session).accept({ urls ->
+                completion.complete(urls.orEmpty().mapNotNull(BrowserOrigin::parse).toSet())
+            }, { completion.completeExceptionally(checkNotNull(it)) })
+        }
+        return completion.get(10, TimeUnit.SECONDS)
     }
 
     private fun geckoResult(call: () -> GeckoResult<Void>) {

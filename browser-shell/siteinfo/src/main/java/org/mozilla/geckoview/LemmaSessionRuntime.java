@@ -19,6 +19,15 @@ public final class LemmaSessionRuntime {
         return session.getRuntime();
     }
 
+    public static String sessionId(GeckoSession session) {
+        return session.getId();
+    }
+
+    /** Only an explicit ALLOW is a durable owner exception; HTTPS-First has other capabilities. */
+    public static boolean isExplicitHttpsOnlyException(String permission, int capability) {
+        return "https-only-load-insecure".equals(permission) && capability == 1;
+    }
+
     public enum Permission {
         LOCATION("geolocation"),
         AUTOPLAY_AUDIBLE("autoplay-media-audible"),
@@ -59,7 +68,7 @@ public final class LemmaSessionRuntime {
                     for (GeckoBundle record : records) {
                         if (!record.getBoolean("privateMode")
                                 && java.util.Objects.equals(contextId, record.getString("contextId"))
-                                && "https-only-load-insecure".equals(record.getString("perm"))) {
+                                && isExplicitHttpsOnlyException(record.getString("perm"), record.getInt("value"))) {
                             String origin = record.getString("uri");
                             if (origin != null) origins.add(origin);
                         }

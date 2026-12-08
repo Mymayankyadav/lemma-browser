@@ -68,6 +68,7 @@ internal class SiteInformationSheet(
     private var child: AlertDialog? = null
     private val rows = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private val permissions = mutableMapOf<SitePermission, PermissionSwitch>()
+    private val connection = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private val feedback = horizontalRow().apply { visibility = View.GONE }
     private val feedbackText = text().apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
     private val undo = button(R.string.b32_siteinfo_undo)
@@ -127,7 +128,8 @@ internal class SiteInformationSheet(
         }
         dialog.show()
         dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        showConnection()
+        rows.addView(connection)
+        refreshConnection()
         origin?.let {
             showPermissions(it)
             showData(it)
@@ -136,8 +138,9 @@ internal class SiteInformationSheet(
         }
     }
 
-    private fun showConnection() {
-        rows.addView(heading(R.string.b32_siteinfo_connection))
+    fun refreshConnection() {
+        connection.removeAllViews()
+        connection.addView(heading(R.string.b32_siteinfo_connection))
         val info = backend.securityInfo(origin)
         val status = when {
             origin == null -> R.string.b32_siteinfo_connection_unavailable
@@ -148,7 +151,7 @@ internal class SiteInformationSheet(
             info?.isSecure == true -> R.string.b32_siteinfo_connection_secure
             else -> R.string.b32_siteinfo_connection_unverified
         }
-        rows.addView(text(status))
+        connection.addView(text(status))
         if (info?.isSecure != true) return
         val certificate = info.certificate ?: return
         val details = LinearLayout(activity).apply {
@@ -168,12 +171,13 @@ internal class SiteInformationSheet(
             details.visibility = if (expanded) View.VISIBLE else View.GONE
             action.describeState(if (expanded) R.string.b32_siteinfo_expanded else R.string.b32_siteinfo_collapsed)
         }
-        rows.addView(action)
-        rows.addView(details)
+        connection.addView(action)
+        connection.addView(details)
     }
 
     private fun showPermissions(site: BrowserOrigin) {
         rows.addView(heading(R.string.b32_siteinfo_permissions))
+        rows.addView(text(R.string.b32_siteinfo_capture_stop))
         siteInformationPermissions.forEach { permission ->
             if (permission == SitePermission.POP_UPS) {
                 rows.addView(heading(SitePermission.NOTIFICATIONS.label, 16f))
@@ -208,7 +212,7 @@ internal class SiteInformationSheet(
                 control.isEnabled = true
             }
         }
-        fun change(changes: Map<SitePermission, PermissionState?>, success: Int) {
+        fun applyChange(changes: Map<SitePermission, PermissionState?>, success: Int) {
             reset.isEnabled = false
             permissions.values.forEach { it.isEnabled = false }
             backend.changePermissions(site, changes) { changed, reversal ->
@@ -218,6 +222,15 @@ internal class SiteInformationSheet(
                 })
                 load()
             }
+        }
+        fun change(changes: Map<SitePermission, PermissionState?>, success: Int) {
+            if (changes.containsKey(SitePermission.AUTOPLAY) &&
+                backend.autoplayChangeNeedsReload(site, changes[SitePermission.AUTOPLAY])) {
+                showChild(AlertDialog.Builder(activity).setTitle(R.string.b32_autoplay_reload_title)
+                    .setMessage(R.string.b32_autoplay_reload_message)
+                    .setNegativeButton(R.string.b32_siteinfo_cancel, null)
+                    .setPositiveButton(R.string.b32_autoplay_apply_reload) { _, _ -> applyChange(changes, success) })
+            } else applyChange(changes, success)
         }
         reset.setOnClickListener {
             change(resettableSitePermissions.associateWith { null }, R.string.b32_siteinfo_permissions_reset)

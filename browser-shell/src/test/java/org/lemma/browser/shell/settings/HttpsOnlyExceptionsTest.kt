@@ -8,6 +8,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HttpsOnlyExceptionsTest {
+    @org.junit.Test fun engineFallbackCapabilitiesAreNeitherOwnerExceptionsNorDeletionCandidates() {
+        val permission = "https-only-load-insecure"
+        org.junit.Assert.assertTrue(org.mozilla.geckoview.LemmaSessionRuntime.isExplicitHttpsOnlyException(permission, 1))
+        for (capability in listOf(0, 2, 3, 4, 5, 6, 7, 8, 9)) {
+            org.junit.Assert.assertFalse(org.mozilla.geckoview.LemmaSessionRuntime.isExplicitHttpsOnlyException(permission, capability))
+        }
+        org.junit.Assert.assertFalse(org.mozilla.geckoview.LemmaSessionRuntime.isExplicitHttpsOnlyException("geolocation", 1))
+        val owner = BrowserOrigin.parse("http://fixture.example")!!
+        // Filtering a temporary fallback out forces the explicit owner's ALLOW write, and never deletes it.
+        val changes = httpsOnlyPermissionChanges(emptyList(), OriginExceptions.EMPTY.add(owner))
+        org.junit.Assert.assertEquals(setOf(owner.value), changes.allow)
+        org.junit.Assert.assertTrue(changes.remove.isEmpty())
+    }
     @Test
     fun engineDisplayUrlsReconcileAcrossAddRemoveUndoAndRestart() {
         val a = checkNotNull(BrowserOrigin.parse("http://fixture.test"))

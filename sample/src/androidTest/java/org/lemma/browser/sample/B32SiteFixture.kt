@@ -11,7 +11,12 @@ import kotlin.concurrent.thread
 internal class B32SiteFixture : AutoCloseable {
     private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
     val origin = "http://localhost:${listener.localPort}"
+    val childOrigin = "http://child.localhost:${listener.localPort}"
     val otherOrigin = "http://127.0.0.1:${listener.localPort}"
+    @Volatile var captureLoads = 0
+        private set
+    @Volatile var autoplayLoads = 0
+        private set
     @Volatile var lastAcceptLanguage: String = ""
         private set
 
@@ -45,7 +50,8 @@ internal class B32SiteFixture : AutoCloseable {
             .firstOrNull { it.startsWith("Accept-Language:", ignoreCase = true) }?.substringAfter(':')?.trim().orEmpty()
         val stage = request[1].substringAfter('?', "fixture").takeIf { SAFE_STAGE.matches(it) } ?: "fixture"
         val html = when (path) {
-            "/b32/camera" -> CAMERA_PAGE
+            "/b32/camera", "/b32/microphone" -> { captureLoads++; capturePage(path.substringAfterLast('/')) }
+            "/b32/autoplay" -> { autoplayLoads++; AUTOPLAY_PAGE }
             "/b32/clipboard" -> CLIPBOARD_PAGE
             "/b32/clipboard-frame" -> """<!doctype html><title>B32 clipboard frame fixture</title>
                 <iframe src="$otherOrigin/b32/clipboard" allow="clipboard-read" title="Fixture embedded page"></iframe>
@@ -56,16 +62,17 @@ internal class B32SiteFixture : AutoCloseable {
             "/b32/captions.vtt" -> "WEBVTT\n\n00:00:00.000 --> 01:00:00.000\nB32 visible fixture caption\n"
             "/b32/languages" -> "<!doctype html><title>B32 language fixture</title>"
             "/b32/script" -> "<!doctype html><title>B32 script fixture</title><script>document.title='B32 script ran';</script>"
-            "/b32/seed" -> "<!doctype html><title>B32 cookie seeded</title>"
+            "/b32/seed" -> "<!doctype html><title>B32 cookie $stage seeded</title>"
             "/b32/read" -> "<!doctype html><title>B32 cookie $stage ${if (cookiePresent) "present" else "absent"}</title>"
             "/b32/storage/seed", "/b32/storage/read" -> storagePage(path.endsWith("seed"), stage)
             else -> "<!doctype html><title>Fixture route unavailable</title>"
         }
-        val status = if (path in setOf("/b32/camera", "/b32/clipboard", "/b32/seed", "/b32/read",
+        val status = if (path in setOf("/b32/camera", "/b32/microphone", "/b32/autoplay", "/b32/tone.wav", "/b32/clipboard", "/b32/seed", "/b32/read",
                 "/b32/storage/seed", "/b32/storage/read", "/b32/clipboard-frame", "/b32/captions", "/b32/captions.vtt",
                 "/b32/languages", "/b32/script", "/b32/fixture.pdf")) "200 OK" else "404 Not Found"
-        val body = if (path == "/b32/fixture.pdf") PDF_DOCUMENT else html.toByteArray(Charsets.UTF_8)
+        val body = when (path) { "/b32/fixture.pdf" -> PDF_DOCUMENT; "/b32/tone.wav" -> SILENT_WAV; else -> html.toByteArray(Charsets.UTF_8) }
         val type = when (path) {
+            "/b32/tone.wav" -> "audio/wav"
             "/b32/fixture.pdf" -> "application/pdf"
             "/b32/captions.vtt" -> "text/vtt; charset=utf-8"
             else -> "text/html; charset=utf-8"
@@ -103,7 +110,7 @@ internal class B32SiteFixture : AutoCloseable {
               ${if (seed) """
               store.put('seeded', 'b32-fixture');
               localStorage.setItem('b32-fixture', 'seeded');
-              transaction.oncomplete = () => { database.close(); document.title='B32 storage seeded'; };
+              transaction.oncomplete = () => { database.close(); document.title='B32 storage $stage seeded'; };
               """ else """
               const reading=store.get('b32-fixture');
               reading.onsuccess = () => {
@@ -187,29 +194,38 @@ internal class B32SiteFixture : AutoCloseable {
             document.append("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n")
             document.toString().toByteArray(Charsets.US_ASCII)
         }
-        val CAMERA_PAGE = """
-            <!doctype html>
-            <html lang="en">
+        val SILENT_WAV = java.nio.ByteBuffer.allocate(44 + 1600).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray()); putInt(36 + 1600); put("WAVEfmt ".toByteArray()); putInt(16)
+            putShort(1); putShort(1); putInt(8000); putInt(8000); putShort(1); putShort(8)
+            put("data".toByteArray()); putInt(1600); repeat(1600) { put(128.toByte()) }
+        }.array()
+        val AUTOPLAY_PAGE = """
+            <!doctype html><title>B32 autoplay starting</title>
+            <audio muted src="/b32/tone.wav"></audio>
+            <script>document.querySelector('audio').play().then(() => {
+              document.title='B32 autoplay allowed';
+            }).catch(error => { document.title=error.name==='NotAllowedError' ? 'B32 autoplay blocked' : 'B32 autoplay '+error.name; });</script>
+        """.trimIndent()
+        fun capturePage(kind: String) = """
+            <!doctype html><html lang="en">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>B32 camera fixture</title>
-            <button type="button" id="request">Request fixture camera</button>
+            <title>B32 $kind fixture</title>
+            <input id="note" aria-label="Unsaved fixture note">
+            <button type="button" id="request">Request fixture $kind</button>
             <script>
-            document.getElementById("request").addEventListener("click", async () => {
-                if (!window.isSecureContext || !navigator.mediaDevices) {
-                    document.title = "B32 camera requires a secure context";
-                    return;
-                }
-                try {
-                    const stream = await navigator.mediaDevices.getUserMedia({video: true});
-                    const hasLiveVideo = stream.getVideoTracks().some(track => track.readyState === "live");
-                    stream.getTracks().forEach(track => track.stop());
-                    document.title = hasLiveVideo ? "B32 camera granted" : "B32 camera inactive";
-                } catch (error) {
-                    document.title = "B32 camera " + error.name;
-                }
+            document.getElementById('request').addEventListener('click', async () => {
+              try {
+                const stream=await navigator.mediaDevices.getUserMedia({${if (kind == "camera") "video" else "audio"}:true});
+                window.fixtureStream=stream;
+                const note=document.getElementById('note'); note.value='B32 unsaved owner note';
+                for (const track of stream.getTracks()) track.onended = () => {
+                  document.title=stream.getTracks().every(item => item.readyState==='ended') && note.value==='B32 unsaved owner note'
+                    ? 'B32 $kind stopped with note intact' : 'B32 $kind capture remains';
+                };
+                document.title=stream.getTracks().some(track => track.readyState==='live') ? 'B32 $kind granted' : 'B32 $kind inactive';
+              } catch(error) { document.title='B32 $kind '+error.name; }
             });
-            </script>
-            </html>
+            </script></html>
         """.trimIndent()
     }
 }

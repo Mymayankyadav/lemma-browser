@@ -10,7 +10,7 @@ import org.mozilla.geckoview.WebExtension
 
 internal data class SiteDataUsage(val storageBytes: Long?, val cookies: Int?)
 
-/** A GeckoView built-in asks the local cookie and quota services for counts only. */
+/** Native-only site totals and capture revocation in the explicitly owned Gecko session. */
 internal object GeckoSiteData {
     private const val EXTENSION_ID = "site-data@lemma.invalid"
     private const val NATIVE_APP = "lemma.site_data"
@@ -26,6 +26,16 @@ internal object GeckoSiteData {
         onResult: (SiteDataUsage?) -> Unit,
     ) {
         readers.getOrPut(runtime) { Reader(runtime) }.read(origin, contextId, privateMode, onResult)
+    }
+
+    fun revokeCapture(runtime: GeckoRuntime, sessionId: String, origin: BrowserOrigin, contextId: String?,
+                      privateMode: Boolean, cameraOff: Boolean, microphoneOff: Boolean, onResult: (Boolean) -> Unit) {
+        readers.getOrPut(runtime) { Reader(runtime) }.request(JSONObject()
+            .put("operation", "revokeCapture").put("sessionId", sessionId).put("origin", origin.value)
+            .put("contextId", contextId.orEmpty()).put("privateMode", privateMode)
+            .put("cameraOff", cameraOff).put("microphoneOff", microphoneOff)) { message ->
+            onResult(message?.optBoolean("ok") == true)
+        }
     }
 
     private class Reader(runtime: GeckoRuntime) {
@@ -59,9 +69,7 @@ internal object GeckoSiteData {
                                     return
                                 }
                                 val id = message.optInt("id", -1)
-                                val bytes = message.optLong("bytes", -1).takeIf { it >= 0 }
-                                val cookies = message.optInt("cookies", -1).takeIf { it >= 0 }
-                                finish(id, if (bytes == null && cookies == null) null else SiteDataUsage(bytes, cookies))
+                                finish(id, message)
                             }
 
                             override fun onDisconnect(port: WebExtension.Port) {
@@ -78,23 +86,31 @@ internal object GeckoSiteData {
         }
 
         fun read(origin: BrowserOrigin, contextId: String?, privateMode: Boolean, onResult: (SiteDataUsage?) -> Unit) {
-            if (unavailable) return onResult(null)
-            val id = ++nextId
-            val timeout = Runnable { finish(id, null) }
             val message = JSONObject()
-                .put("id", id)
                 .put("origin", origin.value)
                 .put("contextId", contextId.orEmpty())
                 .put("privateMode", privateMode)
+            request(message) { response ->
+                val bytes = response?.optLong("bytes", -1)?.takeIf { it >= 0 }
+                val cookies = response?.optInt("cookies", -1)?.takeIf { it >= 0 }
+                onResult(if (bytes == null && cookies == null) null else SiteDataUsage(bytes, cookies))
+            }
+        }
+
+        fun request(message: JSONObject, onResult: (JSONObject?) -> Unit) {
+            if (unavailable) return onResult(null)
+            val id = ++nextId
+            val timeout = Runnable { finish(id, null) }
+            message.put("id", id)
             pending[id] = Query(message, timeout, onResult)
             ui.postDelayed(timeout, TIMEOUT_MS)
             if (ready) port?.postMessage(message)
         }
 
-        private fun finish(id: Int, usage: SiteDataUsage?) {
+        private fun finish(id: Int, response: JSONObject?) {
             val query = pending.remove(id) ?: return
             ui.removeCallbacks(query.timeout)
-            query.onResult(usage)
+            query.onResult(response)
         }
 
         private fun markUnavailable() {
@@ -105,7 +121,7 @@ internal object GeckoSiteData {
         private data class Query(
             val message: JSONObject,
             val timeout: Runnable,
-            val onResult: (SiteDataUsage?) -> Unit,
+            val onResult: (JSONObject?) -> Unit,
         )
     }
 }
