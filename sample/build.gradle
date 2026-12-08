@@ -52,3 +52,6 @@ dependencies {
 if (providers.gradleProperty('b2Shell').isPresent()) {
     apply from: rootProject.file('spikes/b2/shell.gradle')
 }
+
+// B39 keeps its canary kit source and test wiring with its in-scope module.
+apply from: rootProject.file('browser-shell/mini/mini.gradle')

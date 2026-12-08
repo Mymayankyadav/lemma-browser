@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: MPL-2.0
+// Applied by the canary sample, following the existing cross-project fixture wiring.
+project(':browser-shell').plugins.withId('com.android.library') {
+    project(':browser-shell').android.sourceSets.main {
+        java.srcDir(rootProject.file('browser-shell/mini/src/main/java'))
+        java.srcDir(rootProject.file('browser-shell/tabs/src/main/java'))
+    }
+}
+
+// pr-gate invokes the sample unit suite; include the kit's executable state/transfer tests.
+def miniBoundaryTest = tasks.register('miniBoundaryTest', Exec) {
+    group = 'verification'
+    description = 'Checks that mini sessions retain the existing runtime and permission boundary.'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', 'tests/mini/mini-boundary.test.mjs'
+}
+tasks.matching { it.name == 'testDebugUnitTest' }.configureEach {
+    dependsOn(':browser-shell:testDebugUnitTest', miniBoundaryTest)
+}

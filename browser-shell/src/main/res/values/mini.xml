@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="mini_browser">Mini browser</string>
+    <string name="mini_address_value">Edit web address, %1$s</string>
+    <string name="mini_expand">Expand mini browser</string>
+    <string name="mini_close">Close mini browser</string>
+    <string name="mini_restore">Restore mini browser</string>
+    <string name="mini_back">Go back</string>
+    <string name="mini_ask">Ask</string>
+    <string name="mini_ask_tutor">Ask the tutor here</string>
+    <string name="mini_ask_claude">Ask Claude about this page</string>
+    <string name="mini_full_browser">Open in full browser</string>
+    <string name="mini_dock">Dock</string>
+    <string name="mini_float">Float</string>
+    <string name="mini_minimise">Minimise</string>
+    <string name="mini_size">Size</string>
+    <string name="mini_size_small">Small</string>
+    <string name="mini_size_medium">Medium</string>
+    <string name="mini_size_large">Large</string>
+    <string name="mini_move_top">Move to top</string>
+    <string name="mini_move_bottom">Move to bottom</string>
+    <string name="mini_move_left">Move to left</string>
+    <string name="mini_move_right">Move to right</string>
+    <string name="mini_make_bigger">Make bigger</string>
+    <string name="mini_make_smaller">Make smaller</string>
+    <string name="mini_full_screen">Full screen</string>
+    <string name="mini_drop_to_close">Drop to close</string>
+    <string name="mini_resize">Resize mini browser</string>
+    <string name="mini_split">Adjust browser split</string>
+    <string name="mini_split_small">Browser takes 35 percent</string>
+    <string name="mini_split_medium">Browser takes 50 percent</string>
+    <string name="mini_split_large">Browser takes 65 percent</string>
+    <string name="mini_split_state">%1$d percent</string>
+    <string name="mini_claude_attached">Claude attached</string>
+    <string name="mini_bubble_title">Restore mini browser, %1$s</string>
+    <string name="mini_loading">Loading %1$d percent</string>
+    <string name="mini_downloaded">Downloaded</string>
+    <string name="mini_open_download">Open</string>
+    <string name="mini_open_download_failed">No app can open this download.</string>
+    <string name="mini_let_claude_drive">Let Claude drive</string>
+    <item type="id" name="mini_move_top" />
+    <item type="id" name="mini_move_bottom" />
+    <item type="id" name="mini_move_left" />
+    <item type="id" name="mini_move_right" />
+    <item type="id" name="mini_make_bigger" />
+    <item type="id" name="mini_make_smaller" />
+    <item type="id" name="mini_dock" />
+    <item type="id" name="mini_minimise" />
+    <item type="id" name="mini_restore" />
+    <item type="id" name="mini_full_screen" />
+    <item type="id" name="mini_close" />
+    <item type="id" name="mini_split_small" />
+    <item type="id" name="mini_split_medium" />
+    <item type="id" name="mini_split_large" />
+</resources>

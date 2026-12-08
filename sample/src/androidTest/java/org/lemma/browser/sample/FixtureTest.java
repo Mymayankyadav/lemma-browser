@@ -226,6 +226,14 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B25ApprovalFixture.runtimeFocusAndHandoff(getActivity(), getInstrumentation());
     }
 
+    public void testB39MiniBrowserTransfersLivePersonalTab() {
+        B39MiniBrowserFixture.transfer(getActivity(), getInstrumentation());
+    }
+
+    public void testB39MiniBrowserRequestsNoOverlayPermission() {
+        B39MiniBrowserFixture.noOverlayPermission(getActivity());
+    }
+
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
         URL ready = new URL("http://127.0.0.1:8765/ready");
         HttpURLConnection connection = (HttpURLConnection) ready.openConnection();
