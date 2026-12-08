@@ -66,10 +66,10 @@ class MiniPersonalTabs<S : Any> internal constructor(
         return true
     }
 
-    /** Returns the original tab and view for the host to display in the full browser. */
+    /** Gives the host the original full tab and releases the mini surface when it was selected. */
     fun moveToFull(id: String): MiniPersonalTab<S>? {
         val tab = members[id] ?: return null
-        if (selected === tab) switchTo(members.values.lastOrNull { it !== tab })
+        if (selected === tab) switchTo(null)
         return members.remove(id)
     }
 

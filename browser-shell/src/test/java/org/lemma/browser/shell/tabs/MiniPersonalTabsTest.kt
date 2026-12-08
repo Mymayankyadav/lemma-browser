@@ -66,11 +66,31 @@ class MiniPersonalTabsTest {
         assertEquals(listOf(first, second), tabs.tabs)
         assertSame(first.session, mini.session)
         assertSame(second.session, second.fullView.session)
+    }
 
-        assertSame(first, tabs.moveToFull(first.id))
-        assertSame(first.session, first.fullView.session)
-        assertSame(second, tabs.selected)
-        assertSame(second.session, mini.session)
+    @Test
+    fun movingTheSelectionToFullLeavesEveryRetainedSessionInItsOriginalView() {
+        val first = tab("first")
+        val second = tab("second")
+        val third = tab("third")
+        val opened = listOf(first, second, third)
+        opened.forEach { tabs.open(it) }
+        assertTrue(tabs.select(second.id))
+        operations.clear()
+
+        assertSame(second, tabs.moveToFull(second.id))
+        assertEquals(listOf(first, third), tabs.tabs)
+        assertNull(tabs.selected)
+        assertNull(mini.session)
+        opened.forEach { assertSame(it.session, it.fullView.session) }
+        assertEquals(listOf("mini release second", "second set second"), operations)
+
+        operations.clear()
+        assertTrue(tabs.select(first.id))
+        assertSame(first, tabs.selected)
+        assertSame(first.session, mini.session)
+        assertSame(third.session, third.fullView.session)
+        assertEquals(listOf("first release first", "mini set first"), operations)
     }
 
     @Test

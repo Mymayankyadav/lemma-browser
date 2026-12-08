@@ -8,6 +8,7 @@ import java.util.Locale
 
 internal object MiniFaviconPolicy {
     const val MAX_BYTES = 256 * 1024
+    const val MAX_HEAD_BYTES = 32 * 1024
     const val MAX_REDIRECTS = 2
     private const val MAX_ICON_URL = 2_048
     private val imageTypes = setOf(
@@ -18,18 +19,34 @@ internal object MiniFaviconPolicy {
 
     fun defaultIcon(address: String): URI? = webAddress(address)?.let(::origin)?.resolve("/favicon.ico")
 
-    fun manifestIcon(address: String, source: String, type: String): URI? {
-        if (type.isNotBlank() && mimeType(type) !in imageTypes) return null
-        val pageOrigin = webAddress(address)?.let(::origin) ?: return null
-        val candidate = source.takeIf { it.length in 1..MAX_ICON_URL }?.let(::webAddress) ?: return null
-        return sameOriginIcon(pageOrigin, candidate)
+    fun documentForHead(address: String): URI? {
+        val document = webAddress(address) ?: return null
+        return pathAtOrigin(origin(document) ?: return null, document, includeQuery = false)
     }
 
-    fun redirect(from: URI, location: String?): URI? {
+    fun manifestIcon(address: String, source: String, type: String): URI? {
+        if (!supportsDeclaredType(type)) return null
+        val pageOrigin = webAddress(address)?.let(::origin) ?: return null
+        val candidate = source.takeIf { it.length in 1..MAX_ICON_URL }?.let(::webAddress) ?: return null
+        return pathAtOrigin(pageOrigin, candidate, includeQuery = true)
+    }
+
+    fun declaredIcon(document: URI, base: String?, source: String, type: String): URI? {
+        if (!supportsDeclaredType(type)) return null
+        val pageOrigin = origin(document) ?: return null
+        val reference = parseReference(source) ?: return null
+        if (reference.rawPath.isNullOrEmpty() && reference.rawAuthority == null) return null
+        val baseAddress = if (base.isNullOrBlank() || reference.isAbsolute) document else {
+            val resolved = parseReference(base)?.let(document::resolve) ?: return null
+            pathAtOrigin(pageOrigin, resolved, includeQuery = false) ?: return null
+        }
+        return pathAtOrigin(pageOrigin, baseAddress.resolve(reference), includeQuery = false)
+    }
+
+    fun redirect(from: URI, location: String?, includeQuery: Boolean = true): URI? {
         val pageOrigin = origin(from) ?: return null
-        val target = location?.trim()?.takeIf { it.length in 1..MAX_ICON_URL } ?: return null
-        val candidate = try { from.resolve(URI(target)) } catch (_: URISyntaxException) { return null }
-        return sameOriginIcon(pageOrigin, candidate)
+        val target = location?.let(::parseReference) ?: return null
+        return pathAtOrigin(pageOrigin, from.resolve(target), includeQuery)
     }
 
     fun allowsContentType(type: String?): Boolean {
@@ -37,14 +54,24 @@ internal object MiniFaviconPolicy {
         return mime.isEmpty() || mime == "application/octet-stream" || mime in imageTypes
     }
 
-    private fun sameOriginIcon(pageOrigin: URI, candidate: URI): URI? {
+    fun allowsDocumentType(type: String?): Boolean =
+        type?.let(::mimeType) == "text/html" || type?.let(::mimeType) == "application/xhtml+xml"
+
+    private fun pathAtOrigin(pageOrigin: URI, candidate: URI, includeQuery: Boolean): URI? {
         val valid = webAddress(candidate.toASCIIString()) ?: return null
-        if (origin(valid) != pageOrigin || valid.rawFragment != null) return null
+        if (origin(valid) != pageOrigin || includeQuery && valid.rawFragment != null) return null
         val path = valid.rawPath.orEmpty().ifEmpty { "/" }
-        val query = valid.rawQuery?.let { "?$it" }.orEmpty()
+        val query = if (includeQuery) valid.rawQuery?.let { "?$it" }.orEmpty() else ""
         val icon = pageOrigin.toASCIIString() + path + query
         return if (icon.length <= MAX_ICON_URL) URI.create(icon) else null
     }
+
+    private fun parseReference(raw: String): URI? {
+        val target = raw.trim().takeIf { it.length in 1..MAX_ICON_URL } ?: return null
+        return try { URI(target) } catch (_: URISyntaxException) { null }
+    }
+
+    private fun supportsDeclaredType(type: String): Boolean = type.isBlank() || mimeType(type) in imageTypes
 
     private fun origin(uri: URI): URI? {
         val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
@@ -59,28 +86,28 @@ internal object MiniFaviconPolicy {
 }
 
 /** Shared by the tabs in a mini window. Misses expire sooner than decoded icons. */
-internal class MiniFaviconCache<T : Any>(
+internal class MiniFaviconCache<K : Any, T : Any>(
     private val capacity: Int = 32,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     data class Entry<T>(val value: T?, val expires: Long)
 
-    private val entries = LinkedHashMap<URI, Entry<T>>(capacity, 0.75f, true)
+    private val entries = LinkedHashMap<K, Entry<T>>(capacity, 0.75f, true)
 
     init { require(capacity > 0) }
 
     @Synchronized
-    fun get(address: URI): Entry<T>? {
-        val entry = entries[address] ?: return null
+    fun get(key: K): Entry<T>? {
+        val entry = entries[key] ?: return null
         if (entry.expires > nowMs()) return entry
-        entries.remove(address)
+        entries.remove(key)
         return null
     }
 
     @Synchronized
-    fun put(address: URI, icon: T?) {
+    fun put(key: K, icon: T?) {
         val duration = if (icon == null) 60_000L else 600_000L
-        entries[address] = Entry(icon, nowMs() + duration)
+        entries[key] = Entry(icon, nowMs() + duration)
         if (entries.size > capacity) entries.remove(entries.keys.first())
     }
 

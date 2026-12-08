@@ -103,14 +103,17 @@ class MiniBrowserController<S : Any>(private val tabs: MiniPersonalTabs<S>) : Ta
 
     /** The returned tab is already attached to its original full view. The host displays it. */
     fun show(mode: MiniState): MiniPersonalTab<S>? {
-        val selected = tabs.selected ?: return null
         if (mode != MiniState.FULL) {
+            if (tabs.selected == null) {
+                val next = tabs.tabs.lastOrNull { it.fullView.session === it.session } ?: return null
+                tabs.select(next.id)
+            }
             showLocal(mode)
             pauseWatch()
             publish()
             return null
         }
-        if (state == MiniState.FULL) return null
+        val selected = selectedTab ?: return null
         try {
             detachWatchBinding()
             val moved = tabs.moveToFull(selected.id) ?: return null

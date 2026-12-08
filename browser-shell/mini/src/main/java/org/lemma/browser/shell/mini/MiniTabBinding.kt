@@ -249,9 +249,9 @@ internal class MiniTabBinding(
 
     private fun requestFavicon(preferredIcon: String? = null) {
         if (surface == null || !hasMiniSurface() || hasHostFavicon) return
-        val origin = browserOrigin(page.address) ?: return
-        val candidate = preferredIcon ?: requestedFavicon?.second
-        val request = origin to candidate
+        val document = MiniFaviconPolicy.documentForHead(page.address)?.toASCIIString() ?: return
+        val candidate = preferredIcon ?: requestedFavicon?.takeIf { it.first == document }?.second
+        val request = document to candidate
         if (request == requestedFavicon) return
         cancelFavicon()
         requestedFavicon = request

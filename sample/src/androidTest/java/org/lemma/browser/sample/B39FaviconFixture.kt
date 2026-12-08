@@ -13,9 +13,13 @@ import java.net.Socket
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
-/** A private loopback origin with a real page and favicon response. */
-internal class B39FaviconFixture(private val page: ByteArray) : Closeable {
+/** A private loopback origin with a standard link icon and no default favicon route. */
+internal class B39FaviconFixture(page: ByteArray) : Closeable {
     val iconColor = Color.rgb(211, 54, 126)
+    private val page = page.toString(Charsets.UTF_8).let {
+        check(it.contains("<title>"))
+        it.replaceFirst("<title>", "<link rel=\"icon\" href=\"assets/icon.png\">\n<title>")
+    }.toByteArray()
     private val icon = ByteArrayOutputStream().also { output ->
         val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
         try {
@@ -50,7 +54,7 @@ internal class B39FaviconFixture(private val page: ByteArray) : Closeable {
         val path = requestPath(client.getInputStream().buffered())
         val (status, type, body) = when (path) {
             "/b39.html" -> Triple("200 OK", "text/html; charset=utf-8", page)
-            "/favicon.ico" -> {
+            "/assets/icon.png" -> {
                 requests.incrementAndGet()
                 Triple("200 OK", "image/png", icon)
             }

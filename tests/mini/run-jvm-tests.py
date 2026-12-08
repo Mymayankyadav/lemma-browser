@@ -40,7 +40,7 @@ def main():
     tests = "browser-shell/src/test/java/org/lemma/browser/shell/"
     sources = [
         mini + "MiniBrowserController.kt", mini + "MiniBrowserLayout.kt", mini + "MiniMediaPolicy.kt",
-        mini + "MiniGestureSession.kt", mini + "MiniFaviconPolicy.kt", mini + "MiniFaviconImage.kt",
+        mini + "MiniGestureSession.kt", mini + "MiniFaviconPolicy.kt", mini + "MiniFaviconImage.kt", mini + "MiniFaviconHead.kt",
         tabs + "MiniPersonalTabs.kt", shell + "ManualTabs.kt", shell + "PersonalTabStore.kt", shell + "WebAddress.kt",
         tests + "mini/MiniBrowserControllerTest.kt", tests + "mini/MiniMediaPolicyTest.kt",
         tests + "mini/MiniGestureSessionTest.kt", tests + "mini/MiniFaviconTest.kt",

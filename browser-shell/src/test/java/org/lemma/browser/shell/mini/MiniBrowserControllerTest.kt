@@ -73,6 +73,54 @@ class MiniBrowserControllerTest {
         assertEquals(MiniState.FULL, controller.snapshot.state)
     }
 
+    @Test fun fullReturnsAllSessionsAndReopeningBorrowsOnlyTheChosenTab() {
+        val fixture = Fixture()
+        val controller = fixture.controller
+        val first = fixture.tab("first")
+        val expanded = fixture.tab("expanded")
+        val newest = fixture.tab("newest")
+        val opened = listOf(first, expanded, newest)
+        opened.forEach { controller.openTab(it, MiniState.FLOAT) }
+        assertTrue(controller.selectTab(expanded.id))
+
+        assertSame(expanded, controller.perform(MiniAction.FULL_SCREEN))
+        assertEquals(MiniState.FULL, controller.snapshot.state)
+        assertEquals(expanded.id, controller.snapshot.selectedTabId)
+        assertEquals(listOf(first, newest), controller.miniTabs)
+        assertTrue(controller.hasWindowBadge(first.id))
+        assertTrue(controller.hasWindowBadge(newest.id))
+        assertFalse(controller.hasWindowBadge(expanded.id))
+        assertNull(controller.selectedTab)
+        assertNull(fixture.miniView.session)
+        opened.forEach { assertSame(it.session, it.fullView.session) }
+        assertFalse(controller.selectTab(first.id))
+        assertSame(first.session, first.fullView.session)
+
+        controller.show(MiniState.BUBBLE)
+        assertSame(newest, controller.selectedTab)
+        assertSame(newest.session, fixture.miniView.session)
+        controller.perform(MiniAction.RESTORE)
+        assertEquals(MiniState.FLOAT, controller.snapshot.state)
+        assertTrue(controller.selectTab(first.id))
+        assertSame(first.session, fixture.miniView.session)
+        assertSame(newest.session, newest.fullView.session)
+
+        controller.openTab(expanded, MiniState.FLOAT)
+        assertSame(expanded.session, fixture.miniView.session)
+        assertSame(expanded, controller.show(MiniState.FULL))
+        assertNull(fixture.miniView.session)
+        opened.forEach { assertSame(it.session, it.fullView.session) }
+
+        assertEquals(MiniTabOpenResult.Opened(first, null), controller.openTab(first, MiniState.DOCK_BOTTOM))
+        assertEquals(MiniState.DOCK_BOTTOM, controller.snapshot.state)
+        assertEquals(listOf(first, newest), controller.miniTabs)
+        assertSame(first, controller.selectedTab)
+        assertSame(first.session, fixture.miniView.session)
+        assertNull(first.fullView.session)
+        assertSame(newest.session, newest.fullView.session)
+        assertSame(expanded.session, expanded.fullView.session)
+    }
+
     @Test fun phoneDockPreviewsSnapsAndRestoresAfterWorkspaceKeyboard() {
         val fixture = Fixture()
         val controller = fixture.controller

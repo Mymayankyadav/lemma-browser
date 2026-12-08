@@ -46,9 +46,65 @@ class MiniFaviconTest {
     }
 
     @Test
+    fun htmlHeadDiscoversStandardIconTokensAndResolvesRelativeToTheFirstBase() {
+        val document = URI("https://example.test/news/article.html")
+        val markup = """
+            <!doctype html><HTML><head>
+            <!-- <link rel="icon" href="comment.png"> -->
+            <script>const d = '<link rel="icon" href="script.png"></head>';</script>
+            <title>An example &lt;link rel="icon" href="title.png"&gt;</title>
+            <template><template></template><link rel="icon" href="inert.png"></template>
+            <link rel="alternate stylesheet" href="stylesheet.png">
+            <LINK HREF='ico&#110;.png?auth=fixture#fragment' REL='shortcut ICON'>
+            <base href="../assets/">
+            <base href="/ignored/">
+            <link type="image/svg+xml" rel="icon" href="unsupported.svg">
+            <link href=small.ico rel=icon type='image/x-icon'>
+            </HEAD><body><link rel="icon" href="body.png"></body></HTML>
+        """.trimIndent()
+
+        val head = parseMiniFaviconHead(document, markup)
+
+        assertTrue(head.complete)
+        assertEquals(listOf(URI("https://example.test/assets/icon.png"), URI("https://example.test/assets/small.ico")), head.icons)
+    }
+
+    @Test
+    fun declaredIconsCannotEscapeTheDocumentOriginThroughAnHrefOrBase() {
+        val document = URI("https://example.test:8443/sub/article.html")
+        val markup = """
+            <meta charset="utf-8"><base href="//another.test/">
+            <link rel="icon" href="relative.png">
+            <link rel="icon" href="https://example.test/default-port.png">
+            <link rel="icon" href="https://user@example.test:8443/credentials.png">
+            <link rel="icon" href="file:///local.png">
+            <link rel="icon" href="https://example.test:8443/preserved.png">
+            <main><link rel="icon" href="https://example.test:8443/body.png">
+        """.trimIndent()
+
+        assertEquals(listOf(URI("https://example.test:8443/preserved.png")), parseMiniFaviconHead(document, markup).icons)
+        val implicitHead = parseMiniFaviconHead(document, "<base href=''><link rel=icon href=relative.png>")
+        assertEquals(listOf(URI("https://example.test:8443/sub/relative.png")), implicitHead.icons)
+        assertFalse(implicitHead.complete)
+    }
+
+    @Test
+    fun passiveDocumentAndIconRequestsDoNotCarryQueryOrFragmentData() {
+        val address = "https://EXAMPLE.test:443/sub/page%20one?secret=fixture#section"
+        val document = URI("https://example.test/sub/page%20one")
+        assertEquals(document, MiniFaviconPolicy.documentForHead(address))
+        assertNull(MiniFaviconPolicy.documentForHead("https://owner:password@example.test/article"))
+        assertEquals(URI("https://example.test/article"),
+            MiniFaviconPolicy.redirect(document, "/article?token=fixture#section", includeQuery = false))
+        assertNull(MiniFaviconPolicy.redirect(document, "https://other.test/article?token=fixture", includeQuery = false))
+        assertTrue(MiniFaviconPolicy.allowsDocumentType("Text/HTML; charset=UTF-8"))
+        assertFalse(MiniFaviconPolicy.allowsDocumentType("image/svg+xml"))
+    }
+
+    @Test
     fun cacheBoundsEntriesAndExpiresMissesBeforeImages() {
         var now = 1_000L
-        val cache = MiniFaviconCache<String>(2) { now }
+        val cache = MiniFaviconCache<URI, String>(2) { now }
         val first = URI("https://one.test/favicon.ico")
         val second = URI("https://two.test/favicon.ico")
         val third = URI("https://three.test/favicon.ico")

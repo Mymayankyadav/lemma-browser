@@ -476,6 +476,7 @@ internal object B39MiniBrowserFixture {
         private val tabs = pages.mapIndexed { index, page -> geckoPersonalTab("b39-full-$index", page) }
         private val original = tabs.first()
         private val originalDelegates = Delegates(original.session)
+        private val fullDelegates = tabs.associate { it.id to Delegates(it.session) }
         private val layer = FrameLayout(activity)
         private var fullTab: MiniPersonalTab<GeckoSession>? = null
         private val mini = MiniBrowserView(activity, object : MiniBrowserHost {
@@ -502,7 +503,10 @@ internal object B39MiniBrowserFixture {
             mini.openTab(tabs[2], MiniState.FLOAT)
             mini.show(MiniState.FULL)
             check(fullTab === tabs[2])
-            check(original.fullView.session === original.session && mini.geckoView.session !== original.session)
+            checkAllFullViewsOwnTheirTabs()
+            // Selecting the penultimate ordinary full tab must not need a mini roundtrip.
+            showFull(tabs[1])
+            check((pages[1].view as GeckoView).session === tabs[1].session)
             check(Delegates(original.session) == originalDelegates) { "Inactive mini members keep their full delegates" }
             showFull(original)
         }
@@ -515,6 +519,20 @@ internal object B39MiniBrowserFixture {
             check(original.session.promptDelegate !== prompt)
             mini.openTab(tabs[1], MiniState.FLOAT)
             check(Delegates(original.session) == latest) { "Reopening captures the full browser's current delegates" }
+            mini.show(MiniState.FULL)
+            check(mini.geckoView.session == null)
+            tabs.forEach { check(it.fullView.session === it.session) }
+            check(Delegates(original.session) == latest)
+        }
+
+        private fun checkAllFullViewsOwnTheirTabs() {
+            check(mini.geckoView.session == null) { "The hidden mini view must not borrow a retained tab" }
+            tabs.forEach { tab ->
+                check(tab.fullView.session === tab.session) { "The ordinary full view lost ${tab.id}" }
+                check(Delegates(tab.session) == fullDelegates.getValue(tab.id)) {
+                    "The ordinary full view lost ${tab.id}'s delegates"
+                }
+            }
         }
 
         private fun showFull(tab: MiniPersonalTab<GeckoSession>) {

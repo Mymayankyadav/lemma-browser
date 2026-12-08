@@ -11,6 +11,7 @@ import java.io.IOException
 import java.net.CookieHandler
 import java.net.HttpURLConnection
 import java.net.URI
+import java.nio.charset.Charset
 import java.util.concurrent.FutureTask
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
@@ -30,7 +31,8 @@ internal class MiniFaviconLoader : AutoCloseable {
     private val deadlines = ScheduledThreadPoolExecutor(1, iconThreads("Mini browser icon timeout")).apply {
         removeOnCancelPolicy = true
     }
-    private val cache = MiniFaviconCache<Bitmap>()
+    private val cache = MiniFaviconCache<Pair<URI, Fetch>, Bitmap>()
+    private val declarations = MiniFaviconCache<URI, List<URI>>()
     @Volatile private var closed = false
 
     fun manifestIcon(address: String, manifest: JSONObject): String? {
@@ -51,11 +53,13 @@ internal class MiniFaviconLoader : AutoCloseable {
 
         val fallback = MiniFaviconPolicy.defaultIcon(address)
         val preferred = preferredIcon?.let { MiniFaviconPolicy.manifestIcon(address, it, "") }
-        val candidates = listOfNotNull(preferred, fallback).distinct()
+        val document = MiniFaviconPolicy.documentForHead(address)
         val task = FutureTask<Unit> {
-            val icon = candidates.firstNotNullOfOrNull { candidate ->
-                if (stale()) null else cachedIcon(candidate, ::stale)
-            }
+            val icon = preferred?.let { cachedIcon(it, Fetch.ICON, ::stale) }
+                ?: document?.let { cachedDeclarations(it, ::stale) }?.firstNotNullOfOrNull { candidate ->
+                    cachedIcon(candidate, Fetch.DECLARED_ICON, ::stale)
+                }
+                ?: fallback?.let { cachedIcon(it, Fetch.ICON, ::stale) }
             if (!stale()) deliver(icon)
         }
         try {
@@ -76,26 +80,52 @@ internal class MiniFaviconLoader : AutoCloseable {
         // Keep the timeouts of any active connections scheduled so their sockets still close.
         deadlines.shutdown()
         cache.clear()
+        declarations.clear()
     }
 
-    private fun cachedIcon(address: URI, stale: () -> Boolean): Bitmap? {
-        cache.get(address)?.let { return it.value }
-        val icon = try {
-            // The platform loader never borrows a Gecko session or an app-wide cookie jar.
-            if (CookieHandler.getDefault() == null) download(address, stale)?.let(::decode) else null
-        } catch (_: IOException) {
-            null
-        } catch (_: SecurityException) {
-            null
-        } catch (_: RejectedExecutionException) {
-            null
-        }
-        if (!stale()) cache.put(address, icon)
+    private fun cachedIcon(address: URI, fetch: Fetch, stale: () -> Boolean): Bitmap? {
+        if (stale()) return null
+        val key = address to fetch
+        cache.get(key)?.let { return it.value }
+        val icon = request(address, fetch, stale) { connection, _, deadline -> readIcon(connection, deadline, stale) }
+            ?.let(::decode)
+        if (!stale()) cache.put(key, icon)
         return icon
     }
 
-    private fun download(address: URI, stale: () -> Boolean): ByteArray? {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS)
+    private fun cachedDeclarations(address: URI, stale: () -> Boolean): List<URI> {
+        if (stale()) return emptyList()
+        declarations.get(address)?.let { return it.value.orEmpty() }
+        val links = request(address, Fetch.HTML_HEAD, stale) { connection, finalAddress, deadline ->
+            readHead(connection, finalAddress, deadline, stale)
+        }
+        if (!stale()) declarations.put(address, links?.takeIf { it.isNotEmpty() })
+        return links.orEmpty()
+    }
+
+    private fun <T> request(
+        address: URI,
+        fetch: Fetch,
+        stale: () -> Boolean,
+        read: (HttpURLConnection, URI, Long) -> T?,
+    ): T? = try {
+        // The platform loader never borrows a Gecko session or an app-wide cookie jar.
+        if (CookieHandler.getDefault() == null) followRedirects(address, fetch, stale, read) else null
+    } catch (_: IOException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    } catch (_: RejectedExecutionException) {
+        null
+    }
+
+    private fun <T> followRedirects(
+        address: URI,
+        fetch: Fetch,
+        stale: () -> Boolean,
+        read: (HttpURLConnection, URI, Long) -> T?,
+    ): T? {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(fetch.timeoutMs)
         var next = address
         repeat(MiniFaviconPolicy.MAX_REDIRECTS + 1) {
             val remaining = deadline - System.nanoTime()
@@ -108,13 +138,21 @@ internal class MiniFaviconLoader : AutoCloseable {
                 connection.useCaches = false
                 connection.connectTimeout = ioTimeout
                 connection.readTimeout = ioTimeout
-                connection.setRequestProperty("Accept", MiniFaviconPolicy.accept)
+                connection.setRequestProperty("Accept", fetch.accept)
                 connection.setRequestProperty("Accept-Encoding", "identity")
+                if (fetch == Fetch.HTML_HEAD) {
+                    connection.setRequestProperty("Range", "bytes=0-${MiniFaviconPolicy.MAX_HEAD_BYTES - 1}")
+                }
                 if (stale() || System.nanoTime() >= deadline) return null
                 when (connection.responseCode) {
-                    HttpURLConnection.HTTP_OK -> return readIcon(connection, deadline, stale)
+                    HttpURLConnection.HTTP_OK -> return read(connection, next, deadline)
+                    HttpURLConnection.HTTP_PARTIAL -> return if (fetch == Fetch.HTML_HEAD &&
+                        connection.getHeaderField("Content-Range")?.startsWith("bytes 0-", ignoreCase = true) == true) {
+                        read(connection, next, deadline)
+                    } else null
                     301, 302, 303, 307, 308 ->
-                        next = MiniFaviconPolicy.redirect(next, connection.getHeaderField("Location")) ?: return null
+                        next = MiniFaviconPolicy.redirect(next, connection.getHeaderField("Location"), fetch.includeQuery)
+                            ?: return null
                     else -> return null
                 }
             } finally {
@@ -123,6 +161,32 @@ internal class MiniFaviconLoader : AutoCloseable {
             }
         }
         return null
+    }
+
+    private fun readHead(
+        connection: HttpURLConnection,
+        address: URI,
+        deadline: Long,
+        stale: () -> Boolean,
+    ): List<URI>? {
+        val contentType = connection.getHeaderField("Content-Type")
+        if (!MiniFaviconPolicy.allowsDocumentType(contentType)) return null
+        val charset = charsetParameter.find(contentType.orEmpty())?.groupValues?.get(1)
+            ?.let { name -> runCatching { Charset.forName(name) }.getOrNull() } ?: Charsets.UTF_8
+        return connection.inputStream.use { source ->
+            val buffer = ByteArray(MiniFaviconPolicy.MAX_HEAD_BYTES)
+            var size = 0
+            var icons = emptyList<URI>()
+            while (size < buffer.size && !stale() && System.nanoTime() < deadline) {
+                val count = source.read(buffer, size, minOf(2_048, buffer.size - size))
+                if (count < 0) break
+                size += count
+                val head = parseMiniFaviconHead(address, String(buffer, 0, size, charset))
+                icons = head.icons
+                if (head.complete) break
+            }
+            icons.takeUnless { stale() || System.nanoTime() >= deadline }
+        }
     }
 
     private fun readIcon(connection: HttpURLConnection, deadline: Long, stale: () -> Boolean): ByteArray? {
@@ -170,10 +234,16 @@ internal class MiniFaviconLoader : AutoCloseable {
         return BitmapFactory.decodeByteArray(bytes, offset, length, options)
     }
 
+    private enum class Fetch(val accept: String, val timeoutMs: Long, val includeQuery: Boolean) {
+        ICON(MiniFaviconPolicy.accept, 3_000L, true),
+        DECLARED_ICON(MiniFaviconPolicy.accept, 1_500L, false),
+        HTML_HEAD("text/html, application/xhtml+xml", 1_500L, false),
+    }
+
     private companion object {
-        const val TIMEOUT_MS = 3_000L
         const val IO_TIMEOUT_MS = 1_500L
         const val DISPLAY_SIZE = 64
+        val charsetParameter = Regex("(?:^|;)\\s*charset\\s*=\\s*[\"']?([a-z0-9._-]{1,40})", RegexOption.IGNORE_CASE)
 
         fun iconThreads(name: String) = ThreadFactory { task -> Thread(task, name).apply { isDaemon = true } }
     }
