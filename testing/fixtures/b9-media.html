@@ -54,9 +54,10 @@
     }[target]);
     surface.append(element);
     document.body.replaceChildren(surface);
-    document.title = 'Loading fixture context ' + target;
+    const title = 'Fixture context ' + target + (parameters.has('epoch') ? ' ' + parameters.get('epoch') : '');
+    document.title = 'Loading ' + title;
     const ready = () => requestAnimationFrame(() => requestAnimationFrame(() => {
-      document.title = 'Fixture context ' + target;
+      document.title = title;
     }));
 
     switch (target) {

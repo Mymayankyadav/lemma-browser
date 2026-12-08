@@ -80,7 +80,7 @@ object B30MenuFixture {
             val first = instrumentation.onUi { checkNotNull(run.tray.selectedPersonalTab()) }
             run.click("Open in new tab", ShellR.id.browser_menu_sheet)
             run.node("2 tabs")
-            check(instrumentation.onUi { run.tray.selectedPersonalTab() == first && activity.title.toString() == "Fixture context link" })
+            check(instrumentation.onUi { run.tray.selectedPersonalTab() == first && activity.title.toString() == run.expectedTitle("link") })
             run.click("2 tabs")
             check(run.node("Personal tab 1").isSelected)
             check(!run.node("Personal tab 2").isSelected)
@@ -342,6 +342,8 @@ object B30MenuFixture {
         private val selections = LinkedBlockingQueue<String>()
         private var detachSelectionObserver: (() -> Unit)? = null
         private var lastGesture: List<B3TouchFixture.Delivery> = emptyList()
+        private var navigationSequence = 0
+        private val navigationEpochs = mutableMapOf<String, Int>()
         val tray = instrumentation.onUi {
             activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
         }
@@ -361,9 +363,14 @@ object B30MenuFixture {
             }
         }
 
-        fun url(target: String) = if (target == "auth-seed") assets.seedUrl else "$ORIGIN/b9-media.html?b30=$target&assets=${assets.port}"
+        fun url(target: String) = if (target == "auth-seed") assets.seedUrl else
+            "$ORIGIN/b9-media.html?b30=$target&assets=${assets.port}" + (navigationEpochs[target]?.let { "&epoch=$it" } ?: "")
+
+        fun expectedTitle(target: String) = "Fixture context $target" + (navigationEpochs[target]?.let { " $it" } ?: "")
 
         fun load(target: String) {
+            // A repeated URL/title cannot prove that Gecko painted the newly requested document.
+            if (target != "auth-seed") navigationEpochs[target] = ++navigationSequence
             instrumentation.onUi {
                 val address = activity.findViewById<EditText>(ShellR.id.browser_address)
                 address.setText(url(target))
@@ -379,7 +386,7 @@ object B30MenuFixture {
 
         private fun awaitTitle(target: String) {
             await("Gecko painting $target") {
-                instrumentation.onUi { activity.title.toString() == "Fixture context $target" }.takeIf { it }
+                instrumentation.onUi { activity.title.toString() == expectedTitle(target) }.takeIf { it }
             }
         }
 
@@ -452,7 +459,7 @@ object B30MenuFixture {
 
         fun expectQuote(quotes: LinkedBlockingQueue<MenuQuote>) {
             val result = quotes.poll(10, TimeUnit.SECONDS)
-            check(result != null && result.quote == QUOTE && result.url == url("selection") && result.title == "Fixture context selection") {
+            check(result != null && result.quote == QUOTE && result.url == url("selection") && result.title == expectedTitle("selection")) {
                 "The owner hook received $result"
             }
         }
