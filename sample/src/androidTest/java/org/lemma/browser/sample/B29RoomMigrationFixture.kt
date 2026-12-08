@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.sample
+
+import android.app.Instrumentation
+import android.database.sqlite.SQLiteDatabase
+import androidx.room.Room
+import junit.framework.Assert.assertEquals
+import junit.framework.Assert.assertTrue
+import org.json.JSONObject
+import org.lemma.browser.shell.tabs.TabDatabase
+
+/** Builds the exported v1 database and lets the generated Room implementation migrate and validate it. */
+object B29RoomMigrationFixture {
+    @JvmStatic fun run(instrumentation: Instrumentation) {
+        val context = instrumentation.targetContext
+        val name = "b29-migration-fixture.db"
+        context.deleteDatabase(name)
+        try {
+            val schema = instrumentation.context.assets.open(
+                "org.lemma.browser.shell.tabs.TabDatabase/1.json",
+            ).bufferedReader().use { JSONObject(it.readText()).getJSONObject("database") }
+            val file = context.getDatabasePath(name)
+            check(file.parentFile?.mkdirs() == true || file.parentFile?.isDirectory == true)
+            SQLiteDatabase.openOrCreateDatabase(file, null).use { legacy ->
+                val entities = schema.getJSONArray("entities")
+                for (index in 0 until entities.length()) {
+                    val entity = entities.getJSONObject(index)
+                    legacy.execSQL(entity.getString("createSql").replace("\${TABLE_NAME}", entity.getString("tableName")))
+                }
+                val setup = schema.getJSONArray("setupQueries")
+                for (index in 0 until setup.length()) legacy.execSQL(setup.getString(index))
+                legacy.execSQL("INSERT INTO tab_snapshot(singleton, revision, selected) VALUES(1, 9, ?)", arrayOf(SECOND))
+                legacy.execSQL("INSERT INTO open_tabs(id, address, position) VALUES(?, ?, 0)",
+                    arrayOf(FIRST, "https://one.example.invalid/article"))
+                legacy.execSQL("INSERT INTO open_tabs(id, address, position) VALUES(?, ?, 1)",
+                    arrayOf(SECOND, "https://two.example.invalid/article"))
+                legacy.version = 1
+            }
+            var database = Room.databaseBuilder(context, TabDatabase::class.java, name)
+                .addMigrations(TabDatabase.MIGRATION_1_2).build()
+            try {
+                // Opening the generated DAO forces Room's schema validation after migration.
+                assertEquals(listOf(FIRST, SECOND), database.snapshot().tabs().map { it.id })
+                assertEquals(SECOND, database.snapshot().status()!!.selected)
+                assertEquals(9L, database.snapshot().status()!!.revision)
+                assertEquals(listOf("https://one.example.invalid/article", "https://two.example.invalid/article"),
+                    database.snapshot().tabs().map { it.address })
+                assertTrue(database.snapshot().groups().isEmpty())
+                assertTrue("The migration fixture must run the generated Room database", database.javaClass.name.endsWith("_Impl"))
+                assertEquals(2, database.openHelper.writableDatabase.version)
+                database.snapshot().putGroups(listOf(TabDatabase.Group("fixture-group", "Fixture study", "blue", "claude", true, 0)))
+            } finally { database.close() }
+            database = Room.databaseBuilder(context, TabDatabase::class.java, name)
+                .addMigrations(TabDatabase.MIGRATION_1_2).build()
+            try {
+                assertEquals("Fixture study", database.snapshot().groups().single().name)
+                assertEquals("claude", database.snapshot().groups().single().badge)
+                assertEquals(listOf(FIRST, SECOND), database.snapshot().tabs().map { it.id })
+            } finally { database.close() }
+        } finally { context.deleteDatabase(name) }
+    }
+
+    private const val FIRST = "00000000-0000-0000-0000-000000000001"
+    private const val SECOND = "00000000-0000-0000-0000-000000000002"
+}

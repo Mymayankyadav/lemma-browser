@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: MPL-2.0
+// B29 is a shell feature source set; the public ManualTabView API stays unchanged.
+def shellProject = project(':browser-shell')
+shellProject.plugins.withId('com.android.library') {
+    shellProject.android {
+        sourceSets {
+            main {
+                java.srcDir shellProject.file('tabs/src/main/java')
+                // The replacement lives in tabs/B29TabView.kt and retains the public class name.
+                java.exclude 'org/lemma/browser/shell/ManualTabView.kt'
+                manifest.srcFile shellProject.file('tabs/src/main/AndroidManifest.xml')
+            }
+            test.resources.srcDir shellProject.file('schemas')
+        }
+    }
+    shellProject.kotlin.sourceSets.named('main') {
+        kotlin.srcDir shellProject.file('tabs/src/main/java')
+        kotlin.exclude 'org/lemma/browser/shell/ManualTabView.kt'
+    }
+    // Keep the existing processor configuration; publish this feature's generated schema beside its fixtures.
+    shellProject.tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {
+        doLast {
+            shellProject.copy {
+                from shellProject.file('history/schemas')
+                include 'org.lemma.browser.shell.tabs.TabDatabase/**'
+                into shellProject.file('schemas')
+            }
+        }
+    }
+}
+
+android.sourceSets.androidTest.assets.srcDir(rootProject.file('browser-shell/schemas'))

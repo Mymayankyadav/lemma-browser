@@ -1,0 +1,1057 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Bundle
+import android.text.Editable
+import android.text.InputFilter
+import android.text.InputType
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.ScrollView
+import android.widget.TextView
+import org.lemma.browser.shell.TabSwitcherIcon.*
+
+internal class TabSwitcher(
+    private val activity: Activity,
+    private val privateMode: Boolean,
+    private val preferences: TabPreferences,
+    private val tabs: ManualTabs,
+    private val host: Host,
+) : LinearLayout(activity) {
+    data class Presentation(
+        val title: String,
+        val host: String?,
+        val preview: Bitmap? = null,
+        val favicon: Bitmap? = null,
+        val badge: TabBadge? = null,
+    )
+
+    interface Host {
+        val privateAvailable: Boolean
+        val sendToWebAvailable: Boolean
+        fun switchProfile()
+        fun open(id: String)
+        fun newTab()
+        fun close(ids: List<String>, label: Int = R.string.switcher_tab_closed)
+        fun closeGroup(id: String)
+        fun restore(entry: ClosedTabs)
+        fun change(action: () -> Unit)
+        fun bookmark(tabs: List<ManualTab>)
+        fun share(tabs: List<ManualTab>)
+        fun moveToPrivate(tabs: List<ManualTab>)
+        fun sendToWeb(tabs: List<ManualTab>)
+        fun settings()
+        fun presentation(tab: ManualTab): Presentation
+    }
+
+    private val style = TabSwitcherStyle(context, privateMode)
+    private val header = LinearLayout(context).apply { orientation = VERTICAL }
+    private val content = LinearLayout(context).apply { orientation = VERTICAL }
+    private val scroll = TabSwitcherGestures(context).apply { isFillViewport = true }
+    private val selected = linkedSetOf<String>()
+    private var selecting = false
+    private var listMode = false
+    private var searchMode = false
+    private var inactiveExpanded = false
+    private var query = ""
+    private var selectionCount: TextView? = null
+    private var selectionMenu: View? = null
+    private var clearQuery: View? = null
+    private var canAdd: View? = null
+    private var searchField: EditText? = null
+    private var popup: PopupMenu? = null
+    private var dialog: AlertDialog? = null
+    private var dirty = false
+    private val previews = mutableMapOf<String, MutableList<ImageView>>()
+    private val favicons = mutableMapOf<String, MutableList<FrameLayout>>()
+    private val redrawWhenIdle = Runnable { if (dirty && visibility == VISIBLE) refresh() }
+
+    init {
+        id = R.id.tab_switcher
+        isClickable = true
+        isFocusableInTouchMode = true
+        importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        isSaveFromParentEnabled = false
+        visibility = GONE
+        orientation = VERTICAL
+        addView(header, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        addView(scroll, LayoutParams(MATCH_PARENT, 0, 1f))
+        scroll.addView(content, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        scroll.actions = object : TabSwitcherGestures.Actions {
+            override fun menu(source: TabSwitcherGestures.Card) {
+                val tab = tabs.snapshot.tabs.firstOrNull { it.id == source.tabId } ?: return
+                cardMenu(checkNotNull(source.menuAnchor), tab)
+            }
+
+            override fun close(source: TabSwitcherGestures.Card) {
+                source.tabId?.let { host.close(listOf(it)) }
+            }
+
+            override fun reorder(source: TabSwitcherGestures.Card, target: TabSwitcherGestures.Card) {
+                val from = source.tabId ?: return
+                val to = target.tabId ?: return
+                host.change { tabs.reorder(from, to) }
+            }
+
+            override fun group(source: TabSwitcherGestures.Card, target: TabSwitcherGestures.Card) {
+                val from = source.tabId ?: return
+                if (!preferences.tabGroupsEnabled) return
+                val groupId = target.groupId
+                val to = target.tabId
+                host.change {
+                    if (groupId != null) {
+                        tabs.addToGroup(listOf(from), groupId)
+                    } else if (to != null) {
+                        tabs.groupTogether(from, to, context.getString(R.string.switcher_default_group))
+                    }
+                }
+            }
+
+            override fun idle() {
+                if (dirty) post(redrawWhenIdle)
+            }
+        }
+    }
+
+    fun show() {
+        if (visibility == VISIBLE) return
+        visibility = VISIBLE
+        styleHeader()
+        refresh()
+        requestFocus()
+    }
+
+    fun hide() {
+        dismissMenus()
+        hideKeyboard()
+        scroll.reset()
+        removeCallbacks(redrawWhenIdle)
+        visibility = GONE
+        selected.clear()
+        selecting = false
+        searchMode = false
+        query = ""
+        inactiveExpanded = false
+        dirty = false
+        scroll.cards.clear()
+        previews.clear()
+        favicons.clear()
+        header.removeAllViews()
+        searchField = null
+        selectionCount = null
+        selectionMenu = null
+        content.removeAllViews()
+    }
+
+    fun onBackPressed(): Boolean {
+        if (selecting) {
+            selectMode(false)
+        } else if (searchMode) {
+            showSearch(false)
+        } else {
+            return false
+        }
+        return true
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (visibility != VISIBLE) return
+        dismissMenus()
+        scroll.reset()
+        styleHeader()
+        refresh()
+    }
+
+    fun refresh() {
+        if (visibility != VISIBLE) return
+        if (scroll.isTracking || popup != null || dialog != null) {
+            dirty = true
+            return
+        }
+        dirty = false
+        canAdd?.isEnabled = tabs.snapshot.tabs.size < MAX_TABS
+        val all = tabs.snapshot.tabs
+        selected.retainAll(all.map(ManualTab::id).toSet())
+        updateSelectionTools()
+        scroll.canUseGestures = !selecting
+        val groupsEnabled = preferences.tabGroupsEnabled
+        scroll.canGroup = groupsEnabled
+        val oldScroll = scroll.scrollY
+        scroll.cards.clear()
+        content.removeAllViews()
+        previews.clear()
+        favicons.clear()
+
+        val visible = if (query.isBlank()) all else all.filter(::matchesQuery)
+        val pinned = visible.filter(ManualTab::pinned)
+        val days = preferences.inactiveTabsDays
+        val inactive = if (query.isBlank() && days != null) tabs.inactiveTabs(days) else emptyList()
+        val active = visible.filterNot { it.pinned || it in inactive }
+        if (pinned.isNotEmpty()) {
+            sectionHeading(R.string.switcher_pinned)
+            addCards(pinned.map { tabCard(it, compact = true) }, columns = 1)
+        }
+        if (days != null && inactive.isNotEmpty()) {
+            addCards(listOf(inactiveCard(inactive, days)), columns = 1)
+            if (inactiveExpanded) addCards(inactive.map { tabCard(it, compact = true) }, columns = 1)
+        }
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val columns = if (listMode) 1 else if (landscape) 3 else 2
+        val items = if (!groupsEnabled || selecting || query.isNotBlank()) {
+            active.map { tabCard(it, compact = listMode) }
+        } else {
+            cardsWithGroups(active, all)
+        }
+        addCards(items, columns)
+        if (visible.isEmpty() && items.isEmpty()) {
+            val label = if (query.isBlank()) R.string.switcher_empty else R.string.switcher_no_matches
+            content.addView(style.text(context.getString(label), color = style.secondary).apply {
+                gravity = Gravity.CENTER
+                setPadding(style.dp(8), style.dp(32), style.dp(8), style.dp(32))
+                accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+            }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        if (oldScroll != 0) post { if (visibility == VISIBLE) scroll.scrollTo(0, oldScroll) }
+    }
+
+    fun updatePreview(id: String, frame: Bitmap?) {
+        previews[id]?.forEach { setPreviewImage(it, frame) }
+    }
+
+    fun updateFavicon(id: String, bitmap: Bitmap?) {
+        val tab = tabs.snapshot.tabs.firstOrNull { it.id == id } ?: return
+        val data = host.presentation(tab)
+        favicons[id]?.forEach { setFavicon(it, data, bitmap) }
+    }
+
+    private fun matchesQuery(tab: ManualTab): Boolean {
+        val data = host.presentation(tab)
+        return data.title.contains(query, ignoreCase = true) || data.host?.contains(query, ignoreCase = true) == true
+    }
+
+    private fun styleHeader() {
+        setBackgroundColor(style.page)
+        header.removeAllViews()
+        header.setPadding(style.dp(4), 0, style.dp(4), 0)
+        content.setPadding(style.dp(12), style.dp(8), style.dp(12), style.dp(12))
+        selectionCount = null
+        selectionMenu = null
+        searchField = null
+        canAdd = null
+        if (selecting) {
+            selectionHeader()
+            return
+        }
+        val config = resources.configuration
+        val stackControls = !searchMode && (config.screenWidthDp < 294 ||
+            config.fontScale > 1.3f && config.screenWidthDp < 440)
+        val controls = headerRow()
+        if (searchMode) searchHeader(controls) else {
+            val profiles = profilePicker()
+            if (stackControls) {
+                header.addView(headerRow().apply { addView(profiles, weighted()) })
+                controls.addView(View(context), weighted())
+            } else controls.addView(profiles, weighted())
+            controls.addView(icon(SEARCH, R.string.switcher_search, R.id.tab_switcher_search) { showSearch(true) }, touch())
+        }
+        controls.addView(icon(ADD, R.string.new_tab, R.id.tab_switcher_add) { host.newTab() }.also { canAdd = it }, touch())
+        controls.addView(icon(MENU, R.string.switcher_actions, R.id.tab_switcher_overflow, ::switcherMenu), touch())
+        header.addView(controls, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+
+    private fun headerRow() = LinearLayout(context).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = style.dp(56)
+    }
+
+    private fun profilePicker() = LinearLayout(context).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        background = style.surface(style.sunk, radius = 24)
+        addView(profileButton(false), weighted())
+        addView(profileButton(true), weighted())
+    }
+
+    private fun profileButton(isPrivate: Boolean): Button {
+        val active = isPrivate == privateMode
+        return style.button(
+            if (isPrivate) R.string.switcher_private else R.string.switcher_personal,
+            color = if (isPrivate) style.purple else style.ink,
+        ) {
+            if (!active) host.switchProfile()
+        }.apply {
+            id = if (isPrivate) R.id.tab_switcher_private else R.id.tab_switcher_personal
+            contentDescription = context.getString(if (isPrivate) R.string.private_tabs else R.string.personal_tabs)
+            isSelected = active
+            isEnabled = active || !isPrivate || host.privateAvailable
+            background = style.ripple(
+                when {
+                    active && isPrivate -> style.surface(style.purpleSoft, radius = 24)
+                    active -> style.surface(style.card, radius = 24)
+                    else -> null
+                },
+                radius = 24,
+            )
+            setPadding(style.dp(3), style.dp(3), style.dp(3), style.dp(3))
+        }
+    }
+
+    private fun searchHeader(controls: LinearLayout) {
+        controls.addView(icon(BACK, R.string.switcher_close_search) { showSearch(false) }, touch())
+        searchField = EditText(context).apply {
+            id = R.id.tab_switcher_search_input
+            setSingleLine()
+            setHint(R.string.switcher_search)
+            inputType = InputType.TYPE_CLASS_TEXT
+            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
+            setTextColor(style.ink)
+            setHintTextColor(style.secondary)
+            textSize = 16f
+            setText(query)
+            setSelection(text.length)
+            minimumHeight = style.dp(48)
+            setOnEditorActionListener { _, action, _ ->
+                if (action != EditorInfo.IME_ACTION_SEARCH) false else {
+                    hideKeyboard()
+                    true
+                }
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    query = s.toString().trim()
+                    clearQuery?.visibility = if (query.isEmpty()) GONE else VISIBLE
+                    scroll.scrollTo(0, 0)
+                    refresh()
+                }
+                override fun afterTextChanged(s: Editable?) = Unit
+            })
+        }.also { controls.addView(it, weighted()) }
+        clearQuery = icon(CLOSE, R.string.switcher_clear_search) { searchField?.text?.clear() }.also {
+            it.visibility = if (query.isEmpty()) GONE else VISIBLE
+            controls.addView(it, touch())
+        }
+    }
+
+    private fun showSearch(enabled: Boolean) {
+        if (searchMode == enabled) return
+        if (!enabled) hideKeyboard()
+        searchMode = enabled
+        query = ""
+        scroll.scrollTo(0, 0)
+        styleHeader()
+        refresh()
+        searchField?.post {
+            val editor = searchField ?: return@post
+            if (visibility != VISIBLE) return@post
+            editor.requestFocus()
+            activity.getSystemService(InputMethodManager::class.java)?.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
+        }
+        if (!enabled) findViewById<View>(R.id.tab_switcher_search)?.requestFocus()
+    }
+
+    private fun hideKeyboard() {
+        val token = searchField?.windowToken ?: return
+        activity.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(token, 0)
+    }
+
+    private fun selectionHeader() {
+        header.addView(headerRow().apply {
+            addView(icon(BACK, R.string.switcher_stop_selecting) { selectMode(false) }, touch())
+            selectionCount = style.text("", 16f).also {
+                it.accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+                addView(it, weighted())
+            }
+            selectionMenu = icon(MENU, R.string.switcher_selected_actions, action = ::selectionActions).also {
+                addView(it, touch())
+            }
+        }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+
+    private fun selectMode(enabled: Boolean) {
+        hideKeyboard()
+        selecting = enabled
+        selected.clear()
+        styleHeader()
+        refresh()
+    }
+
+    private fun updateSelectionTools() {
+        selectionCount?.text = resources.getQuantityString(
+            R.plurals.switcher_selection_count, selected.size, selected.size,
+        )
+        selectionMenu?.isEnabled = selected.isNotEmpty()
+    }
+
+    private fun switcherMenu(anchor: View) {
+        val count = tabs.snapshot.tabs.size
+        val choices = mutableListOf(
+            Choice(R.string.switcher_select, enabled = count > 0) { selectMode(true) },
+            Choice(R.string.switcher_close_all, enabled = count > 0) {
+                host.close(tabs.snapshot.tabs.map(ManualTab::id), R.string.switcher_tabs_closed)
+            },
+            Choice(R.string.switcher_groups) { showGroups(anchor) },
+        )
+        if (!privateMode) choices += Choice(R.string.switcher_recent, action = ::showRecentlyClosed)
+        choices += Choice(if (listMode) R.string.switcher_show_grid else R.string.switcher_show_list) {
+            listMode = !listMode
+            scroll.scrollTo(0, 0)
+            refresh()
+        }
+        choices += Choice(R.string.switcher_settings, action = host::settings)
+        presentMenu(anchor, context.getString(R.string.switcher_actions), choices)
+    }
+
+    private fun cardMenu(anchor: View, tab: ManualTab) {
+        val choices = mutableListOf(
+            Choice(if (tab.pinned) R.string.switcher_unpin else R.string.switcher_pin) {
+                host.change { tabs.pin(tab.id, !tab.pinned) }
+            },
+        )
+        if (preferences.tabGroupsEnabled) {
+            choices += Choice(R.string.switcher_add_to_group) { chooseGroup(listOf(tab.id)) }
+        }
+        if (!privateMode && host.privateAvailable) {
+            choices += Choice(R.string.switcher_move_private) { host.moveToPrivate(listOf(tab)) }
+        }
+        choices += Choice(R.string.switcher_close) { host.close(listOf(tab.id)) }
+        presentMenu(anchor, host.presentation(tab).title, choices)
+    }
+
+    private fun selectionActions(anchor: View) {
+        val items = tabs.snapshot.tabs.filter { it.id in selected }
+        if (items.isEmpty()) return
+        val ids = items.map(ManualTab::id)
+        val choices = mutableListOf(
+            Choice(R.string.switcher_close_selected) {
+                selectMode(false)
+                host.close(ids, if (ids.size == 1) R.string.switcher_tab_closed else R.string.switcher_tabs_closed)
+            },
+        )
+        if (preferences.tabGroupsEnabled) {
+            choices += Choice(R.string.switcher_group_selection) { chooseGroup(ids) { selectMode(false) } }
+        }
+        if (!privateMode) {
+            choices += Choice(R.string.switcher_bookmark) { host.bookmark(items); selectMode(false) }
+        }
+        choices += Choice(R.string.switcher_share_links) { host.share(items); selectMode(false) }
+        if (!privateMode && host.privateAvailable) {
+            choices += Choice(R.string.switcher_move_private) { host.moveToPrivate(items); selectMode(false) }
+        }
+        if (!privateMode && host.sendToWebAvailable) {
+            choices += Choice(R.string.switcher_send_web) { host.sendToWeb(items); selectMode(false) }
+        }
+        presentMenu(anchor, context.getString(R.string.switcher_selected_actions), choices)
+    }
+
+    private fun chooseGroup(ids: List<String>, onComplete: () -> Unit = {}) {
+        if (!preferences.tabGroupsEnabled) return
+        val groups = tabs.snapshot.groups
+        if (groups.isEmpty()) {
+            editGroupName(null, ids, onComplete)
+            return
+        }
+        val buttons = listOf(context.getString(R.string.switcher_new_group) to {
+            editGroupName(null, ids, onComplete)
+        }) + groups.map { group ->
+            group.name to {
+                host.change { tabs.addToGroup(ids, group.id) }
+                onComplete()
+            }
+        }
+        showChoices(context.getString(R.string.switcher_add_to_group), buttons)
+    }
+
+    private fun editGroupName(group: TabGroup?, ids: List<String> = emptyList(), onComplete: () -> Unit = {}) {
+        val input = EditText(context).apply {
+            id = R.id.tab_switcher_group_name
+            setHint(R.string.switcher_group_name)
+            contentDescription = context.getString(R.string.switcher_group_name)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
+            filters = arrayOf(InputFilter.LengthFilter(80))
+            setText(group?.name ?: context.getString(R.string.switcher_default_group))
+            setSelectAllOnFocus(true)
+            minimumHeight = style.dp(48)
+        }
+        val body = FrameLayout(context).apply {
+            setPadding(style.dp(20), 0, style.dp(20), 0)
+            addView(input, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        val label = if (group == null) R.string.switcher_create_group else R.string.switcher_rename_group
+        val edit = AlertDialog.Builder(activity)
+            .setTitle(if (group == null) R.string.switcher_new_group else R.string.switcher_rename_group)
+            .setView(body)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(label, null)
+            .create()
+        showDialog(edit)
+        val save = edit.getButton(AlertDialog.BUTTON_POSITIVE)
+        save.isAllCaps = false
+        save.minimumHeight = style.dp(48)
+        save.setOnClickListener {
+            val name = input.text.toString().trim()
+            if (name.isBlank()) {
+                input.error = context.getString(R.string.switcher_group_name)
+                return@setOnClickListener
+            }
+            edit.dismiss()
+            host.change {
+                if (group == null) tabs.createGroup(name, TabGroupColour.BLUE, ids)
+                else tabs.renameGroup(group.id, name)
+            }
+            onComplete()
+        }
+    }
+
+    private fun showGroups(anchor: View) {
+        if (!preferences.tabGroupsEnabled) {
+            showDialog(AlertDialog.Builder(activity).setTitle(R.string.switcher_groups)
+                .setMessage(R.string.switcher_groups_off).setPositiveButton(android.R.string.ok, null).create())
+            return
+        }
+        showChoices(
+            context.getString(R.string.switcher_groups),
+            listOf(context.getString(R.string.switcher_new_group) to { editGroupName(null) }) +
+                tabs.snapshot.groups.map { it.name to { groupMenu(anchor, it) } },
+        )
+    }
+
+    private fun groupMenu(anchor: View, group: TabGroup) {
+        presentMenu(anchor, group.name, listOf(
+            Choice(R.string.switcher_rename_group) { editGroupName(group) },
+            Choice(R.string.switcher_change_colour) { showGroupColours(group) },
+            Choice(R.string.switcher_ungroup) { host.change { tabs.ungroup(group.id) } },
+            Choice(R.string.switcher_close_group, enabled = tabs.snapshot.tabs.any { it.groupId == group.id }) {
+                host.closeGroup(group.id)
+            },
+        ))
+    }
+
+    private fun showGroupColours(group: TabGroup) {
+        val colours = TabGroupColour.entries
+        val list = LinearLayout(context).apply { orientation = VERTICAL }
+        val picker = AlertDialog.Builder(activity).setTitle(R.string.switcher_change_colour)
+            .setView(dialogScroll(list)).setNegativeButton(android.R.string.cancel, null).create()
+        for (colour in colours) {
+            list.addView(style.button(style.groupLabel(colour)) {
+                picker.dismiss()
+                host.change { tabs.changeGroupColour(group.id, colour) }
+            }.apply {
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                isSelected = colour == group.colour
+                val dot = style.surface(style.groupColour(colour), radius = 8).apply {
+                    setBounds(0, 0, style.dp(16), style.dp(16))
+                }
+                compoundDrawablePadding = style.dp(12)
+                setCompoundDrawablesRelative(dot, null, null, null)
+            }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        showDialog(picker)
+    }
+
+    private fun showRecentlyClosed() {
+        if (privateMode) return
+        val closed = tabs.snapshot.recentlyClosed
+        val rows = LinearLayout(context).apply { orientation = VERTICAL }
+        val recent = AlertDialog.Builder(activity).setTitle(R.string.switcher_recent)
+            .setView(dialogScroll(rows)).setNegativeButton(android.R.string.cancel, null).create()
+        if (closed.isEmpty()) {
+            rows.addView(style.text(context.getString(R.string.switcher_no_closed_tabs)))
+        }
+        closed.forEach { entry ->
+            val name = entry.groups.singleOrNull()?.name?.takeIf { entry.isGroup }
+                ?: entry.tabs.firstOrNull()?.let(::recentTitle)
+                ?: context.getString(R.string.switcher_tabs_closed)
+            rows.addView(LinearLayout(context).apply {
+                orientation = VERTICAL
+                background = style.surface(style.card, line = style.border)
+                setPadding(style.dp(10), style.dp(8), style.dp(10), 0)
+                addView(style.text(name, 16f), LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                if (entry.tabs.size > 1) {
+                    addView(style.text(countLabel(entry.tabs.size), 13f, style.secondary))
+                }
+                addView(style.button(R.string.switcher_restore, color = style.accent) {
+                    recent.dismiss()
+                    host.restore(entry)
+                }.apply {
+                    contentDescription = context.getString(R.string.switcher_restore_label, name)
+                }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, 0f).apply { gravity = Gravity.END })
+            }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = style.dp(8) })
+        }
+        showDialog(recent)
+    }
+
+    private fun recentTitle(tab: ManualTab): String =
+        tab.title.ifBlank { tab.host ?: context.getString(R.string.new_tab) }
+
+    private data class Choice(val label: Int, val enabled: Boolean = true, val action: () -> Unit)
+
+    private fun presentMenu(anchor: View, title: CharSequence, choices: List<Choice>) {
+        dismissMenus()
+        if (privateMode || resources.configuration.fontScale > 1.3f || !anchor.isAttachedToWindow) {
+            showChoices(title, choices.map { choice ->
+                context.getString(choice.label) to choice.action.takeIf { choice.enabled }
+            })
+            return
+        }
+        val menuPopup = PopupMenu(activity, anchor, Gravity.END)
+        popup = menuPopup
+        for (choice in choices) {
+            menuPopup.menu.add(choice.label).setEnabled(choice.enabled).setOnMenuItemClickListener {
+                menuPopup.dismiss()
+                choice.action()
+                true
+            }
+        }
+        menuPopup.setOnDismissListener {
+            if (popup === menuPopup) popup = null
+            if (dirty) post(redrawWhenIdle)
+        }
+        menuPopup.show()
+    }
+
+    private fun showChoices(title: CharSequence, choices: List<Pair<String, (() -> Unit)?>>) {
+        val rows = LinearLayout(context).apply { orientation = VERTICAL }
+        val list = AlertDialog.Builder(activity).setTitle(title)
+            .setView(dialogScroll(rows)).setNegativeButton(android.R.string.cancel, null).create()
+        for ((label, action) in choices) {
+            rows.addView(style.button(android.R.string.ok) {
+                list.dismiss()
+                action?.invoke()
+            }.apply {
+                text = label
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                isEnabled = action != null
+            }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        showDialog(list)
+    }
+
+    private fun dialogScroll(body: View) = ScrollView(context).apply {
+        setBackgroundColor(style.page)
+        setPadding(style.dp(16), style.dp(8), style.dp(16), style.dp(8))
+        addView(body, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+
+    private fun showDialog(next: AlertDialog) {
+        dismissMenus()
+        dialog = next
+        next.setOnDismissListener {
+            if (dialog === next) dialog = null
+            if (dirty) post(redrawWhenIdle)
+        }
+        if (privateMode) next.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        next.show()
+        if (privateMode) next.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
+    private fun dismissMenus() {
+        val oldPopup = popup
+        popup = null
+        oldPopup?.dismiss()
+        val oldDialog = dialog
+        dialog = null
+        oldDialog?.dismiss()
+    }
+
+    private fun addCards(cards: List<View>, columns: Int) {
+        cards.chunked(columns).forEach { cells ->
+            content.addView(LinearLayout(context).apply {
+                gravity = Gravity.TOP
+                cells.forEachIndexed { index, card ->
+                    addView(card, weighted().apply { if (index > 0) marginStart = style.dp(8) })
+                }
+                repeat(columns - cells.size) {
+                    addView(View(context), weighted().apply { marginStart = style.dp(8) })
+                }
+            }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = style.dp(8) })
+        }
+    }
+
+    private fun cardsWithGroups(active: List<ManualTab>, all: List<ManualTab>): List<View> = buildList {
+        val groups = tabs.snapshot.groups.associateBy(TabGroup::id)
+        val rendered = mutableSetOf<String>()
+        for (tab in active) {
+            val group = groups[tab.groupId]
+            if (group == null) {
+                add(tabCard(tab, compact = listMode))
+            } else if (rendered.add(group.id)) {
+                add(groupCard(group, all.filter { it.groupId == group.id }))
+                if (!group.collapsed) {
+                    active.filter { it.groupId == group.id }.forEach {
+                        add(tabCard(it, compact = listMode, groupColour = group.colour))
+                    }
+                }
+            }
+        }
+        groups.values.filter { it.id !in rendered }.forEach { group ->
+            add(groupCard(group, all.filter { it.groupId == group.id }))
+        }
+    }
+
+    private fun sectionHeading(label: Int) {
+        content.addView(style.text(context.getString(label), color = style.secondary).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
+            setPadding(0, style.dp(4), 0, style.dp(6))
+        })
+    }
+
+    private fun inactiveCard(tabs: List<ManualTab>, days: Int): View {
+        val title = context.getString(R.string.switcher_inactive_count, tabs.size)
+        val subtitle = resources.getQuantityString(R.plurals.switcher_inactive_since, days, days)
+        val control = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = style.dp(48)
+            background = style.ripple()
+            contentDescription = "$title, $subtitle"
+            setOnClickListener { inactiveExpanded = !inactiveExpanded; refresh() }
+            style.run {
+                switcherState(context.getString(if (inactiveExpanded) R.string.switcher_expanded else R.string.switcher_collapsed))
+            }
+            addView(decorativeIcon(CLOCK, style.secondary), LayoutParams(style.dp(22), style.dp(22)))
+            addView(LinearLayout(context).apply {
+                orientation = VERTICAL
+                setPadding(style.dp(8), 0, style.dp(8), 0)
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                addView(style.text(title).apply { setTypeface(typeface, Typeface.BOLD) })
+                addView(style.text(subtitle, 12f, style.secondary))
+            }, weighted())
+            addView(decorativeIcon(if (inactiveExpanded) COLLAPSE else EXPAND), LayoutParams(style.dp(20), style.dp(20)))
+        }
+        val close = style.button(R.string.switcher_close_inactive, color = style.danger) {
+            host.close(tabs.map(ManualTab::id), R.string.switcher_tabs_closed)
+        }
+        val stacked = resources.configuration.fontScale > 1.3f && resources.configuration.screenWidthDp < 520
+        return LinearLayout(context).apply {
+            background = style.surface(style.card, line = style.border)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(style.dp(10), style.dp(2), style.dp(4), style.dp(2))
+            orientation = if (stacked) VERTICAL else HORIZONTAL
+            addView(control, if (stacked) LayoutParams(MATCH_PARENT, WRAP_CONTENT) else weighted())
+            addView(close, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { gravity = Gravity.END })
+        }
+    }
+
+    private fun groupCard(group: TabGroup, members: List<ManualTab>): View {
+        val colour = style.groupColour(group.colour)
+        val expandLabel = context.getString(
+            if (group.collapsed) R.string.switcher_expand_group else R.string.switcher_collapse_group, group.name,
+        )
+        val toggle = { host.change { tabs.setGroupCollapsed(group.id, !group.collapsed) } }
+        val stack = FrameLayout(context).apply {
+            background = style.surface(style.sunk, radius = 10)
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            for ((index, tab) in members.take(3).asReversed().withIndex()) {
+                addView(FrameLayout(context).apply {
+                    background = style.surface(style.card, radius = 8, line = colour)
+                    clipToOutline = true
+                    addView(preview(tab), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                }, FrameLayout.LayoutParams(style.dp(60), style.dp(50), Gravity.CENTER).apply {
+                    marginStart = style.dp(index * 13)
+                    marginEnd = style.dp((2 - index) * 13)
+                    topMargin = style.dp((2 - index) * 7)
+                })
+            }
+            if (members.isEmpty()) addView(decorativeIcon(DOCUMENT, colour), FrameLayout.LayoutParams(
+                style.dp(24), style.dp(24), Gravity.CENTER,
+            ))
+            if (!listMode) {
+                // The same action is exposed on the adjacent, labelled expand control.
+                setOnClickListener { toggle() }
+                isFocusable = false
+            }
+        }
+        val name = LinearLayout(context).apply {
+            id = R.id.tab_switcher_group
+            tag = group.id
+            orientation = VERTICAL
+            minimumHeight = style.dp(48)
+            gravity = Gravity.CENTER_VERTICAL
+            background = style.ripple()
+            setPadding(style.dp(8), style.dp(4), style.dp(2), style.dp(4))
+            contentDescription = listOfNotNull(
+                context.getString(R.string.switcher_group_actions, group.name),
+                countLabel(members.size),
+                group.badge?.takeIf { it.isNotBlank() }?.let(::badgeLabel),
+            ).joinToString(", ")
+            style.run {
+                switcherState(context.getString(if (group.collapsed) R.string.switcher_collapsed else R.string.switcher_expanded))
+            }
+            setOnClickListener { groupMenu(it, group) }
+            addView(style.text(group.name).apply {
+                setTypeface(typeface, Typeface.BOLD)
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            })
+            addView(style.text(countLabel(members.size), 12f, style.secondary).apply {
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            })
+        }
+        val expand = style.iconButton(if (group.collapsed) EXPAND else COLLAPSE, expandLabel, style.ink) { toggle() }
+        return LinearLayout(context).apply {
+            orientation = VERTICAL
+            background = style.surface(style.card, line = colour, lineWidth = 2)
+            setPadding(style.dp(2), style.dp(2), style.dp(2), style.dp(2))
+            if (!listMode) addView(stack, LayoutParams(MATCH_PARENT, style.dp(94)))
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                if (listMode) {
+                    addView(decorativeIcon(DOCUMENT, colour), LayoutParams(style.dp(20), style.dp(20)).apply {
+                        marginStart = style.dp(8)
+                    })
+                }
+                addView(name, weighted())
+                if (group.badge?.isNotBlank() == true) {
+                    addView(style.text(badgeLabel(group.badge).take(1), 13f, style.ink).apply {
+                        gravity = Gravity.CENTER
+                        background = style.surface(style.accentSoft, radius = 9)
+                        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }, LayoutParams(style.dp(20), style.dp(20)))
+                }
+                addView(expand, touch())
+            }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            scroll.cards.add(TabSwitcherGestures.Card(this, "group:${group.id}", members.firstOrNull()?.id, group.id))
+        }
+    }
+
+    private fun tabCard(tab: ManualTab, compact: Boolean, groupColour: TabGroupColour? = null): View {
+        val data = host.presentation(tab)
+        val current = tab.id == tabs.snapshot.selected
+        val checked = tab.id in selected
+        val outline = when {
+            current || checked -> style.accent
+            groupColour != null -> style.groupColour(groupColour)
+            else -> style.border
+        }
+        val title = style.text(data.title).apply {
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            maxLines = if (compact) 1 else 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val subtitle = data.host?.let { host ->
+            style.text(host, 12f, style.secondary).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+        }
+        val metadata = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = style.dp(if (compact) 48 else 60)
+            setPadding(style.dp(8), style.dp(5), style.dp(if (compact) 48 else 8), style.dp(5))
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            addView(favicon(tab.id, data), LayoutParams(style.dp(22), style.dp(22)).apply { marginEnd = style.dp(7) })
+            if (compact && resources.configuration.fontScale <= 1.3f) {
+                addView(title, weighted())
+                if (subtitle != null) addView(subtitle, weighted().apply { marginStart = style.dp(6) })
+            } else {
+                addView(LinearLayout(context).apply {
+                    orientation = VERTICAL
+                    addView(title, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                    if (subtitle != null) addView(subtitle, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                }, weighted())
+            }
+            if (tab.pinned) addView(decorativeIcon(PIN, style.accent), LayoutParams(style.dp(18), style.dp(18)))
+            if (data.badge != null) addView(badgeIcon(data.badge), LayoutParams(style.dp(20), style.dp(20)))
+        }
+        val action = {
+            if (selecting) toggleSelection(tab.id)
+            else host.open(tab.id)
+        }
+        val body = object : LinearLayout(context) {
+            override fun performLongClick(): Boolean {
+                if (selecting || !isShown) return false
+                cardMenu(this, tab)
+                return true
+            }
+        }.apply {
+            id = R.id.tab_switcher_tab
+            tag = tab.id
+            orientation = VERTICAL
+            minimumHeight = style.dp(48)
+            if (!compact) addView(preview(tab), LayoutParams(MATCH_PARENT, style.dp(112)))
+            addView(metadata, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            background = style.ripple()
+            isFocusable = true
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+            isSelected = current
+            contentDescription = listOfNotNull(
+                data.title, data.host?.takeUnless { it == data.title },
+                context.getString(R.string.switcher_pinned).takeIf { tab.pinned },
+                data.badge?.let { it.contentDescription.ifBlank { context.getString(R.string.switcher_cover_badge) } },
+            ).joinToString(", ")
+            if (!selecting && current) {
+                style.run { switcherState(context.getString(R.string.switcher_current)) }
+            }
+            setOnClickListener { action() }
+            setAccessibilityDelegate(TabAccessibility(tab, checked))
+        }
+        val trailing = if (selecting) CheckBox(context).apply {
+            setButtonTintList(android.content.res.ColorStateList.valueOf(style.accent))
+            contentDescription = data.title
+            isChecked = checked
+            minimumHeight = style.dp(48)
+            minimumWidth = style.dp(48)
+            gravity = Gravity.CENTER
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            setOnClickListener { action() }
+        } else style.iconButton(CLOSE, context.getString(R.string.close_tab, data.title)) {
+            host.close(listOf(tab.id))
+        }.apply {
+            id = R.id.tab_switcher_close_tab
+            tag = tab.id
+        }
+        return FrameLayout(context).apply {
+            tag = tab.id
+            background = style.surface(style.card, line = outline, lineWidth = if (current || checked) 2 else 1)
+            clipToOutline = true
+            minimumHeight = style.dp(48)
+            addView(body, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(trailing, FrameLayout.LayoutParams(style.dp(48), style.dp(48), Gravity.END or
+                if (compact) Gravity.CENTER_VERTICAL else Gravity.TOP))
+            if (!compact) {
+                trailing.background = style.ripple(style.surface(style.card, radius = 12))
+            }
+            scroll.cards.add(TabSwitcherGestures.Card(this, tab.id, tab.id, trailingControl = trailing, menuAnchor = body))
+        }
+    }
+
+    private fun toggleSelection(id: String) {
+        if (!selected.add(id)) selected.remove(id)
+        refresh()
+    }
+
+    private inner class TabAccessibility(private val tab: ManualTab, private val checked: Boolean) : AccessibilityDelegate() {
+        override fun onInitializeAccessibilityNodeInfo(view: View, info: AccessibilityNodeInfo) {
+            super.onInitializeAccessibilityNodeInfo(view, info)
+            info.className = if (selecting) CheckBox::class.java.name else Button::class.java.name
+            if (selecting) {
+                info.isCheckable = true
+                info.isChecked = checked
+                return
+            }
+            info.isLongClickable = true
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction(
+                AccessibilityNodeInfo.ACTION_LONG_CLICK, context.getString(R.string.switcher_tab_actions),
+            ))
+            if (neighbour(tab, -1) != null) info.addAction(AccessibilityNodeInfo.AccessibilityAction(
+                R.id.tab_switcher_move_earlier, context.getString(R.string.switcher_can_move_earlier),
+            ))
+            if (neighbour(tab, 1) != null) info.addAction(AccessibilityNodeInfo.AccessibilityAction(
+                R.id.tab_switcher_move_later, context.getString(R.string.switcher_can_move_later),
+            ))
+        }
+
+        override fun performAccessibilityAction(view: View, action: Int, arguments: Bundle?): Boolean {
+            if (selecting) return super.performAccessibilityAction(view, action, arguments)
+            when (action) {
+                AccessibilityNodeInfo.ACTION_LONG_CLICK -> return view.performLongClick()
+                R.id.tab_switcher_move_earlier, R.id.tab_switcher_move_later -> {
+                    val offset = if (action == R.id.tab_switcher_move_earlier) -1 else 1
+                    val target = neighbour(tab, offset) ?: return false
+                    host.change { tabs.reorder(tab.id, target.id) }
+                }
+                else -> return super.performAccessibilityAction(view, action, arguments)
+            }
+            return true
+        }
+
+        private fun neighbour(tab: ManualTab, offset: Int): ManualTab? {
+            val visibleIds = scroll.cards.filter { it.menuAnchor != null }.mapNotNull(TabSwitcherGestures.Card::tabId)
+            val peers = tabs.snapshot.tabs.filter { it.id in visibleIds && it.pinned == tab.pinned }
+            return peers.getOrNull(peers.indexOfFirst { it.id == tab.id } + offset)
+        }
+    }
+
+    private fun preview(tab: ManualTab): ImageView = ImageView(context).apply {
+        background = style.surface(style.sunk, radius = 0)
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        setPreviewImage(this, host.presentation(tab).preview)
+        previews.getOrPut(tab.id, ::mutableListOf).add(this)
+    }
+
+    private fun setPreviewImage(view: ImageView, frame: Bitmap?) {
+        if (frame != null) {
+            view.scaleType = ImageView.ScaleType.CENTER_CROP
+            view.setImageBitmap(frame)
+        } else {
+            view.scaleType = ImageView.ScaleType.CENTER
+            view.setImageDrawable(style.drawIcon(DOCUMENT, style.secondary, 30))
+        }
+    }
+
+    private fun favicon(tabId: String, data: Presentation): FrameLayout = FrameLayout(context).apply {
+        setFavicon(this, data, data.favicon)
+        favicons.getOrPut(tabId, ::mutableListOf).add(this)
+    }
+
+    private fun setFavicon(view: FrameLayout, data: Presentation, bitmap: Bitmap?) {
+        view.removeAllViews()
+        if (bitmap != null) {
+            view.addView(ImageView(context).apply { setImageBitmap(bitmap) }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            return
+        }
+        val letter = data.host?.firstOrNull()?.uppercase()
+        if (letter == null) {
+            view.addView(decorativeIcon(DOCUMENT, style.secondary), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        } else {
+            view.addView(style.text(letter, 11f, style.ink).apply {
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f)
+                setTypeface(typeface, Typeface.BOLD)
+                background = style.surface(style.accentSoft, radius = 6)
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
+    }
+
+    private fun badgeIcon(badge: TabBadge): ImageView = ImageView(context).apply {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        val icon = badge.icon?.let { it.constantState?.newDrawable(resources) ?: it }
+        setImageDrawable(icon ?: style.drawIcon(WINDOW, style.accent))
+    }
+
+    private fun badgeLabel(badge: String): String =
+        if (badge.equals("claude", ignoreCase = true)) context.getString(R.string.switcher_claude_badge) else badge
+
+    private fun decorativeIcon(icon: TabSwitcherIcon, color: Int = style.ink) = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.CENTER
+        setImageDrawable(style.drawIcon(icon, color, 18))
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    private fun icon(
+        image: TabSwitcherIcon,
+        label: Int,
+        viewId: Int = NO_ID,
+        action: (View) -> Unit,
+    ) = style.iconButton(image, context.getString(label), style.ink, action).apply { id = viewId }
+
+    private fun weighted() = LayoutParams(0, WRAP_CONTENT, 1f)
+    private fun touch() = LayoutParams(style.dp(48), style.dp(48))
+    private fun countLabel(count: Int) = resources.getQuantityString(R.plurals.tab_count, count, count)
+}
