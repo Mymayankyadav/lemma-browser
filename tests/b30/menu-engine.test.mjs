@@ -28,12 +28,16 @@ function engine(type = 'video', fields = {}) {
     ...fields,
   };
   const channels = [];
+  const dnsQueries = [];
+  const dnsState = { addresses: ['8.8.8.8'], status: 0 };
+  const loadContext = { useTrackingProtection: true };
   let serial = 0;
   const imports = {
     ExtensionProcessScript: { getExtensionChild: () => ({ getContext: () => ({ sandbox }) }) },
     NetUtil: {
       newChannel: options => {
         const channel = { options, suspends: 0, resumes: 0, contentType: 'text/plain', contentLength: 7,
+          loadFlags: 0, remoteAddress: '8.8.8.8', remotePort: 443,
           URI: { spec: options.uri, scheme: new URL(options.uri).protocol.slice(0, -1) }, requestSucceeded: true,
           QueryInterface() { return this; }, getResponseHeader: () => '',
           asyncOpen(listener) { this.listener = listener; },
@@ -52,23 +56,35 @@ function engine(type = 'video', fields = {}) {
     ChromeUtils: { importESModule: () => imports, generateQI: () => function () { return this; } },
     Services: { uuid: { generateUUID: () => `fixture-target-${++serial}` }, io: { newURI: value => {
       const url = new URL(value);
-      return { scheme: url.protocol.slice(0, -1), userPass: url.username || url.password };
+      return { scheme: url.protocol.slice(0, -1), userPass: url.username || url.password,
+        asciiHost: url.hostname, query: url.search.slice(1), ref: url.hash.slice(1), port: url.port ? Number(url.port) : -1 };
+    } }, tm: { mainThread: {} }, dns: { asyncResolve(...args) {
+      dnsQueries.push(args);
+      const addresses = [...dnsState.addresses];
+      args[4].onLookupComplete({}, { QueryInterface() { return this; }, hasMore: () => addresses.length > 0,
+        getNextAddrAsString: () => addresses.shift() }, dnsState.status);
+      return { cancel() {} };
     } } },
     Cu: { waiveXrays: value => value, exportFunction: (fn, global, { defineAs }) => { global[defineAs] = fn; } },
-    Ci: { nsILoadInfo: { SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL: 1, SEC_COOKIES_INCLUDE: 2 },
-      nsIContentPolicy: { TYPE_SAVEAS_DOWNLOAD: 99 }, nsIHttpChannel: {} },
+    Ci: { nsILoadInfo: { SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL: 1, SEC_COOKIES_INCLUDE: 2, SEC_COOKIES_OMIT: 4 },
+      nsIContentPolicy: { TYPE_SAVEAS_DOWNLOAD: 99, TYPE_IMAGE: 3 }, nsIHttpChannel: {}, nsIHttpChannelInternal: {},
+      nsIDNSService: { RESOLVE_TYPE_DEFAULT: 0, RESOLVE_DEFAULT_FLAGS: 0 }, nsIDNSAddrRecord: {},
+      nsIRequest: { LOAD_ANONYMOUS: 8, LOAD_BYPASS_CACHE: 16, INHIBIT_CACHING: 32 },
+      nsIChannel: { LOAD_BYPASS_SERVICE_WORKER: 64 }, nsILoadContext: { equals(other) { return other === this; } } },
     Cr: { NS_OK: 0, NS_ERROR_ABORT: -1 }, Components: { isSuccessCode: status => status === 0 }, btoa,
   };
   vm.runInNewContext(source.replace('export class LemmaOwnerMenuChild', 'globalThis.Actor = class LemmaOwnerMenuChild'), context);
   const actor = new context.Actor();
   actor.contentWindow = { document };
+  actor.docShell = { QueryInterface: () => loadContext };
   const press = (isTrusted = true) => actor.handleEvent({ type: 'contextmenu', isTrusted, composedTarget: node, screenX: 70, screenY: 32 });
   const command = async (operation, extra = {}) => {
     const replies = [];
     await actor.command({ operation, request: 1, token: actor.target?.token, ...extra }, reply => replies.push(reply));
     return replies;
   };
-  return { actor, node, document, notifications, calls, listeners, channels, press, command };
+  return { actor, node, document, notifications, calls, listeners, channels, press, command,
+    dnsQueries, dnsState, loadContext, interfaces: context.Ci };
 }
 
 test('the shipped actor uses native decoder evidence for direct, encrypted and streaming targets', async () => {
@@ -249,6 +265,71 @@ test('navigation cancels resource streams and removes media listeners and loops'
   download.actor.didDestroy();
   assert.equal(channel.resumes, 1);
   assert.equal(channel.cancelled, -1);
+});
+
+test('replacing a transfer settles it and its old timeout cannot cancel the newer request', async () => {
+  const e = engine('a');
+  await e.press();
+  const first = [];
+  await e.actor.command({ operation: 'resource', image: false, token: e.actor.target.token, request: 71 }, value => first.push(value));
+  const old = e.channels[0];
+  old.listener.onStartRequest(old);
+  await e.press();
+  assert.equal(old.cancelled, -1);
+  assert.equal(first.at(-1).phase, 'end');
+  assert.equal(first.at(-1).ok, false);
+  await e.command('resource', { image: false, request: 72 });
+  const current = e.channels[1];
+  await e.command('resource-cancel', { request: 71 });
+  assert.equal(current.cancelled, undefined);
+  assert.equal(e.actor.resource.request, 72);
+  await e.command('resource-cancel');
+  assert.equal(current.cancelled, undefined);
+  await e.command('resource-cancel', { request: 72 });
+  assert.equal(current.cancelled, -1);
+});
+
+test('reverse search keeps profile protection, omits credentials and proves the public DNS and connection peer', async () => {
+  const e = engine('img', { currentSrc: 'https://images.fixture.test/swatch.png' });
+  e.document.nodePrincipal.originAttributes.privateBrowsingId = 1;
+  await e.press();
+  const replies = await e.command('public-image');
+  assert.equal(e.dnsQueries[0][6], e.document.nodePrincipal.originAttributes);
+  const channel = e.channels[0];
+  assert.equal(channel.options.loadingNode, e.document);
+  assert.equal(channel.options.securityFlags, 5);
+  assert.equal(channel.options.contentPolicyType, e.interfaces.nsIContentPolicy.TYPE_IMAGE);
+  assert.equal(channel.notificationCallbacks.getInterface(e.interfaces.nsILoadContext), e.loadContext);
+  assert.equal(channel.loadFlags, 8 | 16 | 32 | 64);
+  assert.equal(channel.blockAuthPrompt, true);
+  assert.equal(channel.redirectionLimit, 0);
+  channel.contentType = 'image/png';
+  channel.listener.onStartRequest(channel);
+  assert.equal(replies[0].publicImage, true);
+  assert.equal(channel.cancelled, -1); // Cancel at headers; no resource or credentials leave Gecko.
+});
+
+test('reverse search never approves split-DNS private hosts, different proxy peers or blocked private channels', async () => {
+  for (const address of ['127.0.0.1', '10.0.0.9', '172.16.0.1', '192.168.0.3', '100.64.0.1',
+    '169.254.2.1', '192.0.2.1', '198.51.100.1', '203.0.113.4', '::1', 'fd00::1', 'fe80::1', '2001:db8::1']) {
+    const e = engine('img', { currentSrc: 'https://images.fixture.test/swatch.png' });
+    e.dnsState.addresses = [address];
+    await e.press();
+    assert.equal((await e.command('public-image'))[0].publicImage, false);
+    assert.equal(e.channels.length, 0, `private endpoint ${address} must not be probed or sent to a provider`);
+  }
+  for (const blocked of [false, true]) {
+    const e = engine('img', { currentSrc: 'https://images.fixture.test/swatch.png' });
+    e.document.nodePrincipal.originAttributes.privateBrowsingId = 1;
+    await e.press();
+    const replies = await e.command('public-image');
+    const channel = e.channels[0];
+    channel.contentType = 'image/png';
+    channel.remoteAddress = '8.8.4.4'; // A public proxy is still not proof that this host is public.
+    if (blocked) channel.listener.onStopRequest(channel, -1); // Gecko tracking protection owns this decision.
+    else channel.listener.onStartRequest(channel);
+    assert.equal(replies[0].publicImage, false);
+  }
 });
 
 test('oversized responses and private redirect downgrades are cancelled before transfer', async () => {

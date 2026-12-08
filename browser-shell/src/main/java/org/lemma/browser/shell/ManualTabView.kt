@@ -85,14 +85,11 @@ import org.mozilla.geckoview.WebResponse
 import org.mozilla.geckoview.WebExtension
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.io.FilterInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
-import java.net.CookieHandler
-import java.net.HttpURLConnection
 import java.net.URI
 import java.text.DateFormat
 import java.util.concurrent.Executors
@@ -963,7 +960,7 @@ class ManualTabView private constructor(
         if (!stamp.isCurrent()) return
         session.saveAsPdf().accept({ input ->
             if (input != null && stamp.isCurrent()) {
-                stamp.page.features.download(WebResponse.Builder(url)
+                offerMenuDownload(stamp, WebResponse.Builder(url)
                     .header("Content-Type", "application/pdf")
                     .header("Content-Disposition", "attachment; filename=page.pdf")
                     .body(input).build())
@@ -975,12 +972,30 @@ class ManualTabView private constructor(
 
     private fun downloadResource(stamp: PageStamp, url: String, image: Boolean = false) {
         stamp.page.fetchSelectedResource(stamp, url, image) { response ->
-            if (response != null && stamp.isCurrent()) stamp.page.features.download(response)
+            if (response != null && stamp.isCurrent()) offerMenuDownload(stamp, response)
             else {
                 BrowserDownloads.discard(response?.body)
                 if (stamp.isCurrent()) showNotice(R.string.browser_download_failed)
             }
         }
+    }
+
+    private fun offerMenuDownload(stamp: PageStamp, response: WebResponse) {
+        awaitMenuOwnerFocus(stamp, { stamp.page.features.download(response) }, { BrowserDownloads.discard(response.body) })
+    }
+
+    private fun awaitMenuOwnerFocus(stamp: PageStamp, accepted: () -> Unit, cancelled: () -> Unit) {
+        // Dialog dismissal returns window focus asynchronously. Keep ownership tied to this exact
+        // document while awaiting that handoff; an offscreen or expired request closes its stream.
+        val decision = MenuFocusHandoff(SystemClock.elapsedRealtime() + 1_000, accepted, cancelled)
+        val attempt = object : Runnable {
+            override fun run() {
+                if (!decision.advance(stamp.isCurrent(), activity.hasWindowFocus(), SystemClock.elapsedRealtime())) {
+                    menuUi.postDelayed(this, 16)
+                }
+            }
+        }
+        attempt.run()
     }
 
     private fun isDownloadable(url: String?): Boolean =
@@ -996,11 +1011,11 @@ class ManualTabView private constructor(
             val app = activity.applicationContext
             val file = runCatching { stageMenuImage(app, response) }.getOrNull()
             activity.runOnUiThread {
-                if (!stamp.isCurrent() || !activity.hasWindowFocus()) {
+                if (!stamp.isCurrent()) {
                     file?.let(::deleteMenuImage)
                 } else if (file == null) {
                     showNotice(R.string.browser_image_unavailable)
-                } else {
+                } else awaitMenuOwnerFocus(stamp, accepted = {
                     if (privateMode) privateMenuImages.add(file)
                     val uri = CameraCaptureProvider.uri(app, file)
                     val label = resources.getString(R.string.browser_image_menu)
@@ -1017,7 +1032,7 @@ class ManualTabView private constructor(
                         privateMenuImages.remove(file)
                         deleteMenuImage(file)
                     }, if (privateMode) 300_000L else 3_600_000L)
-                }
+                }, cancelled = { deleteMenuImage(file) })
             }
             }
         }
@@ -1039,16 +1054,10 @@ class ManualTabView private constructor(
             showNotice(R.string.browser_image_search_unavailable)
             return
         }
-        menuIo.execute {
-            val publicImage = runCatching {
-                val response = fetchMenuResource(image, privateMode, followRedirects = false)
-                response.body?.use { response.headers["Content-Type"]?.startsWith("image/", ignoreCase = true) == true } == true
-            }.getOrDefault(false)
-            activity.runOnUiThread {
-                if (!stamp.isCurrent() || !activity.hasWindowFocus()) return@runOnUiThread
-                if (publicImage) openTab(imageSearchUrl(provider, image))
-                else showNotice(R.string.browser_image_search_unavailable)
-            }
+        stamp.page.isPublicMenuImage(image) { publicImage ->
+            if (!stamp.isCurrent()) return@isPublicMenuImage
+            if (publicImage) awaitMenuOwnerFocus(stamp, { openTab(imageSearchUrl(provider, image)) }, {})
+            else showNotice(R.string.browser_image_search_unavailable)
         }
     }
 
@@ -1320,7 +1329,7 @@ class ManualTabView private constructor(
                 menuRequests.remove(request)?.second?.invoke(JSONObject().put("ok", false))
             }
             menuUi.postDelayed({
-                menuRequests.remove(request)?.second?.invoke(JSONObject().put("ok", false))
+                menuRequests.remove(request)?.second?.invoke(JSONObject().put("ok", false).put("request", request))
             }, 31_000)
         }
 
@@ -1331,6 +1340,16 @@ class ManualTabView private constructor(
                 if (result.optBoolean("ok")) result.optJSONObject("state")?.let { updateMenuTarget(target.port, it) }
                 val current = targetFor(context)?.takeIf { result.optBoolean("ok") }
                 received(current?.let { context.copy(mediaSource = it.sourceKind, mediaPositionSeconds = it.position) })
+                true
+            }
+        }
+
+        fun isPublicMenuImage(url: String, received: (Boolean) -> Unit) {
+            val target = menuTarget?.takeIf { it.type == "image" && safeMenuUrl(it.source) == safeMenuUrl(url) }
+            if (target == null) { received(false); return }
+            // The originating Gecko docshell owns DNS, tracking protection and the anonymous probe.
+            requestMenu(target, "public-image") { result ->
+                received(result.optBoolean("ok") && result.optBoolean("publicImage"))
                 true
             }
         }
@@ -1403,10 +1422,11 @@ class ManualTabView private constructor(
             var address = url
             var mime = ""
             var disposition = ""
+            var resourceRequest: Long? = null
             fun finish(success: Boolean) {
                 if (!done.compareAndSet(false, true)) return
-                if (!success && target.port in menuPorts) runCatching {
-                    target.port.postMessage(JSONObject().put("operation", "resource-cancel"))
+                if (!success && resourceRequest != null && target.port in menuPorts) runCatching {
+                    target.port.postMessage(JSONObject().put("operation", "resource-cancel").put("request", resourceRequest))
                 }
                 disk.execute {
                     val accepted = runCatching { success && probe?.finish() == true }.getOrDefault(false)
@@ -1430,6 +1450,7 @@ class ManualTabView private constructor(
                 }
             }
             requestMenu(target, if (raster) "raster" else "resource", JSONObject().put("image", image)) { result ->
+                result.optLong("request", -1).takeIf { it >= 0 }?.let { resourceRequest = it }
                 if (!stamp.isCurrent() || result.optBoolean("resource").not()) {
                     finish(false)
                     true
@@ -1856,7 +1877,35 @@ class ManualTabView private constructor(
             features.links.decide(request)
 
         override fun onExternalResponse(response: org.mozilla.geckoview.WebResponse): Boolean {
-            features.download(response)
+            // A context-opened tab can receive an attachment rather than a document. Apply the same
+            // media fence before the shared download owner sees any bytes, including in Private.
+            val input = response.body ?: return true
+            val stamp = PageStamp(this)
+            if (!stamp.isCurrent()) { BrowserDownloads.discard(input); return true }
+            val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+            val timeout = Runnable {
+                if (finished.compareAndSet(false, true)) {
+                    BrowserDownloads.discard(input)
+                    if (stamp.isCurrent()) showNotice(R.string.browser_download_failed)
+                }
+            }
+            menuUi.postDelayed(timeout, 10_000)
+            menuIo.execute {
+                val checked = runCatching {
+                    menuCheckedDownloadBody(response.uri, response.headers["Content-Type"].orEmpty(), input)
+                }.getOrNull()
+                if (!finished.compareAndSet(false, true)) BrowserDownloads.discard(checked)
+                else {
+                    menuUi.removeCallbacks(timeout)
+                    activity.runOnUiThread {
+                        if (!stamp.isCurrent()) BrowserDownloads.discard(checked)
+                        else if (checked == null) showNotice(R.string.browser_download_failed)
+                        else features.download(WebResponse.Builder(response.uri).statusCode(response.statusCode).apply {
+                            response.headers.forEach { (name, value) -> header(name, value) }
+                        }.body(checked).build())
+                    }
+                }
+            }
             return true
         }
 
@@ -2229,8 +2278,10 @@ private data class MenuEngineTarget(
             ContextElement.TYPE_AUDIO -> "audio"
             else -> "link"
         }
-        return type == kind && link == element.linkUri.orEmpty() &&
-            (source == element.srcUri.orEmpty() || source.startsWith("blob:") && element.srcUri.isNullOrBlank())
+        fun canonical(value: String) = safeMenuUrl(value) ?: value
+        // Gecko's context delegate uses displaySpec; the DOM actor uses canonical href/currentSrc.
+        return type == kind && canonical(link) == canonical(element.linkUri.orEmpty()) &&
+            (canonical(source) == canonical(element.srcUri.orEmpty()) || source.startsWith("blob:") && element.srcUri.isNullOrBlank())
     }
 
     companion object {
@@ -2262,49 +2313,6 @@ private fun menuDisplayText(value: String): String = BidiFormatter.getInstance()
 
 private fun menuPort(origin: URI): Int = origin.port.takeIf { it >= 0 }
     ?: if (origin.scheme.equals("https", ignoreCase = true)) 443 else 80
-
-/** Fetch only an explicitly selected web resource without forwarding any browser credentials. */
-private fun fetchMenuResource(url: String, privateMode: Boolean, followRedirects: Boolean = true): WebResponse {
-    if (CookieHandler.getDefault() != null) throw IOException("An anonymous request is unavailable")
-    var target = webAddress(url) ?: throw IOException("Invalid resource address")
-    repeat(6) {
-        if (privateMode && !target.scheme.equals("https", ignoreCase = true)) {
-            throw IOException("Private downloads require HTTPS")
-        }
-        val connection = target.toURL().openConnection() as HttpURLConnection
-        connection.instanceFollowRedirects = false
-        connection.connectTimeout = 10_000
-        connection.readTimeout = 10_000
-        connection.useCaches = false
-        var handedOff = false
-        try {
-            val status = connection.responseCode
-            if (status in 200..299) {
-                val response = WebResponse.Builder(target.toASCIIString()).statusCode(status)
-                for (field in listOf("Content-Type", "Content-Disposition", "Content-Length")) {
-                    connection.getHeaderField(field)?.let { response.header(field, it) }
-                }
-                val body = object : FilterInputStream(connection.inputStream) {
-                    override fun close() {
-                        try { super.close() } finally { connection.disconnect() }
-                    }
-                }
-                val completed = response.body(body).build()
-                handedOff = true
-                return completed
-            }
-            val location = connection.getHeaderField("Location")
-            if (!followRedirects || status !in setOf(301, 302, 303, 307, 308) || location == null) {
-                throw IOException("Resource request failed")
-            }
-            val next = safeMenuUrl(target.resolve(location).toString()) ?: throw IOException("Invalid resource redirect")
-            target = webAddress(next) ?: throw IOException("Invalid resource redirect")
-        } finally {
-            if (!handedOff) connection.disconnect()
-        }
-    }
-    throw IOException("Resource redirected too many times")
-}
 
 /** Stage a bounded raster for Android's clipboard or share chooser. */
 private fun stageMenuImage(context: Context, response: WebResponse): File {
@@ -2406,6 +2414,19 @@ internal class MenuInitialNavigation(private var address: String?) {
     fun take(): String? = address.also { supersede() }
 }
 
+internal class MenuFocusHandoff(
+    private val deadline: Long, private val accepted: () -> Unit, private val cancelled: () -> Unit,
+) {
+    private var finished = false
+    /** True means the request has settled; it must not be retried or executed a second time. */
+    fun advance(current: Boolean, focused: Boolean, now: Long): Boolean {
+        if (finished) return true
+        if (!current || now >= deadline) { finished = true; cancelled() }
+        else if (focused) { finished = true; accepted() }
+        return finished
+    }
+}
+
 internal fun menuSameMediaElement(first: MenuContext, second: MenuContext): Boolean =
     !first.mediaElementId.isNullOrBlank() && first.mediaElementId == second.mediaElementId && first.url == second.url
 
@@ -2497,8 +2518,26 @@ internal fun menuDownloadAllowed(url: String, mime: String, prefix: ByteArray, i
     if (image) return type.startsWith("image/") && (raster || avif || svg)
     if (raster || avif || svg || text.startsWith("%PDF-") || text.startsWith("PK\u0003\u0004")) return true
     // Unknown opaque binary is withheld, including mislabeled/protected containers.
-    return (type.startsWith("text/") || type in setOf("application/json", "application/xml", "image/svg+xml")) &&
+    return (type.startsWith("text/") || type in setOf("application/json", "application/xml", "image/svg+xml", "application/octet-stream")) &&
         prefix.none { (it.toInt() and 255) < 32 && it.toInt() !in listOf(9, 10, 13) }
+}
+
+/** Peek in memory, then replay the prefix unchanged to the existing owner-confirmed save flow. */
+internal fun menuCheckedDownloadBody(url: String, mime: String, input: java.io.InputStream): java.io.InputStream = try {
+    val prefix = ByteArray(512)
+    var size = 0
+    while (size < prefix.size) {
+        val count = input.read(prefix, size, prefix.size - size)
+        if (count < 0) break
+        if (count == 0) throw java.io.IOException("No download progress")
+        size += count
+    }
+    val bytes = prefix.copyOf(size)
+    if (!menuDownloadAllowed(url, mime, bytes, false)) throw java.io.IOException("Unverified media attachment")
+    java.io.SequenceInputStream(java.io.ByteArrayInputStream(bytes), input)
+} catch (failure: Exception) {
+    runCatching { input.close() }
+    throw failure
 }
 
 internal fun menuMediaTargetMatches(source: String?, fullscreenSource: String?, verifiedDocument: String?): Boolean =

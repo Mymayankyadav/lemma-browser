@@ -71,6 +71,11 @@ object B30MenuFixture {
             check(nested.textContent == "<b>Read</b>")
             run.click("Copy link text", ShellR.id.browser_menu_sheet)
             run.expectClipboard(LINK_TEXT)
+            val idn = run.openContext("idn-link", ContextElement.TYPE_NONE)
+            check(idn.linkUri in setOf("https://bücher.example.test/book", "https://xn--bcher-kva.example.test/book"))
+            run.rowsInOrder("Copy link text", "Download link")
+            run.click("Copy link text", ShellR.id.browser_menu_sheet)
+            run.expectClipboard(LINK_TEXT)
             run.openContext("link", ContextElement.TYPE_NONE)
             val first = instrumentation.onUi { checkNotNull(run.tray.selectedPersonalTab()) }
             run.click("Open in new tab", ShellR.id.browser_menu_sheet)
@@ -94,12 +99,16 @@ object B30MenuFixture {
             run.click("Search with…", ShellR.id.browser_menu_sheet)
             run.node("Google Lens", ShellR.id.browser_menu_sheet)
             run.rowsInOrder("Google Lens", "Bing", "TinEye", "Yandex")
-            run.backFromSheet()
+            val beforeSearch = instrumentation.onUi { run.tray.selectedPersonalTab() }
+            run.click("Google Lens", ShellR.id.browser_menu_sheet)
+            run.node("Image search requires a public image address")
+            check(instrumentation.onUi { run.tray.selectedPersonalTab() } == beforeSearch)
+            run.node("2 tabs")
 
             for (format in listOf("svg-image", "avif-image")) {
                 run.openContext(format, ContextElement.TYPE_IMAGE)
                 run.click("Download image", ShellR.id.browser_menu_sheet)
-                run.node("Download file?")
+                run.downloadPrompt("$format image")
                 run.click("Cancel")
                 run.openContext(format, ContextElement.TYPE_IMAGE, navigate = false)
                 run.click("Copy image", ShellR.id.browser_menu_sheet)
@@ -113,13 +122,22 @@ object B30MenuFixture {
             check(run.assets.authenticated.contains("b30-auth-swatch.png"))
             run.openContext("auth-link", ContextElement.TYPE_NONE)
             run.click("Download link", ShellR.id.browser_menu_sheet)
-            run.node("Download file?")
+            run.downloadPrompt("authenticated link")
             check(run.assets.authenticated.contains("b30-auth-download.txt"))
             run.click("Cancel")
             run.openContext("protected-link", ContextElement.TYPE_NONE)
             run.click("Download link", ShellR.id.browser_menu_sheet)
             run.node("Could not save the download.")
             check(!run.hasNode("Download file?"))
+            run.openContext("attachment-link", ContextElement.TYPE_NONE)
+            run.click("Open in new tab", ShellR.id.browser_menu_sheet)
+            run.node("3 tabs")
+            run.click("3 tabs")
+            run.click("Personal tab 3")
+            run.node("Could not save the download.")
+            await("the protected attachment response") { run.assets.served.contains("b30-attachment.bin").takeIf { it } }
+            check(!run.hasNode("Download file?"))
+            run.click("3 tabs")
 
             val audio = run.openContext("audio", ContextElement.TYPE_AUDIO)
             check(audio.srcUri == TONE)
@@ -567,14 +585,47 @@ object B30MenuFixture {
 
         fun expose(label: String, panel: Int): AccessibilityNodeInfo {
             val view = nativePanel(panel)
-            return await("the exposed Android accessibility node for $label") {
-                instrumentation.onUi {
-                    val control = view.actions().first { it.spokenLabel() == label }
-                    // The expand gesture can still be settling. Keep the actual target on screen while
-                    // waiting for Android's accessibility tree to receive the new scroll bounds.
-                    control.requestRectangleOnScreen(Rect(0, 0, control.width, control.height), true)
+            try {
+                return await("the exposed Android accessibility node for $label") {
+                    instrumentation.onUi {
+                        val control = view.actions().first { it.spokenLabel() == label }
+                        val bounds = Rect(0, 0, control.width, control.height)
+                        (view as ViewGroup).offsetDescendantRectToMyCoords(control, bounds)
+                        when (view) {
+                            is android.widget.ScrollView -> view.scrollTo(0, (bounds.centerY() - view.height / 2).coerceAtLeast(0))
+                            is android.widget.HorizontalScrollView -> view.scrollTo((bounds.centerX() - view.width / 2).coerceAtLeast(0), 0)
+                            else -> control.requestRectangleOnScreen(Rect(0, 0, control.width, control.height), true)
+                        }
+                    }
+                    findNode(label, panel)
                 }
-                findNode(label, panel)
+            } catch (failure: IllegalStateException) {
+                val local = instrumentation.onUi {
+                    val control = view.actions().first { it.spokenLabel() == label }
+                    val bounds = Rect()
+                    val visible = control.getGlobalVisibleRect(bounds)
+                    val info = control.createAccessibilityNodeInfo()
+                    "scroll=${view.scrollX},${view.scrollY}; local=$visible $bounds " +
+                        "text=${info.text} description=${info.contentDescription} state=${info.stateDescription}"
+                }
+                val remote = automation.rootInActiveWindow?.descendants()?.filter {
+                    it.className.toString().endsWith("Switch") || it.spokenLabel().contains(label)
+                }?.map { "${it.className}: text=${it.text}, description=${it.contentDescription}, visible=${it.isVisibleToUser}" }?.toList()
+                throw IllegalStateException("${failure.message}; $local; remote=$remote", failure)
+            }
+        }
+
+        fun downloadPrompt(target: String) {
+            try { node("Download file?") }
+            catch (failure: IllegalStateException) {
+                val state = instrumentation.onUi {
+                    val notices = tray.descendants().filterIsInstance<TextView>().filter { it.isShown }
+                        .map { it.text.toString() }.filter { "save" in it.lowercase() || "image" in it.lowercase() }.toList()
+                    "focus=${activity.hasWindowFocus()}, notices=$notices"
+                }
+                val script = shell(instrumentation, "logcat -d -v brief -s GeckoConsole:V GeckoSession:W")
+                    .lines().filter { "menu_" in it || "LemmaOwner" in it || "NetUtil" in it }.takeLast(20).joinToString(" | ")
+                throw IllegalStateException("$target: ${failure.message}; $state; assets=${assets.requests}; script=$script", failure)
             }
         }
 
@@ -693,6 +744,7 @@ object B30MenuFixture {
         @Volatile private var active: Socket? = null
         val served = ConcurrentHashMap.newKeySet<String>()
         val authenticated = ConcurrentHashMap.newKeySet<String>()
+        val requests = ConcurrentHashMap<String, Int>()
         @Volatile var slowServing = false
             private set
         val port = listener.localPort
@@ -728,6 +780,7 @@ object B30MenuFixture {
                 headers[line.substringBefore(':').lowercase()] = line.substringAfter(':').trim()
             }
             val name = request.getOrNull(1)?.removePrefix("/") ?: return
+            requests.merge(name, 1, Int::plus)
             val method = request.first()
             if (method != "GET" && method != "HEAD") return
             val needsCookie = name in setOf("b30-auth-swatch.png", "b30-auth-download.txt")
@@ -746,11 +799,13 @@ object B30MenuFixture {
                     checkNotNull(resources["b30-swatch.png"])
                 }
                 "b30-auth-download.txt" -> "text/plain" to "Synthetic B30 authenticated download\n".toByteArray()
+                "b30-attachment.bin" -> "application/octet-stream" to checkNotNull(resources["b30-protected.mp4"]).second
                 else -> resources[name] ?: return
             }
             val extra = when (name) {
                 "b30-auth-seed.html" -> "Set-Cookie: lemma_b30=fixture; Path=/; HttpOnly; SameSite=Lax\r\n"
                 "b30-auth-download.txt" -> "Content-Disposition: attachment; filename=lemma-fixture-b30.txt\r\n"
+                "b30-attachment.bin" -> "Content-Disposition: attachment; filename=lemma-fixture-b30.mp4\r\n"
                 else -> ""
             }
             output.write(("HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${bytes.size}\r\n" +

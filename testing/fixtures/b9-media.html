@@ -32,7 +32,7 @@
   (() => {
     const parameters = new URLSearchParams(location.search);
     const target = parameters.get('b30');
-    if (!['link', 'loading-link', 'rich-link', 'auth-link', 'protected-link', 'image', 'auth-image', 'svg-image', 'avif-image', 'audio', 'stream', 'protected', 'selection'].includes(target)) return;
+    if (!['link', 'loading-link', 'rich-link', 'idn-link', 'auth-link', 'protected-link', 'attachment-link', 'image', 'auth-image', 'svg-image', 'avif-image', 'audio', 'stream', 'protected', 'selection'].includes(target)) return;
     const assetPort = Number(parameters.get('assets'));
     const assetOrigin = Number.isInteger(assetPort) && assetPort > 0 && assetPort <= 65535
       ? `http://127.0.0.1:${assetPort}` : null;
@@ -48,7 +48,7 @@
     const surface = document.createElement('main');
     surface.style.cssText = 'position:fixed;top:12px;left:16px;font:24px/48px monospace';
     const element = document.createElement({
-      link: 'a', 'loading-link': 'a', 'rich-link': 'a', 'auth-link': 'a', 'protected-link': 'a', image: 'img', 'auth-image': 'img',
+      link: 'a', 'loading-link': 'a', 'rich-link': 'a', 'idn-link': 'a', 'auth-link': 'a', 'protected-link': 'a', 'attachment-link': 'a', image: 'img', 'auth-image': 'img',
       'svg-image': 'img', 'avif-image': 'img',
       audio: 'audio', stream: 'video', protected: 'video', selection: 'span',
     }[target]);
@@ -73,8 +73,9 @@
         }
         ready();
         break;
-      case 'rich-link': {
-        element.href = '/book.html?from=b30';
+      case 'rich-link':
+      case 'idn-link': {
+        element.href = target === 'idn-link' ? 'https://bücher.example.test/book' : '/book.html?from=b30';
         const bold = document.createElement('strong');
         bold.textContent = '<b>Read</b>';
         element.append(bold, document.createTextNode(' the book'));
@@ -83,7 +84,9 @@
       }
       case 'auth-link':
       case 'protected-link':
-        element.href = `${assetOrigin}/${target === 'auth-link' ? 'b30-auth-download.txt' : 'b30-protected.mp4'}`;
+      case 'attachment-link':
+        element.href = `${assetOrigin}/${target === 'auth-link' ? 'b30-auth-download.txt' :
+          target === 'attachment-link' ? 'b30-attachment.bin' : 'b30-protected.mp4'}`;
         element.textContent = 'Synthetic fixture download';
         ready();
         break;

@@ -22,6 +22,35 @@ function stream(value) {
     /\.(?:m3u8?|mpd|m4s|cmfa|cmfv|ts|ism|isml)(?:[?#]|$)/i.test(value);
 }
 
+// Only globally routed literal addresses count as public reachability evidence. Canonical keys also
+// let the actual connection peer be compared to Gecko's DNS answers, excluding a different proxy.
+function publicAddressKey(value) {
+  if (typeof value !== 'string') return null;
+  if (/^\d+(?:\.\d+){3}$/.test(value)) {
+    const parts = value.split('.').map(Number);
+    if (parts.some(x => x > 255)) return null;
+    const [a, b, c] = parts;
+    if (a === 0 || a === 10 || a === 127 || a >= 224 || a === 100 && b >= 64 && b <= 127 ||
+        a === 169 && b === 254 || a === 172 && b >= 16 && b <= 31 ||
+        a === 192 && (b === 168 || b === 0 && (c === 0 || c === 2) || b === 88 && c === 99) ||
+        a === 198 && (b === 18 || b === 19 || b === 51 && c === 100) || a === 203 && b === 0 && c === 113) return null;
+    return parts.join('.');
+  }
+  if (!/^[0-9a-f:]+$/i.test(value) || !value.includes(':')) return null;
+  const halves = value.toLowerCase().split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves[1] ? halves[1].split(':') : [];
+  const omitted = 8 - left.length - right.length;
+  if (halves.length === 1 && omitted !== 0 || halves.length === 2 && omitted < 1) return null;
+  const words = [...left, ...Array(halves.length === 2 ? omitted : 0).fill('0'), ...right];
+  if (words.some(word => !/^[0-9a-f]{1,4}$/.test(word))) return null;
+  const parts = words.map(word => Number.parseInt(word, 16));
+  if (parts[0] < 0x2000 || parts[0] > 0x3fff || parts[0] === 0x2002 ||
+      parts[0] === 0x2001 && (parts[1] <= 0x1ff || parts[1] === 0xdb8)) return null;
+  return parts.map(word => word.toString(16)).join(':');
+}
+
 function describe(node, container = '') {
   const media = ['audio', 'video'].includes(node.localName);
   const source = media || node.localName === 'img' ? node.currentSrc || node.src || '' : '';
@@ -119,7 +148,10 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
 
   async command(command, reply) {
     if (command.operation === 'release') { this.release(); return; }
-    if (command.operation === 'resource-cancel') { this.cancelResource(); return; }
+    if (command.operation === 'resource-cancel') {
+      if (this.resource?.request === command.request) this.cancelResource();
+      return;
+    }
     if (command.operation === 'resource-ack') {
       const resource = this.resource;
       if (resource && resource.request === command.request && resource.waiting) {
@@ -141,6 +173,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     }
     if (command.operation === 'resource') { this.fetchResource(command, reply); return; }
     if (command.operation === 'raster') { this.rasterImage(command, reply); return; }
+    if (command.operation === 'public-image') { await this.probePublicImage(command, reply); return; }
     if (!['audio', 'video'].includes(state.type)) { reply({ ok: false }); return; }
     switch (command.operation) {
       case 'play': if (node.paused) await node.play(); else node.pause(); break;
@@ -177,6 +210,74 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     reply({ ok: true, state: this.state() });
   }
 
+  async probePublicImage(command, reply) {
+    this.cancelResource();
+    const target = this.target;
+    const state = this.state(target);
+    const uri = state?.type === 'image' && web(state.source) ? Services.io.newURI(state.source) : null;
+    if (!uri || uri.scheme !== 'https' || uri.query || uri.ref || ![-1, 443].includes(uri.port)) {
+      reply({ ok: false }); return;
+    }
+    let dns;
+    const resource = this.resource = { request: command.request, reply, waiting: false,
+      channel: { cancel: status => dns?.cancel(status) } };
+    resource.timer = setTimeout(() => this.cancelResource(), 10_000);
+    const valid = () => this.resource === resource && this.state(target);
+    const finish = allowed => {
+      if (this.resource !== resource) return;
+      this.resource = null;
+      clearTimeout(resource.timer);
+      resource.channel.cancel(Cr.NS_ERROR_ABORT);
+      reply({ ok: allowed, publicImage: allowed });
+    };
+    try {
+      const addresses = await new Promise(resolve => {
+        dns = Services.dns.asyncResolve(uri.asciiHost, Ci.nsIDNSService.RESOLVE_TYPE_DEFAULT,
+          Ci.nsIDNSService.RESOLVE_DEFAULT_FLAGS, null, {
+            onLookupComplete(_request, record, status) {
+              const keys = [];
+              try {
+                if (!Components.isSuccessCode(status)) throw new Error('DNS unavailable');
+                const answers = record.QueryInterface(Ci.nsIDNSAddrRecord);
+                while (answers.hasMore()) keys.push(publicAddressKey(answers.getNextAddrAsString()));
+              } catch { keys.push(null); }
+              resolve(keys);
+            },
+          }, Services.tm.mainThread, target.document.nodePrincipal.originAttributes);
+      });
+      if (!valid()) return;
+      if (!addresses.length || addresses.some(key => key === null)) { finish(false); return; }
+      const channel = resource.channel = NetUtil.newChannel({ uri: state.source, loadingNode: target.document,
+        securityFlags: Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL | Ci.nsILoadInfo.SEC_COOKIES_OMIT,
+        contentPolicyType: Ci.nsIContentPolicy.TYPE_IMAGE });
+      channel.loadFlags |= Ci.nsIRequest.LOAD_ANONYMOUS | Ci.nsIRequest.LOAD_BYPASS_CACHE |
+        Ci.nsIRequest.INHIBIT_CACHING | Ci.nsIChannel.LOAD_BYPASS_SERVICE_WORKER;
+      const http = channel.QueryInterface(Ci.nsIHttpChannel);
+      http.redirectionLimit = 0;
+      http.QueryInterface(Ci.nsIHttpChannelInternal).blockAuthPrompt = true;
+      const loadContext = this.docShell.QueryInterface(Ci.nsILoadContext);
+      channel.notificationCallbacks = {
+        QueryInterface: ChromeUtils.generateQI(['nsIInterfaceRequestor', 'nsIChannelEventSink']),
+        getInterface(iid) { return iid.equals(Ci.nsILoadContext) ? loadContext : this.QueryInterface(iid); },
+        asyncOnChannelRedirect: (_old, _next, _flags, callback) => callback.onRedirectVerifyCallback(Cr.NS_ERROR_ABORT),
+      };
+      channel.asyncOpen({
+        QueryInterface: ChromeUtils.generateQI(['nsIStreamListener', 'nsIRequestObserver']),
+        onStartRequest: request => {
+          try {
+            const response = request.QueryInterface(Ci.nsIHttpChannel);
+            const peer = response.QueryInterface(Ci.nsIHttpChannelInternal);
+            finish(Boolean(valid() && response.requestSucceeded && response.contentType.startsWith('image/') &&
+              response.URI.spec === state.source && peer.remotePort === 443 &&
+              addresses.includes(publicAddressKey(peer.remoteAddress))));
+          } catch { finish(false); }
+        },
+        onDataAvailable: () => finish(false),
+        onStopRequest: () => finish(false),
+      });
+    } catch { finish(false); }
+  }
+
   rasterImage(command, reply) {
     this.cancelResource();
     const target = this.target;
@@ -197,7 +298,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     }
     const payload = encoded.slice(encoded.indexOf(',') + 1);
     let offset = 0;
-    const resource = this.resource = { request: command.request, waiting: false };
+    const resource = this.resource = { request: command.request, waiting: false, reply };
     const emit = data => reply({ resource: true, ...data });
     const next = () => {
       if (this.resource !== resource) return;
@@ -233,13 +334,14 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     const channel = NetUtil.newChannel({ uri: url, loadingNode: target.document,
       securityFlags: Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL | Ci.nsILoadInfo.SEC_COOKIES_INCLUDE,
       contentPolicyType: Ci.nsIContentPolicy.TYPE_SAVEAS_DOWNLOAD });
-    const resource = this.resource = { channel, request: command.request, waiting: false, size: 0 };
+    const resource = this.resource = { channel, request: command.request, waiting: false, size: 0, reply };
     const emit = data => reply({ resource: true, ...data });
     const valid = () => this.resource === resource && this.state(target);
     let redirects = 0;
+    const loadContext = this.docShell.QueryInterface(Ci.nsILoadContext);
     channel.notificationCallbacks = {
       QueryInterface: ChromeUtils.generateQI(['nsIInterfaceRequestor', 'nsIChannelEventSink']),
-      getInterface(iid) { return this.QueryInterface(iid); },
+      getInterface(iid) { return iid.equals(Ci.nsILoadContext) ? loadContext : this.QueryInterface(iid); },
       asyncOnChannelRedirect: (_old, next, _flags, callback) => {
         const allowed = valid() && ++redirects <= 6 && web(next.URI.spec) &&
           (!privateMode || next.URI.scheme === 'https');
@@ -287,6 +389,9 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     clearTimeout(resource.timer);
     if (resource.waiting) { resource.waiting = false; resource.channel.resume(); }
     resource.channel.cancel(Cr.NS_ERROR_ABORT);
+    // Settle the old native request now. Its eventual deadline must never cancel a later transfer.
+    try { resource.reply({ resource: true, phase: 'end', ok: false }); }
+    catch { /* The native port can already be closed during pagehide. */ }
   }
 
   release() {

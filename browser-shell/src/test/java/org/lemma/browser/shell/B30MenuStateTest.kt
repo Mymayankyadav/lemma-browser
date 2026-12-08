@@ -150,4 +150,44 @@ class B30MenuStateTest {
         assertTrue(menuDownloadAllowed(address, "image/png", png, true))
         assertFalse(menuDownloadAllowed(address, "image/png", "login page".toByteArray(), true))
     }
+
+    @Test fun navigationAttachmentsUseTheSameFenceAndReplayAcceptedBytesWithoutDiskStaging() {
+        val protected = byteArrayOf(0, 0, 0, 24) + "ftypisom".toByteArray() + ByteArray(1000)
+        var closed = false
+        val input = object : java.io.ByteArrayInputStream(protected) {
+            override fun close() { closed = true; super.close() }
+        }
+        try {
+            menuCheckedDownloadBody("https://fixture.test/attachment", "application/octet-stream", input)
+            fail("Opening an attachment in a new tab must not bypass the protected-media fence")
+        } catch (_: IOException) {
+            assertTrue(closed)
+            assertEquals(protected.size - 512, input.available())
+        }
+        // Preserve the existing B9 ordinary octet-stream text download, including every prefix byte.
+        val text = "Synthetic fixture file\n".repeat(40).toByteArray()
+        menuCheckedDownloadBody("https://fixture.test/attachment", "application/octet-stream", text.inputStream()).use {
+            assertArrayEquals(text, it.readBytes())
+        }
+    }
+
+    @Test fun quickResourceWaitsForDialogFocusAndCancelsOnNavigationOrExpiry() {
+        var accepted = 0
+        var cancelled = 0
+        val handoff = MenuFocusHandoff(1000, { accepted++ }, { cancelled++ })
+        assertFalse(handoff.advance(true, false, 10))
+        assertEquals(0, accepted)
+        assertTrue(handoff.advance(true, true, 20))
+        assertTrue(handoff.advance(true, true, 30))
+        assertEquals(1, accepted)
+        assertEquals(0, cancelled)
+        val stale = MenuFocusHandoff(1000, { accepted++ }, { cancelled++ })
+        assertTrue(stale.advance(false, true, 10))
+        assertTrue(stale.advance(true, true, 20))
+        val late = MenuFocusHandoff(1000, { accepted++ }, { cancelled++ })
+        assertTrue(late.advance(true, false, 1000))
+        assertTrue(late.advance(true, true, 1001))
+        assertEquals(1, accepted)
+        assertEquals(2, cancelled)
+    }
 }
