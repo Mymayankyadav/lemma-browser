@@ -142,7 +142,7 @@ class SiteRecipe(
     private companion object {
         val RECIPE_ID = Regex("[a-z0-9][a-z0-9_.-]{0,63}")
         val PROFILE = Regex("ai:[a-z0-9][a-z0-9_-]{0,63}")
-        val PLACEHOLDER = Regex("\\{([a-z][a-z0-9_]{0,31})}")
+        val PLACEHOLDER = Regex("\\{([a-z][a-z0-9_]{0,31})\\}")
         val FOLLOW_PATH = Regex("/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]*")
         val ENCODED_PATH_SEPARATOR = Regex("%(?:2f|5c|25)", RegexOption.IGNORE_CASE)
         val HOST = Regex("(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,62}")
