@@ -407,6 +407,43 @@ object B33DownloadFixture {
         }
     }
 
+    @JvmStatic fun saveOneUsePostAttachment(activity: MainActivity, instrumentation: Instrumentation) {
+        val downloads = DownloadController.forContext(activity)
+        ThrottledResponse(postOnly = true).use { server ->
+            fun row() = downloads.records().firstOrNull { it.name == server.filename }
+            try {
+                server.sendWhilePaused.countDown()
+                server.sendRest.countDown()
+                instrumentation.runOnMainSync {
+                    activity.findViewById<EditText>(R.id.browser_address).apply {
+                        setText(server.address)
+                        onEditorAction(EditorInfo.IME_ACTION_GO)
+                    }
+                }
+                control(activity, instrumentation, "Download POST fixture", click = true)
+                control(activity, instrumentation, "Download file?")
+                control(activity, instrumentation, "Save", click = true)
+                allowNotificationsIfRequested(activity, instrumentation)
+                await("The one-use POST attachment completed") { row()?.state == DownloadState.COMPLETE }
+                val uri = checkNotNull(downloads.fileUri(checkNotNull(row())))
+                val bytes = activity.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                assertTrue("B9 saved the original response from the POST", bytes?.contentEquals(server.body) == true)
+                assertEquals("The one-use export received only its original request", 1, server.requests.get())
+            } finally {
+                row()?.let { record ->
+                    if (record.state == DownloadState.COMPLETE) {
+                        val deleted = LinkedBlockingQueue<Boolean>()
+                        downloads.perform(activity, record.id, DownloadFileAction.DELETE) { deleted.add(it) }
+                        assertEquals(true, deleted.poll(10, TimeUnit.SECONDS))
+                    } else {
+                        downloads.cancel(record.id)
+                        downloads.remove(record.id) { }
+                    }
+                }
+            }
+        }
+    }
+
     private fun setDownloadChannelEnabled(activity: MainActivity, instrumentation: Instrumentation,
         manager: NotificationManager, enabled: Boolean,
     ) {
@@ -500,6 +537,7 @@ object B33DownloadFixture {
 
     private class ThrottledResponse(private val failFirstRequest: Boolean = false,
         private val inlineDownload: Boolean = false, private val redirectRetry: Boolean = false,
+        private val postOnly: Boolean = false,
     ) : AutoCloseable {
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         private val workers = Executors.newCachedThreadPool()
@@ -541,6 +579,11 @@ object B33DownloadFixture {
             val output = client.getOutputStream()
             if (target == "$path$filename") {
                 val number = requests.incrementAndGet()
+                if (postOnly && (requestLine[0] != "POST" || number != 1)) {
+                    output.write(("HTTP/1.1 405 Method Not Allowed\r\nAllow: POST\r\n" +
+                        "Content-Length: 0\r\nConnection: close\r\n\r\n").toByteArray())
+                    return
+                }
                 val attempt = if (failFirstRequest) {
                     if (headers.none { it.startsWith("Cookie:", ignoreCase = true) && it.contains(cookie) }) {
                         output.write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
@@ -575,8 +618,11 @@ object B33DownloadFixture {
                     }
                 } finally { if (number == 1) firstResponseClosed.countDown() }
             } else if (target == path) {
+                val download = if (postOnly) {
+                    "<form action=\"$path$filename\" method=\"post\"><button type=\"submit\">Download POST fixture</button></form>"
+                } else "<a href=\"$path$filename\" download>Download throttled fixture</a>"
                 val page = ("<!doctype html><title>Throttled download fixture</title>" +
-                    "<a href=\"$path$filename\" download>Download throttled fixture</a>" +
+                    download +
                     "<p><a id=blob download=\"$filename\">Download blob fixture</a>" +
                     "<script>const bytes=new Uint8Array(${body.size});for(let i=0;i<bytes.length;i++){bytes[i]=(i*31)^(i>>>8);}" +
                     "document.getElementById('blob').href=URL.createObjectURL(new Blob([bytes],{type:'text/plain'}));</script>").toByteArray()

@@ -314,6 +314,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 B33DownloadFixture.downloadAfterClearingHistory(activity, getInstrumentation()));
     }
 
+    public void testB33OneUsePostAttachmentSavesItsOriginalResponse() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33DownloadFixture.saveOneUsePostAttachment(activity, getInstrumentation()));
+    }
+
     public void testB33AuthenticatedDownloadRetryKeepsSession() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B33DownloadFixture.retryAfterReadFailure(activity, getInstrumentation(), false));
