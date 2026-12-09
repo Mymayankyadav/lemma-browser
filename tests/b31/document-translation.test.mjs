@@ -17,7 +17,7 @@ function attachment(id, sourceLanguage, targetLanguage, fileType = 'model') {
 
 function gecko({
   privateMode = false, profile = 'lemma-personal', locked = false, size,
-  beforeTranslate = async () => {}, withModel = false,
+  beforeTranslate = async () => {}, beforeFetch = async () => {}, withModel = false,
 } = {}) {
   const calls = [];
   const preferences = new Map();
@@ -45,13 +45,18 @@ function gecko({
       const entry = await this.cacheImpl.get(record.id);
       return entry?.record.attachment.hash === record.attachment.hash;
     }
-    async download(record, { avoidDownload = false } = {}) {
-      if (await this.isDownloaded(record)) return;
+    async download(record, { avoidDownload = false, cacheResult = true } = {}) {
+      if (await this.isDownloaded(record)) {
+        const { blob } = await this.cacheImpl.get(record.id);
+        return { record, buffer: await blob.arrayBuffer(), _source: 'cache_match' };
+      }
       if (avoidDownload) throw new Error('The chosen model is no longer cached');
       const buffer = await this._fetchAttachment(`${attachmentOrigin}/${record.id}`);
-      await this.cacheImpl.set(record.id, { record: structuredClone(record), blob: new Blob([buffer]) });
+      if (cacheResult) await this.cacheImpl.set(record.id, { record: structuredClone(record), blob: new Blob([buffer]) });
+      return { record: structuredClone(record), buffer, _source: 'remote_match' };
     }
     async _fetchAttachment(address) {
+      await beforeFetch(address);
       httpCache.add(address);
       return new ArrayBuffer(model.attachment.size);
     }
@@ -102,6 +107,7 @@ function gecko({
   commit(101);
 
   const environment = vm.createContext({
+    Blob,
     ExtensionAPI: class {},
     ChromeUtils: {
       importESModule(uri) {
@@ -134,11 +140,13 @@ function gecko({
     },
     Ci: { nsIFile: {} },
     Cu: {
+      importGlobalProperties(properties) { assert.ok(properties.includes('Blob')); },
       Sandbox(principal, options) {
         assert.equal(principal, systemPrincipal);
         assert.ok(options.wantGlobalProperties.includes('fetch'));
         return {
           async fetch(address, { cache, credentials }) {
+            await beforeFetch(address);
             const fetched = [...records, wasm].find(record => address === `${attachmentOrigin}/${record.id}`);
             assert.ok(fetched);
             assert.equal(credentials, 'omit');
@@ -175,7 +183,8 @@ function gecko({
   execute('parent.js');
 
   let receive;
-  let reply;
+  let lastId = 0;
+  const replies = new Map();
   environment.browser = {
     ...new environment.lemmaPageTranslations().getAPI(),
     runtime: {
@@ -183,19 +192,23 @@ function gecko({
         assert.equal(name, 'lemmaPageTranslations');
         return {
           onMessage: { addListener(listener) { receive = listener; } },
-          postMessage(message) { reply = message; },
+          postMessage(message) { replies.set(message.id, message); },
         };
       },
     },
   };
   execute('background.js');
-  async function request(action, fields) {
-    await receive({ id: 12, sessionId, url, privateMode, action, ...fields });
-    assert.equal(reply.id, 12);
-    return reply.status;
+  async function requestDetailed(action, fields) {
+    const id = ++lastId;
+    await receive({ id, sessionId, url, privateMode, action, ...fields });
+    const reply = replies.get(id);
+    assert.ok(reply);
+    replies.delete(id);
+    return reply;
   }
+  const request = async (action, fields) => (await requestDetailed(action, fields)).status;
   return {
-    calls, commit, request, modelDownloads,
+    calls, commit, request, requestDetailed, modelDownloads,
     capture: () => request('capture'),
     translate: (documentId, allowDownload = false) => request('translate', {
       documentId, source: 'hi', target: 'en', allowDownload,
@@ -306,6 +319,30 @@ test('the owner download selects the requested direction and the two limbs of a 
     documentId: await engine.capture(), source: 'hi', target: 'fr', allowDownload: true,
   }), 'started');
   assert.deepEqual([...engine.readNetworkSnapshot().indexedDb.keys()].sort(), ['en-fr', 'hi-en']);
+});
+
+test('a completed Personal download returns its model size even if the page changed', async () => {
+  let release;
+  let began;
+  const fetching = new Promise(resolve => { began = resolve; });
+  const engine = gecko({
+    async beforeFetch(address) {
+      if (!address.endsWith('/hi-en')) return;
+      began();
+      await new Promise(resolve => { release = resolve; });
+    },
+  });
+  const tapped = engine.requestDetailed('translate', {
+    documentId: await engine.capture(), source: 'hi', target: 'en', allowDownload: true,
+  });
+  await fetching;
+  engine.commit(102);
+  release();
+  const { status, modelBytes } = await tapped;
+  assert.equal(status, 'stale');
+  assert.equal(modelBytes, 12);
+  assert.equal(engine.readNetworkSnapshot().indexedDb.get('hi-en').blob.size, modelBytes);
+  assert.deepEqual(engine.calls, []);
 });
 
 test('duplicate requests cannot trigger Gecko’s translate-after-reload path', async () => {

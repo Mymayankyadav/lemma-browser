@@ -38,27 +38,31 @@ internal class GeckoDocumentTranslation(
     val ready get() = !closed && channel?.ready == true
 
     fun capture(url: String, receive: (Document?) -> Unit) {
-        send("capture", url, JSONObject()) { status ->
-            receive(status?.takeIf(DOCUMENT_ID::matches)?.let { Document(it, url) })
+        send("capture", url, JSONObject()) { response ->
+            if (!closed) {
+                val id = response?.optString("status")?.takeIf(DOCUMENT_ID::matches)
+                receive(id?.let { Document(it, url) })
+            }
         }
     }
 
-    fun translate(document: Document, pair: LanguagePair, allowDownload: Boolean, receive: (Result) -> Unit) {
+    fun translate(document: Document, pair: LanguagePair, allowDownload: Boolean, receive: (Result, Long) -> Unit) {
         send("translate", document.url, JSONObject()
             .put("documentId", document.id)
             .put("source", pair.from)
             .put("target", pair.to)
-            .put("allowDownload", allowDownload)) { status ->
-            receive(when (status) {
+            .put("allowDownload", allowDownload)) { response ->
+            val result = when (response?.optString("status")) {
                 "started" -> Result.STARTED
                 "stale" -> Result.STALE
                 "needs-model" -> Result.NEEDS_MODEL
                 else -> Result.UNAVAILABLE
-            })
+            }
+            receive(result, response?.optLong("modelBytes") ?: 0L)
         }
     }
 
-    private fun send(action: String, url: String, payload: JSONObject, receive: (String?) -> Unit) {
+    private fun send(action: String, url: String, payload: JSONObject, receive: (JSONObject?) -> Unit) {
         if (!ready || channel == null || sessionId == null) {
             receive(null)
             return
@@ -66,9 +70,7 @@ internal class GeckoDocumentTranslation(
         channel.send(payload.put("action", action)
             .put("url", url)
             .put("sessionId", sessionId)
-            .put("privateMode", privatePage)) { status ->
-            if (!closed) receive(status)
-        }
+            .put("privateMode", privatePage), receive)
     }
 
     override fun close() {
@@ -88,7 +90,7 @@ internal class GeckoDocumentTranslation(
 private class TranslationChannel(runtime: GeckoRuntime, privateMode: Boolean) {
     private val main = Handler(Looper.getMainLooper())
     private val listeners = linkedSetOf<() -> Unit>()
-    private val pending = mutableMapOf<Int, (String?) -> Unit>()
+    private val pending = mutableMapOf<Int, (JSONObject?) -> Unit>()
     private var requestId = 0
     private var port: WebExtension.Port? = null
     val ready get() = port != null
@@ -115,7 +117,7 @@ private class TranslationChannel(runtime: GeckoRuntime, privateMode: Boolean) {
                         override fun onPortMessage(message: Any, source: WebExtension.Port) {
                             if (source !== port) return
                             val data = message as? JSONObject ?: return
-                            pending.remove(data.optInt("id"))?.invoke(data.optString("status"))
+                            pending.remove(data.optInt("id"))?.invoke(data)
                         }
 
                         override fun onDisconnect(source: WebExtension.Port) {
@@ -138,7 +140,7 @@ private class TranslationChannel(runtime: GeckoRuntime, privateMode: Boolean) {
         return AutoCloseable { listeners -= changed }
     }
 
-    fun send(payload: JSONObject, receive: (String?) -> Unit) {
+    fun send(payload: JSONObject, receive: (JSONObject?) -> Unit) {
         val active = port ?: return receive(null)
         val id = ++requestId
         pending[id] = receive

@@ -25,8 +25,6 @@ internal class PageTranslation(
     private var autoCheck: LanguagePair? = null
     private var originalUrl: String? = null
     private var attempt = 0L
-    private var ownerPair: LanguagePair? = null
-    private var ownerDownloadBytes: Long? = null
     private var closed = false
     var pair: LanguagePair? = null
         private set
@@ -72,7 +70,6 @@ internal class PageTranslation(
             busy = false
             failed = !translated
         }
-        if (translated && ownerPair != null && !privateMode) recordDownloadedModels()
         changed()
         maybeTranslateAutomatically()
     }
@@ -86,8 +83,6 @@ internal class PageTranslation(
         failed = false
         autoAttempt = null
         autoCheck = null
-        ownerPair = null
-        ownerDownloadBytes = null
         handler.removeCallbacksAndMessages(null)
     }
 
@@ -178,48 +173,30 @@ internal class PageTranslation(
             }
         }, TIMEOUT_MILLIS)
 
-        fun finish(result: GeckoDocumentTranslation.Result) {
+        fun finish(result: GeckoDocumentTranslation.Result, modelBytes: Long = 0L) {
+            if (allowDownload && !privateMode && modelBytes > 0L) recordDownloadedModels(pair, modelBytes)
             if (closed || document != generation || token != attempt || result == GeckoDocumentTranslation.Result.STARTED) return
-            ownerPair = null
-            ownerDownloadBytes = null
             busy = false
             failed = result != GeckoDocumentTranslation.Result.STALE
             changed()
         }
 
-        fun begin(bound: GeckoDocumentTranslation.Document, bytes: Long?) {
-            if (closed || document != generation || token != attempt || !busy) return
-            if (!selected() || pair != this.pair || pageUrl != url() ||
-                (!allowDownload && offer != TranslationOffer.AUTOMATIC)) {
-                finish(GeckoDocumentTranslation.Result.STALE)
-                return
-            }
-            if (allowDownload) {
-                ownerPair = pair
-                ownerDownloadBytes = bytes
-            }
-            engine.translate(bound, pair, allowDownload, ::finish)
-        }
-
         engine.capture(pageUrl) { bound ->
-            if (bound == null) {
+            if (closed || document != generation || token != attempt || !busy) return@capture
+            if (bound == null || !selected() || pair != this.pair || pageUrl != url() ||
+                (!allowDownload && offer != TranslationOffer.AUTOMATIC)) {
                 finish(GeckoDocumentTranslation.Result.STALE)
                 return@capture
             }
-            if (allowDownload && !privateMode) {
-                RuntimeTranslation.checkPairDownloadSize(pair.from, pair.to)
-                    .accept({ begin(bound, it) }, { begin(bound, null) })
-            } else begin(bound, null)
+            engine.translate(bound, pair, allowDownload, ::finish)
         }
     }
 
-    private fun recordDownloadedModels() {
+    private fun recordDownloadedModels(pair: LanguagePair, bytes: Long) {
         val modelKey = PageToolPreferences.DOWNLOADED_MODELS
-        settings.store(modelKey, mergeDownloadedModels(settings.values(modelKey), null, ownerPair, ownerDownloadBytes))
-        ownerPair = null
-        ownerDownloadBytes = null
+        settings.store(modelKey, mergeDownloadedModels(settings.values(modelKey), null, pair, bytes))
         RuntimeTranslation.listModelDownloadStates().accept({ models ->
-            if (!closed && models != null) {
+            if (models != null) {
                 val installed = models.mapNotNull {
                     val code = it.language?.code
                     if (code != null && it.isDownloaded && it.size >= 0) "$code=${it.size}" else null

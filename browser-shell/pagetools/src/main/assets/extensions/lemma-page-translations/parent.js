@@ -94,11 +94,19 @@ function cacheOnlyAttachments(client, privateMode) {
   // even if a cached attachment disappeared or failed validation after the size check.
   attachments.download = (record, options) => download(record, { ...options, avoidDownload: true });
   if (privateMode) Object.defineProperty(client, "attachments", { value: attachments });
-  return download;
+  return async record => {
+    const payload = await download(record, { cacheResult: false });
+    if (payload._source === "remote_match") {
+      // Gecko's default write is asynchronous. Commit before the actor's cache-only read or the receipt.
+      await attachments.cacheImpl.set(record.id, { record: payload.record, blob: new Blob([payload.buffer]) });
+    }
+    return payload.buffer.byteLength;
+  };
 }
 
 function prepareEngineDownloads(privateMode) {
   if (downloadSelection) return;
+  Cu.importGlobalProperties(["Blob"]);
   const downloadModel = cacheOnlyAttachments(RemoteSettings("translations-models-v2"), privateMode);
   const wasmClient = RemoteSettings("translations-wasm-v2");
   const downloadWasm = cacheOnlyAttachments(wasmClient, privateMode);
@@ -111,7 +119,7 @@ function prepareEngineDownloads(privateMode) {
       return [...records].filter(record => record.fileType !== "qualityModel" && record.variant === undefined &&
         TranslationsUtils.langTagsMatch(record.sourceLanguage, from) && TranslationsUtils.langTagsMatch(record.targetLanguage, to));
     }));
-    if (modelRecords.some(records => !records.some(record => record.fileType === "model"))) return false;
+    if (modelRecords.some(records => !records.some(record => record.fileType === "model"))) return null;
 
     const version = TranslationsParent.BERGAMOT_MAJOR_VERSION;
     const wasmRecords = () => TranslationsParent.getMaxSupportedVersionRecords(wasmClient, {
@@ -122,9 +130,9 @@ function prepareEngineDownloads(privateMode) {
       await wasmClient.sync();
       [wasm] = await wasmRecords();
     }
-    if (!wasm) return false;
-    await Promise.all([downloadWasm(wasm), ...modelRecords.flat().map(record => downloadModel(record))]);
-    return true;
+    if (!wasm) return null;
+    const [, ...modelSizes] = await Promise.all([downloadWasm(wasm), ...modelRecords.flat().map(record => downloadModel(record))]);
+    return modelSizes.reduce((total, bytes) => total + bytes, 0);
   };
 }
 
@@ -160,22 +168,28 @@ this.lemmaPageTranslations = class extends ExtensionAPI {
           return currentDocument(sessionId, url, privateMode)?.id ?? "stale";
         },
         async translate(sessionId, url, privateMode, documentId, source, target, allowDownload) {
-          if (!LANG_TAG.test(source) || !LANG_TAG.test(target) || source === target) return "unavailable";
+          let modelBytes = 0;
+          const reply = status => ({ status, modelBytes });
+          if (!LANG_TAG.test(source) || !LANG_TAG.test(target) || source === target) return reply("unavailable");
           const document = currentDocument(sessionId, url, privateMode);
-          if (!document || document.id !== documentId) return "stale";
+          if (!document || document.id !== documentId) return reply("stale");
 
-          if (privateMode && !enablePrivateStorageGuard()) return "unavailable";
+          if (privateMode && !enablePrivateStorageGuard()) return reply("unavailable");
           prepareEngineDownloads(privateMode);
           // Gecko restarts the page if translate() is called again on an already translated actor.
-          if (translating.has(document.global) || document.actor.languageState.requestedLanguagePair) return "unavailable";
+          if (translating.has(document.global) || document.actor.languageState.requestedLanguagePair) return reply("unavailable");
           translating.add(document.global);
           try {
-            const ready = allowDownload ? await downloadSelection(source, target)
+            const bytes = allowDownload ? await downloadSelection(source, target) : null;
+            modelBytes = bytes ?? 0;
+            const ready = allowDownload ? bytes !== null
               : 0 === await TranslationsParent.getExpectedTranslationDownloadSize(source, target);
-            if (document.global !== currentDocument(sessionId, url, privateMode)?.global) return "stale";
-            if (!ready) return "needs-model";
+            if (document.global !== currentDocument(sessionId, url, privateMode)?.global) return reply("stale");
+            if (!ready) return reply("needs-model");
             await document.actor.translate({ sourceLanguage: source, targetLanguage: target }, !allowDownload);
-            return "started";
+            return reply("started");
+          } catch (_) {
+            return reply("unavailable");
           } finally {
             translating.delete(document.global);
           }
