@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MPL-2.0
+import org.gradle.api.attributes.Usage
+
+plugins {
+    id 'com.android.application'
+}
+
+def fixtureOrigin = providers.gradleProperty('b26Origin').getOrElse('http://localhost:8876')
+if (fixtureOrigin != 'http://localhost:8876' &&
+        !(fixtureOrigin ==~ /https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)+/)) {
+    throw new GradleException('b26Origin must be http://localhost:8876 or the exact HTTPS origin of an owned test hostname')
+}
+
+android {
+    namespace 'org.lemma.browser.b26'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'org.lemma.browser.b26'
+        minSdk 34
+        targetSdk 35
+        versionCode 1
+        versionName '0.1'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+        buildConfigField 'String', 'FIXTURE_ORIGIN', '"' + fixtureOrigin + '"'
+        testInstrumentationRunner 'android.test.InstrumentationTestRunner'
+        testInstrumentationRunnerArguments class: 'org.lemma.browser.b26.PasskeyFixtureTest'
+    }
+    buildFeatures { buildConfig true }
+    flavorDimensions 'host'
+    productFlavors {
+        stock { dimension 'host' }
+        probe { dimension 'host' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+androidComponents {
+    beforeVariants(selector().withBuildType('release')) { variant -> variant.enable = false }
+}
+
+// Reuse exactly the engine and runtime dependencies already resolved by browser-core.
+// The runtime variant also exposes the same Play services FIDO API that Gecko calls.
+evaluationDependsOn(':browser-core')
+def engine = project(':browser-core').configurations.implementation.dependencies.find {
+    it.group == 'org.mozilla.geckoview' && it.name == 'geckoview'
+}
+dependencies {
+    implementation project(':browser-core')
+    compileOnly(engine.copy()) {
+        attributes { attrs -> attrs.attribute(Usage.USAGE_ATTRIBUTE, project.objects.named(Usage, Usage.JAVA_RUNTIME)) }
+    }
+    androidTestCompileOnly files(androidComponents.sdkComponents.sdkDirectory.map { sdk ->
+        fileTree(sdk.dir('platforms/android-36/optional')) { include 'android.test.*.jar' }
+    })
+}

@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B26 loading</title>
+<h1>Lemma site passkeys</h1>
+<p id="instructions"></p>
+<button id="create" type="button" disabled>Create fixture passkey</button>
+<div id="select-label" hidden>
+  <label for="credential">Credential</label>
+  <select id="credential">
+    <option value="reference">Chrome reference</option>
+    <option value="gecko-stock">Lemma browser host</option>
+    <option value="gecko-probe">GeckoView probe host</option>
+    <option value="credential-manager">Credential Manager</option>
+    <option value="fido2">Play services FIDO2</option>
+  </select>
+</div>
+<button id="get" type="button" disabled>Sign in with reference passkey</button>
+<p id="result" role="status"></p>
+<script src="/page.js" defer></script>
+</html>
