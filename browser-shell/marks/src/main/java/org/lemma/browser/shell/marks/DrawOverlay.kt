@@ -51,7 +51,7 @@ internal class DrawOverlay(
         history.undo()
         redraw()
     }
-    private val pad = object : View(context) {
+    private val pad: View = object : View(context) {
         private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
         private val imageArea = Rect()
 

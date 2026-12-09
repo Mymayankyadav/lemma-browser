@@ -14,6 +14,7 @@ import org.mozilla.gecko.util.GeckoBundle
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
 import java.util.concurrent.CompletableFuture
@@ -48,6 +49,7 @@ class WatchSession internal constructor(
         val completed: (Any) -> Unit,
         val failed: (Throwable) -> Unit,
         val canceled: () -> Boolean,
+        val stillAuthorized: () -> Boolean,
         val timeout: Runnable,
     )
     private val session: GeckoSession
@@ -99,15 +101,19 @@ class WatchSession internal constructor(
     /** Returns B12 item refs and redacted names. Values are untrusted page content. */
     fun read(): CompletableFuture<JSONObject> = request(null) { it as JSONObject }
 
+    /** Local targets for an owner-authorized Live page map, bound to this exact BF4 snapshot. */
+    fun readViewTargets(): CompletableFuture<WatchViewTargets> =
+        request(null, readKind = "read-view-targets") { WatchViewTargets.decode(it as JSONObject) }
+
+    fun isMountedOn(candidate: GeckoView): Boolean = !closed && view === candidate && view.session === session
+
     fun apply(command: WatchCommand): CompletableFuture<Boolean> = request(command) { it == true }
 
     fun apply(raw: JSONObject): CompletableFuture<Boolean> = apply(WatchCommand.parse(raw))
 
-    /** The native view-step route shares the current Watch policy and owner lifecycle. */
-    fun hasViewAuthority(): Boolean {
-        checkMainThread()
-        return started && port != null && available() && permitted(WatchAction.VIEW)
-    }
+    /** Live adds Companion surface and attachment checks to Watch's own dispatch boundary. */
+    fun apply(command: WatchCommand, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> =
+        request(command, stillAuthorized) { it == true }
 
     override fun onConnect(candidate: WebExtension.Port) {
         val sender = candidate.sender
@@ -147,7 +153,9 @@ class WatchSession internal constructor(
         }
         val job = pending ?: return
         if (response.optLong("request", -1) != job.id) return
+        val settled = response.opt("type") == "guard-settled"
         val authorized = !job.canceled() && started && available() &&
+            (settled || runCatching(job.stillAuthorized).getOrDefault(false)) &&
             permitted(if (job.dispatch == null) WatchAction.READ else WatchAction.VIEW)
         if (!authorized) {
             pause()
@@ -158,7 +166,9 @@ class WatchSession internal constructor(
             when (response.opt("type")) {
                 "guard-armed" -> {
                     val sent = dispatch.arm(authorized) {
-                        pending === job && !job.canceled() && started && available() && permitted(WatchAction.VIEW) &&
+                        pending === job && !job.canceled() && started && available() &&
+                            runCatching(job.stillAuthorized).getOrDefault(false) &&
+                            permitted(WatchAction.VIEW) &&
                             send(candidate, JSONObject().put("type", "dispatch-view").put("request", job.id))
                     }
                     if (!sent && pending === job) pause()
@@ -208,11 +218,17 @@ class WatchSession internal constructor(
         failPending("Watch closed")
     }
 
-    private fun <T> request(command: WatchCommand?, decode: (Any) -> T): CompletableFuture<T> {
+    private fun <T> request(
+        command: WatchCommand?,
+        stillAuthorized: () -> Boolean = { true },
+        readKind: String = "read",
+        decode: (Any) -> T,
+    ): CompletableFuture<T> {
         checkMainThread()
         val reply = CompletableFuture<T>()
         val current = port
         if (current == null || !started || !available() || pending != null ||
+            !runCatching(stillAuthorized).getOrDefault(false) ||
             !permitted(if (command == null) WatchAction.READ else WatchAction.VIEW)) {
             reply.completeExceptionally(IllegalStateException("Watch is unavailable"))
             return reply
@@ -222,12 +238,13 @@ class WatchSession internal constructor(
         val event = WatchAuditEvent(command?.operation, command?.items?.size ?: 0, applied = false)
         val dispatch = command?.let { WatchDispatch { audit.record(event.copy(phase = WatchAuditPhase.ATTEMPT)) } }
         pending = Pending(id, event, dispatch,
-            { reply.complete(decode(it)) }, { reply.completeExceptionally(it) }, { reply.isCancelled }, timeout)
+            { reply.complete(decode(it)) }, { reply.completeExceptionally(it) },
+            { reply.isCancelled }, stillAuthorized, timeout)
         reply.whenComplete { _, _ ->
             if (reply.isCancelled) handler.post { if (pending?.id == id) pause() }
         }
         handler.postDelayed(timeout, if (dispatch == null) 2_000 else 6_000)
-        val message = JSONObject().put("type", if (dispatch == null) "read" else "prepare-view").put("request", id)
+        val message = JSONObject().put("type", if (dispatch == null) readKind else "prepare-view").put("request", id)
         command?.let { message.put("command", it.toJson()) }
         if (!send(current, message)) pause()
         return reply

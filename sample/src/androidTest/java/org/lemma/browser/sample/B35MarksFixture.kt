@@ -7,6 +7,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -39,6 +41,8 @@ import org.lemma.browser.testing.b35.ViewStepContractCheck
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 internal object B35MarksFixture {
     @JvmStatic fun contract(instrumentation: Instrumentation) {
@@ -53,10 +57,21 @@ internal object B35MarksFixture {
             check(tools.beginDrawing().wireResult == "refused:never_ask")
             check(captures == 0)
             neverAsk = false
+            val layout = checkNotNull(geometry)
+            val field = layout.elements.getValue("pm:pin").bounds
+            val (x, y) = coordinate(layout.viewport, field.centerX, field.centerY)
+            tap(viewport, x, y)
+        }
+        page.await("the web field has focus") { focused == "pin" }
+        page.onUi {
             check(ask.performLongClick())
         }
         page.await("the first redacted freeze") { captures == 1 && drawingView() != null && frameReady }
+        page.onUi { check(activity.currentFocus === drawingView() && !gecko.hasFocus()) }
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_5)
+        instrumentation.waitForIdleSync()
         page.onUi {
+            check(pageKeys == 0)
             tools.cancelDrawing()
             check(attachment == null)
             check(pen.performClick())
@@ -81,6 +96,21 @@ internal object B35MarksFixture {
             // A pen loop gives the attachment both an ink path and the enclosed page-map text.
             draw(drawing, listOf(from, to.first to from.second, to, from.first to to.second, from))
             check(attachment == null)
+            withholdGeometry = true
+            frameReady = false
+            pinch(drawing)
+            pinch(drawing)
+        }
+        SystemClock.sleep(350)
+        page.onUi {
+            check(drawingView() != null && captures == 4)
+            withholdGeometry = false
+        }
+        page.await("the latest multi-finger gesture refreezes without losing the drawing") {
+            captures == 5 && frameReady && drawingView() != null
+        }
+        page.onUi {
+            val drawing = checkNotNull(drawingView())
             val submit = checkNotNull(findButton(drawing, "Ask"))
             check(submit.isEnabled)
             check(submit.performClick())
@@ -96,6 +126,15 @@ internal object B35MarksFixture {
             expand.performClick()
             check(chip.expanded && sentToComposer.image(chip.expanded) === sentToComposer.wholeScreen)
         }
+        val retained = AtomicReference<Bitmap>()
+        val failed = page.onUi {
+            RedactedDrawingFrame.capture(gecko, ::pageState, emptyList()) { original ->
+                retained.set(original)
+                error("Synthetic verifier failed")
+            }
+        }
+        check(failed.get(5, TimeUnit.SECONDS) == null)
+        page.await("the failing verifier's compositor frame was recycled") { retained.get()?.isRecycled == true }
     }
 
     @JvmStatic fun anchors(activity: MainActivity, instrumentation: Instrumentation) = withPage(activity, instrumentation) { page ->
@@ -114,16 +153,16 @@ internal object B35MarksFixture {
         }
         val beforeScroll = page.onUi { checkNotNull(geometry).viewport }
         page.onUi {
-            val previous = checkNotNull(geometry)
-            // Request a real Gecko viewport movement, while the first box remains visible.
-            geometry = previous.copy(elements = previous.elements + ("pm:scroll" to ViewPageElement(
-                PageBox(10.0, previous.viewport.height / 2 + 54, 40.0, previous.viewport.height / 2 + 74),
-            )))
-            check(tools.applyViewStep(JSONObject().put("kind", "scroll_to").put("element_id", "pm:scroll")).join().refusal == null)
+            check(tools.applyViewStep(JSONObject().put("kind", "scroll_to").put("element_id", "pm:scroll-anchor"))
+                .join().refusal == null)
         }
-        page.await("the mark follows the Gecko scroll") {
+        page.await("the mark follows Gecko scroll and scroll_to draws an outline") {
             val layout = geometry ?: return@await false
-            layout.viewport.top > beforeScroll.top + 20 && boxVisible(layout.elements.getValue("pm:answer").bounds)
+            layout.viewport.top > beforeScroll.top + 20 && boxVisible(layout.elements.getValue("pm:answer").bounds) &&
+                boxVisible(layout.elements.getValue("pm:scroll-anchor").bounds)
+        }
+        page.await("the scroll target's outline clears") {
+            !boxVisible(checkNotNull(geometry).elements.getValue("pm:scroll-anchor").bounds)
         }
         val beforeLayout = page.onUi { checkNotNull(geometry).elements.getValue("pm:answer").bounds }
         page.onUi {
@@ -159,6 +198,9 @@ internal object B35MarksFixture {
         var hideForSheet = false
         var neverAsk = false
         var frameReady = false
+        var withholdGeometry = false
+        var focused = ""
+        var pageKeys = 0
         var captures = 0
         var attachment: DrawingAttachment? = null
         private var documentNumber = 0
@@ -206,11 +248,13 @@ internal object B35MarksFixture {
                     secure = id in reasons)
             }
             geometry = ViewPageGeometry("fixture-$documentNumber", box(data.getJSONArray("view")), elements)
+            focused = data.optString("focused")
+            pageKeys = data.optInt("pageKeys")
             viewport.postInvalidateOnAnimation()
         }
 
-        override fun pageState() = ViewPageState(geometry, ViewSessionMode.LIVE, "fixture-attach",
-            neverAsk = neverAsk, sheetOpen = hideForSheet)
+        override fun pageState() = ViewPageState(geometry.takeUnless { withholdGeometry }, ViewSessionMode.LIVE, "fixture-attach",
+            neverAsk = neverAsk, sheetOpen = hideForSheet, viewAllowed = true)
 
         override fun captureForDrawing(): CompletableFuture<RedactedDrawingFrame?> {
             frameReady = false
@@ -327,6 +371,28 @@ internal object B35MarksFixture {
     }
 
     private fun tap(view: View, x: Float, y: Float) = draw(view, listOf(x to y, x to y))
+
+    private fun pinch(view: View) {
+        val now = SystemClock.uptimeMillis()
+        val first = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER }
+        val second = MotionEvent.PointerProperties().apply { id = 1; toolType = MotionEvent.TOOL_TYPE_FINGER }
+        val left = MotionEvent.PointerCoords().apply { x = view.width * 0.3f; y = view.height * 0.6f; pressure = 1f }
+        val right = MotionEvent.PointerCoords().apply { x = view.width * 0.7f; y = view.height * 0.6f; pressure = 1f }
+        fun event(action: Int, two: Boolean) {
+            val input = MotionEvent.obtain(now, SystemClock.uptimeMillis(), action, if (two) 2 else 1,
+                if (two) arrayOf(first, second) else arrayOf(first), if (two) arrayOf(left, right) else arrayOf(left),
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+            try {
+                view.dispatchTouchEvent(input)
+            } finally {
+                input.recycle()
+            }
+        }
+        event(MotionEvent.ACTION_DOWN, false)
+        event(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), true)
+        event(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), true)
+        event(MotionEvent.ACTION_UP, false)
+    }
 
     private fun draw(view: View, points: List<Pair<Float, Float>>) {
         val time = SystemClock.uptimeMillis()

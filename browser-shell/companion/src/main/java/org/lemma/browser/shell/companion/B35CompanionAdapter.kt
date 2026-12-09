@@ -27,6 +27,7 @@ class DrawingAttachment internal constructor(
     val labels: List<String>,
     val markCount: Int,
     private val documentId: String,
+    private val layoutId: String?,
 ) {
     fun image(expanded: Boolean): DrawingImage = if (expanded) wholeScreen else cropped
 
@@ -35,7 +36,7 @@ class DrawingAttachment internal constructor(
         FrozenCapture(documentId, image.pageBounds, image.width, image.height, image.redactions.map {
             val rect = it.rect
             PageBox(rect.x.toDouble(), rect.y.toDouble(), rect.x.toDouble() + rect.width, rect.y.toDouble() + rect.height)
-        })
+        }, layoutId)
     }
 }
 

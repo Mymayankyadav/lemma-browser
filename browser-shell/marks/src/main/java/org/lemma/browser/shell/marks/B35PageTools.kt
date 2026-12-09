@@ -13,15 +13,15 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.Toast
 import org.json.JSONObject
 import org.lemma.browser.agent.watch.MarksPresentation
-import org.lemma.browser.agent.watch.MarkTarget
-import org.lemma.browser.agent.watch.MarkType
 import org.lemma.browser.agent.watch.PageBox
 import org.lemma.browser.agent.watch.PageMark
+import org.lemma.browser.agent.watch.ViewPageElement
 import org.lemma.browser.agent.watch.ViewPageState
 import org.lemma.browser.agent.watch.ViewRefusal
 import org.lemma.browser.agent.watch.ViewSessionMode
@@ -43,7 +43,8 @@ import kotlin.math.abs
 
 /**
  * One page layer per mounted owner tab. Mount outside browser chrome and wire navigation, layout and
- * Stop from the same owner lifecycle as Companion; the chip goes in a native rail above the page.
+ * Stop from the same owner lifecycle as Companion. The chip goes in a native rail above the page.
+ * Construct and call on the Android UI thread.
  */
 class B35PageTools(
     private val activity: Activity,
@@ -60,8 +61,9 @@ class B35PageTools(
     private var stoppedAttach: String? = null
     private var closed = false
     private var captureRevision = 0L
+    private var captureRetry: Runnable? = null
     private var geckoAccessibility = gecko.importantForAccessibility
-    private var pendingOutline: Pair<String, String>? = null
+    private var previousFocus: View? = null
 
     private val clearChip = Button(activity).apply {
         id = R.id.b35_marks_clear
@@ -72,7 +74,8 @@ class B35PageTools(
     }
     private val executor = ViewStepExecutor(
         ::markState, ::scroll,
-        watchOverlay = { command -> watch()?.apply(command) ?: CompletableFuture.completedFuture(false) },
+        watchOverlay = { command, authorized -> watch()?.takeIf { it.isMountedOn(gecko) }?.apply(command, authorized)
+            ?: CompletableFuture.completedFuture(false) },
         changed = ::refresh,
     )
     private val marks = MarksLayer(activity, ::presentation, ::surface, ::showDetails, ::refresh)
@@ -155,18 +158,23 @@ class B35PageTools(
             ownerGesture = { event ->
                 if (!closed && gecko.session === session) session.panZoomController.onTouchEvent(event)
             },
-            gestureStarted = { captureRevision++ },
-            gestureEnded = { active -> main.postDelayed({ captureDrawing(active) }, 120) },
+            gestureStarted = ::retireCapture,
+            gestureEnded = { active -> queueCapture(active, captureRevision, attempts = 25) },
             cancel = ::cancelDrawing,
             ask = ::finishDrawing,
         )
         drawing = overlay
         geckoAccessibility = gecko.importantForAccessibility
         gecko.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        previousFocus = activity.currentFocus
         viewport.addView(overlay, pageOverlayLayout())
         overlay.bringToFront()
+        overlay.isFocusableInTouchMode = true
+        gecko.clearFocus()
+        overlay.requestFocus()
+        activity.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(overlay.windowToken, 0)
         refresh()
-        captureDrawing(overlay)
+        captureDrawing(overlay, captureRevision, attempts = 25)
         return ViewStepResult()
     }
 
@@ -174,29 +182,43 @@ class B35PageTools(
     fun applyViewStep(step: JSONObject): CompletableFuture<ViewStepResult> {
         val state = markState()
         if (state.neverAsk) return CompletableFuture.completedFuture(ViewStepResult(ViewRefusal.NEVER_ASK))
-        if (state.mode == ViewSessionMode.WATCH && watch()?.hasViewAuthority() != true) {
-            return CompletableFuture.completedFuture(ViewStepResult(ViewRefusal.DENIED))
-        }
         return when (val decoded = ViewStepWire.decode(step)) {
             is ViewStepDecode.Valid -> executor.execute(decoded.step)
             is ViewStepDecode.Refused -> CompletableFuture.completedFuture(ViewStepResult(decoded.reason))
         }
     }
 
+    /** Add these IDs to an owner-shared Live page map after Send, and retain their bindings locally. */
+    fun readLiveWatchTargets(): CompletableFuture<Map<String, ViewPageElement>> {
+        val before = companion.pageState()
+        val page = before.page
+        val source = watch()?.takeIf { it.isMountedOn(gecko) }
+        if (!usable() || source == null || page == null || !watchTargetsAllowed(before)) {
+            return CompletableFuture.completedFuture(emptyMap())
+        }
+        return source.readViewTargets().handle { targets, failure ->
+            if (closed) return@handle emptyMap()
+            val now = companion.pageState()
+            if (failure != null || targets == null || !usable() || !watchTargetsAllowed(now) || now.attachmentId != before.attachmentId ||
+                now.page != page || targets.viewport != page.viewport || !matchesSurface(page.viewport)) {
+                emptyMap()
+            } else targets.elements.filterValues { element ->
+                !page.overlapsSecure(element.bounds) && page.protectedRegions.none(element.bounds::intersects)
+            }
+        }
+    }
+
+    private fun watchTargetsAllowed(state: ViewPageState): Boolean =
+        !privatePage(state) && !state.neverAsk && !state.approvalWaiting && state.viewAllowed &&
+            state.mode == ViewSessionMode.LIVE && !state.attachmentId.isNullOrEmpty() && state.attachmentId != stoppedAttach
+
     /** The owner has closed the sheet. Return false to let B34 use its native-outline fallback. */
     fun showOnPage(elementId: String): Boolean {
-        val state = markState()
-        val page = state.page ?: return false
-        if (state.attachmentId.isNullOrEmpty()) return false
-        val result = executor.execute(ViewStep.ScrollTo(elementId)).getNow(ViewStepResult(ViewRefusal.REGION))
-        if (result.refusal != null) return false
-        pendingOutline = page.documentId to elementId
-        return true
+        return executor.execute(ViewStep.ScrollTo(elementId)).getNow(ViewStepResult(ViewRefusal.REGION)).refusal == null
     }
 
     /** Retire any local drawing, capture callback and displayed detail before a top-level load or tab switch. */
     fun onNavigation() {
-        pendingOutline = null
         details?.dismiss()
         cancelDrawing()
         executor.clear()
@@ -206,7 +228,7 @@ class B35PageTools(
     fun stop() {
         stoppedAttach = companion.pageState().attachmentId
         onNavigation()
-        watch()?.pause()
+        watch()?.takeIf { it.isMountedOn(gecko) }?.pause()
     }
 
     /** Republish after a page-map layout, sheet or attachment change, including changes without an Android layout. */
@@ -215,41 +237,70 @@ class B35PageTools(
     fun cancelDrawing() {
         val overlay = drawing ?: return
         drawing = null
-        captureRevision++
+        retireCapture()
         viewport.removeView(overlay)
         overlay.close()
         gecko.importantForAccessibility = geckoAccessibility
+        previousFocus?.takeIf { it.isAttachedToWindow && it.isShown }?.requestFocus()
+        previousFocus = null
         refresh()
     }
 
-    private fun captureDrawing(overlay: DrawOverlay) {
-        if (drawing !== overlay || closed) return
+    private fun retireCapture() {
+        captureRevision++
+        captureRetry?.let(main::removeCallbacks)
+        captureRetry = null
+    }
+
+    private fun queueCapture(overlay: DrawOverlay, revision: Long, attempts: Int) {
+        if (drawing !== overlay || revision != captureRevision || closed) return
+        captureRetry?.let(main::removeCallbacks)
+        if (attempts == 0) {
+            notify(R.string.b35_capture_unavailable)
+            return
+        }
+        val retry = Runnable {
+            captureRetry = null
+            captureDrawing(overlay, revision, attempts - 1)
+        }
+        captureRetry = retry
+        main.postDelayed(retry, 100)
+    }
+
+    private fun captureDrawing(overlay: DrawOverlay, revision: Long, attempts: Int) {
+        if (drawing !== overlay || revision != captureRevision || closed) return
         val state = companion.pageState()
-        val documentId = state.page?.documentId
-        if (documentId == null || !drawingAllowed(state)) {
+        if (!drawingAllowed(state)) {
             cancelDrawing()
             return
         }
-        val revision = ++captureRevision
+        val page = state.page
+        if (page == null || !usable() || !matchesSurface(page.viewport)) {
+            queueCapture(overlay, revision, attempts)
+            return
+        }
+        val documentId = page.documentId
         val capture = try {
             companion.captureForDrawing()
         } catch (_: RuntimeException) {
-            cancelDrawing()
             notify(R.string.b35_capture_unavailable)
             return
         }
         capture.whenComplete { frame, _ ->
             main.post {
-                val now = companion.pageState()
-                val current = drawing === overlay && revision == captureRevision && !closed
-                val eligible = current && usable() && drawingAllowed(now) && documentId == now.page?.documentId
-                if (!eligible || frame == null || frame.page.documentId != documentId ||
-                    frame.page.viewport != now.page?.viewport || !matchesSurface(frame.page.viewport)) {
+                if (drawing !== overlay || revision != captureRevision || closed) {
                     frame?.close()
-                    if (current) {
-                        cancelDrawing()
-                        if (eligible) notify(R.string.b35_capture_unavailable)
-                    }
+                    return@post
+                }
+                val now = companion.pageState()
+                val latest = now.page
+                val eligible = drawingAllowed(now) && (latest == null || documentId == latest.documentId)
+                if (!eligible || frame == null || frame.page.documentId != documentId ||
+                    frame.page.viewport != latest?.viewport || !usable() || !matchesSurface(frame.page.viewport)) {
+                    frame?.close()
+                    if (eligible && (now.page != page || !matchesSurface(page.viewport))) queueCapture(overlay, revision, attempts)
+                    else if (eligible) notify(R.string.b35_capture_unavailable)
+                    else cancelDrawing()
                 } else {
                     overlay.showFrame(frame)
                 }
@@ -331,28 +382,17 @@ class B35PageTools(
             details?.dismiss()
         }
         if (drawing != null && (!drawingAllowed(state) || gecko.session !== session)) cancelDrawing()
-        val pending = pendingOutline
-        if (pending != null) {
-            val (document, element) = pending
-            val page = state.page
-            if (page?.documentId != document) pendingOutline = null
-            else if (page.elements[element]?.bounds?.let(page.viewport::contains) == true &&
-                matchesSurface(page.viewport)) {
-                pendingOutline = null
-                executor.execute(ViewStep.Annotate(listOf(PageMark(MarkType.BOX, MarkTarget.Element(element)))))
-            }
-        }
         val visible = presentation()
         if (visible == lastPresentation) return
         lastPresentation = visible
         clearChip.text = activity.getString(R.string.b35_marks_clear, visible.count)
         clearChip.visibility = if (visible.count == 0) View.GONE else View.VISIBLE
-        marks.alpha = if (visible.visible.isEmpty()) 0f else 1f
+        marks.alpha = if (visible.visible.isEmpty() && visible.outline == null) 0f else 1f
         marks.invalidate()
+        if (visible.outline != null) marks.postInvalidateDelayed(1_000)
     }
 
     private fun clearMarks() {
-        pendingOutline = null
         details?.dismiss()
         executor.clear()
     }

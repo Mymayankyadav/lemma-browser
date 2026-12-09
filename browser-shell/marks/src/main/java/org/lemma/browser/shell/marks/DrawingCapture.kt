@@ -47,7 +47,7 @@ class RedactedDrawingFrame private constructor(
             return DrawingAttachment(
                 cropped, if (whole == crop) cropped else encode(copy, whole) ?: return null,
                 selected.elementIds.map { id -> DrawingElement(id, page.elements.getValue(id).text) },
-                selected.strokes.mapNotNull(DrawingStroke::label), selected.strokes.size, page.documentId,
+                selected.strokes.mapNotNull(DrawingStroke::label), selected.strokes.size, page.documentId, page.layoutId,
             )
         } finally {
             copy.recycle()
@@ -114,7 +114,7 @@ class RedactedDrawingFrame private constructor(
                         val confirmation = try {
                             verifyFrame(bitmap)
                         } catch (failure: RuntimeException) {
-                            CompletableFuture.failedFuture(failure)
+                            CompletableFuture<Boolean>().apply { completeExceptionally(failure) }
                         }
                         confirmation.whenComplete { confirmed, failure ->
                             main.post {
@@ -168,7 +168,7 @@ private fun paintMasks(canvas: Canvas, source: PageBox, output: PageBox, masks: 
     val opaque = Paint().apply { color = Color.BLACK }
     return masks.mapNotNull { mask ->
         val projected = source.project(mask.region, output)
-        val rect = pixelRect(projected.inset(-2.0), output.right.toInt(), output.bottom.toInt())
+        val rect = pixelRect(projected.inset(-4.0), output.right.toInt(), output.bottom.toInt())
         if (rect.isEmpty) return@mapNotNull null
         canvas.drawRect(rect, opaque)
         DrawingRedaction(CaptureRect(rect.left, rect.top, rect.width(), rect.height()), mask.reason)

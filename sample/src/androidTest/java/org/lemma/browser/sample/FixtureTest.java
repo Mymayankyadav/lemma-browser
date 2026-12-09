@@ -95,6 +95,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B35MarksFixture.anchors(getActivity(), getInstrumentation());
     }
 
+    public void testB35LiveWatchOverlay() {
+        Bf4WatchFixture.liveOverlay(getActivity(), getInstrumentation());
+    }
+
     public void testB1PassiveLifecycleFixture() {
         B1LifecycleFixture.run(getActivity(), getInstrumentation());
     }

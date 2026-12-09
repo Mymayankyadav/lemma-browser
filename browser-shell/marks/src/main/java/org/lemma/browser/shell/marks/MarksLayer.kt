@@ -41,7 +41,7 @@ internal class MarksLayer(
         val area = surface() ?: return
         val save = canvas.save()
         canvas.clipRect(area.rect())
-        for ((mark, bounds) in visible.visible) {
+        for ((mark, bounds) in visible.visible + listOfNotNull(visible.outline)) {
             paintMark(canvas, mark, viewport.project(bounds, area).rect())
         }
         canvas.restoreToCount(save)
@@ -122,7 +122,7 @@ internal class MarksLayer(
         val viewport = state.viewport ?: return null
         val area = surface() ?: return null
         if (x.toDouble() !in area.left..area.right || y.toDouble() !in area.top..area.bottom) return null
-        return state.visible.asReversed().firstOrNull { item ->
+        return (state.visible + listOfNotNull(state.outline)).asReversed().firstOrNull { item ->
             val target = viewport.project(item.bounds, area)
             x.toDouble() in target.left..target.right && y.toDouble() in target.top..target.bottom
         }?.mark

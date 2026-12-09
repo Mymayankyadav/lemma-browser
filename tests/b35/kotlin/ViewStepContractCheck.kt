@@ -38,8 +38,8 @@ object ViewStepContractCheck {
                 for (i in 0 until secure.length()) put(secure.getString(i), ViewPageElement(region, secure = true))
             }
             val page = ViewPageGeometry("fixture-document", PageBox(0.0, 0.0, 200.0, 200.0), elements)
-            val executor = ViewStepExecutor({ ViewPageState(page, mode, "fixture-attach") },
-                { _, _ -> error("Refused step tried to scroll") }, { error("Refused step tried to apply a Watch overlay") }, {})
+            val executor = ViewStepExecutor({ ViewPageState(page, mode, "fixture-attach", viewAllowed = true) },
+                { _, _ -> error("Refused step tried to scroll") }, { _, _ -> error("Refused step tried to apply a Watch overlay") }, {})
             val result = executor.execute(step).join()
             val expected = vector.getJSONObject("expected")
             check(result.wireResult == "refused:" + expected.getString("code")) { result }

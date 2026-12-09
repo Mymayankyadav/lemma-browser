@@ -15,6 +15,7 @@
   #card { top: 354px; }
   #payment { top: 394px; }
   #suggestion { top: 429px; }
+  #scroll-anchor { position: absolute; left: 220px; top: calc(50vh + 52px); width: 110px; height: 24px; }
 </style>
 <button id="shift">Move note</button>
 <div id="answer">Second row</div>
@@ -24,8 +25,10 @@
 <input id="card" autocomplete="cc-number" value="4111111111111111" aria-label="Card">
 <input id="payment" autocomplete="transaction-amount" value="790" aria-label="Payment amount">
 <div id="suggestion">Synthetic card autofill</div>
+<div id="scroll-anchor">Scroll target</div>
 <script>
   // The fixture publishes geometry for its own synthetic paint. No browser code injects this script.
+  let pageKeys = 0;
   function report() {
     const viewport = visualViewport;
     const rects = {};
@@ -35,11 +38,13 @@
     }
     document.title = 'B35:' + JSON.stringify({
       view: [viewport.pageLeft, viewport.pageTop, viewport.pageLeft + viewport.width, viewport.pageTop + viewport.height],
-      rects,
+      rects, focused: document.activeElement?.id, pageKeys,
     });
   }
   window.addEventListener('load', report);
   window.addEventListener('resize', report);
+  window.addEventListener('focusin', report);
+  window.addEventListener('keydown', () => { pageKeys++; report(); });
   visualViewport.addEventListener('scroll', report);
   visualViewport.addEventListener('resize', report);
   document.querySelector('#shift').addEventListener('click', () => {

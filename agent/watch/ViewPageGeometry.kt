@@ -50,6 +50,8 @@ data class ViewPageGeometry(
     val elements: Map<String, ViewPageElement>,
     val secureRegions: List<PageBox> = emptyList(),
     val protectedRegions: List<PageBox> = emptyList(),
+    /** Stable through scrolling. The page-map host changes it whenever document geometry moves. */
+    val layoutId: String? = null,
 ) {
     fun overlapsSecure(box: PageBox): Boolean =
         secureRegions.any(box::intersects) || elements.values.any { it.secure && box.intersects(it.bounds) }
@@ -62,6 +64,7 @@ data class FrozenCapture(
     val width: Int,
     val height: Int,
     val redactedPixels: List<PageBox>,
+    val layoutId: String?,
 ) {
     internal fun resolve(rect: CaptureRect): PageBox? {
         val image = PageBox(0.0, 0.0, width.toDouble(), height.toDouble())

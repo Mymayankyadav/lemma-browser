@@ -31,20 +31,22 @@ class ViewStepExecutorTest {
         "pm:overlap" to ViewPageElement(secure.inset(-2.0)),
         "pm:toolbar" to ViewPageElement(PageBox(20.0, 0.0, 100.0, 20.0)),
         "pm:switch" to ViewPageElement(PageBox(120.0, 125.0, 145.0, 145.0)),
-    ), protectedRegions = listOf(PageBox(120.0, 110.0, 180.0, 155.0)))
-    private var state = ViewPageState(page, ViewSessionMode.WATCH, "attached")
+    ), protectedRegions = listOf(PageBox(120.0, 110.0, 180.0, 155.0)), layoutId = "first-layout")
+    private var state = ViewPageState(page, ViewSessionMode.WATCH, "attached", viewAllowed = true)
     private var scrolls = 0
     private var overlays = 0
+    private var time = 0L
     private val executor = ViewStepExecutor({ state }, { window, box ->
         assertEquals(viewport, window)
         assertEquals(target, box)
         scrolls++
         true
-    }, { command ->
+    }, { command, authorized ->
         assertEquals("e1", command.items.single().ref)
+        assertTrue(authorized())
         overlays++
         CompletableFuture.completedFuture(true)
-    }, {})
+    }, {}, { time })
     private val box = PageMark(MarkType.BOX, MarkTarget.Element("pm:answer"))
 
     @Test fun s6RejectsUnsafeLabelsAndMarkBatchesAtomically() {
@@ -105,6 +107,7 @@ class ViewStepExecutorTest {
         state = state.copy(page = page.copy(secureRegions = listOf(target)))
         assertTrue(executor.presentation().visible.isEmpty())
         assertEquals(1, executor.presentation().count)
+        state = state.copy(page = null)
         assertEquals(null, apply(ViewStep.ClearMarks))
         assertEquals(0, executor.presentation().count)
         state = state.copy(page = page)
@@ -119,7 +122,7 @@ class ViewStepExecutorTest {
     @Test fun frozenMarksResolveOnlyInsideTheRightCaptureAndOutsideMasks() {
         val id = "72051b5e-5095-4ae3-a60d-21ebb68d0427"
         val frozen = FrozenCapture(page.documentId, PageBox(10.0, 80.0, 160.0, 180.0), 300, 200,
-            listOf(PageBox(150.0, 10.0, 180.0, 40.0)))
+            listOf(PageBox(150.0, 10.0, 180.0, 40.0)), page.layoutId)
         state = state.copy(captures = mapOf(id to frozen))
         fun captured(x: Int, y: Int, w: Int, h: Int) = apply(ViewStep.Annotate(listOf(
             box.copy(target = MarkTarget.Capture(id, CaptureRect(x, y, w, h))),
@@ -129,6 +132,9 @@ class ViewStepExecutorTest {
         assertEquals(ViewRefusal.SECURE_FIELD, captured(150, 15, 10, 10))
         assertEquals(ViewRefusal.REGION, captured(295, 20, 20, 10))
         assertEquals(ViewRefusal.REGION, captured(10, 20, 0, 10))
+        state = state.copy(page = page.copy(layoutId = "reflowed"))
+        assertEquals(ViewRefusal.REGION, captured(10, 20, 30, 50))
+        assertTrue(executor.presentation().visible.isEmpty())
         state = state.copy(page = page.copy(documentId = "other"))
         assertEquals(ViewRefusal.REGION, captured(10, 20, 30, 50))
         assertEquals(0, executor.presentation().count)
@@ -145,6 +151,38 @@ class ViewStepExecutorTest {
         assertEquals(ViewRefusal.SECURE_FIELD, apply(ViewStep.ScrollTo("pm:password")))
         assertEquals(1, overlays)
         assertEquals(1, scrolls)
+    }
+
+    @Test fun scrollShowsOneSecondOutlineAndStopClearsItEarly() {
+        assertEquals(null, apply(ViewStep.ScrollTo("pm:answer")))
+        assertEquals(target, executor.presentation().outline?.bounds)
+        time = 999L
+        assertEquals(target, executor.presentation().outline?.bounds)
+        time = 1_000L
+        assertEquals(null, executor.presentation().outline)
+        assertEquals(null, apply(ViewStep.ScrollTo("pm:answer")))
+        assertEquals(target, executor.presentation().outline?.bounds)
+        executor.clear()
+        assertEquals(null, executor.presentation().outline)
+    }
+
+    @Test fun delayedLiveDispatchRechecksTheApprovalAndLayout() {
+        state = state.copy(mode = ViewSessionMode.LIVE)
+        val pending = CompletableFuture<Boolean>()
+        var authorize: (() -> Boolean)? = null
+        val deferred = ViewStepExecutor({ state }, { _, _ -> false }, { _, canDispatch ->
+            authorize = canDispatch
+            pending
+        }, {})
+        val result = deferred.execute(ViewStep.Overlay(WatchOperation.HIDE, listOf("pm:answer"), null))
+        val guard = requireNotNull(authorize)
+        assertTrue(guard())
+        state = state.copy(approvalWaiting = true)
+        assertEquals(false, guard())
+        state = state.copy(approvalWaiting = false, page = page.copy(secureRegions = listOf(target)))
+        assertEquals(false, guard())
+        pending.complete(false)
+        assertEquals(ViewRefusal.REGION, result.join().refusal)
     }
 
     private fun annotate(id: String) = apply(ViewStep.Annotate(listOf(box.copy(target = MarkTarget.Element(id)))))
