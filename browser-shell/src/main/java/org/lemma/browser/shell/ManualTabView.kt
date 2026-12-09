@@ -37,6 +37,7 @@ import org.lemma.browser.shell.ask.AttachedAskPanel
 import org.lemma.browser.shell.ask.addressBarInput
 import org.lemma.browser.shell.ask.addressBarSubmission
 import org.lemma.browser.shell.autofill.AndroidPasswordFilling
+import org.lemma.browser.shell.features.BrowserDownloadRetry
 import org.lemma.browser.shell.features.BrowserDownloads
 import org.lemma.browser.shell.features.BrowserFullscreen
 import org.lemma.browser.shell.features.DownloadController
@@ -57,6 +58,8 @@ import org.lemma.browser.shell.library.LibraryTabActivity
 import org.lemma.browser.shell.library.LibraryTabTimes
 import org.lemma.browser.shell.memory.KeptMemorySink
 import org.lemma.browser.shell.memory.MemoryInboxControls
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoView
 import java.io.File
 import java.io.IOException
@@ -800,11 +803,17 @@ class ManualTabView private constructor(
             visits?.onPageStop(success)
         }
 
-        override fun onLoadRequest(request: org.mozilla.geckoview.GeckoSession.NavigationDelegate.LoadRequest) =
-            features.links.decide(request)
+        override fun onLoadRequest(request: org.mozilla.geckoview.GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
+            val session = if (privateMode) null else (browser?.view as? GeckoView)?.session
+            if (session != null && BrowserDownloadRetry.allowBlobReplay(session, request)) {
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            }
+            return features.links.decide(request)
+        }
 
         override fun onExternalResponse(response: org.mozilla.geckoview.WebResponse): Boolean {
-            features.download(response)
+            val session = if (privateMode) null else (browser?.view as? GeckoView)?.session
+            if (session == null || !BrowserDownloadRetry.receiveBlobReplay(session, response)) features.download(response)
             return true
         }
 

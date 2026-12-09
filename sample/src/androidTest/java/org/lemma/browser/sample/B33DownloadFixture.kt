@@ -42,6 +42,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 object B33DownloadFixture {
     @JvmStatic @JvmOverloads fun retryAfterReadFailure(activity: MainActivity, instrumentation: Instrumentation,
@@ -51,6 +52,7 @@ object B33DownloadFixture {
         val existing = downloads.records().mapTo(hashSetOf()) { it.id }
         var original: GeckoSession.ContentDelegate? = null
         var session: GeckoSession? = null
+        val replayedBlob = AtomicReference<String>()
         ThrottledResponse(failFirstRequest = !blob, inlineDownload = inline, redirectRetry = redirect).use { server ->
             fun row() = downloads.records().firstOrNull { it.id !in existing }
             try {
@@ -98,6 +100,16 @@ object B33DownloadFixture {
                 await("The synthetic first read failed") { row()?.state == DownloadState.FAILED }
                 val failed = checkNotNull(row())
                 assertTrue("Failed source offers Retry", failed.canRetry)
+                if (blob) instrumentation.runOnMainSync {
+                    val creator = checkNotNull(session)
+                    val delegate = checkNotNull(original)
+                    creator.contentDelegate = object : GeckoSession.ContentDelegate by delegate {
+                        override fun onExternalResponse(current: GeckoSession, response: WebResponse) {
+                            if (current === creator && response.uri.startsWith("blob:")) replayedBlob.set(response.uri)
+                            delegate.onExternalResponse(current, response)
+                        }
+                    }
+                }
                 control(activity, instrumentation, "Menu", click = true)
                 control(activity, instrumentation, "Downloads", click = true)
                 control(activity, instrumentation, "Retry", click = true)
@@ -106,7 +118,12 @@ object B33DownloadFixture {
                 val uri = checkNotNull(downloads.fileUri(saved))
                 val bytes = activity.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 assertTrue("Retry saved the complete original bytes", bytes?.contentEquals(server.body) == true)
-                if (!blob) assertEquals("Both requests use the browser's cookie container", 2, server.authenticatedRequests.get())
+                if (blob) {
+                    assertTrue("The creator session delivered the exact replay attempt",
+                        replayedBlob.get()?.substringAfter('#', "")?.startsWith("lemma-download-") == true)
+                } else {
+                    assertEquals("Both requests use the browser's cookie container", 2, server.authenticatedRequests.get())
+                }
                 if (redirect) {
                     assertEquals("localhost", saved.sourceHost)
                     assertTrue("The redirected response is identified as an APK", saved.name.endsWith(".apk"))

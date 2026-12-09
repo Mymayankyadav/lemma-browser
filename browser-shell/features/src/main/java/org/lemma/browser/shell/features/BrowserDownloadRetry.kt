@@ -23,6 +23,40 @@ import java.util.UUID
 
 /** Replays in the existing personal Gecko container, including its cookies and live blob URLs. */
 internal object BrowserDownloadRetry {
+    // Only the UI thread accesses requests for blob URLs in their originating browser sessions.
+    private class BlobReplay(
+        val responseAddress: String,
+        val script: String,
+        val cancelled: () -> Boolean,
+        val respond: (WebResponse) -> Unit,
+    ) {
+        var issued = false
+    }
+
+    private val blobReplays = mutableMapOf<GeckoSession, BlobReplay>()
+    private val replayFragment = "lemma-download-${UUID.randomUUID()}-"
+
+    fun allowBlobReplay(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest): Boolean {
+        val replay = blobReplays[session] ?: return false
+        if (replay.issued || !request.isDirectNavigation || request.uri != replay.script || replay.cancelled()) return false
+        replay.issued = true
+        return true
+    }
+
+    fun receiveBlobReplay(session: GeckoSession, response: WebResponse): Boolean {
+        if (!response.uri.startsWith("blob:") ||
+            !response.uri.substringAfter('#', "").startsWith(replayFragment)) return false
+        val replay = blobReplays[session]
+        if (replay != null && replay.issued && response.uri == replay.responseAddress) {
+            blobReplays.remove(session)
+            if (replay.cancelled()) response.body?.let(::discardBody) else replay.respond(response)
+        } else {
+            // A response from a superseded replay can arrive after Pause or Cancel.
+            response.body?.let(::discardBody)
+        }
+        return true
+    }
+
     fun open(context: Context, prior: DownloadRecord, sourceSession: (String) -> GeckoSession?,
         cancelled: () -> Boolean,
     ): DownloadResponse {
@@ -30,11 +64,11 @@ internal object BrowserDownloadRetry {
         if (cancelled()) throw DownloadCancelled()
         val address = prior.retryAddress?.let(::retryDownloadAddress) ?: throw IOException("Download source unavailable")
         val ui = Handler(Looper.getMainLooper())
-        val page = AtomicReference<BrowserPage?>()
+        val cleanup = AtomicReference<(() -> Unit)?>(null)
         val abandoned = AtomicBoolean()
         val delivered = AtomicBoolean()
         val response = LinkedBlockingQueue<Result<DownloadResponse>>(1)
-        fun closePage() { ui.post { page.getAndSet(null)?.close() } }
+        fun closeRequest() { ui.post { cleanup.getAndSet(null)?.invoke() } }
         fun complete(result: Result<DownloadResponse>) {
             if (abandoned.get() || !delivered.compareAndSet(false, true)) {
                 result.getOrNull()?.body?.let(::discardBody)
@@ -43,14 +77,49 @@ internal object BrowserDownloadRetry {
             response.offer(result)
             // Cancellation may win between the first check and offering the response.
             if (abandoned.get()) response.poll()?.getOrNull()?.body?.let(::discardBody)
-            if (result.isFailure) closePage()
+            if (result.isFailure) closeRequest()
         }
         ui.post {
-            if (abandoned.get()) {
+            if (abandoned.get() || cancelled()) {
                 complete(Result.failure(IOException("The browser is unavailable")))
                 return@post
             }
             try {
+                val source = sourceSession(address)?.takeIf { it.isOpen && !it.settings.usePrivateMode }
+                if (address.startsWith("blob:")) {
+                    if (source == null || !source.settings.allowJavascript) {
+                        throw IOException("The source page is unavailable")
+                    }
+                    if (source in blobReplays) throw IOException("Another download is starting on this page")
+                    val origin = checkNotNull(downloadOrigin(address))
+                    // Gecko disregards the fragment for blob lookup. The response URI keeps the
+                    // attempt identity so a cancelled request cannot satisfy a later retry.
+                    val target = address.substringBefore('#') + "#" + replayFragment + UUID.randomUUID()
+                    // Keep the original document's storage partition by clicking a detached anchor.
+                    val code = """
+                        void (function () {
+                            const port = location.port || (location.protocol === "https:" ? "443" : "80");
+                            const here = location.protocol + "//" + location.hostname + ":" + port;
+                            if (here !== ${JSONObject.quote(origin)}) return;
+                            const link = document.createElement("a");
+                            link.href = ${JSONObject.quote(target)};
+                            link.download = ${JSONObject.quote(prior.name)};
+                            link.click();
+                        })()
+                    """.trimIndent()
+                    val replay = BlobReplay(target, "javascript:" + Uri.encode(code), cancelled) { external ->
+                        val body = external.body
+                        val result: Result<DownloadResponse> = if (body == null) Result.failure(IOException("No download body"))
+                            else runCatching { retryDownloadResponse(external, prior, body) }
+                        if (result.isFailure && body != null) discardBody(body)
+                        complete(result)
+                    }
+                    blobReplays[source] = replay
+                    cleanup.set { blobReplays.remove(source, replay) }
+                    source.loadUri(replay.script)
+                    return@post
+                }
+
                 var inheriting = false
                 var issued = false
                 var committed = "about:blank"
@@ -87,7 +156,7 @@ internal object BrowserDownloadRetry {
                         val keptBody = object : FilterInputStream(body) {
                             override fun close() {
                                 if (!closed.compareAndSet(false, true)) return
-                                try { super.close() } finally { closePage() }
+                                try { super.close() } finally { closeRequest() }
                             }
                         }
                         val result = runCatching { retryDownloadResponse(external, prior, keptBody) }
@@ -115,11 +184,10 @@ internal object BrowserDownloadRetry {
                         }
                     }
                 })
-                page.set(retryPage)
+                cleanup.set(retryPage::close)
                 val session = checkNotNull((retryPage.view as GeckoView).session)
                 retrySession = session
                 session.settings.allowJavascript = false
-                val source = sourceSession(address)?.takeIf { it.isOpen }
                 if (source != null) inherit(source)
                 else session.load(GeckoSession.Loader().uri(address).flags(GeckoSession.LOAD_FLAGS_BYPASS_CACHE))
             } catch (error: Exception) {
@@ -145,7 +213,7 @@ internal object BrowserDownloadRetry {
             if (!handedOff) {
                 abandoned.set(true)
                 response.poll()?.getOrNull()?.body?.let(::discardBody)
-                closePage()
+                closeRequest()
             }
         }
     }
