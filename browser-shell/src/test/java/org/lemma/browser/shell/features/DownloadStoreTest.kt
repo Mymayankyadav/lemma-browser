@@ -14,7 +14,9 @@ import java.io.ByteArrayOutputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -219,6 +221,45 @@ class DownloadStoreTest {
         }
     }
 
+    @Test fun aDestinationFailureDuringPauseCannotBeFollowedByARangeAppend() {
+        val source = object : ByteArrayInputStream(byteArrayOf(1, 2, 3)) {
+            override fun read(target: ByteArray, offset: Int, length: Int) =
+                super.read(target, offset, minOf(2, length))
+        }
+        val output = ByteArrayOutputStream()
+        val closing = CountDownLatch(1)
+        val allowClose = CountDownLatch(1)
+        val writer = object : OutputStream() {
+            override fun write(value: Int) = error("Use bulk writes")
+            override fun write(buffer: ByteArray, offset: Int, length: Int) {
+                output.write(buffer, offset, length)
+                if (output.size() > 2) throw IOException("Write failed after adding part of the response")
+            }
+            override fun close() {
+                closing.countDown()
+                check(allowClose.await(5, TimeUnit.SECONDS))
+            }
+        }
+        val transfer = DownloadTransfer(DownloadEntry(record("write-failure", 0)), replayable = true, initialInput = source)
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val done = worker.submit {
+                transfer.copy(DownloadCopyInput(source, 3), { writer },
+                    reopen = { _, _, _ -> throw AssertionError("Reopened after a destination failure") }) {}
+            }
+            assertTrue(closing.await(5, TimeUnit.SECONDS))
+            assertTrue(transfer.pause())
+            assertEquals(2L, transfer.bytes)
+            assertEquals(3, output.size())
+            allowClose.countDown()
+            val failure = assertThrows(ExecutionException::class.java) { done.get(5, TimeUnit.SECONDS) }
+            assertEquals("Could not write the download", failure.cause?.message)
+        } finally {
+            allowClose.countDown()
+            worker.shutdownNow()
+        }
+    }
+
     @Test fun networkPauseDiscardsAResponseThatArrivesDuringPause() {
         val bytes = byteArrayOf(23, 71)
         val opening = CountDownLatch(1)
@@ -259,30 +300,47 @@ class DownloadStoreTest {
     }
 
     @Test fun onlyACompleteValidatedByteSuffixCanBeAppended() {
+        val address = "https://fixture.example.invalid/file"
         val headers = mapOf("Accept-Ranges" to "bytes", "ETag" to "\"fixture-v1\"")
-        val range = checkNotNull(DownloadRange.from(headers, 100))
+        val range = checkNotNull(DownloadRange.from(address, address, headers, 100))
         assertEquals("bytes=12-", range.request(12)["Range"])
         assertEquals("\"fixture-v1\"", range.request(12)["If-Range"])
         assertTrue(range.request(0).isEmpty())
         assertTrue(range.request(100).isEmpty())
         val suffix = mapOf("Content-Range" to "bytes 12-99/100")
-        assertEquals(100L, range.responseSize(12, suffix, 88))
-        assertNull(range.responseSize(12, suffix, 87))
-        assertNull(range.responseSize(13, suffix, 88))
-        assertNull(range.responseSize(12, suffix + ("ETag" to "\"fixture-v2\""), 88))
-        assertNull(range.responseSize(12, suffix + ("Content-Encoding" to "gzip"), 88))
-        assertNull(range.responseSize(12, mapOf("Content-Range" to "bytes 12-98/100"), 87))
+        assertEquals(100L, range.responseSize(address, 12, suffix, 88))
+        assertNull(range.responseSize(address, 12, suffix, 87))
+        assertNull(range.responseSize(address, 13, suffix, 88))
+        assertNull(range.responseSize(address, 12, suffix + ("ETag" to "\"fixture-v2\""), 88))
+        assertNull(range.responseSize(address, 12, suffix + ("Content-Encoding" to "gzip"), 88))
+        assertNull(range.responseSize(address, 12, mapOf("Content-Range" to "bytes 12-98/100"), 87))
+    }
+
+    @Test fun aRedirectedRepresentationCannotUseItsValidatorAtTheReplayAddress() {
+        val target = "https://fixture.example.invalid/file"
+        val redirected = "https://fixture.example.invalid/other"
+        val headers = mapOf("Accept-Ranges" to "bytes", "ETag" to "\"same-tag\"")
+        assertNull(DownloadRange.from(redirected, target, headers, 100))
+        val range = checkNotNull(DownloadRange.from(target, target, headers, 100))
+        val suffix = headers + ("Content-Range" to "bytes 12-99/100")
+        assertNull(range.responseSize(redirected, 12, suffix, 88))
+        assertEquals(100L, range.responseSize(target, 12, suffix, 88))
     }
 
     @Test fun rangeRequestsUseOnlySafeValidatorsForTheStoredRepresentation() {
+        val address = "https://fixture.example.invalid/file"
         val modified = "Wed, 21 Oct 2015 07:28:00 GMT"
-        val headers = mapOf("Accept-Ranges" to "bytes", "Last-Modified" to modified)
-        assertEquals(modified, DownloadRange.from(headers, null)?.request(23)?.get("If-Range"))
-        assertNull(DownloadRange.from(headers - "Accept-Ranges", 75))
-        assertNull(DownloadRange.from(headers + ("Accept-Ranges" to "none"), 75))
-        assertNull(DownloadRange.from(headers + ("ETag" to "W/\"fixture\""), 75))
-        assertNull(DownloadRange.from(headers + ("ETag" to "\"bad\r\nvalue\""), 75))
-        assertNull(DownloadRange.from(headers + ("Content-Encoding" to "gzip"), 75))
+        val headers = mapOf("Accept-Ranges" to "bytes", "Last-Modified" to modified,
+            "Date" to "Wed, 21 Oct 2015 07:29:00 GMT")
+        fun rangeFor(response: Map<String, String>) = DownloadRange.from(address, address, response, null)
+        assertEquals(modified, rangeFor(headers)?.request(23)?.get("If-Range"))
+        assertNull(rangeFor(headers - "Accept-Ranges"))
+        assertNull(rangeFor(headers - "Date"))
+        assertNull(rangeFor(headers + ("Date" to "Wed, 21 Oct 2015 07:28:59 GMT")))
+        assertNull(rangeFor(headers + ("Accept-Ranges" to "none")))
+        assertNull(rangeFor(headers + ("ETag" to "W/\"fixture\"")))
+        assertNull(rangeFor(headers + ("ETag" to "\"bad\r\nvalue\"")))
+        assertNull(rangeFor(headers + ("Content-Encoding" to "gzip")))
     }
 
     private fun unreadableResponse(closed: CountDownLatch) = object : InputStream() {

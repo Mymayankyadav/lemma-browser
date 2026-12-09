@@ -99,12 +99,12 @@ internal class DownloadTransfer(
                     }
                     val output = lock.withLock {
                         checkAttempt(attempt)
-                        openOutput(response.append).also {
+                        outputOperation { openOutput(response.append) }.also {
                             if (!response.append) copied = 0
                             range = response.range
                         }
                     }
-                    output.use { destination ->
+                    try {
                         if (attempt != initialGeneration) resumedWith(attempt, response)
                         while (true) {
                             lock.withLock { checkAttempt(attempt) }
@@ -117,14 +117,16 @@ internal class DownloadTransfer(
                                     }
                                     return
                                 }
-                                destination.write(buffer, 0, size)
+                                outputOperation { output.write(buffer, 0, size) }
                                 copied += size
                             }
                             checkpoint()
                         }
+                    } finally {
+                        outputOperation { output.close() }
                     }
                 } catch (error: IOException) {
-                    if (!isObsolete(attempt)) throw error
+                    if (error is DownloadOutputFailure || !isObsolete(attempt)) throw error
                 }
             }
         } finally {
@@ -132,6 +134,15 @@ internal class DownloadTransfer(
             response.body.close()
         }
     }
+
+    // An obsolete producer can fail as it closes. A destination failure can leave
+    // the actual file longer than the recorded offset, so it must end the transfer.
+    private fun <T> outputOperation(operation: () -> T): T =
+        try {
+            operation()
+        } catch (error: IOException) {
+            throw DownloadOutputFailure(error)
+        }
 
     private fun checkAttempt(attempt: Long) {
         if (state == DownloadState.CANCELLED) throw DownloadCancelled()
@@ -158,3 +169,4 @@ internal data class DownloadCopyInput(
 )
 
 internal class DownloadCancelled : IOException("Download cancelled")
+private class DownloadOutputFailure(cause: IOException) : IOException("Could not write the download", cause)

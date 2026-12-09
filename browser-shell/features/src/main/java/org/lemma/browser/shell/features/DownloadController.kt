@@ -365,12 +365,12 @@ class DownloadController private constructor(private val context: Context) {
                 var lastUpdate = 0L
                 val replay = reopen?.let { openAgain ->
                     { attempt: Long, offset: Long, range: DownloadRange? ->
-                        resumeDownload(input, offset, range, { transfer.isObsolete(attempt) }) { headers ->
+                        resumeDownload(input, initial.retryAddress, offset, range, { transfer.isObsolete(attempt) }) { headers ->
                             openAgain(transfer, attempt, headers)
                         }
                     }
                 }
-                transfer.copy(input.copyInput(), destination::output, replay, generation,
+                transfer.copy(input.copyInput(initial.retryAddress), destination::output, replay, generation,
                     resumedWith = { attempt, resumed ->
                         disk.execute {
                             if (transfer.isObsolete(attempt)) return@execute
@@ -422,6 +422,7 @@ class DownloadController private constructor(private val context: Context) {
 
     private fun resumeDownload(
         original: DownloadResponse,
+        replayAddress: String?,
         offset: Long,
         range: DownloadRange?,
         obsolete: () -> Boolean,
@@ -436,14 +437,14 @@ class DownloadController private constructor(private val context: Context) {
                 null
             }
             if (next != null) {
-                val size = range?.responseSize(offset, next.headers, next.totalBytes)
+                val size = range?.responseSize(next.address, offset, next.headers, next.totalBytes)
                 if (next.statusCode == 206 && size != null) {
                     checkDownloadType(original, next)
                     return DownloadCopyInput(next.body, size, range, append = true, sourceHost = next.sourceHost)
                 }
                 if (next.statusCode == 200) {
                     checkDownloadType(original, next)
-                    return next.copyInput()
+                    return next.copyInput(replayAddress)
                 }
                 discardBody(next.body)
             }
@@ -455,7 +456,7 @@ class DownloadController private constructor(private val context: Context) {
             throw IOException("A full download response was expected")
         }
         checkDownloadType(original, next)
-        return next.copyInput()
+        return next.copyInput(replayAddress)
     }
 
     private fun checkDownloadType(original: DownloadResponse, next: DownloadResponse) {
@@ -465,8 +466,9 @@ class DownloadController private constructor(private val context: Context) {
         }
     }
 
-    private fun DownloadResponse.copyInput() = DownloadCopyInput(body, totalBytes,
-        if (statusCode == 200) DownloadRange.from(headers, totalBytes) else null, sourceHost = sourceHost)
+    private fun DownloadResponse.copyInput(replayAddress: String?) = DownloadCopyInput(body, totalBytes,
+        if (statusCode == 200) DownloadRange.from(address, replayAddress, headers, totalBytes) else null,
+        sourceHost = sourceHost)
 
     private fun finishTransfer(
         transfer: DownloadTransfer,

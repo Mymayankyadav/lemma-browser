@@ -44,7 +44,8 @@ internal class BrowserDownloads(
                     if (!allowed) request.cancel()
                     else request.finish {
                         val download = DownloadResponse(body, filename, mimeType, size,
-                            statusCode = response.statusCode, headers = response.headers)
+                            statusCode = response.statusCode, headers = response.headers,
+                            address = downloadAddress(response.uri))
                         if (privateMode) savePrivate(activity.applicationContext, download)
                         else DownloadController.forContext(activity).let { controller ->
                             controller.enqueue(response.uri, download, repeatable, sourceSession)
@@ -90,6 +91,7 @@ internal data class DownloadResponse(
     val sourceHost: String? = null,
     val statusCode: Int = 200,
     val headers: Map<String, String> = emptyMap(),
+    val address: String? = null,
 )
 
 internal fun retryDownloadResponse(response: WebResponse, prior: DownloadRecord, body: InputStream): DownloadResponse {
@@ -104,7 +106,7 @@ internal fun retryDownloadResponse(response: WebResponse, prior: DownloadRecord,
     val host = geckoWebAddress(response.uri.removePrefix("blob:"))?.host ?: throw IOException("Invalid download source")
     return DownloadResponse(body, name, type,
         responseSize(response.headers["Content-Length"], response.headers["Content-Encoding"]), host,
-        response.statusCode, response.headers)
+        response.statusCode, response.headers, downloadAddress(response.uri))
 }
 
 private fun responseSize(length: String?, encoding: String?): Long? =

@@ -156,6 +156,11 @@ internal object BrowserDownloadRetry {
 
                     override fun onExternalResponse(external: WebResponse): Boolean {
                         val body = external.body
+                        if (ranged && (external.redirected || downloadAddress(external.uri) != address)) {
+                            body?.let(::discardBody)
+                            complete(Result.failure(IOException("The range response came from another resource")))
+                            return true
+                        }
                         if (body == null) {
                             complete(Result.failure(IOException("No download body")))
                             return true

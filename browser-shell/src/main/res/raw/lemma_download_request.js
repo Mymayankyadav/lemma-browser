@@ -11,11 +11,17 @@ browser.webRequest.onHeadersReceived.addListener(async (request) => {
   );
   if (!request.incognito && request.tabId >= 0 && request.method === "GET" &&
       request.statusCode === 200) {
+    let deadline;
     try {
-      const proof = await browser.runtime.sendNativeMessage("lemma.download_requests", request.url);
+      const proof = await Promise.race([
+        browser.runtime.sendNativeMessage("lemma.download_requests", request.url),
+        new Promise(resolve => { deadline = setTimeout(resolve, 1_000); }),
+      ]);
       if (typeof proof === "string") headers.push({ name: proofHeader, value: proof });
     } catch {
       // The download still works if the native delegate cannot attest to its method.
+    } finally {
+      clearTimeout(deadline);
     }
   }
   return { responseHeaders: headers };
