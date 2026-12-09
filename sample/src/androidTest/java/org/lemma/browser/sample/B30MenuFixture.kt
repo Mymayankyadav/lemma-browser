@@ -33,6 +33,8 @@ import org.lemma.browser.shell.MenuMediaSource
 import org.lemma.browser.shell.MenuQuote
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.R as ShellR
+import org.lemma.browser.shell.provenance.BrowserProvenance
+import org.lemma.browser.shell.provenance.ProvenanceActions
 import org.mozilla.geckoview.ExperimentalGeckoViewApi
 import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference
@@ -210,28 +212,39 @@ object B30MenuFixture {
     @JvmStatic
     fun imageProvenance(activity: MainActivity, instrumentation: Instrumentation) =
         Run(activity, instrumentation).use { run ->
-            run.openContext("image", ContextElement.TYPE_IMAGE)
-            run.click("Find where this image comes from", ShellR.id.browser_menu_sheet)
-            run.node("Search with Google Lens? This uploads the image to Google.")
-            run.click("Skip upload")
-            run.node("Original source unconfirmed")
-            run.node("Lemma doesn’t identify people from their face. The sources don’t say who this is.")
-            run.click("Close")
-
-            run.openContext("svg-image", ContextElement.TYPE_IMAGE)
-            run.click("Ask about this image", ShellR.id.browser_menu_sheet)
-            run.click("Where is this from")
-            run.node("Search with Google Lens? This uploads the image to Google.")
-            run.click("Skip upload")
-            run.click("Close")
-
-            run.openContext("avif-image", ContextElement.TYPE_IMAGE)
-            run.click("Ask about this image", ShellR.id.browser_menu_sheet)
-            run.click("Image")
-            run.node("Search with Google Lens? This uploads the image to Google.")
-            run.click("Skip upload")
-            run.click("Close")
+            val provenance = instrumentation.onUi {
+                BrowserProvenance(activity, run.tray, B37ImageFixture::promptRun,
+                    ProvenanceActions({}, { false }))
+            }
+            try {
+                checkImageProvenancePrompts(run)
+            } finally {
+                instrumentation.onUi { provenance.close() }
+            }
         }
+
+    private fun checkImageProvenancePrompts(run: Run) {
+        run.openContext("image", ContextElement.TYPE_IMAGE)
+        run.click("Find where this image comes from", ShellR.id.browser_menu_sheet)
+        run.node("Search with Google Lens? This uploads the image to Google.")
+        run.click("Skip upload")
+        run.node("Original source unconfirmed")
+        run.click("Close")
+
+        run.openContext("svg-image", ContextElement.TYPE_IMAGE)
+        run.click("Ask about this image", ShellR.id.browser_menu_sheet)
+        run.click("Where is this from")
+        run.node("Search with Google Lens? This uploads the image to Google.")
+        run.click("Skip upload")
+        run.click("Close")
+
+        run.openContext("avif-image", ContextElement.TYPE_IMAGE)
+        run.click("Ask about this image", ShellR.id.browser_menu_sheet)
+        run.click("Image")
+        run.node("Search with Google Lens? This uploads the image to Google.")
+        run.click("Skip upload")
+        run.click("Close")
+    }
 
     @JvmStatic
     fun repeatedImageContext(activity: MainActivity, instrumentation: Instrumentation) =

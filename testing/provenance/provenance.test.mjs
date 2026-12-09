@@ -41,7 +41,7 @@ test('read-only provider and publisher fixtures preserve exact evidence and drop
         '<meta name="original-source" content="https://publisher.example.com/article-wire-copy">' +
         '<meta name="dc.creator" content="Article Author">' +
         '<main><figure><img src="' + image + '" alt="Open harbour">' +
-        '<figcaption>Named here as <span itemscope itemtype="https://schema.org/Person">' +
+        '<figcaption>Pictured: <span itemprop="about" itemscope itemtype="https://schema.org/Person">' +
         '<span itemprop="name">Ada Example</span></span> <span hidden>Hidden identity</span></figcaption>' +
         '<span itemprop="creditText">Fixture photographer</span><a rel="license" href="https://example.com/license">CC BY</a>' +
         '<a rel="original-source" href="https://reuters.com/photos/harbour">Image source</a>' +
@@ -54,7 +54,9 @@ test('read-only provider and publisher fixtures preserve exact evidence and drop
         '<meta property="og:image:creator" content="Second Photographer">' +
         '<meta property="og:image:license" content="https://example.com/other-photo-license">' +
         '<meta property="og:image:original_source" content="https://example.com/other-photo-source">' +
-        '<main><figure><img src="' + image + '" alt="Open harbour"></figure></main>' +
+        '<main><figure><img src="' + image + '" alt="Open harbour">' +
+        '<figcaption>Boats at the pier. Photo by <span itemprop="creator" itemscope itemtype="https://schema.org/Person">' +
+        '<span itemprop="name">Riley Example</span></span></figcaption></figure></main>' +
         '<footer><a rel="license" href="https://example.com/text-license">Licence for site text</a></footer>',
     }];
     const outputs = await evaluateFixture(`(async () => {
@@ -84,7 +86,7 @@ test('read-only provider and publisher fixtures preserve exact evidence and drop
     }
     assert.equal(outputs[0].provenance.matches[0].date, '2017-09-03');
     const evidence = outputs[4].provenance;
-    assert.deepEqual(evidence.captions, ['Named here as Ada Example', 'Open harbour']);
+    assert.deepEqual(evidence.captions, ['Pictured: Ada Example', 'Open harbour']);
     assert.deepEqual(evidence.namedPeople, ['Ada Example']);
     assert.equal(evidence.shownImage, image);
     assert.equal(evidence.claimsOriginal, false, 'a photographer credit and licence do not establish first publication');
@@ -92,7 +94,9 @@ test('read-only provider and publisher fixtures preserve exact evidence and drop
     assert.equal(evidence.license, 'CC BY');
     assert.equal(evidence.original, 'https://reuters.com/photos/harbour');
     assert.equal(outputs[5].provenance.shownImage, image);
-    assert.equal(outputs[5].provenance.creator, undefined);
+    assert.deepEqual(outputs[5].provenance.captions, ['Boats at the pier. Photo by Riley Example', 'Open harbour']);
+    assert.deepEqual(outputs[5].provenance.namedPeople, []);
+    assert.equal(outputs[5].provenance.creator, 'Riley Example');
     assert.equal(outputs[5].provenance.license, undefined);
     assert.equal(outputs[5].provenance.original, undefined);
   });

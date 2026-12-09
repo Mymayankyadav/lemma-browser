@@ -15,20 +15,14 @@ import org.lemma.browser.guard.GuardedDocuments
 
 /** Production runs expose the owner consent state rather than the underlying upload action. */
 class GuardedProvenance(context: Context, audit: AuditDestination) {
-    private val network = ProvenanceNetwork(io, audit.sink)
-    private val reader = ProvenanceDocumentReader(GuardedDocuments(context, audit), network)
+    private val reader = ProvenanceDocumentReader(GuardedDocuments(context, audit))
 
-    fun run(input: ProvenanceInput): ProvenanceRun = ProvenanceRun(input, reader, LensUpload(network::upload))
-
-    private companion object {
-        val io = Executors.newFixedThreadPool(2)
-    }
+    fun run(input: ProvenanceInput): ProvenanceRun = ProvenanceRun(input, reader)
 }
 
 /** The browser's isolated document reader applies the exact, GET-only NetworkGuard lease. */
 private class ProvenanceDocumentReader(
     private val documents: GuardedDocuments,
-    private val network: ProvenanceNetwork,
 ) : ProvenanceDocuments {
 
     override fun search(engine: ImageSearchEngine, address: URI): CompletableFuture<List<ImageMatch>> {
@@ -49,17 +43,15 @@ private class ProvenanceDocumentReader(
         }
     }
 
-    override fun readPublisher(
-        address: URI,
-        imageCandidates: Set<URI>,
-    ): CompletableFuture<PublisherEvidence?> {
-        // The current document guard cannot bind an arbitrary hostname to its screened public peer.
-        // Keep other match links as owner actions until the guard can enforce that binding.
-        if (ProvenanceAddresses.publisher(address.toASCIIString()) != address || !ProvenanceEvidence.preferred(address) ||
-            ProvenancePageReview.quarantined(address, emptyList())) {
-            return CompletableFuture.completedFuture(null)
-        }
-        return network.publicHost(address.host).bind { public ->
+    // The current guard accepts exact GET documents. Actual public-peer binding for arbitrary origins
+    // belongs to the guard rather than a preflight in the image run.
+    override fun allowsPublisher(address: URI): Boolean =
+        ProvenanceAddresses.publisher(address.toASCIIString()) == address && ProvenanceEvidence.preferred(address) &&
+            !ProvenancePageReview.quarantined(address, emptyList())
+
+    override fun readPublisher(address: URI, imageCandidates: Set<URI>): CompletableFuture<PublisherEvidence?> {
+        if (!allowsPublisher(address)) return CompletableFuture.completedFuture(null)
+        return CompletableFuture.supplyAsync({ hasPublicPublisherDns(address.host) }, io).bind { public ->
             if (!public) return@bind CompletableFuture.completedFuture(null)
             val config = JSONObject().put("imageProvenance", "publisher")
                 .put("images", JSONArray(imageCandidates.map(URI::toASCIIString))).put("timeoutMs", 6_000)
@@ -104,6 +96,7 @@ private class ProvenanceDocumentReader(
 
     private companion object {
         const val PROFILE = "ai:public"
+        val io = Executors.newFixedThreadPool(2)
     }
 }
 

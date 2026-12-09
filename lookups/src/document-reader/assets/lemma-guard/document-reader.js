@@ -192,7 +192,8 @@
       imageMeta('meta[property="og:image:original_source"]'))?.href;
     const claimsOriginal = original === location.href ||
       /^(?:original (?:photograph|photo|image) by\b|originally published here\b|own work\b)/i.test(credit || '');
-    const namedPeople = caption ? Array.from(caption.querySelectorAll('[itemscope][itemtype$="/Person"]'))
+    // A Person in a photo credit does not describe who is in the image.
+    const namedPeople = caption ? Array.from(caption.querySelectorAll('[itemprop~=about][itemscope][itemtype$="/Person"]'))
       .slice(0, 4).filter(node => visible(node, true)).map(node => {
         const name = node.querySelector('[itemprop=name]');
         return name ? text(name, 80, true) : text(node, 80, true);

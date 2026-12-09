@@ -74,8 +74,9 @@ internal object ProvenanceEvidence {
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
     )
     private val namedPersonCaption = Regex(
-        """^(?:Person (?:pictured|identified|named)(?: here)?\s*(?:as\s+|:\s*)|""" +
-            """(?:Pictured|Identified|Named)(?: here)? as (?:the )?(?:person|artist|photographer|actor|author) )""" +
+        """^(?:Person (?:pictured|shown)(?: here)?\s*(?:as\s+|:\s*)|""" +
+            """(?:Pictured|Shown)(?: here)? as (?:the )?(?:person|artist|photographer|actor|author) |""" +
+            """(?:Named|Identified) in (?:this|the) (?:photo|image) as )""" +
             """([\p{L}][\p{L}\p{M} .’'\-]{1,79}?)(?:\s+[—–|]|[.!?;]|$)""",
         RegexOption.IGNORE_CASE,
     )
@@ -138,10 +139,7 @@ internal object ProvenanceEvidence {
         val sites = cited.associateBy(PublisherEvidence::url)
         val names = quotes.flatMap { quote ->
             val explicit = namedPersonCaption.find(quote.text)?.groupValues?.get(1)?.trim()?.takeIf(personName::matches)
-            val marked = sites[quote.source]?.namedPeople.orEmpty().filter { name ->
-                Regex("(?<![\\p{L}\\p{M}])" + Regex.escape(name) + "(?![\\p{L}\\p{M}])",
-                    RegexOption.IGNORE_CASE).containsMatchIn(quote.text)
-            }
+            val marked = sites[quote.source]?.namedPeople.orEmpty().filter { name -> captionDepicts(quote.text, name) }
             (listOfNotNull(explicit) + marked).distinct().map { it to quote }
         }.groupBy { it.first.lowercase(Locale.ROOT) }
         val attribution = names.values.singleOrNull()?.let { witnesses ->
@@ -174,4 +172,9 @@ internal object ProvenanceEvidence {
             confidence, sourceQuotes, attribution, appearances, related, exif,
             sourceQuotes.filter { reuseClaim.containsMatchIn(it.text) }, unavailable.toSet())
     }
+
+    private fun captionDepicts(caption: String, name: String): Boolean = Regex(
+        """^Pictured(?: here)?(?:\s*:\s*|\s+as\s+)${Regex.escape(name)}(?=\s+[—–|]|[.!?;]|$)""",
+        RegexOption.IGNORE_CASE,
+    ).containsMatchIn(caption)
 }

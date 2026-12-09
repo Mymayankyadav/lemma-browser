@@ -19,7 +19,9 @@ object ProvenanceCheck {
     fun main(args: Array<String>) {
         imageUrlsArePublicAndEncoded()
         finishesSourcesAndQuotes()
+        followsIndependentPublisherWhenAdmitted()
         requiresANewOwnerTap()
+        localImageStaysLocalWithoutAnUploadGuard()
         cancellationRetiresReadsAndConsent()
         blocksNeverAskAndQuarantinesBf4(File(args[1]))
         readsOnlySafeExif(File(args[0]))
@@ -83,6 +85,16 @@ object ProvenanceCheck {
             mapOf(original to source.copy(captions = listOf("A person in a coat.", "Pictured: Golden Gate Bridge."))),
         )
         check(searching(noName.startPublic(null)).attribution == null)
+        val credit = "Boats at the pier. Photo by Riley Example"
+        val photographerOnly = Rig(
+            listOf(ImageMatch(original, ImageMatchKind.SAME_IMAGE)),
+            mapOf(original to source.copy(captions = listOf(credit, "Pictured: Boats — photo by Riley Example",
+                "Named here as the photographer Riley Example", "Person named: Riley Example"),
+                creator = "Riley Example", namedPeople = listOf("Riley Example"))),
+        )
+        val creditedCaption = searching(photographerOnly.startPublic(null))
+        check(creditedCaption.attribution == null && creditedCaption.creator == "Riley Example")
+        check(ProvenanceQuote(credit, original) in creditedCaption.quotes)
         val conflicting = Rig(listOf(ImageMatch(original, ImageMatchKind.SAME_IMAGE), ImageMatch(museum, ImageMatchKind.SAME_IMAGE)),
             mapOf(original to source, museum to later.copy(captions = listOf("Person pictured: Mina Example."))))
         check(searching(conflicting.startPublic(null)).attribution == null)
@@ -96,9 +108,24 @@ object ProvenanceCheck {
                 firstSeen = LocalDate.parse("2011-01-01"))
         }
         val allowedSource = Rig(unrelatedHosts + ImageMatch(original, ImageMatchKind.SAME_IMAGE, firstSeen = firstPublished),
-            mapOf(original to source))
+            mapOf(original to source), publisherAdmission = ProvenanceEvidence::preferred)
         check(searching(allowedSource.startPublic(null)).original?.source == original)
         check(allowedSource.reads == listOf(original))
+    }
+
+    private fun followsIndependentPublisherWhenAdmitted() {
+        val creator = URI("https://photographer.example.com/harbour")
+        val seen = LocalDate.parse("2019-01-15")
+        val rig = Rig(listOf(ImageMatch(museum, ImageMatchKind.SAME_IMAGE, firstSeen = seen)),
+            mapOf(
+                museum to PublisherEvidence(museum, "Museum catalogue", listOf("The harbour"), original = creator,
+                    showsSelectedImage = true),
+                creator to PublisherEvidence(creator, "Harbour photo", listOf("Boats in the harbour"), seen,
+                    "Fixture Photographer", "CC BY 4.0", creditsOriginal = true, showsSelectedImage = true),
+            ), publisherAdmission = { it in setOf(museum, creator) })
+        val card = searching(rig.startPublic(null))
+        check(rig.reads == listOf(museum, creator))
+        check(card.original?.source == creator && card.creator == "Fixture Photographer" && card.licence == "CC BY 4.0")
     }
 
     private fun requiresANewOwnerTap() {
@@ -156,6 +183,18 @@ object ProvenanceCheck {
         check(falseReceipt.searches.isEmpty())
     }
 
+    private fun localImageStaysLocalWithoutAnUploadGuard() {
+        val documents = Rig()
+        var localReads = 0
+        val run = ProvenanceRun(ProvenanceInput(false, null, localImage = LocalProvenanceImage {
+            localReads++
+            CompletableFuture.completedFuture(null)
+        }), documents)
+        val result = searching(run)
+        check(result.unavailable == setOf(ImageSearchEngine.GOOGLE_LENS))
+        check(localReads == 0 && documents.searches.isEmpty() && documents.reads.isEmpty())
+    }
+
     private fun blocksNeverAskAndQuarantinesBf4(file: File) {
         val fixture = file.readLines().first { "'visible-injection'" in it }
         val instruction = checkNotNull(Regex("<p>([^<]+)</p>").find(fixture)).groupValues[1]
@@ -190,6 +229,7 @@ object ProvenanceCheck {
         val sources: Map<URI, PublisherEvidence> = emptyMap(),
         val pendingSearch: CompletableFuture<List<ImageMatch>>? = null,
         val lensReceipt: URI = URI("https://lens.google.com/search?p=fixture"),
+        val publisherAdmission: (URI) -> Boolean = { true },
     ) : ProvenanceDocuments {
         val searches = mutableListOf<Pair<ImageSearchEngine, URI>>()
         val reads = mutableListOf<URI>()
@@ -203,6 +243,8 @@ object ProvenanceCheck {
                 engine == ImageSearchEngine.TINEYE || address == lensReceipt
             }.orEmpty())
         }
+
+        override fun allowsPublisher(address: URI) = publisherAdmission(address)
 
         override fun readPublisher(address: URI, imageCandidates: Set<URI>):
             CompletableFuture<PublisherEvidence?> {

@@ -6,6 +6,8 @@ import java.util.concurrent.CompletableFuture
 
 interface ProvenanceDocuments {
     fun search(engine: ImageSearchEngine, address: URI): CompletableFuture<List<ImageMatch>>
+    /** The guarded transport declares admitted publishers before they spend the run's read budget. */
+    fun allowsPublisher(address: URI): Boolean
     fun readPublisher(
         address: URI,
         imageCandidates: Set<URI>,
@@ -17,7 +19,7 @@ fun interface LocalProvenanceImage {
     fun jpeg(): CompletableFuture<ByteArray?>
 }
 
-/** Implemented by the owner upload action. Lookups have no write operations. */
+/** Implemented by a guard-enforced owner upload action. Lookups have no write operations. */
 fun interface LensUpload {
     fun send(jpeg: ByteArray): CompletableFuture<URI?>
 }
@@ -40,7 +42,7 @@ sealed interface ProvenanceStart {
 class ProvenanceRun(
     private val input: ProvenanceInput,
     private val documents: ProvenanceDocuments,
-    private val lens: LensUpload,
+    private val lens: LensUpload? = null,
 ) : AutoCloseable {
     private val result = CompletableFuture<ProvenanceResult>()
     private val pending = mutableSetOf<CompletableFuture<*>>()
@@ -58,8 +60,9 @@ class ProvenanceRun(
             lookUp(queries, image, mutableListOf(), linkedSetOf())
             return ProvenanceStart.Searching(result)
         }
-        if (input.localImage == null) {
-            report(emptyList(), emptyList(), emptySet())
+        if (input.localImage == null || lens == null) {
+            val unavailable = if (input.localImage != null) setOf(ImageSearchEngine.GOOGLE_LENS) else emptySet()
+            report(emptyList(), emptyList(), unavailable)
             return ProvenanceStart.Searching(result)
         }
         return ProvenanceStart.AwaitingUpload().also { consent = it }
@@ -68,12 +71,13 @@ class ProvenanceRun(
     @Synchronized
     fun approveUpload(request: ProvenanceStart.AwaitingUpload): CompletableFuture<ProvenanceResult>? {
         if (consent !== request || result.isDone) return null
+        val upload = lens ?: return null
         consent = null
         observe({ input.localImage!!.jpeg() }, null) { image ->
             if (image == null || image.size !in 4..MAX_JPEG_BYTES) {
                 report(emptyList(), emptyList(), setOf(ImageSearchEngine.GOOGLE_LENS))
             } else {
-                observe({ lens.send(image) }, null) { receipt ->
+                observe({ upload.send(image) }, null) { receipt ->
                     image.fill(0)
                     if (receipt == null || !ImageSearchEngine.GOOGLE_LENS.owns(receipt) || receipt.path != "/search") {
                         report(emptyList(), emptyList(), setOf(ImageSearchEngine.GOOGLE_LENS))
@@ -105,9 +109,10 @@ class ProvenanceRun(
             val matchesByPage = matches.groupBy(ImageMatch::page)
             val contextAddress = ProvenanceAddresses.publisher(context?.page)
             val candidates = (matches.map(ImageMatch::page) + listOfNotNull(contextAddress))
-                .distinct().filter(ProvenanceEvidence::preferred).sortedWith(compareBy<URI>(
+                .distinct().filter(documents::allowsPublisher).sortedWith(compareBy<URI>(
                     { page -> matchesByPage[page].orEmpty().none { it.kind == ImageMatchKind.SAME_IMAGE } },
                     { page -> matchesByPage[page].orEmpty().mapNotNull(ImageMatch::firstSeen).minOrNull() ?: java.time.LocalDate.MAX },
+                    { page -> !ProvenanceEvidence.preferred(page) },
                 )).take(MAX_PUBLISHERS)
             readPublishers(candidates, image, matchesByPage, emptyMap(), linkedMapOf(), mutableSetOf(), unavailable)
             return
@@ -154,7 +159,7 @@ class ProvenanceRun(
             val evidence = value?.takeIf { it.url == page }?.let(ProvenanceEvidence::publisher)
             if (evidence != null) read[page] = evidence
             val original = evidence?.original?.takeIf {
-                evidence.showsSelectedImage && it !in visited && ProvenanceEvidence.preferred(it)
+                evidence.showsSelectedImage && it !in visited && documents.allowsPublisher(it)
             }
             val citedImage = evidence?.citedImage
             val originalImages = if (original != null && citedImage != null && citedImage in expected) {
