@@ -9,7 +9,11 @@ const sessionId = 'a'.repeat(32);
 const url = 'https://books.example.test/hindi';
 const recentTargets = 'browser.translations.mostRecentTargetLanguages';
 const privateProfile = 'lemma-b6-foreground-private';
-const attachmentUrl = 'https://models.example.test/hi-en-model';
+const attachmentOrigin = 'https://models.example.test';
+
+function attachment(id, sourceLanguage, targetLanguage, fileType = 'model') {
+  return { id, sourceLanguage, targetLanguage, fileType, attachment: { size: 12, hash: `${id}-v1` } };
+}
 
 function gecko({
   privateMode = false, profile = 'lemma-personal', locked = false, size,
@@ -21,14 +25,18 @@ function gecko({
   const indexedDb = new Map();
   const httpCache = new Set();
   const modelDownloads = [];
-  const model = { id: 'hi-en', sourceLanguage: 'hi', targetLanguage: 'en', attachment: { size: 12, hash: 'hash-v1' } };
+  const model = attachment('hi-en', 'hi', 'en');
+  const wasm = attachment('wasm');
+  const records = [model, attachment('en-hi', 'en', 'hi'), attachment('en-fr', 'en', 'fr'),
+    attachment('fr-en', 'fr', 'en'), attachment('hi-en-quality', 'hi', 'en', 'qualityModel')];
   const systemPrincipal = {};
   // Gecko's downloader receives the record, fetches bytes, and then uses its selected attachment cache.
   class Attachments {
+    constructor(client) { this.client = client; }
     get cacheImpl() {
       const diskCache = {
-        get: async id => indexedDb.get(id),
-        set: async (id, entry) => { indexedDb.set(id, entry); },
+        get: async id => this.client.store.get(id),
+        set: async (id, entry) => { this.client.store.set(id, entry); },
       };
       Object.defineProperty(this, 'cacheImpl', { value: diskCache });
       return diskCache;
@@ -37,9 +45,10 @@ function gecko({
       const entry = await this.cacheImpl.get(record.id);
       return entry?.record.attachment.hash === record.attachment.hash;
     }
-    async download(record) {
+    async download(record, { avoidDownload = false } = {}) {
       if (await this.isDownloaded(record)) return;
-      const buffer = await this._fetchAttachment(attachmentUrl);
+      if (avoidDownload) throw new Error('The chosen model is no longer cached');
+      const buffer = await this._fetchAttachment(`${attachmentOrigin}/${record.id}`);
       await this.cacheImpl.set(record.id, { record: structuredClone(record), blob: new Blob([buffer]) });
     }
     async _fetchAttachment(address) {
@@ -47,9 +56,14 @@ function gecko({
       return new ArrayBuffer(model.attachment.size);
     }
   }
-  const diskAttachments = new Attachments();
-  assert.ok(diskAttachments.cacheImpl.get);
-  const modelClient = { get attachments() { return diskAttachments; } };
+  function client(store) {
+    const remote = { store };
+    const diskAttachments = new Attachments(remote);
+    assert.ok(diskAttachments.cacheImpl.get);
+    return Object.defineProperty(remote, 'attachments', { get: () => diskAttachments, configurable: true });
+  }
+  const modelClient = client(indexedDb);
+  const wasmClient = client(new Map());
   const notify = name => observers.get(name)?.observe();
   const prefs = {
     prefIsLocked: () => locked,
@@ -71,7 +85,7 @@ function gecko({
       async translate({ sourceLanguage, targetLanguage }, autoTranslate) {
         calls.push({ innerWindowId, sourceLanguage, targetLanguage, autoTranslate });
         await beforeTranslate();
-        if (withModel) await modelClient.attachments.download(model);
+        if (withModel) await Promise.all([wasmClient.attachments.download(wasm), modelClient.attachments.download(model)]);
         this.languageState.requestedLanguagePair = { sourceLanguage, targetLanguage };
         prefs.setCharPref(recentTargets, targetLanguage);
       },
@@ -93,12 +107,25 @@ function gecko({
       importESModule(uri) {
         if (uri.endsWith('/TranslationsParent.sys.mjs')) {
           const estimate = async () => !withModel || await modelClient.attachments.isDownloaded(model) ? 0 : model.attachment.size;
-          return { TranslationsParent: { getExpectedTranslationDownloadSize: size ?? estimate } };
+          return { TranslationsParent: {
+            getExpectedTranslationDownloadSize: size ?? estimate,
+            getRecordsForTranslatingToAndFromPair: async () => new Set(records),
+            BERGAMOT_MAJOR_VERSION: 4,
+            async getMaxSupportedVersionRecords(remote, options) {
+              assert.equal(remote, wasmClient);
+              assert.equal(options.filters.name, 'bergamot-translator');
+              return [wasm];
+            },
+          } };
+        }
+        if (uri.endsWith('/TranslationsUtils.mjs')) {
+          return { TranslationsUtils: { langTagsMatch: (from, to) => from === to } };
         }
         if (uri.endsWith('/remote-settings.sys.mjs')) {
           return { RemoteSettings(name) {
-            assert.equal(name, 'translations-models-v2');
-            return modelClient;
+            if (name === 'translations-models-v2') return modelClient;
+            assert.equal(name, 'translations-wasm-v2');
+            return wasmClient;
           } };
         }
         assert.ok(uri.endsWith('/PrivateBrowsingUtils.sys.mjs'));
@@ -112,11 +139,12 @@ function gecko({
         assert.ok(options.wantGlobalProperties.includes('fetch'));
         return {
           async fetch(address, { cache, credentials }) {
-            assert.equal(address, attachmentUrl);
+            const fetched = [...records, wasm].find(record => address === `${attachmentOrigin}/${record.id}`);
+            assert.ok(fetched);
             assert.equal(credentials, 'omit');
             if (cache !== 'no-store') httpCache.add(address);
-            modelDownloads.push(model.attachment.hash);
-            return { ok: true, arrayBuffer: async () => new ArrayBuffer(model.attachment.size) };
+            if (fetched !== wasm) modelDownloads.push(fetched.attachment.hash);
+            return { ok: true, arrayBuffer: async () => new ArrayBuffer(fetched.attachment.size) };
           },
         };
       },
@@ -241,14 +269,43 @@ test('Private model files remain usable in memory and leave no IndexedDB or HTTP
   assert.equal(await engine.translate(await engine.capture(), true), 'started');
   engine.commit(102);
   assert.equal(await engine.translate(await engine.capture()), 'started');
-  assert.deepEqual(engine.modelDownloads, ['hash-v1']);
-  engine.updateModel('hash-v2');
+  assert.deepEqual(engine.modelDownloads, ['hi-en-v1']);
+  engine.updateModel('hi-en-v2');
   engine.commit(103);
   assert.equal(await engine.translate(await engine.capture()), 'needs-model');
-  assert.deepEqual(engine.modelDownloads, ['hash-v1']);
+  assert.deepEqual(engine.modelDownloads, ['hi-en-v1']);
   assert.equal(await engine.translate(await engine.capture(), true), 'started');
-  assert.deepEqual(engine.modelDownloads, ['hash-v1', 'hash-v2']);
+  assert.deepEqual(engine.modelDownloads, ['hi-en-v1', 'hi-en-v2']);
   assert.deepEqual(engine.readNetworkSnapshot(), { indexedDb: new Map(), httpCache: new Set() });
+});
+
+test('a model that changes after a cached size check cannot trigger a replacement download', async () => {
+  for (const privateMode of [false, true]) {
+    let actorCalls = 0;
+    const engine = gecko({
+      privateMode, profile: privateMode ? privateProfile : undefined, withModel: true,
+      async beforeTranslate() {
+        if (++actorCalls === 2) engine.updateModel('hi-en-v2');
+      },
+    });
+    assert.equal(await engine.translate(await engine.capture(), true), 'started');
+    engine.commit(102);
+    assert.equal(await engine.translate(await engine.capture()), 'unavailable');
+    assert.equal(engine.calls.length, 2);
+    if (privateMode) assert.deepEqual(engine.modelDownloads, ['hi-en-v1']);
+    else assert.equal(engine.readNetworkSnapshot().indexedDb.get('hi-en').record.attachment.hash, 'hi-en-v1');
+    assert.equal(await engine.translate(await engine.capture(), true), 'started');
+    if (privateMode) assert.deepEqual(engine.modelDownloads, ['hi-en-v1', 'hi-en-v2']);
+    else assert.equal(engine.readNetworkSnapshot().indexedDb.get('hi-en').record.attachment.hash, 'hi-en-v2');
+  }
+});
+
+test('the owner download selects the requested direction and the two limbs of a pivot', async () => {
+  const engine = gecko();
+  assert.equal(await engine.request('translate', {
+    documentId: await engine.capture(), source: 'hi', target: 'fr', allowDownload: true,
+  }), 'started');
+  assert.deepEqual([...engine.readNetworkSnapshot().indexedDb.keys()].sort(), ['en-fr', 'hi-en']);
 });
 
 test('duplicate requests cannot trigger Gecko’s translate-after-reload path', async () => {
