@@ -447,14 +447,6 @@ class ManualTabView private constructor(
                 menu.add(R.string.history_bookmarks).setOnMenuItemClickListener { openLibrary(LibraryPage.BOOKMARKS); true }
                 menu.add(R.string.library_reading_list).setOnMenuItemClickListener { openLibrary(LibraryPage.READING_LIST); true }
                 menu.add(R.string.library_downloads).setOnMenuItemClickListener { openLibrary(LibraryPage.DOWNLOADS); true }
-                menu.add(R.string.library_add_to_reading_list).setEnabled(page?.location != null).setOnMenuItemClickListener {
-                    if (attached === page) addCurrentPageToReadingList()
-                    true
-                }
-                menu.add(R.string.library_save_offline).setEnabled(page?.location != null).setOnMenuItemClickListener {
-                    if (attached === page) saveCurrentPageForOfflineReading()
-                    true
-                }
             }
             memories?.let { controls ->
                 menu.add(R.string.memory_browsing).setOnMenuItemClickListener { controls.open(); true }
@@ -495,6 +487,16 @@ class ManualTabView private constructor(
             menu.add(R.string.find_in_page).setOnMenuItemClickListener {
                 if (attached === page) showFind(browser)
                 true
+            }
+            if (history != null) {
+                menu.add(R.string.library_add_to_reading_list).setEnabled(page.location != null).setOnMenuItemClickListener {
+                    if (attached === page) addCurrentPageToReadingList()
+                    true
+                }
+                menu.add(R.string.library_save_offline).setEnabled(page.location != null).setOnMenuItemClickListener {
+                    if (attached === page) saveCurrentPageForOfflineReading()
+                    true
+                }
             }
             show()
         }

@@ -369,7 +369,8 @@ object B33DownloadFixture {
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         private val workers = Executors.newCachedThreadPool()
         val filename = "lemma-b33-${UUID.randomUUID()}." + if (inlineDownload) "txt" else "bin"
-        val address = "http://127.0.0.1:${listener.localPort}/"
+        private val path = "/b33/${UUID.randomUUID()}/"
+        val address = "http://127.0.0.1:${listener.localPort}$path"
         val body = ByteArray(48 * CHUNK) { ((it * 31) xor (it ushr 8)).toByte() }
         val sendWhilePaused = CountDownLatch(1)
         val firstResponseClosed = CountDownLatch(1)
@@ -394,7 +395,7 @@ object B33DownloadFixture {
         private fun respond(client: Socket) {
             client.soTimeout = 5_000
             val request = client.getInputStream().bufferedReader()
-            val path = request.readLine()?.split(' ')?.getOrNull(1) ?: return
+            val target = request.readLine()?.split(' ')?.getOrNull(1) ?: return
             val headers = mutableListOf<String>()
             while (true) {
                 val header = request.readLine()
@@ -402,7 +403,7 @@ object B33DownloadFixture {
                 headers.add(header)
             }
             val output = client.getOutputStream()
-            if (path == "/$filename") {
+            if (target == "$path$filename") {
                 val number = requests.incrementAndGet()
                 val attempt = if (failFirstRequest) {
                     if (headers.none { it.startsWith("Cookie:", ignoreCase = true) && it.contains(cookie) }) {
@@ -437,17 +438,17 @@ object B33DownloadFixture {
                         Thread.sleep(110)
                     }
                 } finally { if (number == 1) firstResponseClosed.countDown() }
-            } else if (path == "/") {
+            } else if (target == path) {
                 val page = ("<!doctype html><title>Throttled download fixture</title>" +
-                    "<a href=\"/$filename\" download>Download throttled fixture</a>" +
+                    "<a href=\"$path$filename\" download>Download throttled fixture</a>" +
                     "<p><a id=blob download=\"$filename\">Download blob fixture</a>" +
                     "<script>const bytes=new Uint8Array(${body.size});for(let i=0;i<bytes.length;i++){bytes[i]=(i*31)^(i>>>8);}" +
                     "document.getElementById('blob').href=URL.createObjectURL(new Blob([bytes],{type:'text/plain'}));</script>").toByteArray()
                 output.write(("HTTP/1.1 200 OK\r\nContent-Type: text/html;charset=utf-8\r\n" +
-                    (if (failFirstRequest) "Set-Cookie: $cookie; Path=/; SameSite=Lax\r\n" else "") +
+                    (if (failFirstRequest) "Set-Cookie: $cookie; Path=$path; SameSite=Lax\r\n" else "") +
                     "Content-Length: ${page.size}\r\nConnection: close\r\n\r\n").toByteArray())
                 output.write(page)
-            } else if (path == "/redirected.apk") {
+            } else if (target == "/redirected.apk") {
                 output.write(("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\n" +
                     "Content-Disposition: attachment; filename=redirected.apk\r\nContent-Length: ${body.size}\r\n" +
                     "Cache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray())
