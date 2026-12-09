@@ -33,6 +33,7 @@ internal class CompanionGecko(
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
     private data class Pending(
         val tab: CompanionTab,
+        val operation: String,
         val future: CompletableFuture<Any>,
         val timeout: Runnable,
     )
@@ -82,10 +83,14 @@ internal class CompanionGecko(
         val active = pending.remove(packet.optInt("request", -1)) ?: return
         handler.removeCallbacks(active.timeout)
         val data = packet.opt("data")
+        val proofStage = packet.optString("captureFailure").takeIf {
+            (active.operation == "begin" || active.operation == "end") && it in captureFailureStages
+        }
         val refusal = access.refusal(active.tab, session.settings.usePrivateMode)
         if (refusal != null) active.future.completeExceptionally(CaptureRefused(refusal))
-        else if (!sameDocument(active.tab.address, packet.optString("address")) || data == null || data === JSONObject.NULL) {
-            active.future.completeExceptionally(CaptureRefused(CaptureRefusal.UNAVAILABLE))
+        else if (!sameDocument(active.tab.address, packet.optString("address")) || data == null || data === JSONObject.NULL ||
+            active.operation == "end" && data == false && proofStage != null) {
+            active.future.completeExceptionally(CaptureRefused(CaptureRefusal.UNAVAILABLE, proofStage ?: active.operation))
         }
         else active.future.complete(data)
     }
@@ -101,7 +106,7 @@ internal class CompanionGecko(
         val timeout = Runnable {
             pending.remove(id)?.future?.completeExceptionally(CaptureRefused(CaptureRefusal.UNAVAILABLE))
         }
-        pending[id] = Pending(tab, future, timeout)
+        pending[id] = Pending(tab, operation, future, timeout)
         handler.postDelayed(timeout, 3_200)
         try {
             active.postMessage(JSONObject().put("request", id).put("operation", operation)
@@ -280,7 +285,7 @@ internal class CompanionGecko(
                         view == null || view.session !== session || !view.isShown
                     ) {
                         frame.recycle()
-                        throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
+                        throw CaptureRefused(CaptureRefusal.UNAVAILABLE, "end").apply { initCause(failed) }
                     }
                     frame
                 }.thenApplyAsync({ verifiedFrame ->
@@ -358,6 +363,8 @@ internal class CompanionGecko(
     }
 
     companion object {
+        private val captureFailureStages = setOf("document", "classifier", "cover-unavailable", "plan", "viewport",
+            "node-limit", "cover-insert", "event", "layout", "mutated", "timeout", "seal", "transaction", "retired", "capture-error")
         private const val EXTENSION_ID = "page-map@lemma.invalid"
         private const val NATIVE_APP = "lemma.companion"
         private val extensions = WeakHashMap<GeckoRuntime, GeckoResult<WebExtension>>()

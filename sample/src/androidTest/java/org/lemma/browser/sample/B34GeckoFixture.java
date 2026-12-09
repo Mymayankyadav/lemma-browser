@@ -11,6 +11,7 @@ import org.lemma.browser.agent.CompanionMaskReason;
 import org.lemma.browser.agent.CompanionRect;
 import org.lemma.browser.shell.companion.CaptureDraft;
 import org.lemma.browser.shell.companion.CaptureRequest;
+import org.lemma.browser.shell.companion.CaptureRefused;
 import org.lemma.browser.shell.companion.CompanionBrowser;
 import org.lemma.browser.shell.companion.CompanionGecko;
 import org.lemma.browser.shell.companion.CompanionTab;
@@ -189,7 +190,9 @@ final class B34GeckoFixture {
             String location = java.util.Arrays.stream(cause.getStackTrace())
                 .filter(frame -> frame.getClassName().startsWith("org.lemma."))
                 .findFirst().map(StackTraceElement::toString).orElse(cause.getClass().getSimpleName());
-            throw new ExecutionException(request.getClass().getSimpleName() + " capture failed at " + location, failed.getCause());
+            String stage = cause instanceof CaptureRefused refused && refused.getStage() != null
+                ? " (" + refused.getStage() + ")" : "";
+            throw new ExecutionException(request.getClass().getSimpleName() + " capture failed at " + location + stage, failed.getCause());
         }
     }
 

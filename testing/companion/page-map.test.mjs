@@ -160,7 +160,7 @@ test('a focused editable masks the dropdown region and an animated layout is ref
 
 test('a changed layout retires its native paint proof before any frame can be encoded', async t => {
   const shim = `
-    const channels = new Map(), replies = new Map();
+    const channels = new Map(), replies = new Map(), failures = new Map();
     const browser = {
       dom: { openOrClosedShadowRoot(element) { return element.shadowRoot; } },
       runtime: {
@@ -171,6 +171,7 @@ test('a changed layout retires its native paint proof before any frame can be en
             onDisconnect: {addListener() {}},
             postMessage(raw) {
               const message = JSON.parse(raw);
+              if (replies.has(message.request)) failures.set(message.request, message.captureFailure);
               replies.get(message.request)?.(message.data);
             }
           };
@@ -194,15 +195,23 @@ test('a changed layout retires its native paint proof before any frame can be en
   const browser = await fixtureBrowser(t, { '/': page }, [shim, ...scripts, secureClassifier, bridge]);
   await browser.load('/');
   const result = await browser.evaluate(`(async () => {
-    const plan = await request(1, 'begin');
+    const [superseded, plan] = await Promise.all([request(5, 'begin'), request(1, 'begin')]);
     const css = document.querySelector('style').textContent;
     document.querySelector('section').style.marginTop = '76px';
     const verified = await request(2, 'end', { proof: plan?.proof });
-    return { paint: lastPaint, proof: plan?.proof, sealed, released, verified, cssUnchanged: css === document.querySelector('style').textContent };
+    const retired = await request(3, 'end', { proof: plan?.proof });
+    document.querySelector('table').animate([{transform:'translateY(0px)'},{transform:'translateY(20px)'}], {duration:10000});
+    const animated = await request(4, 'begin');
+    return { paint: lastPaint, proof: plan?.proof, sealed, released, verified, retired, animated, superseded,
+      failures: [1, 2, 3, 4, 5].map(id => failures.get(id)), cssUnchanged: css === document.querySelector('style').textContent };
   })()`, true);
   assert.equal(result.sealed, true);
   assert.equal(result.released, true);
   assert.equal(result.verified, false);
+  assert.equal(result.retired, false);
+  assert.equal(result.animated, null);
+  assert.equal(result.superseded, null);
+  assert.deepEqual(result.failures, [null, 'mutated', 'mutated', 'plan', 'retired']);
   assert.equal(result.cssUnchanged, true);
   assert.ok(result.proof);
   assert.equal(result.paint.regions.slice(-4).filter(box => box[4] !== '#000000').length, 4);

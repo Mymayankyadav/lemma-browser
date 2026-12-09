@@ -3,6 +3,8 @@
 let lemmaNativePort = null;
 let companionPort = null;
 let companionCapture = null;
+let pendingCompanionBegin = null;
+let retiredCompanionProof = null;
 let shown = true;
 let canRetry = true;
 let requestHold = null;
@@ -267,34 +269,42 @@ window.addEventListener('pageshow', event => {
   connectLemmaPage();
 });
 
-function stopCompanionCapture() {
+function stopCompanionCapture(reason = 'retired') {
+  pendingCompanionBegin = null;
   const capture = companionCapture;
   companionCapture = null;
   capture?.listeners.abort();
   capture?.mutations.disconnect();
   try { capture?.unpaint?.('release'); } catch { /* A departed document already removed the cover. */ }
   if (capture) {
+    capture.reason = reason;
+    retiredCompanionProof = { id: capture.id, reason };
     cancelAnimationFrame(capture.sample);
     clearTimeout(capture.timeout);
   }
   return capture;
 }
 
-async function beginCompanionCapture(options) {
+async function beginCompanionCapture(options, refuse) {
   stopCompanionCapture();
-  if (document.visibilityState !== 'visible' || !document.documentElement) return null;
+  if (document.visibilityState !== 'visible' || !document.documentElement) return refuse('document');
+  // A picker can close and reopen before the previous request's layout frames arrive.
+  const ticket = Symbol();
+  pendingCompanionBegin = ticket;
   if (typeof globalThis.lemmaNativeCompanionCover !== 'function') {
     await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }).catch(() => false);
   }
   const cover = globalThis.lemmaNativeCompanionCover;
-  if (typeof cover !== 'function') return null;
+  if (typeof cover !== 'function') return refuse('cover-unavailable');
   // Read layout after the native picker has left the content viewport.
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  if (location.href !== options.address || document.visibilityState !== 'visible') return null;
+  if (pendingCompanionBegin !== ticket) return refuse('retired');
+  pendingCompanionBegin = null;
+  if (location.href !== options.address || document.visibilityState !== 'visible') return refuse('document');
   const plan = lemmaPageMap.companionPlan(options);
-  if (!plan) return null;
+  if (!plan) return refuse('plan');
   const { width, height, pageLeft, pageTop, scale } = plan.view;
-  if (width < 24 || height < 24 || !Number.isFinite(scale) || scale <= 0) return null;
+  if (width < 24 || height < 24 || !Number.isFinite(scale) || scale <= 0) return refuse('viewport');
   const padding = Math.max(2, Math.ceil(3 / scale));
   const opaque = plan.rectangles.map(([x, y, right, bottom]) => [
     Math.max(0, Math.floor(x) - padding), Math.max(0, Math.floor(y) - padding),
@@ -312,7 +322,10 @@ async function beginCompanionCapture(options) {
     return [left, top, left + 8, top + 8, color];
   });
   const listeners = new AbortController();
-  const changes = new MutationObserver(() => stopCompanionCapture());
+  const retire = reason => {
+    if (companionCapture === capture) stopCompanionCapture(reason);
+  };
+  const changes = new MutationObserver(() => retire('mutated'));
   const capture = { id: crypto.randomUUID(), plan, listeners, mutations: changes };
   const pending = [document.documentElement];
   let inspected = 0;
@@ -322,7 +335,7 @@ async function beginCompanionCapture(options) {
     for (const node of root.querySelectorAll('*')) {
       if (++inspected > 12000) {
         changes.disconnect();
-        return null;
+        return refuse('node-limit');
       }
       const shadow = pagePrivacy.shadowTree(node);
       if (shadow) pending.push(shadow);
@@ -330,15 +343,16 @@ async function beginCompanionCapture(options) {
     }
   }
   const eventOptions = { capture: true, signal: listeners.signal };
+  const retireOnEvent = () => retire('event');
   for (const type of ['scroll','resize','focusin','focusout','input','change','visibilitychange','transitionrun','animationstart','load',
     'pointerdown','touchmove','keydown']) {
-    window.addEventListener(type, stopCompanionCapture, eventOptions);
+    window.addEventListener(type, retireOnEvent, eventOptions);
   }
-  for (const type of ['scroll','resize']) visualViewport.addEventListener(type, stopCompanionCapture, eventOptions);
-  const unchanged = () => companionCapture === capture &&
-    JSON.stringify(lemmaPageMap.companionPlan(options)) === JSON.stringify(plan);
+  for (const type of ['scroll','resize']) visualViewport.addEventListener(type, retireOnEvent, eventOptions);
+  const initialPlan = JSON.stringify(plan);
+  const unchanged = () => companionCapture === capture && JSON.stringify(lemmaPageMap.companionPlan(options)) === initialPlan;
   const sample = () => {
-    if (!unchanged()) stopCompanionCapture();
+    if (!unchanged()) retire('layout');
     else capture.sample = requestAnimationFrame(sample);
   };
   capture.unchanged = unchanged;
@@ -346,25 +360,33 @@ async function beginCompanionCapture(options) {
   capture.unpaint = cover(JSON.stringify({ width, height, pageLeft, pageTop, regions }));
   companionCapture = capture;
   if (typeof capture.unpaint !== 'function') {
-    stopCompanionCapture();
-    return null;
+    stopCompanionCapture('cover-insert');
+    return refuse('cover-insert');
   }
-  capture.timeout = setTimeout(stopCompanionCapture, 2500);
+  capture.timeout = setTimeout(() => retire('timeout'), 2500);
   capture.sample = requestAnimationFrame(sample);
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  if (!unchanged() || !capture.unpaint('seal')) {
-    if (companionCapture === capture) stopCompanionCapture();
-    return null;
+  let reason = capture.reason;
+  if (!reason && !unchanged()) reason = 'layout';
+  if (!reason && !capture.unpaint('seal')) reason = 'seal';
+  if (reason) {
+    retire(reason);
+    return refuse(reason);
   }
   return { ...plan, opaque, witnesses, proof: capture.id };
 }
 
-function endCompanionCapture(proof) {
+function endCompanionCapture(proof, refuse) {
   const capture = companionCapture;
-  if (!capture || capture.id !== proof) return false;
-  const valid = !capture.mutations.takeRecords().length && capture.unchanged() && capture.unpaint('verify');
-  stopCompanionCapture();
-  return valid;
+  if (!capture || capture.id !== proof) {
+    return refuse(retiredCompanionProof && retiredCompanionProof.id === proof ? retiredCompanionProof.reason : 'retired');
+  }
+  let reason;
+  if (capture.mutations.takeRecords().length) reason = 'mutated';
+  else if (!capture.unchanged()) reason = 'layout';
+  else if (!capture.unpaint('verify')) reason = 'transaction';
+  stopCompanionCapture(reason);
+  return reason ? refuse(reason) : true;
 }
 
 function connectCompanion(retries = 8) {
@@ -382,10 +404,19 @@ function connectCompanion(retries = 8) {
     if (!shown || companionPort !== port || !Number.isSafeInteger(request) || request < 1 ||
         !options || options.address !== location.href) return;
     const root = document.documentElement;
+    const isCapture = operation === 'begin' || operation === 'end';
+    let captureFailure;
+    const refuse = reason => {
+      captureFailure = reason;
+      return operation === 'end' ? false : null;
+    };
     try {
       if (typeof lemmaFillFields !== 'undefined') {
         lemmaFillFields.enableDetection();
-        if (!lemmaFillFields.hasProof()) throw new Error('redaction-unavailable');
+        if (!lemmaFillFields.hasProof()) {
+          if (isCapture) captureFailure = 'classifier';
+          throw new Error('redaction-unavailable');
+        }
       }
       let data;
       switch (operation) {
@@ -398,16 +429,17 @@ function connectCompanion(retries = 8) {
         case 'page': data = await lemmaPageMap.companionMap(options.visible === true); break;
         case 'picker': data = lemmaPageMap.companionPicker(options.kind, options.source); break;
         case 'target': data = lemmaPageMap.companionDetails(options.id, options.media); break;
-        case 'begin': data = await beginCompanionCapture(options); break;
-        case 'end': data = endCompanionCapture(options.proof); break;
+        case 'begin': data = await beginCompanionCapture(options, refuse); break;
+        case 'end': data = endCompanionCapture(options.proof, refuse); break;
         case 'reveal': data = await lemmaPageMap.companionReveal(options.id); break;
         default: return;
       }
       if (shown && companionPort === port && document.documentElement === root && options.address === location.href) {
-        postPageMessage(port, { request, data, address: location.href });
+        postPageMessage(port, { request, data, captureFailure, address: location.href });
       }
     } catch {
-      if (shown && companionPort === port) postPageMessage(port, { request, data: null, address: location.href });
+      if (isCapture) captureFailure ??= 'capture-error';
+      if (shown && companionPort === port) postPageMessage(port, { request, data: null, captureFailure, address: location.href });
     }
   });
 }
