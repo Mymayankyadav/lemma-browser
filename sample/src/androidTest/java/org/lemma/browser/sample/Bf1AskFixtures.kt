@@ -54,6 +54,8 @@ object Bf1AskFixtures {
     }
 
     @JvmStatic fun edit(activity: Activity, text: String) {
+        val parent = activity.findViewById<ViewGroup>(android.R.id.content)
+        (parent.getChildAt(0) as ManualTabView).openOmnibox()
         activity.findViewById<EditText>(R.id.browser_address).apply {
             assertTrue(requestFocus())
             setText(text)
