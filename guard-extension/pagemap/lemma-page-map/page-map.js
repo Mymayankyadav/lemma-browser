@@ -1728,6 +1728,9 @@ const lemmaPageMap = (() => {
     for (const kind of ['::before', '::after']) {
       const style = owner.getComputedStyle(node, kind);
       if (style.display === 'none' || style.opacity === '0' || !style.content || ['none', 'normal'].includes(style.content)) continue;
+      // Gecko reports its alt-text fallback even when a decoded HTML image replaces it.
+      if (kind === '::before' && style.content === '-moz-alt-content' &&
+          node.namespaceURI === HTML_NAMESPACE && node.localName === 'img' && node.complete && node.naturalWidth > 0) continue;
       // CSSOM does not prove the nested marker's paint from the generated
       // list item's style. It can have ink even with an empty content string.
       if (isListItem(style)) yield { kind: '::marker', style };

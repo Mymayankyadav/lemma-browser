@@ -39,6 +39,13 @@ test('S-1 and S-4: the live page-map covers every classified field in page, area
   assert.ok(proof.after.some(field => field.includes('value="B34PasswordGlyph"')));
   assert.equal(await browser.evaluate("document.querySelectorAll('style').length"), 1);
   assert.equal(await browser.evaluate("document.querySelectorAll('input').length"), 6);
+  const afterAuthorRule = await browser.evaluate(`(() => {
+    const image = document.querySelector('img');
+    if (!image.complete || image.naturalWidth === 0) throw new Error('Fixture image did not decode');
+    document.styleSheets[0].insertRule('img::before { content: attr(alt); }');
+    return lemmaPageMap.companionPlan({});
+  })()`, true);
+  assert.equal(afterAuthorRule, null, 'an authored image caption still refuses the screenshot');
 });
 
 test('Companion refuses images of classified fields in an independently scrolling container', async t => {
