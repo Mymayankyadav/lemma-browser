@@ -62,4 +62,8 @@ gradle.beforeProject { candidate ->
     if (candidate.path == ':browser-core') {
         candidate.apply from: file('secure-fill/build.gradle')
     }
+    if (candidate.path == ':browser-shell') {
+        // AGP captures the Private task manifest while the shell's variants are created.
+        candidate.rootProject.apply from: candidate.file('tabs/sources.gradle')
+    }
 }

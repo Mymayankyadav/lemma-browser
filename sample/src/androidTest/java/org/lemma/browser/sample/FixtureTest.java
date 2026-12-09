@@ -15,6 +15,7 @@ import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
 import android.graphics.Rect;
 import android.media.session.MediaController;
 import android.media.session.MediaSession;
@@ -954,6 +955,12 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     public void testB29PrivateDirectOpenRetainsTabsAlongsideNativeHome() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
+            var privateComponent = new ComponentName(activity, org.lemma.browser.shell.PrivateTabsActivity.class);
+            var privateInfo = activity.getPackageManager().getActivityInfo(privateComponent, 0);
+            assertEquals("Private tabs must return to their existing task", ActivityInfo.LAUNCH_SINGLE_TASK,
+                    privateInfo.launchMode);
+            assertEquals("Private tabs must have a separate task from Personal",
+                    activity.getPackageName() + ".lemma_private", privateInfo.taskAffinity);
             enableSwitcherViewIds();
             try (AutoCloseable cleanup = () -> closePrivateFixtureTabs(activity)) {
                 getInstrumentation().runOnMainSync(() ->
@@ -2500,7 +2507,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             if (activityHasFocus(activity) == expected) return;
             SystemClock.sleep(100);
         } while (SystemClock.elapsedRealtime() < deadline);
-        fail(failure);
+        fail(failure + " (" + fixtureWindowState(activity, getInstrumentation()) + ")");
     }
 
     private void clickPrivateFixture(String label, String expected) {
