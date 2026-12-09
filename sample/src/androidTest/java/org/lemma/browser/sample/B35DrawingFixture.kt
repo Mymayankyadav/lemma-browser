@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -13,6 +14,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inspector.WindowInspector
 import android.widget.Button
 import android.widget.EditText
 import org.json.JSONArray
@@ -20,9 +22,6 @@ import org.json.JSONObject
 import org.lemma.browser.agent.watch.PageBox
 import org.lemma.browser.agent.watch.ViewSessionMode
 import org.lemma.browser.approvals.LemmaTokens
-import org.lemma.browser.shell.MenuContext
-import org.lemma.browser.shell.MenuIds
-import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.companion.CompanionAttachment
 import org.lemma.browser.shell.companion.CompanionProtectedSurfaces
@@ -107,9 +106,16 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
             }
             check(step(loginAttach, loginMark).startsWith("refused:"))
             val liveAttach = onUi { relay.confirm(mode = ViewSessionMode.LIVE) }
-            onUi {
-                check(activity.tray.menuRegistry.perform(MenuIds.DrawToAsk,
-                    MenuContext(MenuTarget.PAGE, isPrivate = false, url = fillUrl.toString())))
+            onUi { check(view<View>(R.id.browser_menu).performClick()) }
+            await("Draw to ask in the browser menu") {
+                val sheet = WindowInspector.getGlobalWindowViews().firstNotNullOfOrNull {
+                    it.findViewById<View>(R.id.browser_menu_sheet)
+                } ?: return@await false
+                val row = sheet.descendants().filterIsInstance<Button>()
+                    .singleOrNull { it.text == activity.getString(R.string.b35_draw) } ?: return@await false
+                if (row.width == 0 || row.height == 0) return@await false
+                row.requestRectangleOnScreen(Rect(0, 0, row.width, row.height), true)
+                row.getGlobalVisibleRect(Rect()) && row.performClick()
             }
             val liveMark = drawAndSend(liveAttach, listOf("otp", "otp", "card", "pin", "card", "payment", "card", null),
                 expanded = true)
