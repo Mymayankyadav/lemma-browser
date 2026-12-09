@@ -1,0 +1,11 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <color name="browser_menu_surface">#28212E</color>
+    <color name="browser_menu_text">#F4EBFA</color>
+    <color name="browser_menu_secondary">#D1C2DA</color>
+    <color name="browser_menu_accent">#E0C7FF</color>
+    <color name="browser_menu_icon_background">#3C3047</color>
+    <color name="browser_menu_handle">#A88CB9</color>
+    <color name="browser_menu_border">#61546D</color>
+    <color name="browser_menu_ripple">#40DAC5ED</color>
+</resources>

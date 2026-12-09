@@ -1,0 +1,3 @@
+[{ "namespace": "lemmaOwnerMenu", "functions": [
+  { "name": "initialize", "type": "function", "parameters": [] }
+] }]

@@ -598,7 +598,7 @@ class MiniBrowserView(
         for (tab in tabs) {
             val binding = bindings.getOrPut(tab.id) {
                 MiniTabBinding(
-                    activity, tab.session, host.presentationFor(tab), host.playbackFor(tab), favicons,
+                    activity, tab, host.presentationFor(tab), host.playbackFor(tab), favicons,
                     hasMiniSurface = { geckoView.session === tab.session },
                     canInteract = { isInteractivePage() && geckoView.session === tab.session },
                     onDownloaded = { saved ->

@@ -4,6 +4,7 @@ package org.lemma.browser.shell.mini
 import android.app.Activity
 import org.json.JSONObject
 import org.lemma.browser.core.ManualTabIcons
+import org.lemma.browser.shell.R
 import org.lemma.browser.shell.TabFaviconCache
 import org.lemma.browser.shell.TabIconConnection
 import org.lemma.browser.shell.TabInlineVideo
@@ -17,7 +18,10 @@ import org.lemma.browser.shell.features.MediaPlaybackService
 import org.lemma.browser.shell.features.OwnerInteraction
 import org.lemma.browser.shell.features.browserOrigin
 import org.lemma.browser.shell.features.geckoWebAddress
+import org.lemma.browser.shell.menuDelegate
 import org.lemma.browser.shell.startIconReader
+import org.lemma.browser.shell.tabs.GeckoTabSessionView
+import org.lemma.browser.shell.tabs.MiniPersonalTab
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
@@ -27,7 +31,7 @@ import org.mozilla.geckoview.WebResponse
 /** Keeps mini presentation metadata and installs interactive delegates only on its mini surface. */
 internal class MiniTabBinding(
     activity: Activity,
-    val session: GeckoSession,
+    tab: MiniPersonalTab<GeckoSession>,
     initial: MiniTabPresentation,
     initialPlayback: MiniTabPlayback,
     private val faviconCache: TabFaviconCache,
@@ -36,8 +40,11 @@ internal class MiniTabBinding(
     onDownloaded: (MiniDownloads.SavedDownload) -> Unit,
     private val onChanged: () -> Unit,
 ) : AutoCloseable {
+    val session = tab.session
     private val originalMedia = session.mediaSessionDelegate
-    private val fullMedia = originalMedia as? TabMediaDelegate
+    // The full shell's menu delegate forwards playback events; the view retains their current state.
+    private val fullMedia = (tab.fullView as? GeckoTabSessionView)?.view?.getTag(R.id.mini_full_tab_media)
+        as? TabMediaDelegate ?: originalMedia as? TabMediaDelegate
     private val sharedMedia = originalMedia ?:
         TabMediaDelegate(BrowserMedia(activity.applicationContext), MediaPlaybackService::clear)
     private var inlineVideo: TabInlineVideo? = fullMedia?.inlineVideo
@@ -187,7 +194,7 @@ internal class MiniTabBinding(
         }
     }
 
-    private val playback = object : MediaSession.Delegate by sharedMedia {
+    private val playback = menuDelegate(MediaSession.Delegate::class.java, sharedMedia, object : MediaSession.Delegate {
         override fun onMetadata(session: GeckoSession, mediaSession: MediaSession, meta: MediaSession.Metadata) {
             sharedMedia.onMetadata(session, mediaSession, meta)
         }
@@ -236,7 +243,7 @@ internal class MiniTabBinding(
             }
             onChanged()
         }
-    }
+    })
 
     init {
         session.settings.suspendMediaWhenInactive = false

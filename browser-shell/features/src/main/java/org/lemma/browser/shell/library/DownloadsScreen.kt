@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.library
+
+import android.app.Activity
+import android.net.Uri
+import android.text.format.Formatter
+import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.BrowserNavigationRules
+import org.lemma.browser.shell.features.DownloadCategory
+import org.lemma.browser.shell.features.DownloadController
+import org.lemma.browser.shell.features.DownloadFileAction
+import org.lemma.browser.shell.features.DownloadRecord
+import org.lemma.browser.shell.features.DownloadRisk
+import org.lemma.browser.shell.features.DownloadState
+import java.io.InputStream
+import java.text.NumberFormat
+import org.mozilla.geckoview.GeckoSession
+
+internal class DownloadsScreen(
+    activity: Activity,
+    private val downloads: DownloadController,
+    private val reader: () -> ((Uri, String) -> Unit)?,
+    private val regeneratePdf: (String, (Result<InputStream>) -> Unit) -> Unit,
+    private val downloadContext: (String) -> GeckoSession?,
+    private val navigationRules: BrowserNavigationRules,
+) : LibraryListScreen(activity, R.string.library_downloads, R.string.library_downloads_search) {
+    private var allRecords = emptyList<DownloadRecord>()
+    private var category = DownloadCategory.ALL
+    private var subscription: AutoCloseable? = null
+    private val filter = ui.libraryButton(ui.getString(R.string.library_download_all), ::chooseCategory)
+    private val percentage = NumberFormat.getPercentInstance()
+
+    override fun shown() {
+        controls.addView(filter)
+        subscription = downloads.observe { records ->
+            if (active) {
+                allRecords = records
+                render()
+            }
+        }
+        downloads.requestNotifications(activity)
+    }
+
+    override fun closed() { subscription?.close(); subscription = null }
+
+    override fun searchChanged() = render(scrollToTop = true)
+
+    override fun topActions() = listOf(action(R.string.library_download_filter) { chooseCategory() })
+
+    fun readerChanged() { if (active) render() }
+
+    private fun chooseCategory() = showActions(DownloadCategory.entries.map { option ->
+        LibraryAction(ui.getString(option.label()), checked = category == option) {
+            category = option
+            render(scrollToTop = true)
+        }
+    }, ui.getString(R.string.library_download_filter))
+
+    private fun render(scrollToTop: Boolean = false) {
+        val categoryLabel = ui.getString(category.label())
+        filter.text = categoryLabel
+        filter.contentDescription = ui.getString(R.string.library_label_value, ui.getString(R.string.library_download_filter),
+            categoryLabel)
+        val search = query
+        val rows = allRecords.asSequence()
+            .filter { category == DownloadCategory.ALL || it.category == category }
+            .filter { it.name.contains(search, ignoreCase = true) || it.sourceHost.contains(search, ignoreCase = true) }
+            .map(::row).toList()
+        display(rows, if (search.isEmpty()) R.string.library_downloads_empty else R.string.library_no_matches, scrollToTop)
+    }
+
+    private fun row(record: DownloadRecord): LibraryRow.Item {
+        val host = record.sourceHost.ifBlank { ui.getString(R.string.library_unknown_source) }
+        val transferred = Formatter.formatShortFileSize(ui, record.bytesDownloaded)
+        val total = record.totalBytes?.takeIf { it > 0 }
+        val size = if (total == null || record.state == DownloadState.COMPLETE) transferred else {
+            ui.getString(R.string.library_download_size, transferred, Formatter.formatShortFileSize(ui, total))
+        }
+        val date = ui.getString(R.string.library_label_value, ui.libraryDate(record.createdAtMillis),
+            ui.libraryTime(record.createdAtMillis))
+        val details = ui.getString(R.string.library_item_details, size, host) + "\n" + date
+        val complete = record.state == DownloadState.COMPLETE
+        val running = record.state == DownloadState.DOWNLOADING
+        val paused = record.state == DownloadState.PAUSED
+        val fraction = total?.let { (record.bytesDownloaded.toDouble() / it).coerceIn(0.0, 1.0) }
+        val state = ui.getString(if (running && record.restarted) R.string.browser_download_restarted else record.state.label())
+        val status = if (fraction != null && (running || paused)) {
+            ui.getString(R.string.library_item_details, state, percentage.format(fraction))
+        } else state
+        return LibraryRow.Item(
+            title = record.name,
+            details = details,
+            state = status,
+            open = if (complete) ({ open(record, DownloadFileAction.OPEN) }) else null,
+            actions = fileActions(record, complete, running, paused),
+            quickActions = when {
+                running -> if (record.canPause) listOf(pause(record), cancel(record)) else listOf(cancel(record))
+                paused -> listOf(resume(record), cancel(record))
+                record.state == DownloadState.FAILED && record.canRetry -> listOf(retry(record))
+                else -> emptyList()
+            },
+            showProgress = running || paused && fraction != null,
+            progress = fraction?.let { (it * 100).toInt() },
+        )
+    }
+
+    private fun fileActions(record: DownloadRecord, complete: Boolean, running: Boolean, paused: Boolean): List<LibraryAction> = buildList {
+        if (complete) {
+            add(action(R.string.library_open) { open(record, DownloadFileAction.OPEN) })
+            add(action(R.string.library_open_with) { open(record, DownloadFileAction.OPEN_WITH) })
+            add(action(R.string.share_page) { perform(record, DownloadFileAction.SHARE) })
+            add(action(R.string.library_show_in_folder) { perform(record, DownloadFileAction.SHOW_IN_FOLDER) })
+            if (record.isPdf && record.risk == null && reader() != null) {
+                add(action(R.string.library_add_to_reader) {
+                    reader()?.let { callback -> downloads.addToReader(record.id, callback) { if (!it) failed() } }
+                })
+            }
+            add(action(R.string.library_delete_file) { deleteFile(record) })
+        }
+        if (running && record.canPause) add(pause(record))
+        if (paused) add(resume(record))
+        if (running || paused) add(cancel(record))
+        if (record.state == DownloadState.FAILED) add(retry(record))
+        if (!running && !paused) add(action(R.string.library_remove_download) { this@DownloadsScreen.remove(record) })
+    }
+
+    private fun pause(record: DownloadRecord) = action(R.string.library_pause) { downloads.pause(record.id) }
+    private fun resume(record: DownloadRecord) = action(R.string.library_resume) { downloads.resume(record.id) }
+    private fun cancel(record: DownloadRecord) = action(android.R.string.cancel) { downloads.cancel(record.id) }
+    private fun retry(record: DownloadRecord) = action(
+        if (record.canRetry) R.string.library_retry else R.string.library_retry_unavailable,
+        record.canRetry,
+    ) { downloads.retry(activity, record.id, regeneratePdf, downloadContext, navigationRules) }
+
+    private fun open(record: DownloadRecord, action: DownloadFileAction) {
+        val risk = record.risk
+        if (risk == null) {
+            perform(record, action)
+            return
+        }
+        val type = ui.getString(when (risk) {
+            DownloadRisk.APK -> R.string.library_risk_apk
+            DownloadRisk.SCRIPT -> R.string.library_risk_script
+        })
+        val host = record.sourceHost.ifBlank { ui.getString(R.string.library_unknown_source) }
+        confirm(R.string.library_risky_file, record.name + "\n" +
+            ui.getString(R.string.library_item_details, type, host), R.string.library_open_anyway) {
+            perform(record, action, riskAccepted = true)
+        }
+    }
+
+    private fun deleteFile(record: DownloadRecord) {
+        confirm(R.string.library_delete_file,
+            ui.getString(R.string.library_delete_file_confirmation, record.name), R.string.library_delete_file) {
+            perform(record, DownloadFileAction.DELETE)
+        }
+    }
+
+    private fun perform(record: DownloadRecord, action: DownloadFileAction, riskAccepted: Boolean = false) {
+        downloads.perform(activity, record.id, action, riskAccepted) { success ->
+            if (!success) showNotice(R.string.library_file_unavailable)
+            else if (action == DownloadFileAction.DELETE) showNotice(R.string.library_file_deleted)
+        }
+    }
+
+    private fun remove(record: DownloadRecord) {
+        downloads.remove(record.id) { result ->
+            if (active) result.onSuccess { removed ->
+                if (removed.count > 0) showNotice(R.string.library_removed_download) {
+                    downloads.restore(removed) { if (it.isFailure) failed() }
+                }
+            }.onFailure { failed() }
+        }
+    }
+
+    private fun DownloadCategory.label(): Int = when (this) {
+        DownloadCategory.ALL -> R.string.library_download_all
+        DownloadCategory.DOCUMENTS -> R.string.library_download_documents
+        DownloadCategory.IMAGES -> R.string.library_download_images
+        DownloadCategory.VIDEO -> R.string.library_download_video
+        DownloadCategory.AUDIO -> R.string.library_download_audio
+        DownloadCategory.OTHER -> R.string.library_download_other
+    }
+
+    private fun DownloadState.label(): Int = when (this) {
+        DownloadState.DOWNLOADING -> R.string.library_downloading
+        DownloadState.PAUSED -> R.string.library_paused
+        DownloadState.FAILED -> R.string.library_failed
+        DownloadState.COMPLETE -> R.string.library_complete
+        DownloadState.CANCELLED -> R.string.library_cancelled
+    }
+}

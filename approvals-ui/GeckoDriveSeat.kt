@@ -146,6 +146,7 @@ class GeckoDriveSeat(
     private var closed = false
     private val hadKeepScreenOn = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
     private val hadSecureWindow = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+    private val activityLog = DriveActivityLog(audit)
 
     val view = DriveChrome(activity, theme, scheduler, { runner.pause(PauseReason.TAKE_OVER) }, {
         if (runner.giveBack()) {
@@ -162,7 +163,12 @@ class GeckoDriveSeat(
     }, { id, choice -> runner.decide(id, choice) }, browser::crop, browser::locate, { runner.pause(it) },
         browser::locateForDisplay, { browser.refreshApproval(runner, it) })
 
+    private val visibleAudit = DriveAudit { event ->
+        activityLog.record(event)
+    }
+
     init {
+        view.setDriveActivityLog(activityLog)
         val checked = if (paymentHandover == null) browser else paymentBrowser(browser) { payment }
         val stepPolicy = if (paymentHandover == null) policy else DrivePolicy { context ->
             val decision = policy.evaluate(context)
@@ -173,7 +179,7 @@ class GeckoDriveSeat(
             } else decision
         }
         val stepAudit = DriveAudit { event ->
-            audit.record(if (payment?.prompt != null && event.outcome != StepOutcome.APPLIED) {
+            visibleAudit.record(if (payment?.prompt != null && event.outcome != StepOutcome.APPLIED) {
                 event.copy(outcome = StepOutcome.YOUR_TURN)
             } else event)
         }
@@ -341,7 +347,7 @@ class GeckoDriveSeat(
         val current = publication?.takeIf { it.snapshot === page?.snapshotProof && authorizedRead(job) }
         if (current == null) runCatching { job.lease?.cancel() }
         try {
-            audit.completeMapRead(job.binding.context, page, current, job.reply, payment?.publishedStatus)
+            visibleAudit.completeMapRead(job.binding.context, page, current, job.reply, payment?.publishedStatus)
         } catch (_: RuntimeException) {
             runner.stop()
         }

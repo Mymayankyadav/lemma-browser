@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.library
+
+import android.app.Activity
+import android.app.Dialog
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Typeface
+import android.os.Build
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.Window
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.ScrollView
+import android.widget.TextView
+import org.lemma.browser.shell.R
+import kotlin.math.roundToInt
+
+internal data class LibraryAction(
+    val label: CharSequence,
+    val enabled: Boolean = true,
+    val checked: Boolean? = null,
+    val run: () -> Unit,
+)
+
+internal abstract class LibraryScreen(
+    protected val activity: Activity,
+    private val pageTitle: Int,
+    private val searchHint: Int,
+) {
+    private val night = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+        Configuration.UI_MODE_NIGHT_YES
+    private val dialog = object : Dialog(activity, if (night) android.R.style.Theme_Material_NoActionBar
+        else android.R.style.Theme_Material_Light_NoActionBar) {
+        @Deprecated("Platform Dialog back dispatch")
+        override fun onBackPressed() = back()
+    }
+    protected val ui: Context = dialog.context
+    protected val controls = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL }
+    protected val body = FrameLayout(ui)
+    private val pageHeading = TextView(ui).apply {
+        setText(pageTitle)
+        textSize = 20f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        setPaddingRelative(0, ui.dp(4), 0, ui.dp(4))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
+    }
+    private val search = EditText(ui).apply {
+        setHint(searchHint)
+        setSingleLine()
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_FILTER
+        imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        minimumHeight = ui.dp(48)
+        visibility = View.GONE
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = searchChanged()
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        setOnEditorActionListener { _, action, _ ->
+            if (action != EditorInfo.IME_ACTION_SEARCH) return@setOnEditorActionListener false
+            hideKeyboard()
+            true
+        }
+    }
+    private val searchButton = ui.libraryIcon(R.drawable.library_search, ui.getString(searchHint), ::toggleSearch)
+    private val noticeText = ui.libraryText(14f).apply {
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    private val undoActions = LibraryUndo()
+    private val undoButton: Button = ui.libraryButton(ui.getString(R.string.library_undo)) {
+        notices.removeCallbacks(expireUndo)
+        notices.visibility = View.GONE
+        undoActions.restore()
+    }
+    private val notices: LinearLayout = LinearLayout(ui).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        setPaddingRelative(ui.dp(16), ui.dp(4), ui.dp(8), ui.dp(4))
+        addView(noticeText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        addView(undoButton)
+        visibility = View.GONE
+    }
+    private val root = LinearLayout(ui).apply {
+        id = R.id.library_root
+        orientation = LinearLayout.VERTICAL
+        isFocusableInTouchMode = true
+        val bar = LinearLayout(ui).apply {
+            id = R.id.library_bar
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = ui.dp(56)
+            addView(ui.libraryIcon(R.drawable.library_back, ui.getString(R.string.library_back), ::back))
+            addView(pageHeading, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(searchButton)
+            addView(ui.libraryIcon(R.drawable.library_more, ui.getString(R.string.library_more_options)) {
+                showActions(topActions())
+            })
+        }
+        addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        addView(ui.libraryDivider())
+        addView(search, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            marginStart = ui.dp(16)
+            marginEnd = ui.dp(16)
+        })
+        addView(controls, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        addView(body, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        addView(notices, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+    private var child: Dialog? = null
+    private val expireUndo = Runnable { clearUndo() }
+    protected var active = false
+        private set
+    protected val query: String get() = search.text.toString().trim()
+
+    fun show() {
+        if (activity.isFinishing || activity.isDestroyed) return
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setContentView(root)
+        dialog.setOnDismissListener { closeChildren() }
+        dialog.window?.let { window ->
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                @Suppress("DEPRECATION")
+                window.setDecorFitsSystemWindows(false)
+                if (!night) window.insetsController?.setSystemBarsAppearance(LIGHT_BARS, LIGHT_BARS)
+                root.setOnApplyWindowInsetsListener { view, insets ->
+                    val limits = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or
+                        WindowInsets.Type.ime())
+                    view.setPadding(limits.left, limits.top, limits.right, limits.bottom)
+                    WindowInsets.CONSUMED
+                }
+            }
+        }
+        dialog.show()
+        dialog.window?.setLayout(MATCH_PARENT, MATCH_PARENT)
+        root.requestFocus()
+        active = true
+        root.viewTreeObserver.addOnWindowFocusChangeListener { focused -> if (focused && active) resumed() }
+        shown()
+    }
+
+    fun dismiss() {
+        closeChildren()
+        dialog.dismiss()
+    }
+
+    private fun closeChildren() {
+        if (!active) return
+        active = false
+        clearUndo()
+        child?.dismiss()
+        child = null
+        closed()
+    }
+
+    protected open fun shown() {}
+    protected open fun resumed() {}
+    protected open fun closed() {}
+    protected open fun searchChanged() {}
+    protected open fun goUp(): Boolean = false
+    protected abstract fun topActions(): List<LibraryAction>
+
+    private fun back() {
+        if (!active) return
+        if (search.visibility == View.VISIBLE) toggleSearch()
+        else if (!goUp()) dismiss()
+    }
+
+    private fun toggleSearch() {
+        if (search.visibility == View.VISIBLE) {
+            hideKeyboard()
+            root.requestFocus()
+            search.visibility = View.GONE
+            search.text.clear()
+            searchButton.contentDescription = ui.getString(searchHint)
+        } else {
+            search.visibility = View.VISIBLE
+            searchButton.contentDescription = ui.getString(R.string.library_close_search)
+            search.requestFocus()
+            search.post {
+                if (active && search.hasFocus()) {
+                    ui.getSystemService(InputMethodManager::class.java)?.showSoftInput(search, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
+        }
+    }
+
+    private fun hideKeyboard() {
+        ui.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(search.windowToken, 0)
+    }
+
+    protected fun setSelectedCount(count: Int?) {
+        pageHeading.text = if (count == null) ui.getString(pageTitle) else ui.getString(R.string.library_selected, count)
+    }
+
+    protected fun showNotice(label: Int, undoAction: (() -> Unit)? = null) = showNotice(ui.getString(label), undoAction)
+
+    protected fun showNotice(message: CharSequence, undoAction: (() -> Unit)? = null) {
+        if (!active) return
+        val preservingUndo = undoAction == null && undoActions.pending
+        undoActions.add(undoAction)
+        noticeText.text = if (preservingUndo) "${noticeText.text}\n$message" else message
+        undoButton.visibility = if (undoActions.pending) View.VISIBLE else View.GONE
+        notices.visibility = View.VISIBLE
+        if (undoAction != null) {
+            notices.removeCallbacks(expireUndo)
+            val timeout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ui.getSystemService(AccessibilityManager::class.java)?.getRecommendedTimeoutMillis(
+                    UNDO_MILLIS, AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS,
+                ) ?: UNDO_MILLIS
+            } else UNDO_MILLIS
+            notices.postDelayed(expireUndo, timeout.toLong())
+        }
+    }
+
+    private fun clearUndo() {
+        notices.removeCallbacks(expireUndo)
+        undoActions.expire()
+        notices.visibility = View.GONE
+    }
+
+    protected fun failed() = showNotice(R.string.library_error)
+
+    protected fun action(label: Int, enabled: Boolean = true, run: () -> Unit): LibraryAction =
+        LibraryAction(ui.getString(label), enabled, run = run)
+
+    protected fun showActions(actions: List<LibraryAction>, title: CharSequence? = null) =
+        showSheet(title) { sheet ->
+            actions.forEach { action ->
+                val choose = {
+                    sheet.dismiss()
+                    if (active && action.enabled) action.run()
+                }
+                val view = if (action.checked == null) ui.libraryButton(action.label, choose) else RadioButton(ui).apply {
+                    text = action.label
+                    minimumHeight = ui.dp(48)
+                    isChecked = action.checked
+                    setOnClickListener { choose() }
+                }
+                view.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                view.isEnabled = action.enabled
+                addView(view, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            }
+        }
+
+    protected fun showSheet(title: CharSequence? = null, content: LinearLayout.(Dialog) -> Unit) {
+        if (!active) return
+        child?.dismiss()
+        val sheet = Dialog(activity, if (night) android.R.style.Theme_Material_Dialog_NoActionBar
+            else android.R.style.Theme_Material_Light_Dialog_NoActionBar)
+        val contentView = LinearLayout(ui).apply {
+            orientation = LinearLayout.VERTICAL
+            setPaddingRelative(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
+            isFocusableInTouchMode = true
+            if (title != null) addView(ui.libraryText(18f, title).apply {
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPaddingRelative(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
+            })
+            content(sheet)
+        }
+        sheet.setContentView(ScrollView(ui).apply { addView(contentView) })
+        sheet.window?.apply {
+            setGravity(Gravity.BOTTOM)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+        }
+        sheet.setOnDismissListener { if (child === sheet) child = null }
+        child = sheet
+        sheet.show()
+        sheet.window?.setLayout(MATCH_PARENT, WRAP_CONTENT)
+        contentView.requestFocus()
+    }
+
+    protected fun confirm(title: Int, message: CharSequence, positive: Int, confirmed: () -> Unit) {
+        showSheet(ui.getString(title)) { sheet ->
+            addView(ui.libraryText(16f, message).apply {
+                setPaddingRelative(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(8))
+            })
+            addView(ui.libraryButton(ui.getString(positive)) { sheet.dismiss(); confirmed() })
+            addView(ui.libraryButton(ui.getString(android.R.string.cancel)) { sheet.dismiss() })
+        }
+    }
+
+    private companion object {
+        const val UNDO_MILLIS = 5_000
+        const val LIGHT_BARS = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+    }
+}
+
+internal fun Context.dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
+
+internal fun Context.libraryButton(label: CharSequence, clicked: () -> Unit) =
+    Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+        text = label
+        isAllCaps = false
+        minimumHeight = dp(48)
+        minimumWidth = dp(48)
+        setOnClickListener { clicked() }
+    }
+
+internal fun Context.libraryIcon(icon: Int, label: CharSequence, clicked: () -> Unit) = ImageButton(this).apply {
+    layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+    setImageResource(icon)
+    setBackgroundResource(libraryAttribute(android.R.attr.selectableItemBackgroundBorderless).resourceId)
+    contentDescription = label
+    setOnClickListener { clicked() }
+}
+
+internal fun Context.libraryText(size: Float, value: CharSequence = "", secondary: Boolean = false) = TextView(this).apply {
+    setTextAppearance(if (secondary) android.R.style.TextAppearance_Material_Body1
+        else android.R.style.TextAppearance_Material_Body2)
+    textSize = size
+    text = value
+    if (secondary) {
+        val color = libraryAttribute(android.R.attr.textColorSecondary)
+        if (color.resourceId != 0) setTextColor(getColorStateList(color.resourceId)) else setTextColor(color.data)
+    } else typeface = Typeface.DEFAULT
+}
+
+internal fun Context.libraryDivider() = View(this).apply {
+    layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(1))
+    val color = libraryAttribute(android.R.attr.colorControlNormal)
+    val rgb = if (color.resourceId == 0) color.data else getColorStateList(color.resourceId).defaultColor
+    setBackgroundColor(rgb and 0x00ffffff or 0x22000000)
+    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+}
+
+internal fun Context.libraryAttribute(attribute: Int): TypedValue = TypedValue().also {
+    theme.resolveAttribute(attribute, it, true)
+}

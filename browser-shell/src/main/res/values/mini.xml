@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 <resources>
+    <item type="id" name="mini_full_tab_media" />
     <string name="mini_browser">Mini browser</string>
     <string name="mini_window_badge">Open in mini browser</string>
     <string name="mini_address_value">Edit web address, %1$s</string>

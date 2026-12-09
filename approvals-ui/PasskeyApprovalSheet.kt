@@ -8,6 +8,7 @@ import android.widget.TextView
 import org.lemma.browser.agent.approval.ApprovalDetails
 import org.lemma.browser.agent.approval.PasskeyChoice
 import org.lemma.browser.agent.approval.PasskeyPrompt
+import org.lemma.browser.core.R
 
 internal class PasskeySheet(
     val title: String,
@@ -16,15 +17,19 @@ internal class PasskeySheet(
     private val approve: Button,
     private val yourTurn: Button,
     private val block: Button,
-    private val approvalClock: TextView,
+    val approvalClock: TextView,
     private val codeClock: TextView?,
     private val status: TextView,
+    private val updateApprovalClock: ((ApprovalCountdown) -> Unit)? = null,
 ) {
     fun tick() {
         approve.isEnabled = prompt.canChoose(PasskeyChoice.APPROVE)
         yourTurn.isEnabled = prompt.canChoose(PasskeyChoice.YOUR_TURN)
         block.isEnabled = prompt.canChoose(PasskeyChoice.BLOCK)
-        approvalClock.countdown("Approval time left", prompt.approvalTimeLeftMs())
+        val remaining = prompt.approvalTimeLeftMs()
+        val update = updateApprovalClock
+        if (update == null) approvalClock.countdown("Approval time left", remaining)
+        else update(ApprovalCountdown(remaining))
         if (codeClock != null) codeClock.countdown("Code expires in", checkNotNull(prompt.codeTimeLeftMs()))
         val message = if (prompt.signing) "Waiting for passkey confirmation" else ""
         if (status.text.toString() != message) status.text = message
@@ -32,12 +37,11 @@ internal class PasskeySheet(
     }
 
     private fun TextView.countdown(label: String, remaining: Long) {
-        val seconds = ((remaining + 999L) / 1_000L).coerceAtLeast(0)
-        val time = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
-        val caption = if (codeClock === this && seconds == 0L) "Code expired" else "$label $time"
+        val countdown = ApprovalCountdown(remaining)
+        val caption = if (codeClock === this && countdown.expired) "Code expired" else "$label ${countdown.display}"
         if (text.toString() == caption) return
         text = caption
-        contentDescription = if (caption == "Code expired") caption else "$label, ${seconds / 60} minutes ${seconds % 60} seconds"
+        contentDescription = if (caption == "Code expired") caption else countdown.announcement(label)
     }
 }
 
@@ -50,8 +54,12 @@ internal fun DriveChrome.createPasskeySheet(
     val details = prompt.summary.details
     val site = prompt.summary.origin.value.removePrefix("https://")
     val fill = details is ApprovalDetails.Code || details is ApprovalDetails.Password
+    val restyled = usesV8Surfaces
     val title = when (details) {
-        is ApprovalDetails.Order -> "Place order for ${details.total} on $site?"
+        is ApprovalDetails.Order -> if (restyled) {
+            val items = details.items.singleOrNull() ?: "${details.items.size} items"
+            "Place order · ${details.total} · $items · $site"
+        } else "Place order for ${details.total} on $site?"
         is ApprovalDetails.Send -> "Send this message on $site?"
         is ApprovalDetails.AccountCreate -> "Create an account on $site?"
         is ApprovalDetails.AccountChange -> "Change an account setting on $site?"
@@ -59,10 +67,13 @@ internal fun DriveChrome.createPasskeySheet(
         is ApprovalDetails.Code -> "Code needed for $site"
         ApprovalDetails.Password -> "Sign in to $site"
     }
-    val content = stack().apply { setPadding(dp(16), 0, dp(16), dp(20)) }
-    content.addView(heading(title).apply { setPadding(0, dp(10), 0, dp(10)) })
+    val content = if (restyled) sheetBody() else stack().apply { setPadding(dp(16), 0, dp(16), dp(20)) }
+    if (restyled) {
+        content.addView(chip("Waiting for approval", palette.statusWarning, palette.statusWarningSubtle))
+        content.addView(sheetHeadline(title))
+    } else content.addView(heading(title).apply { setPadding(0, dp(10), 0, dp(10)) })
 
-    val fields = stack().apply {
+    val fields = if (restyled) detailsTable().apply { id = R.id.b40_approval_details } else stack().apply {
         background = round(palette.surfaceRaised, LemmaTokens.Shape.radius3, palette.borderSubtle)
         setPadding(dp(12), dp(4), dp(12), dp(4))
     }
@@ -71,6 +82,7 @@ internal fun DriveChrome.createPasskeySheet(
             setPadding(dp(0), dp(7), dp(0), dp(7))
         }
     } else null
+    if (restyled) fieldRow(fields, "Site", site)
     prompt.summary.requestOrigin?.takeIf { it != prompt.summary.origin }?.let {
         fieldRow(fields, "Request destination", it.value)
     }
@@ -113,27 +125,40 @@ internal fun DriveChrome.createPasskeySheet(
     }
     content.addView(reason, LinearLayout.LayoutParams(DriveChrome.MATCH, DriveChrome.WRAP).apply { topMargin = dp(12) })
 
-    val approveLabel = if (fill) "Fill with passkey" else "Approve with passkey"
+    val approveLabel = when {
+        fill -> "Fill with passkey"
+        restyled -> "Approve with fingerprint"
+        else -> "Approve with passkey"
+    }
     val yourTurnLabel = if (fill) "I'll type it" else "I'll do it myself"
     val blockLabel = if (fill) "Not my request" else "Don't"
     val approve = button(approveLabel, "$approveLabel. $title", primary = true) {
         choose(PasskeyChoice.APPROVE)
+    }.apply {
+        if (restyled) id = R.id.b40_approve_action
     }
     val yourTurn = button(yourTurnLabel, "$yourTurnLabel, your turn") { choose(PasskeyChoice.YOUR_TURN) }
     val block = button(blockLabel, "$blockLabel, block this step", danger = true) { choose(PasskeyChoice.BLOCK) }
+    if (restyled) {
+        content.addView(sheetNotice("Approve only this step"),
+            LinearLayout.LayoutParams(DriveChrome.MATCH, DriveChrome.WRAP).apply { topMargin = dp(12) })
+    }
     content.addView(approve, LinearLayout.LayoutParams(DriveChrome.MATCH, DriveChrome.WRAP).apply { topMargin = dp(12) })
     content.addView(horizontal().apply {
         addView(yourTurn, LinearLayout.LayoutParams(0, DriveChrome.WRAP, 1f))
         addView(block, LinearLayout.LayoutParams(0, DriveChrome.WRAP, 1f).apply { marginStart = dp(8) })
     }, LinearLayout.LayoutParams(DriveChrome.MATCH, DriveChrome.WRAP).apply { topMargin = dp(8) })
-    val clock = label("", LemmaTokens.Type.caption, palette.textSecondary, mono = true).apply {
+    val clock = if (restyled) countdownLabel() else label("", LemmaTokens.Type.caption, palette.textSecondary, mono = true).apply {
         setPadding(0, dp(9), 0, 0)
     }
-    content.addView(clock)
+    if (!restyled) content.addView(clock)
     val status = label("", LemmaTokens.Type.caption, palette.textSecondary).apply {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         visibility = View.GONE
     }
     content.addView(status)
-    return PasskeySheet(title, content, prompt, approve, yourTurn, block, clock, codeClock, status)
+    val updateClock: ((ApprovalCountdown) -> Unit)? = if (restyled) {
+        { countdown -> setApprovalCountdown(clock, countdown) }
+    } else null
+    return PasskeySheet(title, content, prompt, approve, yourTurn, block, clock, codeClock, status, updateClock)
 }
