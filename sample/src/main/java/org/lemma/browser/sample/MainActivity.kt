@@ -45,7 +45,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val privateAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         val privateEntry: (() -> Unit)? = if (privateAvailable) {
-            { PrivateTabsActivity.open(this, CATALOGUE) }
+            { PrivateTabsActivity.openSwitcher(this, CATALOGUE) }
         } else null
         val fixtureAvailable = privateAvailable && applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         val b6Fixture = if (fixtureAvailable) listOf(Button(this).apply {

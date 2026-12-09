@@ -176,6 +176,8 @@ object B34CompanionFixture {
             B34GeckoFixture.run(activity.companion, test, original)
             navigate(activity, test, "http://127.0.0.1:8765/b34-companion.html#shift-fixture")
             B34GeckoFixture.moved(activity.companion, test, original)
+            navigate(activity, test, "http://127.0.0.1:8765/b34-companion.html#nested-scroll")
+            B34GeckoFixture.refusesNestedScroll(activity.companion, test)
             onUi(test) { activity.companion.hide() }
         } finally {
             original.recycle()

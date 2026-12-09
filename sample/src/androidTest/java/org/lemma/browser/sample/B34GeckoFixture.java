@@ -115,6 +115,23 @@ final class B34GeckoFixture {
 
     }
 
+    static void refusesNestedScroll(CompanionBrowser view, Instrumentation test) throws Exception {
+        Session page = session(view, test);
+        awaitMap(test, page);
+        var attempts = new AtomicInteger();
+        var capture = onUi(test, () -> page.bridge().prepare(page.tab(), new CaptureRequest.Page(false, true), page.view(), gecko -> {
+            attempts.incrementAndGet();
+            return gecko.capturePixels();
+        }));
+        try {
+            capture.get(12, TimeUnit.SECONDS);
+            throw new AssertionError("A frame in an independently scrolling layout was accepted");
+        } catch (ExecutionException refused) {
+            assertEquals("refused:unavailable", refused.getCause().getMessage());
+            assertEquals("The unproved layout must be refused before reading pixels", 0, attempts.get());
+        }
+    }
+
     private static Session session(CompanionBrowser root, Instrumentation test) throws Exception {
         Field tab = CompanionBrowser.class.getDeclaredField("tab");
         Field view = CompanionBrowser.class.getDeclaredField("gecko");
