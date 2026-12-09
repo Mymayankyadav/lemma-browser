@@ -20,6 +20,7 @@ object ProvenanceCheck {
         imageUrlsArePublicAndEncoded()
         finishesSourcesAndQuotes()
         followsIndependentPublisherWhenAdmitted()
+        ProvenancePublisherRuleCheck.run()
         requiresANewOwnerTap()
         localImageStaysLocalWithoutAnUploadGuard()
         cancellationRetiresReadsAndConsent()

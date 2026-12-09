@@ -14,8 +14,12 @@ import org.lemma.browser.guard.AuditDestination
 import org.lemma.browser.guard.GuardedDocuments
 
 /** Production runs expose the owner consent state rather than the underlying upload action. */
-class GuardedProvenance(context: Context, audit: AuditDestination) {
-    private val reader = ProvenanceDocumentReader(GuardedDocuments(context, audit))
+class GuardedProvenance(
+    context: Context,
+    audit: AuditDestination,
+    publisherPolicy: ProvenancePublisherPolicy? = null,
+) {
+    private val reader = ProvenanceDocumentReader(GuardedDocuments(context, audit), publisherPolicy)
 
     fun run(input: ProvenanceInput): ProvenanceRun = ProvenanceRun(input, reader)
 }
@@ -23,7 +27,12 @@ class GuardedProvenance(context: Context, audit: AuditDestination) {
 /** The browser's isolated document reader applies the exact, GET-only NetworkGuard lease. */
 private class ProvenanceDocumentReader(
     private val documents: GuardedDocuments,
+    publisherPolicy: ProvenancePublisherPolicy?,
 ) : ProvenanceDocuments {
+    // The current document guard still limits automatic publisher reads to fixed reference hosts.
+    private val publishers = ProvenancePublisherGate(publisherPolicy, supportedDestination = { address ->
+        ProvenanceEvidence.preferred(address) && !ProvenancePageReview.quarantined(address, emptyList())
+    }, publicDns = { host -> CompletableFuture.supplyAsync({ hasPublicPublisherDns(host) }, io) })
 
     override fun search(engine: ImageSearchEngine, address: URI): CompletableFuture<List<ImageMatch>> {
         if (!engine.owns(address)) return unavailable()
@@ -43,16 +52,10 @@ private class ProvenanceDocumentReader(
         }
     }
 
-    // The current guard accepts exact GET documents. Actual public-peer binding for arbitrary origins
-    // belongs to the guard rather than a preflight in the image run.
-    override fun allowsPublisher(address: URI): Boolean =
-        ProvenanceAddresses.publisher(address.toASCIIString()) == address && ProvenanceEvidence.preferred(address) &&
-            !ProvenancePageReview.quarantined(address, emptyList())
+    override fun allowsPublisher(address: URI): Boolean = publishers.allows(address)
 
-    override fun readPublisher(address: URI, imageCandidates: Set<URI>): CompletableFuture<PublisherEvidence?> {
-        if (!allowsPublisher(address)) return CompletableFuture.completedFuture(null)
-        return CompletableFuture.supplyAsync({ hasPublicPublisherDns(address.host) }, io).bind { public ->
-            if (!public) return@bind CompletableFuture.completedFuture(null)
+    override fun readPublisher(address: URI, imageCandidates: Set<URI>): CompletableFuture<PublisherEvidence?> =
+        publishers.read(address) {
             val config = JSONObject().put("imageProvenance", "publisher")
                 .put("images", JSONArray(imageCandidates.map(URI::toASCIIString))).put("timeoutMs", 6_000)
             read(address, config).map { evidence ->
@@ -75,7 +78,6 @@ private class ProvenanceDocumentReader(
                     namedPeople = (0 until minOf(people.length(), 4)).mapNotNull { people.opt(it) as? String })
             }
         }
-    }
 
     private fun read(address: URI, config: JSONObject): CompletableFuture<JSONObject> =
         documents.read(PROFILE, address.toASCIIString(), config).map { it.getJSONObject("provenance") }
@@ -104,24 +106,3 @@ private fun <T, R> CompletableFuture<T>.map(transform: (T) -> R): CompletableFut
     thenApply(transform).also { mapped ->
         mapped.whenComplete { _, _ -> if (mapped.isCancelled) cancel(false) }
     }
-
-private fun <T, R> CompletableFuture<T>.bind(next: (T) -> CompletableFuture<R>): CompletableFuture<R> {
-    val upstream = this
-    val result = CompletableFuture<R>()
-    result.whenComplete { _, _ -> if (result.isCancelled) upstream.cancel(false) }
-    upstream.whenComplete { value, failed ->
-        if (!result.isDone) {
-            if (failed != null) result.completeExceptionally(failed)
-            else try {
-                val downstream = next(value)
-                result.whenComplete { _, _ -> if (result.isCancelled) downstream.cancel(false) }
-                downstream.whenComplete { reply, failure ->
-                    if (failure == null) result.complete(reply) else result.completeExceptionally(failure)
-                }
-            } catch (failure: RuntimeException) {
-                result.completeExceptionally(failure)
-            }
-        }
-    }
-    return result
-}

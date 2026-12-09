@@ -11,6 +11,7 @@ import org.lemma.browser.core.BrowserProvenanceImages
 import org.lemma.browser.guard.AuditDestination
 import org.lemma.browser.lookups.GuardedProvenance
 import org.lemma.browser.lookups.ProvenanceInput
+import org.lemma.browser.lookups.ProvenancePublisherPolicy
 import org.lemma.browser.lookups.ProvenanceResult
 import org.lemma.browser.lookups.ProvenanceRun
 import org.lemma.browser.lookups.ProvenanceStart
@@ -189,8 +190,9 @@ class BrowserProvenance(
 
         fun install(
             activity: Activity, browser: ManualTabView, audit: AuditDestination, actions: ProvenanceActions,
+            publisherPolicy: ProvenancePublisherPolicy? = null,
         ): BrowserProvenance {
-            val documents = GuardedProvenance(activity, audit)
+            val documents = GuardedProvenance(activity, audit, publisherPolicy)
             return BrowserProvenance(activity, browser, documents::run, actions)
         }
     }
