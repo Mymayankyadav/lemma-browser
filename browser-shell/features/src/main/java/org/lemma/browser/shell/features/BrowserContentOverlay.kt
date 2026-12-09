@@ -7,6 +7,7 @@ import android.os.Build
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
@@ -79,21 +80,43 @@ internal class BrowserContentOverlay(
         (parent as? FrameLayout)?.removeView(this)
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
-            if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) onBack()
-            return true
-        }
-        return super.dispatchKeyEvent(event)
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        handleBackKey(event) || super.dispatchKeyEvent(event)
+
+    private fun handleBackKey(event: KeyEvent): Boolean {
+        if (!isShowing || event.keyCode != KeyEvent.KEYCODE_BACK) return false
+        if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) onBack()
+        return true
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (Build.VERSION.SDK_INT >= 33) {
-            val dispatcher = findOnBackInvokedDispatcher()
-            val callback = OnBackInvokedCallback { onBack() }
-            dispatcher?.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
-            releaseBack = { dispatcher?.unregisterOnBackInvokedCallback(callback) }
+        val restoreWindowCallback = interceptWindowBack()
+        releaseBack = restoreWindowCallback
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val dispatcher = findOnBackInvokedDispatcher() ?: return
+            val back = OnBackInvokedCallback { onBack() }
+            dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
+            releaseBack = {
+                dispatcher.unregisterOnBackInvokedCallback(back)
+                restoreWindowCallback?.invoke()
+            }
+        }
+    }
+
+    private fun interceptWindowBack(): (() -> Unit)? {
+        val window = (context as? Activity)?.window ?: return null
+        val previous = window.callback ?: return null
+        // Legacy Back keys reach the shell ancestor before the focused content page.
+        var intercept: ((KeyEvent) -> Boolean)? = { hasFocus() && handleBackKey(it) }
+        val callback = object : Window.Callback by previous {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+                intercept?.invoke(event) == true || previous.dispatchKeyEvent(event)
+        }
+        window.callback = callback
+        return {
+            intercept = null
+            if (window.callback === callback) window.callback = previous
         }
     }
 

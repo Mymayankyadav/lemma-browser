@@ -129,7 +129,7 @@ object B40MediaSurfaceFixture {
                 page.parent === viewport && page.layoutParams === previousLayout
     }
 
-    class MemoriesPipCheck(private val activity: Activity) {
+    class MemoriesPageCheck(private val activity: Activity) {
         private val page = checkNotNull(renderedBrowserPage(activity))
         private val session = checkNotNull(page.session)
         private val viewport = page.parent as FrameLayout
@@ -149,7 +149,11 @@ object B40MediaSurfaceFixture {
 
         fun verifyPinnedPage() {
             check(activity.isInPictureInPictureMode)
-            check(overlay.parent == null && !overlay.isShowing) { "PiP preserved the Memories pane" }
+            verifyMemoriesDismissed()
+        }
+
+        fun verifyMemoriesDismissed() {
+            check(overlay.parent == null && !overlay.isShowing) { "The Memories pane remained attached" }
             check(page.parent === viewport && page.session === session)
             check(page.importantForAccessibility == previousAccessibility)
         }

@@ -10,6 +10,8 @@ import android.test.InstrumentationTestCase
 import android.view.KeyEvent
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.widget.FrameLayout
 import org.lemma.browser.core.B40SurfaceScreenshotFixture
 import org.lemma.browser.shell.ManualTabView
@@ -77,6 +79,41 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
         }
     }
 
+    fun testMemoryBackLeavesTheWebTabAtItsCurrentPage() = withBrowserFixture { activity ->
+        val nextAddress = "http://127.0.0.1:8765/b9-links.html"
+        val tabs = onMain {
+            val browser = activity.findViewById<FrameLayout>(android.R.id.content).getChildAt(0) as ManualTabView
+            browser.openOmnibox()
+            activity.findViewById<EditText>(BrowserR.id.browser_address).apply {
+                setText(nextAddress)
+                onEditorAction(EditorInfo.IME_ACTION_GO)
+            }
+            browser
+        }
+        await("The fixture tab did not load a second page and create a back entry") {
+            onMain {
+                tabs.selectedPersonalTab()?.address == nextAddress &&
+                    activity.title.toString() == "Fixture downloads and app links" &&
+                    activity.findViewById<View>(BrowserR.id.browser_back).isLongClickable
+            }
+        }
+        val fixture = onMain { B40MediaSurfaceFixture.MemoriesPageCheck(activity) }
+        val previousCallback = onMain { activity.window.callback }
+        clickBrowserControl(activity.getString(BrowserR.string.page_menu))
+        clickBrowserControl(activity.getString(BrowserR.string.memory_browsing))
+        onMain {
+            fixture.captureMemories()
+            // Dispatch through the real window to exercise the legacy Android key route on API 35.
+            val callback = activity.window.callback
+            check(callback.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)))
+            check(callback.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK)))
+            fixture.verifyMemoriesDismissed()
+            check(activity.window.callback === previousCallback)
+            check(tabs.selectedPersonalTab()?.address == nextAddress)
+            check(activity.findViewById<View>(BrowserR.id.browser_back).isLongClickable)
+        }
+    }
+
     fun testFullscreenRotationWithThePersonalBrowser() = withBrowserFixture { activity ->
         val fullscreen = onMain { B40MediaSurfaceFixture.FullscreenCheck(activity) }
         clickBrowserControl("Open fixture full screen")
@@ -92,7 +129,7 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
     fun testPictureInPictureDismissesMemoriesBeforePinningThePage() = withBrowserFixture { activity ->
         clickBrowserControl("Play fixture audio")
         await("The fixture audio did not start") { onMain { activity.title.toString() == "Fixture audio playing" } }
-        val fixture = onMain { B40MediaSurfaceFixture.MemoriesPipCheck(activity) }
+        val fixture = onMain { B40MediaSurfaceFixture.MemoriesPageCheck(activity) }
         val menu = activity.getString(BrowserR.string.page_menu)
         clickBrowserControl(menu)
         clickBrowserControl(activity.getString(BrowserR.string.memory_browsing))
