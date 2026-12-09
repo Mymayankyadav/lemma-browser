@@ -15,9 +15,23 @@ import org.lemma.browser.shell.R
 import org.mozilla.geckoview.GeckoView
 
 internal fun renderedBrowserPage(activity: Activity): GeckoView? {
-    val address = activity.findViewById<View>(R.id.browser_address) ?: return null
-    val shell = generateSequence(address.parent) { it.parent }.filterIsInstance<ManualTabView>().firstOrNull() ?: return null
+    val shell = browserShell(activity) ?: return null
     return visibleGeckoViews(shell).singleOrNull { it.parent is FrameLayout }
+}
+
+internal fun browserContentViewport(activity: Activity): FrameLayout? {
+    val shell = browserShell(activity) ?: return null
+    // The slow-load indicator shares the viewport's wrapper for both native and Gecko pages.
+    val area = shell.findViewById<View>(R.id.browser_slow_load)?.parent as? FrameLayout ?: return null
+    return (0 until area.childCount).asSequence()
+        .map(area::getChildAt)
+        .filterIsInstance<FrameLayout>()
+        .singleOrNull { it.isAttachedToWindow && it.isShown }
+}
+
+private fun browserShell(activity: Activity): ManualTabView? {
+    val address = activity.findViewById<View>(R.id.browser_address) ?: return null
+    return generateSequence(address.parent) { it.parent }.filterIsInstance<ManualTabView>().firstOrNull()
 }
 
 private fun visibleGeckoViews(view: View): Sequence<GeckoView> {

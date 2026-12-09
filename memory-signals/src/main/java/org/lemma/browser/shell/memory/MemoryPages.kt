@@ -25,7 +25,7 @@ import org.lemma.browser.core.R as CoreR
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.features.BrowserContentOverlay
 import org.lemma.browser.shell.features.BrowserUndoSnackbar
-import org.lemma.browser.shell.features.renderedBrowserPage
+import org.lemma.browser.shell.features.browserContentViewport
 import kotlin.math.roundToInt
 
 internal class MemoryPages(
@@ -66,7 +66,7 @@ internal class MemoryPages(
         private var revision = 0
         private var busy = false
         fun show() {
-            val viewport = renderedBrowserPage(activity)?.parent as? FrameLayout
+            val viewport = browserContentViewport(activity)
             if (viewport == null) {
                 showError()
                 if (session === this) session = null

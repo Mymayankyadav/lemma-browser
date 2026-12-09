@@ -7,6 +7,8 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
+import android.view.KeyEvent
+import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import org.lemma.browser.core.B40SurfaceScreenshotFixture
@@ -42,6 +44,37 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
             result = runCatching { B40MediaSurfaceFixture.verifyContentPage(instrumentation.targetContext) }
         }
         checkNotNull(result).getOrThrow()
+    }
+
+    fun testMemoriesOpenFromTheNativeNewTab() = withBrowserFixture { activity ->
+        val menu = activity.getString(BrowserR.string.page_menu)
+        clickBrowserControl(menu)
+        clickBrowserControl(activity.getString(BrowserR.string.new_tab))
+        await("New tab did not open the omnibox") {
+            onMain { activity.findViewById<View>(BrowserR.id.omnibox_overlay)?.isShown == true }
+        }
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        await("Back did not reveal the native new tab") {
+            onMain {
+                activity.findViewById<View>(BrowserR.id.new_tab_layout)?.isShown == true &&
+                    !activity.findViewById<View>(BrowserR.id.omnibox_overlay).isShown
+            }
+        }
+        val home = onMain { activity.findViewById<View>(BrowserR.id.new_tab_layout) }
+        val previousAccessibility = onMain { home.importantForAccessibility }
+
+        clickBrowserControl(menu)
+        clickBrowserControl(activity.getString(BrowserR.string.memory_browsing))
+        await("Memories did not cover the new tab inside the browser viewport") {
+            onMain {
+                home.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS &&
+                    activity.findViewById<View>(BrowserR.id.browser_omnibox).isShown
+            }
+        }
+        clickBrowserControl(activity.getString(BrowserR.string.memory_close))
+        await("Closing Memories did not restore the new tab") {
+            onMain { home.isShown && home.importantForAccessibility == previousAccessibility }
+        }
     }
 
     fun testFullscreenRotationWithThePersonalBrowser() = withBrowserFixture { activity ->
