@@ -333,7 +333,10 @@ project(':browser-core').dependencies {
 }
 
 project(':browser-shell').plugins.withId('com.android.library') {
-    project(':browser-shell').android.sourceSets.debug.java.srcDir(file('src/shellDebug/kotlin'))
+    project(':browser-shell').android.sourceSets.debug {
+        java.srcDir(file('src/shellDebug/kotlin'))
+        manifest.srcFile(file('src/shellDebug/AndroidManifest.xml'))
+    }
 }
 
 def sampleProject = project(':sample')

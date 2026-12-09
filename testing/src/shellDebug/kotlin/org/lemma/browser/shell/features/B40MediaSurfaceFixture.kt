@@ -12,10 +12,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import org.lemma.browser.approvals.LemmaTokens
-import org.lemma.browser.shell.memory.MemoryInbox
-import org.lemma.browser.shell.memory.MemoryInboxState
-import org.lemma.browser.shell.memory.MemoryPages
-import org.lemma.browser.shell.memory.MemoryStateFile
+import org.lemma.browser.approvals.BrowserSurfaceOptions
 
 /** Exercises the exact native control surround installed by BrowserFullscreen. */
 object B40MediaSurfaceFixture {
@@ -95,26 +92,29 @@ object B40MediaSurfaceFixture {
         check(page.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_AUTO)
     }
 
-    fun enterPictureInPictureFromMemories(activity: Activity) {
-        val fullscreen = BrowserFullscreen(activity, privateMode = false)
-        check(fullscreen.supportsPictureInPicture)
-        val page = checkNotNull(renderedBrowserPage(activity))
-        val session = checkNotNull(page.session)
-        val viewport = page.parent as FrameLayout
-        val previousAccessibility = page.importantForAccessibility
-        val inbox = MemoryInbox(object : MemoryStateFile {
-            override fun read() = MemoryInboxState()
-            override fun write(state: MemoryInboxState) = Unit
-        })
-        val memories = MemoryPages(activity, inbox) { null }
-        memories.open(LemmaTokens.v8WarmPaper)
-        val overlay = viewport.getChildAt(viewport.childCount - 1) as BrowserContentOverlay
-        check(overlay.isShowing && page.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
+    class MemoriesPipCheck(private val activity: Activity) {
+        private val page = checkNotNull(renderedBrowserPage(activity))
+        private val session = checkNotNull(page.session)
+        private val viewport = page.parent as FrameLayout
+        private val previousAccessibility = page.importantForAccessibility
+        private lateinit var overlay: BrowserContentOverlay
 
-        fullscreen.enterPictureInPicture()
+        init {
+            check(BrowserSurfaceOptions.from(activity).enabled)
+        }
 
-        check(overlay.parent == null && !overlay.isShowing) { "PiP preserved the Memories pane" }
-        check(page.parent === viewport && page.session === session)
-        check(page.importantForAccessibility == previousAccessibility)
+        fun captureMemories() {
+            overlay = checkNotNull(viewport.getChildAt(viewport.childCount - 1) as? BrowserContentOverlay) {
+                "The Memories menu did not mount a B40 content page"
+            }
+            check(overlay.isShowing && page.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
+        }
+
+        fun verifyPinnedPage() {
+            check(activity.isInPictureInPictureMode)
+            check(overlay.parent == null && !overlay.isShowing) { "PiP preserved the Memories pane" }
+            check(page.parent === viewport && page.session === session)
+            check(page.importantForAccessibility == previousAccessibility)
+        }
     }
 }
