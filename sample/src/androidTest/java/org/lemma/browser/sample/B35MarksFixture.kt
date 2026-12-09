@@ -35,7 +35,8 @@ import org.lemma.browser.shell.companion.DrawingImage
 import org.lemma.browser.shell.companion.DrawingRedactionReason
 import org.lemma.browser.shell.marks.B35PageTools
 import org.lemma.browser.shell.marks.DrawingChip
-import org.lemma.browser.shell.marks.DrawingMask
+import org.lemma.browser.shell.companion.CompanionDrawingCapture
+import org.lemma.browser.shell.companion.CompanionTab
 import org.lemma.browser.shell.marks.RedactedDrawingFrame
 import org.lemma.browser.testing.b35.ViewStepContractCheck
 import org.mozilla.geckoview.GeckoSession
@@ -66,7 +67,7 @@ internal object B35MarksFixture {
         page.onUi {
             check(ask.performLongClick())
         }
-        page.await("the first redacted freeze") { captures == 1 && drawingView() != null && frameReady }
+        page.await("the first redacted freeze") { captures >= 1 && drawingView() != null && frameReady }
         page.onUi { check(activity.currentFocus === drawingView() && !gecko.hasFocus()) }
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_5)
         instrumentation.waitForIdleSync()
@@ -74,19 +75,28 @@ internal object B35MarksFixture {
             check(pageKeys == 0)
             tools.cancelDrawing()
             check(attachment == null)
+            // Drop the editable's focus before checking the individual field masks.
+            tap(viewport, 10f, 110f)
+        }
+        page.await("focus left the editable") { focused != "pin" }
+        page.onUi {
+            frameReady = false
             check(pen.performClick())
         }
-        page.await("the composer pen opens drawing") { captures == 2 && drawingView() != null && frameReady }
+        page.await("the composer pen opens drawing") { drawingView() != null && frameReady }
         page.onUi {
             tools.cancelDrawing()
+            frameReady = false
             check(shortcut.performClick())
         }
-        page.await("the toolbar shortcut opens drawing") { captures == 3 && drawingView() != null && frameReady }
+        page.await("the toolbar shortcut opens drawing") { drawingView() != null && frameReady }
         page.onUi {
             tools.cancelDrawing()
+            frameReady = false
             check(menu.perform(MenuIds.DrawToAsk, MenuContext(MenuTarget.PAGE, isPrivate = false)))
         }
-        page.await("the B30 menu opens drawing") { captures == 4 && drawingView() != null && frameReady }
+        page.await("the B30 menu opens drawing") { drawingView() != null && frameReady }
+        val beforeGesture = page.onUi { captures }
         page.onUi {
             val drawing = checkNotNull(drawingView())
             val window = checkNotNull(geometry).viewport
@@ -103,12 +113,17 @@ internal object B35MarksFixture {
         }
         SystemClock.sleep(350)
         page.onUi {
-            check(drawingView() != null && captures == 4)
+            check(drawingView() != null && captures == beforeGesture)
             withholdGeometry = false
         }
         page.await("the latest multi-finger gesture refreezes without losing the drawing") {
-            captures == 5 && frameReady && drawingView() != null
+            captures > beforeGesture && frameReady && drawingView() != null
         }
+        val baseline = page.onUi {
+            val pixels = CompletableFuture<Bitmap>()
+            gecko.capturePixels().accept(pixels::complete, pixels::completeExceptionally)
+            pixels
+        }.get(5, TimeUnit.SECONDS)
         page.onUi {
             val drawing = checkNotNull(drawingView())
             val submit = checkNotNull(findButton(drawing, "Ask"))
@@ -118,8 +133,13 @@ internal object B35MarksFixture {
             check(sentToComposer.markCount == 1)
             check(sentToComposer.elements.map { it.text } == listOf("Second row"))
             check(sentToComposer.cropped.width < sentToComposer.wholeScreen.width)
-            verifyOpaque(sentToComposer.cropped, sentToComposer.anchor(false).redactedPixels)
-            verifyOpaque(sentToComposer.wholeScreen, sentToComposer.anchor(true).redactedPixels)
+            val frame = checkNotNull(geometry)
+            try {
+                verifyOpaque(sentToComposer.cropped, sentToComposer.anchor(false).pageBounds, frame, baseline)
+                verifyOpaque(sentToComposer.wholeScreen, sentToComposer.anchor(true).pageBounds, frame, baseline)
+            } finally {
+                baseline.recycle()
+            }
             val chip = DrawingChip(activity, sentToComposer) {}
             val expand = checkNotNull(findButton(chip, "Drawing · 1 mark"))
             check(!chip.expanded)
@@ -194,6 +214,8 @@ internal object B35MarksFixture {
         val shortcut = Button(activity)
         val menu = MenuRegistry()
         lateinit var tools: B35PageTools
+        private lateinit var capture: CompanionDrawingCapture
+        private var address = "about:blank"
         var geometry: ViewPageGeometry? = null
         var hideForSheet = false
         var neverAsk = false
@@ -227,6 +249,7 @@ internal object B35MarksFixture {
             }
             session.progressDelegate = object : GeckoSession.ProgressDelegate {
                 override fun onPageStart(session: GeckoSession, url: String) {
+                    address = url
                     documentNumber++
                     geometry = null
                     tools.onNavigation()
@@ -235,6 +258,9 @@ internal object B35MarksFixture {
             session.open(DriveRuntimeFixture.runtime(activity))
             gecko.setSession(session)
             viewport.addView(gecko, FrameLayout.LayoutParams(-1, -1))
+            capture = checkNotNull(CompanionDrawingCapture.mount(gecko, {
+                CompanionTab("b35-fixture", "b35-fixture", address)
+            }))
             tools = B35PageTools(activity, viewport, gecko, chipRail, this)
             tools.bindDrawingEntries(menu, pen, ask, shortcut) {}
             session.setActive(true)
@@ -259,16 +285,7 @@ internal object B35MarksFixture {
         override fun captureForDrawing(): CompletableFuture<RedactedDrawingFrame?> {
             frameReady = false
             captures++
-            val start = checkNotNull(geometry)
-            val masks = reasons.map { (id, reason) ->
-                DrawingMask(start.elements.getValue("pm:$id").bounds, reason)
-            }
-            val ready = RedactedDrawingFrame.capture(gecko, ::pageState, masks) { raw ->
-                val password = start.elements.getValue("pm:password").bounds
-                val (x, y) = coordinate(start.viewport, password.right - 12, password.centerY)
-                val original = raw.getPixel(x.toInt(), y.toInt())
-                CompletableFuture.completedFuture(geometry == start && Color.red(original) > 200 && Color.green(original) < 90)
-            }
+            val ready = capture.capture(::pageState)
             ready.whenComplete { frame, _ ->
                 viewport.post { frameReady = frame != null }
             }
@@ -320,6 +337,7 @@ internal object B35MarksFixture {
 
         fun close() {
             tools.close()
+            capture.close()
             gecko.releaseSession()
             session.close()
         }
@@ -340,18 +358,33 @@ internal object B35MarksFixture {
         }
     }
 
-    private fun verifyOpaque(saved: DrawingImage, maskedPixels: List<PageBox>) {
+    private fun verifyOpaque(saved: DrawingImage, imageOnPage: PageBox, geometry: ViewPageGeometry, baseline: Bitmap) {
         check(saved.width <= 1600 && saved.height <= 1600 && saved.jpeg.size <= 1_048_576)
         val bitmap = checkNotNull(BitmapFactory.decodeByteArray(saved.jpeg, 0, saved.jpeg.size))
         try {
-            check(saved.redactions.size == 6)
             check(saved.redactions.map { it.reason }.toSet() == DrawingRedactionReason.entries.toSet())
-            check(maskedPixels.size == 7)
-            for (mask in maskedPixels) {
-                for (x in -3..3) for (y in -3..3) {
-                    val pixel = bitmap.getPixel(mask.centerX.toInt() + x, mask.centerY.toInt() + y)
-                    check(Color.red(pixel) < 16 && Color.green(pixel) < 16 && Color.blue(pixel) < 16) { mask }
+            val fields = geometry.elements.filterValues { it.secure }
+            check(fields.size == 7)
+            val output = PageBox(0.0, 0.0, bitmap.width.toDouble(), bitmap.height.toDouble())
+            val original = PageBox(0.0, 0.0, baseline.width.toDouble(), baseline.height.toDouble())
+            for ((id, field) in fields) {
+                val inside = field.bounds.inset(3.0)
+                check(imageOnPage.contains(inside)) { "$id is missing from the fixture crop" }
+                val region = imageOnPage.project(inside, output)
+                var highContrast = 0
+                for (y in region.top.toInt() + 1 until region.bottom.toInt() - 1) {
+                    for (x in region.left.toInt() + 1 until region.right.toInt() - 1) {
+                        val docX = imageOnPage.left + x * imageOnPage.width / output.width
+                        val docY = imageOnPage.top + y * imageOnPage.height / output.height
+                        val sourceX = ((docX - geometry.viewport.left) * original.width / geometry.viewport.width).toInt()
+                        val sourceY = ((docY - geometry.viewport.top) * original.height / geometry.viewport.height).toInt()
+                        val before = baseline.getPixel(sourceX, sourceY)
+                        if (Color.red(before) > Color.green(before) + 60 && Color.red(before) > Color.blue(before) + 60) highContrast++
+                        val pixel = bitmap.getPixel(x, y)
+                        check(Color.red(pixel) < 35 && Color.green(pixel) < 35 && Color.blue(pixel) < 35) { "$id painted through" }
+                    }
                 }
+                check(highContrast > 10) { "$id did not render its independent high-contrast template" }
             }
         } finally {
             bitmap.recycle()

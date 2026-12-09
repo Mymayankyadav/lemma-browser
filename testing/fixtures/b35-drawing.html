@@ -25,7 +25,7 @@
 <input id="pin" value="1579" aria-label="PIN">
 <input id="card" autocomplete="cc-number" value="4111111111111111" aria-label="Card">
 <input id="payment" autocomplete="transaction-amount" value="790" aria-label="Payment amount">
-<div id="suggestion">Synthetic card autofill</div>
+<div id="suggestion" role="listbox" aria-label="Card number suggestions">Synthetic card autofill</div>
 <input id="editor" value="Synthetic ordinary field" aria-label="Editor">
 <div id="scroll-anchor">Scroll target</div>
 <script>
@@ -46,6 +46,7 @@
   window.addEventListener('load', report);
   window.addEventListener('resize', report);
   window.addEventListener('focusin', report);
+  window.addEventListener('focusout', () => queueMicrotask(report));
   window.addEventListener('keydown', () => { pageKeys++; report(); });
   visualViewport.addEventListener('scroll', report);
   visualViewport.addEventListener('resize', report);

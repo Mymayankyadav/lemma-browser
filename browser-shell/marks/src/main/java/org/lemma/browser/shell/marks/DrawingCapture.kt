@@ -8,6 +8,10 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import org.lemma.browser.agent.CompanionMask
+import org.lemma.browser.agent.CompanionMaskReason
+import org.lemma.browser.agent.CompanionPixels
+import org.lemma.browser.agent.CompanionRect
 import org.lemma.browser.agent.watch.CaptureRect
 import org.lemma.browser.agent.watch.PageBox
 import org.lemma.browser.agent.watch.ViewPageGeometry
@@ -18,11 +22,9 @@ import org.lemma.browser.shell.companion.DrawingImage
 import org.lemma.browser.shell.companion.DrawingRedaction
 import org.lemma.browser.shell.companion.DrawingRedactionReason
 import org.mozilla.geckoview.GeckoView
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.CompletableFuture
 import kotlin.math.ceil
 import kotlin.math.floor
-import kotlin.math.roundToInt
 
 /** The classified rectangle supplied by the Companion capture path, in document CSS pixels. */
 data class DrawingMask(val region: PageBox, val reason: DrawingRedactionReason? = null)
@@ -58,36 +60,43 @@ class RedactedDrawingFrame private constructor(
         if (crop.isEmpty) return null
         val sourceBounds = PageBox(0.0, 0.0, source.width.toDouble(), source.height.toDouble())
         val pageCrop = sourceBounds.project(crop.box(), page.viewport)
-        var scale = minOf(1.0, 1600.0 / maxOf(crop.width(), crop.height()))
-        repeat(5) {
-            val width = (crop.width() * scale).roundToInt().coerceAtLeast(1)
-            val height = (crop.height() * scale).roundToInt().coerceAtLeast(1)
-            val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            try {
-                val canvas = Canvas(output)
-                canvas.drawColor(Color.WHITE)
-                canvas.drawBitmap(source, crop, Rect(0, 0, width, height), Paint(Paint.FILTER_BITMAP_FLAG))
-                val painted = paintMasks(canvas, pageCrop, PageBox(0.0, 0.0, width.toDouble(), height.toDouble()), masks)
-                val redactions = painted.mapNotNull { mask ->
-                    mask.reason?.let { DrawingRedaction(mask.rect, it) }
-                }
-                for (quality in listOf(88, 72, 55)) {
-                    val stream = ByteArrayOutputStream()
-                    if (output.compress(Bitmap.CompressFormat.JPEG, quality, stream) && stream.size() <= 1_048_576) {
-                        return DrawingImage(stream.toByteArray(), width, height, redactions, painted.map { it.rect }, pageCrop)
-                    }
-                }
-            } finally {
-                output.recycle()
-            }
-            scale *= 0.75
+        val proof = masks.map { mask -> CompanionMask(page.viewport.project(mask.region, sourceBounds).companion(),
+            CompanionMaskReason.entries.firstOrNull { it.wire == mask.reason?.wireName }) }
+        val jpeg = CompanionPixels.page(source, source.width.toFloat(), source.height.toFloat(), crop.box().companion(), proof)
+            ?: return null
+        val redactions = jpeg.redactions.mapNotNull { mask ->
+            val reason = DrawingRedactionReason.entries.firstOrNull { it.wireName == mask.reason?.wire } ?: return@mapNotNull null
+            val rect = mask.rect
+            DrawingRedaction(CaptureRect(rect.left.toInt(), rect.top.toInt(),
+                (rect.right - rect.left).toInt(), (rect.bottom - rect.top).toInt()), reason)
         }
-        return null
+        // Regions without a wire reason must still prevent marks over their pixels.
+        val bounds = PageBox(0.0, 0.0, jpeg.width.toDouble(), jpeg.height.toDouble())
+        val painted = masks.mapNotNull { mask ->
+            val region = pixelRect(pageCrop.project(mask.region, bounds).inset(-4.0), jpeg.width, jpeg.height)
+            if (region.isEmpty) null else CaptureRect(region.left, region.top, region.width(), region.height())
+        }
+        return DrawingImage(jpeg.bytes, jpeg.width, jpeg.height, redactions, (painted + redactions.map { it.rect }).distinct(), pageCrop)
     }
 
     override fun close() = pixels.recycle()
 
     companion object {
+        /** The B34 verifier already checked the compositor frame and painted unreadable regions. */
+        internal fun fromCompanion(bitmap: Bitmap, page: ViewPageGeometry, redactions: List<CompanionMask>): RedactedDrawingFrame? {
+            val image = PageBox(0.0, 0.0, bitmap.width.toDouble(), bitmap.height.toDouble())
+            val classified = redactions.map { mask ->
+                val rect = mask.rect
+                val box = PageBox(rect.left.toDouble(), rect.top.toDouble(), rect.right.toDouble(), rect.bottom.toDouble())
+                if (!image.contains(box)) return null
+                DrawingMask(image.project(box, page.viewport),
+                    DrawingRedactionReason.entries.firstOrNull { it.wireName == mask.reason?.wire })
+            }
+            val unmapped = (page.secureRegions + page.elements.values.filter { it.secure }.map { it.bounds } + page.protectedRegions)
+                .filter { region -> classified.none { it.region.contains(region) } }.map { DrawingMask(it) }
+            return redact(bitmap, page, classified + unmapped)
+        }
+
         /**
          * Capture from the owner's mounted Gecko surface. Companion supplies its preflight mask and
          * a verifier for the compositor frame before any pixels can reach the drawing overlay.
@@ -167,16 +176,12 @@ class RedactedDrawingFrame private constructor(
     }
 }
 
-private data class PaintedMask(val rect: CaptureRect, val reason: DrawingRedactionReason?)
-
-private fun paintMasks(canvas: Canvas, source: PageBox, output: PageBox, masks: List<DrawingMask>): List<PaintedMask> {
+private fun paintMasks(canvas: Canvas, source: PageBox, output: PageBox, masks: List<DrawingMask>) {
     val opaque = Paint().apply { color = Color.BLACK }
-    return masks.mapNotNull { mask ->
+    for (mask in masks) {
         val projected = source.project(mask.region, output)
         val rect = pixelRect(projected.inset(-4.0), output.right.toInt(), output.bottom.toInt())
-        if (rect.isEmpty) return@mapNotNull null
-        canvas.drawRect(rect, opaque)
-        PaintedMask(CaptureRect(rect.left, rect.top, rect.width(), rect.height()), mask.reason)
+        if (!rect.isEmpty) canvas.drawRect(rect, opaque)
     }
 }
 
@@ -186,3 +191,5 @@ private fun pixelRect(box: PageBox, width: Int, height: Int) = Rect(
 )
 
 private fun Rect.box() = PageBox(left.toDouble(), top.toDouble(), right.toDouble(), bottom.toDouble())
+
+private fun PageBox.companion() = CompanionRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
