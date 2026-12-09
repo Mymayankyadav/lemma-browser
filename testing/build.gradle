@@ -278,6 +278,11 @@ tasks.named('check') {
     dependsOn(provenanceJvmTest, provenanceFixtureTest)
 }
 
+// full-e2e builds the fixture server JAR before it runs the Android fixture APK.
+tasks.named('jar') {
+    dependsOn(provenanceJvmTest, provenanceFixtureTest)
+}
+
 def watchAssetsDirectory = layout.buildDirectory.dir('watch-assets')
 def watchAssets = tasks.register('watchAssets', Sync) {
     into(watchAssetsDirectory)

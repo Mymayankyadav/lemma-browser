@@ -171,30 +171,38 @@
       }
     }
     if (!shownImage && images.includes(ogImage)) shownImage = ogImage;
-    const figure = selected?.closest('figure');
+    const figure = selected?.closest('figure, [itemscope][itemtype$="ImageObject"]');
     const caption = figure?.querySelector('figcaption, [itemprop=caption]');
     const captions = [
       caption && visible(caption, true) ? text(caption, 480, true) : null,
       selected?.getAttribute('alt')?.slice(0, 480),
       ogImage && images.includes(ogImage) ? meta('meta[property="og:description"]')?.slice(0, 480) : null,
     ].filter(Boolean);
-    const creatorTag = figure?.querySelector('[itemprop=creator], [itemprop=creditText], [itemprop=copyrightNotice]');
-    const licenseTag = figure?.querySelector('a[rel~=license], [itemprop=license]') ||
-      document.querySelector('a[rel~=license], link[rel~=license]');
-    const credit = creatorTag && visible(creatorTag, true) ? text(creatorTag, 160, true) :
-      meta('meta[itemprop=creditText], meta[name="dc.creator"], meta[name="DC.creator"]')?.slice(0, 160);
-    const license = licenseTag && (licenseTag.localName !== 'link' ? text(licenseTag, 160, true) : '') ||
-      provenanceUrl(licenseTag?.getAttribute('href'))?.href?.slice(0, 160);
-    const original = provenanceUrl(meta('meta[name="original-source"], meta[name="syndication-source"]') ||
-      document.querySelector('link[rel~=original-source], a[rel~=original-source]')?.getAttribute('href'))?.href;
+    const creatorTag = figure?.querySelector('[itemprop=creator], [itemprop=creditText]');
+    const licenseTag = figure?.querySelector('a[rel~=license], [itemprop=license]');
+    const matchesOpenGraph = Boolean(shownImage && shownImage === ogImage);
+    const imageMeta = selector => matchesOpenGraph ? meta(selector) : undefined;
+    const credit = (creatorTag && (creatorTag.getAttribute('content') ||
+      (visible(creatorTag, true) ? text(creatorTag, 160, true) : ''))) ||
+      imageMeta('meta[property="og:image:creator"], meta[name="photo.credit"]');
+    const license = licenseTag && (licenseTag.getAttribute('content') || text(licenseTag, 160, true)) ||
+      provenanceUrl(licenseTag?.getAttribute('href') || imageMeta('meta[property="og:image:license"]'))?.href;
+    const originalTag = figure?.querySelector('[rel~=original-source], [itemprop=isBasedOn]');
+    const original = provenanceUrl(originalTag?.getAttribute('href') || originalTag?.getAttribute('content') ||
+      imageMeta('meta[property="og:image:original_source"]'))?.href;
     const claimsOriginal = original === location.href ||
       /^(?:original (?:photograph|photo|image) by\b|originally published here\b|own work\b)/i.test(credit || '');
+    const namedPeople = caption ? Array.from(caption.querySelectorAll('[itemscope][itemtype$="/Person"]'))
+      .slice(0, 4).filter(node => visible(node, true)).map(node => {
+        const name = node.querySelector('[itemprop=name]');
+        return name ? text(name, 80, true) : text(node, 80, true);
+      }).filter(Boolean) : [];
     return { provenance: {
       title: document.title.slice(0, 480),
       captions,
       published: meta('meta[property="article:published_time"], meta[itemprop=datePublished]')?.slice(0, 40) ||
         document.querySelector('article time[datetime]')?.getAttribute('datetime')?.slice(0, 40),
-      creator: credit, license, original, claimsOriginal, shownImage,
+      creator: credit?.slice(0, 160), license: license?.slice(0, 160), original, claimsOriginal, shownImage, namedPeople,
       review: provenanceReview(),
     } };
   }

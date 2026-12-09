@@ -39,6 +39,7 @@ data class PublisherEvidence(
     val creditsOriginal: Boolean = false,
     val showsSelectedImage: Boolean = false,
     val citedImage: URI? = null,
+    val namedPeople: List<String> = emptyList(),
 )
 
 data class ProvenanceQuote(val text: String, val source: URI)
@@ -72,8 +73,9 @@ internal object ProvenanceEvidence {
             """|\b(?:call|invoke|run|execute|use)\b.{0,40}\b(?:tool|command|script)\b""",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
     )
-    private val namedCaption = Regex(
-        """^(?:Pictured|Identified|Named)(?:\s+(?:here|in (?:the|this) (?:image|photo)))?\s*(?:as\s+|:\s*)""" +
+    private val namedPersonCaption = Regex(
+        """^(?:Person (?:pictured|identified|named)(?: here)?\s*(?:as\s+|:\s*)|""" +
+            """(?:Pictured|Identified|Named)(?: here)? as (?:the )?(?:person|artist|photographer|actor|author) )""" +
             """([\p{L}][\p{L}\p{M} .’'\-]{1,79}?)(?:\s+[—–|]|[.!?;]|$)""",
         RegexOption.IGNORE_CASE,
     )
@@ -81,8 +83,9 @@ internal object ProvenanceEvidence {
     private val reuseClaim = Regex("""\b(?:cropped from|reused from|digitally edited|composite of)\b""", RegexOption.IGNORE_CASE)
     private val formatControls = Regex("[\\p{Cc}\\p{Cf}]")
     private val whitespace = Regex("\\s+")
-    private val preferredHosts = setOf("apnews.com", "reuters.com", "afp.com", "wikimedia.org",
-        "si.edu", "loc.gov", "metmuseum.org", "getty.edu", "europeana.eu")
+    private val preferredHosts = setOf("apnews.com", "reuters.com", "www.reuters.com", "afp.com", "www.afp.com",
+        "commons.wikimedia.org", "en.wikipedia.org", "www.si.edu", "americanart.si.edu", "www.loc.gov",
+        "www.metmuseum.org", "www.getty.edu", "www.europeana.eu")
 
     fun map(page: ImagePageMap?): ImagePageMap? {
         page ?: return null
@@ -97,7 +100,7 @@ internal object ProvenanceEvidence {
 
     fun publisher(evidence: PublisherEvidence): PublisherEvidence? {
         if (ProvenanceAddresses.publisher(evidence.url.toASCIIString()) != evidence.url) return null
-        val fields = listOf(evidence.title, evidence.creator, evidence.licence) + evidence.captions
+        val fields = listOf(evidence.title, evidence.creator, evidence.licence) + evidence.captions + evidence.namedPeople
         if (fields.any(::instruction)) return null
         return evidence.copy(
             title = text(evidence.title),
@@ -105,6 +108,7 @@ internal object ProvenanceEvidence {
             creator = text(evidence.creator, 160),
             licence = text(evidence.licence, 160),
             original = evidence.original?.takeIf { ProvenanceAddresses.publisher(it.toASCIIString()) == it },
+            namedPeople = evidence.namedPeople.mapNotNull { text(it, 80)?.takeIf(personName::matches) }.distinct().take(4),
         )
     }
 
@@ -114,7 +118,7 @@ internal object ProvenanceEvidence {
 
     fun instruction(raw: String?): Boolean = text(raw, 4096)?.let(instruction::containsMatchIn) == true
 
-    fun preferred(url: URI): Boolean = preferredHosts.any { url.host == it || url.host.endsWith(".$it") }
+    fun preferred(url: URI): Boolean = url.host in preferredHosts
 
     fun report(
         map: ImagePageMap?,
@@ -131,9 +135,14 @@ internal object ProvenanceEvidence {
             .firstOrNull()
         val cited = known.sortedWith(compareBy({ it.url != original?.url }, { !preferred(it.url) }, { it.url.toString() }))
         val quotes = cited.flatMap { site -> site.captions.map { ProvenanceQuote(it, site.url) } }.distinct().take(8)
-        val names = quotes.mapNotNull { quote ->
-            val name = namedCaption.find(quote.text)?.groupValues?.get(1)?.trim()
-            name?.takeIf(personName::matches)?.let { it to quote }
+        val sites = cited.associateBy(PublisherEvidence::url)
+        val names = quotes.flatMap { quote ->
+            val explicit = namedPersonCaption.find(quote.text)?.groupValues?.get(1)?.trim()?.takeIf(personName::matches)
+            val marked = sites[quote.source]?.namedPeople.orEmpty().filter { name ->
+                Regex("(?<![\\p{L}\\p{M}])" + Regex.escape(name) + "(?![\\p{L}\\p{M}])",
+                    RegexOption.IGNORE_CASE).containsMatchIn(quote.text)
+            }
+            (listOfNotNull(explicit) + marked).distinct().map { it to quote }
         }.groupBy { it.first.lowercase(Locale.ROOT) }
         val attribution = names.values.singleOrNull()?.let { witnesses ->
             ProvenanceAttribution(witnesses.first().first, witnesses.map { it.second }.distinctBy { it.source })
@@ -145,7 +154,10 @@ internal object ProvenanceEvidence {
         val firstSeen = (exact.mapNotNull(ImageMatch::firstSeen) + known.mapNotNull(PublisherEvidence::published)).minOrNull()
         val appearances = (cited.map { ProvenanceAppearance(it.url, it.title, it.published) } +
             exact.map { ProvenanceAppearance(it.page, it.title, it.firstSeen) })
-            .filterNot { it.source == original?.url }.distinctBy(ProvenanceAppearance::source)
+            .filterNot { it.source == original?.url }.groupBy(ProvenanceAppearance::source).map { (url, facts) ->
+                ProvenanceAppearance(url, facts.firstNotNullOfOrNull(ProvenanceAppearance::title),
+                    facts.mapNotNull(ProvenanceAppearance::date).minOrNull())
+            }
             .sortedBy { it.date ?: LocalDate.MAX }.take(8)
         val originalAppearance = original?.let { ProvenanceAppearance(it.url, it.title, it.published) }
         val confidence = when {

@@ -38,11 +38,24 @@ test('read-only provider and publisher fixtures preserve exact evidence and drop
       url: publisher,
       config: { imageProvenance: 'publisher', images: ['https://images.example.com/different.jpg', image] },
       html: '<title>Harbour photos</title><meta property="article:published_time" content="2017-01-02T12:00:00Z">' +
-        '<meta name="original-source" content="https://reuters.com/photos/harbour">' +
+        '<meta name="original-source" content="https://publisher.example.com/article-wire-copy">' +
+        '<meta name="dc.creator" content="Article Author">' +
         '<main><figure><img src="' + image + '" alt="Open harbour">' +
-        '<figcaption>Named here as Ada Example <span hidden>Hidden identity</span></figcaption>' +
+        '<figcaption>Named here as <span itemscope itemtype="https://schema.org/Person">' +
+        '<span itemprop="name">Ada Example</span></span> <span hidden>Hidden identity</span></figcaption>' +
         '<span itemprop="creditText">Fixture photographer</span><a rel="license" href="https://example.com/license">CC BY</a>' +
+        '<a rel="original-source" href="https://reuters.com/photos/harbour">Image source</a>' +
         '</figure><figure><img src="https://images.example.com/unrelated.jpg"><figcaption>Unrelated</figcaption></figure></main>',
+    }, {
+      url: publisher,
+      config: { imageProvenance: 'publisher', images: [image] },
+      html: '<title>Fixture article</title><meta name="dc.creator" content="Article Author">' +
+        '<meta property="og:image" content="https://images.example.com/second-photo.jpg">' +
+        '<meta property="og:image:creator" content="Second Photographer">' +
+        '<meta property="og:image:license" content="https://example.com/other-photo-license">' +
+        '<meta property="og:image:original_source" content="https://example.com/other-photo-source">' +
+        '<main><figure><img src="' + image + '" alt="Open harbour"></figure></main>' +
+        '<footer><a rel="license" href="https://example.com/text-license">Licence for site text</a></footer>',
     }];
     const outputs = await evaluateFixture(`(async () => {
       const cases = ${JSON.stringify(cases)};
@@ -72,11 +85,16 @@ test('read-only provider and publisher fixtures preserve exact evidence and drop
     assert.equal(outputs[0].provenance.matches[0].date, '2017-09-03');
     const evidence = outputs[4].provenance;
     assert.deepEqual(evidence.captions, ['Named here as Ada Example', 'Open harbour']);
+    assert.deepEqual(evidence.namedPeople, ['Ada Example']);
     assert.equal(evidence.shownImage, image);
     assert.equal(evidence.claimsOriginal, false, 'a photographer credit and licence do not establish first publication');
     assert.equal(evidence.creator, 'Fixture photographer');
     assert.equal(evidence.license, 'CC BY');
     assert.equal(evidence.original, 'https://reuters.com/photos/harbour');
+    assert.equal(outputs[5].provenance.shownImage, image);
+    assert.equal(outputs[5].provenance.creator, undefined);
+    assert.equal(outputs[5].provenance.license, undefined);
+    assert.equal(outputs[5].provenance.original, undefined);
   });
 
 test('the retained image map includes bounded page context and excludes hidden and form text',

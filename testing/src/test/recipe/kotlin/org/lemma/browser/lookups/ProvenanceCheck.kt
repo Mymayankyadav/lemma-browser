@@ -59,11 +59,11 @@ object ProvenanceCheck {
     private fun finishesSourcesAndQuotes() {
         val whenCrawled = LocalDate.parse("2018-02-03")
         val firstPublished = LocalDate.parse("2017-04-06")
-        val quote = "Named here as Ada Example — visiting the harbour."
+        val quote = "Person pictured: Ada Example — visiting the harbour."
         val source = PublisherEvidence(original, "Harbour archive", listOf(quote, "A cropped version appears elsewhere."),
             firstPublished, "Press Photographer", "CC BY 4.0", creditsOriginal = true, showsSelectedImage = true)
         val later = PublisherEvidence(museum, "Harbour exhibition", listOf("Pictured: Ada Example — at the opening."),
-            whenCrawled, original = original, showsSelectedImage = true)
+            original = original, showsSelectedImage = true, namedPeople = listOf("Ada Example"))
         val rig = Rig(
             matches = listOf(ImageMatch(museum, ImageMatchKind.SAME_IMAGE, "Museum", whenCrawled)),
             sources = mapOf(original to source, museum to later),
@@ -80,17 +80,25 @@ object ProvenanceCheck {
         check(card.elsewhere.any { it.source == museum && it.date == whenCrawled })
         val noName = Rig(
             listOf(ImageMatch(original, ImageMatchKind.SAME_IMAGE)),
-            mapOf(original to source.copy(captions = listOf("A person in a coat.", "Pictured: orange swatch."))),
+            mapOf(original to source.copy(captions = listOf("A person in a coat.", "Pictured: Golden Gate Bridge."))),
         )
         check(searching(noName.startPublic(null)).attribution == null)
         val conflicting = Rig(listOf(ImageMatch(original, ImageMatchKind.SAME_IMAGE), ImageMatch(museum, ImageMatchKind.SAME_IMAGE)),
-            mapOf(original to source, museum to later.copy(captions = listOf("Pictured: Mina Example."))))
+            mapOf(original to source, museum to later.copy(captions = listOf("Person pictured: Mina Example."))))
         check(searching(conflicting.startPublic(null)).attribution == null)
         val creditedReprint = Rig(listOf(ImageMatch(original, ImageMatchKind.SAME_IMAGE, matchedImage = variant)),
             mapOf(original to source.copy(creditsOriginal = false, citedImage = variant)))
         val reprint = searching(creditedReprint.startPublic(null))
         check(variant in creditedReprint.requestedImages.getValue(original))
         check(reprint.original == null && reprint.attribution?.name == "Ada Example")
+        val unrelatedHosts = (1..6).map { index ->
+            ImageMatch(URI("https://reuters.com.example.com/archive/$index"), ImageMatchKind.SAME_IMAGE,
+                firstSeen = LocalDate.parse("2011-01-01"))
+        }
+        val allowedSource = Rig(unrelatedHosts + ImageMatch(original, ImageMatchKind.SAME_IMAGE, firstSeen = firstPublished),
+            mapOf(original to source))
+        check(searching(allowedSource.startPublic(null)).original?.source == original)
+        check(allowedSource.reads == listOf(original))
     }
 
     private fun requiresANewOwnerTap() {

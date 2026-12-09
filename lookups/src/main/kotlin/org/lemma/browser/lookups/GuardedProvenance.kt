@@ -53,7 +53,9 @@ private class ProvenanceDocumentReader(
         address: URI,
         imageCandidates: Set<URI>,
     ): CompletableFuture<PublisherEvidence?> {
-        if (ProvenanceAddresses.publisher(address.toASCIIString()) != address ||
+        // The current document guard cannot bind an arbitrary hostname to its screened public peer.
+        // Keep other match links as owner actions until the guard can enforce that binding.
+        if (ProvenanceAddresses.publisher(address.toASCIIString()) != address || !ProvenanceEvidence.preferred(address) ||
             ProvenancePageReview.quarantined(address, emptyList())) {
             return CompletableFuture.completedFuture(null)
         }
@@ -66,6 +68,7 @@ private class ProvenanceDocumentReader(
                     return@map null
                 }
                 val quotes = evidence.getJSONArray("captions")
+                val people = evidence.optJSONArray("namedPeople") ?: JSONArray()
                 val original = ProvenanceAddresses.publisher(evidence.string("original"))?.takeUnless { it == address }
                 val creator = evidence.string("creator")
                 val licence = evidence.string("license")
@@ -76,7 +79,8 @@ private class ProvenanceDocumentReader(
                     evidence.string("published").date(), creator, licence, original,
                     creditsOriginal = showsImage && original == null && evidence.optBoolean("claimsOriginal"),
                     showsSelectedImage = showsImage,
-                    citedImage = shown)
+                    citedImage = shown,
+                    namedPeople = (0 until minOf(people.length(), 4)).mapNotNull { people.opt(it) as? String })
             }
         }
     }

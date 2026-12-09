@@ -105,10 +105,9 @@ class ProvenanceRun(
             val matchesByPage = matches.groupBy(ImageMatch::page)
             val contextAddress = ProvenanceAddresses.publisher(context?.page)
             val candidates = (matches.map(ImageMatch::page) + listOfNotNull(contextAddress))
-                .distinct().sortedWith(compareBy<URI>(
+                .distinct().filter(ProvenanceEvidence::preferred).sortedWith(compareBy<URI>(
                     { page -> matchesByPage[page].orEmpty().none { it.kind == ImageMatchKind.SAME_IMAGE } },
                     { page -> matchesByPage[page].orEmpty().mapNotNull(ImageMatch::firstSeen).minOrNull() ?: java.time.LocalDate.MAX },
-                    { !ProvenanceEvidence.preferred(it) },
                 )).take(MAX_PUBLISHERS)
             readPublishers(candidates, image, matchesByPage, emptyMap(), linkedMapOf(), mutableSetOf(), unavailable)
             return
@@ -154,7 +153,9 @@ class ProvenanceRun(
         observe({ documents.readPublisher(page, expected) }, null) { value ->
             val evidence = value?.takeIf { it.url == page }?.let(ProvenanceEvidence::publisher)
             if (evidence != null) read[page] = evidence
-            val original = evidence?.original?.takeIf { evidence.showsSelectedImage && it !in visited }
+            val original = evidence?.original?.takeIf {
+                evidence.showsSelectedImage && it !in visited && ProvenanceEvidence.preferred(it)
+            }
             val citedImage = evidence?.citedImage
             val originalImages = if (original != null && citedImage != null && citedImage in expected) {
                 carriedImages + (original to citedImage)
