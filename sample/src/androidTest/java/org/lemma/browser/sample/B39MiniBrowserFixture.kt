@@ -24,6 +24,8 @@ import org.lemma.browser.shell.mini.MiniBrowserView
 import org.lemma.browser.shell.mini.MiniCompanion
 import org.lemma.browser.shell.mini.MiniOmnibox
 import org.lemma.browser.shell.mini.MiniState
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.shell.omnibox.ToolbarShortcut
 import org.lemma.browser.shell.mini.MiniTabPresentation
 import org.lemma.browser.shell.tabs.MiniPersonalTab
 import org.lemma.browser.shell.tabs.MiniTabOpenResult
@@ -288,6 +290,8 @@ internal object B39MiniBrowserFixture {
 
     @JvmStatic
     fun windowBadges(activity: MainActivity, instrumentation: Instrumentation, openTab: IntConsumer) {
+        val chromePreferences = BrowserChromePreferences(activity)
+        val originalShortcut = chromePreferences.toolbarShortcut
         val shell = instrumentation.onUi { activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView }
         val mini = instrumentation.onUi {
             MiniBrowserView(activity, object : MiniBrowserHost {
@@ -296,6 +300,7 @@ internal object B39MiniBrowserFixture {
             }).apply { bindTabSwitcher(shell) }
         }
         try {
+            instrumentation.onUi { chromePreferences.toolbarShortcut = ToolbarShortcut.FORWARD }
             val members = mutableListOf<MiniPersonalTab<GeckoSession>>()
             for (index in 0..5) {
                 val expected = if (index == 0) CATALOGUE else CATALOGUE + "b9-links.html?window=$index"
@@ -322,20 +327,55 @@ internal object B39MiniBrowserFixture {
                 }
                 members += tab
             }
+            val openedInFull = members.last()
+            val forwardAddress = CATALOGUE + "book.html"
+            instrumentation.onUi { openedInFull.session.loadUri(forwardAddress) }
+            awaitTabCardTitle(instrumentation, shell, openedInFull.id, "Sample book record")
+            instrumentation.onUi { openedInFull.session.goBack(true) }
+            awaitTabCardTitle(instrumentation, shell, openedInFull.id, "Fixture downloads and app links")
+
+            val closedWithUndo = members[2]
+            val closedWithoutUndo = members[1]
             instrumentation.onUi {
-                val openedInFull = members.last()
                 val card = checkNotNull(findTabControl(shell, R.id.tab_switcher_tab, openedInFull.id))
                 check(card.performClick())
-                check(shell.selectedPersonalTab()?.id == openedInFull.id)
+                val fullSelection = checkNotNull(shell.selectedPersonalTab())
+                check(fullSelection.id == openedInFull.id &&
+                    fullSelection.address == CATALOGUE + "b9-links.html?window=${members.lastIndex}")
                 check(openedInFull.fullView.session === openedInFull.session)
                 check(!mini.controller.hasWindowBadge(openedInFull.id))
+                val forward = checkNotNull(shell.findViewById<View>(R.id.browser_forward))
+                check(forward.isEnabled && forward.performClick()) { "Forward should use the history created in mini" }
+            }
+            await("the returned tab to navigate Forward in the original session") {
+                instrumentation.onUi {
+                    shell.selectedPersonalTab()?.address == forwardAddress &&
+                        openedInFull.fullView.session === openedInFull.session
+                }
+            }
 
-                val closing = members[2]
+            instrumentation.onUi {
                 shell.openTabSwitcher()
-                val close = checkNotNull(findTabControl(shell, R.id.tab_switcher_close_tab, closing.id))
-                check(close.performClick())
-                check(!mini.controller.hasWindowBadge(closing.id) && !mini.controller.selectTab(closing.id))
-                check(closing.fullView.session === closing.session) { "Undo should retain the returned session" }
+                closeTabCard(shell, closedWithUndo.id)
+                check(!mini.controller.hasWindowBadge(closedWithUndo.id))
+                val undo = activity.findViewById<View>(R.id.tab_switcher_undo)
+                check(undo.isShown && undo.performClick())
+                check(!hasWindowBadge(shell, closedWithUndo.id))
+                check(closedWithUndo.fullView.session === closedWithUndo.session && closedWithUndo.session.isOpen) {
+                    "Undo should restore the original live session to the full browser"
+                }
+
+                closeTabCard(shell, closedWithoutUndo.id)
+                check(undo.isShown)
+            }
+            await("B29 to finish closing the inactive mini tab after Undo expires") {
+                instrumentation.onUi { !closedWithoutUndo.session.isOpen }
+            }
+            instrumentation.onUi {
+                val activeSession = mini.geckoView.session
+                check(activeSession != null && !mini.controller.hasWindowBadge(closedWithoutUndo.id))
+                check(!mini.controller.selectTab(closedWithoutUndo.id))
+                check(mini.geckoView.session === activeSession)
 
                 val outstanding = mini.controller.miniTabs
                 check(outstanding.isNotEmpty())
@@ -350,8 +390,29 @@ internal object B39MiniBrowserFixture {
                 check(hasWindowBadge(shell, borrowedAgain.id))
             }
         } finally {
-            instrumentation.onUi(mini::close)
+            instrumentation.onUi {
+                try {
+                    mini.close()
+                } finally {
+                    chromePreferences.toolbarShortcut = originalShortcut
+                }
+            }
         }
+    }
+
+    private fun awaitTabCardTitle(
+        instrumentation: Instrumentation, shell: ManualTabView, tabId: String, title: String,
+    ) {
+        await("the switcher card for the mini tab to show $title") {
+            instrumentation.onUi {
+                findTabControl(shell, R.id.tab_switcher_tab, tabId)?.contentDescription?.startsWith(title) == true
+            }
+        }
+    }
+
+    private fun closeTabCard(shell: ManualTabView, tabId: String) {
+        val close = checkNotNull(findTabControl(shell, R.id.tab_switcher_close_tab, tabId))
+        check(close.performClick())
     }
 
     private fun hasWindowBadge(view: View, tabId: String): Boolean {

@@ -133,6 +133,10 @@ internal class MiniTabBinding(
                 publishPage(page.copy(canGoBack = canGoBack))
             }
 
+            override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
+                originalNavigation?.onCanGoForward(session, canGoForward)
+            }
+
             override fun onLoadRequest(
                 session: GeckoSession,
                 request: GeckoSession.NavigationDelegate.LoadRequest,
@@ -184,6 +188,10 @@ internal class MiniTabBinding(
     }
 
     private val playback = object : MediaSession.Delegate by sharedMedia {
+        override fun onMetadata(session: GeckoSession, mediaSession: MediaSession, meta: MediaSession.Metadata) {
+            sharedMedia.onMetadata(session, mediaSession, meta)
+        }
+
         override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
             sharedMedia.onActivated(session, mediaSession)
             trackMedia(mediaSession)

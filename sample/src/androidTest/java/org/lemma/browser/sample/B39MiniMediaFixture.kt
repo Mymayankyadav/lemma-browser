@@ -215,11 +215,11 @@ internal object B39MiniMediaFixture {
     private fun awaitPlayingNotification(context: Context): MediaController {
         var playing: MediaController? = null
         await(
-            "Android to publish the playing B9 audio notification",
+            "Android to publish the playing B9 audio notification for Lemma test tone",
             detail = { mediaNotifications(context).map { it.fixtureTitle to it.playbackState?.state }.toString() },
         ) {
             playing = mediaNotifications(context).firstOrNull {
-                it.playbackState?.state == PlaybackState.STATE_PLAYING
+                it.fixtureTitle == "Lemma test tone" && it.playbackState?.state == PlaybackState.STATE_PLAYING
             }
             playing != null
         }
