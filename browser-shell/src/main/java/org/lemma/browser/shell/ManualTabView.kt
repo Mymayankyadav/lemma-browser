@@ -542,15 +542,17 @@ class ManualTabView private constructor(
         ask?.hide()
     }
 
-    private fun omniboxTabs(): List<OmniboxTab> = tabs.snapshot.tabs.mapNotNull { row ->
+    private fun omniboxTabs(): List<OmniboxTab> = tabs.snapshot.tabs.mapIndexed { index, row ->
         val page = pages[row.id]
-        val initialAddress = manualTabStartAddress(row, startPage)
-        if (page?.navigation?.atNativeHome ?: (initialAddress == null)) {
-            val title = if (privateMode) R.string.browser_new_private_tab else R.string.new_tab
-            return@mapNotNull OmniboxTab(row.id, address = null, title = resources.getString(title), privateMode = privateMode)
+        val address = if (page == null) manualTabStartAddress(row, startPage) else page.actionAddress
+        val web = address?.let { webAddress(it)?.toASCIIString() }
+        val title = when {
+            page != null -> pageTitle(page)
+            address == null -> newTabTitle()
+            web == null -> tabNumber(index)
+            else -> ""
         }
-        val address = (if (page == null) initialAddress else page.actionAddress) ?: return@mapNotNull null
-        OmniboxTab(row.id, address, page?.title.orEmpty(), privateMode)
+        OmniboxTab(row.id, web, title, privateMode)
     }
 
     private fun selectSuggestedTab(id: String) {
@@ -840,10 +842,11 @@ class ManualTabView private constructor(
 
     private fun pageTitle(page: Page): String {
         page.failure?.let { return resources.getString(it.type.title) }
-        return if (page.navigation.atNativeHome) {
-            resources.getString(if (privateMode) R.string.browser_new_private_tab else R.string.new_tab)
-        } else page.title
+        return if (page.navigation.atNativeHome) newTabTitle() else page.title
     }
+
+    private fun newTabTitle() =
+        resources.getString(if (privateMode) R.string.browser_new_private_tab else R.string.new_tab)
 
     private fun updateTitle(page: Page) {
         activity.title = pageTitle(page)

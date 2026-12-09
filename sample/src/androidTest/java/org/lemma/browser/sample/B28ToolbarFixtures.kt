@@ -399,6 +399,21 @@ object B28ToolbarFixtures {
                 instrumentation.onMain {
                     assertFalse("A first-load denial must not be covered by GeckoView",
                         descendants(shell(activity)).filterIsInstance<GeckoView>().any { it.isShown })
+                    activity.findViewById<View>(R.id.browser_tabs).performClick()
+                    val tray = activity.findViewById<View>(R.id.browser_tab_tray)
+                    descendants(tray).filterIsInstance<TextView>()
+                        .first { it.text.toString() == "Personal tab 1" }.performClick()
+                    assertEquals(CATALOGUE, shell(activity).selectedPersonalTab()?.address)
+                    shell(activity).openOmnibox()
+                    activity.findViewById<View>(R.id.omnibox_scope_tabs).performClick()
+                    val rows = activity.findViewById<View>(R.id.omnibox_suggestion_rows)
+                    val label = activity.getString(R.string.browser_error_rule)
+                    val errorTab = descendants(rows).firstOrNull {
+                        it.isClickable && it.contentDescription?.toString() == label
+                    }
+                    assertNotNull("The blocked tab was missing or displayed its unavailable address", errorTab)
+                    checkNotNull(errorTab).performClick()
+                    assertTrue("Switching tabs did not restore the error page", activity.findViewById<View>(R.id.browser_error_page).isShown)
                     activity.findViewById<View>(R.id.browser_error_action).performClick()
                 }
                 await(instrumentation, "A first-load denial did not return to native home") {

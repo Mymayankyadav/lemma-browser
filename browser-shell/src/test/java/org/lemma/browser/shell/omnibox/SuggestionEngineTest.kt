@@ -204,6 +204,19 @@ class SuggestionEngineTest {
         assertEquals(listOf("live-home", "restored-home", "real"), runImmediate { tabs.suggest("", 6) }.map(Suggestion::id))
     }
 
+    @Test fun tabsWithoutACommittedAddressCanSwitchByTheirDisplayedTitle() {
+        val provider = TabSuggestions(listOf(
+            OmniboxTab("failed", null, "Blocked by a rule"),
+            OmniboxTab("loading", null, "Loading page"),
+        ), privateMode = false)
+
+        for ((query, id) in listOf("blocked" to "failed", "loading" to "loading")) {
+            val result = runImmediate { provider.suggest(query, 6) }.single()
+            assertEquals(SuggestionAction.SwitchTab(id, null), result.action)
+            assertEquals(null, result.subtitle)
+        }
+    }
+
     @Test fun finalActionsWaitForAllProvidersEvenWhenTheFinalResponseIsEmpty() {
         val history = TestProvider(SuggestionScope.HISTORY)
         val later = TestProvider(SuggestionScope.MONEY)
