@@ -1417,13 +1417,20 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         try {
             String label = getInstrumentation().getTargetContext().getString(title);
             assertTrue("The Private dialog title was missing", tabControl(label, false, 15_000));
-            String dialog = focusedWindow();
-            assertFalse("Expected a distinct dialog window for " + label, browserWindow.equals(dialog));
-            Matcher window = Pattern.compile("(?ms)^\\h*Window #\\d+ " + Pattern.quote(dialog)
-                    + ":\\R(.*?)(?=^\\h*Window #\\d+ |\\z)").matcher(windowDump("windows"));
-            assertTrue("Could not find the focused Private dialog for " + label, window.find());
-            assertTrue("Private dialog permits screen capture: " + label,
-                    Pattern.compile("(?m)^\\h*fl=[^\\r\\n]*\\bSECURE\\b").matcher(window.group(1)).find());
+            long deadline = SystemClock.elapsedRealtime() + 5_000;
+            do {
+                String dialog = focusedWindow();
+                if (!browserWindow.equals(dialog)) {
+                    String flags = windowFlags(dialog);
+                    if (flags != null) {
+                        assertTrue("Private dialog permits screen capture: " + label,
+                                List.of(flags.split("\\s+")).contains("SECURE"));
+                        return;
+                    }
+                }
+                SystemClock.sleep(100);
+            } while (SystemClock.elapsedRealtime() < deadline);
+            fail("Could not find the focused Private dialog for " + label);
         } finally {
             getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
             getInstrumentation().waitForIdleSync();
@@ -1431,9 +1438,28 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private String focusedWindow() throws IOException {
-        Matcher result = Pattern.compile("mCurrentFocus=(Window\\{[^}]+})").matcher(windowDump("displays"));
-        assertTrue("No focused window in the device fixture", result.find());
-        return result.group(1);
+        String dump = windowDump("displays");
+        String prefix = "mCurrentFocus=";
+        int focus = dump.indexOf(prefix + "Window{");
+        assertTrue("No focused window in the device fixture", focus >= 0);
+        int start = focus + prefix.length();
+        int end = dump.indexOf('}', start);
+        assertTrue("The focused window record was incomplete", end > start);
+        return dump.substring(start, end + 1);
+    }
+
+    private String windowFlags(String focusedWindow) throws IOException {
+        boolean focused = false;
+        for (String line : windowDump("windows").split("\n")) {
+            String detail = line.trim();
+            if (detail.startsWith("Window #")) {
+                if (focused) return null;
+                focused = detail.endsWith(" " + focusedWindow + ":");
+            } else if (focused && detail.startsWith("fl=")) {
+                return detail.substring(3);
+            }
+        }
+        return null;
     }
 
     private String windowDump(String view) throws IOException {

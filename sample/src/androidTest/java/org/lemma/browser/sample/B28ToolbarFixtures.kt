@@ -243,10 +243,8 @@ object B28ToolbarFixtures {
                 }
             }
         }
-        instrumentation.onMain { assertTrue(activity.findViewById<View>(R.id.browser_back).performLongClick()) }
-        instrumentation.waitForIdleSync()
-        assertTrue("The Back history menu is not accessible", accessibleText(instrumentation, "Back history"))
-        assertTrue("The history entry title is missing", accessibleText(instrumentation, "Lemma browser fixture"))
+        openBackHistory(activity, instrumentation)
+        awaitAccessibleText(instrumentation, "Lemma browser fixture")
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
 
         instrumentation.onMain { openNewTab(activity) }
@@ -258,8 +256,7 @@ object B28ToolbarFixtures {
         await(instrumentation, "The second native-home history entry did not load") {
             shell(activity).selectedPersonalTab()?.address == book
         }
-        instrumentation.onMain { activity.findViewById<View>(R.id.browser_back).performLongClick() }
-        instrumentation.waitForIdleSync()
+        openBackHistory(activity, instrumentation)
         clickAccessibleText(instrumentation, "New tab")
         await(instrumentation, "The history jump did not show native home") {
             activity.findViewById<View>(R.id.new_tab_search)?.isShown == true
@@ -629,6 +626,23 @@ object B28ToolbarFixtures {
         matches.forEach { it.recycle() }
         root.recycle()
         return found
+    }
+
+    private fun openBackHistory(activity: Activity, instrumentation: Instrumentation) {
+        await(instrumentation, "The Back history action did not become available") {
+            activity.findViewById<View>(R.id.browser_back).isLongClickable
+        }
+        instrumentation.onMain { assertTrue(activity.findViewById<View>(R.id.browser_back).performLongClick()) }
+        awaitAccessibleText(instrumentation, activity.getString(R.string.browser_back_history))
+    }
+
+    private fun awaitAccessibleText(instrumentation: Instrumentation, text: String) {
+        val deadline = SystemClock.elapsedRealtime() + 10_000
+        do {
+            if (accessibleText(instrumentation, text)) return
+            SystemClock.sleep(100)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        throw AssertionError("Missing accessible text: $text")
     }
 
     private fun clickAccessibleText(instrumentation: Instrumentation, text: String) {
