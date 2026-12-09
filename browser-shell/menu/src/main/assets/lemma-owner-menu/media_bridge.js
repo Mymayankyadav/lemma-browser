@@ -1,15 +1,29 @@
 // SPDX-License-Identifier: MPL-2.0
-// This isolated transport has no page-world entry point, DOM writes, or code-bearing commands.
+// The Personal media channel has its own document lifetime, independent of the context menu.
 (() => {
-  let port;
   let mediaPort;
   let stopPresence = () => {};
+  function retire(current) {
+    if (mediaPort !== current) return;
+    mediaPort = null;
+    stopPresence();
+    globalThis.lemmaOwnerMediaCommand?.('{"operation":"b36-release"}', () => {});
+  }
+
+  function closeMedia() {
+    const current = mediaPort;
+    if (!current) return;
+    retire(current);
+    current.disconnect();
+  }
+
   function connectMedia() {
     if (mediaPort || browser.extension.inIncognitoContext) return;
     const current = browser.runtime.connectNative('lemma.media_save');
     mediaPort = current;
     current.onMessage.addListener(async message => {
       if (mediaPort !== current) return;
+      if (message?.operation === 'b36-close-port') { closeMedia(); return; }
       if (message?.operation === 'b36-presence') { report(true); return; }
       if (!/^b36-(?:list|check|moment|resume|captions|download|site-download|resource-ack|resource-cancel|resource-redirect|release)$/.test(message?.operation)) return;
       if (typeof globalThis.lemmaOwnerMediaCommand !== 'function') {
@@ -25,12 +39,7 @@
         if (mediaPort === current) current.postMessage(value);
       });
     });
-    current.onDisconnect.addListener(() => {
-      if (mediaPort !== current) return;
-      mediaPort = null;
-      stopPresence();
-      globalThis.lemmaOwnerMediaCommand?.('{"operation":"b36-release"}', () => {});
-    });
+    current.onDisconnect.addListener(() => retire(current));
 
     let reported;
     let timer;
@@ -75,37 +84,7 @@
     report();
   }
 
-  function connect() {
-    connectMedia();
-    if (port) return;
-    const current = browser.runtime.connectNative('lemma.owner_menu');
-    port = current;
-    globalThis.lemmaOwnerMenuPost = value => {
-      if (port === current && typeof value === 'string') current.postMessage(value);
-    };
-    current.onMessage.addListener(message => {
-      if (port !== current) return;
-      globalThis.lemmaOwnerMenuCommand?.(JSON.stringify(message), value => {
-        if (port === current) current.postMessage(value);
-      });
-    });
-    current.onDisconnect.addListener(() => {
-      if (port !== current) return;
-      port = null;
-      globalThis.lemmaOwnerMenuCommand?.('{"operation":"release"}', () => {});
-    });
-  }
-  addEventListener('pageshow', connect);
-  addEventListener('pagehide', () => {
-    const current = port;
-    const media = mediaPort;
-    port = null;
-    mediaPort = null;
-    stopPresence();
-    globalThis.lemmaOwnerMenuCommand?.('{"operation":"release"}', () => {});
-    globalThis.lemmaOwnerMediaCommand?.('{"operation":"b36-release"}', () => {});
-    current?.disconnect();
-    media?.disconnect();
-  });
-  connect();
+  addEventListener('pageshow', connectMedia);
+  addEventListener('pagehide', closeMedia);
+  connectMedia();
 })();

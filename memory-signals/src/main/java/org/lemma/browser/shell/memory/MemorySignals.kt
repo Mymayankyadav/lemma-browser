@@ -9,20 +9,6 @@ import java.security.MessageDigest
 import java.time.Duration
 import java.util.Locale
 
-enum class MemoryCategory { MUSIC, FOOD, LEARNING, SHOPPING, NEWS, HOBBIES }
-
-data class BrowsingMemory(val id: String, val category: MemoryCategory, val text: String)
-
-/** Receives generated drafts in the local inbox. */
-fun interface MemorySink {
-    fun propose(memories: List<BrowsingMemory>)
-}
-
-/** Called only after the owner keeps a memory. The stable ID is the delivery idempotency key. */
-fun interface KeptMemorySink {
-    fun keep(memory: BrowsingMemory): Boolean
-}
-
 internal object MemorySignals {
     val weekMillis: Long = Duration.ofDays(7).toMillis()
 

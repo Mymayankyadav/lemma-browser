@@ -5,8 +5,8 @@ import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
 import org.lemma.browser.agent.media.webMediaAddress
+import org.lemma.browser.shell.MENU_EXTENSION_ID
 import org.mozilla.geckoview.GeckoResult
-import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate
 import org.mozilla.geckoview.WebExtension
@@ -14,17 +14,7 @@ import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.net.URI
 
-private const val EXTENSION_ID = "owner-menu@lemma.invalid"
 private const val NATIVE_APP = "lemma.media_save"
-
-internal fun mediaMenuExtension(session: GeckoSession): GeckoResult<WebExtension> = try {
-    // B30 keeps this Gecko 145 method for access to the runtime that owns the session.
-    val runtime = GeckoSession::class.java.getDeclaredMethod("getRuntime").apply { isAccessible = true }
-        .invoke(session) as GeckoRuntime
-    runtime.webExtensionController.ensureBuiltIn("resource://android/res/raw/", EXTENSION_ID)
-} catch (failure: Exception) {
-    GeckoResult.fromException(failure)
-}
 
 /** The owner-media channel has independent requests and cannot dispatch B30 commands. */
 internal class MediaDocumentConnection(
@@ -103,10 +93,10 @@ internal class MediaDocumentConnection(
     override fun onConnect(port: WebExtension.Port) {
         val sender = port.sender
         val origin = webMediaAddress(sender.url)?.let(::mediaDocumentOrigin)
-        if (closed || origin == null || sender.session !== session || sender.webExtension.id != EXTENSION_ID ||
+        if (closed || origin == null || sender.session !== session || sender.webExtension.id != MENU_EXTENSION_ID ||
             sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT ||
             !sender.isTopLevel && documents.size >= 64) {
-            runCatching { port.disconnect() }
+            closePort(port)
             return
         }
         val document = Document(port, origin)
@@ -182,7 +172,12 @@ internal class MediaDocumentConnection(
         if (session.permissionDelegate === permission) session.permissionDelegate = priorPermission
         val disconnected = documents.keys.toList()
         documents.clear()
-        disconnected.forEach { runCatching { it.disconnect() } }
+        disconnected.forEach(::closePort)
+    }
+
+    private fun closePort(port: WebExtension.Port) {
+        // The content script owns disconnect. A pagehide may already have queued it in Gecko.
+        runCatching { port.postMessage(JSONObject().put("operation", "b36-close-port")) }
     }
 }
 

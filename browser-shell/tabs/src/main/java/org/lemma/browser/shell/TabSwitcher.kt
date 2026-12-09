@@ -16,18 +16,21 @@ import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
@@ -60,6 +63,8 @@ internal class TabSwitcher(
         fun change(action: () -> Unit)
         fun bookmark(tabs: List<ManualTab>)
         fun share(tabs: List<ManualTab>)
+        fun citedPages(groupId: String): List<String>
+        fun openCitedPage(groupId: String, address: String)
         fun moveToPrivate(tabs: List<ManualTab>)
         fun sendToWeb(tabs: List<ManualTab>)
         fun settings()
@@ -68,6 +73,7 @@ internal class TabSwitcher(
 
     private val style = TabSwitcherStyle(context, privateMode)
     private val header = LinearLayout(context).apply { orientation = VERTICAL }
+    private var citedPagePicker: View? = null
     private val content = LinearLayout(context).apply { orientation = VERTICAL }
     private val scroll = TabSwitcherGestures(context).apply { isFillViewport = true }
     private val selected = linkedSetOf<String>()
@@ -146,6 +152,7 @@ internal class TabSwitcher(
 
     fun hide() {
         dismissMenus()
+        closeCitedPages()
         hideKeyboard()
         scroll.reset()
         removeCallbacks(redrawWhenIdle)
@@ -167,7 +174,9 @@ internal class TabSwitcher(
     }
 
     fun onBackPressed(): Boolean {
-        if (selecting) {
+        if (citedPagePicker != null) {
+            closeCitedPages()
+        } else if (selecting) {
             selectMode(false)
         } else if (searchMode) {
             showSearch(false)
@@ -228,6 +237,11 @@ internal class TabSwitcher(
             cardsWithGroups(active, visibleTabGroups(tabs.snapshot.groups, active, all))
         }
         addCards(items, columns)
+        if (!groupsEnabled && !selecting && query.isBlank()) {
+            // The report action explicitly creates these collections even when ordinary groups are hidden.
+            addCards(tabs.snapshot.groups.filter { host.citedPages(it.id).isNotEmpty() }
+                .map { groupCard(it, emptyList()) }, columns)
+        }
         if (visible.isEmpty() && items.isEmpty()) {
             val label = if (query.isBlank()) R.string.switcher_empty else R.string.switcher_no_matches
             content.addView(style.text(context.getString(label), color = style.secondary).apply {
@@ -275,7 +289,8 @@ internal class TabSwitcher(
             val profiles = profilePicker()
             if (stackControls) {
                 header.addView(headerRow().apply { addView(profiles, weighted()) })
-                controls.addView(View(context), weighted())
+                // A plain WRAP_CONTENT View takes the entire available height when measured AT_MOST.
+                controls.addView(View(context), LayoutParams(0, 0, 1f))
             } else controls.addView(profiles, weighted())
             controls.addView(icon(SEARCH, R.string.switcher_search, R.id.tab_switcher_search) { showSearch(true) }, touch())
         }
@@ -470,24 +485,49 @@ internal class TabSwitcher(
     }
 
     private fun chooseGroup(ids: List<String>, onComplete: () -> Unit = {}) {
+        chooseGroup(
+            newGroup = { editGroupName(null, ids, onComplete) },
+            existingGroup = { group ->
+                host.change { tabs.addToGroup(ids, group.id) }
+                onComplete()
+            },
+        )
+    }
+
+    fun chooseLinkGroup(current: () -> Boolean, openLink: (MenuTabGroup) -> Unit) {
+        chooseGroup(
+            newGroup = {
+                if (current()) promptGroupName(null) { name ->
+                    if (current()) openLink(MenuTabGroup.New(name))
+                }
+            },
+            existingGroup = { group -> if (current()) openLink(MenuTabGroup.Existing(group.id)) },
+        )
+    }
+
+    private fun chooseGroup(newGroup: () -> Unit, existingGroup: (TabGroup) -> Unit) {
         if (!preferences.tabGroupsEnabled) return
         val groups = tabs.snapshot.groups
         if (groups.isEmpty()) {
-            editGroupName(null, ids, onComplete)
+            newGroup()
             return
         }
-        val buttons = listOf(context.getString(R.string.switcher_new_group) to {
-            editGroupName(null, ids, onComplete)
-        }) + groups.map { group ->
-            group.name to {
-                host.change { tabs.addToGroup(ids, group.id) }
-                onComplete()
-            }
-        }
+        val buttons = listOf(context.getString(R.string.switcher_new_group) to newGroup) +
+            groups.map { group -> group.name to { existingGroup(group) } }
         showChoices(context.getString(R.string.switcher_add_to_group), buttons)
     }
 
     private fun editGroupName(group: TabGroup?, ids: List<String> = emptyList(), onComplete: () -> Unit = {}) {
+        promptGroupName(group) { name ->
+            host.change {
+                if (group == null) tabs.createGroup(name, TabGroupColour.BLUE, ids)
+                else tabs.renameGroup(group.id, name)
+            }
+            onComplete()
+        }
+    }
+
+    private fun promptGroupName(group: TabGroup?, confirmed: (String) -> Unit) {
         val input = EditText(context).apply {
             id = R.id.tab_switcher_group_name
             setHint(R.string.switcher_group_name)
@@ -522,11 +562,7 @@ internal class TabSwitcher(
                 return@setOnClickListener
             }
             edit.dismiss()
-            host.change {
-                if (group == null) tabs.createGroup(name, TabGroupColour.BLUE, ids)
-                else tabs.renameGroup(group.id, name)
-            }
-            onComplete()
+            confirmed(name)
         }
     }
 
@@ -548,10 +584,46 @@ internal class TabSwitcher(
             Choice(R.string.switcher_rename_group) { editGroupName(group) },
             Choice(R.string.switcher_change_colour) { showGroupColours(group) },
             Choice(R.string.switcher_ungroup) { host.change { tabs.ungroup(group.id) } },
-            Choice(R.string.switcher_close_group) {
-                host.closeGroup(group.id)
-            },
+            Choice(R.string.switcher_close_group) { host.closeGroup(group.id) },
         ))
+    }
+
+    fun showCitedPages(group: TabGroup) {
+        val pages = host.citedPages(group.id)
+        if (pages.isEmpty()) return
+        dismissMenus()
+        closeCitedPages()
+        header.visibility = GONE
+        scroll.visibility = GONE
+        val title = headerRow().apply {
+            addView(icon(BACK, R.string.research_back_to_tabs) { closeCitedPages() }, touch())
+            addView(style.text(group.name, 18f).apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
+            }, weighted())
+        }
+        val list = ListView(context).apply {
+            id = R.id.research_cited_pages_list
+            adapter = object : ArrayAdapter<String>(activity, android.R.layout.simple_list_item_1, pages) {
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                    (super.getView(position, convertView, parent) as TextView).apply { setTextColor(style.ink) }
+            }
+            setOnItemClickListener { _, _, index, _ -> host.openCitedPage(group.id, pages[index]) }
+        }
+        val picker = LinearLayout(context).apply {
+            orientation = VERTICAL
+            addView(title, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(list, LayoutParams(MATCH_PARENT, 0, 1f))
+        }
+        citedPagePicker = picker
+        addView(picker, LayoutParams(MATCH_PARENT, 0, 1f))
+    }
+
+    private fun closeCitedPages() {
+        val picker = citedPagePicker ?: return
+        citedPagePicker = null
+        removeView(picker)
+        header.visibility = VISIBLE
+        scroll.visibility = VISIBLE
     }
 
     private fun showGroupColours(group: TabGroup) {
@@ -576,7 +648,7 @@ internal class TabSwitcher(
         showDialog(picker)
     }
 
-    private fun showRecentlyClosed() {
+    fun showRecentlyClosed() {
         if (privateMode) return
         val closed = tabs.snapshot.recentlyClosed
         val rows = LinearLayout(context).apply { orientation = VERTICAL }
@@ -689,7 +761,7 @@ internal class TabSwitcher(
                     addView(card, weighted().apply { if (index > 0) marginStart = style.dp(8) })
                 }
                 repeat(columns - cells.size) {
-                    addView(View(context), weighted().apply { marginStart = style.dp(8) })
+                    addView(View(context), LayoutParams(0, 0, 1f).apply { marginStart = style.dp(8) })
                 }
             }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = style.dp(8) })
         }
@@ -764,6 +836,10 @@ internal class TabSwitcher(
 
     private fun groupCard(group: TabGroup, members: List<ManualTab>): View {
         val colour = style.groupColour(group.colour)
+        val citedCount = host.citedPages(group.id).size
+        val count = if (citedCount == 0) countLabel(members.size) else resources.getQuantityString(
+            R.plurals.research_cited_pages_count, citedCount, citedCount,
+        )
         val firstUnpinned = members.firstOrNull { !it.pinned }
         val expandLabel = context.getString(
             if (group.collapsed) R.string.switcher_expand_group else R.string.switcher_collapse_group, group.name,
@@ -802,7 +878,7 @@ internal class TabSwitcher(
             setPadding(style.dp(8), style.dp(4), style.dp(2), style.dp(4))
             contentDescription = listOfNotNull(
                 context.getString(R.string.switcher_group_actions, group.name),
-                countLabel(members.size),
+                count,
                 group.badge?.takeIf { it.isNotBlank() }?.let(::badgeLabel),
             ).joinToString(", ")
             style.run {
@@ -813,7 +889,7 @@ internal class TabSwitcher(
                 setTypeface(typeface, Typeface.BOLD)
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             })
-            addView(style.text(countLabel(members.size), 12f, style.secondary).apply {
+            addView(style.text(count, 12f, style.secondary).apply {
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             })
         }
@@ -843,6 +919,11 @@ internal class TabSwitcher(
                 }
                 if (firstUnpinned != null) addView(expand, touch())
             }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            if (citedCount > 0) {
+                addView(style.button(R.string.research_cited_pages) { showCitedPages(group) }.apply {
+                    id = R.id.research_cited_pages_button
+                }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            }
             scroll.cards.add(TabSwitcherGestures.Card(this, "group:${group.id}", firstUnpinned?.id, group.id))
         }
     }

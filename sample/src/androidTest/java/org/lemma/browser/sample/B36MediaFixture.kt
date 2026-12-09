@@ -13,6 +13,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import org.json.JSONObject
+import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.media.MediaTranscript
 import org.lemma.browser.shell.R as ShellR
 import org.mozilla.geckoview.GeckoView
@@ -161,6 +162,8 @@ object B36MediaFixture {
     }
 
     private fun navigate(activity: MainActivity, uri: URI) {
+        val content = activity.findViewById<ViewGroup>(android.R.id.content)
+        (content.getChildAt(0) as ManualTabView).openOmnibox()
         val address = activity.findViewById<EditText>(ShellR.id.browser_address)
         address.setText(uri.toASCIIString())
         address.onEditorAction(EditorInfo.IME_ACTION_GO)

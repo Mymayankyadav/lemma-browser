@@ -21,6 +21,8 @@ android {
         testInstrumentationRunnerArguments class: 'org.lemma.browser.sample.FixtureTest'
     }
     buildFeatures { compose true }
+    // Device fixtures wait for actual focus and content transitions.
+    testOptions { animationsDisabled = true }
     sourceSets.androidTest.java.srcDir(rootProject.file('spikes/b1/androidTest'))
     sourceSets.androidTest.assets.srcDir(rootProject.file('spikes/b1/fixtures'))
     sourceSets.androidTest.java.srcDir(rootProject.file('spikes/b3/androidTest'))
@@ -50,6 +52,11 @@ dependencies {
 }
 
 // The PR gate runs the packaged actor tests alongside the sample's device-independent tests.
+def menuShell = project(':browser-shell')
+menuShell.plugins.withId('com.android.library') {
+    menuShell.android.sourceSets.main.assets.srcDir(menuShell.file('menu/src/main/assets'))
+}
+
 def b30MenuEngineTest = tasks.register('b30MenuEngineTest', Exec) {
     group = 'verification'
     description = 'Checks the packaged owner-menu actor and its resource and media boundaries.'
@@ -72,3 +79,4 @@ if (providers.gradleProperty('b2Shell').isPresent()) {
 
 // Compile the B29 shell feature with the existing Room processor and dependencies.
 apply from: rootProject.file('browser-shell/tabs/sources.gradle')
+apply from: rootProject.file('browser-shell/research/research.gradle')

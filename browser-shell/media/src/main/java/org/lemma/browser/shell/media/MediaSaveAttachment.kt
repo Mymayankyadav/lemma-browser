@@ -20,6 +20,7 @@ import org.lemma.browser.shell.MenuGroup
 import org.lemma.browser.shell.MenuIds
 import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.ensureMenuExtension
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
@@ -294,7 +295,7 @@ class MediaSaveAttachment @JvmOverloads constructor(
 
     private fun install(session: GeckoSession) {
         installing = true
-        mediaMenuExtension(session).accept({ installed ->
+        ensureMenuExtension(session).accept({ installed ->
             installing = false
             extension = installed
             if (installed != null) update()

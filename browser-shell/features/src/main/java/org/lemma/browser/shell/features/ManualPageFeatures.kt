@@ -2,10 +2,16 @@
 package org.lemma.browser.shell.features
 
 import android.app.Activity
+import org.lemma.browser.shell.chrome.BrowserNavigationRules
 import org.mozilla.geckoview.WebResponse
+import org.mozilla.geckoview.GeckoSession
 
 /** Features for the owner's current manual page. The isolated lookup runtime never installs them. */
-internal class ManualPageFeatures(activity: Activity, privateMode: Boolean, selected: () -> Boolean) {
+internal class ManualPageFeatures(activity: Activity, privateMode: Boolean,
+    sourceSession: (String) -> GeckoSession? = { null },
+    navigationRules: BrowserNavigationRules? = null,
+    selected: () -> Boolean,
+) {
     private val owner = OwnerInteraction(secureDialogs = privateMode) {
         selected() && !activity.isFinishing && !activity.isInPictureInPictureMode && activity.hasWindowFocus()
     }
@@ -13,7 +19,7 @@ internal class ManualPageFeatures(activity: Activity, privateMode: Boolean, sele
     val prompts = BrowserPrompts(activity, owner)
     val permissions = BrowserPermissions(activity, owner)
     val links = AppLinks(activity, owner)
-    private val downloads = BrowserDownloads(activity, owner)
+    private val downloads = BrowserDownloads(activity, owner, privateMode, sourceSession, navigationRules)
 
     fun download(response: WebResponse) = downloads.offer(response)
 

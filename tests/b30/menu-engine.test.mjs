@@ -5,9 +5,113 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const source = readFileSync(new URL('../../browser-shell/src/main/res/raw/menu_child.mjs', import.meta.url), 'utf8');
+const menuAssets = new URL('../../browser-shell/menu/src/main/assets/lemma-owner-menu/', import.meta.url);
+const source = readFileSync(new URL('menu_child.mjs', menuAssets), 'utf8');
+const bridge = readFileSync(new URL('menu_bridge.js', menuAssets), 'utf8');
 
-function engine(type = 'video', fields = {}) {
+function startBridge(script = bridge) {
+  const events = new Map();
+  const ports = [];
+  const commands = [];
+  function connectNative() {
+    const port = {
+      messages: [], disconnects: 0,
+      onMessage: { addListener(handler) { port.receive = handler; } },
+      onDisconnect: { addListener(handler) { port.closed = handler; } },
+      postMessage(value) { this.messages.push(value); },
+      disconnect() { this.disconnects++; },
+    };
+    ports.push(port);
+    return port;
+  }
+  const sandbox = {
+    browser: { extension: { inIncognitoContext: false }, runtime: { connectNative } },
+    document: { querySelector: () => null, querySelectorAll: () => [] },
+    window: { addEventListener() {}, removeEventListener() {} },
+    location: { href: 'https://fixture.invalid/media' },
+    MutationObserver: class { observe() {} disconnect() {} }, clearTimeout,
+    addEventListener: (name, handler) => events.set(name, handler),
+    lemmaOwnerMenuCommand: value => commands.push(JSON.parse(value).operation),
+    lemmaOwnerMediaCommand: value => commands.push(JSON.parse(value).operation),
+  };
+  vm.runInNewContext(script, sandbox);
+  return { ports, commands, fire: name => events.get(name)(), post: value => sandbox.lemmaOwnerMenuPost(value) };
+}
+
+test('ordinary documents and their frames need no native menu connection', () => {
+  const doc = startBridge();
+  doc.fire('pageshow');
+  doc.fire('pagehide');
+  doc.post('late context');
+  doc.fire('pageshow');
+  assert.equal(doc.ports.length, 0);
+  doc.post('first trusted context');
+  doc.post('target update');
+  assert.equal(doc.ports.length, 1);
+  assert.deepEqual(doc.ports[0].messages, ['first trusted context', 'target update']);
+});
+
+for (const first of ['pagehide', 'close-port']) {
+  test(`a queued disconnect and ${first} retire just the originating menu port`, () => {
+    const doc = startBridge();
+    doc.post('first context');
+    const [old] = doc.ports;
+    if (first === 'pagehide') doc.fire('pagehide');
+    old.receive({ operation: 'close-port' });
+    doc.fire('pagehide');
+    doc.post('late context');
+    assert.equal(old.disconnects, 1);
+    assert.equal(doc.ports.length, 1);
+    assert.deepEqual(doc.commands, ['release']);
+    doc.fire('pageshow');
+    doc.post('restored context');
+    old.closed();
+    old.receive({ operation: 'close-port' });
+    doc.ports[1].receive({ operation: 'inspect' });
+    assert.deepEqual(doc.ports[1].messages, ['restored context']);
+    assert.deepEqual(doc.commands, ['release', 'inspect']);
+    assert.equal(doc.ports[1].disconnects, 0);
+  });
+}
+
+for (const first of ['pagehide', 'b36-close-port']) {
+  test(`B36 retires only the original media port across ${first} and a queued disconnect`, () => {
+    const script = readFileSync(new URL('media_bridge.js', menuAssets), 'utf8');
+    const doc = startBridge(script);
+    const [old] = doc.ports;
+    if (first === 'pagehide') doc.fire('pagehide');
+    old.receive({ operation: 'b36-close-port' });
+    doc.fire('pagehide');
+    assert.equal(old.disconnects, 1);
+    assert.deepEqual(doc.commands, ['b36-release']);
+
+    doc.fire('pageshow');
+    const restored = doc.ports[1];
+    old.closed();
+    old.receive({ operation: 'b36-close-port' });
+    restored.receive({ operation: 'b36-presence' });
+    assert.deepEqual(doc.commands, ['b36-release']);
+    assert.equal(restored.disconnects, 0);
+    assert.equal(restored.messages.length, 2);
+    assert.equal(JSON.parse(restored.messages[1]).type, 'b36-media-present');
+  });
+}
+
+test('the menu and the Personal download observer have separate extension identities and permissions', () => {
+  const menu = JSON.parse(readFileSync(new URL('manifest.json', menuAssets), 'utf8'));
+  const observer = JSON.parse(readFileSync(new URL('../../browser-shell/src/main/res/raw/manifest.json', import.meta.url), 'utf8'));
+  assert.equal(menu.browser_specific_settings.gecko.id, 'owner-menu@lemma.invalid');
+  assert.equal(observer.browser_specific_settings.gecko.id, 'download-requests@lemma.invalid');
+  assert.equal(observer.incognito, 'not_allowed');
+  assert.ok(!menu.permissions.includes('webRequestBlocking'));
+  assert.ok(!observer.permissions.includes('nativeMessagingFromContent'));
+  for (const script of [...menu.background.scripts, ...menu.content_scripts[0].js,
+    menu.experiment_apis.lemmaOwnerMenu.parent.script, menu.experiment_apis.lemmaOwnerMenu.schema]) {
+    assert.ok(readFileSync(new URL(script, menuAssets)).length > 0);
+  }
+});
+
+function engine(type = 'video', fields = {}, hasContext = true) {
   const notifications = [];
   const calls = [];
   const sandbox = { lemmaOwnerMenuPost: value => notifications.push(JSON.parse(value)) };
@@ -42,7 +146,7 @@ function engine(type = 'video', fields = {}) {
   const loadContext = { useTrackingProtection: true };
   let serial = 0;
   const imports = {
-    ExtensionProcessScript: { getExtensionChild: () => ({ getContext: () => ({ sandbox }) }) },
+    ExtensionProcessScript: { getExtensionChild: () => ({ getContext: () => hasContext ? { sandbox } : null }) },
     NetUtil: {
       newChannel: options => {
         const channel = { options, suspends: 0, resumes: 0, contentType: 'text/plain', contentLength: 7,
@@ -335,6 +439,19 @@ test('the shipped actor uses native decoder evidence for direct, encrypted and s
 test('untrusted page events cannot establish an owner target or native commands', async () => {
   const e = engine();
   await e.press(false);
+  assert.equal(e.actor.target, undefined);
+  assert.deepEqual(e.notifications, []);
+});
+
+test('B36 can wait for the isolated content script when the page appears first', () => {
+  const e = engine('video', {}, false);
+  e.actor.handleEvent({ type: 'pageshow', isTrusted: true });
+  assert.equal(e.actor.receiveMessage({ name: 'BindMedia', data: 'owner-menu@lemma.invalid' }), false);
+});
+
+test('a context gesture before the content script has a sandbox leaves the target unclaimed', async () => {
+  const e = engine('img', {}, false);
+  await e.press();
   assert.equal(e.actor.target, undefined);
   assert.deepEqual(e.notifications, []);
 });

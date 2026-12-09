@@ -212,7 +212,9 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     const window = this.contentWindow;
     const document = window?.document;
     if (document?.nodePrincipal?.originAttributes?.privateBrowsingId !== 0) return false;
-    const sandbox = Cu.waiveXrays(extension.getContext(window).sandbox);
+    const context = extension.getContext(window);
+    if (!context?.sandbox) return false;
+    const sandbox = Cu.waiveXrays(context.sandbox);
     if (!Object.hasOwn(sandbox, 'lemmaOwnerMediaCommand')) {
       Cu.exportFunction((json, callback) => {
         let command;
@@ -233,7 +235,9 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     if (event.type === 'pageshow') { this.bindMedia(extension); return; }
     this.imageTouch = null;
     const document = this.contentWindow.document;
-    const sandbox = Cu.waiveXrays(extension.getContext(this.contentWindow).sandbox);
+    const context = extension.getContext(this.contentWindow);
+    if (!context?.sandbox) return;
+    const sandbox = Cu.waiveXrays(context.sandbox);
     if (typeof sandbox.lemmaOwnerMenuPost !== 'function') return;
     this.bindMedia(extension);
     let node = event.composedTarget || event.target;
