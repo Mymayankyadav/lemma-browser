@@ -574,7 +574,7 @@ internal class TabSwitcher(
         header.visibility = GONE
         scroll.visibility = GONE
         val title = headerRow().apply {
-            addView(icon(BACK, R.string.research_back_to_tabs, action = ::closeCitedPages), touch())
+            addView(icon(BACK, R.string.research_back_to_tabs) { closeCitedPages() }, touch())
             addView(style.text(group.name, 18f).apply {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
             }, weighted())
