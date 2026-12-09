@@ -118,8 +118,7 @@ object B33DownloadFixture {
                         }
                     }
                 }
-                control(activity, instrumentation, "Menu", click = true)
-                control(activity, instrumentation, "Downloads", click = true)
+                openDownloads(activity, instrumentation)
                 if (redirect) {
                     val initialDenials = blockAddress(activity, instrumentation, server.fileAddress)
                     control(activity, instrumentation, "Retry", click = true)
@@ -197,8 +196,7 @@ object B33DownloadFixture {
                 await("The original offline PDF save failed") { row()?.state == DownloadState.FAILED }
                 val failedId = checkNotNull(row()).id
                 assertTrue("A failed first save did not create a broken Reading list entry", entries().isEmpty())
-                control(activity, instrumentation, "Menu", click = true)
-                control(activity, instrumentation, "Downloads", click = true)
+                openDownloads(activity, instrumentation)
                 allowNotificationsIfRequested(activity, instrumentation)
                 control(activity, instrumentation, "Retry", click = true)
                 await("PDF regeneration completes the same download") {
@@ -269,8 +267,7 @@ object B33DownloadFixture {
                     notification()?.actions?.map { it.title.toString().lowercase() } == listOf("pause", "cancel")
                 }
                 // Notification controls must exist before the owner ever opens Downloads.
-                control(activity, instrumentation, "Menu", click = true)
-                control(activity, instrumentation, "Downloads", click = true)
+                openDownloads(activity, instrumentation)
                 control(activity, instrumentation, "Downloading")
                 control(activity, instrumentation, "Cancel")
                 control(activity, instrumentation, "Pause", click = true)
@@ -395,8 +392,7 @@ object B33DownloadFixture {
                     await("First bytes reached the download") {
                         row()?.let { it.state == DownloadState.DOWNLOADING && it.bytesDownloaded > 0 } == true
                     }
-                    control(activity, instrumentation, "Menu", click = true)
-                    control(activity, instrumentation, "Downloads", click = true)
+                    openDownloads(activity, instrumentation)
                     control(activity, instrumentation, "Pause", click = true)
                     await("Download paused") { row()?.state == DownloadState.PAUSED }
                     val paused = checkNotNull(row())
@@ -459,8 +455,7 @@ object B33DownloadFixture {
                     }
                     task?.notification?.actions?.map { it.title.toString().lowercase() } == listOf("cancel")
                 }
-                control(activity, instrumentation, "Menu", click = true)
-                control(activity, instrumentation, "Downloads", click = true)
+                openDownloads(activity, instrumentation)
                 control(activity, instrumentation, "Cancel")
                 assertFalse("The one-use row offers no Pause", findControl(instrumentation, "Pause", false, activity.packageName))
                 control(activity, instrumentation, activity.getString(R.string.library_row_options, server.filename), click = true)
@@ -560,6 +555,11 @@ object B33DownloadFixture {
             })
         }
         return denials
+    }
+
+    private fun openDownloads(activity: MainActivity, instrumentation: Instrumentation) {
+        control(activity, instrumentation, "Menu", click = true)
+        B30MenuFixture.clickPageMenuItem(instrumentation, activity.getString(R.string.library_downloads))
     }
 
     fun control(activity: MainActivity, instrumentation: Instrumentation, label: String, click: Boolean = false,

@@ -265,6 +265,13 @@ object B28ToolbarFixtures {
         await(instrumentation, "Forward from native home skipped the first history entry") {
             shell(activity).selectedPersonalTab()?.address == CATALOGUE
         }
+        await(instrumentation, "The second history entry was lost after returning from native home") {
+            activity.findViewById<View>(R.id.browser_forward).isEnabled
+        }
+        instrumentation.onMain { activity.findViewById<View>(R.id.browser_forward).performClick() }
+        await(instrumentation, "The second Forward from native home did not reopen the book") {
+            shell(activity).selectedPersonalTab()?.address == book
+        }
         instrumentation.onMain { openNewTab(activity) }
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         await(instrumentation, "Back did not close the new tab's omnibox and keyboard") {

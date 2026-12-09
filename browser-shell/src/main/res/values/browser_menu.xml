@@ -1,0 +1,57 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <item type="id" name="browser_menu_sheet" />
+    <item type="id" name="browser_selection_toolbar" />
+    <item type="id" name="browser_media_controls_panel" />
+
+    <string name="browser_menu_title">Browser menu</string>
+    <string name="browser_menu_expand">Expand menu</string>
+    <string name="browser_menu_collapse">Collapse menu</string>
+    <string name="browser_menu_close">Close menu</string>
+    <string name="browser_menu_empty">No actions available</string>
+    <string name="browser_menu_browsing">Your browsing</string>
+    <string name="browser_menu_this_page">This page</string>
+    <string name="browser_menu_with_claude">With Claude</string>
+    <string name="browser_menu_lemma">Lemma</string>
+    <string name="browser_menu_quick_delete">Quick delete</string>
+    <string name="browser_site_information">Site information</string>
+    <string name="browser_connection_unverified">Connection is not secure</string>
+    <string name="browser_certificate_issuer">Certificate issuer %1$s</string>
+    <string name="browser_certificate_expiry">Certificate expires %1$s</string>
+    <string name="browser_bookmark_label">Bookmark</string>
+    <string name="browser_bookmark_on">Bookmarked</string>
+    <string name="browser_bookmark_off">Not bookmarked</string>
+    <string name="browser_bookmark_loading">Checking bookmark</string>
+    <string name="browser_bookmark_state">%1$s, %2$s</string>
+    <string name="browser_bookmark_saved">Saved to Bookmarks</string>
+    <string name="browser_bookmark_removed">Removed from Bookmarks</string>
+    <string name="browser_bookmark_edit">Edit</string>
+    <string name="browser_edit_bookmark">Edit bookmark</string>
+    <string name="browser_bookmark_title">Bookmark title</string>
+    <string name="browser_link_menu">Link</string>
+    <string name="browser_image_menu">Image</string>
+    <string name="browser_video_menu">Video</string>
+    <string name="browser_audio_menu">Audio</string>
+    <string name="browser_media_bookmark">%1$s · %2$s</string>
+    <string name="browser_media_controls">Playback controls</string>
+    <string name="browser_media_play">Play</string>
+    <string name="browser_media_pause">Pause</string>
+    <string name="browser_media_rewind">Back 10 seconds</string>
+    <string name="browser_media_advance">Forward 10 seconds</string>
+    <string name="browser_media_close_controls">Hide controls</string>
+    <string name="browser_selection_toolbar">Text selection actions</string>
+    <string name="browser_search_image">Search with…</string>
+    <string name="browser_image_unavailable">Could not load this image</string>
+    <string name="browser_image_search_unavailable">Image search requires a public image address</string>
+    <string name="browser_clipboard_label">Browser</string>
+    <string name="browser_clipboard_unavailable">Clipboard is unavailable</string>
+
+    <color name="browser_menu_surface">#FDF9FF</color>
+    <color name="browser_menu_text">#241B2D</color>
+    <color name="browser_menu_secondary">#5C5068</color>
+    <color name="browser_menu_accent">#4D3677</color>
+    <color name="browser_menu_icon_background">#EEE6F6</color>
+    <color name="browser_menu_handle">#85798C</color>
+    <color name="browser_menu_border">#D9CFE0</color>
+    <color name="browser_menu_ripple">#24573D80</color>
+</resources>

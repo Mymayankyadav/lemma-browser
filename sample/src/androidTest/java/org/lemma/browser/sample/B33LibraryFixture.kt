@@ -88,7 +88,7 @@ object B33LibraryFixture {
 
             controls.click(ShellR.string.library_back)
             controls.click(ShellR.string.page_menu)
-            controls.click(ShellR.string.history_visits)
+            controls.scrollToAndClick(ShellR.string.history_visits)
             controls.assertBar(ShellR.string.history_visits, ShellR.string.history_search_visits, 2f)
             controls.search(ShellR.string.history_search_visits, "B33")
             controls.rowOptions(recent.title)

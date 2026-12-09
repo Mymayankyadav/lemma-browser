@@ -302,6 +302,93 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B25ApprovalFixture.runtimeFocusAndHandoff(getActivity(), getInstrumentation());
     }
 
+    public void testB30GeckoContextMenusAndOwnerActions() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B30MenuFixture.contextMenus(activity, getInstrumentation()));
+    }
+
+    public void testB30OrdinaryAttachmentAndFixtureCookieScope() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B30MenuFixture.ordinaryAttachment(activity, getInstrumentation()));
+    }
+
+    public void testB30ToolbarMenuDispatchesOnNativeHome() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B30MenuFixture.menuOnNativeHome(activity, getInstrumentation()));
+    }
+
+    public void testB30PersonalMenuAddsAndSelectsNewPrivateTab() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enableSwitcherViewIds();
+            try {
+                getInstrumentation().runOnMainSync(() ->
+                        org.lemma.browser.shell.PrivateTabsActivity.Companion.open(activity, CATALOGUE + "book.html"));
+                assertTrue(tabControl("Sample book record", false, 60_000));
+                openTabTray();
+                awaitPrivateCards(1);
+                clickTabControl("Personal tabs");
+                awaitActivityFocus(activity, "return to the Personal menu with one Private tab retained");
+
+                clickNewPrivateTabFromPersonalMenu();
+                assertPrivateNativeHome(activity);
+                openTabTray();
+                awaitPrivateCards(2);
+                List<AccessibilityNodeInfo> cards = activeSwitcherViews("tab_switcher_tab");
+                String newTab = activity.getString(org.lemma.browser.shell.R.string.browser_new_private_tab);
+                assertTrue("The new blank Private tab must be selected", cards.stream().anyMatch(card ->
+                        card.isSelected() && newTab.equals(String.valueOf(card.getContentDescription()))));
+                assertTrue("The original Private tab must remain in the background", cards.stream().anyMatch(card ->
+                        !card.isSelected() && String.valueOf(card.getContentDescription()).startsWith("Sample book record")));
+            } finally {
+                closePrivateFixtureTabs(activity);
+            }
+        });
+    }
+
+    public void testB30PersonalMenuCreatesOnePrivateTabOnFirstLaunch() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enableSwitcherViewIds();
+            try {
+                clickNewPrivateTabFromPersonalMenu();
+                assertPrivateNativeHome(activity);
+                openTabTray();
+                awaitPrivateCards(1);
+            } finally {
+                closePrivateFixtureTabs(activity);
+            }
+        });
+    }
+
+    private void clickNewPrivateTabFromPersonalMenu() {
+        clickTabControl("Menu");
+        clickTabControl("Expand menu");
+        clickTabControl("New private tab");
+    }
+
+    public void testB30MenuPreservesEditedLibraryBookmarkIdentity() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B30MenuFixture.bookmarkIdentity(activity, getInstrumentation()));
+    }
+
+    public void testB30TabMenuActionsUseTheLiveSwitcher() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B30MenuFixture.tabMenuActions(activity, getInstrumentation()));
+    }
+
+    public void testB30RepeatedImageContextAfterCancelledDownload() throws Exception {
+        try (AutoCloseable inputLogging = B30MenuFixture.nativeInputLogging()) {
+            withFreshPersonalTabs((activity, context, snapshot) ->
+                    B30MenuFixture.repeatedImageContext(activity, getInstrumentation()));
+        }
+    }
+
+    public void testB30MenuAndSelectionAccessibilityAt200Percent() throws Exception {
+        try (AutoCloseable fontScale = B30MenuFixture.largeText(getInstrumentation())) {
+            withFreshPersonalTabs((activity, context, snapshot) ->
+                    B30MenuFixture.accessibility(activity, getInstrumentation()));
+        }
+    }
+
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
         URL ready = new URL("http://127.0.0.1:8765/ready");
         HttpURLConnection connection = (HttpURLConnection) ready.openConnection();
@@ -976,7 +1063,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                     new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null),
                     true);
             try {
-                clickPageMenu("Share");
+                clickPageMenu("Share…");
                 assertEquals("Share did not launch the Android chooser", 1, chooser.getHits());
             } finally {
                 getInstrumentation().removeMonitor(chooser);
@@ -1075,7 +1162,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     private void clickPageMenu(String item) {
         clickTabControl("Menu");
-        clickTabControl(item);
+        B30MenuFixture.clickPageMenuItem(getInstrumentation(), item);
     }
 
     private void setFindQuery(MainActivity activity, String query) {
