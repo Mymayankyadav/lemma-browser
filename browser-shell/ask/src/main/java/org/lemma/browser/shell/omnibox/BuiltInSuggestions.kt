@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.omnibox
 
-import android.content.ClipboardManager
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import org.json.JSONArray
@@ -54,13 +57,17 @@ internal fun ClipboardManager.readOmniboxClipboard(explicitPaste: Boolean = fals
 private fun canReadOmniboxClip(description: ClipDescription, explicitPaste: Boolean): Boolean =
     explicitPaste || description.extras?.getBoolean(SENSITIVE_CLIP_EXTRA) != true
 
-internal fun Context.omniboxOnline(): Boolean = try {
-    val manager = getSystemService(ConnectivityManager::class.java)
-    manager == null || manager.getNetworkCapabilities(manager.activeNetwork)
-        ?.let { hasValidatedInternet(it::hasCapability) } == true
-} catch (_: SecurityException) {
-    // Hosts can opt in to connectivity status with ACCESS_NETWORK_STATE.
-    true
+// The host supplies this optional manifest permission. Check it before calling either API.
+@SuppressLint("MissingPermission")
+internal fun Context.omniboxOnline(): Boolean {
+    if (checkSelfPermission(Manifest.permission.ACCESS_NETWORK_STATE) != PackageManager.PERMISSION_GRANTED) return true
+    return try {
+        val manager = getSystemService(ConnectivityManager::class.java)
+        manager == null || manager.getNetworkCapabilities(manager.activeNetwork)
+            ?.let { hasValidatedInternet(it::hasCapability) } == true
+    } catch (_: SecurityException) {
+        true
+    }
 }
 
 internal fun hasValidatedInternet(hasCapability: (Int) -> Boolean): Boolean =

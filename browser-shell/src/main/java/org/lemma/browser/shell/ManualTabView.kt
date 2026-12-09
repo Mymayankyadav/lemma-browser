@@ -2,6 +2,7 @@
 package org.lemma.browser.shell
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.annotation.TargetApi
 import android.app.Activity
 import android.app.AlertDialog
@@ -871,6 +872,8 @@ class ManualTabView private constructor(
         setOnClickListener { action() }
     }
 
+    // The host supplies this optional manifest permission. Check it before reading the network.
+    @SuppressLint("MissingPermission")
     private fun offline(): Boolean {
         if (activity.checkSelfPermission(Manifest.permission.ACCESS_NETWORK_STATE) != PackageManager.PERMISSION_GRANTED) {
             return false
