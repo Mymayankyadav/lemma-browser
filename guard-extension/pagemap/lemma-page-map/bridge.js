@@ -368,7 +368,10 @@ async function beginCompanionCapture(options, refuse) {
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   while (!capture.reason && unchanged()) {
     const sealed = capture.unpaint('seal');
-    if (sealed === true) return { ...plan, opaque, witnesses, proof: capture.id };
+    if (sealed === true) {
+      capture.awaitingPaint = false;
+      return { ...plan, opaque, witnesses, proof: capture.id };
+    }
     if (sealed !== 'pending') {
       retire('seal');
       return refuse('seal');
