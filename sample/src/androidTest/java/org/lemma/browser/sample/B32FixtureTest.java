@@ -64,6 +64,10 @@ public final class B32FixtureTest extends ActivityInstrumentationTestCase2<MainA
         withFreshTabs(B32BrowserFixture::verifyAddressBar);
     }
 
+    public void testB32TabSwitcherSettingsSharesTheLiveAddressBarPreference() throws Exception {
+        withFreshTabs(B32BrowserFixture::verifyAddressBarFromTabSwitcherSettings);
+    }
+
     public void testB32AskWhereToSaveOpensTheAndroidDocumentPicker() throws Exception {
         withFreshTabs(B32BrowserFixture::verifyDownloadPicker);
     }

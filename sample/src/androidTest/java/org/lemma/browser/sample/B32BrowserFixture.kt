@@ -2,6 +2,7 @@
 package org.lemma.browser.sample
 
 import android.app.Activity
+import android.app.Dialog
 import android.app.Instrumentation
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
@@ -33,6 +34,8 @@ import org.lemma.browser.shell.settings.SitePermission
 import org.lemma.browser.shell.settings.PermissionState
 import org.lemma.browser.shell.settings.PdfViewer
 import org.lemma.browser.shell.settings.SafeBrowsingMode
+import org.lemma.browser.shell.settings.SafeBrowsingStatus
+import org.lemma.browser.shell.settings.readSafeBrowsingStatus
 import org.mozilla.geckoview.ExperimentalGeckoViewApi
 import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoResult
@@ -404,6 +407,49 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         }
     }
 
+    fun verifyAddressBarFromTabSwitcherSettings() {
+        val preferences = BrowserPreferences.from(activity)
+        val key = BrowserPreferences.AddressBar
+        val previous = preferences[key]
+        val shell = onMain { activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView }
+        var dialog: Dialog? = null
+        try {
+            onMain {
+                preferences.set(key, AddressBarPosition.BOTTOM)
+                shell.setTabSettingsOpener {
+                    val settings = Dialog(activity)
+                    dialog = settings
+                    settings.setContentView(BrowserSettingsView(activity, preferences) { settings.dismiss() })
+                    settings.show()
+                    settings.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                }
+            }
+            assertPillPosition(AddressBarPosition.BOTTOM)
+            onMain { shell.openTabSwitcher() }
+            click(activity.getString(R.string.switcher_actions))
+            click(activity.getString(R.string.switcher_settings))
+            requireNode("Browser")
+            searchSettings("Address bar")
+            assertControl("Address bar", "Bottom")
+            click("Address bar")
+            click("Top")
+            assertControl("Address bar", "Top")
+            click("Undo")
+            assertControl("Address bar", "Bottom")
+            click("Address bar")
+            click("Top")
+            click("Back")
+            onMain { assertTrue(shell.onBackPressed()) }
+            assertPillPosition(AddressBarPosition.TOP)
+        } finally {
+            onMain {
+                dialog?.dismiss()
+                shell.setTabSettingsOpener(null)
+                preferences.set(key, previous)
+            }
+        }
+    }
+
     @ExperimentalGeckoViewApi
     fun verifyAutomaticDns() {
         val preferences = BrowserPreferences.from(activity)
@@ -653,6 +699,34 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
     }
 
     fun verifySafeBrowsingProvider() {
+        val deadline = SystemClock.elapsedRealtime() + 90_000
+        val waiting = activity.getString(R.string.b32_settings_safe_browsing_waiting)
+        do {
+            when (val status = safeBrowsingStatus()) {
+                is SafeBrowsingStatus.Available -> {
+                    assertEquals(activity.getString(R.string.b32_settings_safe_browsing_google), status.provider)
+                    return
+                }
+                is SafeBrowsingStatus.Unavailable -> if (status.reason != waiting) {
+                    throw AssertionError("Expected installed Google v4 lists. Gecko reported '${status.reason}'.")
+                }
+            }
+            SystemClock.sleep(2_000)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        throw AssertionError("Expected installed Google v4 lists. Gecko reported '$waiting'.")
+    }
+
+    private fun safeBrowsingStatus(): SafeBrowsingStatus {
+        val result = CompletableFuture<SafeBrowsingStatus>()
+        onMain {
+            val session = activity.window.decorView.descendants().filterIsInstance<GeckoView>()
+                .firstOrNull { it.isShown }?.session
+            readSafeBrowsingStatus(activity, session) { result.complete(it) }
+        }
+        return result.get(7, TimeUnit.SECONDS)
+    }
+
+    fun verifySafeBrowsingSettings() {
         val preferences = BrowserPreferences.from(activity)
         val key = BrowserPreferences.SafeBrowsing
         val previous = preferences[key]
@@ -660,20 +734,17 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         try {
             openSettings()
             searchSettings("Safe Browsing")
-            var state = ""
-            val available = activity.getString(R.string.b32_settings_summary_pair,
-                activity.getString(R.string.b32_settings_standard),
-                activity.getString(R.string.b32_settings_safe_browsing_google))
-            try {
-                await("Gecko did not report downloaded Safe Browsing lists", 90_000) {
-                    val row = appNodes(allWindows = false).firstOrNull { it.text?.toString() == "Safe Browsing" &&
-                        it.className?.toString()?.endsWith("EditText") != true }
-                    state = if (Build.VERSION.SDK_INT >= 30) row?.stateDescription?.toString().orEmpty()
-                        else row?.contentDescription?.toString().orEmpty()
-                    row?.isClickable == true && row.announcesState(available)
+            await("Safe Browsing settings did not match Gecko's provider status", 25_000) {
+                val row = appNodes(allWindows = false).firstOrNull { it.text?.toString() == "Safe Browsing" &&
+                    it.className?.toString()?.endsWith("EditText") != true } ?: return@await false
+                when (val engine = safeBrowsingStatus()) {
+                    is SafeBrowsingStatus.Available -> row.isClickable && row.announcesState(activity.getString(
+                        R.string.b32_settings_summary_pair, activity.getString(R.string.b32_settings_standard), engine.provider,
+                    ))
+                    is SafeBrowsingStatus.Unavailable -> !row.isClickable && row.announcesState(activity.getString(
+                        R.string.b32_settings_summary_pair, activity.getString(R.string.b32_settings_off), engine.reason,
+                    ))
                 }
-            } catch (error: AssertionError) {
-                throw AssertionError("Expected installed Google v4 lists. Native settings reported '$state'.", error)
             }
             click("Back")
         } finally {

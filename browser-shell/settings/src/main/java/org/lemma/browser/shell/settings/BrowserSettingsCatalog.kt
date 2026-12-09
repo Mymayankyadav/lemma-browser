@@ -76,8 +76,16 @@ internal class BrowserSettingsCatalog(
             ?: str(R.string.b32_settings_never)) }
         if (TabSetting.INACTIVE in host.tabSettings) add(choice(R.string.b32_settings_inactive_tabs, BrowserPreferences.InactiveTabsDays, ages))
         if (TabSetting.CLOSE_AFTER in host.tabSettings) add(choice(R.string.b32_settings_close_tabs, BrowserPreferences.CloseTabsAfter, ages))
-        if (TabSetting.PRIVATE_LOCK in host.tabSettings) add(toggle(R.string.b32_settings_lock_private_tabs, BrowserPreferences.LockPrivateTabs,
-            keywords = listOf("biometric", "fingerprint", "PIN", "incognito")))
+        if (TabSetting.PRIVATE_LOCK in host.tabSettings) {
+            val title = str(R.string.b32_settings_lock_private_tabs)
+            val key = BrowserPreferences.LockPrivateTabs
+            val checked = { preferences.privateTabLockAvailable && preferences[key] }
+            add(SettingRow(title, summary = {
+                if (preferences.privateTabLockAvailable) onOff(checked())
+                else str(R.string.private_tab_lock_needs_screen_lock)
+            }, keywords = listOf("biometric", "fingerprint", "PIN", "incognito"), checked = checked,
+                open = { editors.save(key, !checked(), title) }, canOpen = { preferences.privateTabLockAvailable }))
+        }
     }
 
     private fun privacy(): List<SettingRow> = buildList {

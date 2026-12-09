@@ -15,6 +15,7 @@ import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.ScrollView
 import android.widget.SeekBar
+import java.io.IOException
 import org.lemma.browser.shell.R
 
 internal class SettingsEditors(
@@ -32,7 +33,22 @@ internal class SettingsEditors(
     }
 
     fun <T : Any> save(key: BrowserPreferenceKey<T>, value: T, title: String) {
-        val commit = { preferences.set(key, value)?.let { change -> showChange(title) { change.undo() } }; Unit }
+        val commit = {
+            try {
+                preferences.set(key, value)?.let { change ->
+                    showChange(title) {
+                        try {
+                            if (!change.undo()) showFailure(title)
+                        } catch (_: IOException) {
+                            showFailure(title)
+                        }
+                    }
+                }
+            } catch (_: IOException) {
+                showFailure(title)
+            }
+            Unit
+        }
         if (key === BrowserPreferences.Autoplay && preferences[key] != value && siteSettings != null) {
             confirmAutoplayReload(commit)
         } else commit()

@@ -7,9 +7,9 @@ import org.lemma.browser.shell.siteinfo.GeckoSiteData
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.LemmaSessionRuntime
 
-/** Only reports Standard after the owned runtime has installed lists received from its provider. */
-internal fun readSafeBrowsingStatus(context: Context, session: GeckoSession?, result: (SafeBrowsingStatus) -> Unit) {
-    val runtime = session?.let(LemmaSessionRuntime::forSession)
+/** UI-thread diagnostic for the current Personal session. Provider URLs and keys stay in Gecko. */
+fun readSafeBrowsingStatus(context: Context, session: GeckoSession?, result: (SafeBrowsingStatus) -> Unit) {
+    val runtime = session?.takeIf { it.isOpen && !it.settings.usePrivateMode }?.let(LemmaSessionRuntime::forSession)
     if (runtime == null) {
         result(SafeBrowsingStatus.Unavailable(context.getString(R.string.b32_settings_safe_browsing_no_page)))
         return

@@ -16,4 +16,10 @@ public final class B32SafeBrowsingDeviceCheck extends ActivityInstrumentationTes
         PersonalTabsFixture.withFreshTabs(instrumentation, this::getActivity,
                 (activity, context, snapshot) -> new B32BrowserFixture(activity, instrumentation).verifySafeBrowsingProvider());
     }
+
+    public void testB32SafeBrowsingSettingsReportsProviderState() throws Exception {
+        Instrumentation instrumentation = getInstrumentation();
+        PersonalTabsFixture.withFreshTabs(instrumentation, this::getActivity,
+                (activity, context, snapshot) -> new B32BrowserFixture(activity, instrumentation).verifySafeBrowsingSettings());
+    }
 }

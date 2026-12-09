@@ -5,6 +5,7 @@ import java.net.URI
 import java.net.URLEncoder
 import java.util.Collections
 import java.util.Locale
+import org.lemma.browser.shell.omnibox.BrowserSearchEngine
 
 enum class AddressBarPosition { BOTTOM, TOP }
 
@@ -61,6 +62,7 @@ sealed interface SearchEngine {
         companion object {
             fun parse(input: String): Custom? {
                 val template = input.trim()
+                if (!BrowserSearchEngine.isValidCustomSearchUrl(template)) return null
                 val placeholder = template.indexOf("%s")
                 if (placeholder < 0 || template.indexOf("%s", placeholder + 2) != -1) return null
                 val test = template.replace("%s", "lemma-search-placeholder")
