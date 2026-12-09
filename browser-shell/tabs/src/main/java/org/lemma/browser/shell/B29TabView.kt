@@ -1018,7 +1018,8 @@ class ManualTabView private constructor(
     }
 
     private fun omniboxTabs(): List<OmniboxTab> = tabs.snapshot.tabs.mapIndexed { index, row ->
-        val page = pages[row.id]
+        // Open in new tab stores the address before the background tab gets a Gecko session.
+        val page = pages[row.id]?.takeUnless { it !== attached && it.awaitingFirstWebLoad }
         val address = if (page == null) manualTabStartAddress(row, startPage) else page.actionAddress
         val web = address?.let { webAddress(it)?.toASCIIString() }
         val title = when {
@@ -2169,6 +2170,8 @@ class ManualTabView private constructor(
             get() = failure?.address ?: if (navigation.atNativeHome) null else pendingAddress ?: location
         val actionAddress: String?
             get() = location?.takeIf { !navigation.atNativeHome && failure == null && !it.startsWith("file:") }
+        val awaitingFirstWebLoad: Boolean
+            get() = browser == null && location == null && failure == null && !navigation.atNativeHome
         val isLoading get() = loadStarted != null && failure == null && !navigation.atNativeHome
         val isSlow get() = loadStarted?.let { isLoading && SystemClock.elapsedRealtime() - it >= SLOW_LOAD_MS } == true
         val canReload get() = failure?.let { it.isRetryable() && it.address != null }
