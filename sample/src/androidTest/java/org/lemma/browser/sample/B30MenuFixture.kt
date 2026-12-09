@@ -238,6 +238,26 @@ object B30MenuFixture {
         }
 
     @JvmStatic
+    fun menuOnNativeHome(activity: MainActivity, instrumentation: Instrumentation) =
+        Run(activity, instrumentation).use { run ->
+            run.click("Menu")
+            run.click("New tab", ShellR.id.browser_menu_sheet)
+            await("B28's new tab omnibox") {
+                instrumentation.onUi { activity.findViewById<View>(ShellR.id.omnibox_overlay)?.isShown }.takeIf { it == true }
+            }
+            instrumentation.onUi {
+                check(run.tray.handleBack())
+                check(activity.findViewById<View>(ShellR.id.new_tab_search).isShown)
+                check(run.tray.descendants().none { it is GeckoView && it.isShown })
+            }
+            val requests = LinkedBlockingQueue<Int>()
+            instrumentation.onUi { run.tray.menuHost.clearData = { requests.add(it) } }
+            run.click("Menu")
+            run.click("Last 15 minutes", ShellR.id.browser_menu_sheet)
+            check(requests.poll(10, TimeUnit.SECONDS) == 15) { "The native home menu did not dispatch to its live host" }
+        }
+
+    @JvmStatic
     fun tabMenuActions(activity: MainActivity, instrumentation: Instrumentation) =
         Run(activity, instrumentation).use { run ->
             val groupName = "B30 fixture study group"
@@ -248,6 +268,12 @@ object B30MenuFixture {
                 checkNotNull(run.tray.selectedPersonalTab()).id
             }
             check(run.openContext("group-link", ContextElement.TYPE_NONE).linkUri == bookUrl)
+            run.click("Open in new tab in group", ShellR.id.browser_menu_sheet)
+            run.node(groupName)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            run.node("1 tab")
+            check(instrumentation.onUi { run.tray.selectedPersonalTab()?.id == openerId })
+            run.openContext("group-link", ContextElement.TYPE_NONE, navigate = false)
             run.click("Open in new tab in group", ShellR.id.browser_menu_sheet)
             run.click(groupName)
             if (!run.switcherAfterDialog("the group picker closing")) run.click("2 tabs")
@@ -382,7 +408,7 @@ object B30MenuFixture {
                 await("the private menu returning to the personal workspace") {
                     instrumentation.onUi { activity.hasWindowFocus() }.takeIf { it }
                 }
-                instrumentation.onUi { PrivateTabsActivity.openSwitcher(activity, run.url("link")) }
+                instrumentation.onUi { PrivateTabsActivity.openSwitcher(activity, "about:blank") }
                 run.click("Close ${run.expectedTitle("link")}")
             } finally {
                 if (!instrumentation.onUi { activity.hasWindowFocus() }) {
@@ -870,7 +896,7 @@ object B30MenuFixture {
                 val windows = WindowInspector.getGlobalWindowViews().map { root ->
                     root.findViewById<View>(id)?.let { "shown=${it.isShown}, size=${it.width}x${it.height}" } ?: "no panel"
                 }
-                "focus=${activity.hasWindowFocus()}, loading=${page?.let { field(it, "loading") }}, " +
+                "focus=${activity.hasWindowFocus()}, loadStarted=${page?.let { field(it, "loadStarted") }}, " +
                     "installing=${page?.let { field(it, "menuInstalling") }}, " +
                     "extension=${page?.let { field(it, "menuExtension") } != null}, " +
                     "target=${page?.let { field(it, "menuTarget") } != null}, windows=$windows"

@@ -40,24 +40,16 @@ def main():
     classpath = os.pathsep.join(str(jar) for jar in jars)
     shell_sources = root / "browser-shell/src/main/java/org/lemma/browser/shell"
     tab_sources = root / "browser-shell/tabs/src/main/java/org/lemma/browser/shell"
-    source = (shell_sources / "ManualTabView.kt").read_text()
-    begin = "// B30_MENU_MODEL_BEGIN"
-    end = "// B30_MENU_MODEL_END"
-    if source.count(begin) != 1 or source.count(end) != 1:
-        raise SystemExit("Expected one production B30 model section")
-    model = source.split(begin, 1)[1].split(end, 1)[0]
     tests = sorted((root / "browser-shell/src/test").rglob("B30*Test.kt"))
     if not tests:
         raise SystemExit("No B30 JUnit tests found")
     with tempfile.TemporaryDirectory(prefix="lemma-b30-jvm-", dir=root) as temporary:
         output = Path(temporary)
-        model_file = output / "MenuModel.kt"
-        model_file.write_text("package org.lemma.browser.shell\n" + model)
         classes = output / "classes"
         subprocess.run([
             "java", "-Djava.io.tmpdir=" + temporary, "-cp", classpath, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
             "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath", classpath,
-            "-d", str(classes), str(model_file), str(shell_sources / "ManualTabs.kt"),
+            "-d", str(classes), str(tab_sources / "MenuRegistry.kt"), str(tab_sources / "MenuTabModel.kt"), str(shell_sources / "ManualTabs.kt"),
             str(shell_sources / "WebAddress.kt"), str(tab_sources / "TabGroups.kt"),
             *(str(test) for test in tests),
         ], check=True)

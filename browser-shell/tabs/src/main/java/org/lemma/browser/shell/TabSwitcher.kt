@@ -470,24 +470,49 @@ internal class TabSwitcher(
     }
 
     private fun chooseGroup(ids: List<String>, onComplete: () -> Unit = {}) {
+        chooseGroup(
+            newGroup = { editGroupName(null, ids, onComplete) },
+            existingGroup = { group ->
+                host.change { tabs.addToGroup(ids, group.id) }
+                onComplete()
+            },
+        )
+    }
+
+    fun chooseLinkGroup(current: () -> Boolean, openLink: (MenuTabGroup) -> Unit) {
+        chooseGroup(
+            newGroup = {
+                if (current()) promptGroupName(null) { name ->
+                    if (current()) openLink(MenuTabGroup.New(name))
+                }
+            },
+            existingGroup = { group -> if (current()) openLink(MenuTabGroup.Existing(group.id)) },
+        )
+    }
+
+    private fun chooseGroup(newGroup: () -> Unit, existingGroup: (TabGroup) -> Unit) {
         if (!preferences.tabGroupsEnabled) return
         val groups = tabs.snapshot.groups
         if (groups.isEmpty()) {
-            editGroupName(null, ids, onComplete)
+            newGroup()
             return
         }
-        val buttons = listOf(context.getString(R.string.switcher_new_group) to {
-            editGroupName(null, ids, onComplete)
-        }) + groups.map { group ->
-            group.name to {
-                host.change { tabs.addToGroup(ids, group.id) }
-                onComplete()
-            }
-        }
+        val buttons = listOf(context.getString(R.string.switcher_new_group) to newGroup) +
+            groups.map { group -> group.name to { existingGroup(group) } }
         showChoices(context.getString(R.string.switcher_add_to_group), buttons)
     }
 
     private fun editGroupName(group: TabGroup?, ids: List<String> = emptyList(), onComplete: () -> Unit = {}) {
+        promptGroupName(group) { name ->
+            host.change {
+                if (group == null) tabs.createGroup(name, TabGroupColour.BLUE, ids)
+                else tabs.renameGroup(group.id, name)
+            }
+            onComplete()
+        }
+    }
+
+    private fun promptGroupName(group: TabGroup?, confirmed: (String) -> Unit) {
         val input = EditText(context).apply {
             id = R.id.tab_switcher_group_name
             setHint(R.string.switcher_group_name)
@@ -522,11 +547,7 @@ internal class TabSwitcher(
                 return@setOnClickListener
             }
             edit.dismiss()
-            host.change {
-                if (group == null) tabs.createGroup(name, TabGroupColour.BLUE, ids)
-                else tabs.renameGroup(group.id, name)
-            }
-            onComplete()
+            confirmed(name)
         }
     }
 
@@ -576,7 +597,7 @@ internal class TabSwitcher(
         showDialog(picker)
     }
 
-    private fun showRecentlyClosed() {
+    fun showRecentlyClosed() {
         if (privateMode) return
         val closed = tabs.snapshot.recentlyClosed
         val rows = LinearLayout(context).apply { orientation = VERTICAL }

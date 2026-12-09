@@ -249,6 +249,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 B30MenuFixture.ordinaryAttachment(activity, getInstrumentation()));
     }
 
+    public void testB30ToolbarMenuDispatchesOnNativeHome() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B30MenuFixture.menuOnNativeHome(activity, getInstrumentation()));
+    }
+
     public void testB30TabMenuActionsUseTheLiveSwitcher() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B30MenuFixture.tabMenuActions(activity, getInstrumentation()));

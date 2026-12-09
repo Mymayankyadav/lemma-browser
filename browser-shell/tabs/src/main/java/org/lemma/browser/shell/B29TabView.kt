@@ -7,17 +7,22 @@ import android.annotation.TargetApi
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.os.SystemClock
 import android.text.TextUtils
+import android.util.Base64
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -28,14 +33,19 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.FrameLayout.LayoutParams as FrameParams
 import android.widget.HorizontalScrollView
-import android.widget.ImageButton
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.TextView
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
+import java.text.DateFormat
+import java.util.concurrent.Executors
+import org.json.JSONObject
 import org.lemma.browser.core.BrowserPage
 import org.lemma.browser.core.ManualTabIcons
 import org.lemma.browser.core.ProfileManager
@@ -56,13 +66,17 @@ import org.lemma.browser.shell.chrome.browserDisplayAddress
 import org.lemma.browser.shell.chrome.browserErrorPage
 import org.lemma.browser.shell.chrome.dp
 import org.lemma.browser.shell.chrome.navigationDenial
+import org.lemma.browser.shell.features.BrowserDownloads
 import org.lemma.browser.shell.features.BrowserFullscreen
+import org.lemma.browser.shell.features.CameraCaptureProvider
 import org.lemma.browser.shell.features.ManualPageFeatures
 import org.lemma.browser.shell.features.MediaPlaybackService
 import org.lemma.browser.shell.features.geckoWebAddress
+import org.lemma.browser.shell.history.Bookmark
 import org.lemma.browser.shell.history.HistoryControls
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.history.HistoryVisits
+import org.lemma.browser.shell.history.historyAddress
 import org.lemma.browser.shell.memory.KeptMemorySink
 import org.lemma.browser.shell.memory.MemoryInboxControls
 import org.lemma.browser.shell.newtab.NewTabDestination
@@ -76,12 +90,17 @@ import org.lemma.browser.shell.omnibox.OmniboxOverlay
 import org.lemma.browser.shell.omnibox.OmniboxTab
 import org.lemma.browser.shell.omnibox.SuggestionProvider
 import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.BasicSelectionActionDelegate
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSession.ContentDelegate.ContextElement
+import org.mozilla.geckoview.GeckoSession.ProgressDelegate.SecurityInformation
+import org.mozilla.geckoview.GeckoSession.SelectionActionDelegate
+import org.mozilla.geckoview.GeckoSession.SelectionActionDelegate.Selection
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebResponse
-import android.widget.FrameLayout.LayoutParams as FrameParams
 
 /** A badge for a Personal tab the host has opened in a mini browser window. */
 data class TabBadge(val contentDescription: String, val icon: Drawable? = null)
@@ -130,7 +149,7 @@ class ManualTabView private constructor(
         }
     }
     private var restoreFailed = false
-    private val tabs = ManualTabs(
+    private val menuTabs = MenuTabModel(
         restored = try {
             store?.load()
         } catch (_: IOException) {
@@ -142,6 +161,7 @@ class ManualTabView private constructor(
         now = System::currentTimeMillis,
         startPage = startPage,
     )
+    private val tabs = menuTabs.tabs
     private var vacantPrivateId = tabs.snapshot.selected.takeIf { privateMode }
     private val preferences = TabPreferences(activity)
     private val handler = Handler(Looper.getMainLooper())
@@ -151,7 +171,6 @@ class ManualTabView private constructor(
     private var badgeProvider: TabBadgeProvider? = null
     private var sendToWeb: ((List<SelectedTab>) -> Unit)? = null
     private var tabSettingsOpener: (() -> Unit)? = null
-    private var pageMenu: PopupMenu? = null
     private var movePending = false
     private val undoWindow = TabUndoWindow<PendingClose>(SystemClock::elapsedRealtime)
     private val undo: PendingClose? get() = undoWindow.retained
@@ -210,6 +229,18 @@ class ManualTabView private constructor(
     private var findBar: FindBar? = null
     private var attached: Page? = null
     private var closed = false
+    /** Register owner-supplied menu capabilities on the main thread. */
+    val menuHost = MenuHost()
+    val menuRegistry = MenuRegistry(menuHost)
+    private var menuSheet: BrowserMenuSheet? = null
+    private var selectionToolbar: HorizontalScrollView? = null
+    private var activeSelection: Selection? = null
+    private var bookmarkEdit: AlertDialog? = null
+    private var bookmarkSnackbar: View? = null
+    private val privateMenuImages = mutableSetOf<File>()
+    private var mediaControls: MenuMediaControls? = null
+    private var audioPicture: Pair<Page, View>? = null
+
     private val privateLock = NewTabPrivateLock(
         enabled = { preferences.lockPrivateTabs },
         setEnabled = { preferences.setLockPrivateTabs(it) },
@@ -236,7 +267,7 @@ class ManualTabView private constructor(
             bookmark = ::bookmarkPage,
             ask = { if (privateMode) openNewTab() else showOmnibox(forAsk = true) },
             tabs = ::toggleTrayOrClosePopup,
-            menu = ::openMenu,
+            menu = { openMenu() },
             swipeTab = ::swipeTab,
             openTray = { openTabSwitcher() },
         ),
@@ -297,10 +328,22 @@ class ManualTabView private constructor(
 
     fun onPictureInPictureModeChanged(enabled: Boolean) {
         pictureInPicture = enabled
+        if (enabled) {
+            dismissMenuSurfaces()
+            hideMediaControls()
+        } else {
+            audioPicture?.let { (page, view) ->
+                viewport.removeView(view)
+                audioPicture = null
+                page.browser?.exitFullScreen()
+            }
+        }
         updateChrome()
     }
 
     init {
+        menuHost.backToWorkspace = { leaveBrowser() }
+        registerMenuActions()
         answers?.statusChanged = omnibox::showAskStatus
         orientation = VERTICAL
         isSaveFromParentEnabled = false
@@ -351,12 +394,19 @@ class ManualTabView private constructor(
     }
 
     override fun onDetachedFromWindow() {
+        attached?.invalidateMenuActions()
+        attached?.dismissEditorSelection()
         backRegistration?.close()
         backRegistration = null
         omnibox.dismiss()
         preferenceObserver?.close()
         preferenceObserver = null
         super.onDetachedFromWindow()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE) attached?.invalidateMenuActions()
     }
 
     @TargetApi(Build.VERSION_CODES.TIRAMISU)
@@ -458,7 +508,7 @@ class ManualTabView private constructor(
             hideFind()
             omnibox.dismiss()
             navigationDialog?.dismiss()
-            pageMenu?.dismiss()
+            dismissMenuSurfaces()
             setAutoHidden(false)
             attached?.tabId?.let { id -> change { tabs.touch(id) } }
         }
@@ -472,6 +522,10 @@ class ManualTabView private constructor(
     /** Handles the focused UI first, then the current tab's navigation history. */
     fun handleBack(): Boolean {
         if (closed || privateLocked) return false
+        if (activeSelection != null) {
+            removeSelectionToolbar(clear = true)
+            return true
+        }
         if (omnibox.dismiss()) return true
         if (fullscreenPage != null) {
             leaveFullscreen()
@@ -559,7 +613,10 @@ class ManualTabView private constructor(
 
     private fun detachPage(retainOwner: ManualPageFeatures? = null) {
         val page = attached ?: return
-        if (page.features !== retainOwner) page.cancelOwnerInteraction()
+        if (page.features === retainOwner) {
+            page.invalidateMenuActions()
+            page.dismissEditorSelection()
+        } else page.cancelOwnerInteraction()
         leaveFullscreen()
         hideFind()
         viewport.removeAllViews()
@@ -629,7 +686,7 @@ class ManualTabView private constructor(
             pages.values.forEach { it.loadFavicon() }
             return
         }
-        pageMenu?.dismiss()
+        dismissMenuSurfaces()
         navigationDialog?.dismiss()
         switcher.hide()
         detachPage(retainOwner)
@@ -659,11 +716,16 @@ class ManualTabView private constructor(
                 pages.remove(vacant.id)?.let(::closePage)
                 tabs.remember(vacant.id, address)
                 tabs.touch(vacant.id)
+                pages[vacant.id] = Page(vacant.id, address, checkInitialAttachment = true)
                 accepted.add(index)
                 valid.drop(1)
             } else valid
             vacantPrivateId = null
+            val previousIds = tabs.snapshot.tabs.mapTo(mutableSetOf(), ManualTab::id)
             tabs.openAddresses(remaining.map { it.second }).mapTo(accepted) { remaining[it].first }
+            tabs.snapshot.tabs.filterNot { it.id in previousIds }.forEach { tab ->
+                pages[tab.id] = Page(tab.id, tab.address, checkInitialAttachment = true)
+            }
         }
         return accepted
     }
@@ -754,14 +816,14 @@ class ManualTabView private constructor(
         updateToolbar()
     }
 
-    private fun openNewTab(address: String? = null) {
+    private fun openNewTab(address: String? = null, checkInitialAttachment: Boolean = false) {
         if (closed || privateLocked || tabs.snapshot.tabs.size + popups.size >= MAX_TABS) return
         popups.firstOrNull()?.let(::dismissPopup)
         val current = tabs.snapshot.selected
         if (!change { tabs.open(nativeHome = true) } || current == tabs.snapshot.selected) return
         vacantPrivateId = null
         closeSwitcher()
-        if (address == null) openOmnibox() else navigate(address)
+        if (address == null) openOmnibox() else navigate(address, checkInitialAttachment)
     }
 
     private fun openHomeLink(address: String, destination: NewTabDestination) {
@@ -785,6 +847,8 @@ class ManualTabView private constructor(
     private fun showOmnibox(forAsk: Boolean) {
         if (closed || privateLocked || switcherOpen || attached == null || omnibox.isShowing) return
         if (fullscreenPage != null || pictureInPicture) return
+        attached?.invalidateMenuActions()
+        attached?.dismissEditorSelection()
         hideFind()
         setAutoHidden(false)
         browserChrome.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -840,7 +904,9 @@ class ManualTabView private constructor(
         }
     }
 
-    private fun navigate(location: String) {
+    private fun navigate(location: String) = navigate(location, checkInitialAttachment = false)
+
+    private fun navigate(location: String, checkInitialAttachment: Boolean) {
         val target = webAddress(location)?.toASCIIString() ?: return
         val page = attached ?: return
         if (closed || privateLocked || switcherOpen) return
@@ -849,7 +915,7 @@ class ManualTabView private constructor(
         omnibox.dismiss()
         hideFind()
         setAutoHidden(false)
-        page.navigate(target)
+        page.navigate(target, checkInitialAttachment)
     }
 
     private fun reloadOrStop() {
@@ -919,73 +985,659 @@ class ManualTabView private constructor(
         page.actionAddress?.let { historyControls?.saveBookmark(it, page.title) }
     }
 
-    private fun openMenu(anchor: View) {
-        if (privateLocked || switcherOpen) return
-        val page = attached ?: return
-        val browser = page.browser.takeUnless { page.navigation.atNativeHome || page.failure != null }
-        pageMenu?.dismiss()
-        PopupMenu(activity, anchor).apply {
-            pageMenu = this
-            setOnDismissListener { if (pageMenu === this) pageMenu = null }
-            menu.add(if (privateMode) R.string.browser_new_private_tab else R.string.new_tab)
-                .setEnabled(tabs.snapshot.tabs.size + popups.size < MAX_TABS)
-                .setOnMenuItemClickListener { openNewTab(); true }
-            if (!privateMode && openPrivate != null) {
-                menu.add(R.string.private_tabs).setOnMenuItemClickListener {
-                    openPrivate.invoke()
-                    true
-                }
+    private fun registerMenuActions() {
+        registerMenuAction(MenuIds.Forward) { page, _ ->
+            page.move(back = false)
+        }
+        registerMenuAction(MenuIds.Bookmark, { _, context ->
+            history != null && context.url?.let(::historyAddress) != null
+        }) { page, context ->
+            val saved = context.bookmarkSaved
+            if (saved != null) context.url?.let { setBookmark(page, it, context.title.orEmpty(), !saved) }
+        }
+        registerMenuAction(MenuIds.DownloadPage, { _, context -> context.url != null }) { page, _ ->
+            downloadPage(PageStamp(page))
+        }
+        registerMenuAction(MenuIds.SiteInformation, { _, context -> context.url != null }) { page, _ ->
+            showSiteInformation(page)
+        }
+        registerMenuAction(MenuIds.Reload, { page, _ -> page.canReload }) { page, _ ->
+            if (page.failure != null) reloadOrStop() else {
+                page.invalidateMenuActions()
+                hideFind()
+                page.browser?.reload()
             }
-            historyControls?.let { controls ->
-                menu.add(R.string.history_save_bookmark).setEnabled(page.actionAddress != null)
-                    .setOnMenuItemClickListener { if (attached === page) bookmarkPage(); true }
-                menu.add(R.string.history_visits).setOnMenuItemClickListener { controls.showHistory(); true }
-                menu.add(R.string.history_bookmarks).setOnMenuItemClickListener { controls.showBookmarks(); true }
+        }
+        registerMenuAction(MenuIds.NewTab, { _, _ -> canOpenTab() }) { _, _ -> openNewTab() }
+        registerMenuAction(MenuIds.NewPrivateTab, { _, _ ->
+            !privateMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        }) { _, _ -> openPrivate?.invoke() ?: PrivateTabsActivity.open(activity, "about:blank") }
+        historyControls?.let { controls ->
+            registerMenuAction(MenuIds.Bookmarks) { _, _ -> controls.showBookmarks() }
+            registerMenuAction(MenuIds.History) { _, _ -> controls.showHistory() }
+        }
+        if (!privateMode) {
+            registerMenuAction(MenuIds.RecentTabs) { _, _ ->
+                switcher.showRecentlyClosed()
             }
-            memories?.let { controls ->
-                menu.add(R.string.memory_browsing).setOnMenuItemClickListener { controls.open(); true }
+        }
+        registerMenuAction(MenuIds.SharePage, { _, context -> context.url != null }) { _, context ->
+            context.url?.let(::share)
+        }
+        registerMenuAction(MenuIds.FindInPage, { page, _ -> page.hasWebDocument }) { page, _ -> page.browser?.let(::showFind) }
+        registerMenuAction(MenuIds.DesktopSite, { page, _ -> page.hasWebDocument }) { page, _ ->
+            page.invalidateMenuActions()
+            hideFind()
+            page.browser?.let { it.setDesktopSite(!it.desktopSite) }
+        }
+        answers?.let { panel -> registerMenuAction(MenuIds.PinnedAnswers) { _, _ -> panel.showPins() } }
+        memories?.let { controls -> registerMenuAction(MenuIds.BrowsingMemories) { _, _ -> controls.open() } }
+
+        registerMenuAction(MenuIds.OpenLinkNewTab, { _, _ -> canOpenTab() }) { _, context ->
+            context.linkUrl?.let { openBackgroundTab(it) }
+        }
+        registerMenuAction(MenuIds.OpenLinkInGroup, { _, _ -> canOpenTab() && preferences.tabGroupsEnabled }) { page, context ->
+            val url = context.linkUrl ?: return@registerMenuAction
+            val stamp = PageStamp(page)
+            switcher.chooseLinkGroup({ stamp.isCurrent() && canOpenTab() }) { group ->
+                openBackgroundTab(url, group)
             }
-            answers?.let { panel ->
-                menu.add(R.string.ask_pinned_answers).setOnMenuItemClickListener { panel.showPins(); true }
+        }
+        registerMenuAction(MenuIds.OpenLinkPrivateTab, { _, _ ->
+            if (privateMode) canOpenTab() else Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        }) { _, context ->
+            context.linkUrl?.let { url ->
+                if (privateMode) openNewTab(url, checkInitialAttachment = true) else PrivateTabsActivity.open(activity, url)
             }
-            if (browser != null && fullscreen.supportsPictureInPicture) {
-                menu.add(R.string.browser_picture_in_picture).setOnMenuItemClickListener {
-                    if (attached === page) fullscreen.enterPictureInPicture()
-                    true
-                }
+        }
+        registerMenuAction(MenuIds.CopyLink) { _, context -> context.linkUrl?.let(::copyText) }
+        registerMenuAction(MenuIds.CopyLinkText) { _, context -> context.linkText?.let(::copyText) }
+        registerMenuAction(MenuIds.ShareLink) { _, context -> context.linkUrl?.let(::share) }
+        registerMenuAction(MenuIds.DownloadLink, { page, context ->
+            page.hasMenuTarget(context) &&
+            isDownloadable(context.linkUrl) && MenuMediaSource.fromUrl(context.linkUrl) != MenuMediaSource.STREAM
+        }) { page, context ->
+            context.linkUrl?.let { downloadResource(PageStamp(page), it) }
+        }
+
+        registerMenuAction(MenuIds.OpenImageNewTab, { _, _ -> canOpenTab() }) { _, context ->
+            context.imageUrl?.let { openNewTab(it, checkInitialAttachment = true) }
+        }
+        registerMenuAction(MenuIds.DownloadImage, { page, context -> page.hasMenuTarget(context) && isDownloadable(context.imageUrl) }) { page, context ->
+            context.imageUrl?.let { downloadResource(PageStamp(page), it, image = true) }
+        }
+        registerMenuAction(MenuIds.CopyImage, { page, context -> page.hasMenuTarget(context) && isDownloadable(context.imageUrl) }) { page, context ->
+            context.imageUrl?.let { transferImage(PageStamp(page), it, share = false) }
+        }
+        registerMenuAction(MenuIds.ShareImage, { page, context -> page.hasMenuTarget(context) && isDownloadable(context.imageUrl) }) { page, context ->
+            context.imageUrl?.let { transferImage(PageStamp(page), it, share = true) }
+        }
+        registerMenuAction(MenuIds.SearchImage) { page, context ->
+            context.imageUrl?.let { showImageSearch(PageStamp(page), it) }
+        }
+
+        registerMenuAction(MenuIds.MediaPictureInPicture, { page, context ->
+            fullscreen.supportsPictureInPicture && context.mediaKind != null && page.hasMenuTarget(context)
+        }) { page, context -> page.enterMediaPictureInPicture(context) }
+        registerMenuAction(MenuIds.MediaSaveMoment, { page, context ->
+            historyControls != null && context.url != null && page.mediaPositionFor(context) != null
+        }) { page, context -> saveMediaMoment(page, context) }
+        registerMenuAction(MenuIds.MediaCopyAddress) { _, context -> safeMenuUrl(context.mediaUrl)?.let(::copyText) }
+        registerMenuAction(MenuIds.MediaLoop, { page, context -> page.canLoop(context) }) { page, context ->
+            page.toggleLoop(context)
+        }
+        registerMenuAction(MenuIds.MediaShowControls, { page, context -> page.hasMediaTarget(context) }) { page, context ->
+            if (mediaControls?.context?.let { menuSameMediaElement(it, context) } == true) hideMediaControls()
+            else showMediaControls(PageStamp(page), context)
+        }
+
+        registerMenuAction(MenuIds.SelectionCopy, { _, _ ->
+            activeSelection?.isActionAvailable(SelectionActionDelegate.ACTION_COPY) == true
+        }) { _, context ->
+            if (privateMode) context.quote?.let(::copyText) else activeSelection?.copy()
+        }
+        registerMenuAction(MenuIds.SelectionSearch, { _, _ -> canOpenTab() }) { _, context ->
+            context.quote?.trim()?.take(512)?.let { search ->
+                chromePreferences.searchAddress(search)?.let { openNewTab(it) }
             }
-            if (browser != null || page.failure?.isRetryable() == true) {
-                menu.add(if (page.isLoading) R.string.browser_stop_loading else R.string.reload_page)
-                    .setOnMenuItemClickListener { if (attached === page) reloadOrStop(); true }
-            }
-            if (browser != null) {
-                menu.add(R.string.desktop_site).setCheckable(true).setChecked(browser.desktopSite)
-                    .setOnMenuItemClickListener {
-                        if (attached === page) {
-                            hideFind()
-                            browser.setDesktopSite(!browser.desktopSite)
-                        }
-                        true
-                    }
-                menu.add(R.string.find_in_page).setOnMenuItemClickListener {
-                    if (attached === page) showFind(browser)
-                    true
-                }
-            }
-            menu.add(R.string.share_page).setEnabled(page.actionAddress != null).setOnMenuItemClickListener {
-                if (attached === page) page.actionAddress?.let(::share)
-                true
-            }
-            menu.add(R.string.browser_back_to_workspace).setOnMenuItemClickListener { leaveBrowser(); true }
-            show()
+        }
+        registerMenuAction(MenuIds.SelectionShare) { _, context -> context.quote?.let(::share) }
+        registerMenuAction(MenuIds.SelectionSelectAll, { _, _ ->
+            activeSelection?.isActionAvailable(SelectionActionDelegate.ACTION_SELECT_ALL) == true
+        }) { _, _ -> activeSelection?.selectAll() }
+    }
+
+    private fun registerMenuAction(
+        id: String,
+        visible: (Page, MenuContext) -> Boolean = { _, _ -> true },
+        action: (Page, MenuContext) -> Unit,
+    ) {
+        menuRegistry.register(id, { context -> attached?.let { visible(it, context) } == true }) { context ->
+            attached?.let { action(it, context) }
         }
     }
 
-    private fun share(location: String) {
-        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, location)
+    private fun canOpenTab() = tabs.snapshot.tabs.size + popups.size < MAX_TABS
+
+    private fun openBackgroundTab(url: String, group: MenuTabGroup? = null) {
+        if (!canOpenTab()) return
+        change {
+            val id = menuTabs.openBackground(url, group) ?: return@change
+            pages[id] = Page(id, url, checkInitialAttachment = true)
+        }
+    }
+
+    private inner class PageStamp(val page: Page) {
+        private val revision = page.documentRevision
+
+        fun isCurrent(): Boolean = !closed && !activity.isFinishing && !activity.isDestroyed &&
+            !privateLocked && !switcherOpen && !omnibox.isShowing && !pictureInPicture &&
+            isAttachedToWindow && attached === page && revision == page.documentRevision
+    }
+
+    private fun openMenu() {
+        val page = attached ?: return
+        val stamp = PageStamp(page)
+        if (!stamp.isCurrent()) return
+        val context = page.menuContext(MenuTarget.PAGE)
+        val sheet = showActions(stamp, context, MenuHeader(R.string.browser_menu_title)) ?: return
+        val url = context.url?.let(::historyAddress) ?: return
+        history?.query({ bookmarks(url, Int.MAX_VALUE).any { it.address == url } }) { result ->
+            if (stamp.isCurrent() && menuSheet === sheet) {
+                result.onSuccess(sheet::setBookmarked)
+            }
+        }
+    }
+
+    private fun openContextMenu(page: Page, element: ContextElement, screenX: Int, screenY: Int, wait: Boolean = true) {
+        val stamp = PageStamp(page)
+        if (!page.hasWebDocument || !stamp.isCurrent() || !activity.hasWindowFocus()) return
+        val target = page.matchMenuTarget(element, screenX, screenY)
+        if (target == null && wait) {
+            val retry = Runnable {
+                page.contextPending = null
+                if (stamp.isCurrent()) openContextMenu(page, element, screenX, screenY, wait = false)
+            }
+            page.contextPending = {
+                if (page.matchMenuTarget(element, screenX, screenY) != null) {
+                    menuUi.removeCallbacks(retry)
+                    retry.run()
+                }
+            }
+            menuUi.postDelayed(retry, 1_500)
+            return
+        }
+        page.claimMenuTarget(target)
+        val link = safeMenuUrl(element.linkUri)
+        val description = element.altText?.takeIf(String::isNotBlank) ?: element.title
+        when (element.type) {
+            ContextElement.TYPE_IMAGE -> {
+                val context = page.menuContext(MenuTarget.IMAGE).copy(
+                    linkUrl = link, imageUrl = safeMenuUrl(element.srcUri), targetToken = target?.token,
+                )
+                showActions(stamp, context, MenuHeader(R.string.browser_image_menu, description, context.imageUrl))
+            }
+            ContextElement.TYPE_AUDIO, ContextElement.TYPE_VIDEO -> {
+                val audio = element.type == ContextElement.TYPE_AUDIO
+                val source = element.srcUri?.takeIf { it.length <= MAX_MENU_URL_LENGTH }
+                val context = page.menuContext(MenuTarget.MEDIA).copy(
+                    mediaUrl = source,
+                    mediaKind = if (audio) MenuMediaKind.AUDIO else MenuMediaKind.VIDEO,
+                    targetToken = target?.token,
+                    mediaElementId = target?.elementId,
+                )
+                val classified = context.copy(mediaSource = classifyMedia(context))
+                if (mediaControls?.retarget(page, classified) == false) hideMediaControls()
+                showActions(
+                    stamp,
+                    classified.copy(mediaPositionSeconds = page.mediaPositionFor(classified)),
+                    MenuHeader(
+                        if (audio) R.string.browser_audio_menu else R.string.browser_video_menu,
+                        description, safeMenuUrl(source) ?: page.location,
+                    ),
+                )
+            }
+            else -> if (element.linkUri != null) {
+                val context = page.menuContext(MenuTarget.LINK).copy(
+                    linkUrl = link,
+                    linkText = (target?.linkText ?: element.textContent)?.takeIf(String::isNotBlank),
+                    targetToken = target?.token,
+                )
+                showActions(
+                    stamp, context,
+                    MenuHeader(R.string.browser_link_menu, context.linkText ?: description, link),
+                )
+            }
+        }
+    }
+
+    private fun classifyMedia(context: MenuContext): MenuMediaSource {
+        val native = attached?.targetFor(context)?.sourceKind
+        if (native == MenuMediaSource.PROTECTED || native == MenuMediaSource.STREAM) return native
+        return native ?: menuHost.classifyMedia?.invoke(context) ?: MenuMediaSource.fromUrl(context.mediaUrl)
+    }
+
+    private fun showActions(stamp: PageStamp, context: MenuContext, header: MenuHeader): BrowserMenuSheet? {
+        val result = showSheet(header, stamp) ?: return null
+        val actions = menuRegistry.actions(context)
+        val switchStates = mapOf(
+            MenuIds.DesktopSite to (stamp.page.browser?.desktopSite == true),
+            MenuIds.MediaLoop to stamp.page.isLooping(context),
+            MenuIds.MediaShowControls to (mediaControls?.context?.let { menuSameMediaElement(it, context) } == true),
+        )
+        result.setActions(actions, switchStates, stamp.page.navigation.canMove(back = false)) { action ->
+            if (menuSheet === result && stamp.isCurrent()) {
+                if (action.id == MenuIds.Bookmark && result.bookmarkState.requestedValue() == null) return@setActions
+                val decisionContext = context.copy(bookmarkSaved = result.bookmarkState.saved)
+                result.dismiss()
+                if (context.target == MenuTarget.MEDIA && context.targetToken != null) {
+                    // Re-read the retained native element at decision time, including its DRM and current position.
+                    stamp.page.inspectMenuTarget(context) { current ->
+                        if (stamp.isCurrent() && current != null) menuRegistry.perform(action.id, current)
+                    }
+                } else if (stamp.isCurrent()) menuRegistry.perform(action.id, decisionContext)
+            }
+        }
+        return result
+    }
+
+    private fun showSheet(header: MenuHeader, stamp: PageStamp): BrowserMenuSheet? {
+        if (!stamp.isCurrent()) return null
+        dismissMenuSurfaces()
+        val sheet = BrowserMenuSheet(activity, privateMode, header)
+        sheet.onDismiss = { if (menuSheet === sheet) menuSheet = null }
+        menuSheet = sheet
+        if (!sheet.show()) {
+            menuSheet = null
+            return null
+        }
+        return sheet
+    }
+
+    private fun showSelection(page: Page, selection: Selection) {
+        val stamp = PageStamp(page)
+        if (!page.hasWebDocument || !stamp.isCurrent() || menuSheet != null || !activity.hasWindowFocus()) return
+        removeSelectionToolbar()
+        activeSelection = selection
+        val context = page.menuContext(MenuTarget.SELECTION).copy(quote = selection.text)
+        val actions = menuRegistry.actions(context)
+        if (actions.isEmpty()) {
+            activeSelection = null
+            return
+        }
+        val toolbar = HorizontalScrollView(activity).apply {
+            id = R.id.browser_selection_toolbar
+            isHorizontalScrollBarEnabled = false
+            background = menuBackground(activity, R.color.browser_menu_surface, 18, border = true)
+            elevation = menuDp(activity, 6).toFloat()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                accessibilityPaneTitle = resources.getString(R.string.browser_selection_toolbar)
+            }
+        }
+        val controls = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(menuDp(activity, 4), menuDp(activity, 4), menuDp(activity, 4), menuDp(activity, 4))
+        }
+        actions.forEach { action ->
+            controls.addView(menuButton(activity, action.label) {
+                if (activeSelection === selection && stamp.isCurrent()) {
+                    val performed = menuRegistry.perform(action.id, context)
+                    if (performed && action.id != MenuIds.SelectionSelectAll && activeSelection === selection) {
+                        removeSelectionToolbar(clear = true)
+                    }
+                }
+            })
+        }
+        toolbar.addView(controls)
+        selectionToolbar = toolbar
+        val spacing = menuDp(activity, 8)
+        val width = (viewport.width - spacing * 2).coerceAtLeast(1)
+        toolbar.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST),
+            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+        val viewportScreen = IntArray(2)
+        viewport.getLocationOnScreen(viewportScreen)
+        val top = selection.screenRect?.let { bounds ->
+            val above = bounds.top.toInt() - viewportScreen[1] - toolbar.measuredHeight - spacing
+            if (above >= spacing) above else bounds.bottom.toInt() - viewportScreen[1] + spacing
+        } ?: spacing
+        viewport.addView(toolbar, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            marginStart = spacing
+            marginEnd = spacing
+            topMargin = top.coerceIn(spacing, (viewport.height - toolbar.measuredHeight - spacing).coerceAtLeast(spacing))
+        })
+    }
+
+    private fun removeSelectionToolbar(clear: Boolean = false) {
+        val selection = activeSelection
+        activeSelection = null
+        selectionToolbar?.let(viewport::removeView)
+        selectionToolbar = null
+        if (clear && selection?.isActionAvailable(SelectionActionDelegate.ACTION_UNSELECT) == true) {
+            selection.unselect()
+        }
+    }
+
+    private fun dismissMenuSurfaces() {
+        menuSheet?.dismiss()
+        menuSheet = null
+        removeSelectionToolbar(clear = true)
+        bookmarkEdit?.dismiss()
+        bookmarkEdit = null
+        hideBookmarkSnackbar()
+    }
+
+    private fun saveMediaMoment(page: Page, context: MenuContext) {
+        val sourcePage = context.url ?: return
+        val position = page.mediaPositionFor(context)?.toLong() ?: return
+        val timestamp = android.text.format.DateUtils.formatElapsedTime(position)
+        val bookmarkUrl = sourcePage.substringBefore('#') + "#t=$position"
+        val title = context.title.orEmpty().ifBlank { sourcePage }
+        historyControls?.saveBookmark(bookmarkUrl, resources.getString(R.string.browser_media_bookmark, title, timestamp))
+    }
+
+    private fun showMediaControls(stamp: PageStamp, context: MenuContext) {
+        hideMediaControls()
+        val controls = MenuMediaControls(stamp, context)
+        val inset = menuDp(activity, 8)
+        viewport.addView(controls.view, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            marginStart = inset
+            marginEnd = inset
+            bottomMargin = inset
+        })
+        mediaControls = controls
+        controls.refresh()
+    }
+
+    private fun hideMediaControls() {
+        mediaControls?.let { viewport.removeView(it.view) }
+        mediaControls = null
+    }
+
+    private inner class MenuMediaControls(private val stamp: PageStamp, initial: MenuContext) {
+        var context = initial
+            private set
+        private val page get() = stamp.page
+        private val play = menuButton(activity, resources.getString(R.string.browser_media_play)) {
+            if (stamp.isCurrent()) page.toggleMediaPlayback(context)
+        }
+        private val rewind = menuButton(activity, resources.getString(R.string.browser_media_rewind)) { seek(-10.0) }
+        private val advance = menuButton(activity, resources.getString(R.string.browser_media_advance)) { seek(10.0) }
+        val view = HorizontalScrollView(activity).apply {
+            id = R.id.browser_media_controls_panel
+            background = menuBackground(activity, R.color.browser_menu_surface, 18, border = true)
+            elevation = menuDp(activity, 6).toFloat()
+            isHorizontalScrollBarEnabled = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                accessibilityPaneTitle = resources.getString(R.string.browser_media_controls)
+            }
+            addView(LinearLayout(activity).apply {
+                addView(play)
+                addView(rewind)
+                addView(advance)
+                addView(menuButton(activity, resources.getString(R.string.browser_media_close_controls), ::hideMediaControls))
+            })
+        }
+
+        fun refresh() {
+            if (!stamp.isCurrent() || !page.hasMediaTarget(context)) {
+                hideMediaControls()
+                return
+            }
+            play.setText(if (page.isMediaPlaying(context)) R.string.browser_media_pause else R.string.browser_media_play)
+            val seekable = page.canSeek(context)
+            rewind.visibility = if (seekable) VISIBLE else GONE
+            advance.visibility = if (seekable) VISIBLE else GONE
+        }
+
+        fun retarget(owner: Page, current: MenuContext): Boolean {
+            if (stamp.page !== owner || !menuSameMediaElement(context, current)) return false
+            context = current
+            return true
+        }
+
+        private fun seek(delta: Double) {
+            if (stamp.isCurrent()) page.seekMedia(context, delta)
+        }
+    }
+
+    private fun showSiteInformation(page: Page) {
+        val url = page.location ?: return
+        val origin = webAddress(url) ?: return
+        val information = page.security?.takeIf { security ->
+            val site = security.origin?.let(::webAddress) ?: return@takeIf false
+            site.scheme.equals(origin.scheme, ignoreCase = true) && site.host.equals(origin.host, ignoreCase = true) &&
+                menuPort(site) == menuPort(origin)
+        }
+        val sheet = showSheet(MenuHeader(R.string.browser_site_information, null, url), PageStamp(page)) ?: return
+        if (information?.isSecure == true && !information.isException) {
+            sheet.addInformation(resources.getString(R.string.browser_connection_secure))
+            information.certificate?.let { certificate ->
+                sheet.addInformation(resources.getString(R.string.browser_certificate_issuer, certificate.issuerX500Principal.name))
+                sheet.addInformation(resources.getString(R.string.browser_certificate_expiry, DateFormat.getDateInstance().format(certificate.notAfter)))
+            }
+        } else {
+            sheet.addInformation(resources.getString(R.string.browser_connection_unverified))
+        }
+    }
+
+    private fun setBookmark(page: Page, url: String, title: String, save: Boolean) {
+        val store = history ?: return
+        val target = historyAddress(url) ?: return
+        val stamp = PageStamp(page)
+        store.query({
+            if (save) {
+                bookmark(Bookmark(target, title.take(512), System.currentTimeMillis()))
+            } else removeBookmark(target)
+            save
+        }) { result ->
+            if (!stamp.isCurrent()) return@query
+            result.fold(
+                { saved -> if (saved) showBookmarkSnackbar(stamp, target, title) else showNotice(R.string.browser_bookmark_removed) },
+                { showNotice(R.string.history_unavailable) },
+            )
+        }
+    }
+
+    private fun showBookmarkSnackbar(stamp: PageStamp, url: String, title: String) {
+        hideBookmarkSnackbar()
+        val snackbar = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = menuBackground(activity, R.color.browser_menu_surface, 16, border = true)
+            elevation = menuDp(activity, 6).toFloat()
+            setPadding(menuDp(activity, 16), menuDp(activity, 4), menuDp(activity, 4), menuDp(activity, 4))
+            accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+            addView(menuText(activity, resources.getString(R.string.browser_bookmark_saved), 16), LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(menuButton(activity, resources.getString(R.string.browser_bookmark_edit)) {
+                hideBookmarkSnackbar()
+                if (stamp.isCurrent()) editBookmark(stamp, url, title)
+            })
+        }
+        val inset = menuDp(activity, 12)
+        viewport.addView(snackbar, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM).apply {
+            marginStart = inset
+            marginEnd = inset
+            bottomMargin = inset
+        })
+        bookmarkSnackbar = snackbar
+        val timeout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            activity.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+                ?.getRecommendedTimeoutMillis(6000, android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS or
+                    android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT) ?: 6000
+        } else 6000
+        snackbar.postDelayed({ if (bookmarkSnackbar === snackbar) hideBookmarkSnackbar() }, timeout.toLong())
+    }
+
+    private fun hideBookmarkSnackbar() {
+        bookmarkSnackbar?.let(viewport::removeView)
+        bookmarkSnackbar = null
+    }
+
+    private fun editBookmark(stamp: PageStamp, url: String, title: String) {
+        val store = history ?: return
+        val editor = EditText(activity).apply {
+            setText(title.take(512))
+            setHint(R.string.browser_bookmark_title)
+            setSingleLine()
+            importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
+        }
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle(R.string.browser_edit_bookmark)
+            .setView(editor)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.browser_save) { _, _ ->
+                if (stamp.isCurrent()) {
+                    val newTitle = editor.text.toString().trim().take(512)
+                    store.query({
+                        bookmarks(url, Int.MAX_VALUE).firstOrNull { it.address == url }?.let { existing ->
+                            bookmark(Bookmark(url, newTitle, existing.savedAt))
+                        }
+                    }) { result ->
+                        if (result.isFailure && stamp.isCurrent()) showNotice(R.string.history_unavailable)
+                    }
+                }
+            }.create()
+        bookmarkEdit = dialog
+        dialog.setOnDismissListener { if (bookmarkEdit === dialog) bookmarkEdit = null }
+        dialog.show()
+    }
+
+    private fun downloadPage(stamp: PageStamp) {
+        val session = stamp.page.session ?: return
+        val url = stamp.page.location ?: return
+        if (!stamp.isCurrent()) return
+        session.saveAsPdf().accept({ input ->
+            if (input != null && stamp.isCurrent()) {
+                offerMenuDownload(stamp, WebResponse.Builder(url)
+                    .header("Content-Type", "application/pdf")
+                    .header("Content-Disposition", "attachment; filename=page.pdf")
+                    .body(input).build())
+            } else BrowserDownloads.discard(input)
+        }, {
+            if (stamp.isCurrent()) showNotice(R.string.browser_download_failed)
+        })
+    }
+
+    private fun downloadResource(stamp: PageStamp, url: String, image: Boolean = false) {
+        stamp.page.fetchSelectedResource(stamp, url, image) { response ->
+            if (response != null && stamp.isCurrent()) offerMenuDownload(stamp, response)
+            else {
+                BrowserDownloads.discard(response?.body)
+                if (stamp.isCurrent()) showNotice(R.string.browser_download_failed)
+            }
+        }
+    }
+
+    private fun offerMenuDownload(stamp: PageStamp, response: WebResponse) {
+        awaitMenuOwnerFocus(stamp, { stamp.page.features.download(response) }, { BrowserDownloads.discard(response.body) })
+    }
+
+    private fun awaitMenuOwnerFocus(stamp: PageStamp, accepted: () -> Unit, cancelled: () -> Unit) {
+        // Dialog dismissal returns window focus asynchronously. Keep ownership tied to this exact
+        // document while awaiting that handoff; an offscreen or expired request closes its stream.
+        val decision = MenuFocusHandoff(SystemClock.elapsedRealtime() + 1_000, accepted, cancelled)
+        val attempt = object : Runnable {
+            override fun run() {
+                if (!decision.advance(stamp.isCurrent(), activity.hasWindowFocus(), SystemClock.elapsedRealtime())) {
+                    menuUi.postDelayed(this, 16)
+                }
+            }
+        }
+        attempt.run()
+    }
+
+    private fun isDownloadable(url: String?): Boolean =
+        url != null && (!privateMode || webAddress(url)?.scheme.equals("https", ignoreCase = true))
+
+    private fun transferImage(stamp: PageStamp, url: String, share: Boolean) {
+        stamp.page.fetchSelectedResource(stamp, url, image = true, raster = true) { response ->
+            if (response == null) {
+                if (stamp.isCurrent()) showNotice(R.string.browser_image_unavailable)
+                return@fetchSelectedResource
+            }
+            menuIo.execute {
+            val app = activity.applicationContext
+            val file = runCatching { stageMenuImage(app, response) }.getOrNull()
+            activity.runOnUiThread {
+                if (!stamp.isCurrent()) {
+                    file?.let(::deleteMenuImage)
+                } else if (file == null) {
+                    showNotice(R.string.browser_image_unavailable)
+                } else {
+                    if (privateMode) privateMenuImages.add(file)
+                    awaitMenuOwnerFocus(stamp, accepted = {
+                    val uri = CameraCaptureProvider.uri(app, file)
+                    val label = resources.getString(R.string.browser_image_menu)
+                    val clip = ClipData.newUri(activity.contentResolver, label, uri)
+                    if (share) {
+                        shareIntent(Intent(Intent.ACTION_SEND).setType("image/jpeg")
+                            .putExtra(Intent.EXTRA_STREAM, uri)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            .apply { clipData = clip })
+                    } else {
+                        copyClip(clip)
+                    }
+                    menuUi.postDelayed({
+                        privateMenuImages.remove(file)
+                        deleteMenuImage(file)
+                    }, if (privateMode) 300_000L else 3_600_000L)
+                    }, cancelled = {
+                        privateMenuImages.remove(file)
+                        deleteMenuImage(file)
+                    })
+                }
+            }
+            }
+        }
+    }
+
+    private fun showImageSearch(stamp: PageStamp, image: String) {
+        val sheet = showSheet(MenuHeader(R.string.browser_search_image), stamp) ?: return
+        MenuImageSearchProvider.ordered(menuHost.defaultImageSearch).forEach { provider ->
+            sheet.addButton(provider.label) {
+                sheet.dismiss()
+                if (stamp.isCurrent()) searchImage(stamp, image, provider)
+            }
+        }
+    }
+
+    private fun searchImage(stamp: PageStamp, image: String, provider: MenuImageSearchProvider) {
+        val source = webAddress(image)
+        if (source == null || !canOpenTab() || !isPublicImageAddress(source)) {
+            showNotice(R.string.browser_image_search_unavailable)
+            return
+        }
+        stamp.page.isPublicMenuImage(image) { publicImage ->
+            if (!stamp.isCurrent()) return@isPublicMenuImage
+            if (publicImage) awaitMenuOwnerFocus(stamp, { openNewTab(imageSearchUrl(provider, image)) }, {})
+            else showNotice(R.string.browser_image_search_unavailable)
+        }
+    }
+
+    private fun copyText(text: String) {
+        copyClip(ClipData.newPlainText(resources.getString(R.string.browser_clipboard_label), text.take(65_536)))
+    }
+
+    private fun copyClip(clip: ClipData) {
+        if (privateMode) {
+            clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+        }
+        try {
+            activity.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+        } catch (_: SecurityException) {
+            showNotice(R.string.browser_clipboard_unavailable)
+        }
+    }
+
+    private fun share(text: String) {
+        shareIntent(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text.take(65_536)))
+    }
+
+    private fun shareIntent(send: Intent) {
         try {
             activity.startActivity(Intent.createChooser(send, null))
         } catch (_: ActivityNotFoundException) {
+            showNotice(R.string.share_unavailable)
+        } catch (_: SecurityException) {
             showNotice(R.string.share_unavailable)
         }
     }
@@ -1155,6 +1807,8 @@ class ManualTabView private constructor(
         if (closed) return
         closed = true
         navigationRules = null
+        privateMenuImages.forEach(::deleteMenuImage)
+        privateMenuImages.clear()
         preferenceObserver?.close()
         preferenceObserver = null
         backRegistration?.close()
@@ -1165,7 +1819,7 @@ class ManualTabView private constructor(
         memories?.close()
         answers?.close()
         ask?.hide()
-        pageMenu?.dismiss()
+        dismissMenuSurfaces()
         switcher.hide()
         handler.removeCallbacksAndMessages(null)
         faviconCache.close()
@@ -1183,6 +1837,7 @@ class ManualTabView private constructor(
         val tabId: String? = null,
         private var initialAddress: String? = null,
         initialTitle: String = "",
+        private var checkInitialAttachment: Boolean = false,
     ) : BrowserPage.Events {
         val features = ManualPageFeatures(activity, privateMode) {
             !closed && !privateLocked && !switcherOpen && attached === this && !navigation.atNativeHome && failure == null
@@ -1208,7 +1863,8 @@ class ManualTabView private constructor(
         var location: String? = null
             private set
         private var pendingAddress: String? = initialAddress
-        private var security: GeckoSession.ProgressDelegate.SecurityInformation? = null
+        var security: SecurityInformation? = null
+            private set
         private var loadStarted: Long? = null
         var loadProgress = 0
             private set
@@ -1235,6 +1891,570 @@ class ManualTabView private constructor(
                 return if (current.isSecure && !current.isException) R.string.browser_connection_secure
                     else R.string.browser_connection_insecure
             }
+
+        val session: GeckoSession? get() = (browser?.view as? GeckoView)?.session
+        val hasWebDocument get() = !navigation.atNativeHome && failure == null && session?.isOpen == true
+        var documentRevision = 0L
+            private set
+        private var loadingInitialDocument = false
+        private var activeMedia: MediaSession? = null
+        private var mediaAddress: String? = null
+        private var mediaPosition: Double? = null
+        private var mediaDuration = 0.0
+        private var mediaRate = 0.0
+        private var mediaObservedAt = 0L
+        private var mediaFeatures = MediaSession.Feature.NONE
+        var mediaPlaying = false
+            private set
+        private var loopContext: MenuContext? = null
+        private var loopTimer: Runnable? = null
+        private var rewinding = false
+        private var editorSelection: SelectionActionDelegate? = null
+        private var restoreDelegates: (() -> Unit)? = null
+        private var menuExtension: WebExtension? = null
+        private var menuInstalling = false
+        private var menuBridgeFinished = false
+        private val menuPorts = mutableSetOf<WebExtension.Port>()
+        private val menuTargets = mutableMapOf<WebExtension.Port, MenuEngineTarget>()
+        private val menuClaims = MenuGestureClaims<WebExtension.Port>()
+        private val menuRequests = mutableMapOf<Long, Pair<WebExtension.Port, (JSONObject) -> Boolean>>()
+        private var menuRequestId = 0L
+        var menuTarget: MenuEngineTarget? = null
+        var contextPending: (() -> Unit)? = null
+        private var pipTarget: String? = null
+        private var pipElementConfirmed = false
+        private var initialNavigation = MenuInitialNavigation(null)
+        private var bootstrapDocument = false
+
+        private fun navigateOwner(url: String) {
+            if (!menuBridgeFinished) initialNavigation.queue(url)
+            else {
+                initialNavigation.supersede()
+                browser?.navigate(url)
+            }
+        }
+
+        fun targetFor(context: MenuContext): MenuEngineTarget? = menuTarget?.takeIf {
+            it.token == context.targetToken && it.revision == documentRevision && it.live && it.port in menuPorts
+        }
+
+        fun hasMenuTarget(context: MenuContext) = targetFor(context) != null
+        fun hasMediaTarget(context: MenuContext) = hasMenuTarget(context) || activeMediaFor(context) != null
+        fun isMediaPlaying(context: MenuContext) = targetFor(context)?.playing ?: mediaPlaying
+
+        fun matchMenuTarget(element: ContextElement, x: Int, y: Int): MenuEngineTarget? = menuTargets.values.lastOrNull {
+            menuClaims.canOpen(it.port, it.token) && it.revision == documentRevision && it.live &&
+                SystemClock.elapsedRealtime() - it.observedAt <= 2_000 &&
+                kotlin.math.abs(it.screenX - x) <= 2 && kotlin.math.abs(it.screenY - y) <= 2 &&
+                it.matches(element)
+        }
+
+        fun claimMenuTarget(target: MenuEngineTarget?) {
+            target?.let { menuClaims.consume(it.port, it.token) }
+            menuTarget = target
+        }
+
+        private fun updateMenuTarget(port: WebExtension.Port, data: JSONObject, contextEvent: Boolean = false) {
+            val previous = menuTargets[port]
+            val next = MenuEngineTarget.read(port, documentRevision, data, previous) ?: return
+            if (contextEvent) menuClaims.observe(port, next.token)
+            else if (!menuClaims.acceptsUpdate(port, next.token)) return
+            menuTargets[port] = next
+            if (menuTarget?.token == next.token) menuTarget = next
+            contextPending?.invoke()
+            if (attached === this) mediaControls?.refresh()
+        }
+
+        private fun requestMenu(
+            target: MenuEngineTarget, operation: String, options: JSONObject = JSONObject(),
+            received: (JSONObject) -> Boolean,
+        ) {
+            if (target.port !in menuPorts || target.revision != documentRevision || !target.live) {
+                received(JSONObject().put("ok", false))
+                return
+            }
+            val request = ++menuRequestId
+            menuRequests[request] = target.port to received
+            try {
+                target.port.postMessage(options.put("operation", operation).put("token", target.token).put("request", request))
+            } catch (_: RuntimeException) {
+                menuRequests.remove(request)?.second?.invoke(JSONObject().put("ok", false))
+            }
+            menuUi.postDelayed({
+                menuRequests.remove(request)?.second?.invoke(JSONObject().put("ok", false).put("request", request))
+            }, 31_000)
+        }
+
+        fun inspectMenuTarget(context: MenuContext, received: (MenuContext?) -> Unit) {
+            val target = targetFor(context)
+            if (target == null) { received(null); return }
+            requestMenu(target, "inspect") { result ->
+                if (result.optBoolean("ok")) result.optJSONObject("state")?.let { updateMenuTarget(target.port, it) }
+                val current = targetFor(context)?.takeIf { result.optBoolean("ok") }
+                received(current?.let { context.copy(mediaSource = it.sourceKind, mediaPositionSeconds = it.position) })
+                true
+            }
+        }
+
+        fun isPublicMenuImage(url: String, received: (Boolean) -> Unit) {
+            val target = menuTarget?.takeIf { it.type == "image" && safeMenuUrl(it.source) == safeMenuUrl(url) }
+            if (target == null) { received(false); return }
+            // The originating Gecko docshell owns DNS, tracking protection and the anonymous probe.
+            requestMenu(target, "public-image") { result ->
+                received(result.optBoolean("ok") && result.optBoolean("publicImage"))
+                true
+            }
+        }
+
+        private fun controlMedia(context: MenuContext, operation: String, delta: Int? = null) {
+            val target = targetFor(context) ?: return
+            requestMenu(target, operation, JSONObject().apply { delta?.let { put("delta", it) } }) { result ->
+                result.optJSONObject("state")?.let { updateMenuTarget(target.port, it) }
+                true
+            }
+        }
+
+        fun toggleMediaPlayback(context: MenuContext) {
+            if (hasMenuTarget(context)) controlMedia(context, "play")
+            else activeMediaFor(context)?.let { if (mediaPlaying) it.pause() else it.play() }
+        }
+
+        fun enterMediaPictureInPicture(context: MenuContext) {
+            val target = targetFor(context)?.takeIf { it.type in setOf("video", "audio") } ?: return
+            pipTarget = target.token
+            pipElementConfirmed = false
+            requestMenu(target, "fullscreen") { result ->
+                pipElementConfirmed = result.optBoolean("ok") && result.optBoolean("fullscreen") &&
+                    targetFor(context)?.token == pipTarget
+                if (!pipElementConfirmed) pipTarget = null
+                finishMenuPictureInPicture()
+                true
+            }
+            menuUi.postDelayed({ if (pipTarget == target.token) pipTarget = null }, 5_000)
+        }
+
+        private fun finishMenuPictureInPicture() {
+            if (menuCanEnterPictureInPicture(pipTarget, menuTarget?.token, pipElementConfirmed,
+                    fullscreenPage === this, attached === this && !closed)) {
+                pipTarget = null
+                if (menuTarget?.type == "audio") {
+                    // An audio element may have no page controls. The PiP artwork is an owner-layer card.
+                    val card = LinearLayout(activity).apply {
+                        orientation = VERTICAL
+                        gravity = Gravity.CENTER
+                        setBackgroundColor(Color.BLACK)
+                        addView(menuText(activity, resources.getString(R.string.browser_audio_menu), 20).apply { setTextColor(Color.WHITE) })
+                        addView(menuText(activity, menuDisplayText(title), 16).apply { setTextColor(Color.WHITE) })
+                    }
+                    audioPicture?.second?.let(viewport::removeView)
+                    viewport.addView(card, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                    audioPicture = this to card
+                }
+                val entered = try {
+                    activity.enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().build())
+                } catch (_: IllegalStateException) { false } catch (_: IllegalArgumentException) { false }
+                if (!entered) {
+                    audioPicture?.second?.let(viewport::removeView)
+                    audioPicture = null
+                    showNotice(R.string.browser_pip_unavailable)
+                }
+            }
+        }
+
+        fun fetchSelectedResource(stamp: PageStamp, url: String, image: Boolean, raster: Boolean = false, ready: (WebResponse?) -> Unit) {
+            val target = menuTarget?.takeIf {
+                it.revision == documentRevision && it.live && (if (image) it.source else it.link) == url
+            }
+            if (target == null) { ready(null); return }
+            val disk = Executors.newSingleThreadExecutor()
+            val done = java.util.concurrent.atomic.AtomicBoolean()
+            var file: File? = null
+            var probe: MenuDownloadBuffer? = null
+            var bytes = 0L
+            var address = url
+            var mime = ""
+            var disposition = ""
+            var resourceRequest: Long? = null
+            fun finish(success: Boolean) {
+                if (!done.compareAndSet(false, true)) return
+                if (!success && resourceRequest != null && target.port in menuPorts) runCatching {
+                    target.port.postMessage(JSONObject().put("operation", "resource-cancel").put("request", resourceRequest))
+                }
+                disk.execute {
+                    val accepted = runCatching { success && probe?.finish() == true }.getOrDefault(false)
+                    runCatching { probe?.close() }
+                    val saved = file
+                    val response = runCatching {
+                        check(accepted && saved != null && saved.length() == bytes && bytes > 0)
+                        val body = object : FileInputStream(saved) {
+                            override fun close() { try { super.close() } finally { saved.delete() } }
+                        }
+                        WebResponse.Builder(address).statusCode(200).header("Content-Type", mime)
+                            .header("Content-Disposition", disposition).header("Content-Length", bytes.toString())
+                            .body(body).build()
+                    }.getOrNull()
+                    if (response == null) saved?.delete()
+                    activity.runOnUiThread {
+                        if (stamp.isCurrent()) ready(response)
+                        else BrowserDownloads.discard(response?.body)
+                    }
+                    disk.shutdown()
+                }
+            }
+            requestMenu(target, if (raster) "raster" else "resource", JSONObject().put("image", image)) { result ->
+                result.optLong("request", -1).takeIf { it >= 0 }?.let { resourceRequest = it }
+                if (!stamp.isCurrent() || result.optBoolean("resource").not()) {
+                    finish(false)
+                    true
+                } else when (result.optString("phase")) {
+                    "start" -> {
+                        address = safeMenuUrl(result.optString("url")) ?: ""
+                        mime = result.optString("mime").take(256)
+                        disposition = result.optString("disposition").take(8192)
+                        disk.execute {
+                            runCatching {
+                                check(probe == null && address.isNotEmpty() && (!privateMode || address.startsWith("https:")))
+                                probe = MenuDownloadBuffer(address, mime, image) {
+                                    val staged = File.createTempFile("owner-menu-", ".part", activity.cacheDir)
+                                    file = staged
+                                    FileOutputStream(staged)
+                                }
+                            }.onFailure { activity.runOnUiThread { finish(false) } }
+                        }
+                        false
+                    }
+                    "chunk" -> {
+                        val encoded = result.optString("data")
+                        val request = result.optLong("request")
+                        if (done.get() || encoded.length > 350_000) { finish(false); true }
+                        else {
+                            disk.execute {
+                                val written = runCatching {
+                                    check(!done.get())
+                                    val chunk = Base64.decode(encoded, Base64.NO_WRAP)
+                                    bytes += chunk.size
+                                    check(bytes <= MAX_MENU_RESOURCE_BYTES && (!image || bytes <= MAX_MENU_IMAGE_BYTES))
+                                    checkNotNull(probe).write(chunk)
+                                }.isSuccess
+                                activity.runOnUiThread {
+                                    if (written && stamp.isCurrent() && target.port in menuPorts) {
+                                        target.port.postMessage(JSONObject().put("operation", "resource-ack").put("request", request))
+                                    } else finish(false)
+                                }
+                            }
+                            false
+                        }
+                    }
+                    "end" -> { finish(result.optBoolean("ok")); true }
+                    else -> { finish(false); true }
+                }
+            }
+        }
+
+        private fun releaseMenuTargets() {
+            contextPending = null
+            menuTarget = null
+            pipTarget = null
+            pipElementConfirmed = false
+            menuTargets.clear()
+            menuClaims.clear()
+            val requests = menuRequests.values.toList()
+            menuRequests.clear()
+            requests.forEach { it.second(JSONObject().put("ok", false)) }
+            menuPorts.forEach { runCatching { it.postMessage(JSONObject().put("operation", "release")) } }
+        }
+
+        private fun installMenuBridge() {
+            val engine = session?.takeIf { it.isOpen } ?: return
+            if (menuExtension != null || menuInstalling) return
+            fun ready() {
+                if (session !== engine || closed || released) return
+                menuBridgeFinished = true
+                initialNavigation.take()?.let { address ->
+                    if (bootstrapDocument) {
+                        engine.load(GeckoSession.Loader().uri(address).flags(GeckoSession.LOAD_FLAGS_REPLACE_HISTORY))
+                    } else browser?.navigate(address)
+                }
+            }
+            menuInstalling = true
+            ensureMenuExtension(engine).accept({ extension ->
+                if (session !== engine) return@accept
+                menuInstalling = false
+                if (closed || released || !engine.isOpen) return@accept
+                if (extension == null) { ready(); return@accept }
+                menuBridgeFinished = true
+                menuExtension = extension
+                engine.webExtensionController.setMessageDelegate(extension, object : WebExtension.MessageDelegate {
+                    override fun onConnect(port: WebExtension.Port) {
+                        val sender = port.sender
+                        if (sender.session !== engine || sender.webExtension.id != MENU_EXTENSION_ID ||
+                            sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT ||
+                            safeMenuUrl(sender.url) == null || closed) {
+                            port.disconnect()
+                            return
+                        }
+                        menuPorts += port
+                        port.setDelegate(object : WebExtension.PortDelegate {
+                            override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                                if (port !in menuPorts || closed) return
+                                val text = message as? String ?: return
+                                if (text.length > 360_000) return
+                                val data = runCatching { JSONObject(text) }.getOrNull() ?: return
+                                when (data.optString("type")) {
+                                    "context" -> updateMenuTarget(port, data, contextEvent = true)
+                                    "reply" -> {
+                                        val request = data.optLong("request", -1)
+                                        val pending = menuRequests[request]?.takeIf { it.first === port } ?: return
+                                        if (pending.second(data)) menuRequests.remove(request)
+                                    }
+                                }
+                            }
+                            override fun onDisconnect(port: WebExtension.Port) {
+                                menuPorts -= port
+                                menuTargets.remove(port)
+                                menuClaims.forget(port)
+                                if (menuTarget?.port === port) menuTarget = null
+                                menuRequests.filterValues { it.first === port }.keys.toList().forEach {
+                                    menuRequests.remove(it)?.second?.invoke(JSONObject().put("ok", false))
+                                }
+                            }
+                        })
+                    }
+                }, MENU_NATIVE_APP)
+                ready()
+            }, {
+                if (session === engine) {
+                    menuInstalling = false
+                    ready()
+                }
+            })
+        }
+
+        fun menuContext(target: MenuTarget) = MenuContext(
+            target, privateMode, url = actionAddress, title = pageTitle(this), mediaPage = hasWebDocument && activeMedia?.isActive == true,
+        )
+
+        fun activeMediaFor(context: MenuContext): MediaSession? {
+            if (context.targetToken != null) return null
+            val resolvedDocument = location?.takeIf { context.mediaSource.canCopyAddress(context.mediaUrl) }
+            return activeMedia?.takeIf {
+                it.isActive && menuMediaTargetMatches(context.mediaUrl, mediaAddress, resolvedDocument)
+            }
+        }
+
+        fun mediaPositionFor(context: MenuContext): Double? = targetFor(context)?.position ?:
+            if (activeMediaFor(context) != null) currentMediaPosition() else null
+
+        fun canSeek(context: MenuContext): Boolean = targetFor(context)?.seekable ?: (activeMediaFor(context) != null &&
+            mediaFeatures and MediaSession.Feature.SEEK_TO != 0L && mediaDuration.isFinite() && mediaDuration > 0)
+
+        fun canLoop(context: MenuContext): Boolean = canSeek(context) && mediaPositionFor(context) != null
+
+        fun isLooping(context: MenuContext): Boolean =
+            targetFor(context)?.loop ?: (loopContext?.let { it.mediaUrl == context.mediaUrl && activeMediaFor(context) != null } == true)
+
+        fun seekMedia(context: MenuContext, delta: Double) {
+            if (hasMenuTarget(context)) { controlMedia(context, "seek", delta.toInt()); return }
+            if (!canSeek(context)) return
+            val position = currentMediaPosition() ?: return
+            activeMediaFor(context)?.seekTo((position + delta).coerceIn(0.0, mediaDuration), false)
+        }
+
+        fun toggleLoop(context: MenuContext) {
+            if (hasMenuTarget(context)) { controlMedia(context, "loop"); return }
+            loopContext = if (isLooping(context)) null else context
+            scheduleMediaLoop()
+        }
+
+        private fun currentMediaPosition(): Double? {
+            val position = mediaPosition ?: return null
+            if (!mediaPlaying || !mediaRate.isFinite()) return position
+            val seconds = (SystemClock.elapsedRealtime() - mediaObservedAt) / 1000.0
+            val current = (position + seconds * mediaRate).coerceAtLeast(0.0)
+            return if (mediaDuration.isFinite() && mediaDuration > 0) current.coerceAtMost(mediaDuration) else current
+        }
+
+        private fun scheduleMediaLoop() {
+            cancelLoopTimer()
+            val context = loopContext ?: return
+            val engine = activeMediaFor(context) ?: return
+            if (!mediaPlaying || rewinding || !canLoop(context)) return
+            val delay = menuMediaLoopDelayMillis(currentMediaPosition() ?: return, mediaDuration, mediaRate) ?: return
+            val task = Runnable {
+                loopTimer = null
+                if (!closed && mediaPlaying && activeMediaFor(context) === engine && loopContext === context) {
+                    rewinding = true
+                    engine.seekTo(0.0, false)
+                    engine.play()
+                }
+            }
+            loopTimer = task
+            menuUi.postDelayed(task, delay)
+        }
+
+        private fun cancelLoopTimer() {
+            loopTimer?.let(menuUi::removeCallbacks)
+            loopTimer = null
+        }
+
+        private fun mediaPlaybackChanged(playing: Boolean) {
+            mediaPosition = currentMediaPosition()
+            mediaObservedAt = SystemClock.elapsedRealtime()
+            mediaPlaying = playing
+            scheduleMediaLoop()
+            if (attached === this) mediaControls?.refresh()
+        }
+
+        private fun resetMediaPlayback() {
+            cancelLoopTimer()
+            activeMedia = null
+            mediaAddress = null
+            mediaPosition = null
+            mediaDuration = 0.0
+            mediaRate = 0.0
+            mediaFeatures = MediaSession.Feature.NONE
+            mediaPlaying = false
+            loopContext = null
+            rewinding = false
+            if (attached === this) hideMediaControls()
+        }
+
+        fun invalidateMenuActions() {
+            documentRevision++
+            releaseMenuTargets()
+            if (attached === this) {
+                dismissMenuSurfaces()
+                hideMediaControls()
+            }
+        }
+
+        fun dismissEditorSelection() {
+            val engine = session ?: return
+            editorSelection?.onHideAction(engine, SelectionActionDelegate.HIDE_REASON_NO_SELECTION)
+            editorSelection?.onDismissClipboardPermissionRequest(engine)
+        }
+
+        fun removeMenuDelegates() {
+            releaseMenuTargets()
+            menuPorts.toList().forEach { it.disconnect() }
+            menuPorts.clear()
+            menuExtension?.let { session?.webExtensionController?.setMessageDelegate(it, null, MENU_NATIVE_APP) }
+            resetMediaPlayback()
+            restoreDelegates?.invoke()
+            restoreDelegates = null
+            editorSelection = null
+        }
+
+        fun installMenuDelegates() {
+            val engine = session ?: return
+            val previousContent = engine.contentDelegate
+            val previousSelection = engine.selectionActionDelegate
+            val previousMedia = engine.mediaSessionDelegate
+            val content = previousContent ?: object : GeckoSession.ContentDelegate {}
+            val selection = previousSelection ?: BasicSelectionActionDelegate(activity)
+            val media = previousMedia ?: object : MediaSession.Delegate {}
+            editorSelection = selection
+
+            val shellContent = menuDelegate(GeckoSession.ContentDelegate::class.java, content, object : GeckoSession.ContentDelegate {
+                override fun onContextMenu(session: GeckoSession, screenX: Int, screenY: Int, element: ContextElement) {
+                    content.onContextMenu(session, screenX, screenY, element)
+                    openContextMenu(this@Page, element, screenX, screenY)
+                }
+
+                override fun onCrash(session: GeckoSession) {
+                    invalidateMenuActions()
+                    content.onCrash(session)
+                }
+
+                override fun onKill(session: GeckoSession) {
+                    invalidateMenuActions()
+                    content.onKill(session)
+                }
+            })
+            val shellSelection = menuDelegate(SelectionActionDelegate::class.java, selection, object : SelectionActionDelegate {
+                override fun onShowActionRequest(session: GeckoSession, selection: Selection) {
+                    if (!hasWebDocument || !PageStamp(this@Page).isCurrent() || menuSheet != null) return
+                    val editor = SelectionActionDelegate.FLAG_IS_EDITABLE or SelectionActionDelegate.FLAG_IS_PASSWORD
+                    if (selection.flags and editor != 0 || selection.text.isBlank()) {
+                        removeSelectionToolbar()
+                        editorSelection?.onShowActionRequest(session, selection)
+                    } else {
+                        editorSelection?.onHideAction(session, SelectionActionDelegate.HIDE_REASON_NO_SELECTION)
+                        showSelection(this@Page, selection)
+                    }
+                }
+
+                override fun onHideAction(session: GeckoSession, reason: Int) {
+                    selection.onHideAction(session, reason)
+                    if (attached === this@Page) removeSelectionToolbar()
+                }
+            })
+            val shellMedia = menuDelegate(MediaSession.Delegate::class.java, media, object : MediaSession.Delegate {
+                override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
+                    activeMedia = mediaSession
+                    media.onActivated(session, mediaSession)
+                }
+
+                override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
+                    resetMediaPlayback()
+                    media.onDeactivated(session, mediaSession)
+                }
+
+                override fun onFullscreen(
+                    session: GeckoSession, mediaSession: MediaSession, enabled: Boolean, meta: MediaSession.ElementMetadata?,
+                ) {
+                    mediaAddress = meta?.source?.takeIf { enabled }
+                    if (loopContext?.let(::activeMediaFor) == null) {
+                        loopContext = null
+                        cancelLoopTimer()
+                    }
+                    if (attached === this@Page) mediaControls?.refresh()
+                    media.onFullscreen(session, mediaSession, enabled, meta)
+                }
+
+                override fun onFeatures(session: GeckoSession, mediaSession: MediaSession, features: Long) {
+                    mediaFeatures = features
+                    scheduleMediaLoop()
+                    if (attached === this@Page) mediaControls?.refresh()
+                    media.onFeatures(session, mediaSession, features)
+                }
+
+                override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+                    activeMedia = mediaSession
+                    mediaPlaybackChanged(true)
+                    media.onPlay(session, mediaSession)
+                }
+
+                override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
+                    mediaPlaybackChanged(false)
+                    media.onPause(session, mediaSession)
+                }
+
+                override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
+                    mediaPlaybackChanged(false)
+                    media.onStop(session, mediaSession)
+                }
+
+                override fun onPositionState(session: GeckoSession, mediaSession: MediaSession, state: MediaSession.PositionState) {
+                    mediaPosition = state.position.takeIf { it.isFinite() && it >= 0 }
+                    mediaDuration = state.duration
+                    mediaRate = state.playbackRate
+                    mediaObservedAt = SystemClock.elapsedRealtime()
+                    if (state.position < state.duration / 2) rewinding = false
+                    scheduleMediaLoop()
+                    media.onPositionState(session, mediaSession, state)
+                }
+            })
+
+            engine.contentDelegate = shellContent
+            engine.selectionActionDelegate = shellSelection
+            engine.mediaSessionDelegate = shellMedia
+            restoreDelegates = {
+                if (engine.contentDelegate === shellContent) engine.contentDelegate = previousContent
+                if (engine.selectionActionDelegate === shellSelection) engine.selectionActionDelegate = previousSelection
+                if (engine.mediaSessionDelegate === shellMedia) engine.mediaSessionDelegate = previousMedia
+            }
+        }
 
         var preview: Bitmap? = null
         var previewGeneration = 0
@@ -1265,6 +2485,8 @@ class ManualTabView private constructor(
         }
 
         fun cancelOwnerInteraction() {
+            invalidateMenuActions()
+            dismissEditorSelection()
             features.unselect()
             if (privateMode) onSystemOwnerInvalidated(features)
         }
@@ -1318,8 +2540,11 @@ class ManualTabView private constructor(
         fun open(): BrowserPage? {
             val address = initialAddress ?: return null
             return try {
-                val page = if (privateMode) profiles.openPrivate(activity, address, this)
-                    else profiles.openPersonal(activity, address, this)
+                // Bind the owner actor before the first document. Replace this bootstrap history entry.
+                initialNavigation = MenuInitialNavigation(address)
+                bootstrapDocument = true
+                val page = if (privateMode) profiles.openPrivate(activity, BLANK, this)
+                    else profiles.openPersonal(activity, BLANK, this)
                 bind(page)
                 page
             } catch (_: IllegalStateException) {
@@ -1357,9 +2582,12 @@ class ManualTabView private constructor(
                     showFailure(BrowserFailure(BrowserError.fromGecko(error, offline()), target, error.code))
                 },
             )
+            installMenuDelegates()
+            installMenuBridge()
         }
 
-        fun navigate(address: String) {
+        fun navigate(address: String, checkInitialAttachment: Boolean) {
+            this.checkInitialAttachment = checkInitialAttachment
             val wasHome = navigation.atNativeHome
             val hadFailure = failure != null
             cancelOwnerInteraction()
@@ -1376,7 +2604,7 @@ class ManualTabView private constructor(
             pendingAddress = address
             // A first load can be denied by the host. Only a committed location replaces the snapshot.
             val live = browser
-            if (live == null) initialAddress = address else live.navigate(address)
+            if (live == null) initialAddress = address else navigateOwner(address)
             if (attached !== this) return
             if (wasHome || hadFailure || browser == null) renderPage(this)
             else updateToolbar()
@@ -1482,6 +2710,11 @@ class ManualTabView private constructor(
         }
 
         fun closeBrowser() {
+            removeMenuDelegates()
+            menuBridgeFinished = false
+            menuInstalling = false
+            menuExtension = null
+            initialNavigation.supersede()
             finishLoad()
             iconConnection?.close()
             iconConnection = null
@@ -1543,7 +2776,14 @@ class ManualTabView private constructor(
 
         override fun onPageStart(location: String) {
             if (location == GeckoChromeSession.ERROR_DOCUMENT || failure != null) return
-            if (privateMode) cancelOwnerInteraction()
+            if (location != BLANK) {
+                bootstrapDocument = false
+                initialNavigation.observedNavigation()
+            }
+            loadingInitialDocument = checkInitialAttachment && location != BLANK
+            if (menuExtension == null && !menuInstalling) installMenuBridge()
+            resetMediaPlayback()
+            if (privateMode) cancelOwnerInteraction() else invalidateMenuActions()
             clearFavicon()
             painted = false
             visits?.onPageStart(location)
@@ -1562,6 +2802,8 @@ class ManualTabView private constructor(
 
         override fun onPageStop(success: Boolean) {
             val loaded = success && failure == null
+            if (loaded && loadingInitialDocument) checkInitialAttachment = false
+            loadingInitialDocument = false
             visits?.onPageStop(loaded)
             finishLoad()
             if (attached === this) updateToolbar()
@@ -1587,7 +2829,39 @@ class ManualTabView private constructor(
 
         override fun onExternalResponse(response: WebResponse): Boolean {
             if (privateLocked) return false
-            features.download(response)
+            if (!checkInitialAttachment) {
+                features.download(response)
+                return true
+            }
+            // The initial navigation from a context menu may redirect to a protected attachment.
+            // Classify it before offering the existing owner confirmation.
+            val input = response.body ?: return true
+            val stamp = PageStamp(this)
+            if (!stamp.isCurrent()) { BrowserDownloads.discard(input); return true }
+            val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+            val timeout = Runnable {
+                if (finished.compareAndSet(false, true)) {
+                    BrowserDownloads.discard(input)
+                    if (stamp.isCurrent()) showNotice(R.string.browser_download_failed)
+                }
+            }
+            menuUi.postDelayed(timeout, 10_000)
+            menuIo.execute {
+                val checked = runCatching {
+                    menuCheckedDownloadBody(response.uri, response.headers["Content-Type"].orEmpty(), input)
+                }.getOrNull()
+                if (!finished.compareAndSet(false, true)) BrowserDownloads.discard(checked)
+                else {
+                    menuUi.removeCallbacks(timeout)
+                    activity.runOnUiThread {
+                        if (!stamp.isCurrent()) BrowserDownloads.discard(checked)
+                        else if (checked == null) showNotice(R.string.browser_download_failed)
+                        else features.download(WebResponse.Builder(response.uri).statusCode(response.statusCode).apply {
+                            response.headers.forEach { (name, value) -> header(name, value) }
+                        }.body(checked).build())
+                    }
+                }
+            }
             return true
         }
 
@@ -1597,12 +2871,18 @@ class ManualTabView private constructor(
                 return
             }
             if (fullScreen) {
+                dismissMenuSurfaces()
                 hideFind()
                 omnibox.dismiss()
                 fullscreenPage = this
             } else if (fullscreenPage === this) fullscreenPage = null
             fullscreen.show(fullScreen)
             updateChrome()
+            if (fullScreen) finishMenuPictureInPicture() else {
+                pipTarget = null
+                audioPicture?.takeIf { it.first === this }?.second?.let(viewport::removeView)
+                if (audioPicture?.first === this) audioPicture = null
+            }
         }
 
         override fun onPopup(location: String, create: (BrowserPage.Events) -> BrowserPage): BrowserPage? =
@@ -1747,7 +3027,7 @@ class ManualTabView private constructor(
 
         private fun addressFor(tab: ManualTab): String? {
             val page = pages[tab.id]
-            if (page != null) return page.actionAddress
+            if (page?.browser != null || page?.failure != null) return page.actionAddress
             return manualTabStartAddress(tab, startPage)?.let { webAddress(it)?.toASCIIString() }
         }
     }
@@ -1775,7 +3055,7 @@ class ManualTabView private constructor(
             activity: Activity,
             startPage: String,
             canRenderThumbnails: () -> Boolean,
-            leavePrivate: () -> Unit = { activity.finish() },
+            leavePrivate: () -> Unit,
             initiallyLocked: Boolean = false,
             showSwitcherInitially: Boolean = false,
             onSystemOwnerInvalidated: (ManualPageFeatures) -> Unit = {},
