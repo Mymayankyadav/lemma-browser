@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
+import android.app.Activity
 import android.app.Instrumentation
+import android.content.Intent
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
@@ -9,25 +11,27 @@ import android.view.MotionEvent
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.TextView
+import org.json.JSONArray
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.MenuContext
 import org.lemma.browser.shell.MenuIds
 import org.lemma.browser.shell.MenuTarget
+import java.io.File
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 object B34CompanionFixture {
     @JvmStatic fun exerciseModes(activity: MainActivity, test: Instrumentation) {
         val fake = checkNotNull(activity.companionFixture)
         navigate(activity, test, "http://127.0.0.1:8765/b34-companion.html")
-        onUi(test) { activity.findViewById<View>(R.id.companion_action).performClick() }
+        val heading = B34GeckoFixture.headingReference(activity.companion, test)
+        onUi(test) { check(activity.findViewById<View>(R.id.browser_ask).performClick()) }
         await(test) { header(activity).contains("not attached") }
         onUi(test) {
             activity.companion.hide()
-            val address = activity.findViewById<EditText>(R.id.browser_address)
-            check(address.requestFocus())
-            address.setText("@ask Which plan is cheaper?")
-            openSuggestion(activity, "Which plan is cheaper?")
+            Bf1AskFixtures.edit(activity, "@ask Which plan is cheaper?")
+            activity.findViewById<EditText>(R.id.browser_address).onEditorAction(EditorInfo.IME_ACTION_GO)
         }
         await(test) { activity.findViewById<EditText>(R.id.companion_compose).text.toString() == "Which plan is cheaper?" }
         onUi(test) {
@@ -39,9 +43,10 @@ object B34CompanionFixture {
         onUi(test) {
             check(fake.prompt == "Answer my Lemma browser question: QX7-K2P")
             check(fake.captureRequests.size == 1 && fake.uploads.isEmpty())
-            fake.say("Annual plan is cheaper [1].", handoff = true, reference = "pm:fixture")
+            fake.say("Annual plan is cheaper [1].", handoff = true, reference = heading)
         }
-        await(test) { textPresent(activity.companion, "Annual plan is cheaper [1].") }
+        await(test) { textPresent(activity.companion, "Annual plan is cheaper [1].") &&
+            textPresent(activity.companion, "[1]") && textPresent(activity.companion, "Show on page") }
         clickText(activity, test, "Keep Claude here")
         await(test) { activity.findViewById<TextView>(R.id.companion_status).text.contains("K7Q-2PX") }
         onUi(test) {
@@ -70,6 +75,69 @@ object B34CompanionFixture {
         check(activity.companionFixture?.captureRequests?.isEmpty() == true)
     }
 
+    @JvmStatic fun exerciseProviderDrafts(activity: MainActivity, test: Instrumentation) {
+        check(activity.companionFixture == null)
+        val intents = LinkedBlockingQueue<Intent>()
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.action != Intent.ACTION_VIEW || intent.data?.host !in setOf("claude.ai", "chatgpt.com")) return null
+                intents.add(Intent(intent))
+                return Instrumentation.ActivityResult(Activity.RESULT_OK, null)
+            }
+        }
+        test.addMonitor(monitor)
+        try {
+            val question = "Orchids & café?"
+            for ((id, expected) in listOf(
+                R.id.ask_claude to "https://claude.ai/new?q=Orchids%20%26%20caf%C3%A9%3F",
+                R.id.ask_chatgpt to "https://chatgpt.com/?prompt=Orchids%20%26%20caf%C3%A9%3F",
+            )) {
+                onUi(test) { Bf1AskFixtures.edit(activity, question) }
+                await(test) { activity.findViewById<View>(R.id.ask_claude)?.isShown == true &&
+                    activity.findViewById<View>(R.id.ask_chatgpt)?.isShown == true }
+                onUi(test) { check(activity.findViewById<View>(id).performClick()) }
+                val draft = checkNotNull(intents.poll(3, TimeUnit.SECONDS))
+                check(draft.dataString == expected && draft.hasCategory(Intent.CATEGORY_BROWSABLE))
+            }
+        } finally {
+            test.removeMonitor(monitor)
+        }
+    }
+
+    @JvmStatic fun exerciseLateHandOff(activity: MainActivity, test: Instrumentation) {
+        val fake = checkNotNull(activity.companionFixture)
+        val address = "http://127.0.0.1:8765/b34-companion.html"
+        navigate(activity, test, address)
+        onUi(test) {
+            activity.companion.open("Which plan costs less?")
+            check(activity.findViewById<View>(R.id.companion_send).performClick())
+        }
+        await(test) { fake.prompt == "Answer my Lemma browser question: QX7-K2P" }
+        onUi(test) { check(checkNotNull(described(activity.companion, "More Companion options")).performClick()) }
+        clickWindowText(test, "New topic")
+        val lateAnswer = "The first topic returned at ${SystemClock.elapsedRealtime()} [1]."
+        onUi(test) {
+            activity.findViewById<EditText>(R.id.companion_compose).setText("A new topic")
+            fake.say(lateAnswer, handoff = true, reference = "pm:fixture")
+        }
+        val pins = File(activity.noBackupFilesDir, "lemma-pinned-answers.v1.json")
+        await(test) {
+            runCatching {
+                val answers = JSONArray(pins.readText())
+                (0 until answers.length()).any {
+                    val answer = answers.getJSONObject(it)
+                    answer.getString("say") == lateAnswer && answer.getString("page") == address &&
+                        answer.getJSONArray("sources").getJSONObject(0).getString("label") == "[1]"
+                }
+            }.getOrDefault(false)
+        }
+        onUi(test) {
+            check(!textPresent(activity.companion, lateAnswer))
+            check(!textPresent(activity.companion, "Which plan costs less?"))
+            check(activity.findViewById<EditText>(R.id.companion_compose).text.toString() == "A new topic")
+        }
+    }
+
     @JvmStatic fun exerciseNeverAsk(activity: MainActivity, test: Instrumentation) {
         navigate(activity, test, "http://localhost:8765/b34-companion.html")
         onUi(test) { activity.companion.open() }
@@ -83,14 +151,15 @@ object B34CompanionFixture {
         navigate(activity, test, "http://127.0.0.1:8765/b34-companion.html")
         onUi(test) { activity.companion.open() }
         await(test) { header(activity).contains("Hand-off") }
-        B34GeckoFixture.run(activity.companion, test)
-        onUi(test) {
-            activity.companion.hide()
-            val fake = checkNotNull(activity.companionFixture)
-            check(fake.uploads.isEmpty() && fake.captureRequests.isEmpty() && fake.messages.isEmpty())
+        val original = B34GeckoFixture.originalFrame(activity.companion, test)
+        try {
+            B34GeckoFixture.run(activity.companion, test, original)
+            navigate(activity, test, "http://127.0.0.1:8765/b34-companion.html#shift-fixture")
+            B34GeckoFixture.moved(activity.companion, test, original)
+            onUi(test) { activity.companion.hide() }
+        } finally {
+            original.recycle()
         }
-        navigate(activity, test, "http://127.0.0.1:8765/b34-companion.html#shift-fixture")
-        B34GeckoFixture.moved(activity.companion, test)
     }
 
     @JvmStatic fun exerciseStaging(activity: MainActivity, test: Instrumentation) {
@@ -98,12 +167,16 @@ object B34CompanionFixture {
         val other = "http://127.0.0.1:8765/book.html"
         navigate(activity, test, address)
         val main = checkNotNull(activity.companionFixture)
+        fun assertLocal() = onUi(test) {
+            check(main.authorizations == 0 && main.captureRequests.isEmpty() && main.uploads.isEmpty() && main.messages.isEmpty())
+        }
         onUi(test) {
             check(activity.tray.menuRegistry.perform(MenuIds.OpenLinkNewTab,
                 MenuContext(MenuTarget.LINK, false, url = address, linkUrl = other)))
             check(activity.tray.selectedPersonalTab()?.address == address)
-            activity.findViewById<View>(R.id.companion_action).performClick()
+            check(activity.findViewById<View>(R.id.browser_ask).performClick())
         }
+        assertLocal()
 
         addContext(activity, test, "Element")
         await(test) { described(activity.companion, "Select an element on the page")?.width?.let { it > 0 } == true }
@@ -114,6 +187,7 @@ object B34CompanionFixture {
             motion(overlay, MotionEvent.ACTION_UP, 25 * dp, 18 * dp)
         }
         await(test) { described(activity.companion, "Remove Element") != null }
+        assertLocal()
 
         addContext(activity, test, "Area")
         await(test) { described(activity.companion, "Draw over the area to share")?.width?.let { it > 0 } == true }
@@ -124,26 +198,24 @@ object B34CompanionFixture {
             motion(overlay, MotionEvent.ACTION_UP, overlay.width * .9f, overlay.height * .6f)
         }
         await(test) { described(activity.companion, "Remove Area") != null }
+        assertLocal()
 
         addContext(activity, test, "Another tab")
         clickWindowText(test, other)
         await(test, 16_000) { described(activity.companion, "Remove Another tab") != null &&
             activity.tray.selectedPersonalTab()?.address == address }
-        onUi(test) {
-            check(activity.companion.hide())
-            check(main.authorizations == 0 && main.captureRequests.isEmpty() && main.uploads.isEmpty() && main.messages.isEmpty())
-        }
+        assertLocal()
+        onUi(test) { check(activity.companion.hide()) }
+        test.waitForIdleSync()
+        assertLocal()
     }
 
     private fun navigate(activity: MainActivity, test: Instrumentation, url: String) {
         onUi(test) {
-            activity.findViewById<EditText>(R.id.browser_address).apply {
-                requestFocus()
-                setText(url)
-                onEditorAction(EditorInfo.IME_ACTION_GO)
-            }
+            Bf1AskFixtures.edit(activity, url)
+            activity.findViewById<EditText>(R.id.browser_address).onEditorAction(EditorInfo.IME_ACTION_GO)
         }
-        await(test, 15_000) { activity.tray.selectedPersonalTab()?.address == url && textPresent(activity.tray, "B34 Companion fixture") }
+        await(test, 15_000) { activity.tray.selectedPersonalTab()?.address == url && activity.title.toString() == "B34 Companion fixture" }
     }
 
     private fun header(activity: MainActivity) = activity.findViewById<TextView>(R.id.companion_state).text.toString()

@@ -42,7 +42,7 @@ internal sealed interface CaptureRequest {
 }
 
 /** The local context presented in the sheet. The relay has no reference to it while composing. */
-internal class CompanionDrafts {
+internal class CompanionDrafts(private val sender: CompanionSender?) {
     private val selected = linkedMapOf<CompanionChip, List<CaptureDraft>>()
     val chips: Map<CompanionChip, List<CaptureDraft>> get() = selected
     var open = false
@@ -56,11 +56,21 @@ internal class CompanionDrafts {
         return true
     }
 
-    fun remove(chip: CompanionChip) { selected.remove(chip) }
-    fun clear() { selected.clear() }
+    fun remove(chip: CompanionChip) {
+        selected.remove(chip)
+        sender?.forget()
+    }
+
+    fun clear() {
+        selected.clear()
+        sender?.forget()
+    }
 
     fun closeSheet() {
         open = false
         clear()
     }
+
+    fun send(page: CompanionTab, question: String, attachment: CompanionAttachment?, label: PageLabel, stillAllowed: () -> Boolean) =
+        checkNotNull(sender).send(page, question, selected.values.flatten(), attachment, label) { open && stillAllowed() }
 }

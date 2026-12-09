@@ -44,7 +44,6 @@ object CompanionPixels {
         viewportHeight: Float,
         masks: List<CompanionMask>,
         witnesses: List<CompanionPaintWitness>,
-        witnessBounds: CompanionRect,
     ): Boolean {
         if (frame.width.toLong() * frame.height > MAX_PIXELS || witnesses.size != 4 ||
             !viewportWidth.isFinite() || !viewportHeight.isFinite() || viewportWidth <= 0 || viewportHeight <= 0
@@ -57,18 +56,18 @@ object CompanionPixels {
             floor(rect.right * xScale).toInt().coerceIn(0, frame.width),
             floor(rect.bottom * yScale).toInt().coerceIn(0, frame.height),
         )
-        val skip = Rect(floor(witnessBounds.left * xScale).toInt() - 1, floor(witnessBounds.top * yScale).toInt() - 1,
-            ceil(witnessBounds.right * xScale).toInt() + 1, ceil(witnessBounds.bottom * yScale).toInt() + 1)
+        val witnessPixels = witnesses.map { pixels(it.rect) }
+        val fringe = witnessPixels.map { Rect(it).apply { inset(-2, -2) } }
         val row = IntArray(frame.width)
         var budget = MAX_PIXELS * 4
-        fun painted(rect: Rect, expected: Int, skipRect: Rect?): Boolean {
+        fun painted(rect: Rect, expected: Int, ignore: List<Rect> = emptyList()): Boolean {
             if (rect.isEmpty) return false
             budget -= rect.width().toLong() * rect.height()
             if (budget < 0) return false
             for (y in rect.top until rect.bottom) {
                 frame.getPixels(row, 0, rect.width(), rect.left, y, rect.width(), 1)
                 for (dx in 0 until rect.width()) {
-                    if (skipRect?.contains(dx + rect.left, y) == true) continue
+                    if (ignore.any { it.contains(dx + rect.left, y) }) continue
                     val value = row[dx]
                     if (Color.alpha(value) != 255 || abs(Color.red(value) - Color.red(expected)) > 2 ||
                         abs(Color.green(value) - Color.green(expected)) > 2 ||
@@ -77,14 +76,14 @@ object CompanionPixels {
             }
             return true
         }
-        return witnesses.all { witness ->
-            val cell = pixels(witness.rect)
+        return witnesses.indices.all { index ->
+            val cell = Rect(witnessPixels[index])
             cell.inset(1, 1)
-            cell.width() >= 2 && cell.height() >= 2 && painted(cell, witness.color, null)
+            cell.width() >= 2 && cell.height() >= 2 && painted(cell, witnesses[index].color)
         } && masks.all { mask ->
             val region = pixels(mask.rect)
             // Subpixel edges are extended again by the Android encoder.
-            region.isEmpty || painted(region, COVER, skip)
+            region.isEmpty || painted(region, COVER, fringe)
         }
     }
 

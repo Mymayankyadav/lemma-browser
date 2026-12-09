@@ -129,7 +129,7 @@ internal class CompanionPresenceState {
     }
 }
 
-data class CompanionReference(val number: Int, val elementId: String, val quote: String)
+data class CompanionReference(val number: Int, val elementId: String, val quote: String? = null)
 data class CompanionSay(val text: String, val references: List<CompanionReference>)
 
 internal data class CompanionMessage(
@@ -140,6 +140,8 @@ internal data class CompanionMessage(
 )
 
 internal class CompanionThread {
+    private data class HandOff(val topic: Long, val page: CompanionTab)
+
     val messages = mutableListOf<CompanionMessage>()
     val presence = CompanionPresenceState()
     var topic = 0L
@@ -152,7 +154,7 @@ internal class CompanionThread {
     var draftRevision = 0L
         private set
     var liveTopic: Long? = null
-    val turns = mutableMapOf<String, Pair<Long, CompanionTab>>()
+    private val turns = mutableMapOf<String, HandOff>()
     val pendingLaunches = mutableMapOf<CompanionTab, CompanionWire.Turn>()
     var lastLivePage: CompanionTab? = null
     var attachOffer: CompanionAttachOffer? = null
@@ -160,7 +162,6 @@ internal class CompanionThread {
 
     fun newTopic() {
         messages.clear()
-        turns.clear()
         pendingLaunches.clear()
         lastLivePage = null
         draft = ""
@@ -169,5 +170,16 @@ internal class CompanionThread {
 
     fun receive(answer: CompanionSay, page: CompanionTab) {
         messages.add(CompanionMessage(answer = answer, page = page))
+    }
+
+    fun rememberHandOff(code: String, topic: Long, page: CompanionTab) {
+        turns[code] = HandOff(topic, page)
+    }
+
+    fun receiveHandOff(code: String, answer: CompanionSay, allowed: (CompanionTab) -> Boolean): CompanionTab? {
+        val turn = turns.remove(code) ?: return null
+        if (!allowed(turn.page)) return null
+        if (turn.topic == topic) receive(answer, turn.page)
+        return turn.page
     }
 }

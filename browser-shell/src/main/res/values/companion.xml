@@ -2,6 +2,7 @@
 <resources>
     <item name="companion_action" type="id" />
     <item name="companion_entry" type="id" />
+    <item name="companion_omnibox" type="id" />
     <item name="companion_panel" type="id" />
     <item name="companion_compose" type="id" />
     <item name="companion_send" type="id" />
@@ -52,6 +53,7 @@
     <string name="companion_limits">You can share up to 12 attachments. Photos and PDFs can be up to 10 MB.</string>
     <string name="companion_show">Show on page</string>
     <string name="companion_reference">[%1$d] %2$s</string>
+    <string name="companion_reference_number">[%1$d]</string>
     <string name="companion_reference_missing">This reference is unavailable on the current page.</string>
     <string name="companion_card">Make a card</string>
     <string name="companion_notes">Save to notes</string>

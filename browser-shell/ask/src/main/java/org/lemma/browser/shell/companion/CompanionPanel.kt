@@ -258,7 +258,10 @@ internal class CompanionPanel(
             setTextIsSelectable(true)
         })
         for (ref in answer.references.distinctBy { it.number to it.elementId }.take(50)) {
-            messages.addView(text(13f).apply { text = context.getString(R.string.companion_reference, ref.number, ref.quote) })
+            messages.addView(text(13f).apply {
+                text = if (ref.quote.isNullOrEmpty()) context.getString(R.string.companion_reference_number, ref.number)
+                else context.getString(R.string.companion_reference, ref.number, ref.quote)
+            })
             messages.addView(action(R.string.companion_show) { actions.reveal(page, ref) })
         }
         val row = LinearLayout(context)

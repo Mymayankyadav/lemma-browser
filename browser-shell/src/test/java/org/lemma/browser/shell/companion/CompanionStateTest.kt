@@ -58,27 +58,54 @@ class CompanionStateTest {
     @Test fun s3StagingAndDiscardingNeverStartAWireRequest() {
         val relay = NoWriteRelay()
         val sender = CompanionSender(relay, Executor(Runnable::run)) { now }
-        val opened = CompanionThread()
-        opened.draft = "What is on this page?"
+        val question = "What is on this page?"
         val picked = CaptureDraft(page, CaptureKind.ELEMENT, safeUrl = page.address, text = "Plan table")
         val drawn = CaptureDraft(page, CaptureKind.AREA, safeUrl = page.address)
-        val context = CompanionDrafts()
+        fun assertLocal() {
+            assertEquals(0, relay.authorizations)
+            assertEquals(0, relay.requests)
+            assertEquals(0, relay.captureRows)
+        }
+        val context = CompanionDrafts(sender)
         context.openSheet()
+        assertLocal()
         assertTrue(context.stage(CompanionChip.ELEMENT, listOf(picked)))
+        assertLocal()
         assertTrue(context.stage(CompanionChip.AREA, listOf(drawn)))
-        sender.forget()
+        assertEquals(listOf(picked, drawn), context.chips.values.flatten())
+        assertLocal()
         context.closeSheet()
         assertTrue(context.chips.isEmpty())
         assertFalse(context.stage(CompanionChip.AREA, listOf(drawn)))
-        assertEquals(0, relay.authorizations)
-        assertEquals(0, relay.writes)
+        assertLocal()
 
-        val noOwnerSend = runCatching {
-            sender.send(page, opened.draft, listOf(picked, drawn), null, PageLabel(page.address, "Plans")) { false }
-        }
-        assertTrue(noOwnerSend.isFailure)
-        assertEquals(0, relay.authorizations)
-        assertEquals(0, relay.writes)
+        fun send() = context.send(page, question, null, PageLabel(page.address, "Plans")) { true }
+        assertTrue(runCatching { send() }.isFailure)
+        assertLocal()
+        context.openSheet()
+        assertTrue(send().toCompletableFuture().isCompletedExceptionally)
+        assertEquals(1, relay.authorizations)
+        assertEquals(0, relay.requests)
+    }
+
+    @Test fun handOffAnswersRetainTheirPageAcrossTopicsAndAreConsumedOnce() {
+        val thread = CompanionThread()
+        val answer = CompanionSay("The annual plan is cheaper.", emptyList())
+        thread.rememberHandOff("QX7-K2P", thread.topic, page)
+        thread.newTopic()
+        thread.draft = "A different question"
+        assertEquals(page, thread.receiveHandOff("QX7-K2P", answer) { true })
+        assertTrue(thread.messages.isEmpty())
+        assertEquals("A different question", thread.draft)
+        assertNull(thread.receiveHandOff("QX7-K2P", answer) { true })
+
+        val otherPage = page.copy(id = "another-tab")
+        thread.rememberHandOff("QX8-K2P", thread.topic, otherPage)
+        assertEquals(otherPage, thread.receiveHandOff("QX8-K2P", answer) { true })
+        assertEquals(CompanionMessage(answer = answer, page = otherPage), thread.messages.single())
+        thread.rememberHandOff("QX9-K2P", thread.topic, page)
+        assertNull(thread.receiveHandOff("QX9-K2P", answer) { false })
+        assertEquals(1, thread.messages.size)
     }
 
     @Test fun aNewDraftHasADifferentRevisionFromTheQuestionInFlight() {
@@ -131,21 +158,23 @@ class CompanionStateTest {
 
     private class NoWriteRelay : CompanionTransport {
         var authorizations = 0
-        var writes = 0
+        var requests = 0
+        var captureRows = 0
         override fun observe(receive: (CompanionEvent) -> Unit) = AutoCloseable { }
         override fun offerAttachCode(group: String) = error("Unexpected attach offer")
         override fun stop(group: String, attachment: CompanionAttachment) = Unit
         override fun ownerVisibility(visible: Boolean) = Unit
         override fun sendAuthority(group: String, attachment: CompanionAttachment?): CompletableFuture<CompanionSendAuthority> {
             authorizations++
-            error("Unexpected Send authority")
+            return CompletableFuture<CompanionSendAuthority>().apply { completeExceptionally(IllegalStateException("Offline relay")) }
         }
         override fun signedUpload(requestJson: String): CompletableFuture<String?> {
-            writes++
+            requests++
+            captureRows++
             error("Unexpected upload")
         }
         override fun ownerMessage(sessionId: UUID, eventId: UUID, eventJson: String): CompletableFuture<Unit> {
-            writes++
+            requests++
             error("Unexpected event")
         }
     }

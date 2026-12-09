@@ -33,17 +33,18 @@ import org.lemma.browser.shell.MenuContext
 import org.lemma.browser.shell.MenuIds
 import org.lemma.browser.shell.MenuQuote
 import org.lemma.browser.shell.MenuTarget
-import org.lemma.browser.shell.PersonalTabStore
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.ask.AskSayAnswer
 import org.lemma.browser.shell.ask.AskSource
+import org.lemma.browser.shell.ask.CompanionEntry
 import org.lemma.browser.shell.ask.PinnedAnswers
+import org.lemma.browser.shell.ask.companionEntry
+import org.lemma.browser.shell.omnibox.OmniboxOverlay
 import org.lemma.browser.agent.CompanionRect
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import java.time.Duration
 import java.time.Instant
-import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -67,11 +68,9 @@ class CompanionBrowser private constructor(
     private val ruleEngine = RuleEngine(RuleDefaults.bundled())
     private val access = CompanionAccess(ruleEngine::requestable, host.askOffForSite)
     private val pins = PinnedAnswers(activity.applicationContext)
-    private val tabStore = PersonalTabStore(File(activity.noBackupFilesDir, "manual-personal-tabs.v1"), "")
-    private val sender = host.transport?.let { CompanionSender(it, main, Instant::now) }
     private val sessions = mutableMapOf<GeckoSession, Session>()
     private val threads = mutableMapOf<String, CompanionThread>()
-    private val localDrafts = CompanionDrafts()
+    private val localDrafts = CompanionDrafts(host.transport?.let { CompanionSender(it, main, Instant::now) })
     private val chips get() = localDrafts.chips
     private var tab: CompanionTab? = null
     private var gecko: GeckoView? = null
@@ -97,6 +96,10 @@ class CompanionBrowser private constructor(
     private var side = false
     private val subscription: AutoCloseable?
     private val address = browser.findViewById<View>(R.id.browser_address)
+    private val omnibox = browser.findViewById<View>(R.id.omnibox_overlay)
+        ?.getTag(R.id.companion_omnibox) as? OmniboxOverlay
+    private val toolbarAsk = browser.findViewById<View>(R.id.browser_ask)
+    private val askEntry = CompanionEntry(host.transport != null, ::open)
     private val entry = Button(activity, null, android.R.attr.borderlessButtonStyle).apply {
         id = R.id.companion_action
         setText(R.string.companion_ask)
@@ -112,7 +115,6 @@ class CompanionBrowser private constructor(
         override fun addContext() = chooseChip()
         override fun dismissChip(chip: CompanionChip) {
             localDrafts.remove(chip)
-            sender?.forget()
             panelChips()
         }
         override fun draft(text: String) {
@@ -180,9 +182,10 @@ class CompanionBrowser private constructor(
                 insets
             }
         }
-        val toolbar = address.parent as LinearLayout
-        toolbar.addView(entry, toolbar.indexOfChild(address) + 1)
-        browser.findViewById<View>(R.id.ask_actions).setTag(R.id.companion_entry, { question: String -> open(question) })
+        if (toolbarAsk != null) toolbarAsk.companionEntry = askEntry
+        else (address?.parent as? LinearLayout)?.let { toolbar -> toolbar.addView(entry, toolbar.indexOfChild(address) + 1) }
+        if (omnibox != null) omnibox.setCompanion(askEntry)
+        else browser.findViewById<View>(R.id.ask_actions)?.companionEntry = askEntry
         browser.menuHost.askAbout = menuHandler
         browser.menuRegistry.register(MenuIds.DrawToAsk, visible = { !it.isPrivate }) { context ->
             if (openFrom(context, defaultContext = false)) chooseArea()
@@ -262,7 +265,6 @@ class CompanionBrowser private constructor(
         generation++
         sending = false
         preparing = false
-        sender?.forget()
         hasStatus = false
         panel.status(null)
         removeOverlay()
@@ -308,7 +310,6 @@ class CompanionBrowser private constructor(
         preparing = false
         selection = null
         localDrafts.clear()
-        sender?.forget()
         finishPicking()
         removeOverlay()
         status(null)
@@ -389,38 +390,22 @@ class CompanionBrowser private constructor(
     }
 
     private fun chooseOtherTab(current: CompanionTab) {
-        val candidates = personalTabs().filter { it.id != current.id &&
-            (it.address.isBlank() || access.refusal(it) == null) }
+        val candidates = personalTabs().filter { it.id != current.id && access.refusal(it) == null }
         if (candidates.isEmpty()) return status(R.string.companion_pick_failed)
         choose(activity.getString(R.string.companion_tab), candidates.map { it.title.ifBlank { it.address } }) { index ->
             val choice = candidates[index]
-            val loaded = sessions.values.mapNotNull(Session::tab).firstOrNull { it.id == choice.id }
+            val loaded = sessions.values.mapNotNull(Session::tab).firstOrNull { it.id == choice.id && it.address == choice.address }
             if (loaded != null) prepare(loaded, CompanionChip.ANOTHER_TAB, CaptureRequest.Page())
             else loadOtherTab(current, choice.id)
         }
     }
 
     private fun personalTabs(): List<CompanionTab> = host.personalTabs?.invoke()
-        ?: runCatching { tabStore.load() }.getOrNull()?.tabs?.mapIndexed { index, tab ->
-            val address = tab.address.orEmpty()
-            CompanionTab(tab.id, host.groupForTab(tab.id), address,
-                address.ifBlank { activity.getString(R.string.personal_tab_number, index + 1) })
+        ?: omnibox?.personalTabs()?.mapNotNull { tab ->
+            tab.address?.let { CompanionTab(tab.id, host.groupForTab(tab.id), it, tab.title) }
         } ?: sessions.values.mapNotNull(Session::tab)
 
-    private fun selectTab(id: String): Boolean {
-        host.selectPersonalTab?.let { return it(id) }
-        val index = personalTabs().indexOfFirst { it.id == id }
-        if (index < 0) return false
-        val label = activity.getString(R.string.personal_tab_number, index + 1)
-        fun find(root: View): Button? {
-            if (root is Button && root.text.toString() == label) return root
-            if (root is ViewGroup) {
-                for (child in 0 until root.childCount) find(root.getChildAt(child))?.let { return it }
-            }
-            return null
-        }
-        return find(browser)?.performClick() == true
-    }
+    private fun selectTab(id: String): Boolean = host.selectPersonalTab?.invoke(id) ?: (omnibox?.selectPersonalTab(id) == true)
 
     private fun loadOtherTab(origin: CompanionTab, target: String) {
         if (!canCompose()) return
@@ -437,7 +422,7 @@ class CompanionBrowser private constructor(
         fun readPage() {
             syncPage()
             if (alternate !== read || closed) return
-            val source = sessions.values.firstOrNull { it.tab?.id == target }
+            val source = gecko?.session?.let(sessions::get)?.takeIf { it.tab?.id == target }
             val page = source?.tab
             val refused = page?.let { access.refusal(it) }
             if (refused != null) {
@@ -605,7 +590,7 @@ class CompanionBrowser private constructor(
             changeHeight(SheetHeight.HALF)
             return
         }
-        val sender = sender ?: return status(R.string.ask_chat_unavailable)
+        if (host.transport == null) return status(R.string.ask_chat_unavailable)
         val thread = thread(page)
         val question = thread.draft.trim()
         if (!validQuestion(question)) return
@@ -621,7 +606,7 @@ class CompanionBrowser private constructor(
         fun stillAllowed(): Boolean {
             syncPage()
             return !closed && sending && expanded && stamp == generation && topic == thread.topic &&
-                tab == page && ownerCanListen() && access.refusal(page) == null && drafts.all { draft ->
+                tab == page && ownerCanListen() && access.refusal(page) == null && drafts == chips.values.flatten() && drafts.all { draft ->
                     access.refusal(draft.page) == null && bridge(draft.page) != null
                 } && (attached == null ||
                     (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment == attached)
@@ -638,14 +623,15 @@ class CompanionBrowser private constructor(
             ?: CompletableFuture.completedFuture(PageLabel("", ""))
         label.thenComposeAsync({ source ->
             check(stillAllowed())
-            sender.send(page, question, drafts, attached, source, ::stillAllowed)
+            localDrafts.send(page, question, attached, source, ::stillAllowed)
         }, main).whenCompleteAsync({ sent, failure ->
-            if (closed || topic != thread.topic) return@whenCompleteAsync
+            if (closed) return@whenCompleteAsync
+            if (sent is SendResult.HandOff) thread.rememberHandOff(sent.turn.code, topic, page)
+            if (topic != thread.topic) return@whenCompleteAsync
             if (failure == null) {
                 thread.messages.add(CompanionMessage(question = question, page = page, chips = labels))
                 if (thread.draftRevision == draftRevision) thread.draft = ""
                 if (sent is SendResult.HandOff) {
-                    thread.turns[sent.turn.code] = topic to page
                     thread.pendingLaunches[page] = sent.turn
                 }
             }
@@ -792,16 +778,22 @@ class CompanionBrowser private constructor(
             is CompanionEvent.Say -> {
                 val answer = runCatching { CompanionWire.readSay(JSONObject(event.stepJson)) }.getOrNull() ?: return
                 val turn = event.turnCode
-                val page = if (turn != null && event.sessionId == null) {
-                    thread.turns.remove(turn)?.takeIf { it.first == thread.topic }?.second
-                } else {
-                    val active = (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
-                    thread.lastLivePage?.takeIf { turn == null && active != null && active.sessionId == event.sessionId &&
-                        ownerCanListen() && thread.liveTopic == thread.topic }
-                } ?: return
+                if (turn != null) {
+                    if (event.sessionId != null) return
+                    val page = thread.receiveHandOff(turn, answer) { access.refusal(it) == null } ?: return
+                    if (thread.pendingLaunches[page]?.code == turn) {
+                        thread.pendingLaunches.remove(page)
+                        if (page == tab) status(null)
+                    }
+                    pinAnswer(page, answer, true, null)
+                    if (page.group == tab?.group) refreshMessages()
+                    return
+                }
+                val active = (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
+                val page = thread.lastLivePage?.takeIf { active != null && active.sessionId == event.sessionId &&
+                    ownerCanListen() && thread.liveTopic == thread.topic } ?: return
                 if (access.refusal(page) != null) return
                 thread.receive(answer, page)
-                if (turn != null) pinAnswer(page, answer, true, null)
                 if (page.group == tab?.group) refreshMessages()
             }
         }
@@ -811,7 +803,9 @@ class CompanionBrowser private constructor(
         val sourceUrl = webUri(page.address)?.let { uri ->
             runCatching { java.net.URI(uri.scheme, null, uri.host, uri.port, uri.path, null, null).toASCIIString() }.getOrNull()
         }
-        return AskSayAnswer(answer.text, answer.references.take(50).map { AskSource("[${it.number}] ${it.quote}") },
+        return AskSayAnswer(answer.text, answer.references.take(50).map { reference ->
+            AskSource("[${reference.number}]" + reference.quote?.takeIf(String::isNotEmpty)?.let { " $it" }.orEmpty())
+        },
             page.title.takeIf(String::isNotBlank), sourceUrl)
     }
 
@@ -891,11 +885,12 @@ class CompanionBrowser private constructor(
         menu.menu.add(R.string.companion_topic).setOnMenuItemClickListener {
             tab?.let { page ->
                 if (!sending) {
+                    finishAlternate()
                     thread(page).newTopic()
                     generation++
                     preparing = false
                     localDrafts.clear()
-                    sender?.forget()
+                    status(null)
                     refreshContent()
                 }
             }
@@ -1052,6 +1047,9 @@ class CompanionBrowser private constructor(
         deactivateAll()
         runCatching { subscription?.close() }
         activity.application.unregisterActivityLifecycleCallbacks(lifecycle)
+        toolbarAsk?.companionEntry = null
+        omnibox?.setCompanion(null)
+        browser.findViewById<View>(R.id.ask_actions)?.companionEntry = null
         if (browser.menuHost.askAbout === menuHandler) browser.menuHost.askAbout = null
         browser.menuRegistry.unregister(MenuIds.DrawToAsk)
         for (session in sessions.values) session.bridge.close()
@@ -1066,7 +1064,7 @@ class CompanionBrowser private constructor(
             if (!browser.isAttachedToWindow || activity.isFinishing || activity.isDestroyed) return
             val parent = browser.parent as? ViewGroup ?: return
             if (parent !== activity.findViewById<View>(android.R.id.content) ||
-                browser.findViewById<View>(R.id.ask_actions).getTag(R.id.companion_entry) != null
+                browser.findViewById<View>(R.id.ask_actions)?.companionEntry != null
             ) return
             val position = parent.indexOfChild(browser)
             val layout = browser.layoutParams

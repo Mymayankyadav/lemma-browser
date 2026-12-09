@@ -82,10 +82,12 @@ internal class SampleCompanion : CompanionTransport {
         return CompletableFuture.completedFuture(Unit)
     }
 
-    fun say(text: String, group: String = "ungrouped", handoff: Boolean = false, reference: String? = null) {
+    fun say(text: String, group: String = "ungrouped", handoff: Boolean = false, reference: String? = null, quote: String? = null) {
         val step = JSONObject().put("kind", "say").put("text", text)
         reference?.let {
-            step.put("refs", JSONArray().put(JSONObject().put("n", 1).put("element_id", it).put("quote", "Reference")))
+            val ref = JSONObject().put("n", 1).put("element_id", it)
+            quote?.let { ref.put("quote", it) }
+            step.put("refs", JSONArray().put(ref))
         }
         receiver?.invoke(CompanionEvent.Say(group, if (handoff) null else SESSION,
             if (handoff) HANDOFF else null, step.toString()))

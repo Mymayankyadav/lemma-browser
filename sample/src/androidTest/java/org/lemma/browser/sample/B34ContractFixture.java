@@ -27,6 +27,7 @@ import java.util.stream.IntStream;
 
 import static junit.framework.Assert.assertEquals;
 import static junit.framework.Assert.assertNotNull;
+import static junit.framework.Assert.assertNull;
 import static junit.framework.Assert.assertTrue;
 
 final class B34ContractFixture {
@@ -57,9 +58,12 @@ final class B34ContractFixture {
             }
         }
         var answer = CompanionWire.INSTANCE.readSay(new JSONObject(
-            "{\"kind\":\"say\",\"text\":\"Linkless answer\",\"refs\":[{\"n\":1,\"element_id\":\"pm:fixture\",\"quote\":\"Plan\"}]}"));
+            "{\"kind\":\"say\",\"text\":\"Linkless answer\",\"refs\":[{\"n\":1,\"element_id\":\"pm:fixture\"}]}"));
         assertNotNull(answer);
         assertEquals("pm:fixture", answer.getReferences().get(0).getElementId());
+        assertNull(answer.getReferences().get(0).getQuote());
+        assertNull(CompanionWire.INSTANCE.readSay(new JSONObject(
+            "{\"kind\":\"say\",\"text\":\"Invalid quote\",\"refs\":[{\"n\":1,\"element_id\":\"pm:fixture\",\"quote\":null}]}")));
     }
 
     static void transport() throws Exception {

@@ -27,6 +27,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal const val CATALOGUE = "http://127.0.0.1:8765/"
+internal const val COMPANION_DRAFTS_FIXTURE = "org.lemma.browser.sample.COMPANION_DRAFTS_FIXTURE"
 
 class MainActivity : ComponentActivity() {
     internal val tray: ManualTabView get() = companion.browser
@@ -53,7 +54,7 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { openFixture("org.lemma.browser.core.PrivateBrowserFixtureActivity") }
         }) else emptyList()
         aiFixture = if (fixtureAvailable) AiFixturePanel(this, ::selectedPersonalTab) else null
-        companionFixture = if (fixtureAvailable) SampleCompanion() else null
+        companionFixture = if (fixtureAvailable && !intent.getBooleanExtra(COMPANION_DRAFTS_FIXTURE, false)) SampleCompanion() else null
         val fixture = companionFixture
         val host = CompanionHost(
             transport = fixture,
