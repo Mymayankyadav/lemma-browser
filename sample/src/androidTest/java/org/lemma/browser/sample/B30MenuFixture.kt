@@ -399,11 +399,11 @@ object B30MenuFixture {
 
             instrumentation.onUi { PrivateTabsActivity.open(activity, LINK) }
             try {
-                run.node("Temporary marker unset")
+                run.expectPrivateMarker("Temporary marker unset", timeoutMs = 60_000)
                 check(PersonalTabsFixture.findControl(instrumentation, "Set temporary tab marker", true, 15_000, null)) {
                     "Could not mark the live Private document"
                 }
-                run.node("Temporary marker set")
+                run.expectPrivateMarker("Temporary marker set")
                 run.click("Menu")
                 run.node("New tab", ShellR.id.browser_menu_sheet)
                 val rows = run.privateMenuLabels()
@@ -420,7 +420,7 @@ object B30MenuFixture {
                 val card = run.privateSwitcherControl(ShellR.id.tab_switcher_tab) { it.isSelected }
                 check(card.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not reopen the retained Private tab" }
                 // The marker lives only in this page instance. Recreating the tab or reloading it clears the marker.
-                run.node("Temporary marker set")
+                run.expectPrivateMarker("Temporary marker set")
                 val tabs = await("the Private toolbar's tab switcher button") { run.visibleControl(ShellR.id.browser_tabs) }
                 check(tabs.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not reopen the Private switcher" }
                 check(run.privateSwitcherControl(ShellR.id.tab_switcher_close_tab) { it.spokenLabel() == closeLabel }
@@ -942,6 +942,19 @@ object B30MenuFixture {
             await("the Android accessibility node for $label") { findNode(label, panel) }
 
         fun visibleControl(id: Int) = accessiblePanel(id)?.takeIf { it.isVisibleToUser }
+
+        fun expectPrivateMarker(label: String, timeoutMs: Long = 15_000) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) automation.clearCache()
+            // Use the B7 marker lookup, which checks Gecko's text and description independently.
+            check(PersonalTabsFixture.findControl(instrumentation, label, false, timeoutMs, null)) {
+                val personalFocused = instrumentation.onUi { activity.hasWindowFocus() }
+                val locked = visibleControl(ShellR.id.private_tab_lock_heading) != null
+                val labels = automation.rootInActiveWindow?.descendants()?.filter { it.isVisibleToUser }?.map {
+                    listOfNotNull(it.text?.toString(), it.contentDescription?.toString()).distinct().joinToString(" / ")
+                }?.filter { it.isNotBlank() }?.take(16)?.toList()
+                "Could not find $label in the Private document; personalFocused=$personalFocused, locked=$locked, labels=$labels"
+            }
+        }
 
         fun privateSwitcherControl(id: Int, matches: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
             val name = activity.resources.getResourceName(id)
