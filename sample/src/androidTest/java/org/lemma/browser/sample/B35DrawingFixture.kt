@@ -19,8 +19,10 @@ import android.widget.Button
 import android.widget.EditText
 import org.json.JSONArray
 import org.json.JSONObject
+import org.lemma.browser.agent.watch.LiveWatchInput
 import org.lemma.browser.agent.watch.PageBox
 import org.lemma.browser.agent.watch.ViewSessionMode
+import org.lemma.browser.agent.watch.WatchInputState
 import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.companion.CompanionAttachment
@@ -91,6 +93,7 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
                 await("toolbar drawing") { drawing()?.isShown == true }
                 onUi { check(button(checkNotNull(drawing()), "Cancel").performClick()) }
             } finally { onUi { preferences.toolbarShortcut = oldShortcut } }
+            checkInputObserverRemount()
             val loginAttach = onUi { relay.confirm(mode = ViewSessionMode.WATCH) }
             onUi {
                 check(chip() == null && relay.captureRequests.isEmpty() && relay.messages.isEmpty() && relay.authorizations == 0)
@@ -212,7 +215,78 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
             } finally { onUi { relay.protectedSurfaces = CompanionProtectedSurfaces() } }
             await("closing the protected surface restores the mark") { clearShown() && paintedAt(onPage, viewport) }
         }
+        val publicElement = drawing.elements.first { it.text == "Second row" }
+        ownerTouchPausesNativeSteps(attach, publicElement.elementId, annotation)
         return annotation
+    }
+
+    private fun ownerTouchPausesNativeSteps(attach: CompanionAttachment, elementId: String, annotation: JSONObject) {
+        val scroll = JSONObject().put("kind", "scroll_to").put("element_id", elementId)
+        val fullWidth = onUi {
+            check(view<Button>(R.id.b35_marks_clear).performClick())
+            gecko().width
+        }
+        await("the previous annotation to clear") { !clearShown() }
+
+        val touched = CompletableFuture<Unit>()
+        val pending = onUi {
+            val reply = relay.viewStep(scroll, attach, tabId())
+            // The relay posts receipt on main. Queue owner input behind it, before Gecko can
+            // return the requested geometry.
+            activity.window.decorView.post {
+                runCatching {
+                    check(!reply.isDone) { "The native step finished before the owner touched the page" }
+                    tapPage()
+                }.fold(touched::complete, touched::completeExceptionally)
+            }
+            reply
+        }
+        touched.get(8, TimeUnit.SECONDS)
+        check(pending.get(8, TimeUnit.SECONDS) == "refused:denied") { "${attach.mode} scrolled after owner input" }
+        check(step(attach, scroll) == "refused:denied")
+        check(step(attach, annotation) == "refused:denied")
+        check(onUi { !clearShown() })
+
+        val previous = onUi { relay.messages.size }
+        onUi {
+            activity.companion.open()
+            view<EditText>(R.id.companion_compose).setText("Continue pointing on this page")
+            check(view<Button>(R.id.companion_send).performClick())
+        }
+        await("the owner's text-only Send in ${attach.mode}") {
+            relay.messages.size == previous + 1 && view<EditText>(R.id.companion_compose).text.isEmpty()
+        }
+        onUi {
+            check(relay.messages.values.last().getJSONObject("payload").getJSONArray("capture_ids").length() == 0)
+            check(activity.companion.hide())
+        }
+        await("the focused page after owner Send") { activity.hasWindowFocus() && gecko().width == fullWidth }
+        check(step(attach, annotation) == "applied") { "Owner Send did not resume annotation in ${attach.mode}" }
+        await("the resumed annotation") { clearShown() }
+        check(step(attach, scroll) == "applied") { "Owner Send did not resume scrolling in ${attach.mode}" }
+    }
+
+    private fun checkInputObserverRemount() = onUi {
+        val state = WatchInputState()
+        fun mount() = LiveWatchInput.attach(activity.window, gecko(), state, {})
+        val before = mount().use { checkNotNull(it.permit) }
+        tapPage()
+        mount().use { input ->
+            check(input.permit == null) { "Remount accepted a step after an unobserved page touch" }
+            check(checkNotNull(input.resumeFromOwner()) !== before)
+        }
+    }
+
+    private fun tapPage() {
+        val page = gecko()
+        val location = IntArray(2).also(page::getLocationInWindow)
+        val down = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val tap = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                location[0] + page.width * .85f, location[1] + page.height * .35f, 0)
+            tap.source = InputDevice.SOURCE_TOUCHSCREEN
+            try { activity.window.callback.dispatchTouchEvent(tap) } finally { tap.recycle() }
+        }
     }
 
     private fun navigate(uri: URI) {
@@ -253,8 +327,9 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
             loop(overlay, bottom = checkNotNull(strip).top.toFloat() - .01f)
             button(overlay, "Ask").isEnabled
         }
+        val collapsedHeight = onUi { gecko().height }
         val raw = rawFrame()
-        try {
+        val drawing = try {
             onUi { check(button(checkNotNull(drawing()), "Ask").performClick()) }
             await("the drawing chip after the two-finger scroll") { chip()?.isShown == true }
             val attachment = onUi { checkNotNull(chip()).attachment }
@@ -276,7 +351,53 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
                     }
                 } finally { image.recycle() }
             }
+            attachment
         } finally { raw.recycle() }
+
+        val attach = onUi { relay.confirm(mode = ViewSessionMode.WATCH) }
+        await("the Watch attachment for the collapsed capture") { button(activity.companion, "Stop").isShown }
+        val sentBefore = onUi { relay.messages.size }
+        onUi {
+            view<EditText>(R.id.companion_compose).setText("Mark this crop")
+            check(view<Button>(R.id.companion_send).performClick())
+        }
+        await("the committed crop") { relay.messages.size == sentBefore + 1 && chip() == null }
+        val captureId = onUi {
+            val ids = relay.messages.values.last().getJSONObject("payload").getJSONArray("capture_ids")
+            check(ids.length() == 1 && activity.companion.hide())
+            ids.getString(0)
+        }
+        await("the collapsed page after Send") { !view<View>(R.id.browser_ask).isShown && gecko().height == collapsedHeight }
+        val image = drawing.cropped
+        val x = image.width * 4 / 5
+        val y = image.height / 2
+        val rect = PageBox(x.toDouble(), y.toDouble(), x + 8.0, y + 8.0)
+        val mark = bounds(image).project(rect, drawing.anchor(false).pageBounds)
+        val viewport = drawing.anchor(true).pageBounds
+        check(step(attach, target(captureId, x, y)) == "applied")
+        await("the painted capture mark and Clear in the collapsed toolbar's reveal strip") {
+            val clear = view<Button>(R.id.b35_marks_clear)
+            val reveal = activity.tray.descendants().firstOrNull { it.isShown &&
+                it.contentDescription == activity.getString(R.string.browser_show_toolbar) } ?: return@await false
+            val clearBounds = Rect()
+            val revealBounds = Rect()
+            clear.text == activity.getString(R.string.b35_marks_clear, 1) && clear.getGlobalVisibleRect(clearBounds) &&
+                reveal.getGlobalVisibleRect(revealBounds) && revealBounds.contains(clearBounds) &&
+                !view<View>(R.id.browser_ask).isShown && gecko().height == collapsedHeight && paintedAt(mark, viewport)
+        }
+        val (tapX, tapY) = onUi {
+            val clear = view<Button>(R.id.b35_marks_clear)
+            val position = IntArray(2).also(clear::getLocationOnScreen)
+            position[0] + clear.width / 2f to position[1] + clear.height / 2f
+        }
+        val down = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, tapX, tapY, 0)
+            try { test.sendPointerSync(event) } finally { event.recycle() }
+        }
+        await("one tap clears the mark without opening the toolbar") {
+            !clearShown() && !paintedAt(mark, viewport) && !view<View>(R.id.browser_ask).isShown
+        }
     }
 
     private fun step(attach: CompanionAttachment, step: JSONObject): String =

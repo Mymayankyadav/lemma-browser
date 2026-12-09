@@ -12,9 +12,9 @@ import org.lemma.browser.agent.watch.FrozenCapture
 import org.lemma.browser.agent.watch.PageBox
 import org.lemma.browser.agent.watch.ViewPageGeometry
 import org.lemma.browser.agent.watch.ViewPageState
-import org.lemma.browser.agent.watch.ViewRefusal
 import org.lemma.browser.agent.watch.ViewSessionMode
 import org.lemma.browser.agent.watch.ViewStepResult
+import org.lemma.browser.agent.watch.WatchInputState
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.marks.B35PageTools
 import org.lemma.browser.shell.marks.RedactedDrawingFrame
@@ -30,6 +30,7 @@ internal class CompanionPageMarks(
     rail: ViewGroup,
     panel: View,
     host: CompanionHost,
+    presence: CompanionPresenceState,
     private val bridge: CompanionGecko,
     private val authority: () -> ViewPageState,
     private val stage: (DrawingAttachment) -> Unit,
@@ -45,10 +46,9 @@ internal class CompanionPageMarks(
     private val captures = mutableMapOf<String, FrozenCapture>()
     private val capture = CompanionDrawingCapture(bridge, gecko, { tab.takeUnless { closed } })
     var showingCompanionMenu = false
-    private val live = host.watchAudit?.let { audit ->
-        CompanionLiveWatch(activity.window, gecko, panel, host.watchPolicy, audit, ::pageState) { showingCompanionMenu }
-    }
-    private val tools = B35PageTools(activity, viewport, gecko, rail, this) { live?.session }
+    private val live = CompanionLiveWatch(activity.window, gecko, panel, host.watchPolicy, host.watchAudit,
+        presence, ::pageState) { showingCompanionMenu }
+    private val tools = B35PageTools(activity, viewport, gecko, rail, this) { live.session }
         .also { it.onDrawingClosed = onDrawingClosed }
     val drawing get() = tools.isDrawing
 
@@ -60,7 +60,7 @@ internal class CompanionPageMarks(
             if (protected.isEmpty()) it else it.copy(protectedRegions = protected)
         }
         return state.copy(
-            page = page?.let { live?.includeTargets(it, state.attachmentId) ?: it },
+            page = page?.let { live.includeTargets(it, state.attachmentId) },
             captures = if (state.attachmentId != null && captureAttachment == state.attachmentId) captures else emptyMap(),
         )
     }
@@ -79,10 +79,12 @@ internal class CompanionPageMarks(
                 if (parent is FrameLayout) {
                     for (i in parent.indexOfChild(child) + 1 until parent.childCount) {
                         val sibling = parent.getChildAt(i)
-                        if (!sibling.isShown || sibling.id == R.id.companion_panel ||
-                            sibling.id == R.id.b35_marks_layer || sibling.id == R.id.b35_drawing_overlay) continue
+                        if (!sibling.isShown || sibling.id == R.id.b35_marks_layer || sibling.id == R.id.b35_drawing_overlay) continue
                         val rect = Rect()
-                        if (sibling.getGlobalVisibleRect(rect) && rect.intersect(visible)) {
+                        val measured = sibling.getGlobalVisibleRect(rect)
+                        if (sibling.id == R.id.companion_panel && !measured) {
+                            add(page.viewport)
+                        } else if (measured && rect.intersect(visible)) {
                             val bounds = PageBox(rect.left.toDouble(), rect.top.toDouble(), rect.right.toDouble(), rect.bottom.toDouble())
                             add(surface.project(bounds, page.viewport))
                         }
@@ -109,7 +111,7 @@ internal class CompanionPageMarks(
         checkDocument()
         val state = authority()
         if (drawing || state.attachmentId != null && state.viewAllowed) refreshGeometry()
-        live?.sync()
+        live.sync()
         tools.onPageStateChanged()
     }
 
@@ -134,34 +136,24 @@ internal class CompanionPageMarks(
         hadDocument = bridge.isReady
         if (!departed) return // First connect can finish a draw requested while the page map was loading.
         captures.clear()
-        live?.stop()
+        live.stop()
         tools.onNavigation()
         onDocumentChanged()
     }
 
     /** Recheck the selected attach after the read, including authority changes at the same URL. */
     fun applyViewStep(step: JSONObject, attachment: CompanionAttachment): CompletableFuture<ViewStepResult> {
-        val started = document
-        fun allowed(): Boolean {
+        fun currentPermit(): WatchInputState.Permit? {
             val state = pageState()
-            return !closed && started == projection.documentVersion && state.attachmentId == attachment.marksId &&
-                state.viewAllowed && !state.approvalWaiting &&
-                state.mode in setOf(ViewSessionMode.WATCH, ViewSessionMode.LIVE)
-        }
-        fun refused(reason: ViewRefusal) = CompletableFuture.completedFuture(ViewStepResult(reason))
-        if (!allowed()) return refused(ViewRefusal.DENIED)
-        return projection.read(tab).thenCompose {
-            if (!allowed()) return@thenCompose refused(ViewRefusal.DENIED)
-            if (live == null || attachment.mode != ViewSessionMode.LIVE || step.optString("kind") !in LIVE_OVERLAYS)
-                return@thenCompose tools.applyViewStep(step)
-            live.bindForStep(tools).thenCompose { current ->
-                when {
-                    !allowed() -> refused(ViewRefusal.DENIED)
-                    !current -> refused(ViewRefusal.REGION)
-                    else -> tools.applyViewStep(step)
-                }
+            return live.permit.takeIf {
+                !closed && document == projection.documentVersion && state.attachmentId == attachment.marksId &&
+                    state.viewAllowed && !state.approvalWaiting &&
+                    (state.mode == ViewSessionMode.WATCH || state.mode == ViewSessionMode.LIVE)
             }
         }
+        val bindTargets = if (attachment.mode == ViewSessionMode.LIVE && step.optString("kind") in LIVE_OVERLAYS)
+            ({ live.bindForStep(tools) }) else null
+        return projection.dispatchViewStep(tab, ::currentPermit, bindTargets) { tools.applyViewStep(step) }
     }
 
     private fun rememberCapture(attachment: CompanionAttachment, id: String, anchor: FrozenCapture) {
@@ -173,18 +165,20 @@ internal class CompanionPageMarks(
         captures[id] = anchor
     }
 
-    fun prepareSend(drafts: List<CaptureDraft>): CompletableFuture<Unit> {
-        val watch = live ?: return CompletableFuture.completedFuture(Unit)
+    fun prepareSend(attachment: CompanionAttachment, drafts: List<CaptureDraft>): CompletableFuture<Unit> {
+        // Resume at the Send tap. A subsequent page touch revokes even a pending geometry read.
+        val consent = live.ownerSent(attachment) ?: return CompletableFuture.completedFuture(Unit)
+        if (attachment.mode != ViewSessionMode.LIVE) return CompletableFuture.completedFuture(Unit)
         val sharing = drafts.filter { it.sharesViewTargetsWith(tab) }
         if (sharing.isEmpty()) return CompletableFuture.completedFuture(Unit)
-        return projection.read(tab).thenApply { watch.prepareSend(sharing) }
+        return projection.read(tab).thenApply { if (live.permit === consent) live.prepareSend(sharing) }
     }
 
     fun shared(attachment: CompanionAttachment, sent: List<SentCapture>) {
         for (capture in sent) capture.draft.drawing?.let { drawing ->
             rememberCapture(attachment, capture.id, drawing.attachment.anchor(drawing.expanded))
         }
-        live?.shared(sent)
+        live.shared(sent)
     }
 
     fun stop() {
@@ -198,7 +192,7 @@ internal class CompanionPageMarks(
     }
 
     private fun clearAttachment() {
-        live?.stop()
+        live.stop()
         captureAttachment = null
         captures.clear()
     }
@@ -207,7 +201,7 @@ internal class CompanionPageMarks(
         if (closed) return
         closed = true
         tools.close()
-        live?.close()
+        live.close()
         capture.close()
         projection.release()
         captures.clear()

@@ -5,9 +5,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.lemma.browser.agent.watch.PageBox
 import org.lemma.browser.agent.watch.ViewPageGeometry
+import org.lemma.browser.agent.watch.ViewRefusal
+import org.lemma.browser.agent.watch.ViewSessionMode
+import org.lemma.browser.agent.watch.ViewStepResult
+import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 
 class CompanionDrawingPageTest {
@@ -17,6 +23,50 @@ class CompanionDrawingPageTest {
     private var permitted = true
     private val page = CompanionDrawingPage({ permitted }) {
         CompletableFuture<ViewPageGeometry>().also(requests::add)
+    }
+
+    @Test fun ownerTouchRevokesNativeStepsBeforeAndAfterGeometryUntilOwnerSend() {
+        val now = Instant.EPOCH
+        val presence = CompanionPresenceState()
+        for (mode in listOf(ViewSessionMode.WATCH, ViewSessionMode.LIVE)) {
+            val attachment = CompanionAttachment(UUID.randomUUID(), 1, now.plusSeconds(900), mode)
+            presence.confirmed(attachment, now)
+            val input = requireNotNull(presence.viewInput)
+            var applied = 0
+            fun step(bind: (() -> CompletableFuture<Boolean>)? = null) =
+                page.dispatchViewStep(tab, { presence.viewInput?.permit }, bind) {
+                    applied++
+                    CompletableFuture.completedFuture(ViewStepResult())
+                }
+
+            val waiting = step()
+            input.pause()
+            presence.confirmed(attachment.copy(expiresAt = now.plusSeconds(1200)), now)
+            val reads = requests.size
+            val paused = step()
+            assertTrue(paused.isDone)
+            assertEquals(ViewRefusal.DENIED, paused.join().refusal)
+            assertEquals(reads, requests.size)
+            input.resumeFromOwner()
+            requests.last().complete(geometry)
+            assertEquals(ViewRefusal.DENIED, waiting.join().refusal)
+
+            val targets = CompletableFuture<Boolean>()
+            val binding = step { targets }
+            requests.last().complete(geometry)
+            input.pause()
+            input.resumeFromOwner()
+            targets.complete(true)
+            assertEquals(ViewRefusal.DENIED, binding.join().refusal)
+            assertEquals(0, applied)
+
+            val fresh = step()
+            requests.last().complete(geometry)
+            assertNull(fresh.join().refusal)
+            assertEquals(1, applied)
+            presence.deactivate(now)
+            assertNull(input.permit)
+        }
     }
 
     @Test fun invalidatedLayoutAndRetiredPortCannotPublishLateReplies() {

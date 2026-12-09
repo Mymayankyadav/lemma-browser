@@ -41,8 +41,8 @@ import org.mozilla.geckoview.ScreenLength
 import java.util.concurrent.CompletableFuture
 import kotlin.math.abs
 
-/** Clear lives in B28's fixed-height address row, including when scrolling would hide the chrome. */
-internal class MarksRail(context: Context, val keepToolbarVisible: (Boolean) -> Unit) : LinearLayout(context)
+/** The toolbar places Clear in this address-row slot or in the mounted page's reveal strip. */
+internal class MarksRail(context: Context, val bindChip: (Button?, FrameLayout?) -> Unit) : LinearLayout(context)
 
 /**
  * One page layer per mounted owner tab. Mount outside browser chrome and wire navigation, layout and
@@ -104,6 +104,7 @@ class B35PageTools(
         }
         viewport.addView(marks, viewport.indexOfChild(gecko) + 1, pageOverlayLayout())
         chipRail.addView(clearChip)
+        (chipRail as? MarksRail)?.bindChip?.invoke(clearChip, viewport.parent as? FrameLayout)
         viewport.viewTreeObserver.addOnPreDrawListener(preDraw)
         gecko.addOnAttachStateChangeListener(detach)
     }
@@ -311,10 +312,12 @@ class B35PageTools(
         val state = companion.pageState()
         val page = state.page
         val activeSurface = page != null && matchesSurface(page.viewport) && gecko.isShown
+        val localSurfaceOpen = drawing != null || details != null || !usable()
         return state.copy(
             page = page.takeIf { activeSurface && !closed },
             privateTab = privatePage(state),
-            sheetOpen = state.sheetOpen || drawing != null || details != null || !usable(),
+            sheetOpen = state.sheetOpen || localSurfaceOpen,
+            onlyCompanionPanelOpen = state.onlyCompanionPanelOpen && !localSurfaceOpen,
             attachmentId = state.attachmentId.takeUnless { closed || it == stoppedAttach || gecko.session !== session },
         )
     }
@@ -362,11 +365,7 @@ class B35PageTools(
         if (visible == lastPresentation) return
         lastPresentation = visible
         clearChip.text = activity.getString(R.string.b35_marks_clear, visible.count)
-        val chipVisibility = if (visible.count == 0) View.GONE else View.VISIBLE
-        if (clearChip.visibility != chipVisibility) {
-            clearChip.visibility = chipVisibility
-            (chipRail as? MarksRail)?.keepToolbarVisible?.invoke(visible.count > 0)
-        }
+        clearChip.visibility = if (visible.count == 0) View.GONE else View.VISIBLE
         marks.updateVisibility(visible.visible.isNotEmpty() || visible.outline != null)
         if (visible.outline != null) marks.postInvalidateDelayed(1_000)
     }
@@ -408,7 +407,7 @@ class B35PageTools(
         val observer = viewport.viewTreeObserver
         if (observer.isAlive) observer.removeOnPreDrawListener(preDraw)
         viewport.removeView(marks)
-        chipRail.removeView(clearChip)
-        (chipRail as? MarksRail)?.keepToolbarVisible?.invoke(false)
+        (clearChip.parent as? ViewGroup)?.removeView(clearChip)
+        (chipRail as? MarksRail)?.bindChip?.invoke(null, null)
     }
 }

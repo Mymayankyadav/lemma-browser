@@ -416,7 +416,7 @@ class CompanionBrowser private constructor(
         if (page == null || view == null || bridge == null || !view.isAttachedToWindow || view.session !== bridge.session) return
         val viewport = view.parent as? FrameLayout ?: return
         if (pageMarks == null) {
-            pageMarks = CompanionPageMarks(activity, page, view, viewport, marksRail, panel, host, bridge,
+            pageMarks = CompanionPageMarks(activity, page, view, viewport, marksRail, panel, host, thread(page).presence, bridge,
                 authority = { drawingAuthority(page, view) },
                 stage = { attachment ->
                     if (page == tab && page == selectedPage() && access.refusal(page) == null) {
@@ -449,11 +449,13 @@ class CompanionBrowser private constructor(
         val allowed = selected && refusal == null && active != null && origin != null && runCatching {
             host.watchPolicy.allows(origin, WatchAction.READ) && host.watchPolicy.allows(origin, WatchAction.VIEW)
         }.getOrDefault(false)
+        val panelOpen = panel.visibility == VISIBLE
+        val otherSurfaceOpen = !selected || refusal != null || picking || overlay != null || chooser?.isShowing == true ||
+            pageMarks?.showingCompanionMenu == true || omnibox?.isShowing == true || surfaces.sheetOpen || surfaces.paymentHandover
         return ViewPageState(null, mode = active?.mode ?: ViewSessionMode.NONE,
             attachmentId = active?.marksId.takeIf { selected }, neverAsk = refusal == CaptureRefusal.NEVER_ASK,
             privateTab = refusal == CaptureRefusal.PRIVATE, approvalWaiting = surfaces.approvalWaiting,
-            sheetOpen = !selected || refusal != null || picking || overlay != null || chooser?.isShowing == true ||
-                panel.visibility == VISIBLE || omnibox?.isShowing == true || surfaces.sheetOpen || surfaces.paymentHandover,
+            sheetOpen = panelOpen || otherSurfaceOpen, onlyCompanionPanelOpen = panelOpen && !otherSurfaceOpen,
             viewAllowed = allowed)
     }
 
@@ -796,13 +798,13 @@ class CompanionBrowser private constructor(
         panelDraft()
         status(R.string.companion_sending)
         dismissKeyboard()
+        val marks = pageMarks
+        val prepared = attached?.let { marks?.prepareSend(it, drafts) } ?: CompletableFuture.completedFuture(Unit)
         val label = bridge(page)?.label(page)?.exceptionally { PageLabel("", "") }
             ?: CompletableFuture.completedFuture(PageLabel("", ""))
         label.thenComposeAsync({ source ->
             check(stillAllowed())
-            val marks = pageMarks
-            val prepared = if (attached?.mode == ViewSessionMode.LIVE) marks?.prepareSend(drafts) else null
-            (prepared ?: CompletableFuture.completedFuture(Unit)).thenComposeAsync({
+            prepared.thenComposeAsync({
                 check(stillAllowed())
                 localDrafts.send(page, question, attached, source, onCapturesSent = { captures ->
                     if (attached != null && stillAllowed()) marks?.shared(attached, captures)
@@ -971,7 +973,7 @@ class CompanionBrowser private constructor(
                 thread.presence.confirmed(event.state, Instant.now())
                 val confirmed = (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
                 if (previous != confirmed && event.group == tab?.group) {
-                    if (previous != null) pageMarks?.attachmentChanged()
+                    if (previous != null && !previous.sameViewSession(confirmed)) pageMarks?.attachmentChanged()
                     pageMarks?.refresh()
                 }
                 if (!ownerInForeground() || !eligible) stopGroup(event.group)

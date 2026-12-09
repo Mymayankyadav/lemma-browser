@@ -7,39 +7,54 @@ import android.view.View
 import android.view.Window
 
 /** Observe owner input before forwarding it to a plain Companion GeckoView or its subframes. */
-internal class LiveWatchInput(
+class LiveWatchInput private constructor(
     private val window: Window,
     private val view: View,
     private val delegate: Window.Callback,
     pause: () -> Unit,
-    private val companionPanel: View? = null,
-    private val companionMenuOpen: () -> Boolean = { false },
+    private val companionPanel: View?,
+    private val companionMenuOpen: () -> Boolean,
+    internal val state: WatchInputState,
 ) : Window.Callback by delegate, AutoCloseable {
     private var pauseIfLive: (() -> Unit)? = pause
 
-    fun isCurrent(): Boolean = pauseIfLive != null && window.callback === this
+    internal fun isCurrent(): Boolean = pauseIfLive != null && window.callback === this
+    internal fun observes(candidate: View): Boolean = view === candidate && isCurrent()
+    val permit: WatchInputState.Permit? get() = state.permit.takeIf { isCurrent() && view.hasWindowFocus() }
+
+    fun resumeFromOwner(): WatchInputState.Permit? {
+        if (!isCurrent() || !view.hasWindowFocus()) return null
+        state.resumeFromOwner()
+        return state.permit
+    }
+
+    private fun pauseFromOwnerInput() {
+        val pause = pauseIfLive ?: return
+        state.pause()
+        pause()
+    }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if ((event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) &&
-            overPage(event)) pauseIfLive?.invoke()
+            overPage(event)) pauseFromOwnerInput()
         return delegate.dispatchTouchEvent(event)
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         if ((event.actionMasked == MotionEvent.ACTION_SCROLL || event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS) &&
-            overPage(event)) pauseIfLive?.invoke()
+            overPage(event)) pauseFromOwnerInput()
         return delegate.dispatchGenericMotionEvent(event)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && view.hasFocus()) pauseIfLive?.invoke()
+        if (event.action == KeyEvent.ACTION_DOWN && view.hasFocus()) pauseFromOwnerInput()
         return delegate.dispatchKeyEvent(event)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         // A focused Companion menu is still the Owner's sheet. Native dispatch checks window
         // focus independently, so Hide can return to the result snapshot just shared on Send.
-        if (!hasFocus && !companionMenuOpen()) pauseIfLive?.invoke()
+        if (!hasFocus && !companionMenuOpen()) pauseFromOwnerInput()
         delegate.onWindowFocusChanged(hasFocus)
     }
 
@@ -55,7 +70,21 @@ internal class LiveWatchInput(
     }
 
     override fun close() {
+        if (pauseIfLive == null) return
+        // A tap between two mounted pages cannot be observed by either callback.
+        state.pause()
         pauseIfLive = null
         if (window.callback === this) window.callback = delegate
+    }
+
+    companion object {
+        fun attach(
+            window: Window, view: View, state: WatchInputState, pause: () -> Unit,
+            companionPanel: View? = null, companionMenuOpen: () -> Boolean = { false },
+        ): LiveWatchInput {
+            require(view.isAttachedToWindow && view.windowToken == window.decorView.windowToken)
+            return LiveWatchInput(window, view, requireNotNull(window.callback), pause, companionPanel, companionMenuOpen, state)
+                .also { window.callback = it }
+        }
     }
 }

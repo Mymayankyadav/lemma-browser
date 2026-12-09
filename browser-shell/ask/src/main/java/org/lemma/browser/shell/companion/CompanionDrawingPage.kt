@@ -6,6 +6,9 @@ import org.json.JSONObject
 import org.lemma.browser.agent.watch.PageBox
 import org.lemma.browser.agent.watch.ViewPageElement
 import org.lemma.browser.agent.watch.ViewPageGeometry
+import org.lemma.browser.agent.watch.ViewRefusal
+import org.lemma.browser.agent.watch.ViewStepResult
+import org.lemma.browser.agent.watch.WatchInputState
 import java.util.concurrent.CompletableFuture
 
 /** UI-thread cache owned by a single authenticated B34 Gecko port. Invalidation hides old marks immediately. */
@@ -58,6 +61,30 @@ internal class CompanionDrawingPage(
             if (differs) changed?.invoke()
         }
         return result
+    }
+
+    /** Owner input revokes a queued step, even if the owner resumes before the geometry arrives. */
+    fun dispatchViewStep(
+        tab: CompanionTab,
+        currentPermit: () -> WatchInputState.Permit?,
+        bindTargets: (() -> CompletableFuture<Boolean>)?,
+        apply: () -> CompletableFuture<ViewStepResult>,
+    ): CompletableFuture<ViewStepResult> {
+        fun refused(reason: ViewRefusal) = CompletableFuture.completedFuture(ViewStepResult(reason))
+        val permit = currentPermit() ?: return refused(ViewRefusal.DENIED)
+        val document = documentVersion
+        fun authorized() = document == documentVersion && currentPermit() === permit
+        return read(tab).thenCompose {
+            if (!authorized()) return@thenCompose refused(ViewRefusal.DENIED)
+            if (bindTargets == null) return@thenCompose apply()
+            bindTargets().thenCompose { bound ->
+                when {
+                    !authorized() -> refused(ViewRefusal.DENIED)
+                    !bound -> refused(ViewRefusal.REGION)
+                    else -> apply()
+                }
+            }
+        }
     }
 
     fun invalidate() {

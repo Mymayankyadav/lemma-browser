@@ -46,6 +46,7 @@ class WatchSession internal constructor(
     ownerWindow: Window? = null,
     companionPanel: View? = null,
     companionMenuOpen: () -> Boolean = { false },
+    private val sharedInput: LiveWatchInput? = null,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
     constructor(view: WatchGeckoView, extension: WebExtension, isWatching: () -> Boolean, audit: WatchAudit, policy: WatchPolicy) :
         this(view, extension, isWatching, audit, policy, ::watchOrigin)
@@ -68,7 +69,7 @@ class WatchSession internal constructor(
     private var sequence = 0L
     private var started = false
     private var closed = false
-    private var liveInput: LiveWatchInput? = null
+    private var liveInput: LiveWatchInput? = sharedInput
     private val liveLifecycle = object : View.OnAttachStateChangeListener {
         override fun onViewAttachedToWindow(v: View) = Unit
         override fun onViewDetachedFromWindow(v: View) = close()
@@ -79,17 +80,17 @@ class WatchSession internal constructor(
         require(extension.id == EXTENSION_ID)
         session = requireNotNull(view.session) { "Mount the selected Gecko session before attaching Watch" }
         require(!session.settings.usePrivateMode) { "Private tabs cannot attach to Watch" }
+        require(sharedInput == null || sharedInput.observes(view))
         if (view is WatchGeckoView) view.bindWatch(this)
         else {
             val window = requireNotNull(ownerWindow) { "Mount Live Watch with the owner window" }
             require(view.isAttachedToWindow && view.windowToken == window.decorView.windowToken) {
                 "The selected GeckoView must be in the Live owner window"
             }
-            val delegate = requireNotNull(window.callback)
             check(liveMounts.put(view, Unit) == null) { "This GeckoView already has a Live Watch session" }
             view.addOnAttachStateChangeListener(liveLifecycle)
-            liveInput = LiveWatchInput(window, view, delegate, ::pauseFromView, companionPanel, companionMenuOpen)
-                .also { window.callback = it }
+            liveInput = sharedInput ?: LiveWatchInput.attach(window, view, WatchInputState(), ::pauseFromView,
+                companionPanel, companionMenuOpen)
         }
         try {
             session.webExtensionController.setMessageDelegate(extension, this, NATIVE_APP)
@@ -105,20 +106,22 @@ class WatchSession internal constructor(
         if (!available() || session.settings.usePrivateMode ||
             port != null && !permitted(WatchAction.READ)) return false
         started = true
-        val current = port ?: return true
-        val sent = send(current, JSONObject().put("type", "start"))
-        if (!sent) started = false
+        val current = port
+        val sent = current == null || send(current, JSONObject().put("type", "start"))
+        if (sent) liveInput?.state?.resumeFromOwner() else started = false
         return sent
     }
 
     fun pause() {
         checkMainThread()
+        liveInput?.state?.pause()
         started = false
         port?.let { send(it, JSONObject().put("type", "pause")) }
         failPending("Watch paused")
     }
 
     internal fun pauseFromView() {
+        liveInput?.state?.pause()
         if (started || pending != null) pause()
     }
 
@@ -239,7 +242,7 @@ class WatchSession internal constructor(
         else {
             liveMounts.remove(view)
             view.removeOnAttachStateChangeListener(liveLifecycle)
-            liveInput?.close()
+            if (sharedInput == null) liveInput?.close()
             liveInput = null
         }
         session.webExtensionController.setMessageDelegate(extension, null, NATIVE_APP)
@@ -291,6 +294,7 @@ class WatchSession internal constructor(
     }
 
     private fun pauseControls() {
+        liveInput?.state?.pause()
         started = false
         failPending("Watch paused")
     }
@@ -333,7 +337,9 @@ class WatchSession internal constructor(
             policy: WatchPolicy,
             companionPanel: View? = null,
             companionMenuOpen: () -> Boolean = { false },
-        ): WatchSession = WatchSession(view, extension, isListening, audit, policy, ::watchOrigin, ownerWindow, companionPanel, companionMenuOpen)
+            sharedInput: LiveWatchInput? = null,
+        ): WatchSession = WatchSession(view, extension, isListening, audit, policy, ::watchOrigin, ownerWindow,
+            companionPanel, companionMenuOpen, sharedInput)
 
         /** Installs runtime-wide saved filters. Ordinary tabs can read them without attaching Watch. */
         fun install(

@@ -3,30 +3,35 @@ package org.lemma.browser.shell.companion
 
 import android.view.View
 import android.view.Window
+import org.lemma.browser.agent.watch.LiveWatchInput
 import org.lemma.browser.agent.watch.SharedWatchTargets
 import org.lemma.browser.agent.watch.ViewPageGeometry
 import org.lemma.browser.agent.watch.ViewPageState
 import org.lemma.browser.agent.watch.ViewSessionMode
 import org.lemma.browser.agent.watch.WatchAudit
+import org.lemma.browser.agent.watch.WatchInputState
 import org.lemma.browser.agent.watch.WatchPolicy
 import org.lemma.browser.agent.watch.WatchSession
 import org.lemma.browser.shell.marks.B35PageTools
 import org.mozilla.geckoview.GeckoView
 import java.util.concurrent.CompletableFuture
 
-/** Owns BF4 for one selected personal GeckoView. Only an owner Send can share result bindings. */
+/** Observes owner input for both native modes and mounts BF4 for audited Live effects. */
 internal class CompanionLiveWatch(
     private val window: Window,
     private val gecko: GeckoView,
     private val panel: View,
     private val policy: WatchPolicy,
-    private val audit: WatchAudit,
+    private val audit: WatchAudit?,
+    private val presence: CompanionPresenceState,
     private val current: () -> ViewPageState,
     private val companionMenuOpen: () -> Boolean = { false },
 ) : AutoCloseable {
     private var generation = 0L
     private var attachmentId: String? = null
     private var closed = false
+    private var input: LiveWatchInput? = null
+    val permit: WatchInputState.Permit? get() = input?.permit
     var session: WatchSession? = null
         private set
 
@@ -39,16 +44,25 @@ internal class CompanionLiveWatch(
     private var previousPage: ViewPageGeometry? = null
     private var projectedPage: ViewPageGeometry? = null
 
-    private fun liveId(state: ViewPageState) = state.attachmentId.takeIf {
-        !closed && !state.privateTab && !state.neverAsk && state.viewAllowed && state.mode == ViewSessionMode.LIVE
+    private fun observedId(state: ViewPageState) = state.attachmentId.takeIf {
+        !closed && !state.privateTab && !state.neverAsk && state.viewAllowed &&
+            (state.mode == ViewSessionMode.WATCH || state.mode == ViewSessionMode.LIVE)
     }
 
+    private fun liveId(state: ViewPageState) = observedId(state).takeIf { state.mode == ViewSessionMode.LIVE }
+
     fun sync() {
-        val id = liveId(current())
+        val state = current()
+        val id = observedId(state)
         if (id == attachmentId) return
         stop()
         if (id == null || !gecko.isAttachedToWindow) return
+        val owner = presence.viewInput ?: return
+        val observer = LiveWatchInput.attach(window, gecko, owner, { session?.pause() }, panel, companionMenuOpen)
+        input = observer
         attachmentId = id
+        if (state.mode != ViewSessionMode.LIVE) return
+        val sink = audit ?: return
         val stamp = generation
         val extension = runCatching { WatchSession.extensionForLive(gecko) }.getOrNull() ?: return
         extension.accept({ installed ->
@@ -57,10 +71,16 @@ internal class CompanionLiveWatch(
                     WatchSession.attachLive(gecko, window, installed, {
                         val state = current()
                         generation == stamp && !state.approvalWaiting && liveId(state) == id
-                    }, audit, policy, panel, companionMenuOpen)
+                    }, sink, policy, panel, companionMenuOpen, observer)
                 }.getOrNull()
             }
         }, { })
+    }
+
+    fun ownerSent(attachment: CompanionAttachment): WatchInputState.Permit? {
+        sync()
+        if (attachmentId != attachment.marksId || current().approvalWaiting) return null
+        return input?.resumeFromOwner()
     }
 
     /** Only an owner Send can resume BF4 and authorize a new collection of element IDs. */
@@ -126,6 +146,8 @@ internal class CompanionLiveWatch(
         attachmentId = null
         session?.close()
         session = null
+        input?.close()
+        input = null
         sentElements = null
         bindingVersion++
         shared = null

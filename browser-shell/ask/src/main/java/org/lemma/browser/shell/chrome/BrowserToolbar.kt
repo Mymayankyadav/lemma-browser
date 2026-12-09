@@ -121,8 +121,8 @@ internal class BrowserToolbar(
         setBackgroundColor(colors.surface)
     }
     private var collapsed = false
-    private var collapseRequested = false
-    private var showingMarks = false
+    private var pageChrome: FrameLayout? = null
+    private var clearChip: Button? = null
     private var shortcut = ToolbarShortcut.FORWARD
     private var layoutKey: Pair<AddressBarPosition, Boolean>? = null
     private var state: ToolbarState? = null
@@ -179,6 +179,11 @@ internal class BrowserToolbar(
     }
     private val tabs = iconButton(R.id.browser_tabs) { actions.tabs() }
     private val menu = iconButton(R.id.browser_menu) { actions.menu(it) }
+    private val marksRail = if (privateMode) null else MarksRail(context) { chip, host ->
+        clearChip = chip
+        pageChrome = host
+        placeClearChip()
+    }.apply { id = R.id.b35_marks_rail }
     private val pill = ToolbarGestureRow(context, sideways = actions.swipeTab, upwards = actions.openTray).apply {
         id = R.id.browser_omnibox_pill
         gravity = Gravity.CENTER_VERTICAL
@@ -188,11 +193,7 @@ internal class BrowserToolbar(
         }
         addView(site, LinearLayout.LayoutParams(dp(48), dp(48)))
         addView(address, LinearLayout.LayoutParams(0, dp(48), 1f))
-        // The Clear chip shares the fixed-height chrome. Appearing or clearing it cannot resize Gecko.
-        if (!privateMode) addView(MarksRail(context) { present ->
-            showingMarks = present
-            if (collapseRequested) updateCollapse(true, animate = false)
-        }.apply { id = R.id.b35_marks_rail })
+        marksRail?.let(::addView)
     }
     private val actionRow = ToolbarGestureRow(context, upwards = actions.openTray, phoneActions = true).apply {
         id = R.id.browser_action_row
@@ -253,7 +254,7 @@ internal class BrowserToolbar(
                 if (position == AddressBarPosition.TOP) addressRow.addView(progress, progressParams())
                 bottom.addView(actionScroll, LinearLayout.LayoutParams(MATCH_PARENT, actionRow.dp(56)))
             }
-            updateCollapse(collapseRequested, animate = false)
+            updateCollapse(collapsed, animate = false)
         }
         state?.let(::render)
     }
@@ -345,10 +346,26 @@ internal class BrowserToolbar(
         )
     }
 
-    fun updateCollapse(requested: Boolean, animate: Boolean) {
-        collapseRequested = requested
-        val hide = requested && !showingMarks
+    private fun placeClearChip() {
+        val chip = clearChip ?: return
+        val rail = marksRail ?: return
+        val overlay = pageChrome?.takeIf { collapsed }
+        if (chip.parent === (overlay ?: rail)) return
+        chip.detach()
+        if (overlay == null) {
+            rail.addView(chip, LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT))
+        } else {
+            // Share B29's protected 48 dp reveal strip without restoring rows or resizing Gecko.
+            // Keep Clear at the same elevation as the reveal and slow-load buttons for hit testing.
+            val slowLoad = overlay.findViewById<View>(R.id.browser_slow_load)
+            overlay.addView(chip, overlay.indexOfChild(slowLoad),
+                FrameLayout.LayoutParams(WRAP_CONTENT, chip.dp(48), Gravity.BOTTOM or Gravity.END))
+        }
+    }
+
+    fun updateCollapse(hide: Boolean, animate: Boolean) {
         collapsed = hide
+        placeClearChip()
         val reduceMotion = !ValueAnimator.areAnimatorsEnabled()
         listOf(top, bottom).forEach { row ->
             row.animate().cancel()

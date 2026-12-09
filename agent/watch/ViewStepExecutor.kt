@@ -17,6 +17,8 @@ data class ViewPageState(
     val captures: Map<String, FrozenCapture> = emptyMap(),
     /** The host's site-rule decision for WatchAction.VIEW. */
     val viewAllowed: Boolean = false,
+    /** The native Companion panel is the only open sheet. Its overlap is in the page's protected regions. */
+    val onlyCompanionPanelOpen: Boolean = false,
 ) {
     internal fun sessionRefusal(): ViewRefusal? = when {
         neverAsk -> ViewRefusal.NEVER_ASK
@@ -59,7 +61,8 @@ class ViewStepExecutor(
             return result()
         }
         val page = state.page ?: return result(ViewRefusal.REGION)
-        if (state.sheetOpen || !page.viewport.valid) return result(ViewRefusal.REGION)
+        if (!page.viewport.valid) return result(ViewRefusal.REGION)
+        if (state.sheetOpen && !(state.onlyCompanionPanelOpen && step is ViewStep.Annotate)) return result(ViewRefusal.REGION)
         return when (step) {
             is ViewStep.Annotate -> annotate(state, page, step.marks)
             is ViewStep.ScrollTo -> scroll(state, page, step.elementId)

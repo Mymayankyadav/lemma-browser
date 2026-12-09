@@ -98,6 +98,19 @@ class ViewStepExecutorTest {
         assertEquals(0, executor.presentation().count)
     }
 
+    @Test fun liveReplyKeepsMarksOnExposedTargetsUntilTheCompanionPanelCloses() {
+        state = state.copy(mode = ViewSessionMode.LIVE, sheetOpen = true, onlyCompanionPanelOpen = true)
+        assertEquals(null, annotate("pm:answer"))
+        assertEquals(ViewRefusal.REGION, annotate("pm:switch"))
+        assertEquals(ViewRefusal.SECURE_FIELD, annotate("pm:password"))
+        assertEquals(ViewRefusal.REGION, apply(ViewStep.ScrollTo("pm:answer")))
+        assertEquals(1, executor.presentation().count)
+        assertTrue(executor.presentation().visible.isEmpty())
+
+        state = state.copy(sheetOpen = false, onlyCompanionPanelOpen = false)
+        assertEquals(target, executor.presentation().visible.single().bounds)
+    }
+
     @Test fun s6ClearCountTracksNavigationAttachmentAndGeometry() {
         assertEquals(null, annotate("pm:answer"))
         assertEquals(target, executor.presentation().visible.single().bounds)
