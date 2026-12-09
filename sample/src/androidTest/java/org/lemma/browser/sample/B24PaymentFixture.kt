@@ -128,7 +128,8 @@ internal object B24PaymentFixture {
             check(runCatching { instrumentation.onUi { seat.listTabs() }.get(5, TimeUnit.SECONDS) }.isFailure)
 
             val ownerWindow = {
-                instrumentation.onUi { FixtureTest.driveWindowState(activity) + ", seatFocus=" + seat.view.hasWindowFocus() }
+                instrumentation.onUi { FixtureTest.driveWindowState(activity) + ", seatFocus=" + seat.view.hasWindowFocus() } +
+                    ", " + FixtureTest.currentFixtureWindow(instrumentation)
             }
             until("the owner window is focused and Drive has resumed after handover", ownerWindow) {
                 instrumentation.onUi {

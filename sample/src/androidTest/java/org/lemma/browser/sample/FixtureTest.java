@@ -36,7 +36,6 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
@@ -208,12 +207,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private MainActivity awaitFocusedDriveHost() {
+        var context = getInstrumentation().getTargetContext();
+        setActivityIntent(new Intent(Intent.ACTION_MAIN).setClass(context, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(MainActivity.EXTRA_DRIVE_FIXTURE_WINDOW, true));
         MainActivity activity = getActivity();
-        // Synthetic chrome actions do not consistently reset Android's idle timer. Keep the
-        // fixture window awake through setup and owner handovers, when the Drive seat may clear
-        // its own keep-awake flag. Android still reports real focus losses and backgrounding.
-        getInstrumentation().runOnMainSync(() ->
-                activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
         // These fixtures construct Drive after onResume. Its lifecycle reads the owner's
         // current window focus at construction, which can arrive after getActivity returns.
         awaitActivityFocus(activity, "Drive fixture setup");
@@ -225,6 +223,21 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 + ", ownerLifecycle=" + activity.getLifecycle().getCurrentState()
                 + ", interactive=" + activity.getSystemService(PowerManager.class).isInteractive()
                 + ", keyguardLocked=" + activity.getSystemService(KeyguardManager.class).isKeyguardLocked();
+    }
+
+    static String currentFixtureWindow(Instrumentation instrumentation) {
+        try (BufferedReader input = new BufferedReader(new InputStreamReader(
+                new ParcelFileDescriptor.AutoCloseInputStream(instrumentation.getUiAutomation()
+                        .executeShellCommand("dumpsys -t 2 window displays")), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = input.readLine()) != null) {
+                String summary = line.trim();
+                if (summary.startsWith("mCurrentFocus=")) return summary;
+            }
+        } catch (IOException unavailable) {
+            return "focused window unavailable";
+        }
+        return "focused window unavailable";
     }
 
     public void testBf2WarmPaperApprovalScreenshotAndTalkBack() {

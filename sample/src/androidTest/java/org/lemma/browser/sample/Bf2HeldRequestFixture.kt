@@ -368,7 +368,7 @@ internal object Bf2HeldRequestFixture {
             val detail = instrumentation.onUi {
                 "${runner.state.mode}/${runner.state.pauseReason}, ${FixtureTest.driveWindowState(activity)}, " +
                     "lifecycleAvailable=${lifetime.isAvailable()}, browserAvailable=${browser.isAvailable()}, $proofs"
-            }
+            } + ", " + FixtureTest.currentFixtureWindow(instrumentation)
             throw AssertionError("Held request fixture ($detail): ${failure.message}", failure)
         } finally {
             instrumentation.onUi {

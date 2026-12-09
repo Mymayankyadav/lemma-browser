@@ -9,6 +9,7 @@ import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
 import android.widget.Button
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import org.lemma.browser.shell.ManualTabView
@@ -22,9 +23,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        if (debuggable && intent.getBooleanExtra(EXTRA_DRIVE_FIXTURE_WINDOW, false)) {
+            // Drive instrumentation mounts its own Gecko view in this activity.
+            setContentView(FrameLayout(this))
+            return
+        }
         val privateAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         val privateEntry: () -> Unit = { PrivateTabsActivity.openSwitcher(this, CATALOGUE) }
-        val fixtureAvailable = privateAvailable && applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val fixtureAvailable = privateAvailable && debuggable
         val b6Fixture = if (fixtureAvailable) listOf(Button(this).apply {
             setText(R.string.open_private_fixture)
             isAllCaps = false
@@ -64,5 +71,9 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         if (::tray.isInitialized) tray.close()
         super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_DRIVE_FIXTURE_WINDOW = "org.lemma.browser.sample.DRIVE_FIXTURE_WINDOW"
     }
 }

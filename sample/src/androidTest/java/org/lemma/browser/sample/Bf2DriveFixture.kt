@@ -578,7 +578,7 @@ internal object Bf2DriveFixture {
                 "${runner.state.mode}/${runner.state.pauseReason}, ${FixtureTest.driveWindowState(activity)}, " +
                     "lifecycleAvailable=${lifecycle.isAvailable()}, browserAvailable=${browser.isAvailable()}, " +
                     "mapperReady=${mapper?.isReady}, $proofs"
-            }
+            } + ", " + FixtureTest.currentFixtureWindow(instrumentation)
             val location = failure.stackTrace.firstOrNull { it.fileName == "Bf2DriveFixture.kt" }
             throw AssertionError("Driving fixture at ${location?.lineNumber} after $lastOutcomes ($detail): ${failure.message}", failure)
         } finally {
