@@ -4,10 +4,14 @@ package org.lemma.browser.sample;
 import android.app.Instrumentation;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import org.lemma.browser.agent.CompanionJpeg;
 import org.lemma.browser.agent.CompanionMask;
 import org.lemma.browser.agent.CompanionMaskReason;
+import org.lemma.browser.agent.CompanionPaintWitness;
+import org.lemma.browser.agent.CompanionPixels;
 import org.lemma.browser.agent.CompanionRect;
 import org.lemma.browser.shell.companion.CaptureDraft;
 import org.lemma.browser.shell.companion.CaptureRequest;
@@ -22,7 +26,9 @@ import org.mozilla.geckoview.GeckoView;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -72,6 +78,7 @@ final class B34GeckoFixture {
     }
 
     static void run(CompanionBrowser view, Instrumentation test, Bitmap original) throws Exception {
+        checkWitnessedMaskCoverage();
         Session page = session(view, test);
         PickerMap picker = awaitMap(test, page);
         PickerEntry table = picker.getEntries().stream().filter(entry -> entry.getName().equals("Classification table"))
@@ -86,6 +93,34 @@ final class B34GeckoFixture {
         assertTrue(element.getOutline().contains("<table>"));
         assertTrue(element.getOutline().contains("One-time code"));
         assertTrue(!element.getOutline().matches("(?s).*(4111111111111111|413907|7812|432\\.10|Hidden fixture words|onclick).*"));
+    }
+
+    private static void checkWitnessedMaskCoverage() {
+        Bitmap frame = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888);
+        try {
+            frame.eraseColor(Color.BLACK);
+            var witnesses = new ArrayList<CompanionPaintWitness>();
+            var paint = new Paint();
+            var canvas = new Canvas(frame);
+            for (int index = 0; index < 4; index++) {
+                int left = index % 2 == 0 ? 2 : 54;
+                int top = index < 2 ? 2 : 54;
+                int color = Color.rgb(40 + index * 32, 124, 190);
+                paint.setColor(color);
+                canvas.drawRect(left, top, left + 8, top + 8, paint);
+                witnesses.add(new CompanionPaintWitness(new CompanionRect(left, top, left + 8, top + 8), color));
+            }
+            var masks = List.of(new CompanionMask(new CompanionRect(16, 16, 48, 48), CompanionMaskReason.PASSWORD));
+            frame.setPixel(32, 32, Color.WHITE);
+            assertTrue(CompanionPixels.INSTANCE.hasWitnesses(frame, 64, 64, witnesses));
+            assertTrue(!CompanionPixels.INSTANCE.isCovered(frame, 64, 64, masks, witnesses));
+            frame.setPixel(32, 32, Color.BLACK);
+            assertTrue(CompanionPixels.INSTANCE.isCovered(frame, 64, 64, masks, witnesses));
+            frame.setPixel(4, 4, Color.WHITE);
+            assertTrue(!CompanionPixels.INSTANCE.hasWitnesses(frame, 64, 64, witnesses));
+        } finally {
+            frame.recycle();
+        }
     }
 
     static void refuses(CompanionBrowser view, Instrumentation test) throws Exception {

@@ -273,8 +273,8 @@ internal class CompanionGecko(
                 val bounds = JSONArray((0..3).map(entry::getDouble))
                 CompanionPaintWitness(rect(bounds), Color.parseColor(entry.getString(4)))
             }
-            coveredPixels(view, capturePixels) { frame ->
-                CompanionPixels.isCovered(frame, width, height, masks, witnesses)
+            witnessedPixels(view, capturePixels) { frame ->
+                CompanionPixels.hasWitnesses(frame, width, height, witnesses)
             }.handle { frame, failure -> frame to failure }.thenCompose { (frame, captureFailure) ->
                 val proof = JSONObject().put("proof", plan.getString("proof"))
                 ask(tab, "end", proof).handle { verified, failed ->
@@ -290,6 +290,12 @@ internal class CompanionGecko(
                     frame
                 }.thenApplyAsync({ verifiedFrame ->
                     try {
+                        // The bitmap was detached at readback. Check every mask on that same
+                        // bitmap without holding Gecko's transaction open for the pixel scan.
+                        val covered = runCatching { CompanionPixels.isCovered(verifiedFrame, width, height, masks, witnesses) }
+                        if (!covered.getOrDefault(false)) {
+                            throw CaptureRefused(CaptureRefusal.UNAVAILABLE, "mask-coverage")
+                        }
                         val allMasks = covers + masks + witnesses.map { CompanionMask(it.rect) }
                         val jpeg = CompanionPixels.page(verifiedFrame, width, height, crop, allMasks)
                             ?: throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
@@ -312,13 +318,13 @@ internal class CompanionGecko(
             }
         }
 
-    private fun coveredPixels(view: GeckoView?, capturePixels: (GeckoView) -> GeckoResult<Bitmap>,
-                              covered: (Bitmap) -> Boolean): CompletableFuture<Bitmap> {
+    private fun witnessedPixels(view: GeckoView?, capturePixels: (GeckoView) -> GeckoResult<Bitmap>,
+                                witnessed: (Bitmap) -> Boolean): CompletableFuture<Bitmap> {
         val result = CompletableFuture<Bitmap>()
         fun request(remaining: Int) {
             rawPixels(view, capturePixels).whenComplete { bitmap, failure ->
                 if (failure != null) result.completeExceptionally(failure)
-                else if (runCatching { covered(bitmap) }.getOrDefault(false)) result.complete(bitmap)
+                else if (runCatching { witnessed(bitmap) }.getOrDefault(false)) result.complete(bitmap)
                 else {
                     bitmap.recycle()
                     if (remaining > 1 && !closed) handler.postDelayed({ request(remaining - 1) }, 32)

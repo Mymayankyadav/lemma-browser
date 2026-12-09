@@ -37,6 +37,10 @@ object CompanionPixels {
     private const val MASK_PADDING = 4
     const val COVER = Color.BLACK
 
+    /** Identify a candidate compositor bitmap before closing its live paint proof. */
+    fun hasWitnesses(frame: Bitmap, width: Float, height: Float, witnesses: List<CompanionPaintWitness>): Boolean =
+        isCovered(frame, width, height, emptyList(), witnesses)
+
     /** Verify the actual compositor pixels, including the browser's one-use colored witness. */
     fun isCovered(
         frame: Bitmap,
