@@ -11,7 +11,7 @@ data class AskOwnerMessage(val sessionId: String, val payload: OwnerMessagePaylo
 /** References supplied alongside a `say` step can point to a page or identify a memory. */
 data class AskSource(val label: String, val address: String? = null)
 
-data class AskSayAnswer(
+data class AskSayAnswer @JvmOverloads constructor(
     val say: String,
     val sources: List<AskSource> = emptyList(),
     val title: String? = null,
