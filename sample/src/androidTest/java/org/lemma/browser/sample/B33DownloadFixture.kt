@@ -557,19 +557,20 @@ object B33DownloadFixture {
         return denials
     }
 
-    private fun openDownloads(activity: MainActivity, instrumentation: Instrumentation) {
+    internal fun openDownloads(activity: MainActivity, instrumentation: Instrumentation) {
         control(activity, instrumentation, "Menu", click = true)
         B30MenuFixture.clickPageMenuItem(instrumentation, activity.getString(R.string.library_downloads))
     }
 
     fun verifyLibraryRow(activity: MainActivity, instrumentation: Instrumentation, name: String) {
-        openDownloads(activity, instrumentation)
-        await("Downloaded file in Library: $name") {
-            val window = instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString()
-            if (window?.contains("permissioncontroller") == true) {
-                allowNotificationsIfRequested(activity, instrumentation)
+        val complete = activity.getString(R.string.library_complete)
+        await("Tap the completed Library download: $name") {
+            val root = instrumentation.uiAutomation.rootInActiveWindow ?: return@await false
+            root.packageName?.toString() == activity.packageName && root.findAccessibilityNodeInfosByText(name).any { row ->
+                val summary = row.contentDescription?.toString()?.lines().orEmpty()
+                row.isVisibleToUser && row.isClickable && summary.firstOrNull() == name && summary.lastOrNull() == complete &&
+                    row.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             }
-            findControl(instrumentation, name, click = false, ownerPackage = activity.packageName)
         }
     }
 

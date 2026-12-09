@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
+import android.Manifest.permission.POST_NOTIFICATIONS
 import android.accessibilityservice.AccessibilityService
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import junit.framework.Assert.assertEquals
@@ -17,6 +20,7 @@ import org.lemma.browser.shell.features.DownloadController
 import org.lemma.browser.shell.features.DownloadFileAction
 import org.lemma.browser.shell.features.DownloadState
 import org.lemma.browser.shell.settings.BrowserPreferences
+import java.net.URI
 import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -26,9 +30,13 @@ internal object B39MiniDownloadFixture {
     @JvmStatic fun verify(activity: MainActivity, instrumentation: Instrumentation) {
         val preferences = BrowserPreferences.from(activity)
         val ask = BrowserPreferences.AskWhereToSave
-        val previous = preferences[ask]
+        val location = BrowserPreferences.DownloadLocation
+        val previousAsk = preferences[ask]
+        val previousLocation = preferences[location]
         val downloads = DownloadController.forContext(activity)
-        val name = "b39-${UUID.randomUUID()}.bin"
+        val existing = downloads.records().mapTo(hashSetOf()) { it.id }
+        val started = System.currentTimeMillis()
+        val pickedName = "b39-${UUID.randomUUID()}.bin"
         val picker = AtomicReference<Intent>()
         val opened = LinkedBlockingQueue<Intent>()
         val monitor = object : Instrumentation.ActivityMonitor() {
@@ -40,59 +48,96 @@ internal object B39MiniDownloadFixture {
             }
         }
         fun control(label: String, click: Boolean = false) = B33DownloadFixture.control(activity, instrumentation, label, click)
-        val session = instrumentation.onUi {
+        fun openedFrom(surface: String): Intent {
+            val intent = checkNotNull(opened.poll(8, TimeUnit.SECONDS)) { "$surface did not launch the saved file" }
+            assertEquals(Intent.ACTION_VIEW, intent.action)
+            assertEquals("application/octet-stream", intent.type)
+            assertTrue(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+            return intent
+        }
+        val (session, source) = instrumentation.onUi {
             val root = activity.findViewById<ViewGroup>(android.R.id.content)
             val shell = root.getChildAt(0) as ManualTabView
-            checkNotNull(shell.personalTabForMini(checkNotNull(shell.selectedPersonalTab()).id)).session
+            val selected = checkNotNull(shell.selectedPersonalTab())
+            val tab = checkNotNull(shell.personalTabForMini(selected.id))
+            tab.session to URI(selected.address).resolve("/b9/download").toString()
+        }
+        fun fixtureRows() = downloads.records().filter {
+            it.id !in existing && it.createdAtMillis >= started && it.matchesSource(source)
         }
         instrumentation.addMonitor(monitor)
         try {
-            instrumentation.onUi { preferences.set(ask, true) }
-            val intent = B39TransferredTab(activity, instrumentation, session).use {
-                control("Download fixture text", click = true)
-                control("Download file?")
-                assertEquals(null, picker.get())
-                control("Save", click = true)
-                val fileName = pickerControl(instrumentation) {
-                    it.isEditable && it.text?.toString()?.startsWith("lemma-fixture") == true
-                }
-                val request = checkNotNull(picker.get())
-                assertEquals("application/octet-stream", request.type)
-                assertTrue(request.hasCategory(Intent.CATEGORY_OPENABLE))
-                assertTrue(fileName.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
-                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, name)
-                }))
-                val save = pickerControl(instrumentation) {
-                    it.isClickable && (it.text?.toString().equals("Save", true) || it.contentDescription?.toString().equals("Save", true))
-                }
-                assertTrue(save.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                control("Downloaded")
-                control("Open", click = true)
-                checkNotNull(opened.poll(8, TimeUnit.SECONDS)) { "Mini Open did not launch the saved document" }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                instrumentation.uiAutomation.grantRuntimePermission(activity.packageName, POST_NOTIFICATIONS)
             }
-            val uri = checkNotNull(intent.data)
-            assertTrue(DocumentsContract.isDocumentUri(activity, uri))
-            assertEquals("application/octet-stream", intent.type)
-            assertTrue(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
-            val data = checkNotNull(activity.contentResolver.openInputStream(uri)).bufferedReader().use { it.readText() }
-            assertEquals("Synthetic fixture file\n", data)
-
-            B33DownloadFixture.verifyLibraryRow(activity, instrumentation, name)
-            val row = downloads.records().single { it.name == name }
-            assertEquals(DownloadState.COMPLETE, row.state)
-            assertEquals(uri, downloads.fileUri(row))
+            instrumentation.onUi { preferences.set(location, location.default) }
+            val saved = B39TransferredTab(activity, instrumentation, session).use {
+                listOf(false, true).map { askForDestination ->
+                    instrumentation.onUi { preferences.set(ask, askForDestination) }
+                    control("Download fixture text", click = true)
+                    control("Download file?")
+                    assertEquals(null, picker.get())
+                    control("Save", click = true)
+                    if (askForDestination) chooseDestination(instrumentation, picker, pickedName)
+                    control("Downloaded")
+                    control("Open", click = true)
+                    val uri = checkNotNull(openedFrom("Mini snackbar").data)
+                    if (askForDestination) {
+                        assertTrue(DocumentsContract.isDocumentUri(activity, uri))
+                    } else {
+                        assertEquals(null, picker.get())
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) assertEquals(MediaStore.AUTHORITY, uri.authority)
+                    }
+                    val data = checkNotNull(activity.contentResolver.openInputStream(uri)).bufferedReader().use { it.readText() }
+                    assertEquals("Synthetic fixture file\n", data)
+                    val row = fixtureRows().single { downloads.fileUri(it) == uri }
+                    assertEquals(DownloadState.COMPLETE, row.state)
+                    if (askForDestination) assertEquals(pickedName, row.name)
+                    else assertTrue(row.name.startsWith("lemma-fixture"))
+                    row to uri
+                }
+            }
+            B33DownloadFixture.openDownloads(activity, instrumentation)
+            for ((row, uri) in saved) {
+                B33DownloadFixture.verifyLibraryRow(activity, instrumentation, row.name)
+                assertEquals("Library row and mini snackbar open the same file", uri, openedFrom("Library row").data)
+            }
         } finally {
             instrumentation.removeMonitor(monitor)
-            instrumentation.onUi { preferences.set(ask, previous) }
+            instrumentation.onUi {
+                preferences.set(ask, previousAsk)
+                preferences.set(location, previousLocation)
+            }
             if (instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString()?.endsWith(".documentsui") == true) {
                 instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
             }
-            downloads.records().filter { it.name == name }.forEach { row ->
+            fixtureRows().forEach { row ->
                 val deleted = LinkedBlockingQueue<Boolean>()
-                downloads.perform(activity, row.id, DownloadFileAction.DELETE) { deleted.add(it) }
+                if (row.state == DownloadState.COMPLETE) {
+                    downloads.perform(activity, row.id, DownloadFileAction.DELETE) { deleted.add(it) }
+                } else {
+                    downloads.cancel(row.id)
+                    downloads.remove(row.id) { deleted.add(it.isSuccess) }
+                }
                 assertEquals(true, deleted.poll(8, TimeUnit.SECONDS))
             }
         }
+    }
+
+    private fun chooseDestination(instrumentation: Instrumentation, picker: AtomicReference<Intent>, name: String) {
+        val fileName = pickerControl(instrumentation) {
+            it.isEditable && it.text?.toString()?.startsWith("lemma-fixture") == true
+        }
+        val request = checkNotNull(picker.get())
+        assertEquals("application/octet-stream", request.type)
+        assertTrue(request.hasCategory(Intent.CATEGORY_OPENABLE))
+        assertTrue(fileName.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, name)
+        }))
+        val save = pickerControl(instrumentation) {
+            it.isClickable && (it.text?.toString().equals("Save", true) || it.contentDescription?.toString().equals("Save", true))
+        }
+        assertTrue(save.performAction(AccessibilityNodeInfo.ACTION_CLICK))
     }
 
     /** Wait for a control in Android's real Create document window. */
