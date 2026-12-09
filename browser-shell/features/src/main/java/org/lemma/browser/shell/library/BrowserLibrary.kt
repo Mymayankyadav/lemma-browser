@@ -18,6 +18,7 @@ internal class BrowserLibrary(
     private val currentPage: () -> Pair<String, String>?,
     private val openHere: (String) -> Unit,
     private val openTabs: (List<String>) -> Int,
+    private val openGroup: (String, List<String>) -> Int,
     private val openPrivate: (String) -> Unit,
     private val reader: () -> ((Uri, String) -> Unit)?,
     private val regeneratePdf: (String, (Result<InputStream>) -> Unit) -> Unit,
@@ -28,7 +29,7 @@ internal class BrowserLibrary(
     fun show(page: LibraryPage, fromHistory: Boolean = false) {
         close()
         screen = when (page) {
-            LibraryPage.BOOKMARKS -> BookmarksScreen(activity, history, openHere, openTabs)
+            LibraryPage.BOOKMARKS -> BookmarksScreen(activity, history, openHere, openGroup)
             LibraryPage.READING_LIST -> ReadingListScreen(activity, history, downloads, currentPage, openHere)
             LibraryPage.HISTORY -> HistoryScreen(activity, history, openHere, openTabs, openPrivate) {
                 show(LibraryPage.DELETE_BROWSING_DATA, fromHistory = true)

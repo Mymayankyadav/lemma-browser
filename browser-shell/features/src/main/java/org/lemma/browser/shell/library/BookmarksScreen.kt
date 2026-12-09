@@ -19,7 +19,7 @@ internal class BookmarksScreen(
     activity: Activity,
     private val store: HistoryStore,
     private val openPage: (String) -> Unit,
-    private val openTabs: (List<String>) -> Int,
+    private val openTabsInGroup: (String, List<String>) -> Int,
 ) : LibraryListScreen(activity, R.string.history_bookmarks, R.string.history_search_bookmarks) {
     private var request = 0
     private var folderId = BookmarkFolder.MOBILE_ID
@@ -158,7 +158,9 @@ internal class BookmarksScreen(
     }
 
     private fun openGroup(rows: List<Bookmark>) {
-        val count = openTabs(rows.map { it.address })
+        val name = folders.firstOrNull { it.id == folderId }?.let(::folderName)
+            ?: ui.getString(R.string.history_bookmarks)
+        val count = openTabsInGroup(name, rows.map { it.address })
         if (count == 0) {
             showNotice(R.string.library_tabs_full)
             return

@@ -2,6 +2,7 @@
 package org.lemma.browser.shell.library
 
 import android.content.Context
+import org.lemma.browser.shell.ManualTab
 import org.lemma.browser.shell.TabSnapshot
 
 /** Stores a personal tab's last use without recording its location twice. */
@@ -23,9 +24,10 @@ internal class LibraryTabTimes(context: Context) {
         times.edit().putLong(id, System.currentTimeMillis()).apply()
     }
 
-    fun inWindow(tabIds: List<String>, since: Long, until: Long): List<String> = tabIds.filter { id ->
-        val unknown = !times.contains(id)
-        if (unknown) since == Long.MIN_VALUE && until == Long.MAX_VALUE
-        else times.getLong(id, Long.MIN_VALUE) in since..until
-    }
+    fun inWindow(tabs: List<ManualTab>, since: Long, until: Long): List<String> =
+        tabs.filter { tab ->
+            val used = times.getLong(tab.id, tab.lastTouchedAt)
+            if (used == 0L) since == Long.MIN_VALUE && until == Long.MAX_VALUE
+            else used in since..until
+        }.map(ManualTab::id)
 }

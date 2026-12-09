@@ -32,7 +32,7 @@ import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertFalse
 import junit.framework.Assert.assertTrue
 
-/** Exercises accessibility and time-range deletion through the real personal browser controls. */
+/** Exercises accessibility, time-range deletion and bookmark groups through the personal browser. */
 @TargetApi(29)
 object B33LibraryFixture {
     @JvmStatic
@@ -59,6 +59,7 @@ object B33LibraryFixture {
             dao.visit(older)
             dao.visit(recent)
             dao.bookmark(Bookmark(address, BOOKMARK_TITLE, now))
+            dao.bookmark(Bookmark("$address/group", GROUP_BOOKMARK_TITLE, now + 1))
             dao.addReadingList(ReadingListEntry(address, READING_TITLE, now, null, null))
 
             onMain(instrumentation) { browser.openLibrary(LibraryPage.BOOKMARKS) }
@@ -107,10 +108,30 @@ object B33LibraryFixture {
 
             val surviving = dao.search(suffix, 20).map { it.id }
             assertEquals(listOf(older.id), surviving)
+
+            onMain(instrumentation) {
+                activity.resources.updateConfiguration(original, activity.resources.displayMetrics)
+                browser.openLibrary(LibraryPage.BOOKMARKS)
+            }
+            controls.rowOptions(BOOKMARK_TITLE)
+            controls.click(ShellR.string.library_more_options)
+            controls.click(ShellR.string.library_select)
+            val host = "library-fixture.example.invalid"
+            controls.click("$BOOKMARK_TITLE\n$host")
+            controls.click("$GROUP_BOOKMARK_TITLE\n$host")
+            controls.click(ShellR.string.library_more_options)
+            controls.click(ShellR.string.library_open_group)
+            val tabCount = activity.resources.getQuantityString(ShellR.plurals.tab_count, 3, 3)
+            controls.click(tabCount)
+            val group = activity.getString(ShellR.string.library_mobile_bookmarks)
+            val actions = activity.getString(ShellR.string.switcher_group_actions, group)
+            val members = activity.resources.getQuantityString(ShellR.plurals.tab_count, 2, 2)
+            controls.label("$actions, $members")
         } finally {
             onMain(instrumentation) { activity.resources.updateConfiguration(original, activity.resources.displayMetrics) }
             dao.deleteVisitsById(listOf(older.id, recent.id))
             dao.removeBookmark(address)
+            dao.removeBookmark("$address/group")
             dao.removeReadingList(address)
             database.close()
         }
@@ -264,5 +285,6 @@ object B33LibraryFixture {
     }
 
     private const val BOOKMARK_TITLE = "B33 fixture bookmark"
+    private const val GROUP_BOOKMARK_TITLE = "B33 second fixture bookmark"
     private const val READING_TITLE = "B33 fixture reading list item"
 }
