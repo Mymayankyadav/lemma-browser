@@ -486,18 +486,19 @@ object B30MenuFixture {
 
     @JvmStatic
     fun clickPageMenuItem(instrumentation: Instrumentation, label: String) {
-        val control = await("the native menu row $label") {
-            instrumentation.onUi {
-                findNativePanel(ShellR.id.browser_menu_sheet)?.actions()?.firstOrNull { it.spokenLabel() == label }
-            }
-        }
-        instrumentation.onUi { control.requestRectangleOnScreen(Rect(0, 0, control.width, control.height), true) }
+        await("the native menu row $label") { exposePageMenuItem(instrumentation, label) }
         val node = await("the visible menu row $label") {
             instrumentation.uiAutomation.rootInActiveWindow?.descendants()
                 ?.firstOrNull { it.isVisibleToUser && it.spokenLabel() == label }
         }
         check(node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not activate $label" }
         instrumentation.waitForIdleSync()
+    }
+
+    internal fun exposePageMenuItem(instrumentation: Instrumentation, label: String): View? = instrumentation.onUi {
+        findNativePanel(ShellR.id.browser_menu_sheet)?.actions()?.firstOrNull { it.spokenLabel() == label }?.also { row ->
+            row.requestRectangleOnScreen(Rect(0, 0, row.width, row.height), true)
+        }
     }
 
     @JvmStatic

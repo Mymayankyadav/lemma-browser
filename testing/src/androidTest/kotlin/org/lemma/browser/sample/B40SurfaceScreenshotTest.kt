@@ -51,7 +51,7 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
     fun testMemoriesOpenFromTheNativeNewTab() = withBrowserFixture { activity ->
         val menu = activity.getString(BrowserR.string.page_menu)
         clickBrowserControl(menu)
-        clickBrowserControl(activity.getString(BrowserR.string.new_tab))
+        clickBrowserControl(activity.getString(BrowserR.string.new_tab), inPageMenu = true)
         await("New tab did not open the omnibox") {
             onMain { activity.findViewById<View>(BrowserR.id.omnibox_overlay)?.isShown == true }
         }
@@ -66,7 +66,7 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
         val previousAccessibility = onMain { home.importantForAccessibility }
 
         clickBrowserControl(menu)
-        clickBrowserControl(activity.getString(BrowserR.string.memory_browsing))
+        clickBrowserControl(activity.getString(BrowserR.string.memory_browsing), inPageMenu = true)
         await("Memories did not cover the new tab inside the browser viewport") {
             onMain {
                 home.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS &&
@@ -100,7 +100,7 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
         val fixture = onMain { B40MediaSurfaceFixture.MemoriesPageCheck(activity) }
         val previousCallback = onMain { activity.window.callback }
         clickBrowserControl(activity.getString(BrowserR.string.page_menu))
-        clickBrowserControl(activity.getString(BrowserR.string.memory_browsing))
+        clickBrowserControl(activity.getString(BrowserR.string.memory_browsing), inPageMenu = true)
         onMain {
             fixture.captureMemories()
             // Dispatch through the real window to exercise the legacy Android key route on API 35.
@@ -132,10 +132,10 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
         val fixture = onMain { B40MediaSurfaceFixture.MemoriesPageCheck(activity) }
         val menu = activity.getString(BrowserR.string.page_menu)
         clickBrowserControl(menu)
-        clickBrowserControl(activity.getString(BrowserR.string.memory_browsing))
+        clickBrowserControl(activity.getString(BrowserR.string.memory_browsing), inPageMenu = true)
         onMain { fixture.captureMemories() }
         clickBrowserControl(menu)
-        clickBrowserControl(activity.getString(BrowserR.string.browser_picture_in_picture))
+        clickBrowserControl(activity.getString(BrowserR.string.browser_picture_in_picture), inPageMenu = true)
         await("The fixture browser did not enter picture-in-picture") { onMain { activity.isInPictureInPictureMode } }
         onMain { fixture.verifyPinnedPage() }
         if (Build.VERSION.SDK_INT >= 33) verifyPictureInPicturePlayback(activity)
@@ -178,7 +178,13 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
         ) as B40BrowserFixtureActivity
         try {
             await("The fixture browser did not load its media page") {
-                onMain { activity.hasWindowFocus() && activity.title.toString() == "Fixture browser media" }
+                onMain {
+                    val browser = activity.findViewById<FrameLayout>(android.R.id.content).getChildAt(0) as ManualTabView
+                    // The restored tab can supply its title before Gecko commits the first history entry.
+                    activity.hasWindowFocus() && activity.title.toString() == "Fixture browser media" &&
+                        browser.selectedPersonalTab()?.address == "http://127.0.0.1:8765/b9-media.html" &&
+                        activity.findViewById<View>(BrowserR.id.browser_load_progress).visibility != View.VISIBLE
+                }
             }
             run(activity)
         } finally {
@@ -205,10 +211,11 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
         }
     }
 
-    private fun clickBrowserControl(label: String) {
+    private fun clickBrowserControl(label: String, inPageMenu: Boolean = false) {
         val runner = instrumentation
         val packageName = runner.targetContext.packageName
         await("Could not click the browser control '$label'") {
+            if (inPageMenu && B30MenuFixture.exposePageMenuItem(runner, label) == null) return@await false
             val root = runner.uiAutomation.rootInActiveWindow ?: return@await false
             if (root.packageName?.toString() != packageName) return@await false
             val queue = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
