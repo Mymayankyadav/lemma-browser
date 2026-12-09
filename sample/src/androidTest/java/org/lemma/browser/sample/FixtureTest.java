@@ -414,6 +414,17 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                         node -> node.performAction(AccessibilityNodeInfo.ACTION_CLICK)));
         assertTrue("A new Private tab did not retain the Private home explanation",
                 tabControl(activity.getString(org.lemma.browser.shell.R.string.new_tab_private_title), false, 15_000));
+        var keyguard = activity.getSystemService(android.app.KeyguardManager.class);
+        boolean canLock = keyguard != null && keyguard.isDeviceSecure();
+        assertTrue("The Private home omitted its labelled lock preference",
+                actOnBrowserWindowView(org.lemma.browser.shell.R.id.new_tab_private_lock_switch, 15_000,
+                        node -> node.isCheckable() && node.isEnabled() == canLock
+                                && activity.getString(org.lemma.browser.shell.R.string.new_tab_private_lock)
+                                        .contentEquals(node.getText())));
+        assertFalse("Private home exposed Personal shortcuts",
+                actOnBrowserWindowView(org.lemma.browser.shell.R.id.new_tab_shortcut_tile, 500, node -> true));
+        assertFalse("Private home exposed Continue rows",
+                actOnBrowserWindowView(org.lemma.browser.shell.R.id.new_tab_continue, 500, node -> true));
     }
 
     public void testB8RoomDaoSearchSuggestBookmarkAndClear() {

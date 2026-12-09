@@ -11,7 +11,11 @@ fun interface NewTabRowProvider {
 /** Return null when the Reading list should be hidden, or its current unread count. */
 class NewTabReadingList(val unreadCount: () -> Int?, val open: () -> Unit)
 
-class NewTabPrivateLock(val enabled: () -> Boolean, val setEnabled: (Boolean) -> Unit)
+class NewTabPrivateLock(
+    val enabled: () -> Boolean,
+    val setEnabled: (Boolean) -> Unit,
+    val unavailableReason: () -> String? = { null },
+)
 
 /** Optional host features for the native New Tab Page. Refresh by passing updated hooks to the shell. */
 class NewTabHooks(

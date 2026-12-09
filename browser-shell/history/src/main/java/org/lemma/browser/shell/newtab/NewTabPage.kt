@@ -173,11 +173,19 @@ internal class NewTabPage(
             lockSlot.removeAllViews()
             hooks.privateTabLock?.let { preference ->
                 lockSlot.addView(Switch(activity).apply {
+                    id = R.id.new_tab_private_lock_switch
                     setText(R.string.new_tab_private_lock)
                     setTextColor(color(R.color.new_tab_private_ink))
                     minHeight = dp(48)
+                    minWidth = dp(48)
                     isChecked = preference.enabled()
-                    setOnCheckedChangeListener { _, checked -> preference.setEnabled(checked) }
+                    val unavailable = preference.unavailableReason()
+                    isEnabled = unavailable == null
+                    if (unavailable != null) contentDescription = "$text. $unavailable"
+                    setOnClickListener {
+                        preference.setEnabled(isChecked)
+                        isChecked = preference.enabled()
+                    }
                 })
             }
             return

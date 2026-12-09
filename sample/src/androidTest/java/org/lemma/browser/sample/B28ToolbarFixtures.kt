@@ -48,6 +48,7 @@ import org.lemma.browser.shell.omnibox.Suggestion
 import org.lemma.browser.shell.omnibox.SuggestionAction
 import org.lemma.browser.shell.omnibox.SuggestionProvider
 import org.lemma.browser.shell.omnibox.SuggestionScope
+import org.lemma.browser.shell.tabs.TabDatabase
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebRequestError
 import java.io.File
@@ -296,6 +297,10 @@ object B28ToolbarFixtures {
                 shell(activity).handleBack()
                 activity.findViewById<View>(R.id.browser_tabs).performClick()
                 val tray = activity.findViewById<View>(R.id.tab_switcher)
+                val cards = descendants(tray).filter { it.id == R.id.tab_switcher_tab && it.isShown }.toList()
+                assertEquals(2, cards.size)
+                assertTrue(cards.last().contentDescription.toString().startsWith(activity.getString(R.string.new_tab)))
+                assertFalse(cards.last().contentDescription.toString().contains("new-tab.lemma.invalid"))
                 descendants(tray).first { it.id == R.id.tab_switcher_close_tab && it.isShown }.performClick()
                 openNewTab(activity)
                 assertTrue(activity.findViewById<View>(R.id.omnibox_paste_and_go).performClick())
@@ -413,6 +418,7 @@ object B28ToolbarFixtures {
                 }
                 navigate(activity, instrumentation, blocked)
                 assertError(activity, instrumentation, R.string.browser_error_rule, R.string.browser_back, reason)
+                assertDeniedAddressNotRestored(activity, blocked)
                 instrumentation.onMain {
                     assertFalse("A first-load denial must not be covered by GeckoView",
                         descendants(shell(activity)).filterIsInstance<GeckoView>().any { it.isShown })
@@ -439,6 +445,22 @@ object B28ToolbarFixtures {
             } finally {
                 instrumentation.onMain { shell(activity).setNavigationRules(null) }
             }
+        }
+    }
+
+    private fun assertDeniedAddressNotRestored(activity: MainActivity, blocked: String) {
+        val database = Room.databaseBuilder(activity, TabDatabase::class.java,
+            File(activity.noBackupFilesDir, TabDatabase.FILE_NAME).absolutePath)
+            .addMigrations(TabDatabase.MIGRATION_1_2).build()
+        try {
+            val snapshot = database.snapshot()
+            val selected = checkNotNull(snapshot.status()).selected
+            assertEquals("Denial replaced the selected native home in Room", "https://new-tab.lemma.invalid/",
+                snapshot.tabs().single { it.id == selected }.address)
+            assertFalse("A host-denied URL was persisted in the legacy mirror",
+                File(activity.noBackupFilesDir, "manual-personal-tabs.v1").readText().contains(blocked))
+        } finally {
+            database.close()
         }
     }
 

@@ -31,6 +31,7 @@
     <string name="new_tab_private_cookies">Cookies clear when you close all Private tabs.</string>
     <string name="new_tab_private_downloads">Downloaded files stay on this device.</string>
     <string name="new_tab_private_lock">Lock Private tabs when you leave Lemma</string>
+    <item name="new_tab_private_lock_switch" type="id" />
     <item type="id" name="new_tab_layout" />
     <item type="id" name="new_tab_search" />
     <item type="id" name="new_tab_shortcuts" />
