@@ -7,6 +7,7 @@ import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Instrumentation;
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.ComponentName;
@@ -24,6 +25,7 @@ import android.os.Debug;
 import android.os.Environment;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
 import android.provider.MediaStore;
@@ -34,6 +36,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
@@ -232,6 +235,9 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     private MainActivity awaitFocusedDriveHost() {
         MainActivity activity = getActivity();
+        // Keep the test window awake during sequences of programmatic input.
+        getInstrumentation().runOnMainSync(() ->
+                activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
         // These fixtures construct Drive after onResume. Its lifecycle reads the owner's
         // current window focus at construction, which can arrive after getActivity returns.
         awaitActivityFocus(activity, "Drive fixture setup");
@@ -514,7 +520,9 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 }
             }
             assertTrue("The HTTP authentication dialog did not expose a masked field", masked);
+            awaitActivityWindowFocus(activity, false, "The HTTP authentication dialog did not gain focus", 10_000);
             clickDialogButton("CANCEL");
+            awaitActivityFocus(activity, "dismiss the HTTP authentication dialog");
         });
     }
 
@@ -1654,6 +1662,15 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         var focused = new AtomicBoolean();
         getInstrumentation().runOnMainSync(() -> focused.set(activity.hasWindowFocus()));
         return focused.get();
+    }
+
+    static String fixtureWindowState(Activity activity, Instrumentation instrumentation) {
+        var power = activity.getSystemService(PowerManager.class);
+        var keyguard = activity.getSystemService(KeyguardManager.class);
+        var root = instrumentation.getUiAutomation().getRootInActiveWindow();
+        String active = root == null ? "none" : root.getPackageName() + "/" + root.getClassName();
+        return "interactive=" + power.isInteractive() + ", keyguardLocked=" + keyguard.isKeyguardLocked()
+                + ", activeWindow=" + active;
     }
 
     private void awaitActivityFocus(MainActivity activity, String stage) {

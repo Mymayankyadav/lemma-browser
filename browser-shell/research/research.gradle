@@ -24,3 +24,9 @@ tasks.matching { it.name == 'testDebugUnitTest' }.configureEach {
     dependsOn ':browser-shell:testDebugUnitTest'
     dependsOn researchPolicyRegression
 }
+
+// Full-e2e prepares its fixture APKs before the timed device step. Run the
+// connected suite's existing shell JVM prerequisite during that preparation.
+tasks.matching { it.name == 'assembleDebugAndroidTest' }.configureEach {
+    dependsOn ':browser-shell:testDebugUnitTest'
+}
