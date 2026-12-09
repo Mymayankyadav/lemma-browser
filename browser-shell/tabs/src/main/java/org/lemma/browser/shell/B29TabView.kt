@@ -240,7 +240,7 @@ class ManualTabView private constructor(
     private class CitedPages(val addresses: List<String>, var readingTab: String? = null)
     private val citedGroups = mutableMapOf<String, CitedPages>()
     private val popups = mutableListOf<Page>()
-    private val viewport = FrameLayout(activity)
+    private val viewport = GeckoPageFrame(activity)
     private val revealToolbar = button(R.string.browser_show_toolbar) { setAutoHidden(false) }.apply {
         setBackgroundResource(android.R.color.transparent)
         contentDescription = resources.getString(R.string.browser_show_toolbar)

@@ -12,6 +12,20 @@ The branch starts at main `84d19858`. Seven non-fast-forward merges preserve the
 | B31 · Page tools | #35 | 71c11f3 |
 | B37 · Image provenance | #38 | 3ff8540 |
 
+## Rework verification
+
+| Behavior | API 35 evidence |
+| --- | --- |
+| Opening a private link retains both tabs, the lock labels fit at 200%, and the next merchant hands off only after an owner tap | All three fixtures passed on `912b5ce6`. [Device results](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48391996423/job/148618632934) |
+| Both media save entry points open the dialog containing “Save this moment” | `testB30GeckoContextMenusAndOwnerActions` passed on `9b3465f4`. [Device results](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48411342831/job/148687577193) |
+| Narration pauses, resumes and stops with the display off, and the following tests can run | `testB31NarrationControlsUseTheB9ServiceWithTheScreenOff` passed on `9b3465f4`. All five selected cases finished. [Device results](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48411342831/job/148687577193) |
+| Both mini download destinations produce an Open action and a full Library row for the same file | `testB39MiniDownloadUsesPickerAndSharedLibrary` passed on `9b3465f4`. The fixture checks the filename and contents, then compares the URI launched by each mini snackbar with the URI launched by its Library row. [Device results](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48411342831/job/148687577193) |
+| Camera and microphone Off follow the tab, and returning to full cancels a pending Ask | On `9b3465f4` each transferred page reported `NotAllowedError` for request 2 while Android still displayed request 1 to accessibility clients. The two capture fixtures must see the new result in the ordinary accessibility tree, then complete the return to full and the pending Ask case. [Device results](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48411342831/job/148687577193) |
+
+The strict hosted build, JVM tests and lint passed on `67a8d06c`. The local wrapper and SDK commands passed. The full local build reached `:browser-core:compileDebugKotlin`, where the environment returned HTTP 403 for the pinned GeckoView POM. A separate emulator runner exhausted its three dependency-fetch attempts on the Kotlin Android plugin marker with HTTP 429 before starting instrumentation. The five-fixture check and the following unfiltered run remain pending. [Hosted unit-lint](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48413749730/job/148696073348) · [Emulator build](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48413776782/job/148696321482)
+
+When a tab changes views, the shell invalidates the old and new accessibility subtrees. Subsequent changes within the page also need to reach Android. Gecko 145 reports a document reorder as a content change on the virtual WebView root without a change type. Android refreshes only the root and can retain the previous request’s label on a descendant. The full and mini page containers now mark that event as a subtree change when the child owns the live session. Both capture fixtures require the exact numbered denial in Android's ordinary accessibility tree after verifying the page's receipt, then refresh the node and compare it again.
+
 ## Merge resolutions
 
 - B32 · In B29TabView.kt, use B32's site dialog, homepage and settings lifecycle, keep BB43's displayed bookmark state, and run both B39 media cleanup and B32 settings cleanup. FixtureTest.java retains both sets of test methods.

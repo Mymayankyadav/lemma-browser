@@ -103,7 +103,7 @@ class ManualTabView private constructor(
     )
     private val pages = mutableMapOf<String, Page>()
     private val popups = mutableListOf<Page>()
-    private val viewport = FrameLayout(activity)
+    private val viewport = GeckoPageFrame(activity)
     private val pageTitle = TextView(activity).apply {
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END

@@ -14,6 +14,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.view.inputmethod.EditorInfo
@@ -123,11 +124,13 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
                 captureStep(fixture, it.mini.geckoView, "mini Off") {
                     clickCapture(fixture, it.mini.geckoView, route, 2)
                     requireCaptureDenial(fixture, route, 2)
+                    assertDocumentChangeTypes(it.mini.geckoView)
                 }
             }
             captureStep(fixture, full, "full Off after return") {
                 clickCapture(fixture, full, route, 3)
                 requireCaptureDenial(fixture, route, 3)
+                assertDocumentChangeTypes(full)
             }
 
             onMain { preferences.update(exceptions) { it.set(origin, PermissionState.ASK) } }
@@ -176,14 +179,29 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
 
     private fun requireCaptureDenial(fixture: B32SiteFixture, route: String, attempt: Int) {
         requireCaptureReceipt(fixture, route, attempt, "NotAllowedError")
-        // The receipt follows the DOM update. Read the current virtual nodes from the owning GeckoView.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) automation.clearCache()
-        val prefix = "B32 $route request "
-        val label = "$prefix$attempt NotAllowedError"
-        requireNode(label, matchesLabel = { it?.startsWith(prefix) == true }) { status ->
-            status.refresh() && status.isVisibleToUser &&
-                (status.text?.toString() == label || status.contentDescription?.toString() == label)
+        val label = "B32 $route request $attempt NotAllowedError"
+        // A screen reader must see the new result through its ordinary cache after the DOM update.
+        val status = requireNode(label, matchesLabel = { it == label })
+        assertTrue("The owning view must still expose $label", status.refresh() && status.isVisibleToUser &&
+            (status.text?.toString() == label || status.contentDescription?.toString() == label))
+    }
+
+    private fun assertDocumentChangeTypes(view: GeckoView) = onMain {
+        val parent = view.parent as ViewGroup
+        fun checkChangeType(reported: Int, expected: Int) {
+            val event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+            try {
+                event.setSource(view, View.NO_ID)
+                event.className = "android.webkit.WebView"
+                event.contentChangeTypes = reported
+                assertTrue(parent.onRequestSendAccessibilityEvent(view, event))
+                assertEquals(expected, event.contentChangeTypes)
+            } finally {
+                event.recycle()
+            }
         }
+        checkChangeType(AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED, AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE)
+        checkChangeType(AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT, AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT)
     }
 
     private fun requireCaptureReceipt(fixture: B32SiteFixture, route: String, attempt: Int, outcome: String) {

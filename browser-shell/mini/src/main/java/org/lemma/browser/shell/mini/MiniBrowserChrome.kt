@@ -23,6 +23,7 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
+import org.lemma.browser.shell.GeckoPageFrame
 import org.lemma.browser.shell.R
 import kotlin.math.roundToInt
 
@@ -250,7 +251,7 @@ internal class MiniBubble(context: Context, private val colors: MiniColors) : Fr
 }
 
 /** Gecko measures the wider layout; Android maps both drawing and touch into the fitted frame. */
-internal class MiniPageFrame(context: Context, private val onAccessiblePageAction: () -> Unit) : FrameLayout(context) {
+internal class MiniPageFrame(context: Context, private val onAccessiblePageAction: () -> Unit) : GeckoPageFrame(context) {
     var pageLayoutWidth: Float? = null
         set(value) {
             if (field == value) return
