@@ -57,7 +57,7 @@ jobs:
   instrumentation:
     needs: start
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 70
     permissions:
       contents: read
     outputs:
@@ -88,7 +88,9 @@ jobs:
         run: |
           scripts/ci/gradle-retry.sh --dependency-verification strict :testing:jar :browser-core:assembleDebug :sample:assembleDebug :sample:assembleDebugAndroidTest
       - name: Run fixture instrumentation on API 35
-        timeout-minutes: 15
+        # 45, not 15 (Owner, 9 Dec 2026): Beta 2 grew the sample suite past 100 cases; full runs took 11 to 15 minutes
+        # and most were cut off at 15 with cases still running.
+        timeout-minutes: 45
         env:
           TESTS: ${{ inputs.tests }}
         run: |
