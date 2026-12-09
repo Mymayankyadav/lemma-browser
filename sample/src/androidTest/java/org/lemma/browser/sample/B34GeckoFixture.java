@@ -50,6 +50,24 @@ final class B34GeckoFixture {
             .filter(entry -> entry.getName().equals("Compare plans")).findFirst().orElseThrow().getId();
     }
 
+    static void awaitLabel(CompanionBrowser view, Instrumentation test, String address) throws Exception {
+        String locator = address.split("#", 2)[0];
+        for (int attempt = 0; attempt < 6; attempt++) {
+            try {
+                Session page = session(view, test);
+                if (page.tab().getAddress().equals(address) && page.bridge() != null) {
+                    var label = onUi(test, () -> page.bridge().label(page.tab())).get(4, TimeUnit.SECONDS);
+                    assertEquals(locator, label.getUrl());
+                    return;
+                }
+            } catch (ExecutionException unavailable) {
+                if (attempt == 5) throw unavailable;
+            }
+            Thread.sleep(400);
+        }
+        throw new AssertionError("Page map did not report the synthetic page");
+    }
+
     static void run(CompanionBrowser view, Instrumentation test, Bitmap original) throws Exception {
         Session page = session(view, test);
         PickerMap picker = awaitMap(test, page);

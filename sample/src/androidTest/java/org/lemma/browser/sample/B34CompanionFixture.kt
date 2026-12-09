@@ -108,13 +108,17 @@ object B34CompanionFixture {
         }
     }
 
-    @JvmStatic fun exerciseLateHandOff(activity: MainActivity, test: Instrumentation) = withHttpsPage(activity, test) { _, address ->
+    @JvmStatic fun exerciseLateHandOff(activity: MainActivity, test: Instrumentation) {
+        val address = CATALOGUE + "b34-companion.html"
+        navigate(activity, test, address)
+        B34GeckoFixture.awaitLabel(activity.companion, test, address)
         val fake = checkNotNull(activity.companionFixture)
         onUi(test) {
             activity.companion.open("Which plan costs less?")
             check(activity.findViewById<View>(R.id.companion_send).performClick())
         }
         await(test) { fake.prompt == "Answer my Lemma browser question: QX7-K2P" }
+        onUi(test) { check(JSONObject(fake.captureRequests.single()).getJSONObject("turn").getString("url").isEmpty()) }
         onUi(test) { check(checkNotNull(described(activity.companion, "More Companion options")).performClick()) }
         clickWindowText(test, "New topic")
         val lateAnswer = "The first topic returned at ${SystemClock.elapsedRealtime()} [1]."
@@ -267,8 +271,10 @@ object B34CompanionFixture {
         try {
             B34GeckoFixture.run(activity.companion, test, original)
             navigate(activity, test, "$address#shift-fixture")
+            B34GeckoFixture.awaitLabel(activity.companion, test, "$address#shift-fixture")
             B34GeckoFixture.moved(activity.companion, test, original)
             navigate(activity, test, "$address#nested-scroll")
+            B34GeckoFixture.awaitLabel(activity.companion, test, "$address#nested-scroll")
             B34GeckoFixture.refusesNestedScroll(activity.companion, test)
             onUi(test) { activity.companion.hide() }
         } finally {
@@ -341,6 +347,7 @@ object B34CompanionFixture {
             onUi(test) { tls.attachCertificate(checkNotNull(gecko(activity.tray)?.session), page, "B34 Companion fixture", ready) }
             navigate(activity, test, page.toASCIIString())
             ready.get(12, TimeUnit.SECONDS)
+            B34GeckoFixture.awaitLabel(activity.companion, test, page.toASCIIString())
             run(tls, page.toASCIIString())
         }
     }

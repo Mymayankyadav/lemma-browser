@@ -67,6 +67,11 @@ class CompanionStateTest {
         assertEquals("", CompanionWire.captureUrl(CaptureKind.FILE, ""))
     }
 
+    @Test fun localPinsKeepEncodedPagePathsWithoutQueryOrFragment() {
+        val uri = checkNotNull(webUri("http://reference.fixture.invalid/plans%2Fannual?local=query#view"))
+        assertEquals("http://reference.fixture.invalid/plans%2Fannual", localPageAddress(uri))
+    }
+
     @Test fun s3StagingAndDiscardingNeverStartAWireRequest() {
         val relay = NoWriteRelay()
         val sender = CompanionSender(relay, Executor(Runnable::run)) { now }
