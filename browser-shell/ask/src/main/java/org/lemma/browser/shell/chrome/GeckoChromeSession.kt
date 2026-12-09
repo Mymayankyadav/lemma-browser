@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.chrome
 
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebRequestError
@@ -23,9 +24,30 @@ internal class GeckoChromeSession(
     private val edge = session.overscrollEdgeEffect
     private val priorEdge = edge.invalidationCallback
 
-    private val navigationDelegate = object : GeckoSession.NavigationDelegate by (
-        priorNavigation ?: object : GeckoSession.NavigationDelegate {}
-    ) {
+    // Kotlin's interface delegation skips GeckoView's Java default methods.
+    private val navigationDelegate = object : GeckoSession.NavigationDelegate {
+        override fun onLocationChange(
+            session: GeckoSession,
+            url: String?,
+            permissions: List<GeckoSession.PermissionDelegate.ContentPermission>,
+            hasUserGesture: Boolean,
+        ) {
+            priorNavigation?.onLocationChange(session, url, permissions, hasUserGesture)
+        }
+
+        override fun onLoadRequest(
+            session: GeckoSession,
+            request: GeckoSession.NavigationDelegate.LoadRequest,
+        ): GeckoResult<AllowOrDeny>? = priorNavigation?.onLoadRequest(session, request)
+
+        override fun onSubframeLoadRequest(
+            session: GeckoSession,
+            request: GeckoSession.NavigationDelegate.LoadRequest,
+        ): GeckoResult<AllowOrDeny>? = priorNavigation?.onSubframeLoadRequest(session, request)
+
+        override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? =
+            priorNavigation?.onNewSession(session, uri)
+
         override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
             priorNavigation?.onCanGoBack(session, canGoBack)
             state.canGoBack = canGoBack
@@ -47,9 +69,19 @@ internal class GeckoChromeSession(
         }
     }
 
-    private val progressDelegate = object : GeckoSession.ProgressDelegate by (
-        priorProgress ?: object : GeckoSession.ProgressDelegate {}
-    ) {
+    private val progressDelegate = object : GeckoSession.ProgressDelegate {
+        override fun onPageStart(session: GeckoSession, url: String) {
+            priorProgress?.onPageStart(session, url)
+        }
+
+        override fun onPageStop(session: GeckoSession, success: Boolean) {
+            priorProgress?.onPageStop(session, success)
+        }
+
+        override fun onSessionStateChange(session: GeckoSession, sessionState: GeckoSession.SessionState) {
+            priorProgress?.onSessionStateChange(session, sessionState)
+        }
+
         override fun onProgressChange(session: GeckoSession, progress: Int) {
             priorProgress?.onProgressChange(session, progress)
             progressChanged(progress)
@@ -64,9 +96,17 @@ internal class GeckoChromeSession(
         }
     }
 
-    private val historyDelegate = object : GeckoSession.HistoryDelegate by (
-        priorHistory ?: object : GeckoSession.HistoryDelegate {}
-    ) {
+    private val historyDelegate = object : GeckoSession.HistoryDelegate {
+        override fun onVisited(
+            session: GeckoSession,
+            url: String,
+            lastVisitedURL: String?,
+            flags: Int,
+        ): GeckoResult<Boolean>? = priorHistory?.onVisited(session, url, lastVisitedURL, flags)
+
+        override fun getVisited(session: GeckoSession, urls: Array<out String>): GeckoResult<BooleanArray>? =
+            priorHistory?.getVisited(session, urls)
+
         override fun onHistoryStateChange(session: GeckoSession, historyList: GeckoSession.HistoryDelegate.HistoryList) {
             priorHistory?.onHistoryStateChange(session, historyList)
             state.currentIndex = historyList.currentIndex
@@ -77,9 +117,7 @@ internal class GeckoChromeSession(
         }
     }
 
-    private val scrollDelegate = object : GeckoSession.ScrollDelegate by (
-        priorScroll ?: object : GeckoSession.ScrollDelegate {}
-    ) {
+    private val scrollDelegate = object : GeckoSession.ScrollDelegate {
         override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
             priorScroll?.onScrollChanged(session, scrollX, scrollY)
             scroll(scrollY)

@@ -71,6 +71,7 @@ import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import java.io.File
 import java.io.IOException
+import android.widget.FrameLayout.LayoutParams as FrameParams
 
 /** The foreground shell owns regular tabs, their views, and the transient windows they open. */
 class ManualTabView private constructor(
@@ -80,7 +81,7 @@ class ManualTabView private constructor(
     private val store: PersonalTabStore?,
     private val openPrivate: (() -> Unit)?,
     extraControls: List<View>,
-) : FrameLayout(activity), AutoCloseable {
+) : LinearLayout(activity), AutoCloseable {
     private val profiles = ProfileManager(activity)
     // Private activities never construct a personal history, memory, or pinned-answer store.
     private val history = if (privateMode) null else HistoryStore.personal(activity)
@@ -137,9 +138,9 @@ class ManualTabView private constructor(
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
     }
     private val viewportArea = FrameLayout(activity).apply {
-        addView(viewport, LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        addView(revealToolbar, LayoutParams(MATCH_PARENT, dp(48), Gravity.BOTTOM))
-        addView(slowLoad, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM))
+        addView(viewport, FrameParams(MATCH_PARENT, MATCH_PARENT))
+        addView(revealToolbar, FrameParams(MATCH_PARENT, dp(48), Gravity.BOTTOM))
+        addView(slowLoad, FrameParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM))
     }
     private val notices = TextView(activity).apply {
         visibility = GONE
@@ -205,6 +206,7 @@ class ManualTabView private constructor(
 
     init {
         answers?.statusChanged = omnibox::showAskStatus
+        orientation = VERTICAL
         isSaveFromParentEnabled = false
         isFocusableInTouchMode = true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -224,8 +226,11 @@ class ManualTabView private constructor(
         content.addView(findSlot)
         answers?.view?.let(content::addView)
         content.addView(toolbar.bottom, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        addView(content, LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        addView(omnibox.view, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        // Keep the host's vertical shell contract while layering the omnibox over the page.
+        addView(FrameLayout(activity).apply {
+            addView(content, FrameParams(MATCH_PARENT, MATCH_PARENT))
+            addView(omnibox.view, FrameParams(MATCH_PARENT, MATCH_PARENT))
+        }, LayoutParams(MATCH_PARENT, 0, 1f))
         updatePlacement()
         update { tabs.initialize() }
         if (restoreFailed) showNotice(R.string.tab_restore_failed)
@@ -361,7 +366,7 @@ class ManualTabView private constructor(
             else resources.configuration.screenWidthDp > WIDE_DP
         val position = effectiveAddressPosition()
         toolbar.place(position, preferences.toolbarShortcut, wide, tabStrip)
-        val slowParams = slowLoad.layoutParams as LayoutParams
+        val slowParams = slowLoad.layoutParams as FrameParams
         val slowGravity = Gravity.CENTER_HORIZONTAL or
             (if (position == AddressBarPosition.TOP) Gravity.TOP else Gravity.BOTTOM)
         if (slowParams.gravity != slowGravity) {
@@ -467,9 +472,9 @@ class ManualTabView private constructor(
         when {
             failure != null -> viewport.addView(
                 browserErrorPage(activity, failure) { if (attached === page) actOnError(page, failure) },
-                LayoutParams(MATCH_PARENT, MATCH_PARENT),
+                FrameParams(MATCH_PARENT, MATCH_PARENT),
             )
-            page.navigation.atNativeHome -> viewport.addView(homePage.value, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            page.navigation.atNativeHome -> viewport.addView(homePage.value, FrameParams(MATCH_PARENT, MATCH_PARENT))
             else -> {
                 val browser = page.browser ?: page.open()
                 if (page.failure != null || page.navigation.atNativeHome) {
@@ -477,11 +482,11 @@ class ManualTabView private constructor(
                     // Re-check after open so the engine view cannot cover that result.
                     renderPage(page)
                 } else if (browser != null) {
-                    viewport.addView(browser.view, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                    viewport.addView(browser.view, FrameParams(MATCH_PARENT, MATCH_PARENT))
                 } else {
                     page.title = resources.getString(R.string.tab_open_failed)
                     viewport.addView(button(R.string.tab_retry) { renderPage(page) },
-                        LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+                        FrameParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
                 }
             }
         }
