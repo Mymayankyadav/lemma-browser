@@ -96,6 +96,9 @@ object B40MediaSurfaceFixture {
 
     class FullscreenCheck(private val activity: Activity) {
         private val previousOrientation = activity.requestedOrientation
+        private val page = checkNotNull(renderedBrowserPage(activity))
+        private val viewport = page.parent as FrameLayout
+        private val previousLayout = page.layoutParams
 
         private fun controls(): BrowserFullscreenControls? {
             val rotate = activity.findViewById<View>(R.id.browser_fullscreen_rotate_lock) ?: return null
@@ -105,6 +108,7 @@ object B40MediaSurfaceFixture {
 
         fun controlsAreVisible(): Boolean {
             val controls = controls() ?: return false
+            check(controls.parent === viewport && page.parent === viewport)
             return listOf(controls.rotate, controls.exit).all { it.isShown && it.getGlobalVisibleRect(Rect()) }
         }
 
@@ -121,7 +125,8 @@ object B40MediaSurfaceFixture {
         }
 
         fun orientationWasRestored(): Boolean =
-            controls() == null && activity.requestedOrientation == previousOrientation
+            controls() == null && activity.requestedOrientation == previousOrientation &&
+                page.parent === viewport && page.layoutParams === previousLayout
     }
 
     class MemoriesPipCheck(private val activity: Activity) {

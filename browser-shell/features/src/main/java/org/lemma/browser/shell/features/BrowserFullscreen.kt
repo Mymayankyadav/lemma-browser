@@ -92,9 +92,10 @@ internal class BrowserFullscreen(private val activity: Activity, private val pri
     private fun addRotationControl(options: BrowserSurfaceOptions) {
         val media = renderedBrowserPage(activity) ?: return
         val viewport = media.parent as? FrameLayout ?: return
-        val chromeLayout = viewport.parent as? LinearLayout ?: return
-        // The fullscreen row directly follows the viewport in the browser chrome.
-        val row = chromeLayout.getChildAt(chromeLayout.indexOfChild(viewport) + 1) as? LinearLayout ?: return
+        // The fullscreen row follows the whole viewport area, including the toolbar's wrapper.
+        val chromeViewport = generateSequence(viewport) { it.parent as? FrameLayout }.last()
+        val chromeLayout = chromeViewport.parent as? LinearLayout ?: return
+        val row = chromeLayout.getChildAt(chromeLayout.indexOfChild(chromeViewport) + 1) as? LinearLayout ?: return
         val exit = row.getChildAt(0) as? Button ?: return
         if (!TextUtils.equals(exit.text, activity.getText(R.string.browser_exit_fullscreen))) return
         val chrome = BrowserFullscreenControls(activity, options.palette(activity), activity.title,
