@@ -14,6 +14,7 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.TabGroup
@@ -30,13 +31,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val privateAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-        val privateEntry: () -> Unit = { PrivateTabsActivity.openSwitcher(this, CATALOGUE) }
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-        if (debuggable && intent.getBooleanExtra(DRIVE_FIXTURE_WINDOW, false)) {
+        if (debuggable && (intent.getBooleanExtra(EXTRA_GECKO_FIXTURE_WINDOW, false) ||
+                intent.getBooleanExtra(DRIVE_FIXTURE_WINDOW, false))) {
+            // Drive and Watch instrumentation mount their own Gecko view in this activity.
+            ProfileManager(this).openPersonal(this, "about:blank") { }.close()
             setContentView(FrameLayout(this))
             return
         }
+        val privateAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val privateEntry: () -> Unit = { PrivateTabsActivity.openSwitcher(this, CATALOGUE) }
         val fixtureAvailable = privateAvailable && debuggable
         val b6Fixture = if (fixtureAvailable) listOf(Button(this).apply {
             setText(R.string.open_private_fixture)
@@ -120,5 +124,9 @@ class MainActivity : ComponentActivity() {
         researchFixture?.close()
         if (::tray.isInitialized) tray.close()
         super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_GECKO_FIXTURE_WINDOW = "org.lemma.browser.sample.GECKO_FIXTURE_WINDOW"
     }
 }

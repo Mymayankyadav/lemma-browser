@@ -78,7 +78,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             click("Allow")
             awaitTitle("B32 $route granted")
             val loads = fixture.captureLoads
-            openSiteInformation()
+            clickPageMenu("Site information")
             click(label)
             click("Off")
             assertControl(label, "Off", checkable = true)
@@ -624,7 +624,17 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
                 val content = activity.findViewById<ViewGroup>(android.R.id.content)
                 assertTrue((content.getChildAt(0) as ManualTabView).handleBack())
             }
-            openSettings()
+            click("Menu")
+            await("The new-tab menu did not open", 8_000) {
+                onMain { activeWindow()?.findViewById<View>(R.id.browser_menu_sheet) != null }
+            }
+            onMain {
+                val sheet = checkNotNull(activeWindow()?.findViewById<View>(R.id.browser_menu_sheet))
+                assertTrue("Native New Tab has no site information",
+                    sheet.descendants().none { it.contentDescription == "Site information" })
+            }
+            B30MenuFixture.clickPageMenuItem(instrumentation, "Settings")
+            requireNode("Browser")
             searchSettings("Media Autoplay")
             click("Autoplay")
             click("Block all")
@@ -827,14 +837,13 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         }
     }
 
-    fun clickPageMenu(item: String) {
+    private fun clickPageMenu(item: String) {
         click("Menu")
-        // A native popup only exposes the menu rows that fit in its current viewport.
-        click(item, scroll = true)
+        B30MenuFixture.clickPageMenuItem(instrumentation, item)
     }
 
     private fun openSettings() {
-        clickPageMenu(activity.getString(R.string.b32_open_browser_settings))
+        clickPageMenu("Settings")
         requireNode("Browser")
     }
 

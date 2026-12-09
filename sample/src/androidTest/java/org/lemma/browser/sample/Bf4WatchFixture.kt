@@ -102,7 +102,10 @@ internal object Bf4WatchFixture {
                 await("the initial unguarded fixture request") { arrivals(token, "control") == 1 }
                 check(arrivals(token, "lifecycle") == 0)
             }
-            check(instrumentation.onUi(watch::resumeFromOwner))
+            check(instrumentation.onUi(watch::resumeFromOwner)) {
+                instrumentation.onUi { FixtureTest.driveWindowState(activity) } +
+                    ", " + FixtureTest.currentFixtureWindow(instrumentation)
+            }
 
             val first = instrumentation.onUi(watch::read).get(5, TimeUnit.SECONDS)
             val items = first.items()

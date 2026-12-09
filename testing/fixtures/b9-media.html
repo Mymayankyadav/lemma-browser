@@ -27,3 +27,148 @@
     video.requestFullscreen();
   };
 </script>
+<script>
+  // The fixture server already serves this route. The B30 cases are opt-in.
+  (() => {
+    const parameters = new URLSearchParams(location.search);
+    const target = parameters.get('b30');
+    if (!['link', 'group-link', 'loading-link', 'rich-link', 'idn-link', 'auth-link', 'protected-link', 'attachment-link', 'gzip-link', 'image', 'auth-image', 'svg-image', 'avif-image', 'audio', 'stream', 'protected', 'selection'].includes(target)) return;
+    const assetPort = Number(parameters.get('assets'));
+    const assetOrigin = Number.isInteger(assetPort) && assetPort > 0 && assetPort <= 65535
+      ? `http://127.0.0.1:${assetPort}` : null;
+
+    const viewport = document.createElement('meta');
+    viewport.name = 'viewport';
+    viewport.content = 'width=device-width,initial-scale=1';
+    document.head.append(viewport);
+
+    const imageSrc = 'data:image/svg+xml,' + encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 96">' +
+      '<rect width="192" height="96" fill="#315a7f"/><circle cx="58" cy="48" r="25" fill="#ffd276"/></svg>');
+    const surface = document.createElement('main');
+    surface.style.cssText = 'position:fixed;top:12px;left:16px;font:24px/48px monospace';
+    const element = document.createElement({
+      link: 'a', 'group-link': 'a', 'loading-link': 'a', 'rich-link': 'a', 'idn-link': 'a', 'auth-link': 'a', 'protected-link': 'a', 'attachment-link': 'a', 'gzip-link': 'a', image: 'img', 'auth-image': 'img',
+      'svg-image': 'img', 'avif-image': 'img',
+      audio: 'audio', stream: 'video', protected: 'video', selection: 'span',
+    }[target]);
+    surface.append(element);
+    document.body.replaceChildren(surface);
+    const title = 'Fixture context ' + target + (parameters.has('epoch') ? ' ' + parameters.get('epoch') : '');
+    document.title = 'Loading ' + title;
+    const ready = () => requestAnimationFrame(() => requestAnimationFrame(() => {
+      document.title = title;
+    }));
+
+    if (target === 'svg-image') {
+      const traceInput = event => {
+        if (!event.isTrusted || ((event.type === 'focus' || event.type === 'blur') && event.target !== window)) return;
+        const input = event.changedTouches?.[0] ?? event;
+        const point = Number.isFinite(input.clientX) && Number.isFinite(input.clientY)
+          ? [input.clientX, input.clientY] : null;
+        const rect = element.getBoundingClientRect();
+        const visual = window.visualViewport;
+        console.log('B30_INPUT ' + JSON.stringify({
+          epoch: parameters.get('epoch'), type: event.type, time: event.timeStamp,
+          trusted: event.isTrusted, defaultPrevented: event.defaultPrevented, pointerType: event.pointerType,
+          target: event.composedPath()[0]?.localName ?? null,
+          point, hit: point ? document.elementFromPoint(...point)?.localName ?? null : null,
+          image: [rect.left, rect.top, rect.width, rect.height], focused: document.hasFocus(),
+          viewport: visual ? [visual.offsetLeft, visual.offsetTop, visual.scale] : null,
+        }));
+      };
+      for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'touchstart', 'touchend', 'touchcancel', 'contextmenu', 'focus', 'blur']) {
+        window.addEventListener(type, traceInput, { capture: true, passive: true });
+      }
+    }
+
+    switch (target) {
+      case 'link':
+      case 'group-link':
+      case 'loading-link':
+        element.href = target === 'group-link' ? '/book.html' : '/book.html?from=b30';
+        element.textContent = '<b>Read</b> the book';
+        if (target === 'loading-link' && assetOrigin) {
+          const pending = document.createElement('img');
+          pending.alt = '';
+          pending.style.display = 'none';
+          pending.src = `${assetOrigin}/b30-slow.png`;
+          document.body.append(pending);
+        }
+        ready();
+        break;
+      case 'rich-link':
+      case 'idn-link': {
+        element.href = target === 'idn-link' ? 'https://bücher.example.test/book' : '/book.html?from=b30';
+        const bold = document.createElement('strong');
+        bold.textContent = '<b>Read</b>';
+        element.append(bold, document.createTextNode(' the book'));
+        ready();
+        break;
+      }
+      case 'auth-link':
+      case 'protected-link':
+      case 'attachment-link':
+        element.href = `${assetOrigin}/${target === 'auth-link' ? 'b30-auth/download.txt' :
+          target === 'attachment-link' ? 'b30-attachment.bin' : 'b30-protected.mp4'}`;
+        element.textContent = 'Synthetic fixture download';
+        ready();
+        break;
+      case 'gzip-link':
+        element.href = `${assetOrigin}/b30-export.gz`;
+        element.textContent = 'Download fixture gzip export';
+        ready();
+        break;
+      case 'image':
+      case 'auth-image':
+      case 'svg-image':
+      case 'avif-image':
+        element.alt = 'Synthetic orange swatch';
+        element.width = 192;
+        element.height = 96;
+        element.addEventListener('load', ready, { once: true });
+        element.src = assetOrigin ? `${assetOrigin}/${target === 'auth-image' ? 'b30-auth/swatch.png' :
+          target === 'svg-image' ? 'b30-swatch.svg' : target === 'avif-image' ? 'b30-swatch.avif' : 'b30-swatch.png'}` : imageSrc;
+        break;
+      case 'audio':
+        element.controls = true;
+        element.preload = 'metadata';
+        // Keep the press point on the audio element above its built-in playback buttons.
+        element.style.cssText = 'display:block;width:240px;height:48px;padding-top:28px;background:#315a7f';
+        element.addEventListener('loadedmetadata', ready, { once: true });
+        element.src = '/b9/tone.wav';
+        break;
+      case 'stream': {
+        element.width = 192;
+        element.height = 96;
+        element.poster = imageSrc;
+        element.muted = true;
+        element.playsInline = true;
+        const canvas = document.createElement('canvas');
+        canvas.width = 192;
+        canvas.height = 96;
+        const paint = canvas.getContext('2d');
+        paint.fillStyle = '#315a7f';
+        paint.fillRect(0, 0, canvas.width, canvas.height);
+        element.srcObject = canvas.captureStream(10);
+        ready();
+        break;
+      }
+      case 'protected':
+        element.width = 192;
+        element.height = 96;
+        element.poster = imageSrc;
+        element.preload = 'metadata';
+        // A 16×16 synthetic CENC sample served by the device fixture. It requests no license or key.
+        if (assetOrigin) {
+          element.addEventListener('loadstart', ready, { once: true });
+          element.src = `${assetOrigin}/b30-protected.mp4`;
+        }
+        break;
+      case 'selection':
+        element.textContent = 'Chromatic fern';
+        ready();
+        break;
+    }
+  })();
+</script>

@@ -1,0 +1,11 @@
+{
+  "manifest_version": 2,
+  "name": "Lemma download requests",
+  "version": "1.0",
+  "browser_specific_settings": {
+    "gecko": { "id": "download-requests@lemma.invalid" }
+  },
+  "incognito": "not_allowed",
+  "background": { "scripts": ["lemma_download_request.js"] },
+  "permissions": ["geckoViewAddons", "nativeMessaging", "webRequest", "webRequestBlocking", "http://*/*", "https://*/*"]
+}
