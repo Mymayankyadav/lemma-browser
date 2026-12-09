@@ -16,18 +16,21 @@ import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
@@ -70,6 +73,7 @@ internal class TabSwitcher(
 
     private val style = TabSwitcherStyle(context, privateMode)
     private val header = LinearLayout(context).apply { orientation = VERTICAL }
+    private var citedPagePicker: View? = null
     private val content = LinearLayout(context).apply { orientation = VERTICAL }
     private val scroll = TabSwitcherGestures(context).apply { isFillViewport = true }
     private val selected = linkedSetOf<String>()
@@ -148,6 +152,7 @@ internal class TabSwitcher(
 
     fun hide() {
         dismissMenus()
+        closeCitedPages()
         hideKeyboard()
         scroll.reset()
         removeCallbacks(redrawWhenIdle)
@@ -169,7 +174,9 @@ internal class TabSwitcher(
     }
 
     fun onBackPressed(): Boolean {
-        if (selecting) {
+        if (citedPagePicker != null) {
+            closeCitedPages()
+        } else if (selecting) {
             selectMode(false)
         } else if (searchMode) {
             showSearch(false)
@@ -551,24 +558,50 @@ internal class TabSwitcher(
     }
 
     private fun groupMenu(anchor: View, group: TabGroup) {
-        val choices = buildList {
-            if (host.citedPages(group.id).isNotEmpty()) {
-                add(Choice(R.string.research_cited_pages) { showCitedPages(group) })
-            }
-            add(Choice(R.string.switcher_rename_group) { editGroupName(group) })
-            add(Choice(R.string.switcher_change_colour) { showGroupColours(group) })
-            add(Choice(R.string.switcher_ungroup) { host.change { tabs.ungroup(group.id) } })
-            add(Choice(R.string.switcher_close_group) { host.closeGroup(group.id) })
-        }
-        presentMenu(anchor, group.name, choices)
+        presentMenu(anchor, group.name, listOf(
+            Choice(R.string.switcher_rename_group) { editGroupName(group) },
+            Choice(R.string.switcher_change_colour) { showGroupColours(group) },
+            Choice(R.string.switcher_ungroup) { host.change { tabs.ungroup(group.id) } },
+            Choice(R.string.switcher_close_group) { host.closeGroup(group.id) },
+        ))
     }
 
     fun showCitedPages(group: TabGroup) {
         val pages = host.citedPages(group.id)
         if (pages.isEmpty()) return
-        showDialog(AlertDialog.Builder(activity).setTitle(group.name)
-            .setItems(pages.toTypedArray()) { _, index -> host.openCitedPage(group.id, pages[index]) }
-            .setNegativeButton(android.R.string.cancel, null).create())
+        dismissMenus()
+        closeCitedPages()
+        header.visibility = GONE
+        scroll.visibility = GONE
+        val title = headerRow().apply {
+            addView(icon(BACK, R.string.research_back_to_tabs, action = ::closeCitedPages), touch())
+            addView(style.text(group.name, 18f).apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
+            }, weighted())
+        }
+        val list = ListView(context).apply {
+            id = R.id.research_cited_pages_list
+            adapter = object : ArrayAdapter<String>(activity, android.R.layout.simple_list_item_1, pages) {
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                    (super.getView(position, convertView, parent) as TextView).apply { setTextColor(style.ink) }
+            }
+            setOnItemClickListener { _, _, index, _ -> host.openCitedPage(group.id, pages[index]) }
+        }
+        val picker = LinearLayout(context).apply {
+            orientation = VERTICAL
+            addView(title, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(list, LayoutParams(MATCH_PARENT, 0, 1f))
+        }
+        citedPagePicker = picker
+        addView(picker, LayoutParams(MATCH_PARENT, 0, 1f))
+    }
+
+    private fun closeCitedPages() {
+        val picker = citedPagePicker ?: return
+        citedPagePicker = null
+        removeView(picker)
+        header.visibility = VISIBLE
+        scroll.visibility = VISIBLE
     }
 
     private fun showGroupColours(group: TabGroup) {
@@ -864,6 +897,11 @@ internal class TabSwitcher(
                 }
                 if (firstUnpinned != null) addView(expand, touch())
             }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            if (citedCount > 0) {
+                addView(style.button(R.string.research_cited_pages) { showCitedPages(group) }.apply {
+                    id = R.id.research_cited_pages_button
+                }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            }
             scroll.cards.add(TabSwitcherGestures.Card(this, "group:${group.id}", firstUnpinned?.id, group.id))
         }
     }

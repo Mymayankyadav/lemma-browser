@@ -6,7 +6,7 @@ import android.graphics.Rect
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
-import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.ListView
 import androidx.room.Room
 import org.lemma.browser.guard.AuditDestination
 import org.lemma.browser.guard.NetworkAudit
@@ -96,7 +96,7 @@ object B38CitedSourcesFixture {
                 "Opening the citation list changed Personal tabs before a source was selected"
             }
 
-            chooseCitation(instrumentation, destinations.last())
+            chooseCitation(activity, instrumentation, destinations, destinations.lastIndex)
             await("the last citation in the real Personal browser") {
                 instrumentation.onUi {
                     tray.selectedPersonalTab()?.address == destinations.last() &&
@@ -109,16 +109,13 @@ object B38CitedSourcesFixture {
             await("the cited group in the B29 switcher") {
                 instrumentation.onUi {
                     val card = views(tray).singleOrNull { it.id == R.id.tab_switcher_group && it.tag == group.id }
-                    if (card == null || !card.isShown || !card.isLaidOut) return@onUi false
-                    card.requestRectangleOnScreen(Rect(0, 0, card.width, card.height), true)
-                    card.getGlobalVisibleRect(Rect()) && card.performClick()
+                    val button = tray.findViewById<View>(R.id.research_cited_pages_button)
+                    if (card == null || button == null || !button.isShown || !button.isLaidOut) return@onUi false
+                    button.requestRectangleOnScreen(Rect(0, 0, button.width, button.height), true)
+                    button.getGlobalVisibleRect(Rect()) && button.performClick()
                 }
             }
-            await("the group's Cited pages action") {
-                val root = instrumentation.uiAutomation.rootInActiveWindow ?: return@await false
-                root.clickText("Cited pages")
-            }
-            chooseCitation(instrumentation, destinations.first())
+            chooseCitation(activity, instrumentation, destinations, 0)
             await("the first citation in the same Personal tab") {
                 instrumentation.onUi {
                     val selected = tray.selectedPersonalTab()
@@ -165,27 +162,24 @@ object B38CitedSourcesFixture {
         return selected
     }
 
-    private fun chooseCitation(instrumentation: Instrumentation, address: String) {
-        await("citation $address in the $CITATION_COUNT-row list") {
-            val root = instrumentation.uiAutomation.rootInActiveWindow ?: return@await false
-            val list = accessibilityNodes(root).firstOrNull { it.collectionInfo?.rowCount == CITATION_COUNT }
-                ?: return@await false
-            if (list.clickText(address)) return@await true
-            list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-            false
+    private fun chooseCitation(activity: MainActivity, instrumentation: Instrumentation, addresses: List<String>, index: Int) {
+        await("the B29 citation list") {
+            instrumentation.onUi {
+                val list = activity.findViewById<ListView>(R.id.research_cited_pages_list) ?: return@onUi false
+                if (!list.isShown || !list.isLaidOut) return@onUi false
+                val rendered = List(list.adapter.count) { list.adapter.getItem(it).toString() }
+                check(rendered == addresses) { "The B29 picker must expose every citation in report order" }
+                list.setSelection(index)
+                true
+            }
         }
-    }
-
-    private fun AccessibilityNodeInfo.clickText(text: String): Boolean =
-        findAccessibilityNodeInfosByText(text).any { node ->
-            node.isVisibleToUser && node.text?.toString() == text &&
-                generateSequence(node) { it.parent }.firstOrNull { it.isClickable }
-                    ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+        await("citation ${addresses[index]} in the B29 list") {
+            instrumentation.onUi {
+                val list = activity.findViewById<ListView>(R.id.research_cited_pages_list) ?: return@onUi false
+                val child = list.getChildAt(index - list.firstVisiblePosition) ?: return@onUi false
+                list.performItemClick(child, index, list.adapter.getItemId(index))
+            }
         }
-
-    private fun accessibilityNodes(node: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequence {
-        yield(node)
-        for (index in 0 until node.childCount) node.getChild(index)?.let { yieldAll(accessibilityNodes(it)) }
     }
 
     private fun views(view: View): Sequence<View> = sequence {

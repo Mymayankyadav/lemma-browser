@@ -68,6 +68,7 @@
     <string name="research_open_sources">Open sources as a tab group</string>
     <string name="research_open_sources_failed">Couldn’t open the source tabs</string>
     <string name="research_cited_pages">Cited pages</string>
+    <string name="research_back_to_tabs">Back to tabs</string>
     <string name="research_cited_tab_capacity">Close a Personal tab to open a cited page</string>
     <plurals name="research_cited_pages_count">
         <item quantity="one">%d cited page</item>
@@ -113,4 +114,6 @@
     <item type="id" name="research_stop_button" />
     <item type="id" name="research_report_button" />
     <item type="id" name="research_open_sources_button" />
+    <item type="id" name="research_cited_pages_button" />
+    <item type="id" name="research_cited_pages_list" />
 </resources>
