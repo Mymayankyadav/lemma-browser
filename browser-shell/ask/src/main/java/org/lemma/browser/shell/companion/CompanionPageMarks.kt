@@ -148,10 +148,19 @@ internal class CompanionPageMarks(
                 state.viewAllowed && !state.approvalWaiting &&
                 state.mode in setOf(ViewSessionMode.WATCH, ViewSessionMode.LIVE)
         }
-        if (!allowed()) return CompletableFuture.completedFuture(ViewStepResult(ViewRefusal.DENIED))
+        fun refused(reason: ViewRefusal) = CompletableFuture.completedFuture(ViewStepResult(reason))
+        if (!allowed()) return refused(ViewRefusal.DENIED)
         return projection.read(tab).thenCompose {
-            if (allowed()) tools.applyViewStep(step)
-            else CompletableFuture.completedFuture(ViewStepResult(ViewRefusal.DENIED))
+            if (!allowed()) return@thenCompose refused(ViewRefusal.DENIED)
+            if (live == null || attachment.mode != ViewSessionMode.LIVE || step.optString("kind") !in LIVE_OVERLAYS)
+                return@thenCompose tools.applyViewStep(step)
+            live.bindForStep(tools).thenCompose { current ->
+                when {
+                    !allowed() -> refused(ViewRefusal.DENIED)
+                    !current -> refused(ViewRefusal.REGION)
+                    else -> tools.applyViewStep(step)
+                }
+            }
         }
     }
 
@@ -168,7 +177,7 @@ internal class CompanionPageMarks(
         val watch = live ?: return CompletableFuture.completedFuture(Unit)
         val sharing = drafts.filter { it.sharesViewTargetsWith(tab) }
         if (sharing.isEmpty()) return CompletableFuture.completedFuture(Unit)
-        return projection.read(tab).thenCompose { watch.prepareSend(sharing, tools) }
+        return projection.read(tab).thenApply { watch.prepareSend(sharing) }
     }
 
     fun shared(attachment: CompanionAttachment, sent: List<SentCapture>) {
@@ -202,6 +211,10 @@ internal class CompanionPageMarks(
         capture.close()
         projection.release()
         captures.clear()
+    }
+
+    private companion object {
+        val LIVE_OVERLAYS = setOf("highlight", "dim", "hide")
     }
 }
 

@@ -18,7 +18,7 @@ class SharedWatchTargetsTest {
         watchItem = WatchItemAnchor("90876:1", "e8"))
 
     @Test fun bindsOnlyAnOwnerSharedIdToOneMatchingBf4Result() {
-        val ids = setOf("pm:title")
+        val ids = mapOf("pm:title" to title.text)
         val bindings = requireNotNull(SharedWatchTargets.bind(page, ids, listOf(card)))
         val elements = bindings.onPage(page).elements
         assertEquals(title.copy(watchItem = card.watchItem), elements["pm:title"])
@@ -28,7 +28,7 @@ class SharedWatchTargetsTest {
     }
 
     @Test fun validatesTheEntireAffectedCardEvenWhenItsTitleIsSafe() {
-        val ids = setOf("pm:title")
+        val ids = mapOf("pm:title" to title.text)
         val bindings = requireNotNull(SharedWatchTargets.bind(page, ids, listOf(card)))
         val fieldOutsideTitle = PageBox(175.0, 100.0, 290.0, 125.0)
         for (current in listOf(page.copy(secureRegions = listOf(fieldOutsideTitle)),
@@ -37,5 +37,20 @@ class SharedWatchTargetsTest {
             assertNull(bindings.onPage(current).elements["pm:title"]?.watchItem)
         }
         assertNull(SharedWatchTargets.bind(page.copy(secureRegions = listOf(fieldOutsideTitle)), ids, listOf(card)))
+    }
+
+    @Test fun signedHeadingRebindsToTheVisibleResultAfterUndocking() {
+        val signed = mapOf("pm:title" to title.text)
+        val narrow = requireNotNull(SharedWatchTargets.bind(page, signed, listOf(card)))
+        val expandedHeading = title.copy(bounds = PageBox(235.0, 20.0, 300.0, 60.0))
+        val wide = page.copy(viewport = PageBox(0.0, 0.0, 920.0, 500.0), layoutId = "wide",
+            elements = mapOf("pm:title" to expandedHeading))
+        val currentCard = card.copy(bounds = PageBox(205.0, 5.0, 680.0, 170.0),
+            watchItem = WatchItemAnchor("90876:2", "e21"))
+        assertNull(narrow.onPage(wide).elements.getValue("pm:title").watchItem)
+        val rebound = requireNotNull(SharedWatchTargets.bind(wide, signed, listOf(currentCard)))
+        assertEquals(currentCard.watchItem, rebound.onPage(wide).elements.getValue("pm:title").watchItem)
+        val replaced = wide.copy(elements = mapOf("pm:title" to expandedHeading.copy(text = "Replacement")))
+        assertNull(SharedWatchTargets.bind(replaced, signed, listOf(currentCard.copy(text = "Replacement"))))
     }
 }

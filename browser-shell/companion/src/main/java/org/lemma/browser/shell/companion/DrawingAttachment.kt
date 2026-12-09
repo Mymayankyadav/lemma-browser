@@ -25,6 +25,7 @@ class DrawingAttachment internal constructor(
             text = elements.map(DrawingElement::text).filter(String::isNotBlank)
                 .joinToString("\n").limitCharacters(SELECTION_LIMIT).takeIf(String::isNotEmpty),
             elementIds = elements.map(DrawingElement::elementId),
+            elementNames = elements.associate { it.elementId to it.text },
             jpeg = image(expanded).encoded,
             drawing = DrawingChoice(this, expanded),
         )

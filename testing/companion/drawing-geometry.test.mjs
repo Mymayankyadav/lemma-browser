@@ -16,6 +16,32 @@ const scripts = [
 ];
 const html = await readFile(new URL('../fixtures/b35-drawing.html', import.meta.url), 'utf8');
 
+test('a frozen capture survives a docked composer only when the full-width page returns to the same layout', async t => {
+  const results = await readFile(new URL('../fixtures/b35-live-results.html', import.meta.url), 'utf8');
+  const browser = await fixtureBrowser(t, { '/': results }, scripts);
+  await browser.load('/');
+  async function geometry(width) {
+    await browser.command('Emulation.setDeviceMetricsOverride', { width, height: 510, deviceScaleFactor: 1, mobile: true });
+    return browser.evaluate(`(async () => {
+      await document.fonts.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return lemmaPageMap.drawingGeometry(() => {});
+    })()`, true);
+  }
+  const frozen = await geometry(920);
+  const docked = await geometry(560);
+  assert.equal(frozen.viewport[2], 920);
+  assert.equal(docked.viewport[2], 560);
+  assert.notEqual(docked.layoutId, frozen.layoutId);
+  const restored = await geometry(920);
+  assert.equal(restored.layoutId, frozen.layoutId);
+  assert.deepEqual(restored.entries, frozen.entries);
+  await geometry(560);
+  await browser.evaluate("document.querySelector('h2').style.marginLeft = '38px'");
+  const moved = await geometry(920);
+  assert.notEqual(moved.layoutId, frozen.layoutId);
+});
+
 test('Live can affect a public thumbnail card while its screenshot and the adjacent credential stay protected', async t => {
   const results = await readFile(new URL('../fixtures/b35-live-results.html', import.meta.url), 'utf8');
   const browser = await fixtureBrowser(t, { '/': results }, scripts);

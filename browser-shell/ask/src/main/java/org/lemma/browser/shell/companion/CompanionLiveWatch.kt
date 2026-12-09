@@ -4,7 +4,6 @@ package org.lemma.browser.shell.companion
 import android.view.View
 import android.view.Window
 import org.lemma.browser.agent.watch.SharedWatchTargets
-import org.lemma.browser.agent.watch.ViewPageElement
 import org.lemma.browser.agent.watch.ViewPageGeometry
 import org.lemma.browser.agent.watch.ViewPageState
 import org.lemma.browser.agent.watch.ViewSessionMode
@@ -31,8 +30,11 @@ internal class CompanionLiveWatch(
     var session: WatchSession? = null
         private set
 
-    private class Pending(val drafts: List<CaptureDraft>, val page: ViewPageGeometry, val cards: Collection<ViewPageElement>)
+    private class Pending(val drafts: List<CaptureDraft>, val document: String)
+    private class SentElements(val document: String, val names: Map<String, String>)
     private var pending: Pending? = null
+    private var sentElements: SentElements? = null
+    private var bindingVersion = 0L
     private var shared: SharedWatchTargets? = null
     private var previousPage: ViewPageGeometry? = null
     private var projectedPage: ViewPageGeometry? = null
@@ -61,41 +63,52 @@ internal class CompanionLiveWatch(
         }, { })
     }
 
-    /** Read locally after Send. Retrying the owner message reuses B34's original signed payload. */
-    fun prepareSend(
-        drafts: List<CaptureDraft>,
-        tools: B35PageTools,
-    ): CompletableFuture<Unit> {
-        val state = current()
-        val page = state.page
-        if (page == null || state.approvalWaiting || liveId(state) == null) {
-            return CompletableFuture.completedFuture(Unit)
-        }
-        sync()
-        // Opening the underlying Watch actor must never hold up a Companion Send.
-        val watch = session ?: return CompletableFuture.completedFuture(Unit)
-        if (!watch.hasDocument || !watch.resumeFromOwner()) return CompletableFuture.completedFuture(Unit)
-        // Reading BF4 replaces its previous snapshot. Revoke it before accepting another step.
-        shared = null
+    /** Only an owner Send can resume BF4 and authorize a new collection of element IDs. */
+    fun prepareSend(drafts: List<CaptureDraft>) {
         pending = null
-        previousPage = null
-        return tools.readLiveWatchTargets().handle { targets, failure ->
-            if (session === watch && state.attachmentId == liveId(current()) && failure == null && targets != null) {
-                pending = Pending(drafts, page, targets.values)
-            }
-            Unit
-        }
+        val state = current()
+        val page = state.page ?: return
+        if (state.approvalWaiting || liveId(state) == null) return
+        sync()
+        val watch = session ?: return
+        if (watch.hasDocument && watch.resumeFromOwner()) pending = Pending(drafts, page.documentId)
     }
 
     fun shared(sent: List<SentCapture>) {
         val selected = pending ?: return
         val committed = sent.filter { it.draft in selected.drafts }
         if (committed.map { it.draft } == selected.drafts) {
-            val ids = committed.flatMapTo(mutableSetOf()) { it.elementIds }
-            shared = SharedWatchTargets.bind(selected.page, ids, selected.cards)
+            val names = buildMap {
+                for (capture in committed) for (id in capture.elementIds) {
+                    capture.draft.elementNames[id]?.takeIf(String::isNotBlank)?.let { put(id, it) }
+                }
+            }
+            sentElements = SentElements(selected.document, names)
+            bindingVersion++
+            shared = null
             previousPage = null
         }
         pending = null
+    }
+
+    /** Bind against the visible page. A coherent empty binding lets the executor return its normal refusal. */
+    fun bindForStep(tools: B35PageTools): CompletableFuture<Boolean> {
+        val version = ++bindingVersion
+        shared = null
+        previousPage = null
+        val sent = sentElements ?: return CompletableFuture.completedFuture(true)
+        val state = current()
+        val page = state.page ?: return CompletableFuture.completedFuture(true)
+        val active = liveId(state) ?: return CompletableFuture.completedFuture(true)
+        if (state.sheetOpen || state.approvalWaiting || page.documentId != sent.document) return CompletableFuture.completedFuture(true)
+        if (sent.names.isEmpty()) return CompletableFuture.completedFuture(true)
+        return tools.readLiveWatchTargets().handle { cards, failure ->
+            if (failure != null || cards == null || version != bindingVersion || sentElements !== sent ||
+                active != liveId(current())) return@handle false
+            shared = SharedWatchTargets.bind(page, sent.names, cards.values)
+            previousPage = null
+            true
+        }
     }
 
     fun includeTargets(page: ViewPageGeometry, attachment: String?): ViewPageGeometry {
@@ -113,6 +126,8 @@ internal class CompanionLiveWatch(
         attachmentId = null
         session?.close()
         session = null
+        sentElements = null
+        bindingVersion++
         shared = null
         pending = null
         previousPage = null

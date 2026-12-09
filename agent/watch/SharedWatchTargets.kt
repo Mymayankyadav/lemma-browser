@@ -25,7 +25,7 @@ class SharedWatchTargets private constructor(
     companion object {
         fun bind(
             page: ViewPageGeometry,
-            sharedIds: Set<String>,
+            sharedNames: Map<String, String>,
             results: Collection<ViewPageElement>,
         ): SharedWatchTargets? {
             val layout = page.layoutId ?: return null
@@ -35,8 +35,8 @@ class SharedWatchTargets private constructor(
                 it.watchItem != null && it.text.isNotBlank() && page.viewport.contains(it.bounds) &&
                     !page.overlapsSecure(it.bounds) && page.protectedRegions.none(it.bounds::intersects)
             }.groupBy { it.text }
-            val matches = sharedIds.mapNotNull { id ->
-                val element = page.elements[id]?.takeUnless { it.secure } ?: return@mapNotNull null
+            val matches = sharedNames.mapNotNull { (id, name) ->
+                val element = page.elements[id]?.takeIf { !it.secure && it.text == name } ?: return@mapNotNull null
                 val card = candidates[element.text]?.singleOrNull { it.bounds.contains(element.bounds) }
                     ?: return@mapNotNull null
                 id to Match(element, card)

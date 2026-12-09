@@ -3,7 +3,8 @@
 // frame transforms and pixel classification therefore belong to the same document as B34 Send.
 let drawingObservation;
 let drawingLayout = 0;
-let drawingShape;
+const drawingShapes = new Map();
+let lastDrawingViewport;
 
 function observeDrawingDocument(invalidated) {
   if (drawingObservation) {
@@ -86,8 +87,12 @@ async function drawingGeometry(invalidated) {
   const offset = (box, x, y) => [box[0] + x, box[1] + y, box[2] + x, box[3] + y];
   const entries = [];
   const shape = new Map();
+  // The docked Companion temporarily narrows Gecko between Draw and Hide. Reuse an
+  // earlier layout only after comparing the actual element geometry at that viewport.
+  const viewportSize = [width, height].join(',');
+  const drawingShape = drawingShapes.get(viewportSize);
   const size = [document.documentElement.scrollWidth, document.documentElement.scrollHeight, width, height].join(',');
-  const scrolled = drawingShape && (drawingShape.x !== pageLeft || drawingShape.y !== pageTop);
+  const scrolled = lastDrawingViewport === viewportSize && drawingShape && (drawingShape.x !== pageLeft || drawingShape.y !== pageTop);
   let moved = !drawingShape || drawingShape.size !== size;
   const snapshot = snapshots.get(data.id);
   for (const entry of data.elements) {
@@ -104,7 +109,7 @@ async function drawingGeometry(invalidated) {
     // clippedBounds is relative to the layout viewport. BF2's visible rectangles and
     // its masks are relative to the visual viewport, including after pinch or pan.
     const bounds = offset(rect, pageLeft - left, pageTop - top);
-    const signature = bounds.join(',');
+    const signature = bounds.join(',') + '\n' + (secure ? '' : entry.name);
     shape.set(id, signature);
     const previous = drawingShape?.boxes.get(id);
     if (!moved && signature !== previous) {
@@ -125,8 +130,11 @@ async function drawingGeometry(invalidated) {
       name: secure ? '' : entry.name, secure });
   }
   if (!stable() || !validateRead(data.id)) return null;
-  if (moved || !scrolled && drawingShape.boxes.size !== shape.size) drawingLayout++;
-  drawingShape = { boxes: shape, size, x: pageLeft, y: pageTop };
-  return { documentId, layoutId: String(drawingLayout), viewport, entries,
+  const layoutId = moved || !scrolled && drawingShape.boxes.size !== shape.size ? String(++drawingLayout) : drawingShape.id;
+  drawingShapes.delete(viewportSize);
+  drawingShapes.set(viewportSize, { id: layoutId, boxes: shape, size, x: pageLeft, y: pageTop });
+  if (drawingShapes.size > 4) drawingShapes.delete(drawingShapes.keys().next().value);
+  lastDrawingViewport = viewportSize;
+  return { documentId, layoutId, viewport, entries,
     secureRegions: plan.rectangles.map(box => offset(box, pageLeft, pageTop)) };
 }

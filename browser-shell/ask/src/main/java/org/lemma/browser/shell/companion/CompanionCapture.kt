@@ -26,6 +26,7 @@ internal data class CaptureDraft @JvmOverloads constructor(
     val video: CaptureVideo? = null,
     val selectionCut: Boolean = false,
     val drawing: DrawingChoice? = null,
+    val elementNames: Map<String, String> = emptyMap(),
 ) {
     fun sharesViewTargetsWith(tab: CompanionTab) =
         page == tab && elementIds.isNotEmpty() && (kind == CaptureKind.PAGE || drawing != null)

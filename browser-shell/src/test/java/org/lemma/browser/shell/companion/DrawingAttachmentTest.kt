@@ -26,6 +26,7 @@ class DrawingAttachmentTest {
         assertEquals(source.title, draft.safeTitle)
         assertEquals("Second row", draft.text)
         assertEquals(listOf("pm:row"), draft.elementIds)
+        assertEquals(mapOf("pm:row" to "Second row"), draft.elementNames)
         assertSame(crop.encoded, draft.jpeg)
         assertTrue(draft.sharesViewTargetsWith(page))
         assertFalse(draft.sharesViewTargetsWith(page.copy(id = "another-tab")))

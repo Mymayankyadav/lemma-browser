@@ -168,6 +168,7 @@ internal class CompanionGecko(
                 val entries = reply.getJSONArray("entries")
                 val bounded = JSONArray()
                 val ids = mutableListOf<String>()
+                val names = mutableMapOf<String, String>()
                 var budget = SELECTION_LIMIT - 52
                 for (index in 0 until entries.length()) {
                     val item = entries.getJSONObject(index)
@@ -175,7 +176,10 @@ internal class CompanionGecko(
                     val size = serial.codePointCount(0, serial.length) + 1
                     if (size > budget) break
                     bounded.put(item)
-                    (item.opt("id") as? String)?.let(ids::add)
+                    (item.opt("id") as? String)?.let { id ->
+                        ids.add(id)
+                        names[id] = item.optString("name")
+                    }
                     budget -= size
                 }
                 val text = if (request.visibleOnly) {
@@ -183,7 +187,7 @@ internal class CompanionGecko(
                         .filter(String::isNotBlank).joinToString("\n")
                 } else JSONObject().put("untrusted", true).put("elements", bounded)
                     .put("truncated", reply.optBoolean("truncated") || bounded.length() < entries.length()).toString()
-                val draft = draft(tab, CaptureKind.PAGE, reply, text).copy(elementIds = ids)
+                val draft = draft(tab, CaptureKind.PAGE, reply, text).copy(elementIds = ids, elementNames = names)
                 if (request.screenshot) pixels(tab, view, JSONObject(), capturePixels).thenApply { draft.copy(jpeg = it) }
                 else CompletableFuture.completedFuture(draft)
             }

@@ -2,6 +2,8 @@
 package org.lemma.browser.sample
 
 import android.app.Instrumentation
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
@@ -28,6 +30,13 @@ import java.util.concurrent.TimeUnit
 /** A Drawing-only Send and then a Whole page Send. Each Live step targets the IDs in its own upload. */
 internal object B35LiveRouteFixture {
     fun run(activity: MainActivity, test: Instrumentation, tls: Bf4PasskeyTlsFixture, drawLoop: (View) -> Unit) {
+        val orientation = activity.requestedOrientation
+        test.runOnMainSync { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        try { runDocked(activity, test, tls, drawLoop) }
+        finally { test.runOnMainSync { activity.requestedOrientation = orientation } }
+    }
+
+    private fun runDocked(activity: MainActivity, test: Instrumentation, tls: Bf4PasskeyTlsFixture, drawLoop: (View) -> Unit) {
         fun <T> onUi(work: () -> T): T {
             val result = CompletableFuture<T>()
             test.runOnMainSync { runCatching(work).fold(result::complete, result::completeExceptionally) }
@@ -47,6 +56,10 @@ internal object B35LiveRouteFixture {
             row?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true ||
                 row?.parent?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
         }
+        fun gecko() = activity.tray.descendants().filterIsInstance<GeckoView>().single { it.isShown }
+        await("landscape browser") { onUi {
+            activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        } }
         val installed = CompletableFuture<WebExtension>()
         onUi {
             activity.companion.hide()
@@ -68,10 +81,10 @@ internal object B35LiveRouteFixture {
         } }
         val attached = onUi { relay.confirm(mode = ViewSessionMode.LIVE) }
         await("BF4 bound in the selected Companion document") { onUi {
-            val view = activity.tray.descendants().filterIsInstance<GeckoView>().single { it.isShown }
-            val delegate = view.session?.webExtensionController?.getMessageDelegate(extension, "lemma.watch_view")
+            val delegate = gecko().session?.webExtensionController?.getMessageDelegate(extension, "lemma.watch_view")
             delegate is WatchSession && delegate.hasDocument
         } }
+        val fullWidth = onUi { gecko().width }
         fun send(question: String): JSONObject {
             val previous = onUi { relay.messages.size }
             onUi {
@@ -85,7 +98,7 @@ internal object B35LiveRouteFixture {
             onUi { check(activity.companion.descendants().single { it.contentDescription == "More Companion options" }.performClick()) }
             choose("Hide Companion")
             await("the focused page with the sheet dismissed") { onUi {
-                activity.hasWindowFocus() && !activity.findViewById<View>(R.id.companion_compose).isShown
+                activity.hasWindowFocus() && gecko().width == fullWidth && !activity.findViewById<View>(R.id.companion_compose).isShown
             } }
             return onUi {
                 val captures = relay.messages.values.last().getJSONObject("payload").getJSONArray("capture_ids")
@@ -93,26 +106,37 @@ internal object B35LiveRouteFixture {
                 relay.uploads.getValue(captures.getString(0))
             }
         }
-        fun hideResult(id: String) = onUi {
+        fun step(command: JSONObject) = onUi {
             val tab = checkNotNull(activity.tray.selectedPersonalTab()).id
-            relay.viewStep(JSONObject().put("kind", "hide")
-                .put("element_ids", JSONArray().put(id)), attached, tab)
+            relay.viewStep(command, attached, tab)
         }.get(10, TimeUnit.SECONDS)
+        fun hideResult(id: String) = step(JSONObject().put("kind", "hide").put("element_ids", JSONArray().put(id)))
 
-        onUi {
-            activity.companion.open()
-            check(activity.findViewById<Button>(R.id.b35_composer_pen).performClick())
-        }
+        onUi { activity.companion.open() }
+        await("the docked composer narrows Gecko") { onUi { gecko().width < fullWidth } }
+        onUi { check(activity.findViewById<Button>(R.id.b35_composer_pen).performClick()) }
         await("a circle around the result headings") { onUi {
             val overlay = activity.findViewById<View>(R.id.b35_drawing_overlay) ?: return@onUi false
             val ask = overlay.descendants().filterIsInstance<Button>().single { it.text == "Ask" }
+            if (gecko().width != fullWidth) return@onUi false
             if (!ask.isEnabled) drawLoop(overlay)
             ask.isEnabled && ask.performClick()
         } }
-        await("the Drawing chip") { onUi { activity.findViewById<View>(R.id.b35_drawing_chip)?.isShown == true } }
+        await("the Drawing chip back in the docked panel") { onUi {
+            activity.findViewById<View>(R.id.b35_drawing_chip)?.isShown == true && gecko().width < fullWidth
+        } }
         val drawn = onUi { activity.findViewById<DrawingChip>(R.id.b35_drawing_chip).attachment.elements }
         val drawing = send("Hide the circled lamp")
         check(drawing.getString("kind") == "area" && drawing.has("strokes"))
+        val image = drawing.getJSONObject("image")
+        val rect = JSONObject().put("x", image.getInt("width") * 94 / 100).put("y", image.getInt("height") / 2)
+            .put("w", 5).put("h", 5)
+        val target = JSONObject().put("capture_id", drawing.getString("capture_id")).put("rect", rect)
+        val box = JSONObject().put("type", "box").put("target", target)
+        check(step(JSONObject().put("kind", "annotate").put("marks", JSONArray().put(box))) == "applied") {
+            "Docking and hiding the composer lost the frozen capture anchor"
+        }
+        await("the capture mark on the restored landscape page") { onUi { activity.findViewById<View>(R.id.b35_marks_clear).isShown } }
         val ids = drawing.getJSONArray("element_ids")
         val shared = (0 until ids.length()).map(ids::getString).toSet()
         fun drawnId(name: String) = drawn.first { it.text == name && it.elementId in shared }.elementId
