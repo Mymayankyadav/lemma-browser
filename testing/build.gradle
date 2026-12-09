@@ -33,7 +33,7 @@ sourceSets {
     }
     agentTest {
         kotlin.srcDirs(rootProject.file('agent'), rootProject.file('guard-extension/guard/src/policy/kotlin'),
-            rootProject.file('secure-fill/src/main/kotlin'),
+            rootProject.file('secure-fill/src/main/kotlin'), rootProject.file('lookups/src/main/kotlin'),
             'src/test/classify/kotlin', 'src/test/collect/kotlin', 'src/test/watch/kotlin')
         kotlin.include 'DriveStep.kt', 'DriveRulePolicy.kt', 'RequestApprovalLease.kt', 'OwnedWriteFence.kt', 'StepRunner.kt',
             'SecureFill.kt', 'SecureFillRun.kt', 'approval/**',
@@ -42,7 +42,8 @@ sourceSets {
             'collect/CollectionDraft.kt', 'collect/Collector.kt', 'watch/WatchAccess.kt', 'watch/WatchDispatch.kt',
             'org/lemma/browser/agent/classify/**', 'org/lemma/browser/agent/collect/**',
             'org/lemma/browser/agent/watch/**',
-            'org/lemma/browser/guard/DrivePolicy.kt', 'org/lemma/browser/guard/WorkerFetchPreference.kt'
+            'org/lemma/browser/guard/DrivePolicy.kt', 'org/lemma/browser/guard/WorkerFetchPreference.kt',
+            'org/lemma/browser/lookups/ProvenancePageReview.kt'
     }
     paymentTest {
         kotlin.srcDirs(rootProject.file('agent'), 'src/test/payment/kotlin')

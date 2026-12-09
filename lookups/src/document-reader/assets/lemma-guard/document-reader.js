@@ -104,7 +104,10 @@
       const anchor = row.matches('a[href]') ? row : Array.from(row.querySelectorAll('a[href]'))
         .slice(0, 12).find(node => matchLink(node, engine));
       let page = matchLink(anchor, engine);
-      let matchedImage = provenanceUrl(row.querySelector('img')?.getAttribute('src'))?.href;
+      const asset = row.querySelector('a.image-link, a.match-image, a[rel~=enclosure]');
+      const preview = row.querySelector('img');
+      let matchedImage = provenanceUrl(asset?.getAttribute('href') || preview?.getAttribute('data-src') ||
+        preview?.getAttribute('src'))?.href;
       if (engine === 'BING') {
         const metadata = (anchor || row).getAttribute('m');
         if (metadata && metadata.length <= 8192) {
@@ -118,34 +121,62 @@
       if (!page || seen.has(page)) continue;
       seen.add(page);
       const date = row.querySelector('time[datetime], .crawl-date, [class*=crawl-date]');
+      const section = row.closest('section, [role=region]');
+      const heading = section?.querySelector('h2, h3');
+      const exactLensMatch = engine === 'GOOGLE_LENS' && matchedImage &&
+        heading && visible(heading, false) && /^exact (?:image )?matches$/i.test(text(heading, 40));
       matches.push({
         page, matchedImage,
         title: anchor ? text(anchor, 240) : text(row, 240),
         date: date?.getAttribute('datetime')?.slice(0, 40) || (date ? text(date, 60) : ''),
-        sameImage: engine === 'TINEYE' || Boolean(image && image === matchedImage),
+        sameImage: engine === 'TINEYE' || Boolean(image && image === matchedImage || exactLensMatch),
       });
     }
     return { provenance: { matches } };
   }
 
-  function provenancePublisher(image) {
+  function provenanceReview() {
+    const root = document.querySelector('main, article, [role=main]') || document.body;
+    if (!root) return [];
+    const elements = [];
+    const nodes = root.querySelectorAll('h1, h2, h3, button, input, iframe, [role=button]');
+    for (let index = 0; index < Math.min(nodes.length, 72); index += 1) {
+      const node = nodes[index];
+      const tag = node.localName;
+      if (!visible(node.parentElement, true) || node.matches('[hidden], [aria-hidden=true]')) continue;
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0) continue;
+      const role = /^h[1-3]$/.test(tag) ? 'heading' : tag === 'iframe' ? 'frame' :
+        tag === 'input' && node.type !== 'submit' ? 'textbox' : 'button';
+      const label = node.getAttribute('aria-label') || (tag === 'iframe' ? node.title :
+        tag === 'input' ? '' : text(node, 120, true));
+      elements.push({ role, name: label.slice(0, 120), type: (node.getAttribute('type') || '').slice(0, 32),
+        autocomplete: (node.getAttribute('autocomplete') || '').slice(0, 80) });
+    }
+    return elements;
+  }
+
+  function provenancePublisher(images) {
     const meta = selector => document.querySelector(selector)?.getAttribute('content')?.slice(0, 2048);
     const ogImage = provenanceUrl(meta('meta[property="og:image"]'))?.href;
     const candidates = document.querySelectorAll('main img, article img, figure img, img[itemprop=image]');
     let selected;
-    if (image) {
+    let shownImage;
+    if (images.length) {
       for (let index = 0; index < Math.min(candidates.length, 300); index += 1) {
         const node = candidates[index];
-        if (visible(node, true) && ['src', 'data-src'].some(name =>
-          provenanceUrl(node.getAttribute(name))?.href === image)) { selected = node; break; }
+        const shown = ['src', 'data-src'].map(name => provenanceUrl(node.getAttribute(name))?.href)
+          .find(value => images.includes(value));
+        if (shown && visible(node, true)) { selected = node; shownImage = shown; break; }
       }
     }
+    if (!shownImage && images.includes(ogImage)) shownImage = ogImage;
     const figure = selected?.closest('figure');
     const caption = figure?.querySelector('figcaption, [itemprop=caption]');
     const captions = [
       caption && visible(caption, true) ? text(caption, 480, true) : null,
       selected?.getAttribute('alt')?.slice(0, 480),
-      ogImage === image ? meta('meta[property="og:description"]')?.slice(0, 480) : null,
+      ogImage && images.includes(ogImage) ? meta('meta[property="og:description"]')?.slice(0, 480) : null,
     ].filter(Boolean);
     const creatorTag = figure?.querySelector('[itemprop=creator], [itemprop=creditText], [itemprop=copyrightNotice]');
     const licenseTag = figure?.querySelector('a[rel~=license], [itemprop=license]') ||
@@ -156,19 +187,21 @@
       provenanceUrl(licenseTag?.getAttribute('href'))?.href?.slice(0, 160);
     const original = provenanceUrl(meta('meta[name="original-source"], meta[name="syndication-source"]') ||
       document.querySelector('link[rel~=original-source], a[rel~=original-source]')?.getAttribute('href'))?.href;
+    const claimsOriginal = original === location.href ||
+      /^(?:original (?:photograph|photo|image) by\b|originally published here\b|own work\b)/i.test(credit || '');
     return { provenance: {
       title: document.title.slice(0, 480),
       captions,
       published: meta('meta[property="article:published_time"], meta[itemprop=datePublished]')?.slice(0, 40) ||
         document.querySelector('article time[datetime]')?.getAttribute('datetime')?.slice(0, 40),
-      creator: credit, license, original,
-      showsImage: Boolean(selected || image && ogImage === image),
+      creator: credit, license, original, claimsOriginal, shownImage,
+      review: provenanceReview(),
     } };
   }
 
   function extract(config) {
     if (config.imageProvenance === 'matches') return provenanceMatches(config.engine, config.image);
-    if (config.imageProvenance === 'publisher') return provenancePublisher(config.image);
+    if (config.imageProvenance === 'publisher') return provenancePublisher(Array.isArray(config.images) ? config.images : []);
     if (config.publicReadability) {
       const landmark = document.querySelector('main, article, [role=main]');
       const preferred = landmark && visible(landmark, true) ? text(landmark, 4000, true) : '';

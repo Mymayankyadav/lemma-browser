@@ -122,7 +122,6 @@ class BrowserProvenance(
             ProvenanceStart.Unavailable -> unavailable()
             is ProvenanceStart.Searching -> searching(start.result, generation, tab)
             is ProvenanceStart.AwaitingUpload -> show(AlertDialog.Builder(activity)
-                .setTitle(R.string.provenance_upload_title)
                 .setMessage(R.string.provenance_upload_message)
                 .setPositiveButton(R.string.provenance_upload) { _, _ ->
                     if (current(generation, tab)) lookup.approveUpload(start)?.let { searching(it, generation, tab) }
@@ -160,7 +159,10 @@ class BrowserProvenance(
 
     private fun show(builder: AlertDialog.Builder) {
         dialog?.dismiss()
-        dialog = builder.setOnCancelListener { stop() }.show()
+        dialog = builder.setOnCancelListener { stop() }.show().also {
+            it.getButton(AlertDialog.BUTTON_POSITIVE)?.isAllCaps = false
+            it.getButton(AlertDialog.BUTTON_NEGATIVE)?.isAllCaps = false
+        }
     }
 
     fun stop() {

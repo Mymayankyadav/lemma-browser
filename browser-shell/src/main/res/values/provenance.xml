@@ -8,7 +8,6 @@
     <string name="provenance_reading">Reading image context…</string>
     <string name="provenance_searching">Looking for image sources…</string>
     <string name="provenance_unavailable">Image provenance is unavailable here.</string>
-    <string name="provenance_upload_title">Search with Google Lens?</string>
     <string name="provenance_upload_message">Search with Google Lens? This uploads the image to Google.</string>
     <string name="provenance_upload">Search with Google Lens</string>
     <string name="provenance_skip_upload">Skip upload</string>

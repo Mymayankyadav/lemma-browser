@@ -25,6 +25,7 @@ data class ImageMatch(
     val kind: ImageMatchKind,
     val title: String? = null,
     val firstSeen: LocalDate? = null,
+    val matchedImage: URI? = null,
 )
 
 data class PublisherEvidence(
@@ -37,6 +38,7 @@ data class PublisherEvidence(
     val original: URI? = null,
     val creditsOriginal: Boolean = false,
     val showsSelectedImage: Boolean = false,
+    val citedImage: URI? = null,
 )
 
 data class ProvenanceQuote(val text: String, val source: URI)

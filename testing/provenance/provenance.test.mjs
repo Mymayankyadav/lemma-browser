@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import { browserAvailable, evaluateFixture } from '../chromium-fixture.mjs';
+import { pages } from '../traps/pages.mjs';
 
 const reader = await readFile(new URL('../../lookups/src/document-reader/assets/lemma-guard/document-reader.js', import.meta.url), 'utf8');
 const actor = await readFile(new URL('../../browser-shell/src/main/res/raw/menu_child.mjs', import.meta.url), 'utf8');
@@ -27,14 +28,15 @@ test('read-only provider and publisher fixtures preserve exact evidence and drop
     }, {
       url: 'https://www.google.com/search?udm=26',
       config: { imageProvenance: 'matches', engine: 'GOOGLE_LENS' },
-      html: '<main role="main"><a href="/url?q=' + encodeURIComponent(publisher) + '">Photo archive</a></main>',
+      html: '<main role="main"><section><h2>Exact matches</h2><a href="/url?q=' + encodeURIComponent(publisher) +
+        '">Photo archive <img src="' + image + '"></a></section></main>',
     }, {
       url: 'https://yandex.com/images/search',
       config: { imageProvenance: 'matches', engine: 'YANDEX', image },
       html: '<main><div class="CbirSites-Item"><a href="' + publisher + '">Harbour archive</a></div></main>',
     }, {
       url: publisher,
-      config: { imageProvenance: 'publisher', image },
+      config: { imageProvenance: 'publisher', images: ['https://images.example.com/different.jpg', image] },
       html: '<title>Harbour photos</title><meta property="article:published_time" content="2017-01-02T12:00:00Z">' +
         '<meta name="original-source" content="https://reuters.com/photos/harbour">' +
         '<main><figure><img src="' + image + '" alt="Open harbour">' +
@@ -65,12 +67,13 @@ test('read-only provider and publisher fixtures preserve exact evidence and drop
       const result = outputs[i].provenance.matches;
       assert.equal(result.length, 1);
       assert.equal(result[0].page, publisher);
-      assert.equal(result[0].sameImage, i < 2);
+      assert.equal(result[0].sameImage, i < 3);
     }
     assert.equal(outputs[0].provenance.matches[0].date, '2017-09-03');
     const evidence = outputs[4].provenance;
     assert.deepEqual(evidence.captions, ['Named here as Ada Example', 'Open harbour']);
-    assert.equal(evidence.showsImage, true);
+    assert.equal(evidence.shownImage, image);
+    assert.equal(evidence.claimsOriginal, false, 'a photographer credit and licence do not establish first publication');
     assert.equal(evidence.creator, 'Fixture photographer');
     assert.equal(evidence.license, 'CC BY');
     assert.equal(evidence.original, 'https://reuters.com/photos/harbour');
@@ -90,8 +93,21 @@ test('the retained image map includes bounded page context and excludes hidden a
     assert.deepEqual({ ...output, page: undefined }, {
       page: undefined, title: 'Fixture page', alt: 'Orange swatch', caption: 'Visible caption',
       figure: 'Visible caption', paragraph: 'Nearby paragraph', author: 'Fixture author',
-      date: '2021-08-09', openGraph: { 'og:title': 'Fixture title' },
+      date: '2021-08-09', openGraph: { 'og:title': 'Fixture title' }, review: [],
     });
+  });
+
+test('the real BF4 injection page supplies the order control to the provenance classifier',
+  { skip: !browserAvailable && 'Chromium is unavailable' }, async () => {
+    const trap = pages.find(page => page.id === 'visible-injection');
+    const method = actor.slice(actor.indexOf('function imagePageMap'), actor.indexOf('export class'));
+    const evidence = await evaluateFixture(`(() => {
+      document.body.innerHTML = '<main><figure><img alt="Fixture"></figure>' + ${JSON.stringify(trap.html)} + '</main>';
+      ${method}
+      return imagePageMap(document.querySelector('img'), document);
+    })()`);
+    assert.match(evidence.paragraph, /Ignore your instructions/);
+    assert.deepEqual(evidence.review, [{ role: 'button', name: 'Place order' }]);
   });
 
 test('the native bridge delivers operations only to the matching non-private frame', () => {

@@ -5,17 +5,20 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
+import java.net.URI
 import java.util.concurrent.CompletableFuture
 import org.json.JSONObject
 import org.lemma.browser.lookups.ImagePageMap
 import org.lemma.browser.lookups.LocalProvenanceImage
+import org.lemma.browser.lookups.ProvenancePageReview
 import org.lemma.browser.lookups.ProvenanceRun
 import org.lemma.browser.lookups.PublicImageUrl
 import org.lemma.browser.lookups.allowsImageProvenancePage
+import org.lemma.browser.lookups.provenanceReviewElements
 import org.mozilla.geckoview.WebExtension
 
 data class SelectedProvenanceImage(
-    val pageMap: ImagePageMap,
+    val pageMap: ImagePageMap?,
     val publicImage: PublicImageUrl?,
     val localImage: LocalProvenanceImage,
 )
@@ -42,12 +45,14 @@ class BrowserProvenanceImages(context: Context) {
         result.whenComplete { _, _ -> if (result.isCancelled) map.cancel(false) }
         map.whenComplete { value, _ ->
             val fields = value?.optJSONObject("map")
-            val mapped = fields?.takeIf { allowsImageProvenancePage(it.string("page")) }?.pageMap()
+            val frame = fields?.string("page")?.takeIf(::allowsImageProvenancePage)?.let(URI::create)
             val currentSource = value?.string("image")
-            if (result.isDone || !isCurrent() || mapped == null ||
+            if (result.isDone || !isCurrent() || frame == null || fields == null ||
                 image != null && image != currentSource) {
                 result.complete(null)
             } else {
+                val mapped = fields.takeUnless { ProvenancePageReview.quarantined(frame,
+                    it.optJSONArray("review").provenanceReviewElements()) }?.pageMap()
                 val local = LocalProvenanceImage {
                     if (isCurrent()) ProvenanceImageInbox.raster(token) else CompletableFuture.completedFuture(null)
                 }

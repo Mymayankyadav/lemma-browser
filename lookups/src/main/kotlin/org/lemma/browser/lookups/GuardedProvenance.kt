@@ -8,8 +8,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
+import org.json.JSONArray
 import org.json.JSONObject
-import org.lemma.browser.agent.classify.DriveClassifier
 import org.lemma.browser.guard.AuditDestination
 import org.lemma.browser.guard.GuardedDocuments
 
@@ -30,7 +30,6 @@ private class ProvenanceDocumentReader(
     private val documents: GuardedDocuments,
     private val network: ProvenanceNetwork,
 ) : ProvenanceDocuments {
-    private val classifier = DriveClassifier()
 
     override fun search(engine: ImageSearchEngine, address: URI): CompletableFuture<List<ImageMatch>> {
         if (!engine.owns(address)) return unavailable()
@@ -44,34 +43,40 @@ private class ProvenanceDocumentReader(
                 val page = ProvenanceAddresses.publisher(match.string("page")) ?: return@mapNotNull null
                 val same = match.optBoolean("sameImage")
                 ImageMatch(page, if (same) ImageMatchKind.SAME_IMAGE else ImageMatchKind.RELATED,
-                    match.string("title"), match.string("date").date())
+                    match.string("title"), match.string("date").date(),
+                    ProvenanceAddresses.image(match.string("matchedImage")))
             }
         }
     }
 
     override fun readPublisher(
         address: URI,
-        selectedImage: PublicImageUrl?,
-        exactMatch: Boolean,
+        imageCandidates: Set<URI>,
     ): CompletableFuture<PublisherEvidence?> {
-        if (ProvenanceAddresses.publisher(address.toASCIIString()) != address || classifier.review(address, emptyList()) != null) {
+        if (ProvenanceAddresses.publisher(address.toASCIIString()) != address ||
+            ProvenancePageReview.quarantined(address, emptyList())) {
             return CompletableFuture.completedFuture(null)
         }
         return network.publicHost(address.host).bind { public ->
             if (!public) return@bind CompletableFuture.completedFuture(null)
             val config = JSONObject().put("imageProvenance", "publisher")
-                .put("image", selectedImage?.uri?.toString()).put("timeoutMs", 6_000)
+                .put("images", JSONArray(imageCandidates.map(URI::toASCIIString))).put("timeoutMs", 6_000)
             read(address, config).map { evidence ->
+                if (ProvenancePageReview.quarantined(address, evidence.optJSONArray("review").provenanceReviewElements())) {
+                    return@map null
+                }
                 val quotes = evidence.getJSONArray("captions")
                 val original = ProvenanceAddresses.publisher(evidence.string("original"))?.takeUnless { it == address }
                 val creator = evidence.string("creator")
                 val licence = evidence.string("license")
-                val showsImage = evidence.optBoolean("showsImage")
+                val shown = ProvenanceAddresses.image(evidence.string("shownImage"))?.takeIf { it in imageCandidates }
+                val showsImage = shown != null
                 PublisherEvidence(address, evidence.string("title"),
                     (0 until minOf(quotes.length(), 4)).mapNotNull { quotes.opt(it) as? String },
                     evidence.string("published").date(), creator, licence, original,
-                    creditsOriginal = showsImage && original == null && creator != null && licence != null,
-                    showsSelectedImage = showsImage)
+                    creditsOriginal = showsImage && original == null && evidence.optBoolean("claimsOriginal"),
+                    showsSelectedImage = showsImage,
+                    citedImage = shown)
             }
         }
     }

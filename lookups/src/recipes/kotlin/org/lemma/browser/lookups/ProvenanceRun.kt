@@ -8,8 +8,7 @@ interface ProvenanceDocuments {
     fun search(engine: ImageSearchEngine, address: URI): CompletableFuture<List<ImageMatch>>
     fun readPublisher(
         address: URI,
-        selectedImage: PublicImageUrl?,
-        exactMatch: Boolean,
+        imageCandidates: Set<URI>,
     ): CompletableFuture<PublisherEvidence?>
 }
 
@@ -111,7 +110,7 @@ class ProvenanceRun(
                     { page -> matchesByPage[page].orEmpty().mapNotNull(ImageMatch::firstSeen).minOrNull() ?: java.time.LocalDate.MAX },
                     { !ProvenanceEvidence.preferred(it) },
                 )).take(MAX_PUBLISHERS)
-            readPublishers(candidates, image, matchesByPage, linkedMapOf(), mutableSetOf(), unavailable)
+            readPublishers(candidates, image, matchesByPage, emptyMap(), linkedMapOf(), mutableSetOf(), unavailable)
             return
         }
         val (engine, address) = query
@@ -120,9 +119,11 @@ class ProvenanceRun(
             found.orEmpty().take(MAX_MATCHES).forEach { match ->
                 val url = ProvenanceAddresses.publisher(match.page.toASCIIString())
                 if (url != null && !ProvenanceEvidence.instruction(match.title)) {
-                    // A Lens upload can return related photos. It never proves identity or origin by itself.
-                    val kind = if (image == null) ImageMatchKind.RELATED else match.kind
-                    matches += match.copy(page = url, kind = kind, title = ProvenanceEvidence.text(match.title))
+                    // Visual suggestions alone cannot establish provenance or identity.
+                    val matchedImage = ProvenanceAddresses.image(match.matchedImage?.toASCIIString())
+                    val kind = if (image == null && matchedImage == null) ImageMatchKind.RELATED else match.kind
+                    matches += match.copy(page = url, kind = kind, title = ProvenanceEvidence.text(match.title),
+                        matchedImage = matchedImage?.takeIf { kind == ImageMatchKind.SAME_IMAGE })
                 }
             }
             lookUp(queries.drop(1), image, matches, unavailable)
@@ -133,6 +134,7 @@ class ProvenanceRun(
         candidates: List<URI>,
         image: PublicImageUrl?,
         matches: Map<URI, List<ImageMatch>>,
+        carriedImages: Map<URI, URI>,
         read: MutableMap<URI, PublisherEvidence>,
         visited: MutableSet<URI>,
         unavailable: Set<ImageSearchEngine>,
@@ -143,13 +145,22 @@ class ProvenanceRun(
             return
         }
         visited += page
-        val exact = matches[page].orEmpty().any { it.kind == ImageMatchKind.SAME_IMAGE }
-        observe({ documents.readPublisher(page, image, exact) }, null) { value ->
+        val expected = (listOfNotNull(image?.uri, carriedImages[page]) +
+            matches[page].orEmpty().mapNotNull(ImageMatch::matchedImage)).distinct().take(4).toSet()
+        if (expected.isEmpty()) {
+            readPublishers(candidates.dropWhile { it != page }.drop(1), image, matches, carriedImages, read, visited, unavailable)
+            return
+        }
+        observe({ documents.readPublisher(page, expected) }, null) { value ->
             val evidence = value?.takeIf { it.url == page }?.let(ProvenanceEvidence::publisher)
-            if (evidence != null && (image != null || page.toString() == context?.page)) read[page] = evidence
+            if (evidence != null) read[page] = evidence
             val original = evidence?.original?.takeIf { evidence.showsSelectedImage && it !in visited }
+            val citedImage = evidence?.citedImage
+            val originalImages = if (original != null && citedImage != null && citedImage in expected) {
+                carriedImages + (original to citedImage)
+            } else carriedImages
             readPublishers(listOfNotNull(original) + candidates.dropWhile { it != page }.drop(1),
-                image, matches, read, visited, unavailable)
+                image, matches, originalImages, read, visited, unavailable)
         }
     }
 

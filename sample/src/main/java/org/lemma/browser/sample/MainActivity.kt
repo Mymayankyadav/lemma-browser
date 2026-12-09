@@ -14,6 +14,9 @@ import android.widget.Button
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.MenuAction
+import org.lemma.browser.shell.MenuGroup
+import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.provenance.BrowserProvenance
 import org.lemma.browser.shell.provenance.ProvenanceActions
@@ -42,21 +45,13 @@ class MainActivity : ComponentActivity() {
         }) else emptyList()
         aiFixture = if (fixtureAvailable) AiFixturePanel(this, ::selectedPersonalTab) else null
         val provenanceStore = if (fixtureAvailable) SampleProvenanceStore(this) else null
-        val imageControls = if (provenanceStore == null) emptyList() else listOf(
-            Button(this).apply {
-                isAllCaps = false
-                setText(R.string.provenance_pick_image)
-                setOnClickListener { chooseImage.launch("image/*") }
-            },
-            Button(this).apply {
-                isAllCaps = false
-                setText(R.string.provenance_notes)
-                setOnClickListener { provenanceStore.showNotes() }
-            },
-        )
-        tray = ManualTabView.personal(this, CATALOGUE, privateEntry, b6Fixture + listOfNotNull(aiFixture) + imageControls)
+        tray = ManualTabView.personal(this, CATALOGUE, privateEntry, b6Fixture + listOfNotNull(aiFixture))
         setContentView(tray)
         provenance = provenanceStore?.let { store ->
+            tray.menuRegistry.register(MenuTarget.PAGE, MenuAction("sample.provenance.pick", MenuGroup.WITH_CLAUDE,
+                getString(R.string.provenance_pick_image)) { chooseImage.launch("image/*") })
+            tray.menuRegistry.register(MenuTarget.PAGE, MenuAction("sample.provenance.notes", MenuGroup.LEMMA,
+                getString(R.string.provenance_notes)) { store.showNotes() })
             BrowserProvenance.install(this, tray, store.audit, ProvenanceActions(openSource = { source ->
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(source.toASCIIString())))

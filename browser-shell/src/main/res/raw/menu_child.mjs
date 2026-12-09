@@ -104,13 +104,22 @@ function imagePageMap(node, document) {
   const paragraph = node.closest('p') || (figure?.nextElementSibling?.localName === 'p' ? figure.nextElementSibling : null);
   const openGraph = Object.fromEntries(['og:title', 'og:description', 'og:site_name', 'og:type']
     .flatMap(name => { const value = meta(`meta[property="${name}"]`); return value ? [[name, value]] : []; }));
+  const reviewRoot = node.closest('main, article, [role=main]') || document.body;
+  const review = Array.from(reviewRoot?.querySelectorAll('h1, h2, h3, button, [role=button], iframe') || [])
+    .slice(0, 64).filter(element => visible(element.parentElement) &&
+      !element.matches('[hidden], [aria-hidden=true]') && view.getComputedStyle(element).display !== 'none')
+    .map(element => ({
+      role: /^h[1-3]$/.test(element.localName) ? 'heading' : element.localName === 'iframe' ? 'frame' : 'button',
+      name: (element.getAttribute('aria-label') || (element.localName === 'iframe' ? element.title : element.innerText) || '')
+        .slice(0, 120),
+    }));
   return {
     page: document.documentURI.slice(0, 2048),
     title: document.title.slice(0, 480), alt: (node.alt || '').slice(0, 480),
     caption: contents(figure?.querySelector('figcaption')), figure: contents(figure), paragraph: contents(paragraph),
     author: meta('meta[name=author], meta[property="article:author"]'),
     date: meta('meta[property="article:published_time"], meta[itemprop=datePublished]'),
-    openGraph,
+    openGraph, review,
   };
 }
 
@@ -207,7 +216,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       reply({ ok: false }); return;
     }
     const { node } = this.target;
-    if (command.operation.startsWith('provenance-')) {
+    if (typeof command.operation === 'string' && command.operation.startsWith('provenance-')) {
       const { document } = this.target;
       if (state.type !== 'image' || document.nodePrincipal.originAttributes.privateBrowsingId !== 0) {
         reply({ ok: false }); return;

@@ -12,6 +12,7 @@ object ProvenanceCheck {
     private val direct = "https://images.example.com/archive/harbour%20view.jpg"
     private val original = URI("https://www.reuters.com/photos/harbour")
     private val museum = URI("https://www.metmuseum.org/collection/harbour")
+    private val variant = URI("https://archive.example.com/photos/harbour.jpg")
     private val faceEngine = URI("https://www.facecheck.id/search/photo")
 
     @JvmStatic
@@ -85,6 +86,11 @@ object ProvenanceCheck {
         val conflicting = Rig(listOf(ImageMatch(original, ImageMatchKind.SAME_IMAGE), ImageMatch(museum, ImageMatchKind.SAME_IMAGE)),
             mapOf(original to source, museum to later.copy(captions = listOf("Pictured: Mina Example."))))
         check(searching(conflicting.startPublic(null)).attribution == null)
+        val creditedReprint = Rig(listOf(ImageMatch(original, ImageMatchKind.SAME_IMAGE, matchedImage = variant)),
+            mapOf(original to source.copy(creditsOriginal = false, citedImage = variant)))
+        val reprint = searching(creditedReprint.startPublic(null))
+        check(variant in creditedReprint.requestedImages.getValue(original))
+        check(reprint.original == null && reprint.attribution?.name == "Ada Example")
     }
 
     private fun requiresANewOwnerTap() {
@@ -112,6 +118,14 @@ object ProvenanceCheck {
         check(rig.uploads == 2 && rig.localReads == 2)
         check(rig.startLocal(true).start() == ProvenanceStart.Unavailable)
         check(rig.uploads == 2)
+        val exact = Rig(listOf(ImageMatch(original, ImageMatchKind.SAME_IMAGE, matchedImage = variant)),
+            mapOf(original to PublisherEvidence(original, "Archive", listOf("The harbour opened in summer."),
+                creditsOriginal = true, showsSelectedImage = true, citedImage = variant)))
+        val approved = exact.startLocal()
+        val explicitTap = approved.start() as ProvenanceStart.AwaitingUpload
+        val exactCard = checkNotNull(approved.approveUpload(explicitTap)).join()
+        check(exact.requestedImages[original] == setOf(variant))
+        check(exactCard.original?.source == original && exactCard.quotes.single().source == original)
     }
 
     private fun cancellationRetiresReadsAndConsent() {
@@ -171,6 +185,7 @@ object ProvenanceCheck {
     ) : ProvenanceDocuments {
         val searches = mutableListOf<Pair<ImageSearchEngine, URI>>()
         val reads = mutableListOf<URI>()
+        val requestedImages = mutableMapOf<URI, Set<URI>>()
         var localReads = 0
         var uploads = 0
 
@@ -181,9 +196,10 @@ object ProvenanceCheck {
             }.orEmpty())
         }
 
-        override fun readPublisher(address: URI, selectedImage: PublicImageUrl?, exactMatch: Boolean):
+        override fun readPublisher(address: URI, imageCandidates: Set<URI>):
             CompletableFuture<PublisherEvidence?> {
             reads += address
+            requestedImages[address] = imageCandidates
             return CompletableFuture.completedFuture(sources[address])
         }
 
