@@ -102,7 +102,7 @@ object B30MenuFixture {
             check(image.altText == "Synthetic orange swatch" && image.srcUri == run.assets.swatchUrl)
             check(run.node("Image", ShellR.id.browser_menu_sheet).isHeading)
             run.rowsInOrder("Open image in new tab", "Download image", "Copy image", "Share image", "Search with…")
-            run.noRows("Ask about this image", "Find where this image comes from", "Save to Lemma")
+            run.noRows("Save to Lemma")
             run.click("Search with…", ShellR.id.browser_menu_sheet)
             run.node("Google Lens", ShellR.id.browser_menu_sheet)
             run.rowsInOrder("Google Lens", "Bing", "TinEye", "Yandex")
@@ -202,6 +202,32 @@ object B30MenuFixture {
             // Retain the original post-media reproduction in case earlier actions affect input state.
             run.enableInputLogging()
             checkRepeatedImageContext(run)
+        }
+
+    @JvmStatic
+    fun imageProvenance(activity: MainActivity, instrumentation: Instrumentation) =
+        Run(activity, instrumentation).use { run ->
+            run.openContext("image", ContextElement.TYPE_IMAGE)
+            run.click("Find where this image comes from", ShellR.id.browser_menu_sheet)
+            run.node("Search with Google Lens? This uploads the image to Google.")
+            run.click("Skip upload")
+            run.node("Original source unconfirmed")
+            run.node("Lemma doesn’t identify people from their face. The sources don’t say who this is.")
+            run.click("Close")
+
+            run.openContext("svg-image", ContextElement.TYPE_IMAGE)
+            run.click("Ask about this image", ShellR.id.browser_menu_sheet)
+            run.click("Where is this from")
+            run.node("Search with Google Lens? This uploads the image to Google.")
+            run.click("Skip upload")
+            run.click("Close")
+
+            run.openContext("avif-image", ContextElement.TYPE_IMAGE)
+            run.click("Ask about this image", ShellR.id.browser_menu_sheet)
+            run.click("Image")
+            run.node("Search with Google Lens? This uploads the image to Google.")
+            run.click("Skip upload")
+            run.click("Close")
         }
 
     @JvmStatic

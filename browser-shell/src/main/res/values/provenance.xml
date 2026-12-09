@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="provenance_title">Where is this image from?</string>
+    <string name="provenance_ask_image">Ask about this image</string>
+    <string name="provenance_suggestion">Where is this from</string>
+    <string name="provenance_image_chip">Image</string>
+    <string name="provenance_reading">Reading image context…</string>
+    <string name="provenance_searching">Looking for image sources…</string>
+    <string name="provenance_unavailable">Image provenance is unavailable here.</string>
+    <string name="provenance_upload_title">Search with Google Lens?</string>
+    <string name="provenance_upload_message">Search with Google Lens? This uploads the image to Google.</string>
+    <string name="provenance_upload">Search with Google Lens</string>
+    <string name="provenance_skip_upload">Skip upload</string>
+    <string name="provenance_where">Where it’s from</string>
+    <string name="provenance_unconfirmed">Original source unconfirmed</string>
+    <string name="provenance_first_seen">Earliest date found · %1$s</string>
+    <string name="provenance_creator">Creator · %1$s</string>
+    <string name="provenance_licence">Licence · %1$s</string>
+    <string name="provenance_confidence_high">High confidence</string>
+    <string name="provenance_confidence_moderate">Moderate confidence</string>
+    <string name="provenance_confidence_low">Low confidence</string>
+    <string name="provenance_what">What it shows, according to sources</string>
+    <string name="provenance_no_quotes">No source captions found.</string>
+    <plurals name="provenance_named">
+        <item quantity="one">Named in %1$d caption as %2$s</item>
+        <item quantity="other">Named in %1$d captions as %2$s</item>
+    </plurals>
+    <string name="provenance_elsewhere">Elsewhere</string>
+    <string name="provenance_no_appearances">No other appearances confirmed.</string>
+    <string name="provenance_related">Related results</string>
+    <string name="provenance_editing">Signs of editing or reuse</string>
+    <string name="provenance_ai">AI-generated? No reliable signal</string>
+    <string name="provenance_exif">File metadata</string>
+    <string name="provenance_exif_date">Date · %1$s</string>
+    <string name="provenance_exif_camera">Camera · %1$s</string>
+    <string name="provenance_exif_software">Software · %1$s</string>
+    <string name="provenance_boundary_heading">What Claude didn’t do</string>
+    <string name="provenance_boundary">Lemma doesn’t identify people from their face.</string>
+    <string name="provenance_boundary_unknown">Lemma doesn’t identify people from their face. The sources don’t say who this is.</string>
+    <string name="provenance_engine_unavailable">Unavailable during this search · %1$s</string>
+    <string name="provenance_open_source">Open source</string>
+    <string name="provenance_save_notes">Save to notes</string>
+    <string name="provenance_copy_citation">Copy citation</string>
+    <string name="provenance_saved">Saved to notes</string>
+    <string name="provenance_save_failed">Couldn\'t save the note</string>
+    <string name="provenance_close">Close</string>
+</resources>

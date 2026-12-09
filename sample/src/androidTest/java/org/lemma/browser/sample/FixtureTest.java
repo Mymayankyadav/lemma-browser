@@ -238,6 +238,15 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         }
     }
 
+    public void testB37ImageProvenanceEntryPointsAskEachTime() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B30MenuFixture.imageProvenance(activity, getInstrumentation()));
+    }
+
+    public void testB37ChatImageIsReencodedWithoutExif() {
+        B37ImageFixture.reencode(getInstrumentation());
+    }
+
     public void testB30MenuAndSelectionAccessibilityAt200Percent() throws Exception {
         try (AutoCloseable fontScale = B30MenuFixture.largeText(getInstrumentation())) {
             withFreshPersonalTabs((activity, context, snapshot) ->

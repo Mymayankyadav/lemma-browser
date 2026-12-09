@@ -173,6 +173,22 @@ def recipeRuntimeTest = tasks.register('recipeRuntimeTest', JavaExec) {
     timeout.set(Duration.ofSeconds(20))
 }
 
+def provenanceJvmTest = tasks.register('provenanceJvmTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks image provenance, evidence, consent and EXIF boundaries.'
+    classpath = sourceSets.recipeTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.lookups.ProvenanceCheck')
+    args file('provenance/fixtures/synthetic-gps.jpg').absolutePath, file('traps/pages.mjs').absolutePath
+    timeout.set(Duration.ofSeconds(20))
+}
+
+def provenanceFixtureTest = tasks.register('provenanceFixtureTest', Exec) {
+    group = 'verification'
+    description = 'Checks the shipped provenance reader and the owner image bridge.'
+    commandLine 'node', '--test', 'provenance/provenance.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
 def guardRuleTest = tasks.register('guardRuleTest', JavaExec) {
     group = 'verification'
     description = 'Checks the Kotlin network host against the real rule engine and the hold budget.'
@@ -258,6 +274,7 @@ tasks.named('check') {
         recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, secureFillPageMapAssetsTest,
         classifierTrapsTest, classifierSafetyTest)
     dependsOn(watchViewTest, watchAccessTest, collectorCheck)
+    dependsOn(provenanceJvmTest, provenanceFixtureTest)
 }
 
 def watchAssetsDirectory = layout.buildDirectory.dir('watch-assets')
@@ -294,6 +311,7 @@ def watchFixtureAssets = tasks.register('watchFixtureAssets', Sync) {
 project(':browser-core').plugins.withId('com.android.library') {
     project(':browser-core').android.sourceSets.main {
         java.srcDirs(rootProject.file('agent'), rootProject.file('sanitiser'), rootProject.file('approvals-ui'))
+        java.srcDir(rootProject.file('browser-shell/provenance/src/engine/kotlin'))
         res.srcDir(rootProject.file('approvals-ui/res'))
         assets.srcDir(rootProject.file('approvals-ui/assets'))
         assets.srcDir(rootProject.file('guard-extension/pagemap'))
@@ -305,6 +323,11 @@ project(':browser-core').plugins.withId('com.android.library') {
         assets.srcDir(watchFixtureAssetsDirectory)
     }
     project(':browser-core').tasks.matching { it.name == 'preDebugBuild' }.configureEach { dependsOn(watchFixtureAssets) }
+}
+
+project(':browser-shell').plugins.withId('com.android.library') {
+    project(':browser-shell').android.sourceSets.main.java.srcDir(
+        rootProject.file('browser-shell/provenance/src/main/kotlin'))
 }
 
 project(':browser-core').dependencies {

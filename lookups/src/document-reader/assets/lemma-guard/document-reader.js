@@ -67,7 +67,108 @@
     });
   }
 
+  function provenanceUrl(value) {
+    if (!value || value.length > 2048) return null;
+    try {
+      const url = new URL(value, location.href);
+      return url.protocol === 'https:' && !url.username && !url.password && !url.port && !url.hash &&
+        url.href.length <= 2048 ? url : null;
+    } catch { return null; }
+  }
+
+  const resultsSelectors = {
+    GOOGLE_LENS: '#search .g, #search [data-hveid], [role=main] a[href], main article, [data-item-id]',
+    BING: 'a.iusc, .imgpt, .vsResult, .vsi-card',
+    TINEYE: '.match, .match-container, .match-result, [class*=match-row]',
+    YANDEX: '.CbirSites-Item, [class*=CbirSites-ItemTitle], [class*=Sites-Item]',
+  };
+
+  function matchLink(anchor, engine) {
+    if (!anchor || anchor.hasAttribute('download') || !visible(anchor, false)) return null;
+    let url = provenanceUrl(anchor.getAttribute('href'));
+    if (engine === 'GOOGLE_LENS' && url?.hostname === 'www.google.com' && url.pathname === '/url') {
+      url = provenanceUrl(url.searchParams.get('q') || url.searchParams.get('url'));
+    }
+    return url && url.origin !== location.origin && url.hostname !== 'www.google.com' ? url.href : null;
+  }
+
+  function provenanceMatches(engine, image) {
+    const selector = Object.hasOwn(resultsSelectors, engine) ? resultsSelectors[engine] : null;
+    if (!selector) return { provenance: { matches: [] } };
+    const matches = [];
+    const seen = new Set();
+    const rows = document.querySelectorAll(selector);
+    for (let index = 0; index < Math.min(rows.length, 160) && matches.length < 8; index += 1) {
+      const row = rows[index];
+      if (!visible(row, false)) continue;
+      const anchor = row.matches('a[href]') ? row : Array.from(row.querySelectorAll('a[href]'))
+        .slice(0, 12).find(node => matchLink(node, engine));
+      let page = matchLink(anchor, engine);
+      let matchedImage = provenanceUrl(row.querySelector('img')?.getAttribute('src'))?.href;
+      if (engine === 'BING') {
+        const metadata = (anchor || row).getAttribute('m');
+        if (metadata && metadata.length <= 8192) {
+          try {
+            const item = JSON.parse(metadata);
+            page = provenanceUrl(item.purl)?.href || page;
+            matchedImage = provenanceUrl(item.murl)?.href || matchedImage;
+          } catch { /* Unparseable metadata cannot establish an image match. */ }
+        }
+      }
+      if (!page || seen.has(page)) continue;
+      seen.add(page);
+      const date = row.querySelector('time[datetime], .crawl-date, [class*=crawl-date]');
+      matches.push({
+        page, matchedImage,
+        title: anchor ? text(anchor, 240) : text(row, 240),
+        date: date?.getAttribute('datetime')?.slice(0, 40) || (date ? text(date, 60) : ''),
+        sameImage: engine === 'TINEYE' || Boolean(image && image === matchedImage),
+      });
+    }
+    return { provenance: { matches } };
+  }
+
+  function provenancePublisher(image) {
+    const meta = selector => document.querySelector(selector)?.getAttribute('content')?.slice(0, 2048);
+    const ogImage = provenanceUrl(meta('meta[property="og:image"]'))?.href;
+    const candidates = document.querySelectorAll('main img, article img, figure img, img[itemprop=image]');
+    let selected;
+    if (image) {
+      for (let index = 0; index < Math.min(candidates.length, 300); index += 1) {
+        const node = candidates[index];
+        if (visible(node, true) && ['src', 'data-src'].some(name =>
+          provenanceUrl(node.getAttribute(name))?.href === image)) { selected = node; break; }
+      }
+    }
+    const figure = selected?.closest('figure');
+    const caption = figure?.querySelector('figcaption, [itemprop=caption]');
+    const captions = [
+      caption && visible(caption, true) ? text(caption, 480, true) : null,
+      selected?.getAttribute('alt')?.slice(0, 480),
+      ogImage === image ? meta('meta[property="og:description"]')?.slice(0, 480) : null,
+    ].filter(Boolean);
+    const creatorTag = figure?.querySelector('[itemprop=creator], [itemprop=creditText], [itemprop=copyrightNotice]');
+    const licenseTag = figure?.querySelector('a[rel~=license], [itemprop=license]') ||
+      document.querySelector('a[rel~=license], link[rel~=license]');
+    const credit = creatorTag && visible(creatorTag, true) ? text(creatorTag, 160, true) :
+      meta('meta[itemprop=creditText], meta[name="dc.creator"], meta[name="DC.creator"]')?.slice(0, 160);
+    const license = licenseTag && (licenseTag.localName !== 'link' ? text(licenseTag, 160, true) : '') ||
+      provenanceUrl(licenseTag?.getAttribute('href'))?.href?.slice(0, 160);
+    const original = provenanceUrl(meta('meta[name="original-source"], meta[name="syndication-source"]') ||
+      document.querySelector('link[rel~=original-source], a[rel~=original-source]')?.getAttribute('href'))?.href;
+    return { provenance: {
+      title: document.title.slice(0, 480),
+      captions,
+      published: meta('meta[property="article:published_time"], meta[itemprop=datePublished]')?.slice(0, 40) ||
+        document.querySelector('article time[datetime]')?.getAttribute('datetime')?.slice(0, 40),
+      creator: credit, license, original,
+      showsImage: Boolean(selected || image && ogImage === image),
+    } };
+  }
+
   function extract(config) {
+    if (config.imageProvenance === 'matches') return provenanceMatches(config.engine, config.image);
+    if (config.imageProvenance === 'publisher') return provenancePublisher(config.image);
     if (config.publicReadability) {
       const landmark = document.querySelector('main, article, [role=main]');
       const preferred = landmark && visible(landmark, true) ? text(landmark, 4000, true) : '';

@@ -15,4 +15,8 @@
     <string name="ai_fixture_allowed">AI fixture tabs allowed</string>
     <string name="ai_tab_open_failed">Could not open the isolated AI tab</string>
     <string name="ai_fixture_address_required">Open the local B6 read fixture in the selected tab to attach AI</string>
+    <string name="provenance_pick_image">Choose image</string>
+    <string name="provenance_notes">Notes</string>
+    <string name="provenance_no_notes">No saved notes</string>
+    <string name="provenance_source_unavailable">Source unavailable</string>
 </resources>

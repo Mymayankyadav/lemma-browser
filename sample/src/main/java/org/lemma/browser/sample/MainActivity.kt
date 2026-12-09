@@ -4,20 +4,29 @@
 package org.lemma.browser.sample
 
 import android.content.Intent
+import android.content.ActivityNotFoundException
 import android.content.res.Configuration
 import android.content.pm.ApplicationInfo
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Button
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.PrivateTabsActivity
+import org.lemma.browser.shell.provenance.BrowserProvenance
+import org.lemma.browser.shell.provenance.ProvenanceActions
 
 internal const val CATALOGUE = "http://127.0.0.1:8765/"
 
 class MainActivity : ComponentActivity() {
     private lateinit var tray: ManualTabView
     private var aiFixture: AiFixturePanel? = null
+    private var provenance: BrowserProvenance? = null
+    private val chooseImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        uri?.let { provenance?.fromLocalImageChip(it) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -32,8 +41,30 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { openFixture("org.lemma.browser.core.PrivateBrowserFixtureActivity") }
         }) else emptyList()
         aiFixture = if (fixtureAvailable) AiFixturePanel(this, ::selectedPersonalTab) else null
-        tray = ManualTabView.personal(this, CATALOGUE, privateEntry, b6Fixture + listOfNotNull(aiFixture))
+        val provenanceStore = if (fixtureAvailable) SampleProvenanceStore(this) else null
+        val imageControls = if (provenanceStore == null) emptyList() else listOf(
+            Button(this).apply {
+                isAllCaps = false
+                setText(R.string.provenance_pick_image)
+                setOnClickListener { chooseImage.launch("image/*") }
+            },
+            Button(this).apply {
+                isAllCaps = false
+                setText(R.string.provenance_notes)
+                setOnClickListener { provenanceStore.showNotes() }
+            },
+        )
+        tray = ManualTabView.personal(this, CATALOGUE, privateEntry, b6Fixture + listOfNotNull(aiFixture) + imageControls)
         setContentView(tray)
+        provenance = provenanceStore?.let { store ->
+            BrowserProvenance.install(this, tray, store.audit, ProvenanceActions(openSource = { source ->
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(source.toASCIIString())))
+                } catch (_: ActivityNotFoundException) {
+                    android.widget.Toast.makeText(this, R.string.provenance_source_unavailable, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }, saveToNotes = store::save))
+        }
     }
 
     private fun selectedPersonalTab(): ManualTabView.SelectedTab? =
@@ -45,6 +76,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         aiFixture?.stop()
+        provenance?.stop()
         super.onPause()
     }
 
@@ -54,6 +86,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        provenance?.close()
         if (::tray.isInitialized) tray.close()
         super.onDestroy()
     }

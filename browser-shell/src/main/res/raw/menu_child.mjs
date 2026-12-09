@@ -73,6 +73,47 @@ function describe(node, container = '') {
   };
 }
 
+function imagePageMap(node, document) {
+  const view = document.defaultView;
+  const excluded = 'script, style, template, noscript, form, input, textarea, select, button, ' +
+    '[hidden], [inert], [aria-hidden=true], [contenteditable]';
+  function visible(element) {
+    for (; element; element = element.parentElement) {
+      if (element.matches(excluded)) return false;
+      const style = view.getComputedStyle(element);
+      if (style.visibility !== 'visible' || style.display === 'none' || Number(style.opacity) === 0) return false;
+    }
+    return true;
+  }
+  function contents(element) {
+    if (!element) return '';
+    const walker = document.createTreeWalker(element, 4);
+    const parts = [];
+    let remaining = 480;
+    for (let count = 0; count < 256 && remaining > 0; count++) {
+      const part = walker.nextNode();
+      if (!part) break;
+      if (!visible(part.parentElement)) continue;
+      const value = part.data.slice(0, 960).replace(/\s+/g, ' ').trim().slice(0, remaining);
+      if (value) { parts.push(value); remaining -= value.length + 1; }
+    }
+    return parts.join(' ');
+  }
+  const meta = selector => (document.querySelector(selector)?.getAttribute('content') || '').slice(0, 480);
+  const figure = node.closest('figure');
+  const paragraph = node.closest('p') || (figure?.nextElementSibling?.localName === 'p' ? figure.nextElementSibling : null);
+  const openGraph = Object.fromEntries(['og:title', 'og:description', 'og:site_name', 'og:type']
+    .flatMap(name => { const value = meta(`meta[property="${name}"]`); return value ? [[name, value]] : []; }));
+  return {
+    page: document.documentURI.slice(0, 2048),
+    title: document.title.slice(0, 480), alt: (node.alt || '').slice(0, 480),
+    caption: contents(figure?.querySelector('figcaption')), figure: contents(figure), paragraph: contents(paragraph),
+    author: meta('meta[name=author], meta[property="article:author"]'),
+    date: meta('meta[property="article:published_time"], meta[itemprop=datePublished]'),
+    openGraph,
+  };
+}
+
 export class LemmaOwnerMenuChild extends JSWindowActorChild {
   handleEvent(event) {
     if (event.type === 'pagehide') { this.release(); return; }
@@ -166,6 +207,24 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       reply({ ok: false }); return;
     }
     const { node } = this.target;
+    if (command.operation.startsWith('provenance-')) {
+      const { document } = this.target;
+      if (state.type !== 'image' || document.nodePrincipal.originAttributes.privateBrowsingId !== 0) {
+        reply({ ok: false }); return;
+      }
+      switch (command.operation) {
+        case 'provenance-context':
+          reply({ ok: true, image: state.source.slice(0, 2048), map: imagePageMap(node, document) });
+          return;
+        case 'provenance-image-proof':
+          await this.probePublicImage(command, reply);
+          return;
+        case 'provenance-pixels':
+          this.rasterImage(command, reply);
+          return;
+        default: reply({ ok: false }); return;
+      }
+    }
     if (command.operation === 'inspect') {
       await this.prove(this.target);
       const current = this.state();
@@ -297,12 +356,15 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     // Firefox's context-menu actor uses this off-DOM canvas path for decoded images, including SVG/AVIF.
     // A system-principal caller can read cross-origin pixels; no page UI or DOM tree is changed.
     const canvas = document.createElement('canvas');
-    const scale = Math.min(1, 2048 / Math.max(node.naturalWidth, node.naturalHeight));
+    const provenance = command.operation === 'provenance-pixels';
+    const scale = Math.min(1, (provenance ? 1600 : 2048) / Math.max(node.naturalWidth, node.naturalHeight));
     canvas.width = Math.max(1, Math.round(node.naturalWidth * scale));
     canvas.height = Math.max(1, Math.round(node.naturalHeight * scale));
     canvas.getContext('2d').drawImage(node, 0, 0, canvas.width, canvas.height);
-    const encoded = canvas.toDataURL('image/jpeg', 0.92);
-    if (!this.state(target) || !encoded.startsWith('data:image/jpeg;base64,') || encoded.length > 11_184_840) {
+    let encoded = canvas.toDataURL('image/jpeg', provenance ? 0.86 : 0.92);
+    if (provenance && encoded.length > 1_333_355) encoded = canvas.toDataURL('image/jpeg', 0.66);
+    if (!this.state(target) || !encoded.startsWith('data:image/jpeg;base64,') ||
+        encoded.length > (provenance ? 1_333_355 : 11_184_840)) {
       reply({ ok: false }); return;
     }
     const payload = encoded.slice(encoded.indexOf(',') + 1);
@@ -325,7 +387,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     };
     resource.channel = { resume: next, cancel() {} };
     resource.timer = setTimeout(() => this.cancelResource(), 30_000);
-    emit({ phase: 'start', url: target.initial.source, mime: 'image/jpeg', disposition: '' });
+    emit({ phase: 'start', url: provenance ? '' : target.initial.source, mime: 'image/jpeg', disposition: '' });
     next();
   }
 
