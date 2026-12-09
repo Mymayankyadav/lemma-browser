@@ -283,7 +283,7 @@ class B35PageTools(
         val capture = try {
             companion.captureForDrawing()
         } catch (_: RuntimeException) {
-            notify(R.string.b35_capture_unavailable)
+            queueCapture(overlay, revision, attempts)
             return
         }
         capture.whenComplete { frame, _ ->
@@ -298,8 +298,7 @@ class B35PageTools(
                 if (!eligible || frame == null || frame.page.documentId != documentId ||
                     frame.page.viewport != latest?.viewport || !usable() || !matchesSurface(frame.page.viewport)) {
                     frame?.close()
-                    if (eligible && (now.page != page || !matchesSurface(page.viewport))) queueCapture(overlay, revision, attempts)
-                    else if (eligible) notify(R.string.b35_capture_unavailable)
+                    if (eligible) queueCapture(overlay, revision, attempts)
                     else cancelDrawing()
                 } else {
                     overlay.showFrame(frame)

@@ -51,7 +51,7 @@ class ViewStepExecutorTest {
 
     @Test fun s6RejectsUnsafeLabelsAndMarkBatchesAtomically() {
         for (label in listOf("https://example.invalid", "<b>Read this</b>", "one.example", "[Click](#item)",
-            "&lt;Close&gt;", "a".repeat(81), "http:localhost", "**Next**")) {
+            "&lt;Close&gt;", "a".repeat(81), "http:localhost", "**Next**", "例え.テスト", "παράδειγμα。ελ")) {
             val mark = PageMark(MarkType.LABEL, box.target, label = label)
             assertEquals(ViewRefusal.LABEL, apply(ViewStep.Annotate(listOf(box, mark))))
             assertEquals(0, executor.presentation().count)

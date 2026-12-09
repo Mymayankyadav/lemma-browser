@@ -232,7 +232,7 @@ def watchAccessTest = tasks.register('watchAccessTest', JavaExec) {
 def companionPageMapTest = tasks.register('companionPageMapTest', Exec) {
     group = 'verification'
     description = 'Exercises the Companion picker, outline and pixel redaction plan on synthetic pages.'
-    commandLine 'node', '--test', 'companion/page-map.test.mjs'
+    commandLine 'node', '--test', 'companion/page-map.test.mjs', 'companion/drawn-fields.test.mjs'
     timeout.set(browserFixtureTimeout)
 }
 

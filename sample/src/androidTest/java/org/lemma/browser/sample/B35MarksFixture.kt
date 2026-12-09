@@ -65,9 +65,12 @@ internal object B35MarksFixture {
         }
         page.await("the web field has focus") { focused == "pin" }
         page.onUi {
+            refuseNextCapture = true
             check(ask.performLongClick())
         }
-        page.await("the first redacted freeze") { captures >= 1 && drawingView() != null && frameReady }
+        page.await("the first redacted freeze recovers from an unavailable proof") {
+            captures >= 2 && drawingView() != null && frameReady
+        }
         page.onUi { check(activity.currentFocus === drawingView() && !gecko.hasFocus()) }
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_5)
         instrumentation.waitForIdleSync()
@@ -244,6 +247,7 @@ internal object B35MarksFixture {
         var focused = ""
         var pageKeys = 0
         var captures = 0
+        var refuseNextCapture = false
         var attachment: DrawingAttachment? = null
         private var documentNumber = 0
         private val reasons = mapOf("password" to DrawingRedactionReason.PASSWORD, "otp" to DrawingRedactionReason.OTP,
@@ -305,6 +309,10 @@ internal object B35MarksFixture {
         override fun captureForDrawing(): CompletableFuture<RedactedDrawingFrame?> {
             frameReady = false
             captures++
+            if (refuseNextCapture) {
+                refuseNextCapture = false
+                return CompletableFuture.completedFuture(null)
+            }
             val ready = capture.capture(::pageState)
             ready.whenComplete { frame, _ ->
                 viewport.post { frameReady = frame != null }
