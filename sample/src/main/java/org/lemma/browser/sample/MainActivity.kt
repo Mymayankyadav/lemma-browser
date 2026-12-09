@@ -4,20 +4,41 @@
 package org.lemma.browser.sample
 
 import android.content.Intent
+import android.app.AlertDialog
 import android.content.res.Configuration
 import android.content.pm.ApplicationInfo
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Button
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.MenuIds
 import org.lemma.browser.shell.PrivateTabsActivity
+import org.lemma.browser.shell.companion.CompanionBrowser
+import org.lemma.browser.shell.companion.CompanionDefault
+import org.lemma.browser.shell.companion.CompanionFilePicker
+import org.lemma.browser.shell.companion.CompanionHost
+import org.json.JSONArray
+import org.json.JSONObject
 
 internal const val CATALOGUE = "http://127.0.0.1:8765/"
 
 class MainActivity : ComponentActivity() {
-    private lateinit var tray: ManualTabView
+    internal val tray: ManualTabView get() = companion.browser
+    internal lateinit var companion: CompanionBrowser
+        private set
+    internal var companionFixture: SampleCompanion? = null
+        private set
     private var aiFixture: AiFixturePanel? = null
+    private val aiSettings by lazy { getSharedPreferences("sample-browser-ai", MODE_PRIVATE) }
+    private var picked: ((Uri?) -> Unit)? = null
+    private val photo = registerForActivityResult(ActivityResultContracts.PickVisualMedia(), ::picked)
+    private val pdf = registerForActivityResult(ActivityResultContracts.OpenDocument(), ::picked)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -32,12 +53,63 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { openFixture("org.lemma.browser.core.PrivateBrowserFixtureActivity") }
         }) else emptyList()
         aiFixture = if (fixtureAvailable) AiFixturePanel(this, ::selectedPersonalTab) else null
-        tray = ManualTabView.personal(this, CATALOGUE, privateEntry, b6Fixture + listOfNotNull(aiFixture))
-        setContentView(tray)
+        companionFixture = if (fixtureAvailable) SampleCompanion() else null
+        val fixture = companionFixture
+        val host = CompanionHost(
+            transport = fixture,
+            contextDefault = {
+                CompanionDefault.entries.firstOrNull { it.name == aiSettings.getString("default", null) }
+                    ?: CompanionDefault.NOTHING
+            },
+            pickFile = { kind, receive ->
+                picked = receive
+                if (kind == CompanionFilePicker.PHOTO) {
+                    photo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                } else pdf.launch(arrayOf("application/pdf"))
+            },
+            openChat = { fixture?.openChat(it) == true },
+            makeCard = { tab, answer -> saveAnswer("cards", "Card saved", tab.address, answer) },
+            saveToNotes = { tab, answer -> saveAnswer("notes", "Note saved", tab.address, answer) },
+        )
+        companion = CompanionBrowser.personal(this, CATALOGUE, host, privateEntry, b6Fixture + listOfNotNull(aiFixture))
+        tray.menuRegistry.register(MenuIds.Settings) { showAiSettings() }
+        setContentView(companion)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (!companion.back()) {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                    isEnabled = true
+                }
+            }
+        })
     }
 
     private fun selectedPersonalTab(): ManualTabView.SelectedTab? =
-        if (::tray.isInitialized) tray.selectedPersonalTab() else null
+        if (::companion.isInitialized) tray.selectedPersonalTab() else null
+
+    private fun picked(uri: Uri?) {
+        val receive = picked
+        picked = null
+        receive?.invoke(uri)
+    }
+
+    private fun showAiSettings() {
+        val defaults = CompanionDefault.entries
+        val selected = defaults.indexOfFirst { it.name == aiSettings.getString("default", CompanionDefault.NOTHING.name) }
+        AlertDialog.Builder(this).setTitle("AI in the browser · What Ask shares by default")
+            .setSingleChoiceItems(arrayOf("Nothing", "Selection", "Visible text", "Page map"), selected) { dialog, which ->
+                aiSettings.edit().putString("default", defaults[which].name).apply()
+                dialog.dismiss()
+            }.setNegativeButton(android.R.string.cancel, null).show()
+    }
+
+    private fun saveAnswer(key: String, message: String, address: String, answer: String) {
+        val saved = JSONArray(aiSettings.getString(key, "[]"))
+        saved.put(JSONObject().put("page", address).put("text", answer))
+        aiSettings.edit().putString(key, saved.toString()).apply()
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
 
     private fun openFixture(component: String) {
         startActivity(Intent().setClassName(packageName, component))
@@ -45,16 +117,25 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         aiFixture?.stop()
+        companion.setOwnerVisible(false)
         super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        companion.setOwnerVisible(true)
     }
 
     override fun onPictureInPictureModeChanged(inPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(inPictureInPictureMode, newConfig)
-        if (::tray.isInitialized) tray.onPictureInPictureModeChanged(inPictureInPictureMode)
+        if (::companion.isInitialized) {
+            companion.setBubble(inPictureInPictureMode)
+            tray.onPictureInPictureModeChanged(inPictureInPictureMode)
+        }
     }
 
     override fun onDestroy() {
-        if (::tray.isInitialized) tray.close()
+        if (::companion.isInitialized) companion.close()
         super.onDestroy()
     }
 }

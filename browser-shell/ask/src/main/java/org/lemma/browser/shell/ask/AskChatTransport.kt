@@ -11,7 +11,12 @@ data class AskOwnerMessage(val sessionId: String, val payload: OwnerMessagePaylo
 /** References supplied alongside a `say` step can point to a page or identify a memory. */
 data class AskSource(val label: String, val address: String? = null)
 
-data class AskSayAnswer(val say: String, val sources: List<AskSource> = emptyList(), val title: String? = null)
+data class AskSayAnswer(
+    val say: String,
+    val sources: List<AskSource> = emptyList(),
+    val title: String? = null,
+    val page: String? = null,
+)
 
 /** The phone implements this for one already-attached, owner-visible Watch or Drive chat. */
 interface AskChatTransport {
@@ -24,7 +29,7 @@ interface AskChatTransport {
 }
 
 internal fun ownerMessage(sessionId: String, input: AddressBarInput): AskOwnerMessage? {
-    val question = (input as? AddressBarInput.Ask)?.question ?: return null
+    val question = (input as? AddressBarInput.Ask)?.takeUnless(AddressBarInput.Ask::companion)?.question ?: return null
     if (sessionId.isBlank() || question.isBlank() || question.length > 2000) return null
     return AskOwnerMessage(sessionId, OwnerMessagePayload(question))
 }

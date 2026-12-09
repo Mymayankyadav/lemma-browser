@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 let lemmaNativePort = null;
+let companionPort = null;
+let companionCapture = null;
 let shown = true;
 let canRetry = true;
 let requestHold = null;
@@ -265,4 +267,125 @@ window.addEventListener('pageshow', event => {
   connectLemmaPage();
 });
 
+function stopCompanionCapture() {
+  const capture = companionCapture;
+  companionCapture = null;
+  capture?.listeners.abort();
+  capture?.mutations.disconnect();
+  if (capture) {
+    cancelAnimationFrame(capture.sample);
+    clearTimeout(capture.timeout);
+  }
+  return capture;
+}
+
+async function beginCompanionCapture(options) {
+  stopCompanionCapture();
+  if (document.visibilityState !== 'visible' || !document.documentElement) return null;
+  // Read layout after the native UI has left the content viewport. No page styles or
+  // nodes are written. The native host paints the masks into the unencoded pixels.
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  if (location.href !== options.address || document.visibilityState !== 'visible') return null;
+  const plan = lemmaPageMap.companionPlan(options);
+  if (!plan) return null;
+  const listeners = new AbortController();
+  const changes = new MutationObserver(() => stopCompanionCapture());
+  const capture = { id: crypto.randomUUID(), plan, listeners, mutations: changes };
+  const pending = [document.documentElement];
+  let inspected = 0;
+  while (pending.length) {
+    const root = pending.pop();
+    changes.observe(root, { subtree: true, childList: true, characterData: true, attributes: true });
+    for (const node of root.querySelectorAll('*')) {
+      if (++inspected > 12000) {
+        changes.disconnect();
+        return null;
+      }
+      const shadow = pagePrivacy.shadowTree(node);
+      if (shadow) pending.push(shadow);
+      if (node.matches('iframe,frame') && node.contentDocument?.documentElement) pending.push(node.contentDocument.documentElement);
+    }
+  }
+  const eventOptions = { capture: true, signal: listeners.signal };
+  for (const type of ['scroll','resize','focusin','focusout','input','change','visibilitychange','transitionrun','animationstart','load']) {
+    window.addEventListener(type, stopCompanionCapture, eventOptions);
+  }
+  for (const type of ['scroll','resize']) visualViewport.addEventListener(type, stopCompanionCapture, eventOptions);
+  const unchanged = () => companionCapture === capture &&
+    JSON.stringify(lemmaPageMap.companionPlan(options)) === JSON.stringify(plan);
+  const sample = () => {
+    if (!unchanged()) stopCompanionCapture();
+    else capture.sample = requestAnimationFrame(sample);
+  };
+  capture.unchanged = unchanged;
+  companionCapture = capture;
+  capture.timeout = setTimeout(stopCompanionCapture, 2500);
+  capture.sample = requestAnimationFrame(sample);
+  return { ...plan, proof: capture.id };
+}
+
+function endCompanionCapture(proof) {
+  const capture = companionCapture;
+  if (!capture || capture.id !== proof) return false;
+  const valid = !capture.mutations.takeRecords().length && capture.unchanged();
+  stopCompanionCapture();
+  return valid;
+}
+
+function connectCompanion(retries = 8) {
+  if (!shown || companionPort) return;
+  const port = browser.runtime.connectNative('lemma.companion');
+  companionPort = port;
+  port.onDisconnect.addListener(() => {
+    if (companionPort !== port) return;
+    companionPort = null;
+    stopCompanionCapture();
+    if (retries > 0) setTimeout(() => connectCompanion(retries - 1), 350);
+  });
+  port.onMessage.addListener(async message => {
+    const { request, operation, options } = message ?? {};
+    if (!shown || companionPort !== port || !Number.isSafeInteger(request) || request < 1 ||
+        !options || options.address !== location.href) return;
+    const root = document.documentElement;
+    try {
+      if (typeof lemmaFillFields !== 'undefined') {
+        lemmaFillFields.enableDetection();
+        if (!lemmaFillFields.hasProof()) throw new Error('redaction-unavailable');
+      }
+      let data;
+      switch (operation) {
+        case 'label': {
+          const secrets = lemmaPageMap.redactionSecrets('map');
+          data = secrets && lemmaPageMap.companionLabels(secrets);
+          break;
+        }
+        case 'selection': data = lemmaPageMap.companionSelection(options.text); break;
+        case 'page': data = await lemmaPageMap.companionMap(options.visible === true); break;
+        case 'picker': data = lemmaPageMap.companionPicker(options.kind, options.source); break;
+        case 'target': data = lemmaPageMap.companionDetails(options.id, options.media); break;
+        case 'begin': data = await beginCompanionCapture(options); break;
+        case 'end': data = endCompanionCapture(options.proof); break;
+        case 'reveal': data = await lemmaPageMap.companionReveal(options.id); break;
+        default: return;
+      }
+      if (shown && companionPort === port && document.documentElement === root && options.address === location.href) {
+        postPageMessage(port, { request, data, address: location.href });
+      }
+    } catch {
+      if (shown && companionPort === port) postPageMessage(port, { request, data: null, address: location.href });
+    }
+  });
+}
+
+window.addEventListener('pagehide', event => {
+  if (!event.isTrusted) return;
+  stopCompanionCapture();
+  const port = companionPort;
+  companionPort = null;
+  port?.disconnect();
+});
+window.addEventListener('pageshow', event => {
+  if (event.isTrusted && event.persisted) connectCompanion();
+});
 connectLemmaPage();
+connectCompanion();

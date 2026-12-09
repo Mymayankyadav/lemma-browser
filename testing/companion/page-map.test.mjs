@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { fixtureBrowser } from '../../tests/browser-fixture.mjs';
+
+const assetRoot = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
+const scripts = await Promise.all(['input-boundary.js', 'privacy.js', 'page-map.js']
+  .map(name => readFile(new URL(name, assetRoot), 'utf8')));
+const secureClassifier = await readFile(new URL('../../secure-fill/web/fill-fields.js', import.meta.url), 'utf8');
+const page = await readFile(new URL('../fixtures/b34-companion.html', import.meta.url), 'utf8');
+const isolatedAPI = 'const browser = { dom: { openOrClosedShadowRoot(element) { return element.shadowRoot; } } };';
+
+test('S-1 and S-4: the live page-map covers every classified field in page, area and element plans', async t => {
+  const browser = await fixtureBrowser(t, { '/': page }, [isolatedAPI, ...scripts, secureClassifier]);
+  await browser.load('/');
+  const proof = await browser.evaluate(`(() => {
+    lemmaFillFields.enableDetection();
+    const target = lemmaPageMap.companionPicker('element').entries.find(entry => entry.name === 'Classification table');
+    const before = [...document.querySelectorAll('input')].map(node => {
+      const box = node.getBoundingClientRect();
+      return [node.id, box.left, box.top, box.right, box.bottom];
+    });
+    const whole = lemmaPageMap.companionPlan({});
+    const area = lemmaPageMap.companionPlan({ area: [0, 0, 0.8, 0.7] });
+    const element = lemmaPageMap.companionPlan({ id: target?.id });
+    const after = [...document.querySelectorAll('input')].map(node => node.outerHTML);
+    return { before, after, whole, area, element };
+  })()`, true);
+  for (const plan of [proof.whole, proof.area, proof.element]) {
+    assert.ok(plan, 'plan must be available for ordinary form layout');
+    for (const [reason, left, top, right, bottom] of proof.before) {
+      assert.ok(plan.rectangles.some(([x1, y1, x2, y2], index) =>
+        plan.reasons[index] === reason && x1 <= left && y1 <= top && x2 >= right && y2 >= bottom),
+      'missing full opaque box for ' + reason);
+    }
+  }
+  assert.ok(proof.after.some(field => field.includes('value="B34PasswordGlyph"')));
+  assert.equal(await browser.evaluate("document.querySelectorAll('style').length"), 1);
+  assert.equal(await browser.evaluate("document.querySelectorAll('input').length"), 5);
+});
+
+test('S-5: BF2 text and structured outline preserve visible labels without hidden or form value data', async t => {
+  const browser = await fixtureBrowser(t, { '/': page }, [isolatedAPI, ...scripts, secureClassifier]);
+  await browser.load('/');
+  const result = await browser.evaluate(`(async () => {
+    lemmaFillFields.enableDetection();
+    const picker = lemmaPageMap.companionPicker('element');
+    const anchor = picker.entries.find(entry => entry.name === 'Classified fields');
+    const full = await lemmaPageMap.companionMap(false);
+    const selection = lemmaPageMap.companionSelection('Compare 4111111111111111');
+    const image = lemmaPageMap.companionPicker('image').entries[0];
+    return { full, element: lemmaPageMap.companionDetails(anchor.id), selection,
+      image: lemmaPageMap.companionDetails(image.id, 'image') };
+  })()`, true);
+  const serialized = JSON.stringify(result);
+  assert.doesNotMatch(serialized, /Hidden fixture words|B34PasswordGlyph|413907|7812|4111111111111111|432\.10|onclick/);
+  assert.match(JSON.stringify(result.element.outline), /"tag":"table"/);
+  assert.match(JSON.stringify(result.element.outline), /"tag":"a","children":/);
+  assert.match(JSON.stringify(result.element.outline), /Password/);
+  assert.match(result.selection.text, /Compare ••••/);
+  assert.match(result.image.text, /One orange book/);
+  assert.ok(result.full.entries.every(item => !('value' in item) && !('options' in item) && !('states' in item)));
+  assert.ok(result.full.entries.some(item => item.role === 'heading' && item.name === 'Compare plans'));
+});
+
+test('a focused editable masks the dropdown region and an animated layout is refused', async t => {
+  const browser = await fixtureBrowser(t, { '/': page }, [isolatedAPI, ...scripts, secureClassifier]);
+  await browser.load('/');
+  const focused = await browser.evaluate(`(() => {
+    document.querySelector('#otp').focus();
+    return lemmaPageMap.companionPlan({});
+  })()`, true);
+  assert.deepEqual(focused.rectangles.at(-1), [0, 0, focused.view.width, focused.view.height]);
+  assert.equal(focused.reasons.at(-1), 'otp');
+  await browser.evaluate(`document.activeElement.blur();
+    document.querySelector('table').animate([{transform:'translateY(0px)'},{transform:'translateY(20px)'}], {duration:10000})`);
+  assert.equal(await browser.evaluate('lemmaPageMap.companionPlan({})', true), null);
+});

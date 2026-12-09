@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.companion
+
+import android.graphics.Bitmap
+import android.os.Handler
+import org.json.JSONArray
+import org.json.JSONObject
+import org.lemma.browser.agent.CompanionMask
+import org.lemma.browser.agent.CompanionMaskReason
+import org.lemma.browser.agent.CompanionOutline
+import org.lemma.browser.agent.CompanionPixels
+import org.lemma.browser.agent.CompanionRect
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebExtension
+import java.util.WeakHashMap
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executor
+
+/** A session-local, read-only port on BF2's packaged extension. */
+internal class CompanionGecko(
+    val session: GeckoSession,
+    private val handler: Handler,
+    private val access: CompanionAccess,
+    private val io: Executor,
+) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
+    private data class Pending(
+        val tab: CompanionTab,
+        val future: CompletableFuture<Any>,
+        val timeout: Runnable,
+    )
+    private var extension: WebExtension? = null
+    private var port: WebExtension.Port? = null
+    private var nextRequest = 0
+    private var closed = false
+    private val pending = mutableMapOf<Int, Pending>()
+
+    init {
+        require(!session.settings.usePrivateMode)
+        extensionFor(session).accept({ installed ->
+            if (!closed && installed != null) {
+                extension = installed
+                session.webExtensionController.setMessageDelegate(installed, this, NATIVE_APP)
+            }
+        }, { })
+    }
+
+    override fun onConnect(port: WebExtension.Port) {
+        val sender = port.sender
+        if (closed || sender.session !== session || sender.webExtension.id != EXTENSION_ID ||
+            sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT || !sender.isTopLevel ||
+            webUri(sender.url.orEmpty()) == null || session.settings.usePrivateMode
+        ) return
+        retire()
+        this.port = port
+        port.setDelegate(this)
+    }
+
+    override fun onDisconnect(port: WebExtension.Port) {
+        if (this.port === port) retire()
+    }
+
+    override fun onPortMessage(message: Any, port: WebExtension.Port) {
+        if (this.port !== port || message !is String || message.length > 140_000) return
+        val packet = runCatching { JSONObject(message) }.getOrNull() ?: return
+        val active = pending.remove(packet.optInt("request", -1)) ?: return
+        handler.removeCallbacks(active.timeout)
+        val data = packet.opt("data")
+        if (!sameDocument(active.tab.address, packet.optString("address")) ||
+            access.refusal(active.tab, session.settings.usePrivateMode) != null || data == null || data === JSONObject.NULL
+        ) active.future.completeExceptionally(CaptureRefused(CaptureRefusal.UNAVAILABLE))
+        else active.future.complete(data)
+    }
+
+    private fun ask(tab: CompanionTab, operation: String, options: JSONObject = JSONObject()): CompletableFuture<Any> {
+        access.refusal(tab, session.settings.usePrivateMode)?.let {
+            return unavailable(it)
+        }
+        val active = port ?: return unavailable()
+        val address = webUri(tab.address)?.toASCIIString() ?: return unavailable()
+        val id = ++nextRequest
+        val future = CompletableFuture<Any>()
+        val timeout = Runnable {
+            pending.remove(id)?.future?.completeExceptionally(CaptureRefused(CaptureRefusal.UNAVAILABLE))
+        }
+        pending[id] = Pending(tab, future, timeout)
+        handler.postDelayed(timeout, 3_200)
+        try {
+            active.postMessage(JSONObject().put("request", id).put("operation", operation)
+                .put("options", options.put("address", address)))
+        } catch (failure: RuntimeException) {
+            pending.remove(id)
+            handler.removeCallbacks(timeout)
+            future.completeExceptionally(failure)
+        }
+        return future
+    }
+
+    private fun objectReply(tab: CompanionTab, operation: String, options: JSONObject = JSONObject()) =
+        ask(tab, operation, options).thenApply { it as? JSONObject ?: throw CaptureRefused(CaptureRefusal.UNAVAILABLE) }
+
+    fun label(tab: CompanionTab): CompletableFuture<PageLabel> =
+        objectReply(tab, "label").thenApply(::labels)
+
+    fun picker(tab: CompanionTab, kind: String, source: String? = null): CompletableFuture<PickerMap> =
+        objectReply(tab, "picker", JSONObject().put("kind", kind).put("source", source)).thenApply { reply ->
+            val raw = reply.getJSONArray("entries")
+            val entries = (0 until raw.length()).mapNotNull { index ->
+                val entry = raw.getJSONObject(index)
+                val rect = entry.optJSONArray("rect")?.let(::rect)
+                val id = entry.getString("id")
+                if (rect == null && kind != "video") null
+                else PickerEntry(id, entry.getString("name"), rect ?: CompanionRect(0f, 0f, 1f, 1f))
+            }
+            PickerMap(reply.getDouble("width").toFloat(), reply.getDouble("height").toFloat(), entries)
+        }
+
+    fun reveal(tab: CompanionTab, id: String): CompletableFuture<PickerMap> =
+        objectReply(tab, "reveal", JSONObject().put("id", id)).thenApply { reply ->
+            PickerMap(reply.getDouble("width").toFloat(), reply.getDouble("height").toFloat(),
+                listOf(PickerEntry(id, "", rect(reply.getJSONArray("rect")))))
+        }
+
+    fun prepare(tab: CompanionTab, request: CaptureRequest, view: GeckoView?): CompletableFuture<CaptureDraft> = when (request) {
+        is CaptureRequest.Selection -> objectReply(tab, "selection", JSONObject()
+            .put("text", request.raw.limitCharacters(SELECTION_LIMIT + 1))).thenApply { reply ->
+            val text = selectionText(reply.getString("text"))
+            val heading = reply.optString("heading").takeIf(String::isNotBlank)?.let {
+                CompanionOutline.render(listOf(CompanionOutline.Node.Element("p", listOf(CompanionOutline.Node.Text(it)))))
+            }
+            draft(tab, CaptureKind.SELECTION, reply, text.text).copy(outline = heading,
+                selectionCut = text.cut || reply.optBoolean("cut") ||
+                    request.raw.codePointCount(0, request.raw.length) > SELECTION_LIMIT)
+        }
+        is CaptureRequest.Page -> objectReply(tab, "page", JSONObject().put("visible", request.visibleOnly))
+            .thenCompose { reply ->
+                val entries = reply.getJSONArray("entries")
+                val bounded = JSONArray()
+                val ids = mutableListOf<String>()
+                var budget = SELECTION_LIMIT - 52
+                for (index in 0 until entries.length()) {
+                    val item = entries.getJSONObject(index)
+                    val serial = item.toString()
+                    val size = serial.codePointCount(0, serial.length) + 1
+                    if (size > budget) break
+                    bounded.put(item)
+                    ids.add(item.getString("id"))
+                    budget -= size
+                }
+                val text = if (request.visibleOnly) {
+                    (0 until bounded.length()).map { bounded.getJSONObject(it).getString("name") }
+                        .filter(String::isNotBlank).joinToString("\n")
+                } else JSONObject().put("untrusted", true).put("elements", bounded)
+                    .put("truncated", reply.optBoolean("truncated") || bounded.length() < entries.length()).toString()
+                val draft = draft(tab, CaptureKind.PAGE, reply, text).copy(elementIds = ids)
+                if (request.screenshot) pixels(tab, view, JSONObject()).thenApply { draft.copy(jpeg = it) }
+                else CompletableFuture.completedFuture(draft)
+            }
+        is CaptureRequest.Area -> {
+            val area = request.area
+            val options = JSONObject().put("area", JSONArray(listOf(area.left, area.top, area.right, area.bottom)))
+            objectReply(tab, "label").thenCompose { label ->
+                picker(tab, "element").thenCompose { map ->
+                    val ids = map.entries.filter { entry ->
+                        val box = entry.rect
+                        box.left < area.right * map.width && box.right > area.left * map.width &&
+                            box.top < area.bottom * map.height && box.bottom > area.top * map.height
+                    }.map(PickerEntry::id)
+                    pixels(tab, view, options).thenApply {
+                        draft(tab, CaptureKind.AREA, label).copy(jpeg = it, elementIds = ids)
+                    }
+                }
+            }
+        }
+        is CaptureRequest.Element -> target(tab, request.id, CaptureKind.ELEMENT, null, view)
+        is CaptureRequest.Image -> target(tab, request.id, CaptureKind.IMAGE, "image", view)
+        is CaptureRequest.Video -> target(tab, request.id, CaptureKind.VIDEO_MOMENT, "video", view)
+    }
+
+    private fun target(tab: CompanionTab, id: String, kind: CaptureKind, mode: String?, view: GeckoView?) =
+        objectReply(tab, "target", JSONObject().put("id", id).put("media", mode)).thenCompose { reply ->
+            val tree = reply.opt("outline")?.let(::outline)
+            val video = reply.optJSONObject("video")?.let { data ->
+                val captions = data.getJSONArray("captions")
+                CaptureVideo(data.getInt("time_s"), data.optInt("duration_s", -1).takeIf { it >= 0 },
+                    (0 until captions.length()).map { index ->
+                        val cue = captions.getJSONObject(index)
+                        CaptureVideo.Caption(cue.getInt("t"), cue.getString("text"))
+                    })
+            }
+            val draft = draft(tab, kind, reply, reply.optString("text").takeIf(String::isNotBlank))
+                .copy(outline = tree?.let { CompanionOutline.render(listOf(it)) }, elementIds = listOf(id), video = video)
+            if (reply.optBoolean("audio")) CompletableFuture.completedFuture(draft)
+            else pixels(tab, view, JSONObject().put("id", id).put("media", mode)).thenApply { draft.copy(jpeg = it) }
+        }
+
+    private fun pixels(tab: CompanionTab, view: GeckoView?, options: JSONObject) =
+        objectReply(tab, "begin", options).thenCompose { plan ->
+            val boundPort = port
+            val viewports = plan.getJSONObject("view")
+            val width = viewports.getDouble("width").toFloat()
+            val height = viewports.getDouble("height").toFloat()
+            val crop = plan.optJSONArray("clip")?.let(::rect)
+            val rectangles = plan.getJSONArray("rectangles")
+            val reasons = plan.getJSONArray("reasons")
+            require(rectangles.length() == reasons.length())
+            val masks = (0 until rectangles.length()).map { index ->
+                CompanionMask(rect(rectangles.getJSONArray(index)), CompanionMaskReason.entries.firstOrNull {
+                    it.wire == reasons.optString(index)
+                })
+            }
+            rawPixels(view).thenCompose { frame ->
+                val proof = JSONObject().put("proof", plan.getString("proof"))
+                ask(tab, "end", proof).handle { verified, failed ->
+                    if (failed != null || verified != true || port !== boundPort || view?.session !== session) {
+                        frame.recycle()
+                        throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
+                    }
+                    frame
+                }.thenApplyAsync({ verifiedFrame ->
+                    try {
+                        CompanionPixels.page(verifiedFrame, width, height, crop, masks)
+                            ?: throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
+                    } finally {
+                        verifiedFrame.recycle()
+                    }
+                }, io)
+            }
+        }
+
+    private fun rawPixels(view: GeckoView?): CompletableFuture<Bitmap> {
+        if (view == null || view.session !== session || !view.isShown) return unavailable()
+        val future = CompletableFuture<Bitmap>()
+        try {
+            view.capturePixels().accept({ bitmap ->
+                if (bitmap == null) future.completeExceptionally(CaptureRefused(CaptureRefusal.UNAVAILABLE))
+                else future.complete(bitmap)
+            }, { error -> future.completeExceptionally(error ?: CaptureRefused(CaptureRefusal.UNAVAILABLE)) })
+        } catch (failure: RuntimeException) {
+            future.completeExceptionally(failure)
+        }
+        return future
+    }
+
+    private fun retire() {
+        port = null
+        val retired = pending.values.toList()
+        pending.clear()
+        for (request in retired) {
+            handler.removeCallbacks(request.timeout)
+            request.future.completeExceptionally(CaptureRefused(CaptureRefusal.UNAVAILABLE))
+        }
+    }
+
+    override fun close() {
+        closed = true
+        retire()
+        extension?.let { session.webExtensionController.setMessageDelegate(it, null, NATIVE_APP) }
+        extension = null
+    }
+
+    companion object {
+        private const val EXTENSION_ID = "page-map@lemma.invalid"
+        private const val NATIVE_APP = "lemma.companion"
+        private val extensions = WeakHashMap<GeckoRuntime, GeckoResult<WebExtension>>()
+
+        private fun extensionFor(session: GeckoSession): GeckoResult<WebExtension> = try {
+            // The B30 menu bridge uses this same Gecko 145 accessor to retain the existing profile.
+            val accessor = GeckoSession::class.java.getDeclaredMethod("getRuntime").apply { isAccessible = true }
+            val runtime = accessor.invoke(session) as GeckoRuntime
+            extensions.getOrPut(runtime) {
+                runtime.webExtensionController.ensureBuiltIn("resource://android/assets/lemma-page-map/", EXTENSION_ID)
+            }
+        } catch (failure: Exception) {
+            GeckoResult.fromException(failure)
+        }
+
+        private fun sameDocument(expected: String, actual: String): Boolean =
+            webUri(expected) != null && webUri(expected) == webUri(actual)
+
+        private fun labels(reply: JSONObject) = PageLabel(reply.opt("url") as? String ?: "", reply.optString("title"))
+
+        private fun draft(tab: CompanionTab, kind: CaptureKind, reply: JSONObject, text: String? = null): CaptureDraft {
+            val label = labels(reply)
+            return CaptureDraft(tab, kind, label.url, label.title, text?.limitCharacters(SELECTION_LIMIT))
+        }
+
+        private fun rect(array: JSONArray): CompanionRect {
+            require(array.length() == 4)
+            return CompanionRect(array.getDouble(0).toFloat(), array.getDouble(1).toFloat(),
+                array.getDouble(2).toFloat(), array.getDouble(3).toFloat()).also { require(it.valid()) }
+        }
+
+        private fun outline(value: Any): CompanionOutline.Node? = when (value) {
+            is String -> CompanionOutline.Node.Text(value)
+            is JSONObject -> {
+                val children = value.optJSONArray("children")
+                val nodes = children?.let { array -> (0 until array.length()).mapNotNull { outline(array.get(it)) } }.orEmpty()
+                CompanionOutline.Node.Element(value.getString("tag"), nodes, value.opt("href") as? String, value.opt("alt") as? String)
+            }
+            else -> null
+        }
+
+        private fun <T> unavailable(reason: CaptureRefusal = CaptureRefusal.UNAVAILABLE): CompletableFuture<T> =
+            CompletableFuture<T>().apply { completeExceptionally(CaptureRefused(reason)) }
+    }
+}

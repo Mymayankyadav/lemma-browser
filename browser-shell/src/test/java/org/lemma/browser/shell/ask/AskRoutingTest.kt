@@ -8,6 +8,15 @@ import org.lemma.browser.shell.features.geckoWebAddress
 import java.net.URI
 
 class AskRoutingTest {
+    @Test fun explicitAtAskIsReservedForTheCompanion() {
+        val question = "@ask What does this say?"
+        val route = AddressBarInput.Ask(question, companion = true)
+        assertEquals(route, addressBarInput(question))
+        assertEquals(route, addressBarSubmission(question))
+        assertEquals(AddressBarInput.Ask("@ask", companion = true), addressBarSubmission("@ask"))
+        assertNull(ownerMessage("synthetic-watch", route))
+    }
+
     @Test fun webAddressesAndLocalDevHostsNavigate() {
         assertEquals(AddressBarInput.Web("https://example.invalid/a"), addressBarInput(" example.invalid/a "))
         assertEquals(AddressBarInput.Web("http://intranet"), addressBarInput("http://intranet"))
