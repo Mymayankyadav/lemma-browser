@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: MPL-2.0
+// The canary sample applies B29's tab source sets before registering research.
+def shell = project(':browser-shell')
+shell.plugins.withId('com.android.library') {
+    shell.android.sourceSets.main.java.srcDir(rootProject.file('browser-shell/research/src/main/java'))
+}
+
+def core = project(':browser-core')
+core.plugins.withId('com.android.library') {
+    core.android.sourceSets.main.java.srcDir(rootProject.file('browser-shell/research/gecko/src/main/kotlin'))
+    core.android.sourceSets.debug.java.srcDir(rootProject.file('browser-shell/research/gecko/src/debug/kotlin'))
+}
+
+// pr-gate already invokes the sample JVM tests; include B38's library tests there.
+def researchPolicyRegression = tasks.register('researchPolicyRegression', Exec) {
+    def temporary = layout.buildDirectory.dir('research-jvm-tmp')
+    doFirst { temporary.get().asFile.mkdirs() }
+    workingDir rootProject.projectDir
+    environment 'RESEARCH_TEST_TMPDIR', temporary.get().asFile.absolutePath
+    commandLine 'bash', rootProject.file('tests/research/run-jvm.sh').absolutePath,
+        gradle.gradleHomeDir.absolutePath, new File(System.getProperty('java.home'), 'bin/java').absolutePath
+}
+tasks.matching { it.name == 'testDebugUnitTest' }.configureEach {
+    dependsOn ':browser-shell:testDebugUnitTest'
+    dependsOn researchPolicyRegression
+}
+
+// Full-e2e prepares its fixture APKs before the timed device step. Run the
+// connected suite's existing shell JVM prerequisite during that preparation.
+tasks.matching { it.name == 'assembleDebugAndroidTest' }.configureEach {
+    dependsOn ':browser-shell:testDebugUnitTest'
+}
