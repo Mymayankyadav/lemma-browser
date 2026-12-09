@@ -1044,12 +1044,6 @@ class ManualTabView private constructor(
             answers?.let { panel ->
                 menu.add(R.string.ask_pinned_answers).setOnMenuItemClickListener { panel.showPins(); true }
             }
-            if (browser != null && fullscreen.supportsPictureInPicture) {
-                menu.add(R.string.browser_picture_in_picture).setOnMenuItemClickListener {
-                    if (attached === page) fullscreen.enterPictureInPicture()
-                    true
-                }
-            }
             if (browser != null || page.failure?.isRetryable() == true) {
                 menu.add(if (page.isLoading) R.string.browser_stop_loading else R.string.reload_page)
                     .setOnMenuItemClickListener { if (attached === page) reloadOrStop(); true }
@@ -1071,6 +1065,12 @@ class ManualTabView private constructor(
             menu.add(R.string.share_page).setEnabled(page.actionAddress != null).setOnMenuItemClickListener {
                 if (attached === page) page.actionAddress?.let(::share)
                 true
+            }
+            if (browser != null && fullscreen.supportsPictureInPicture) {
+                menu.add(R.string.browser_picture_in_picture).setOnMenuItemClickListener {
+                    if (attached === page) fullscreen.enterPictureInPicture()
+                    true
+                }
             }
             if (history != null) {
                 menu.add(R.string.library_add_to_reading_list).setEnabled(page.actionAddress != null).setOnMenuItemClickListener {
