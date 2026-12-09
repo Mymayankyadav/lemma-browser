@@ -1985,16 +1985,7 @@ class ManualTabView private constructor(
         var contextPending: (() -> Unit)? = null
         private var pipTarget: String? = null
         private var pipElementConfirmed = false
-        private var initialNavigation = MenuInitialNavigation(null)
-        private var bootstrapDocument = false
-
-        private fun navigateOwner(url: String) {
-            if (!menuBridgeFinished) initialNavigation.queue(url)
-            else {
-                initialNavigation.supersede()
-                browser?.navigate(url)
-            }
-        }
+        private val initialNavigation = MenuInitialNavigation()
 
         fun targetFor(context: MenuContext): MenuEngineTarget? = menuTarget?.takeIf {
             it.token == context.targetToken && it.revision == documentRevision && it.live && it.port in menuPorts
@@ -2232,18 +2223,13 @@ class ManualTabView private constructor(
             fun ready() {
                 if (session !== engine || closed || released) return
                 menuBridgeFinished = true
-                initialNavigation.take()?.let { address ->
-                    if (bootstrapDocument) {
-                        engine.load(GeckoSession.Loader().uri(address).flags(GeckoSession.LOAD_FLAGS_REPLACE_HISTORY))
-                    } else browser?.navigate(address)
-                }
+                initialNavigation.finish(allow = true)
             }
             fun installed(extension: WebExtension?) {
                 if (session !== engine) return
                 menuInstalling = false
                 if (closed || released || !engine.isOpen) return
                 if (extension == null) { ready(); return }
-                menuBridgeFinished = true
                 menuExtension = extension
                 engine.webExtensionController.setMessageDelegate(extension, object : WebExtension.MessageDelegate {
                     override fun onConnect(port: WebExtension.Port) {
@@ -2601,11 +2587,8 @@ class ManualTabView private constructor(
         fun open(): BrowserPage? {
             val address = initialAddress ?: return null
             return try {
-                // Bind the owner actor before the first document. Replace this bootstrap history entry.
-                initialNavigation = MenuInitialNavigation(address)
-                bootstrapDocument = true
-                val page = if (privateMode) profiles.openPrivate(activity, BLANK, this)
-                    else profiles.openPersonal(activity, BLANK, this)
+                val page = if (privateMode) profiles.openPrivate(activity, address, this)
+                    else profiles.openPersonal(activity, address, this)
                 bind(page)
                 page
             } catch (_: IllegalStateException) {
@@ -2665,7 +2648,7 @@ class ManualTabView private constructor(
             pendingAddress = address
             // A first load can be denied by the host. Only a committed location replaces the snapshot.
             val live = browser
-            if (live == null) initialAddress = address else navigateOwner(address)
+            if (live == null) initialAddress = address else live.navigate(address)
             if (attached !== this) return
             if (wasHome || hadFailure || browser == null) renderPage(this)
             else updateToolbar()
@@ -2759,6 +2742,7 @@ class ManualTabView private constructor(
         }
 
         fun stop() {
+            initialNavigation.finish(allow = false)
             gecko?.stop()
             pendingAddress = null
             finishLoad()
@@ -2775,7 +2759,7 @@ class ManualTabView private constructor(
             menuBridgeFinished = false
             menuInstalling = false
             menuExtension = null
-            initialNavigation.supersede()
+            initialNavigation.finish(allow = false)
             finishLoad()
             iconConnection?.close()
             iconConnection = null
@@ -2837,10 +2821,6 @@ class ManualTabView private constructor(
 
         override fun onPageStart(location: String) {
             if (location == GeckoChromeSession.ERROR_DOCUMENT || failure != null) return
-            if (location != BLANK) {
-                bootstrapDocument = false
-                initialNavigation.observedNavigation()
-            }
             loadingInitialDocument = checkInitialAttachment && location != BLANK
             if (menuExtension == null && !menuInstalling) installMenuBridge()
             resetMediaPlayback()
@@ -2876,7 +2856,19 @@ class ManualTabView private constructor(
         }
 
         override fun onLoadRequest(request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
-            if (privateLocked) return GeckoResult.fromValue(AllowOrDeny.DENY)
+            if (menuBridgeFinished || !request.isDirectNavigation) return decideLoadRequest(request)
+            if (privateLocked || closed || released) return GeckoResult.deny()
+            // Gecko asks before committing a direct load to history. Hold that request, including its flags.
+            val result = GeckoResult<AllowOrDeny>()
+            initialNavigation.defer { proceed ->
+                if (proceed) result.completeFrom(decideLoadRequest(request) ?: GeckoResult.allow())
+                else result.complete(AllowOrDeny.DENY)
+            }
+            return result
+        }
+
+        private fun decideLoadRequest(request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
+            if (privateLocked || closed || released) return GeckoResult.deny()
             val target = geckoWebAddress(request.uri)?.toASCIIString()
             val denial = target?.let {
                 navigationDenial(navigationRules, it, resources.getString(R.string.browser_rule_unavailable))

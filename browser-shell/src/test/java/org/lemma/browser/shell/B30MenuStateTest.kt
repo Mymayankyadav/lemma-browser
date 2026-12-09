@@ -135,22 +135,24 @@ class B30MenuStateTest {
     }
 
     @Test fun extensionStartupCannotOverwriteANewerOwnerNavigation() {
-        val unchanged = MenuInitialNavigation("https://fixture.test/start")
-        assertEquals("https://fixture.test/start", unchanged.take())
-        assertNull(unchanged.take())
-        val navigated = MenuInitialNavigation("https://fixture.test/start")
-        navigated.supersede()
-        assertNull(navigated.take())
-        val queued = MenuInitialNavigation("https://fixture.test/start")
-        queued.queue("https://fixture.test/first")
-        queued.queue("https://fixture.test/latest")
-        queued.observedNavigation()
-        assertEquals("https://fixture.test/latest", queued.take())
-        assertNull(queued.take())
-        val external = MenuInitialNavigation("https://fixture.test/start")
-        external.observedNavigation()
-        assertNull(external.take())
-        assertNull(MenuInitialNavigation(null).take())
+        val gate = MenuInitialNavigation()
+        val decisions = mutableListOf<Pair<String, Boolean>>()
+        gate.defer { decisions += "first" to it }
+        assertTrue(decisions.isEmpty())
+        gate.defer { decisions += "second" to it }
+        assertEquals(listOf("first" to false), decisions)
+        gate.finish(allow = true)
+        gate.finish(allow = true)
+        assertEquals(listOf("first" to false, "second" to true), decisions)
+    }
+
+    @Test fun stoppingTheFirstRequestBeforeMenuStartupLeavesHistoryEmpty() {
+        val gate = MenuInitialNavigation()
+        val decisions = mutableListOf<Boolean>()
+        gate.defer { decisions += it }
+        gate.finish(allow = false)
+        gate.finish(allow = true)
+        assertEquals(listOf(false), decisions)
     }
 
     @Test fun controlStateSurvivesANewContextClaimForTheSameElementOnly() {

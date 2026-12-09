@@ -289,7 +289,8 @@ internal class TabSwitcher(
             val profiles = profilePicker()
             if (stackControls) {
                 header.addView(headerRow().apply { addView(profiles, weighted()) })
-                controls.addView(View(context), weighted())
+                // A plain WRAP_CONTENT View takes the entire available height when measured AT_MOST.
+                controls.addView(View(context), LayoutParams(0, 0, 1f))
             } else controls.addView(profiles, weighted())
             controls.addView(icon(SEARCH, R.string.switcher_search, R.id.tab_switcher_search) { showSearch(true) }, touch())
         }
@@ -760,7 +761,7 @@ internal class TabSwitcher(
                     addView(card, weighted().apply { if (index > 0) marginStart = style.dp(8) })
                 }
                 repeat(columns - cells.size) {
-                    addView(View(context), weighted().apply { marginStart = style.dp(8) })
+                    addView(View(context), LayoutParams(0, 0, 1f).apply { marginStart = style.dp(8) })
                 }
             }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = style.dp(8) })
         }
