@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.sample;
+
+import static junit.framework.Assert.assertEquals;
+
+import android.app.Instrumentation;
+import android.content.Context;
+import android.os.SystemClock;
+import android.view.accessibility.AccessibilityNodeInfo;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.ArrayDeque;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+
+/** Isolates the Personal stores used by the instrumented tab and chrome fixtures. */
+final class PersonalTabsFixture {
+    @FunctionalInterface
+    interface Check {
+        void run(MainActivity activity, Context context, File snapshot) throws Exception;
+    }
+
+    private PersonalTabsFixture() {}
+
+    static void withFreshTabs(Instrumentation instrumentation, Supplier<MainActivity> getActivity, Check check)
+            throws Exception {
+        Context context = instrumentation.getTargetContext();
+        reset(context);
+        MainActivity activity = getActivity.get();
+        try {
+            awaitCatalogueTitle(instrumentation, activity);
+            check.run(activity, context, snapshot(context));
+        } finally {
+            instrumentation.runOnMainSync(getActivity.get()::finish);
+            instrumentation.waitForIdleSync();
+            reset(context);
+        }
+    }
+
+    static File snapshot(Context context) {
+        return new File(context.getNoBackupFilesDir(), "manual-personal-tabs.v1");
+    }
+
+    static void reset(Context context) throws IOException {
+        // Both files belong to the disposable sample app. Room can restore the legacy snapshot.
+        Files.deleteIfExists(snapshot(context).toPath());
+        for (String suffix : new String[] {"", "-wal", "-shm", "-journal"}) {
+            Files.deleteIfExists(new File(context.getNoBackupFilesDir(), "manual-personal-tabs.db" + suffix).toPath());
+        }
+    }
+
+    static void awaitCatalogueTitle(Instrumentation instrumentation, MainActivity activity) {
+        var title = new AtomicReference<String>();
+        long deadline = SystemClock.elapsedRealtime() + 180_000;
+        do {
+            instrumentation.runOnMainSync(() -> title.set(activity.getTitle().toString()));
+            if ("Lemma browser fixture".equals(title.get())) return;
+            SystemClock.sleep(250);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        assertEquals("Gecko did not load the catalogue", "Lemma browser fixture", title.get());
+    }
+
+    static boolean findControl(Instrumentation instrumentation, String label, boolean click, long timeoutMs,
+            Class<?> controlType) {
+        String samplePackage = instrumentation.getTargetContext().getPackageName();
+        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        do {
+            AccessibilityNodeInfo root = instrumentation.getUiAutomation().getRootInActiveWindow();
+            if (root != null && samplePackage.equals(String.valueOf(root.getPackageName()))) {
+                ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+                queue.add(root);
+                // Gecko supplies virtual children through its node provider, including the owned page link.
+                for (int visited = 0; visited < 192 && !queue.isEmpty(); visited++) {
+                    AccessibilityNodeInfo node = queue.removeFirst();
+                    if (node.isVisibleToUser()
+                            && (controlType == null || controlType.getName().equals(String.valueOf(node.getClassName())))
+                            && (label.equals(String.valueOf(node.getText()))
+                            || label.equals(String.valueOf(node.getContentDescription())))) {
+                        if (!click || activateFixtureControl(node, samplePackage)) return true;
+                    }
+                    int children = Math.min(node.getChildCount(), 192 - queue.size());
+                    for (int i = 0; i < children; i++) {
+                        AccessibilityNodeInfo child = node.getChild(i);
+                        if (child != null) queue.addLast(child);
+                    }
+                }
+            }
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        return false;
+    }
+
+    private static boolean activateFixtureControl(AccessibilityNodeInfo node, String samplePackage) {
+        for (int level = 0; level < 4 && node != null; level++, node = node.getParent()) {
+            if (!node.isVisibleToUser() || !samplePackage.equals(String.valueOf(node.getPackageName()))) return false;
+            if (node.isClickable() || node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)) {
+                return node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            }
+        }
+        return false;
+    }
+}

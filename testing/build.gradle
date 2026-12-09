@@ -67,7 +67,10 @@ def trapCatalogue = tasks.register('trapCatalogue', Exec) {
     outputs.file(trapCatalogueFile)
     commandLine 'node', 'traps/device-catalogue.mjs', trapCatalogueFile.get().asFile.absolutePath
 }
-tasks.named('processResources') { from(trapCatalogue) }
+tasks.named('processResources') {
+    from(trapCatalogue)
+    from(rootProject.file('tests/secure-fill/fixtures/fill.html')) { into 'b35' }
+}
 
 tasks.withType(JavaExec).configureEach {
     javaLauncher.set(javaToolchains.launcherFor(java.toolchain))
@@ -256,8 +259,16 @@ def watchAccessTest = tasks.register('watchAccessTest', JavaExec) {
 def companionPageMapTest = tasks.register('companionPageMapTest', Exec) {
     group = 'verification'
     description = 'Exercises the Companion picker, outline and pixel redaction plan on synthetic pages.'
+    commandLine 'node', '--test', 'companion/page-map.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
+def companionDrawingTest = tasks.register('companionDrawingTest', Exec) {
+    group = 'verification'
+    description = 'Checks the packaged drawing geometry, field classification, scroll and reflow.'
     dependsOn pageMapAssets
-    commandLine 'node', '--test', 'companion/page-map.test.mjs', 'companion/drawn-fields.test.mjs', 'companion/drawing-geometry.test.mjs'
+    doFirst { environment 'B35_PAGE_MAP_DIR', bundledPageMap.get().asFile.absolutePath }
+    commandLine 'node', '--test', 'companion/drawn-fields.test.mjs', 'companion/drawing-geometry.test.mjs'
     timeout.set(browserFixtureTimeout)
 }
 
@@ -289,7 +300,7 @@ tasks.named('check') {
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
         recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, secureFillPageMapAssetsTest,
         classifierTrapsTest, classifierSafetyTest)
-    dependsOn(watchViewTest, watchAccessTest, collectorCheck, companionPageMapTest)
+    dependsOn(watchViewTest, watchAccessTest, collectorCheck, companionPageMapTest, companionDrawingTest)
 }
 
 def watchAssetsDirectory = layout.buildDirectory.dir('watch-assets')

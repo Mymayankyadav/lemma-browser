@@ -13,7 +13,6 @@ import android.widget.Button
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertFalse
 import junit.framework.Assert.assertTrue
-import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.ask.AskChatTransport
 import org.lemma.browser.shell.ask.AskOwnerMessage
@@ -53,6 +52,7 @@ object Bf1AskFixtures {
     }
 
     @JvmStatic fun edit(activity: Activity, text: String) {
+        (activity as MainActivity).tray.openOmnibox()
         activity.findViewById<EditText>(R.id.browser_address).apply {
             assertTrue(requestFocus())
             setText(text)

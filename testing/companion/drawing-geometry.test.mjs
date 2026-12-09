@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { fixtureBrowser } from '../../tests/browser-fixture.mjs';
 
 // Use the same assembled BF2/B23/B34 map that Gecko installs on the production tab.
-const assets = new URL('../../browser-core/build/generated/assets/secureFillPageMapAssets/lemma-page-map/', import.meta.url);
+const assets = process.env.B35_PAGE_MAP_DIR ?? fileURLToPath(
+  new URL('../../browser-core/build/generated/assets/secureFillPageMapAssets/lemma-page-map/', import.meta.url));
 const scripts = [
   'const browser = { dom: { openOrClosedShadowRoot(element) { return element.shadowRoot; } } };',
   ...await Promise.all(['input-boundary.js', 'privacy.js', 'fill-fields.js', 'page-map.js']
-    .map(name => readFile(new URL(name, assets), 'utf8'))),
+    .map(name => readFile(join(assets, name), 'utf8'))),
 ];
 const html = await readFile(new URL('../fixtures/b35-drawing.html', import.meta.url), 'utf8');
 

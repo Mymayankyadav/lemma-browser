@@ -2,20 +2,23 @@
 package org.lemma.browser.shell.ask
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.lemma.browser.shell.features.geckoWebAddress
 import java.net.URI
 
 class AskRoutingTest {
-    @Test fun legacyDraftsRemainAvailableWithoutACompanionTransport() {
-        assertFalse(usesCompanion(installed = true, explicit = false, attached = false, hasTransport = false))
-        assertTrue(usesCompanion(installed = true, explicit = true, attached = false, hasTransport = false))
-        assertTrue(usesCompanion(installed = true, explicit = false, attached = false, hasTransport = true))
-        assertFalse(usesCompanion(installed = true, explicit = false, attached = true, hasTransport = true))
+    @Test fun ordinaryQuestionsKeepBothProviderDraftsWithoutCompanionTransport() {
+        val input = AddressBarInput.Ask("Which plan costs less?")
+        assertEquals(AskAction.PROVIDERS, askAction(input, attached = false, installed = false, canSend = false))
+        assertEquals(AskAction.PROVIDERS, askAction(input, attached = false, installed = true, canSend = false))
+        assertEquals(AskAction.ATTACHED, askAction(input, attached = true, installed = true, canSend = true))
+        assertEquals(AskAction.COMPANION, askAction(input, attached = false, installed = true, canSend = true))
+        val explicit = input.copy(companion = true)
+        assertEquals(AskAction.COMPANION, askAction(explicit, attached = false, installed = true, canSend = false))
+        assertNull(askAction(explicit, attached = false, installed = false, canSend = false))
     }
+
     @Test fun explicitAtAskIsReservedForTheCompanion() {
         val question = "@ask What does this say?"
         val route = AddressBarInput.Ask(question, companion = true)

@@ -50,35 +50,74 @@ class CompanionStateTest {
         for (address in listOf("https://never-ask.fixture.invalid/payment", "http://login.never-ask.fixture.invalid/",
             "https://NEVER-ASK.FIXTURE.INVALID.:4443/", "https://restricted.fixture.invalid/")) {
             assertEquals("refused:never_ask", access.refusal(page.copy(address = address))?.wire)
+            assertEquals("refused:never_ask", access.captureRefusal(page.copy(address = address))?.wire)
         }
         assertEquals(CaptureRefusal.PRIVATE, access.refusal(page, private = true))
         assertNull(access.refusal(page))
     }
 
+    @Test fun onlyEligibleHttpsDocumentsCanSupplyPageCaptures() {
+        val access = CompanionAccess({ true })
+        val http = page.copy(address = page.address.replaceFirst("https:", "http:"))
+        assertNull(access.refusal(http))
+        assertEquals(CaptureRefusal.UNAVAILABLE, access.captureRefusal(http))
+        assertNull(access.captureRefusal(page))
+        assertEquals(CaptureRefusal.PRIVATE, access.captureRefusal(page, private = true))
+        assertNull(CompanionWire.captureUrl(CaptureKind.PAGE, ""))
+        assertEquals("", CompanionWire.captureUrl(CaptureKind.FILE, ""))
+    }
+
     @Test fun s3StagingAndDiscardingNeverStartAWireRequest() {
         val relay = NoWriteRelay()
         val sender = CompanionSender(relay, Executor(Runnable::run)) { now }
-        val opened = CompanionThread()
-        opened.draft = "What is on this page?"
+        val question = "What is on this page?"
         val picked = CaptureDraft(page, CaptureKind.ELEMENT, safeUrl = page.address, text = "Plan table")
         val drawn = CaptureDraft(page, CaptureKind.AREA, safeUrl = page.address)
-        val context = CompanionDrafts()
+        fun assertLocal() {
+            assertEquals(0, relay.authorizations)
+            assertEquals(0, relay.requests)
+            assertEquals(0, relay.captureRows)
+        }
+        val context = CompanionDrafts(sender)
         context.openSheet()
+        assertLocal()
         assertTrue(context.stage(CompanionChip.ELEMENT, listOf(picked)))
+        assertLocal()
         assertTrue(context.stage(CompanionChip.AREA, listOf(drawn)))
-        sender.forget()
+        assertEquals(listOf(picked, drawn), context.chips.values.flatten())
+        assertLocal()
         context.closeSheet()
         assertTrue(context.chips.isEmpty())
         assertFalse(context.stage(CompanionChip.AREA, listOf(drawn)))
-        assertEquals(0, relay.authorizations)
-        assertEquals(0, relay.writes)
+        assertLocal()
 
-        val noOwnerSend = runCatching {
-            sender.send(page, opened.draft, listOf(picked, drawn), null, PageLabel(page.address, "Plans")) { false }
-        }
-        assertTrue(noOwnerSend.isFailure)
-        assertEquals(0, relay.authorizations)
-        assertEquals(0, relay.writes)
+        fun send() = context.send(page, question, null, PageLabel(page.address, "Plans")) { true }
+        assertTrue(runCatching { send() }.isFailure)
+        assertLocal()
+        context.openSheet()
+        assertTrue(send().toCompletableFuture().isCompletedExceptionally)
+        assertEquals(1, relay.authorizations)
+        assertEquals(0, relay.requests)
+    }
+
+    @Test fun handOffAnswersRetainTheirPageAcrossTopicsAndAreConsumedOnce() {
+        val thread = CompanionThread()
+        val answer = CompanionSay("The annual plan is cheaper.", emptyList())
+        thread.rememberHandOff("QX7-K2P", CompanionAnswerRoute(thread.topic, page, emptyMap()))
+        thread.newTopic()
+        thread.draft = "A different question"
+        assertEquals(page, thread.receiveHandOff("QX7-K2P", answer) { true })
+        assertTrue(thread.messages.isEmpty())
+        assertEquals("A different question", thread.draft)
+        assertNull(thread.receiveHandOff("QX7-K2P", answer) { true })
+
+        val otherPage = page.copy(id = "another-tab")
+        thread.rememberHandOff("QX8-K2P", CompanionAnswerRoute(thread.topic, otherPage, emptyMap()))
+        assertEquals(otherPage, thread.receiveHandOff("QX8-K2P", answer) { true })
+        assertEquals(CompanionMessage(answer = answer, page = otherPage), thread.messages.single())
+        thread.rememberHandOff("QX9-K2P", CompanionAnswerRoute(thread.topic, page, emptyMap()))
+        assertNull(thread.receiveHandOff("QX9-K2P", answer) { false })
+        assertEquals(1, thread.messages.size)
     }
 
     @Test fun aNewDraftHasADifferentRevisionFromTheQuestionInFlight() {
@@ -91,27 +130,16 @@ class CompanionStateTest {
         assertTrue(thread.draftRevision > sent)
     }
 
-    @Test fun startingANewTopicKeepsThePageForAGatewayAnswerToAnEarlierTurn() {
-        val thread = CompanionThread()
-        val topic = thread.topic
-        val route = CompanionAnswerRoute(topic, page, emptyMap())
-        thread.turns["QX7-K2P"] = route
-        thread.newTopic()
-        assertTrue(thread.topic > topic)
-        assertEquals(route, thread.turns["QX7-K2P"])
-        assertTrue(thread.messages.isEmpty())
-    }
-
     @Test fun citationSourcesFollowTheCapturedTabAcrossBothReplyModes() {
         val other = page.copy(id = "other-tab", address = "https://general.fixture.invalid/other")
         val draft = CaptureDraft(other, CaptureKind.PAGE, safeUrl = other.address, elementIds = listOf("pm:other:heading"))
         val route = CompanionAnswerRoute(0, page, emptyMap()).from(listOf(draft))
         val thread = CompanionThread()
         thread.liveReply = route
-        thread.turns["QX7-K2P"] = route
+        thread.rememberHandOff("QX7-K2P", route)
         val answer = CompanionSay("Other tab [1]", listOf(CompanionReference(1, "pm:other:heading", "")))
         thread.receive(answer, requireNotNull(thread.liveReply))
-        thread.receive(answer, requireNotNull(thread.turns["QX7-K2P"]))
+        assertEquals(page, thread.receiveHandOff("QX7-K2P", answer) { true })
         assertTrue(thread.messages.all { it.page == page && it.referenceSources["pm:other:heading"] == other })
     }
 
@@ -155,21 +183,23 @@ class CompanionStateTest {
 
     private class NoWriteRelay : CompanionTransport {
         var authorizations = 0
-        var writes = 0
+        var requests = 0
+        var captureRows = 0
         override fun observe(receive: (CompanionEvent) -> Unit) = AutoCloseable { }
         override fun offerAttachCode(group: String) = error("Unexpected attach offer")
         override fun stop(group: String, attachment: CompanionAttachment) = Unit
         override fun ownerVisibility(visible: Boolean) = Unit
         override fun sendAuthority(group: String, attachment: CompanionAttachment?): CompletableFuture<CompanionSendAuthority> {
             authorizations++
-            error("Unexpected Send authority")
+            return CompletableFuture<CompanionSendAuthority>().apply { completeExceptionally(IllegalStateException("Offline relay")) }
         }
         override fun signedUpload(requestJson: String): CompletableFuture<String?> {
-            writes++
+            requests++
+            captureRows++
             error("Unexpected upload")
         }
         override fun ownerMessage(sessionId: UUID, eventId: UUID, eventJson: String): CompletableFuture<Unit> {
-            writes++
+            requests++
             error("Unexpected event")
         }
     }

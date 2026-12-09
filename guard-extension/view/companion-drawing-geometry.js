@@ -112,7 +112,8 @@ async function drawingGeometry(invalidated) {
       // proof can also reveal new text on scroll. Neither moves an ordinary frozen anchor.
       const pinned = () => [node.nodeType === Node.TEXT_NODE ? parentOf(node) : node, ...frames].some(start => {
         for (let element = start; element; element = parentOf(element)) {
-          if (['fixed', 'sticky'].includes(element.ownerDocument.defaultView.getComputedStyle(element).position)) return true;
+          const win = pagePrivacy.ownerDocument(element).defaultView;
+          if (['fixed', 'sticky'].includes(win.getComputedStyle(element).position)) return true;
         }
         return false;
       });

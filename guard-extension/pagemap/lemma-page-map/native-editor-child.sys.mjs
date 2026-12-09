@@ -74,10 +74,10 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
       try {
         if (window.document !== document || window !== window.top || typeof serialized !== 'string' ||
             serialized.length > 120_000) return null;
-        const { width, height, left, top, regions } = JSON.parse(serialized);
+        const { width, height, pageLeft, pageTop, regions } = JSON.parse(serialized);
         const view = window.visualViewport;
-        if (width !== view.width || height !== view.height || left !== view.offsetLeft || top !== view.offsetTop ||
-            ![width, height, left, top].every(Number.isFinite) || width < 24 || height < 24 ||
+        if (width !== view.width || height !== view.height || pageLeft !== view.pageLeft || pageTop !== view.pageTop ||
+            ![width, height, pageLeft, pageTop].every(Number.isFinite) || width < 24 || height < 24 ||
             width * height > 16_000_000 || !Array.isArray(regions) || regions.length < 4 || regions.length > 1028) return null;
         const valid = regions.every(region => {
           if (!Array.isArray(region) || region.length !== 5) return false;
@@ -95,7 +95,7 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
         canvas.width = Math.ceil(width);
         canvas.height = Math.ceil(height);
         canvas.style.cssText = 'position:absolute!important;pointer-events:none!important;' +
-          `left:${left}px!important;top:${top}px!important;width:${canvas.width}px!important;height:${canvas.height}px!important`;
+          `left:${pageLeft}px!important;top:${pageTop}px!important;width:${canvas.width}px!important;height:${canvas.height}px!important`;
         canvas.setAttribute('aria-hidden', 'true');
         const paint = canvas.getContext('2d', { alpha: true });
         for (const [x, y, right, bottom, color] of regions) {
@@ -106,7 +106,7 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
         const release = () => {
           if (this.releaseCompanionCover !== release) return;
           this.releaseCompanionCover = null;
-          document.removeAnonymousContent(content);
+          try { document.removeAnonymousContent(content); } catch { /* The canvas frame has been retired. */ }
         };
         this.releaseCompanionCover = release;
         let transaction = null;
@@ -125,7 +125,9 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
           return operation === 'verify' && transaction === current;
         }, sandbox);
       } catch {
-        if (content) document.removeAnonymousContent(content);
+        if (content) {
+          try { document.removeAnonymousContent(content); } catch { /* The canvas frame has been retired. */ }
+        }
         return null;
       }
     }, sandbox, { defineAs: 'lemmaNativeCompanionCover' });

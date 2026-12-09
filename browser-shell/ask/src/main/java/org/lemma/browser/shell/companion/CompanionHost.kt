@@ -18,7 +18,7 @@ data class CompanionProtectedSurfaces(
 class CompanionHost(
     val transport: CompanionTransport? = null,
     val contextDefault: () -> CompanionDefault = { CompanionDefault.NOTHING },
-    val groupForTab: (String) -> String = { "ungrouped" },
+    val groupForTab: ((String) -> String)? = null,
     val personalTabs: (() -> List<CompanionTab>)? = null,
     val selectPersonalTab: ((String) -> Boolean)? = null,
     val askOffForSite: (String) -> Boolean = { false },

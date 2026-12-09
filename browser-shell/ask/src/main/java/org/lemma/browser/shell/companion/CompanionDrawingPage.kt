@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.companion
 
-import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import org.lemma.browser.agent.watch.PageBox
@@ -12,7 +11,7 @@ import java.util.concurrent.CompletableFuture
 /** UI-thread cache owned by a single authenticated B34 Gecko port. Invalidation hides old marks immediately. */
 internal class CompanionDrawingPage(
     private val allowed: (CompanionTab) -> Boolean,
-    private val request: (CompanionTab) -> CompletableFuture<JSONObject>,
+    private val request: (CompanionTab) -> CompletableFuture<ViewPageGeometry>,
 ) {
     var documentVersion = 0L
         private set
@@ -24,13 +23,13 @@ internal class CompanionDrawingPage(
     private var changed: (() -> Unit)? = null
 
     fun current(tab: CompanionTab?): ViewPageGeometry? = geometry?.takeIf {
-        tab != null && tab == bound && allowed(tab) && SystemClock.uptimeMillis() - lastReply < 1_500
+        tab != null && tab == bound && allowed(tab) && elapsedMillis() - lastReply < 1_500
     }
 
     /** Called by the selected host's existing page poll. Reads are coalesced with explicit owner/step reads. */
     fun refresh(tab: CompanionTab, changed: () -> Unit) {
         this.changed = changed
-        if (current(tab) == null || SystemClock.uptimeMillis() - lastReply >= 250) read(tab)
+        if (current(tab) == null || elapsedMillis() - lastReply >= 250) read(tab)
     }
 
     fun read(tab: CompanionTab): CompletableFuture<ViewPageGeometry?> {
@@ -46,15 +45,15 @@ internal class CompanionDrawingPage(
         val version = revision
         val result = CompletableFuture<ViewPageGeometry?>()
         pending = result
-        request(tab).whenComplete { body, failure ->
+        request(tab).whenComplete { page, failure ->
             if (pending !== result) return@whenComplete
             pending = null
             val next = if (failure == null && version == revision && bound == tab && allowed(tab)) {
-                runCatching { decode(body) }.getOrNull()
+                page
             } else null
             val differs = next != geometry
             geometry = next
-            lastReply = SystemClock.uptimeMillis()
+            lastReply = elapsedMillis()
             result.complete(next)
             if (differs) changed?.invoke()
         }
@@ -84,30 +83,32 @@ internal class CompanionDrawingPage(
         invalidate()
     }
 
-    private fun decode(raw: JSONObject): ViewPageGeometry {
-        val viewport = box(raw.getJSONArray("viewport"))
-        val items = raw.getJSONArray("entries")
-        require(items.length() <= 6_000)
-        val elements = buildMap {
-            for (index in 0 until items.length()) {
-                val item = items.getJSONObject(index)
-                val id = item.getString("id")
-                require(id.length in 4..131 && id.startsWith("pm:"))
-                val secure = item.getBoolean("secure")
-                val text = if (secure) "" else item.getString("name")
-                require(put(id, ViewPageElement(box(item.getJSONArray("bounds")), text, secure)) == null)
-            }
-        }
-        val regions = raw.getJSONArray("secureRegions")
-        require(regions.length() <= 1_024)
-        val secure = (0 until regions.length()).map { box(regions.getJSONArray(it)) }
-        return ViewPageGeometry(raw.getString("documentId"), viewport, elements, secure,
-            layoutId = raw.getString("layoutId"))
-    }
+    private fun elapsedMillis() = System.nanoTime() / 1_000_000
+}
 
-    private fun box(coordinates: JSONArray): PageBox {
-        require(coordinates.length() == 4)
-        return PageBox(coordinates.getDouble(0), coordinates.getDouble(1),
-            coordinates.getDouble(2), coordinates.getDouble(3)).also { require(it.valid) }
+internal fun decodeDrawingGeometry(raw: JSONObject): ViewPageGeometry {
+    val viewport = box(raw.getJSONArray("viewport"))
+    val items = raw.getJSONArray("entries")
+    require(items.length() <= 6_000)
+    val elements = buildMap {
+        for (index in 0 until items.length()) {
+            val item = items.getJSONObject(index)
+            val id = item.getString("id")
+            require(id.length in 4..131 && id.startsWith("pm:"))
+            val secure = item.getBoolean("secure")
+            val text = if (secure) "" else item.getString("name")
+            require(put(id, ViewPageElement(box(item.getJSONArray("bounds")), text, secure)) == null)
+        }
     }
+    val regions = raw.getJSONArray("secureRegions")
+    require(regions.length() <= 1_024)
+    val secure = (0 until regions.length()).map { box(regions.getJSONArray(it)) }
+    return ViewPageGeometry(raw.getString("documentId"), viewport, elements, secure,
+        layoutId = raw.getString("layoutId"))
+}
+
+private fun box(coordinates: JSONArray): PageBox {
+    require(coordinates.length() == 4)
+    return PageBox(coordinates.getDouble(0), coordinates.getDouble(1),
+        coordinates.getDouble(2), coordinates.getDouble(3)).also { require(it.valid) }
 }

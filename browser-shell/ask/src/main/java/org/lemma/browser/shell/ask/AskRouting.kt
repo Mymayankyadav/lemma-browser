@@ -13,8 +13,14 @@ internal sealed interface AddressBarInput {
     data class Ask(val question: String, val companion: Boolean = false) : AddressBarInput
 }
 
-internal fun usesCompanion(installed: Boolean, explicit: Boolean, attached: Boolean, hasTransport: Boolean): Boolean =
-    installed && (explicit || !attached && hasTransport)
+internal enum class AskAction { COMPANION, ATTACHED, PROVIDERS }
+
+internal fun askAction(input: AddressBarInput.Ask, attached: Boolean, installed: Boolean, canSend: Boolean): AskAction? = when {
+    input.companion -> AskAction.COMPANION.takeIf { installed }
+    attached -> AskAction.ATTACHED
+    installed && canSend -> AskAction.COMPANION
+    else -> AskAction.PROVIDERS
+}
 
 internal fun addressBarInput(
     raw: String,

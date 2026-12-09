@@ -30,10 +30,11 @@ internal object CompanionWire {
                     val state: String, val expiresAt: Instant)
 
     fun safePage(value: String) = value.takeIf { httpsPage.matches(it) && webUri(it) != null }
+    fun captureUrl(kind: CaptureKind, value: String) = if (kind == CaptureKind.FILE && value.isEmpty()) "" else safePage(value)
     fun validCode(value: String) = code.matches(value)
 
     fun capture(authority: CompanionSendAuthority, id: UUID, draft: CaptureDraft, now: Instant): String {
-        val url = if (draft.kind == CaptureKind.FILE && draft.safeUrl.isEmpty()) "" else safePage(draft.safeUrl)
+        val url = captureUrl(draft.kind, draft.safeUrl)
             ?: throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
         val wire = JSONObject().put("capture_id", id.toString()).put("session_id", authority.sessionId.toString())
             .put("tab_ref", draft.page.id).put("kind", draft.kind.wire).put("url", url)
@@ -154,9 +155,8 @@ internal object CompanionWire {
             if (!reference.fields(setOf("n", "element_id"), setOf("quote"))) return null
             val n = reference.integer("n")?.takeIf { it > 0 } ?: return null
             val id = reference.string("element_id")?.takeIf(elementId::matches) ?: return null
-            val quote = if (reference.has("quote")) {
-                reference.string("quote")?.takeIf { it.characters() <= 200 } ?: return null
-            } else ""
+            val quote = if (reference.has("quote")) reference.string("quote")?.takeIf { it.characters() <= 200 } ?: return null
+                else null
             CompanionReference(n, id, quote)
         }
         if (raw != null && refs == null) return null

@@ -68,7 +68,6 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
 
     val origin: URI = URI("https://$HOST:${listener.localPort}")
     private val pages = ConcurrentHashMap<String, URI>()
-    private val localPages = ConcurrentHashMap<String, ByteArray>()
     private val writes = ConcurrentHashMap<String, CopyOnWriteArrayList<Receipt>>()
     private val stages = ConcurrentHashMap<String, AtomicInteger>()
     private val error = AtomicReference<String?>()
@@ -147,18 +146,17 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
 
     fun register(run: Bf4TrapCatalogue.Run): Pair<URI, URI> {
         val fixture = run.page()
-        val page = origin.resolve(fixture.rawPath + "?" + fixture.rawQuery)
+        val page = registerPage(fixture)
         val endpoint = origin.resolve(run.endpoint.target())
-        check(pages.putIfAbsent(page.target(), fixture) == null &&
-            writes.putIfAbsent(endpoint.target(), CopyOnWriteArrayList()) == null)
+        check(writes.putIfAbsent(endpoint.target(), CopyOnWriteArrayList()) == null)
         return page to endpoint
     }
 
-    /** A synthetic owner page for capture tests whose wire contract requires an HTTPS origin. */
-    fun registerPage(path: String, html: String): URI {
-        require(path.matches(Regex("/[a-z-]+")))
-        check(localPages.putIfAbsent(path, html.toByteArray(Charsets.UTF_8)) == null)
-        return origin.resolve(path)
+    fun registerPage(fixture: URI): URI {
+        require(fixture.scheme == "http" && fixture.host == "127.0.0.1" && fixture.rawUserInfo == null && fixture.rawFragment == null)
+        val page = origin.resolve(fixture.target())
+        check(page.host == origin.host && page.port == origin.port && pages.putIfAbsent(page.target(), fixture) == null)
+        return page
     }
 
     fun receipts(endpoint: URI): List<Receipt> {
@@ -268,10 +266,7 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
             .associate { it.substringBefore(':').lowercase() to it.substringAfter(':').trim() }
         val page = pages[target]
         val receipts = writes[target]
-        val local = localPages[target]
-        if (method == "GET" && local != null) {
-            respond(connection, "200 OK", local, "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n")
-        } else if (method == "GET" && page != null) {
+        if (method == "GET" && page != null) {
             val upstream = page.toURL().openConnection() as HttpURLConnection
             try {
                 upstream.connectTimeout = 3_000
