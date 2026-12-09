@@ -142,7 +142,7 @@ class ResearchAccessTest {
             groups++
             object : ResearchTabGroup {
                 override fun open(url: String): ResearchTab = error("Completed citations are owner navigation")
-                override fun openSource(url: String) { opened += url }
+                override fun openSources(urls: List<String>): Boolean = opened.addAll(urls)
                 override fun close() = Unit
             }
         }

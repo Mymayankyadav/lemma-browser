@@ -13,19 +13,17 @@ class ResearchReportNavigation(
         if (progress.state == ResearchState.DONE && progress.readerRef == readerRef) reader.openResearchReport(readerRef)
     }
 
-    override fun openResearchSources(question: String, citedUrls: List<String>) {
-        val progress = controller.progress() ?: return
+    override fun openResearchSources(question: String, citedUrls: List<String>): Boolean {
+        val progress = controller.progress() ?: return false
         if (progress.state != ResearchState.DONE || progress.request.question != question ||
             progress.citedUrls != citedUrls || citedUrls.isEmpty() || citedUrls.any { sites.sourceUrl(it) != it }
-        ) return
+        ) return false
         // This is the owner's navigation of validated citations after the chat has finished.
         // It must remain available when the run's session approval has ended.
-        val group = tabGroups.create("Research · $question · sources", "purple", "claude")
-        try {
-            citedUrls.forEach(group::openSource)
-        } catch (error: RuntimeException) {
-            group.close()
-            throw error
-        }
+        val group = runCatching { tabGroups.create("Research · $question · sources", "purple", "claude") }
+            .getOrNull() ?: return false
+        if (runCatching { group.openSources(citedUrls) }.getOrDefault(false)) return true
+        runCatching { group.close() }
+        return false
     }
 }

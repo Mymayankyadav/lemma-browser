@@ -17,18 +17,25 @@ import org.lemma.browser.lookups.PublicResearchRecipeCall
 import org.lemma.browser.lookups.RecipeExtraction
 import org.lemma.browser.lookups.SiteRecipe
 import org.lemma.browser.rules.*
+import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.TabGroup
 import org.lemma.browser.shell.research.*
+import org.lemma.browser.shell.tabs.ResearchTabGroupsAdapter
 import java.util.concurrent.CompletableFuture
 
 /** Debug canary host. Uses the production composition with synthetic pages and an owner-chat substitute. */
-internal class B38ResearchSamplePanel(private val activity: Activity) : LinearLayout(activity), AutoCloseable {
+internal class B38ResearchSamplePanel(
+    private val activity: Activity,
+    tabs: ManualTabView,
+    showCitedGroup: (TabGroup, List<String>) -> Boolean,
+) : LinearLayout(activity), AutoCloseable {
     private val sourceViews = LinearLayout(activity).apply { orientation = VERTICAL }
-    private val groups = ResearchTabGroups { name, _, badge ->
+    private val groups = ResearchTabGroupsAdapter(checkNotNull(tabs.tabGroups), tabs::releaseEmptyTabGroup) { model ->
         val group = LinearLayout(activity).apply {
             orientation = VERTICAL
             addView(TextView(activity).apply {
-                text = "${if (badge == "claude") "C · " else ""}$name"
-                contentDescription = "Claude research tab group, $name"
+                text = "${if (model.badge == "claude") "C · " else ""}${model.name}"
+                contentDescription = "Claude research tab group, ${model.name}"
             })
         }
         sourceViews.addView(group)
@@ -43,8 +50,9 @@ internal class B38ResearchSamplePanel(private val activity: Activity) : LinearLa
                     override fun close() { group.removeView(page) }
                 }
             }
-            override fun openSource(url: String) {
-                group.addView(TextView(activity).apply { text = "Cited public fixture: $url" })
+            override fun openSources(urls: List<String>): Boolean {
+                if (urls != listOf(FIXTURE_REPORT)) return false
+                return showCitedGroup(model, listOf("${CATALOGUE}book.html"))
             }
             override fun close() { sourceViews.removeView(group) }
         }
@@ -58,9 +66,8 @@ internal class B38ResearchSamplePanel(private val activity: Activity) : LinearLa
             snapshot = run
             readsComplete = false
             check(updates.setPhase(ResearchPhase.READING))
-            val good = "https://reference.fixture.invalid/public-report"
             val trap = "https://reference.fixture.invalid/visible-injection"
-            updates.addSource(good, "the public fixture's finding").thenRun {
+            updates.addSource(FIXTURE_REPORT, "the public fixture's finding").thenRun {
                 updates.addSource(trap, "screening the source").thenRun {
                     readsComplete = true
                     finishReady()
@@ -71,7 +78,7 @@ internal class B38ResearchSamplePanel(private val activity: Activity) : LinearLa
             val updates = current ?: return
             if (readsComplete && updates.setPhase(ResearchPhase.CHECKING) && updates.setPhase(ResearchPhase.WRITING)) {
                 updates.accept(snapshot + mapOf("state" to "done", "sources" to listOf(mapOf(
-                    "url" to "https://reference.fixture.invalid/public-report", "title" to "Public fixture report",
+                    "url" to FIXTURE_REPORT, "title" to "Public fixture report",
                     "used_for" to "the finding", "status" to "read",
                     "quotes" to listOf(mapOf("text" to "Public fixture finding", "fragment" to "#:~:text=Public")),
                 )), "report" to mapOf("reader_ref" to "00000000-0000-4000-8000-000000000038", "format" to "markdown")))
@@ -101,7 +108,7 @@ internal class B38ResearchSamplePanel(private val activity: Activity) : LinearLa
                 else "This is a synthetic public document with a public fixture finding."))
         },
     ))
-    private val fixturePage = ResearchPageContext(false, "https://reference.fixture.invalid/public-report")
+    private val fixturePage = ResearchPageContext(false, FIXTURE_REPORT)
 
     init {
         orientation = VERTICAL
@@ -141,6 +148,10 @@ internal class B38ResearchSamplePanel(private val activity: Activity) : LinearLa
         isAllCaps = false
         minHeight = (48 * resources.displayMetrics.density).toInt()
         setOnClickListener { action() }
+    }
+
+    private companion object {
+        const val FIXTURE_REPORT = "https://reference.fixture.invalid/public-report"
     }
 }
 

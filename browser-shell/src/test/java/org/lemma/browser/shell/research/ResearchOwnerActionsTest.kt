@@ -119,6 +119,8 @@ class ResearchOwnerActionsTest {
     @Test fun reportActionCreatesAFreshCitedGroupAndUsesTheReaderHost() {
         val host = TestResearchHost()
         val groups = mutableListOf<MutableList<String>>()
+        var opens = true
+        var released = 0
         val controller = controller(host, mutableListOf())
         controller.start(ResearchRequest("Question", visibility = ResearchVisibility.BACKGROUND))
         host.updates.addSource(SOURCE).join()
@@ -132,16 +134,20 @@ class ResearchOwnerActionsTest {
                 val opened = mutableListOf<String>().also(groups::add)
                 object : ResearchTabGroup {
                     override fun open(url: String): ResearchTab = error("Do not reread a citation")
-                    override fun openSource(url: String) { opened += url }
-                    override fun close() = Unit
+                    override fun openSources(urls: List<String>): Boolean = opens && opened.addAll(urls)
+                    override fun close() { released++ }
                 }
             }, testResearchSites())
         navigation.openResearchReport(REPORT)
-        navigation.openResearchSources("Question", listOf(SOURCE))
-        navigation.openResearchSources("Question", listOf(TRAP))
-        navigation.openResearchSources("Question", listOf(SOURCE))
+        assertTrue(navigation.openResearchSources("Question", listOf(SOURCE)))
+        assertFalse(navigation.openResearchSources("Question", listOf(TRAP)))
+        assertTrue(navigation.openResearchSources("Question", listOf(SOURCE)))
         assertEquals(listOf(REPORT), reports)
         assertEquals(listOf(listOf(SOURCE), listOf(SOURCE)), groups)
+        opens = false
+        assertFalse(navigation.openResearchSources("Question", listOf(SOURCE)))
+        assertEquals(emptyList<String>(), groups.last())
+        assertEquals(1, released)
     }
 
     private fun controller(host: TestResearchHost, reads: MutableList<String>) = ResearchRunController(
@@ -157,7 +163,7 @@ class ResearchOwnerActionsTest {
             override fun show(source: ResearchSource, publicText: String?) = Unit
             override fun close() = Unit
         }
-        override fun openSource(url: String) = Unit
+        override fun openSources(urls: List<String>) = false
         override fun close() = Unit
     } }
 

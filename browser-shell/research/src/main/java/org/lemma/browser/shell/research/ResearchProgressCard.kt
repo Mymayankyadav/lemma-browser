@@ -18,6 +18,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.Toast
 import org.lemma.browser.shell.R
 
 /** A native card for either the browser or the Companion. The favicon resolver reads a local cache. */
@@ -108,7 +109,11 @@ class ResearchProgressCard(
         shown?.readerRef?.let(host::openResearchReport)
     }.apply { id = R.id.research_report_button }
     private val reportSources = style.button(R.string.research_open_sources) {
-        shown?.let { host.openResearchSources(it.request.question, it.citedUrls) }
+        shown?.let { progress ->
+            if (!host.openResearchSources(progress.request.question, progress.citedUrls)) {
+                Toast.makeText(context, R.string.research_open_sources_failed, Toast.LENGTH_SHORT).show()
+            }
+        }
     }.apply { id = R.id.research_open_sources_button }
 
     init {

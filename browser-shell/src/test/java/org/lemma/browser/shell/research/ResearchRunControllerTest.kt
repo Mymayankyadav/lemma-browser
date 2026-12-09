@@ -239,7 +239,7 @@ class ResearchRunControllerTest {
                 groupDetails = listOf(name, colour, badge)
                 object : ResearchTabGroup {
                     override fun open(url: String): ResearchTab = Tab().also(tabs::add)
-                    override fun openSource(url: String) = Unit
+                    override fun openSources(urls: List<String>) = false
                     override fun close() {
                         groupClosed = true
                         tabs.forEach(Tab::close)

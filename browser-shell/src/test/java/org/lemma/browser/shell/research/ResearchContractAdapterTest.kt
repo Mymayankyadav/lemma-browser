@@ -13,19 +13,20 @@ import java.util.concurrent.CompletableFuture
 class ResearchContractAdapterTest {
     @Test fun acceptsEveryCoreValidFixtureAndProjectsItsBudgetAndCitations() {
         val runs = fixtures("valid").map { requireNotNull(ResearchContractAdapter.decode(it)) }
-        assertEquals(listOf(ResearchDepth.QUICK, ResearchDepth.STANDARD, ResearchDepth.DEEP), runs.map { it.depth })
-        assertEquals(listOf(10 to 5, 30 to 15, 80 to 45), runs.map { it.depth.pages to it.depth.minutes })
-        assertEquals(listOf(ResearchState.DONE, ResearchState.PLANNED, ResearchState.PAUSED), runs.map { it.state })
+        assertEquals(listOf(ResearchDepth.QUICK, ResearchDepth.STANDARD, ResearchDepth.DEEP, ResearchDepth.QUICK), runs.map { it.depth })
+        assertEquals(listOf(10 to 5, 30 to 15, 80 to 45, 10 to 5), runs.map { it.depth.pages to it.depth.minutes })
+        assertEquals(listOf(ResearchState.DONE, ResearchState.PLANNED, ResearchState.PAUSED, ResearchState.STOPPED), runs.map { it.state })
         assertEquals(ResearchVisibility.BACKGROUND, runs.first().visibility)
-        assertEquals(ResearchVisibility.VISIBLE, runs.last().visibility)
+        assertEquals(ResearchVisibility.VISIBLE, runs[2].visibility)
         assertEquals(REPORT_ID, runs.first().readerRef)
         assertEquals(listOf(CITED_URL), runs.first().citedUrls)
-        assertNull(runs.last().readerRef)
+        assertNull(runs[2].readerRef)
+        assertEquals(ResearchPhase.CHECKING, runs.last().phase)
     }
 
     @Test fun rejectsCoreMismatchedBudgetsQuarantinedQuotesAndIncompleteSources() {
         val invalid = fixtures("invalid")
-        assertEquals(4, invalid.size)
+        assertEquals(5, invalid.size)
         invalid.forEachIndexed { index, value ->
             assertNull("OS-L47 invalid fixture $index", ResearchContractAdapter.decode(value))
         }
@@ -40,6 +41,9 @@ class ResearchContractAdapterTest {
             valid + ("prefer" to listOf("https://data.example.org/tree-cover")),
             valid + ("report" to null),
             valid + ("profile" to "signed-in"),
+            valid + ("pages_used" to 1.5),
+            valid + ("created_at" to "2026-02-30T08:00:00Z"),
+            valid + ("notes" to listOf(mapOf("text" to "Missing timestamp"))),
             valid + ("sources" to listOf(source + ("status" to "skipped"))),
             valid + ("sources" to listOf(source + ("url" to "https://example.org/\u00a0hidden"))),
             valid + ("sources" to listOf(source + ("quotes" to listOf(mapOf(
@@ -78,6 +82,8 @@ class ResearchContractAdapterTest {
         assertFalse(updates.accept(fixture + ("run_id" to REPORT_ID)))
         assertFalse(updates.accept(fixtures("invalid")[2]))
         assertNull(run.finished)
+        assertTrue(updates.accept(fixture + mapOf("state" to "running", "phase" to "checking")))
+        assertEquals(ResearchPhase.CHECKING, run.phase)
         assertTrue(updates.accept(fixture))
         assertEquals(REPORT_ID to listOf(CITED_URL), run.finished)
 
@@ -127,10 +133,14 @@ class ResearchContractAdapterTest {
     private class RecordingRun : ResearchRunCommands {
         var finished: Pair<String, List<String>>? = null
         var failed = false
+        var phase: ResearchPhase? = null
 
         override fun addSource(url: String, usedFor: String?): CompletableFuture<ResearchSourceRead?> =
             error("Unexpected source command")
-        override fun setPhase(phase: ResearchPhase): Boolean = error("Unexpected phase command")
+        override fun setPhase(phase: ResearchPhase): Boolean {
+            this.phase = phase
+            return true
+        }
         override fun note(url: String, usedFor: String): Boolean = error("Unexpected note command")
         override fun pause(): Boolean = error("Unexpected pause command")
         override fun stop(): Boolean = error("Unexpected stop command")

@@ -8,7 +8,9 @@ import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import org.lemma.browser.guard.AuditDestination
 import org.lemma.browser.guard.NetworkAudit
+import org.lemma.browser.shell.TabGroupColour
 import org.lemma.browser.shell.research.*
+import org.lemma.browser.shell.tabs.ResearchTabGroupsAdapter
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
@@ -25,6 +27,7 @@ internal object B38ResearchFixture {
         lateinit var view: ResearchWatchView
         var starts = 0
         instrumentation.b38OnUi {
+            val tray = activity.researchTabTray
             feature = checkNotNull(ResearchFeature.install(
                 activity, ResearchDistribution.CANARY, privateHost = false,
                 audit = AuditDestination("b38-device-fixture", NetworkAudit {}), access = b38FixtureAccess(activity),
@@ -42,12 +45,13 @@ internal object B38ResearchFixture {
                     override fun sourceAdded(runId: String, source: ResearchSourceRead) = Unit
                     override fun siteSkipped(runId: String, origin: String) = Unit
                 },
-                tabGroups = ResearchTabGroups { name, _, badge ->
-                    check(name == "Research · Fixture research")
-                    check(badge == "claude")
+                tabGroups = ResearchTabGroupsAdapter(checkNotNull(tray.tabGroups), tray::releaseEmptyTabGroup) { group ->
+                    check(group.name == "Research · Fixture research")
+                    check(group.colour == TabGroupColour.PURPLE)
+                    check(group.badge == "claude")
                     object : ResearchTabGroup {
                         override fun open(url: String): ResearchTab = FixtureTab().also(tabs::add)
-                        override fun openSource(url: String) = Unit
+                        override fun openSources(urls: List<String>) = tray.openTabGroupAddresses(group, urls)
                         override fun close() { tabs.forEach(FixtureTab::close) }
                     }
                 }, reportHost = ResearchReaderHost {},

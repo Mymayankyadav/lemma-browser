@@ -127,9 +127,14 @@ internal object B24PaymentFixture {
             check(runCatching { instrumentation.onUi { seat.read() }.get(5, TimeUnit.SECONDS) }.isFailure)
             check(runCatching { instrumentation.onUi { seat.listTabs() }.get(5, TimeUnit.SECONDS) }.isFailure)
 
+            until("the owner window is focused and Drive has resumed after handover") {
+                instrumentation.onUi {
+                    seat.view.hasWindowFocus() && seat.view.find { it is TextView && it.text == "Claude is driving" } != null
+                }
+            }
             val direct = DriveStep.Navigate(URI("upi://pay?pa=demo%40fixture.invalid"))
-            check(instrumentation.onUi { seat.run(listOf(direct)) }.get(5, TimeUnit.SECONDS)
-                .single().outcome == StepOutcome.YOUR_TURN)
+            val outcome = instrumentation.onUi { seat.run(listOf(direct)) }.get(5, TimeUnit.SECONDS).single().outcome
+            check(outcome == StepOutcome.YOUR_TURN) { "Direct handover returned $outcome" }
             check(statuses.poll(5, TimeUnit.SECONDS)?.wireValue == "your_turn_payment")
             check(launches.isEmpty())
             instrumentation.onUi {

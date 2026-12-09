@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.research
 
+import java.math.BigDecimal
+import java.time.Instant
+import java.time.format.DateTimeParseException
 import java.util.Locale
 import java.util.concurrent.CompletableFuture
 
-/** Host binding for the owner's Claude session. Calls must return without waiting for the chat. */
+/**
+ * Host binding for the owner's Claude session. Calls must return without waiting for the chat.
+ * The host binds a Core run to this session's phone run ID before delivering snapshots.
+ */
 interface ResearchContractHost {
     fun start(mode: ResearchStart, seedUrl: String?, run: Map<String, Any>, updates: ResearchContractUpdates)
     fun pause(runId: String)
@@ -29,9 +35,10 @@ data class ResearchContractRun(
     val state: ResearchState,
     val readerRef: String?,
     val citedUrls: List<String>,
+    val phase: ResearchPhase? = null,
 )
 
-/** The OS-L47 research-run boundary. Host metadata and browser-only state stay out of the contract. */
+/** The OS-L47 research-run boundary. Local read authorization and budgets stay with the controller. */
 class ResearchContractAdapter(private val host: ResearchContractHost) : ResearchRunTransport {
     override fun start(runId: String, request: ResearchRequest, run: ResearchRunCommands) {
         val snapshot = mapOf(
@@ -61,7 +68,7 @@ class ResearchContractAdapter(private val host: ResearchContractHost) : Research
                     return false
                 }
                 return when (update.state) {
-                    ResearchState.PLANNED, ResearchState.RUNNING -> true
+                    ResearchState.PLANNED, ResearchState.RUNNING -> update.phase?.let(run::setPhase) ?: true
                     ResearchState.PAUSED -> run.pause()
                     ResearchState.STOPPED -> run.stop()
                     ResearchState.DONE -> {
@@ -107,12 +114,16 @@ class ResearchContractAdapter(private val host: ResearchContractHost) : Research
         private val runFields = setOf(
             "run_id", "question", "sub_questions", "depth", "budget", "prefer", "avoid", "visible", "state", "sources",
         )
+        private val runTimestamps = setOf("created_at", "updated_at", "deadline_at")
+        private val runMetadata = runTimestamps + setOf("report", "phase", "stop_reason", "pages_used", "notes")
+        private val stopReasons = setOf("manual", "page_budget", "time_budget", "global_stop")
         private val sourceFields = setOf("url", "title", "used_for", "status", "quotes")
+        private val sourceMetadata = setOf("id", "fetched_at")
+        private val timestamp = Regex("\\d{4}-\\d{2}-\\d{2}T(?:[01]\\d|2[0-3]):\\d{2}:\\d{2}Z")
 
         /** Accepts an already parsed JSON object from the owner-chat transport. */
         fun decode(snapshot: Map<*, *>): ResearchContractRun? = try {
-            val hasReport = snapshot.containsKey("report")
-            require(snapshot.keys == if (hasReport) runFields + "report" else runFields)
+            require(snapshot.keys.containsAll(runFields) && snapshot.keys.all { it in runFields || it in runMetadata })
             val runId = snapshot.text("run_id", 36, 36, id)
             snapshot.text("question", 1, 1000)
             snapshot.items("sub_questions", 6).forEach { checkText(it, 1, 300) }
@@ -123,15 +134,19 @@ class ResearchContractAdapter(private val host: ResearchContractHost) : Research
             snapshot.items("avoid", 20).forEach { checkText(it, 1, 267, origin) }
             val visible = snapshot["visible"] as? Boolean ?: invalidContract()
             val state = snapshot.enum<ResearchState>("state")
+            val phase = if ("phase" in snapshot) snapshot.enum<ResearchPhase>("phase") else null
+            checkRunMetadata(snapshot, depth)
             val citations = linkedSetOf<String>()
             val excluded = mutableSetOf<String>()
             snapshot.items("sources", 80).forEach { value ->
                 val source = value as? Map<*, *> ?: invalidContract()
-                require(source.keys == sourceFields)
+                require(source.keys.containsAll(sourceFields) && source.keys.all { it in sourceFields || it in sourceMetadata })
                 val url = source.text("url", 1, 2048, sourceUrl)
                 source.text("title", 1, 500)
                 source.text("used_for", 0, 120)
                 val status = source.enum<ResearchSourceStatus>("status")
+                if ("id" in source) source.text("id", 36, 36, id)
+                if ("fetched_at" in source) source.checkTimestamp("fetched_at")
                 val quotes = source.items("quotes", if (status == ResearchSourceStatus.READ) 8 else 0)
                 quotes.forEach { item ->
                     val quote = item as? Map<*, *> ?: invalidContract()
@@ -142,7 +157,7 @@ class ResearchContractAdapter(private val host: ResearchContractHost) : Research
                 if (quotes.isNotEmpty()) citations.add(url)
                 if (status != ResearchSourceStatus.READ) excluded.add(url)
             }
-            val readerRef = if (hasReport) {
+            val readerRef = if ("report" in snapshot) {
                 val report = snapshot.record("report", "reader_ref", "format")
                 require(report["format"] == "markdown")
                 report.text("reader_ref", 36, 36, id)
@@ -152,10 +167,32 @@ class ResearchContractAdapter(private val host: ResearchContractHost) : Research
             require(citations.none(excluded::contains)) { "A cited source also has an excluded status" }
             ResearchContractRun(
                 runId, depth, if (visible) ResearchVisibility.VISIBLE else ResearchVisibility.BACKGROUND,
-                state, readerRef, citations.toList(),
+                state, readerRef, citations.toList(), phase,
             )
         } catch (_: IllegalArgumentException) {
             null
+        } catch (_: DateTimeParseException) {
+            null
+        }
+
+        private fun checkRunMetadata(snapshot: Map<*, *>, depth: ResearchDepth) {
+            if ("stop_reason" in snapshot) require(snapshot["stop_reason"] in stopReasons)
+            if ("pages_used" in snapshot) {
+                val pages = snapshot.number("pages_used") ?: invalidContract()
+                require(pages.stripTrailingZeros().scale() <= 0 && pages >= BigDecimal.ZERO && pages <= depth.pages.toBigDecimal())
+            }
+            runTimestamps.filter(snapshot::containsKey).forEach { snapshot.checkTimestamp(it) }
+            if ("notes" in snapshot) snapshot.items("notes", 100).forEach { value ->
+                val note = value as? Map<*, *> ?: invalidContract()
+                require(note.keys == setOf("text", "created_at") || note.keys == setOf("text", "created_at", "source_id"))
+                note.text("text", 1, 1000)
+                note.checkTimestamp("created_at")
+                if ("source_id" in note) note.text("source_id", 36, 36, id)
+            }
+        }
+
+        private fun Map<*, *>.checkTimestamp(key: String) {
+            Instant.parse(text(key, 20, 20, timestamp))
         }
 
         private fun Map<*, *>.record(key: String, vararg fields: String): Map<*, *> {
@@ -180,10 +217,10 @@ class ResearchContractAdapter(private val host: ResearchContractHost) : Research
             return text
         }
 
-        private fun Map<*, *>.numberMatches(key: String, expected: Int): Boolean {
-            val value = this[key] as? Number ?: return false
-            return value.toString().toBigDecimalOrNull()?.compareTo(expected.toBigDecimal()) == 0
-        }
+        private fun Map<*, *>.number(key: String): BigDecimal? = (this[key] as? Number)?.toString()?.toBigDecimalOrNull()
+
+        private fun Map<*, *>.numberMatches(key: String, expected: Int): Boolean =
+            number(key)?.compareTo(expected.toBigDecimal()) == 0
 
         private inline fun <reified T : Enum<T>> Map<*, *>.enum(key: String): T =
             enumValues<T>().firstOrNull { it.wireName == this[key] } ?: invalidContract()

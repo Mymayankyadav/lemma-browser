@@ -10,8 +10,10 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Button
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.PrivateTabsActivity
+import org.lemma.browser.shell.TabGroup
 
 internal const val CATALOGUE = "http://127.0.0.1:8765/"
 
@@ -19,13 +21,12 @@ class MainActivity : ComponentActivity() {
     private lateinit var tray: ManualTabView
     private var aiFixture: AiFixturePanel? = null
     private var researchFixture: B38ResearchSamplePanel? = null
+    internal val researchTabTray: ManualTabView get() = tray
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val privateAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-        val privateEntry: (() -> Unit)? = if (privateAvailable) {
-            { PrivateTabsActivity.open(this, CATALOGUE) }
-        } else null
+        val privateEntry: () -> Unit = { PrivateTabsActivity.openSwitcher(this, CATALOGUE) }
         val fixtureAvailable = privateAvailable && applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         val b6Fixture = if (fixtureAvailable) listOf(Button(this).apply {
             setText(R.string.open_private_fixture)
@@ -33,11 +34,20 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { openFixture("org.lemma.browser.core.PrivateBrowserFixtureActivity") }
         }) else emptyList()
         aiFixture = if (fixtureAvailable) AiFixturePanel(this, ::selectedPersonalTab) else null
-        researchFixture = if (fixtureAvailable && intent.getBooleanExtra("org.lemma.browser.sample.RESEARCH_FIXTURE", false)) {
-            B38ResearchSamplePanel(this)
-        } else null
         tray = ManualTabView.personal(this, CATALOGUE, privateEntry, b6Fixture + listOfNotNull(aiFixture))
+        researchFixture = if (fixtureAvailable && intent.getBooleanExtra("org.lemma.browser.sample.RESEARCH_FIXTURE", false)) {
+            B38ResearchSamplePanel(this, tray, ::showCitedGroup)
+        } else null
         setContentView(researchFixture ?: tray)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (!tray.isShown || !tray.onBackPressed()) {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                    isEnabled = true
+                }
+            }
+        })
     }
 
     override fun onResume() {
@@ -47,6 +57,12 @@ class MainActivity : ComponentActivity() {
 
     private fun selectedPersonalTab(): ManualTabView.SelectedTab? =
         if (::tray.isInitialized) tray.selectedPersonalTab() else null
+
+    private fun showCitedGroup(group: TabGroup, addresses: List<String>): Boolean {
+        if (!tray.openTabGroupAddresses(group, addresses)) return false
+        setContentView(tray)
+        return true
+    }
 
     private fun openFixture(component: String) {
         startActivity(Intent().setClassName(packageName, component))

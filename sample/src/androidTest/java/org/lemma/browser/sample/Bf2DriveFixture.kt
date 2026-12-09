@@ -573,9 +573,14 @@ internal object Bf2DriveFixture {
             SystemClock.sleep(2_750)
             check(snapshot().getString("title") == beforeStop)
         } catch (failure: Exception) {
-            val detail = instrumentation.onUi { "${runner.state.mode}/${runner.state.pauseReason}, $proofs" }
+            val detail = instrumentation.onUi {
+                val mapper = view.session?.webExtensionController?.getMessageDelegate(extension, "lemma.page_map") as? PageMapper
+                "${runner.state.mode}/${runner.state.pauseReason}, ownerFocus=${activity.hasWindowFocus()}, " +
+                    "lifecycleAvailable=${lifecycle.isAvailable()}, browserAvailable=${browser.isAvailable()}, " +
+                    "mapperReady=${mapper?.isReady}, $proofs"
+            }
             val location = failure.stackTrace.firstOrNull { it.fileName == "Bf2DriveFixture.kt" }
-            throw AssertionError("Driving fixture at ${location?.lineNumber} after $lastOutcomes ($detail)", failure)
+            throw AssertionError("Driving fixture at ${location?.lineNumber} after $lastOutcomes ($detail): ${failure.message}", failure)
         } finally {
             instrumentation.onUi {
                 runner.stop()

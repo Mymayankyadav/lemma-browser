@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-// The canary sample is the integration host for B38. Keep its library source-set
-// registration beside the feature while the stacked B29 build wiring is absent.
+// The canary sample applies B29's tab source sets before registering research.
 def shell = project(':browser-shell')
 shell.plugins.withId('com.android.library') {
-    shell.android.sourceSets.main.java.srcDirs(
-        rootProject.file('browser-shell/research/src/main/java'),
-        rootProject.file('browser-shell/tabs/src/main/java'))
+    shell.android.sourceSets.main.java.srcDir(rootProject.file('browser-shell/research/src/main/java'))
 }
 
 def core = project(':browser-core')

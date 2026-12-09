@@ -93,8 +93,8 @@ fun interface ResearchTabGroups {
 interface ResearchTabGroup : AutoCloseable {
     /** Show the pending public source. The controller owns the only network load. */
     fun open(url: String): ResearchTab
-    /** Owner-requested navigation to a cited URL, independent of the run's cached read projection. */
-    fun openSource(url: String)
+    /** Opens the owner's cited URLs in the new group after the research session ends. */
+    fun openSources(urls: List<String>): Boolean
     override fun close()
 }
 
@@ -108,7 +108,7 @@ fun interface ResearchReaderHost {
 }
 
 interface ResearchReportHost : ResearchReaderHost {
-    fun openResearchSources(question: String, citedUrls: List<String>)
+    fun openResearchSources(question: String, citedUrls: List<String>): Boolean
 }
 
 /** Commands bound to a single run. Call on the controller's dispatch thread. */
