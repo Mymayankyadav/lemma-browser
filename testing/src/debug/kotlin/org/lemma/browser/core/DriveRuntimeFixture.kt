@@ -196,12 +196,16 @@ object DriveRuntimeFixture {
                     return
                 }
                 pixels.accept({ frame ->
-                    val current = frame != null && frame.width == width && frame.height == height &&
-                        gecko.session === session && browser.isAvailable() &&
-                        boundary.publishedStatus == PaymentStatus.YOUR_TURN &&
-                        gecko.width == width && gecko.height == height && !view.isLayoutRequested && !gecko.isLayoutRequested
+                    val matchesSize = frame != null && frame.width == width && frame.height == height
                     frame?.recycle()
-                    if (current) ready.complete(Unit) else gecko.postOnAnimation(::capture)
+                    gecko.post {
+                        if (ready.isDone) return@post
+                        val current = matchesSize && gecko.session === session && browser.isAvailable() &&
+                            boundary.publishedStatus == PaymentStatus.YOUR_TURN &&
+                            gecko.width == width && gecko.height == height &&
+                            !view.isLayoutRequested && !gecko.isLayoutRequested
+                        if (current) ready.complete(Unit) else gecko.postOnAnimation(::capture)
+                    }
                 }, { gecko.postOnAnimation(::capture) })
             }
 
