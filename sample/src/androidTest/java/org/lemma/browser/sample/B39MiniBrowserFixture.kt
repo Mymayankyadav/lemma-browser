@@ -231,41 +231,28 @@ internal object B39MiniBrowserFixture {
                     }
                 }
                 instrumentation.onUi {
-                    val layout = fixture.mini.controller.snapshot.layout
-                    val windowWidth = checkNotNull(layout.bounds).width
+                    val windowWidth = checkNotNull(fixture.mini.controller.snapshot.layout.bounds).width
                     check(windowWidth in 96f..225f) { "The fixture must use the narrow toolbar, got $windowWidth dp" }
-                    check(layout.pageLayoutWidth == 360f && fixture.mini.geckoView.width == fixture.px(360))
-                    check(layout.pageScale < 1f && fixture.mini.geckoView.scaleX < 1f)
-                    check(fixture.mini.findViewById<View>(R.id.browser_address).performClick())
                 }
-                await("the omnibox mounted at the expanded window width") {
+                await("the narrow Gecko page laid out at 360 dp and scaled to fit") {
                     instrumentation.onUi {
-                        val omnibox = fixture.mini.findViewById<View>(R.id.omnibox_overlay)
-                        omnibox.isShown && omnibox.width > 0 &&
-                            omnibox.width == fixture.miniCard().width && !fixture.mini.controller.snapshot.pageVisible
+                        val layout = fixture.mini.controller.snapshot.layout
+                        layout.pageLayoutWidth == 360f && fixture.mini.geckoView.width == fixture.px(360) &&
+                            layout.pageScale < 1f && fixture.mini.geckoView.scaleX < 1f
                     }
                 }
+                openNarrowOmnibox(fixture, instrumentation)
                 val question = "Which title is open?"
                 instrumentation.onUi {
                     submitOmnibox(fixture.mini, "@ask $question", fixture.px(48))
                     check(fixture.askedQuestion == question) { "The mini omnibox discarded the typed Ask draft" }
-                    check(fixture.events.location == server.url)
+                    check(fixture.events.location == server.url) { "Asking from mini changed the page's address" }
                 }
                 await("the page visible again after submitting Ask") {
                     instrumentation.onUi { fixture.mini.controller.snapshot.pageVisible }
                 }
                 val target = CATALOGUE + "b9-links.html"
-                instrumentation.onUi {
-                    check(fixture.mini.findViewById<View>(R.id.browser_address).performClick())
-                }
-                await("the shared editor to regain focus") {
-                    instrumentation.onUi {
-                        val overlay = fixture.mini.findViewById<View>(R.id.omnibox_overlay)
-                        overlay?.findViewById<EditText>(R.id.browser_address)?.let {
-                            it.hasFocus() && it.width >= fixture.px(48)
-                        } == true
-                    }
-                }
+                openNarrowOmnibox(fixture, instrumentation)
                 instrumentation.onUi { submitOmnibox(fixture.mini, target, fixture.px(48)) }
                 await("the typed URL committed in the same mini session") {
                     instrumentation.onUi {
@@ -279,13 +266,30 @@ internal object B39MiniBrowserFixture {
         }
     }
 
+    private fun openNarrowOmnibox(fixture: LoadedTab, instrumentation: Instrumentation) {
+        instrumentation.onUi {
+            check(fixture.mini.findViewById<View>(R.id.browser_address).performClick()) {
+                "The mini address target did not open the shared editor"
+            }
+        }
+        await("the focused editor at the expanded mini window width") {
+            instrumentation.onUi {
+                val overlay = fixture.mini.findViewById<View>(R.id.omnibox_overlay) ?: return@onUi false
+                val field = overlay.findViewById<EditText>(R.id.browser_address)
+                overlay.isShown && overlay.width == fixture.miniCard().width &&
+                    field.hasFocus() && field.width >= fixture.px(48) && !fixture.mini.controller.snapshot.pageVisible
+            }
+        }
+    }
+
     private fun submitOmnibox(mini: MiniBrowserView, text: String, minWidth: Int) {
         val overlay = mini.findViewById<View>(R.id.omnibox_overlay)
         val field = overlay.findViewById<EditText>(R.id.browser_address)
-        check(field.hasFocus() && field.width >= minWidth)
-        val input = checkNotNull(field.onCreateInputConnection(EditorInfo()))
-        check(input.commitText(text, 1) && field.text.toString() == text)
-        check(input.performEditorAction(EditorInfo.IME_ACTION_GO))
+        check(field.hasFocus() && field.width >= minWidth) { "The editor lost focus or its touch target before typing" }
+        field.selectAll()
+        val input = checkNotNull(field.onCreateInputConnection(EditorInfo())) { "The focused editor has no input connection" }
+        check(input.commitText(text, 1) && field.text.toString() == text) { "The input connection did not replace the address" }
+        check(input.performEditorAction(EditorInfo.IME_ACTION_GO)) { "The editor did not accept the Go action" }
     }
 
     @JvmStatic

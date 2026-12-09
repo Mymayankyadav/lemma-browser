@@ -26,6 +26,7 @@ import org.lemma.browser.shell.tabs.MiniTabOpenResult
 import org.lemma.browser.shell.tabs.geckoPersonalTab
 import org.mozilla.geckoview.GeckoSession
 import java.util.function.Consumer
+import kotlin.math.roundToInt
 
 internal object B39MiniMediaFixture {
     private const val MEDIA_FIXTURE_URL = "http://127.0.0.1:8765/b9-media.html"
@@ -113,12 +114,20 @@ internal object B39MiniMediaFixture {
                     MiniTabPresentation(address = selection.address)
             }).apply {
                 activity.addContentView(this, matchParent())
+                check(!isLaidOut) { "The fixture must open the bubble before the mini view's first layout" }
                 check(openTab(tab, MiniState.BUBBLE) == MiniTabOpenResult.Opened(tab, null))
             }
         }
         try {
-            await("the transferred tab's bubble") {
-                instrumentation.onUi { mini.findViewById<View>(R.id.mini_bubble).let { it.isShown && it.width > 0 } }
+            val diameter = (56 * activity.resources.displayMetrics.density).roundToInt()
+            val bubble = instrumentation.onUi { mini.findViewById<View>(R.id.mini_bubble) }
+            await("the transferred tab's bubble at 56 dp", detail = {
+                instrumentation.onUi {
+                    "Bounds: ${mini.controller.snapshot.layout.bounds}, shown: ${bubble.isShown}, " +
+                        "bubble: ${bubble.width}×${bubble.height}px, expected: ${diameter}px"
+                }
+            }) {
+                instrumentation.onUi { bubble.isShown && bubble.width == diameter && bubble.height == diameter }
             }
             openBubbleMenu(instrumentation, mini)
             click.accept(activity.getString(R.string.browser_pause))

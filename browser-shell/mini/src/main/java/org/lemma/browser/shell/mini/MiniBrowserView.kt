@@ -425,6 +425,10 @@ class MiniBrowserView(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         updateViewport(w, h)
+        if (controller.snapshot.layout.bounds != null || inPip) {
+            // A newly shown child may have been GONE during the current measure pass.
+            postOnAnimation { if (!closed && isAttachedToWindow) requestLayout() }
+        }
     }
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
