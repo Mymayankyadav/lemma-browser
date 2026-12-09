@@ -15,7 +15,6 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
-import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
 import org.lemma.browser.agent.watch.PageBox
@@ -30,9 +29,10 @@ import org.lemma.browser.shell.companion.CompanionProtectedSurfaces
 import org.lemma.browser.shell.companion.DrawingAttachment
 import org.lemma.browser.shell.companion.DrawingImage
 import org.lemma.browser.shell.marks.DrawingChip
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.shell.omnibox.ToolbarShortcut
 import org.mozilla.geckoview.GeckoView
 import java.net.URI
-import java.net.URL
 import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -51,15 +51,10 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
     private fun clearShown() = activity.findViewById<View>(R.id.b35_marks_clear)?.isShown == true
 
     private fun run() {
-        val template = test.context.assets.open("b35/drawn-fields.html").bufferedReader().use { it.readText() }
-        val login = URL(CATALOGUE + "b10-login.html").openStream().bufferedReader().use { it.readText() }
-        val fill = test.context.assets.open("fill.html").bufferedReader().use { it.readText() }
-        fun fixture(source: String) = source.replaceFirst("<meta charset", "<meta name=\"viewport\" " +
-            "content=\"width=device-width,initial-scale=1\"><meta charset") + template
         Bf4PasskeyTlsFixture().use { tls ->
             tls.verifyHandshake()
-            val loginUrl = tls.registerPage("/login", fixture(login))
-            val fillUrl = tls.registerPage("/secure-fill", fixture(fill))
+            val loginUrl = tls.registerPage(URI(CATALOGUE + "b35/login"))
+            val fillUrl = tls.registerPage(URI(CATALOGUE + "b35/secure-fill"))
             val loaded = CompletableFuture<Unit>()
             val restore = onUi {
                 val session = checkNotNull(gecko().session)
@@ -80,7 +75,7 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
             await("the login page in the selected tab") { activity.tray.selectedPersonalTab()?.address == loginUrl.toString() }
 
             // Both Cancel entry points exercise the real bindings and leave the relay untouched.
-            onUi { check(view<Button>(R.id.companion_action).performLongClick()) }
+            onUi { check(view<View>(R.id.browser_ask).performLongClick()) }
             await("Ask long-press drawing") { drawing()?.isShown == true }
             onUi {
                 val overlay = checkNotNull(drawing())
@@ -88,40 +83,47 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
             }
             test.sendKeyDownUpSync(KeyEvent.KEYCODE_5)
             onUi { check(button(checkNotNull(drawing()), "Cancel").performClick()) }
-            onUi { check(view<Button>(R.id.b35_toolbar_draw).performClick()) }
-            await("toolbar drawing") { drawing()?.isShown == true }
-            onUi { check(button(checkNotNull(drawing()), "Cancel").performClick()) }
+            val preferences = BrowserChromePreferences(activity)
+            val oldShortcut = preferences.toolbarShortcut
+            try {
+                onUi { preferences.toolbarShortcut = ToolbarShortcut.DRAW_TO_ASK }
+                await("the configured draw shortcut") { view<View>(R.id.browser_forward).contentDescription == activity.getString(R.string.b35_draw) }
+                onUi { check(view<View>(R.id.browser_forward).performClick()) }
+                await("toolbar drawing") { drawing()?.isShown == true }
+                onUi { check(button(checkNotNull(drawing()), "Cancel").performClick()) }
+            } finally { onUi { preferences.toolbarShortcut = oldShortcut } }
             val loginAttach = onUi { relay.confirm(mode = ViewSessionMode.WATCH) }
             onUi {
                 check(chip() == null && relay.captureRequests.isEmpty() && relay.messages.isEmpty() && relay.authorizations == 0)
-                check(view<Button>(R.id.companion_action).performClick())
+                check(view<View>(R.id.browser_ask).performClick())
                 check(view<Button>(R.id.b35_composer_pen).performClick())
             }
-            val loginCapture = drawAndSend(loginAttach, listOf("password"), expanded = false)
+            val loginMark = drawAndSend(loginAttach, listOf("password"), expanded = false)
 
             onUi { navigate(fillUrl) }
             await("navigation clears the drawn mark") {
                 activity.tray.selectedPersonalTab()?.address == fillUrl.toString() && !clearShown() &&
-                    activity.tray.descendants().filterIsInstance<TextView>().any { it.text == "Secure fill fixture" }
+                    activity.title.toString() == "Secure fill fixture"
             }
-            check(step(loginAttach, target(loginCapture, 3, 3)).startsWith("refused:"))
+            check(step(loginAttach, loginMark).startsWith("refused:"))
             val liveAttach = onUi { relay.confirm(mode = ViewSessionMode.LIVE) }
             onUi {
                 check(activity.tray.menuRegistry.perform(MenuIds.DrawToAsk,
                     MenuContext(MenuTarget.PAGE, isPrivate = false, url = fillUrl.toString())))
             }
-            val liveCapture = drawAndSend(liveAttach, listOf("otp", "otp", "card", "pin", "card", "payment", "card", null),
+            val liveMark = drawAndSend(liveAttach, listOf("otp", "otp", "card", "pin", "card", "payment", "card", null),
                 expanded = true)
             onUi {
-                check(view<Button>(R.id.companion_action).performClick())
+                check(view<View>(R.id.browser_ask).performClick())
                 check(button(activity.companion, "Stop").performClick())
             }
             await("Stop retires the Live attachment and its marks") { liveAttach in relay.stopped && !clearShown() }
-            check(step(liveAttach, target(liveCapture, 3, 3)).startsWith("refused:"))
+            check(step(liveAttach, liveMark) == "refused:denied")
+            B35LiveRouteFixture.run(activity, test, tls)
         }
     }
 
-    private fun drawAndSend(attach: CompanionAttachment, reasons: List<String?>, expanded: Boolean): String {
+    private fun drawAndSend(attach: CompanionAttachment, reasons: List<String?>, expanded: Boolean): JSONObject {
         val sends = onUi { relay.captureRequests.size }
         val messages = onUi { relay.messages.size }
         val authorizations = onUi { relay.authorizations }
@@ -207,14 +209,12 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
             } finally { onUi { relay.protectedSurfaces = CompanionProtectedSurfaces() } }
             await("closing the protected surface restores the mark") { clearShown() && paintedAt(onPage, viewport) }
         }
-        return id
+        return annotation
     }
 
     private fun navigate(uri: URI) {
-        view<EditText>(R.id.browser_address).apply {
-            setText(uri.toASCIIString())
-            onEditorAction(EditorInfo.IME_ACTION_GO)
-        }
+        Bf1AskFixtures.edit(activity, uri.toASCIIString())
+        view<EditText>(R.id.browser_address).onEditorAction(EditorInfo.IME_ACTION_GO)
     }
 
     private fun step(attach: CompanionAttachment, step: JSONObject): String =

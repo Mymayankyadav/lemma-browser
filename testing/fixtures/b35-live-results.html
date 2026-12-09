@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en" data-fixture-sampled>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live results</title>
+<main class="s-main-slot">
+  <article data-component-type="s-search-result"><h2>Desk lamp</h2></article>
+  <article data-component-type="s-search-result"><h2>Reading chair</h2></article>
+</main>
+<script>
+  const result = document.querySelector("article");
+  new MutationObserver(() => {
+    document.title = getComputedStyle(result).display === "none" ? "Desk lamp hidden" : "Live results";
+  }).observe(result, { attributes: true });
+</script>
+</html>

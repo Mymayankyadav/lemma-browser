@@ -45,6 +45,7 @@ class WatchSession internal constructor(
     private val originOf: (URI) -> Origin?,
     ownerWindow: Window? = null,
     companionPanel: View? = null,
+    companionMenuOpen: () -> Boolean = { false },
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
     constructor(view: WatchGeckoView, extension: WebExtension, isWatching: () -> Boolean, audit: WatchAudit, policy: WatchPolicy) :
         this(view, extension, isWatching, audit, policy, ::watchOrigin)
@@ -87,7 +88,8 @@ class WatchSession internal constructor(
             val delegate = requireNotNull(window.callback)
             check(liveMounts.put(view, Unit) == null) { "This GeckoView already has a Live Watch session" }
             view.addOnAttachStateChangeListener(liveLifecycle)
-            liveInput = LiveWatchInput(window, view, delegate, ::pauseFromView, companionPanel).also { window.callback = it }
+            liveInput = LiveWatchInput(window, view, delegate, ::pauseFromView, companionPanel, companionMenuOpen)
+                .also { window.callback = it }
         }
         try {
             session.webExtensionController.setMessageDelegate(extension, this, NATIVE_APP)
@@ -128,6 +130,8 @@ class WatchSession internal constructor(
         request(null, readKind = "read-view-targets") { WatchViewTargets.decode(it as JSONObject) }
 
     fun isMountedOn(candidate: GeckoView): Boolean = !closed && view === candidate && view.session === session
+
+    val hasDocument: Boolean get() = !closed && port != null
 
     fun apply(command: WatchCommand): CompletableFuture<Boolean> = request(command) { it == true }
 
@@ -328,7 +332,8 @@ class WatchSession internal constructor(
             audit: WatchAudit,
             policy: WatchPolicy,
             companionPanel: View? = null,
-        ): WatchSession = WatchSession(view, extension, isListening, audit, policy, ::watchOrigin, ownerWindow, companionPanel)
+            companionMenuOpen: () -> Boolean = { false },
+        ): WatchSession = WatchSession(view, extension, isListening, audit, policy, ::watchOrigin, ownerWindow, companionPanel, companionMenuOpen)
 
         /** Installs runtime-wide saved filters. Ordinary tabs can read them without attaching Watch. */
         fun install(
@@ -353,7 +358,9 @@ class WatchSession internal constructor(
                         val extension = checkNotNull(installed)
                         // Built-ins regain this permission on reload unless the manifest forbids it.
                         check(!extension.metaData.allowedInPrivateBrowsing) { "Watch must not run in private tabs" }
-                        extension.setMessageDelegate(SettingsDelegate(saved, networkAudit), SETTINGS_APP)
+                        if (installations[runtime] === result) {
+                            extension.setMessageDelegate(SettingsDelegate(saved, networkAudit), SETTINGS_APP)
+                        }
                         result.complete(extension)
                     } catch (failure: RuntimeException) {
                         if (installations[runtime] === result) installations.remove(runtime)

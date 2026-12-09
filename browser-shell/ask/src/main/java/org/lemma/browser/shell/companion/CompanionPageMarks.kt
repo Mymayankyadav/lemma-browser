@@ -2,11 +2,15 @@
 package org.lemma.browser.shell.companion
 
 import android.app.Activity
+import android.graphics.Point
+import android.graphics.Rect
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import org.json.JSONObject
 import org.lemma.browser.agent.watch.FrozenCapture
+import org.lemma.browser.agent.watch.PageBox
+import org.lemma.browser.agent.watch.ViewPageGeometry
 import org.lemma.browser.agent.watch.ViewPageState
 import org.lemma.browser.agent.watch.ViewRefusal
 import org.lemma.browser.agent.watch.ViewSessionMode
@@ -40,8 +44,9 @@ internal class CompanionPageMarks(
     private var captureAttachment: String? = null
     private val captures = mutableMapOf<String, FrozenCapture>()
     private val capture = CompanionDrawingCapture(bridge, gecko, { tab.takeUnless { closed } })
+    var showingCompanionMenu = false
     private val live = host.watchAudit?.let { audit ->
-        CompanionLiveWatch(activity.window, gecko, panel, host.watchPolicy, audit, ::pageState)
+        CompanionLiveWatch(activity.window, gecko, panel, host.watchPolicy, audit, ::pageState) { showingCompanionMenu }
     }
     private val tools = B35PageTools(activity, viewport, gecko, rail, this) { live?.session }
         .also { it.onDrawingClosed = onDrawingClosed }
@@ -49,19 +54,43 @@ internal class CompanionPageMarks(
 
     override fun pageState(): ViewPageState {
         val state = authority()
-        val page = projection.current(tab)?.also { documentId = it.documentId }
+        val page = projection.current(tab)?.let {
+            documentId = it.documentId
+            val protected = nativeOverlays(it)
+            if (protected.isEmpty()) it else it.copy(protectedRegions = protected)
+        }
         return state.copy(
             page = page?.let { live?.includeTargets(it, state.attachmentId) ?: it },
-            sheetOpen = state.sheetOpen || otherPageSurface(),
             captures = if (state.attachmentId != null && captureAttachment == state.attachmentId) captures else emptyMap(),
         )
     }
 
-    // Transient native controls in the Gecko viewport (e.g. the selection toolbar and media
-    // controls) protect the page even when a host has no separate approval or payment sheet.
-    private fun otherPageSurface() = (0 until viewport.childCount).any { index ->
-        val child = viewport.getChildAt(index)
-        child !== gecko && child.id != R.id.b35_marks_layer && child.id != R.id.b35_drawing_overlay && child.isShown
+    /** Page CSS bounds occupied by native siblings above Gecko, including B29's toolbar reveal strip. */
+    private fun nativeOverlays(page: ViewPageGeometry): List<PageBox> {
+        val visible = Rect()
+        val origin = Point()
+        if (!gecko.getGlobalVisibleRect(visible, origin)) return listOf(page.viewport)
+        val surface = PageBox(origin.x.toDouble(), origin.y.toDouble(),
+            (origin.x + gecko.width).toDouble(), (origin.y + gecko.height).toDouble())
+        return buildList {
+            var child: View = gecko
+            while (child !is CompanionBrowser) {
+                val parent = child.parent as? ViewGroup ?: break
+                if (parent is FrameLayout) {
+                    for (i in parent.indexOfChild(child) + 1 until parent.childCount) {
+                        val sibling = parent.getChildAt(i)
+                        if (!sibling.isShown || sibling.id == R.id.companion_panel ||
+                            sibling.id == R.id.b35_marks_layer || sibling.id == R.id.b35_drawing_overlay) continue
+                        val rect = Rect()
+                        if (sibling.getGlobalVisibleRect(rect) && rect.intersect(visible)) {
+                            val bounds = PageBox(rect.left.toDouble(), rect.top.toDouble(), rect.right.toDouble(), rect.bottom.toDouble())
+                            add(surface.project(bounds, page.viewport))
+                        }
+                    }
+                }
+                child = parent
+            }
+        }
     }
 
     override fun captureForDrawing(): CompletableFuture<RedactedDrawingFrame?> = capture.capture(::pageState)

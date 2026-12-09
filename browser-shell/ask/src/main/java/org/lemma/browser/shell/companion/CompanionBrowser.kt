@@ -1159,6 +1159,9 @@ class CompanionBrowser private constructor(
             }
         }
         menu.menu.add(R.string.companion_hide).setOnMenuItemClickListener { hide(); true }
+        val marks = pageMarks
+        marks?.showingCompanionMenu = true
+        menu.setOnDismissListener { marks?.showingCompanionMenu = false }
         menu.show()
     }
 

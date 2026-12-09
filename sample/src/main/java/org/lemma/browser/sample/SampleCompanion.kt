@@ -45,6 +45,7 @@ internal class SampleCompanion : CompanionTransport {
     override fun offerAttachCode(group: String) =
         CompletableFuture.completedFuture(CompanionAttachOffer("K7Q-2PX", Instant.now().plusSeconds(900)))
 
+    @JvmOverloads
     fun confirm(group: String = "ungrouped", seconds: Long = 720, mode: ViewSessionMode = ViewSessionMode.LIVE): CompanionAttachment {
         val attached = CompanionAttachment(SESSION, ++generation, Instant.now().plusSeconds(seconds), mode)
         attachment = attached

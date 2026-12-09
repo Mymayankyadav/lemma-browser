@@ -13,6 +13,7 @@ internal class LiveWatchInput(
     private val delegate: Window.Callback,
     pause: () -> Unit,
     private val companionPanel: View? = null,
+    private val companionMenuOpen: () -> Boolean = { false },
 ) : Window.Callback by delegate, AutoCloseable {
     private var pauseIfLive: (() -> Unit)? = pause
 
@@ -36,7 +37,9 @@ internal class LiveWatchInput(
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
-        if (!hasFocus) pauseIfLive?.invoke()
+        // A focused Companion menu is still the Owner's sheet. Native dispatch checks window
+        // focus independently, so Hide can return to the result snapshot just shared on Send.
+        if (!hasFocus && !companionMenuOpen()) pauseIfLive?.invoke()
         delegate.onWindowFocusChanged(hasFocus)
     }
 

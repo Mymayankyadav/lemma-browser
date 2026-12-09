@@ -22,6 +22,7 @@ internal class CompanionLiveWatch(
     private val policy: WatchPolicy,
     private val audit: WatchAudit,
     private val current: () -> ViewPageState,
+    private val companionMenuOpen: () -> Boolean = { false },
 ) : AutoCloseable {
     private var generation = 0L
     private var attachmentId: String? = null
@@ -53,7 +54,7 @@ internal class CompanionLiveWatch(
                     WatchSession.attachLive(gecko, window, installed, {
                         val state = current()
                         generation == stamp && !state.approvalWaiting && liveId(state) == id
-                    }, audit, policy, panel)
+                    }, audit, policy, panel, companionMenuOpen)
                 }.getOrNull()
             }
         }, { })
@@ -74,7 +75,7 @@ internal class CompanionLiveWatch(
         sync()
         // Opening the underlying Watch actor must never hold up a Companion Send.
         val watch = session ?: return CompletableFuture.completedFuture(drafts)
-        if (!watch.resumeFromOwner()) return CompletableFuture.completedFuture(drafts)
+        if (!watch.hasDocument || !watch.resumeFromOwner()) return CompletableFuture.completedFuture(drafts)
         val ids = maps.flatMapTo(mutableSetOf()) { it.elementIds }
         // Reading BF4 replaces its previous snapshot. Revoke it before accepting another step.
         shared = null

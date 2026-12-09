@@ -196,6 +196,7 @@ internal class CompanionPanel(
         searchable = allowed
         modeAvailable = available
         add.visibility = if (contextAllowed) VISIBLE else GONE
+        pen.visibility = if (contextAllowed) VISIBLE else GONE
         canOpenChat = reopen
         val sendLabel = if (listening) R.string.companion_send else R.string.companion_send_claude
         if (send.text != context.getString(sendLabel)) send.setText(sendLabel)

@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.MenuIds
 import org.lemma.browser.shell.PrivateTabsActivity
+import org.lemma.browser.shell.R as ShellR
 import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.companion.CompanionDefault
 import org.lemma.browser.shell.companion.CompanionFilePicker
@@ -26,6 +27,8 @@ import org.lemma.browser.shell.companion.CompanionHost
 import org.lemma.browser.shell.companion.CompanionProtectedSurfaces
 import org.lemma.browser.agent.watch.WatchAudit
 import org.lemma.browser.agent.watch.WatchPolicy
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.shell.omnibox.ToolbarShortcut
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -110,6 +113,25 @@ class MainActivity : ComponentActivity() {
         AlertDialog.Builder(this).setTitle("AI in the browser · What Ask shares by default")
             .setSingleChoiceItems(arrayOf("Nothing", "Selection", "Visible text", "Page map"), selected) { dialog, which ->
                 aiSettings.edit().putString("default", defaults[which].name).apply()
+                dialog.dismiss()
+            }.setNeutralButton(ShellR.string.b35_toolbar_shortcut) { _, _ -> showToolbarShortcuts() }
+            .setNegativeButton(android.R.string.cancel, null).show()
+    }
+
+    private fun showToolbarShortcuts() {
+        val preferences = BrowserChromePreferences(this)
+        val choices = mapOf(
+            ToolbarShortcut.FORWARD to ShellR.string.browser_forward,
+            ToolbarShortcut.NEW_TAB to ShellR.string.new_tab,
+            ToolbarShortcut.SHARE to ShellR.string.share_page,
+            ToolbarShortcut.BOOKMARK to ShellR.string.history_save_bookmark,
+            ToolbarShortcut.DRAW_TO_ASK to ShellR.string.b35_draw,
+        )
+        val shortcuts = choices.keys.toList()
+        AlertDialog.Builder(this).setTitle(ShellR.string.b35_toolbar_shortcut)
+            .setSingleChoiceItems(choices.values.map(::getString).toTypedArray(),
+                shortcuts.indexOf(preferences.toolbarShortcut)) { dialog, which ->
+                preferences.toolbarShortcut = shortcuts[which]
                 dialog.dismiss()
             }.setNegativeButton(android.R.string.cancel, null).show()
     }

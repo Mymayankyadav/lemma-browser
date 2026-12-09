@@ -37,7 +37,7 @@ test('B35 drawing fixture exercises B34 classification for every credential and 
   assert.doesNotMatch(JSON.stringify(result.plan), /SyntheticPassword|489266|1579|4111111111111111|Synthetic ordinary field/);
 });
 
-const template = await read('tests/b35/fixtures/b35/drawn-fields.html');
+const template = await read('testing/fixtures/b35-drawn-fields.html');
 for (const [name, source, reasons] of [
   ['login', 'testing/fixtures/b10-login.html', ['password']],
   ['secure-fill', 'tests/secure-fill/fixtures/fill.html', ['otp', 'otp', 'card', 'pin', 'card', 'payment', 'card', null]],
@@ -49,12 +49,16 @@ for (const [name, source, reasons] of [
       lemmaFillFields.enableDetection();
       const plan = lemmaPageMap.companionPlan({});
       const targets = [...document.querySelectorAll('.drawing-field input, .drawing-field [role=listbox]')];
-      return { plan, fields: targets.map(element => {
+      return { plan, colors: targets.map(element => getComputedStyle(element).backgroundColor),
+        publicColor: getComputedStyle(document.querySelector('#drawing-reference')).backgroundColor,
+        fields: targets.map(element => {
         const box = element.getBoundingClientRect();
         return [box.left, box.top, box.right, box.bottom];
       }) };
     })()`, true);
     assert.equal(result.fields.length, reasons.length);
+    assert.deepEqual(result.colors, reasons.map(() => 'rgb(244, 34, 84)'));
+    assert.equal(result.publicColor, 'rgb(0, 207, 84)');
     for (const [i, [left, top, right, bottom]] of result.fields.entries()) {
       assert.ok(result.plan.rectangles.some(([x1, y1, x2, y2], r) =>
         result.plan.reasons[r] === reasons[i] && x1 <= left && y1 <= top && x2 >= right && y2 >= bottom),

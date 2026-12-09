@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.os.Handler
@@ -16,6 +17,7 @@ import android.view.ViewTreeObserver
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.Toast
 import org.json.JSONObject
 import org.lemma.browser.agent.watch.MarksPresentation
@@ -38,6 +40,9 @@ import org.mozilla.geckoview.PanZoomController
 import org.mozilla.geckoview.ScreenLength
 import java.util.concurrent.CompletableFuture
 import kotlin.math.abs
+
+/** Clear lives in B28's fixed-height address row, including when scrolling would hide the chrome. */
+internal class MarksRail(context: Context, val keepToolbarVisible: (Boolean) -> Unit) : LinearLayout(context)
 
 /**
  * One page layer per mounted owner tab. Mount outside browser chrome and wire navigation, layout and
@@ -97,7 +102,7 @@ class B35PageTools(
             generateSequence(chipRail.parent) { it.parent }.none { it === viewport }) {
             "Marks need a separate page viewport and native toolbar rail"
         }
-        viewport.addView(marks, pageOverlayLayout())
+        viewport.addView(marks, viewport.indexOfChild(gecko) + 1, pageOverlayLayout())
         chipRail.addView(clearChip)
         viewport.viewTreeObserver.addOnPreDrawListener(preDraw)
         gecko.addOnAttachStateChangeListener(detach)
@@ -126,8 +131,7 @@ class B35PageTools(
         geckoAccessibility = gecko.importantForAccessibility
         gecko.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         previousFocus = activity.currentFocus
-        viewport.addView(overlay, pageOverlayLayout())
-        overlay.bringToFront()
+        viewport.addView(overlay, viewport.indexOfChild(marks) + 1, pageOverlayLayout())
         overlay.isFocusableInTouchMode = true
         gecko.clearFocus()
         overlay.requestFocus()
@@ -358,7 +362,11 @@ class B35PageTools(
         if (visible == lastPresentation) return
         lastPresentation = visible
         clearChip.text = activity.getString(R.string.b35_marks_clear, visible.count)
-        clearChip.visibility = if (visible.count == 0) View.GONE else View.VISIBLE
+        val chipVisibility = if (visible.count == 0) View.GONE else View.VISIBLE
+        if (clearChip.visibility != chipVisibility) {
+            clearChip.visibility = chipVisibility
+            (chipRail as? MarksRail)?.keepToolbarVisible?.invoke(visible.count > 0)
+        }
         marks.updateVisibility(visible.visible.isNotEmpty() || visible.outline != null)
         if (visible.outline != null) marks.postInvalidateDelayed(1_000)
     }
@@ -401,5 +409,6 @@ class B35PageTools(
         if (observer.isAlive) observer.removeOnPreDrawListener(preDraw)
         viewport.removeView(marks)
         chipRail.removeView(clearChip)
+        (chipRail as? MarksRail)?.keepToolbarVisible?.invoke(false)
     }
 }

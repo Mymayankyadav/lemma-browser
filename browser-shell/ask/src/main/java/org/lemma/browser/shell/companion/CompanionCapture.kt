@@ -3,6 +3,7 @@ package org.lemma.browser.shell.companion
 
 import org.lemma.browser.agent.CompanionJpeg
 import org.lemma.browser.agent.CompanionRect
+import org.lemma.browser.agent.watch.FrozenCapture
 
 internal enum class CaptureKind(val wire: String) {
     SELECTION("selection"), ELEMENT("element"), IMAGE("image"), VIDEO_MOMENT("video_moment"),
@@ -73,5 +74,12 @@ internal class CompanionDrafts(private val sender: CompanionSender?) {
     }
 
     fun send(page: CompanionTab, question: String, attachment: CompanionAttachment?, label: PageLabel, stillAllowed: () -> Boolean) =
-        checkNotNull(sender).send(page, question, selected.values.flatten(), attachment, label) { open && stillAllowed() }
+        send(page, question, attachment, label, null, stillAllowed)
+
+    fun send(
+        page: CompanionTab, question: String, attachment: CompanionAttachment?, label: PageLabel,
+        onDrawingSent: ((String, FrozenCapture) -> Unit)?, stillAllowed: () -> Boolean,
+    ) = checkNotNull(sender).send(page, question, selected.values.flatten(), attachment, label, onDrawingSent) {
+        open && stillAllowed()
+    }
 }

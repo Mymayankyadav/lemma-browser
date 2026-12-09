@@ -110,6 +110,15 @@ public final class FixtureServer {
             switch (path) {
                 case READY_PATH -> send(exchange, TEXT, READY_BODY);
                 case "/", "/index.html" -> send(exchange, HTML, catalogue);
+                case "/b35/login", "/b35/secure-fill" -> {
+                    String source = path.endsWith("/login") ? "/b10-login.html" : "/b35/fill.html";
+                    String html = new String(readFixture(source), StandardCharsets.UTF_8).replace("<meta charset",
+                        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta charset");
+                    String template = new String(readFixture("/b35-drawn-fields.html"), StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Security-Policy",
+                        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'");
+                    send(exchange, HTML, (html + template).getBytes(StandardCharsets.UTF_8));
+                }
                 case "/book.html" -> send(exchange, HTML, book);
                 case "/b3-input.html" -> send(exchange, HTML, input);
                 case "/b3-probe-regressions.html" -> send(exchange, HTML, probeRegressions);
@@ -167,7 +176,7 @@ public final class FixtureServer {
                         </script>
                         """.getBytes(StandardCharsets.UTF_8));
                 case "/bf4-review.html", "/bf4-checkout.html" -> send(exchange, HTML, readFixture("/bf4-review.html"));
-                case "/bf4-watch.html", "/bf4-watch-input.html" -> send(exchange, HTML, readFixture(path));
+                case "/bf4-watch.html", "/bf4-watch-input.html", "/b35-live-results.html" -> send(exchange, HTML, readFixture(path));
                 case "/bf2-hold.html" -> {
                     try {
                         Thread.sleep(2500);

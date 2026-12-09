@@ -27,7 +27,7 @@ class DrawingAttachmentTest {
         assertEquals(listOf("pm:row"), draft.elementIds)
         assertSame(crop.encoded, draft.jpeg)
 
-        val staged = CompanionDrafts().apply { openSheet() }
+        val staged = CompanionDrafts(null).apply { openSheet() }
         assertTrue(staged.stage(CompanionChip.DRAWING, listOf(draft)))
         val expanded = draft.withDrawingSize(true)
         assertTrue(staged.stage(CompanionChip.DRAWING, listOf(expanded)))

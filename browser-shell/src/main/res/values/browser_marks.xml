@@ -2,7 +2,8 @@
 <resources>
     <item name="b35_drawing_overlay" type="id" />
     <item name="b35_composer_pen" type="id" />
-    <item name="b35_toolbar_draw" type="id" />
+    <item name="b35_marks_rail" type="id" />
+    <string name="b35_toolbar_shortcut">Toolbar shortcut</string>
     <item name="b35_drawing_chip" type="id" />
     <item name="b35_marks_layer" type="id" />
     <item name="b35_marks_clear" type="id" />
