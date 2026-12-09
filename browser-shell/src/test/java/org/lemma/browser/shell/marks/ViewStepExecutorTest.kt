@@ -2,6 +2,7 @@
 package org.lemma.browser.shell.marks
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.lemma.browser.agent.watch.CaptureRect
@@ -18,8 +19,10 @@ import org.lemma.browser.agent.watch.ViewSessionMode
 import org.lemma.browser.agent.watch.ViewStep
 import org.lemma.browser.agent.watch.ViewStepExecutor
 import org.lemma.browser.agent.watch.WatchItemAnchor
+import org.lemma.browser.agent.watch.WatchInputState
 import org.lemma.browser.agent.watch.WatchOperation
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 class ViewStepExecutorTest {
     private val viewport = PageBox(0.0, 50.0, 400.0, 500.0)
@@ -48,6 +51,11 @@ class ViewStepExecutorTest {
         CompletableFuture.completedFuture(true)
     }, {}, { time })
     private val box = PageMark(MarkType.BOX, MarkTarget.Element("pm:answer"))
+    private val captureId = "72051b5e-5095-4ae3-a60d-21ebb68d0427"
+    private val frozen = FrozenCapture(page.documentId, PageBox(10.0, 80.0, 160.0, 180.0), 300, 200,
+        listOf(PageBox(150.0, 10.0, 180.0, 40.0)), page.layoutId)
+    private val capturedBox = box.copy(target = MarkTarget.Capture(captureId, CaptureRect(10, 20, 30, 50)))
+    private val capturedBounds = PageBox(15.0, 90.0, 30.0, 115.0)
 
     @Test fun s6RejectsUnsafeLabelsAndMarkBatchesAtomically() {
         for (label in listOf("https://example.invalid", "<b>Read this</b>", "one.example", "[Click](#item)",
@@ -133,24 +141,136 @@ class ViewStepExecutorTest {
     }
 
     @Test fun frozenMarksResolveOnlyInsideTheRightCaptureAndOutsideMasks() {
-        val id = "72051b5e-5095-4ae3-a60d-21ebb68d0427"
-        val frozen = FrozenCapture(page.documentId, PageBox(10.0, 80.0, 160.0, 180.0), 300, 200,
-            listOf(PageBox(150.0, 10.0, 180.0, 40.0)), page.layoutId)
-        state = state.copy(captures = mapOf(id to frozen))
+        state = state.copy(captures = mapOf(captureId to frozen))
         fun captured(x: Int, y: Int, w: Int, h: Int) = apply(ViewStep.Annotate(listOf(
-            box.copy(target = MarkTarget.Capture(id, CaptureRect(x, y, w, h))),
+            box.copy(target = MarkTarget.Capture(captureId, CaptureRect(x, y, w, h))),
         )))
         assertEquals(null, captured(10, 20, 30, 50))
-        assertEquals(PageBox(15.0, 90.0, 30.0, 115.0), executor.presentation().visible.single().bounds)
+        assertEquals(capturedBounds, executor.presentation().visible.single().bounds)
         assertEquals(ViewRefusal.SECURE_FIELD, captured(150, 15, 10, 10))
         assertEquals(ViewRefusal.REGION, captured(295, 20, 20, 10))
         assertEquals(ViewRefusal.REGION, captured(10, 20, 0, 10))
         state = state.copy(page = page.copy(layoutId = "reflowed"))
-        assertEquals(ViewRefusal.REGION, captured(10, 20, 30, 50))
+        assertEquals(1, executor.presentation().count)
         assertTrue(executor.presentation().visible.isEmpty())
         state = state.copy(page = page.copy(documentId = "other"))
         assertEquals(ViewRefusal.REGION, captured(10, 20, 30, 50))
         assertEquals(0, executor.presentation().count)
+    }
+
+    @Test fun captureWaitsForItsLayoutAcrossDockingToolbarResizesAndMissingGeometry() {
+        val input = WatchInputState()
+        val resized = page.copy(layoutId = "resized", secureRegions = listOf(capturedBounds),
+            protectedRegions = listOf(capturedBounds))
+        for (withPanel in listOf(true, false)) {
+            state = state.copy(page = resized, mode = ViewSessionMode.LIVE, sheetOpen = withPanel,
+                onlyCompanionPanelOpen = withPanel, inputPermit = input.permit, captures = mapOf(captureId to frozen))
+            val reply = executor.execute(ViewStep.Annotate(listOf(capturedBox)))
+            assertEquals(1, executor.presentation().count)
+            assertTrue(executor.presentation().visible.isEmpty())
+            assertFalse(reply.isDone)
+            // The Hide popup temporarily takes focus, and Gecko invalidates the map while resizing.
+            state = state.copy(page = null, sheetOpen = true, onlyCompanionPanelOpen = false, inputPermit = null)
+            assertTrue(executor.presentation().visible.isEmpty())
+            assertFalse(reply.isDone)
+            state = state.copy(page = page, sheetOpen = false, inputPermit = input.permit)
+            assertEquals(capturedBounds, executor.presentation().visible.single().bounds)
+            assertEquals("applied", reply.get(1, TimeUnit.SECONDS).wireResult)
+            executor.clear()
+        }
+        state = state.copy(page = null)
+        val reply = executor.execute(ViewStep.Annotate(listOf(capturedBox)))
+        assertFalse(reply.isDone)
+        state = state.copy(page = page)
+        assertEquals(capturedBounds, executor.presentation().visible.single().bounds)
+        assertEquals("applied", reply.join().wireResult)
+    }
+
+    @Test fun frozenEvidenceIsCheckedAtReceiptAndFailedRestoreCannotPaintLater() {
+        val resized = page.copy(layoutId = "other-size")
+        state = state.copy(page = resized, captures = mapOf(captureId to frozen))
+        fun capture(rect: CaptureRect) = apply(ViewStep.Annotate(listOf(box.copy(target = MarkTarget.Capture(captureId, rect)))))
+        assertEquals(ViewRefusal.SECURE_FIELD, capture(CaptureRect(150, 15, 10, 10)))
+        assertEquals(ViewRefusal.REGION, capture(CaptureRect(295, 20, 20, 10)))
+        for ((restored, reason) in listOf(
+            page.copy(secureRegions = listOf(capturedBounds)) to ViewRefusal.SECURE_FIELD,
+            page.copy(protectedRegions = listOf(capturedBounds)) to ViewRefusal.REGION,
+            page.copy(viewport = viewport.copy(top = 130.0)) to ViewRefusal.REGION,
+            page.copy(documentId = "navigated") to ViewRefusal.REGION,
+        )) {
+            state = state.copy(page = resized)
+            val reply = executor.execute(ViewStep.Annotate(listOf(capturedBox)))
+            assertFalse(reply.isDone)
+            state = state.copy(page = restored)
+            assertEquals(0, executor.presentation().count)
+            assertEquals(reason, reply.get(1, TimeUnit.SECONDS).refusal)
+            state = state.copy(page = page)
+            assertTrue(executor.presentation().visible.isEmpty())
+        }
+    }
+
+    @Test fun heldReplyRechecksOwnerConsentWhenItsRestoredLayoutCanFirstPaint() {
+        val input = WatchInputState()
+        val resized = page.copy(layoutId = "resized")
+        for (touchBeforeHide in listOf(false, true)) {
+            state = state.copy(page = resized, sheetOpen = true, onlyCompanionPanelOpen = true,
+                inputPermit = input.permit, captures = mapOf(captureId to frozen))
+            val reply = executor.execute(ViewStep.Annotate(listOf(capturedBox, box)))
+            state = state.copy(page = page)
+            assertTrue(executor.presentation().visible.isEmpty())
+            assertFalse(reply.isDone)
+            if (touchBeforeHide) {
+                input.pause()
+                input.resumeFromOwner()
+            }
+            state = state.copy(page = resized, sheetOpen = false, onlyCompanionPanelOpen = false, inputPermit = input.permit)
+            assertTrue(executor.presentation().visible.isEmpty())
+            state = state.copy(page = page)
+            if (touchBeforeHide) {
+                assertEquals(0, executor.presentation().count)
+                assertEquals(ViewRefusal.DENIED, reply.get(1, TimeUnit.SECONDS).refusal)
+            } else {
+                assertFalse(reply.isDone)
+                assertEquals(listOf(capturedBounds, target), executor.presentation().visible.map { it.bounds })
+                assertEquals("applied", reply.get(1, TimeUnit.SECONDS).wireResult)
+            }
+            executor.clear()
+        }
+    }
+
+    @Test fun heldAnnotationsReserveCapacityAndClearOrNewConsentRetiresThem() {
+        val input = WatchInputState()
+        state = state.copy(page = page.copy(layoutId = "resized"), inputPermit = input.permit, captures = mapOf(captureId to frozen))
+        val full = executor.execute(ViewStep.Annotate(List(12) { capturedBox }))
+        assertEquals(12, executor.presentation().count)
+        assertEquals(ViewRefusal.TOO_MANY_MARKS, apply(ViewStep.Annotate(listOf(capturedBox))))
+        assertEquals(null, apply(ViewStep.ClearMarks))
+        assertEquals(ViewRefusal.REGION, full.get(1, TimeUnit.SECONDS).refusal)
+        assertEquals(0, executor.presentation().count)
+
+        val waiting = executor.execute(ViewStep.Annotate(listOf(capturedBox)))
+        input.pause()
+        input.resumeFromOwner()
+        state = state.copy(page = page, inputPermit = input.permit)
+        assertTrue(executor.presentation().visible.isEmpty())
+        assertEquals(ViewRefusal.DENIED, waiting.get(1, TimeUnit.SECONDS).refusal)
+        assertEquals(0, executor.presentation().count)
+    }
+
+    @Test fun oneAnnotationCanVerifyTwoCaptureLayoutsWithoutPartialEffects() {
+        val secondId = "72051b5e-5095-4ae3-a60d-21ebb68d0428"
+        val second = frozen.copy(layoutId = "second")
+        val batch = ViewStep.Annotate(listOf(capturedBox, box.copy(target = MarkTarget.Capture(secondId, CaptureRect(2, 2, 10, 10)))))
+        state = state.copy(page = page.copy(layoutId = "third"), captures = mapOf(captureId to frozen, secondId to second))
+        val reply = executor.execute(batch)
+        state = state.copy(page = page)
+        assertTrue(executor.presentation().visible.isEmpty())
+        assertFalse(reply.isDone)
+        state = state.copy(page = page.copy(layoutId = "second"))
+        assertEquals(batch.marks.last(), executor.presentation().visible.single().mark)
+        assertEquals("applied", reply.get(1, TimeUnit.SECONDS).wireResult)
+        state = state.copy(page = page)
+        assertEquals(capturedBox, executor.presentation().visible.single().mark)
     }
 
     @Test fun onlyLiveRoutesAnApprovedViewOverlayToTheWatchPath() {
@@ -199,5 +319,5 @@ class ViewStepExecutorTest {
     }
 
     private fun annotate(id: String) = apply(ViewStep.Annotate(listOf(box.copy(target = MarkTarget.Element(id)))))
-    private fun apply(step: ViewStep) = executor.execute(step).join().refusal
+    private fun apply(step: ViewStep) = executor.execute(step).get(1, TimeUnit.SECONDS).refusal
 }

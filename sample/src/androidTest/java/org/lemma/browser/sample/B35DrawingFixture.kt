@@ -511,22 +511,7 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
     private fun green(color: Int) = Color.green(color) > 150 && Color.red(color) < 60 && Color.blue(color) < 120
     private fun dark(color: Int) = Color.red(color) < 35 && Color.green(color) < 35 && Color.blue(color) < 35
 
-    private fun paintedAt(rect: PageBox, viewport: PageBox): Boolean {
-        val layer = view<View>(R.id.b35_marks_layer)
-        if (!layer.isShown || layer.width == 0 || layer.height == 0) return false
-        val surface = PageBox(0.0, 0.0, layer.width.toDouble(), layer.height.toDouble())
-        val expected = viewport.project(rect, surface)
-        val bitmap = Bitmap.createBitmap(layer.width, layer.height, Bitmap.Config.ARGB_8888)
-        try {
-            layer.draw(Canvas(bitmap))
-            val ai = setOf(LemmaTokens.warmPaper.trustAi.toInt(), LemmaTokens.warmGraphite.trustAi.toInt())
-            val x0 = (expected.left.toInt() - 3).coerceAtLeast(0)
-            val x1 = (expected.right.toInt() + 3).coerceAtMost(layer.width - 1)
-            val y0 = (expected.top.toInt() - 3).coerceAtLeast(0)
-            val y1 = (expected.bottom.toInt() + 3).coerceAtMost(layer.height - 1)
-            return (y0..y1).any { y -> (x0..x1).any { x -> bitmap.getPixel(x, y) in ai } }
-        } finally { bitmap.recycle() }
-    }
+    private fun paintedAt(rect: PageBox, viewport: PageBox) = activity.markPaintedAt(rect, viewport)
 
     private fun rawFrame(): Bitmap = onUi {
         val pixels = CompletableFuture<Bitmap>()
@@ -600,4 +585,21 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
     companion object {
         @JvmStatic fun capture(activity: MainActivity, test: Instrumentation) = B35DrawingFixture(activity, test).run()
     }
+}
+
+internal fun MainActivity.markPaintedAt(rect: PageBox, viewport: PageBox): Boolean {
+    val layer = findViewById<View>(R.id.b35_marks_layer)
+    if (!layer.isShown || layer.width == 0 || layer.height == 0) return false
+    val surface = PageBox(0.0, 0.0, layer.width.toDouble(), layer.height.toDouble())
+    val expected = viewport.project(rect, surface)
+    val bitmap = Bitmap.createBitmap(layer.width, layer.height, Bitmap.Config.ARGB_8888)
+    try {
+        layer.draw(Canvas(bitmap))
+        val ai = setOf(LemmaTokens.warmPaper.trustAi.toInt(), LemmaTokens.warmGraphite.trustAi.toInt())
+        val x0 = (expected.left.toInt() - 3).coerceAtLeast(0)
+        val x1 = (expected.right.toInt() + 3).coerceAtMost(layer.width - 1)
+        val y0 = (expected.top.toInt() - 3).coerceAtLeast(0)
+        val y1 = (expected.bottom.toInt() + 3).coerceAtMost(layer.height - 1)
+        return (y0..y1).any { y -> (x0..x1).any { x -> bitmap.getPixel(x, y) in ai } }
+    } finally { bitmap.recycle() }
 }

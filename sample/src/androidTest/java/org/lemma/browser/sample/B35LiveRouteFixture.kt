@@ -13,6 +13,7 @@ import android.widget.Button
 import android.widget.EditText
 import org.json.JSONArray
 import org.json.JSONObject
+import org.lemma.browser.agent.watch.PageBox
 import org.lemma.browser.agent.watch.ViewSessionMode
 import org.lemma.browser.agent.watch.WatchAuditPhase
 import org.lemma.browser.agent.watch.WatchOperation
@@ -109,15 +110,17 @@ internal object B35LiveRouteFixture {
                 activity.hasWindowFocus() && gecko().width == pageWidth && !activity.findViewById<View>(R.id.companion_compose).isShown
             } }
         }
-        fun step(command: JSONObject) = onUi {
+        fun submit(command: JSONObject) = onUi {
             val tab = checkNotNull(activity.tray.selectedPersonalTab()).id
             relay.viewStep(command, attached, tab)
-        }.get(10, TimeUnit.SECONDS)
-        fun hideResult(id: String) = step(JSONObject().put("kind", "hide").put("element_ids", JSONArray().put(id)))
-        fun annotate(target: JSONObject): String {
-            val box = JSONObject().put("type", "box").put("target", target)
-            return step(JSONObject().put("kind", "annotate").put("marks", JSONArray().put(box)))
         }
+        fun step(command: JSONObject) = submit(command).get(10, TimeUnit.SECONDS)
+        fun hideResult(id: String) = step(JSONObject().put("kind", "hide").put("element_ids", JSONArray().put(id)))
+        fun annotation(target: JSONObject): JSONObject {
+            val box = JSONObject().put("type", "box").put("target", target)
+            return JSONObject().put("kind", "annotate").put("marks", JSONArray().put(box))
+        }
+        fun annotate(target: JSONObject) = step(annotation(target))
 
         onUi { activity.companion.open() }
         await("the docked composer narrows Gecko") { onUi { gecko().width < fullWidth } }
@@ -132,34 +135,42 @@ internal object B35LiveRouteFixture {
         await("the Drawing chip back in the docked panel") { onUi {
             activity.findViewById<View>(R.id.b35_drawing_chip)?.isShown == true && gecko().width < fullWidth
         } }
-        val drawn = onUi { activity.findViewById<DrawingChip>(R.id.b35_drawing_chip).attachment.elements }
+        val frozen = onUi { activity.findViewById<DrawingChip>(R.id.b35_drawing_chip).attachment }
         val drawing = send("Hide the circled lamp")
         check(drawing.getString("kind") == "area" && drawing.has("strokes"))
         val ids = drawing.getJSONArray("element_ids")
         val shared = (0 until ids.length()).map(ids::getString).toSet()
-        fun drawnId(name: String) = drawn.first { it.text == name && it.elementId in shared }.elementId
-        val lamp = JSONObject().put("element_id", drawnId("Desk lamp"))
-        try {
-            onUi { relay.protectedSurfaces = CompanionProtectedSurfaces(paymentHandover = true) }
-            check(annotate(lamp) == "refused:region")
-        } finally { onUi { relay.protectedSurfaces = CompanionProtectedSurfaces() } }
-        check(annotate(lamp) == "applied") { "The open Companion discarded a Live reply on an exposed result" }
-        await("the accepted mark stays hidden under the open Companion") { onUi {
-            activity.findViewById<View>(R.id.companion_compose).isShown && activity.findViewById<View>(R.id.b35_marks_clear).isShown &&
+        fun drawnId(name: String) = frozen.elements.first { it.text == name && it.elementId in shared }.elementId
+
+        val image = drawing.getJSONObject("image")
+        val width = image.getInt("width")
+        val height = image.getInt("height")
+        val crop = frozen.anchor(false)
+        check(crop.width == width && crop.height == height)
+        // The public left margin is exposed even while the landscape panel narrows Gecko.
+        val x = width / 8
+        val y = height / 2
+        val rect = JSONObject().put("x", x).put("y", y).put("w", 8).put("h", 8)
+        val pixels = PageBox(x.toDouble(), y.toDouble(), x + 8.0, y + 8.0)
+        val expected = PageBox(0.0, 0.0, width.toDouble(), height.toDouble()).project(pixels, crop.pageBounds)
+        val viewport = frozen.anchor(true).pageBounds
+        check(crop.redactedPixels.none(pixels::intersects))
+        val target = JSONObject().put("capture_id", drawing.getString("capture_id")).put("rect", rect)
+        check(onUi { !activity.findViewById<View>(R.id.b35_marks_clear).isShown })
+        val reply = submit(annotation(target))
+        await("the single capture reply is held while docked") { onUi {
+            check(!reply.isDone) { "The capture reply finished in the docked layout: ${reply.getNow(null)}" }
+            val clear = activity.findViewById<Button>(R.id.b35_marks_clear)
+            gecko().width < fullWidth && activity.findViewById<View>(R.id.companion_compose).isShown &&
+                clear.isShown && clear.text == activity.getString(R.string.b35_marks_clear, 1) &&
                 activity.findViewById<View>(R.id.b35_marks_layer).alpha == 0f
         } }
         hideCompanion()
-        await("Hide reveals the Live reply") { onUi { activity.findViewById<View>(R.id.b35_marks_layer).alpha == 1f } }
+        check(reply.get(10, TimeUnit.SECONDS) == "applied") { "Hide discarded the pending capture reply" }
+        await("the mark at the sent crop's coordinates after Hide") { onUi {
+            activity.findViewById<View>(R.id.b35_marks_layer).alpha == 1f && activity.markPaintedAt(expected, viewport)
+        } }
         check(step(JSONObject().put("kind", "clear_marks")) == "applied")
-
-        val image = drawing.getJSONObject("image")
-        val rect = JSONObject().put("x", image.getInt("width") * 94 / 100).put("y", image.getInt("height") / 2)
-            .put("w", 5).put("h", 5)
-        val target = JSONObject().put("capture_id", drawing.getString("capture_id")).put("rect", rect)
-        check(annotate(target) == "applied") {
-            "Docking and hiding the composer lost the frozen capture anchor"
-        }
-        await("the capture mark on the restored landscape page") { onUi { activity.findViewById<View>(R.id.b35_marks_clear).isShown } }
         check(hideResult(drawnId("Reading chair")).startsWith("refused:")) { "Live hid a result containing a password field" }
         check(hideResult(drawnId("Desk lamp")) == "applied") { "Live did not hide the circled result with a public thumbnail" }
         await("the hidden result and its guarded result audit") { onUi {
@@ -181,7 +192,19 @@ internal object B35LiveRouteFixture {
                 .single { it.optString("role") == "heading" && it.optString("name") == name }.getString("id")
         }
         val book = shareHeading("Hide the book stand", "Book stand")
+        val heading = JSONObject().put("element_id", book)
+        try {
+            onUi { relay.protectedSurfaces = CompanionProtectedSurfaces(paymentHandover = true) }
+            check(annotate(heading) == "refused:region")
+        } finally { onUi { relay.protectedSurfaces = CompanionProtectedSurfaces() } }
+        check(annotate(heading) == "applied") { "The open Companion discarded a Live reply on an exposed result" }
+        await("the accepted element mark stays hidden under the open Companion") { onUi {
+            activity.findViewById<View>(R.id.companion_compose).isShown && activity.findViewById<View>(R.id.b35_marks_clear).isShown &&
+                activity.findViewById<View>(R.id.b35_marks_layer).alpha == 0f
+        } }
         hideCompanion()
+        await("Hide reveals the element reply") { onUi { activity.findViewById<View>(R.id.b35_marks_layer).alpha == 1f } }
+        check(step(JSONObject().put("kind", "clear_marks")) == "applied")
         check(hideResult(book) == "applied")
         await("the result hidden from the shared Whole page") { onUi { activity.title.toString() == "Book stand hidden" } }
 

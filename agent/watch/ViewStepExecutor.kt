@@ -19,6 +19,8 @@ data class ViewPageState(
     val viewAllowed: Boolean = false,
     /** The native Companion panel is the only open sheet. Its overlap is in the page's protected regions. */
     val onlyCompanionPanelOpen: Boolean = false,
+    /** The mounted input observer's current owner consent, for steps crossing a later layout read. */
+    val inputPermit: WatchInputState.Permit? = null,
 ) {
     internal fun sessionRefusal(): ViewRefusal? = when {
         neverAsk -> ViewRefusal.NEVER_ASK
@@ -47,76 +49,141 @@ class ViewStepExecutor(
     private data class Authority(val documentId: String, val attachmentId: String)
     private data class Resolved(val bounds: PageBox?, val refusal: ViewRefusal? = null)
     private data class Outline(val target: MarkTarget.Element, val expiresIfUnshown: Long, var firstShown: Long? = null)
+    private class Annotation(
+        val marks: List<PageMark>,
+        val captures: Map<String, FrozenCapture>,
+        val permit: WatchInputState.Permit?,
+    ) {
+        // A single reply can use captures taken in different layouts.
+        val unverified = marks.mapTo(mutableSetOf(), PageMark::target)
+        val reply = CompletableFuture<ViewStepResult>()
+    }
 
     private var authority: Authority? = null
     private var marks = emptyList<PageMark>()
+    private val held = mutableListOf<Annotation>()
+    private val count get() = marks.size + held.sumOf { it.marks.size }
     private var outline: Outline? = null
 
     fun execute(step: ViewStep): CompletableFuture<ViewStepResult> {
         val state = current()
-        prune(state)
-        state.sessionRefusal()?.let { return result(it) }
-        if (step == ViewStep.ClearMarks) {
+        if (step == ViewStep.ClearMarks && state.sessionRefusal() == null) {
             clear()
             return result()
         }
-        val page = state.page ?: return result(ViewRefusal.REGION)
-        if (!page.viewport.valid) return result(ViewRefusal.REGION)
+        update(state)
+        state.sessionRefusal()?.let { return result(it) }
         if (state.sheetOpen && !(state.onlyCompanionPanelOpen && step is ViewStep.Annotate)) return result(ViewRefusal.REGION)
+        if (step is ViewStep.Annotate) return annotate(state, step.marks)
+        val page = state.page?.takeIf { it.viewport.valid } ?: return result(ViewRefusal.REGION)
         return when (step) {
-            is ViewStep.Annotate -> annotate(state, page, step.marks)
             is ViewStep.ScrollTo -> scroll(state, page, step.elementId)
             is ViewStep.Overlay -> overlay(state, page, step)
-            is ViewStep.Say -> result(ViewRefusal.DENIED) // Companion handles replies.
-            ViewStep.ClearMarks -> result()
+            else -> result(ViewRefusal.DENIED) // Companion handles say.
         }
     }
 
     fun presentation(): MarksPresentation {
         val state = current()
-        prune(state)
+        update(state)
         val page = state.page
         if (state.approvalWaiting || state.sheetOpen || page == null || !page.viewport.valid) {
-            return MarksPresentation(marks.size, null, emptyList())
+            return MarksPresentation(count, null, emptyList())
         }
         val visible = marks.mapNotNull { mark ->
             val positioned = resolve(state, page, mark.target, onScreen = false)
             positioned.bounds?.takeIf(page.viewport::intersects)?.let { PositionedMark(mark, it) }
         }
-        return MarksPresentation(marks.size, page.viewport, visible, activeOutline(state, page))
+        return MarksPresentation(count, page.viewport, visible, activeOutline(state, page))
     }
 
     /** Owner Clear, and the browser's Stop and navigation lifecycle hooks. */
-    fun clear() {
-        if (marks.isEmpty() && outline == null) return
+    fun clear() = clear(ViewRefusal.REGION)
+
+    private fun clear(reason: ViewRefusal) {
+        if (marks.isEmpty() && held.isEmpty() && outline == null) return
+        val retired = held.toList()
+        held.clear()
         authority = null
         marks = emptyList()
         outline = null
+        retired.forEach { it.reply.complete(ViewStepResult(reason)) }
         changed()
     }
 
-    private fun prune(state: ViewPageState) {
+    private fun update(state: ViewPageState) {
         val bound = authority ?: return
         // A temporarily unavailable layout can hide marks. The navigation hook clears them
         // immediately, even before the next page-map document is available.
         if (state.neverAsk || state.privateTab || !state.viewAllowed || state.attachmentId != bound.attachmentId ||
             state.mode != ViewSessionMode.WATCH && state.mode != ViewSessionMode.LIVE ||
             state.page?.documentId?.let { it != bound.documentId } == true) {
-            clear()
+            clear(state.sessionRefusal() ?: if (state.attachmentId != bound.attachmentId) ViewRefusal.DENIED else ViewRefusal.REGION)
+            return
         }
+        if (held.isEmpty()) return
+        // Complete futures only after updating the list: a result callback can deliver another step or Clear.
+        val completed = mutableListOf<Pair<Annotation, ViewStepResult>>()
+        val iterator = held.iterator()
+        while (iterator.hasNext()) {
+            val batch = iterator.next()
+            if (batch.reply.isCancelled) {
+                iterator.remove()
+                continue
+            }
+            val outcome = when {
+                state.approvalWaiting -> ViewStepResult(ViewRefusal.DENIED)
+                // Opening the Companion's Hide menu temporarily takes window focus from Gecko.
+                state.sheetOpen && !state.onlyCompanionPanelOpen -> continue
+                state.inputPermit !== batch.permit -> ViewStepResult(ViewRefusal.DENIED)
+                state.page?.viewport?.valid != true -> continue
+                else -> placement(state, bound.documentId, batch) ?: continue
+            }
+            // A held reply keeps its original permit until its first drawable layout.
+            if (outcome.refusal == null && state.sheetOpen) continue
+            iterator.remove()
+            if (outcome.refusal == null) marks = marks + batch.marks
+            completed.add(batch to outcome)
+        }
+        if (held.isEmpty() && marks.isEmpty() && outline == null) authority = null
+        completed.forEach { (batch, outcome) -> batch.reply.complete(outcome) }
     }
 
-    private fun annotate(state: ViewPageState, page: ViewPageGeometry, additions: List<PageMark>): CompletableFuture<ViewStepResult> {
-        if (additions.size > MAX_MARKS - marks.size) return result(ViewRefusal.TOO_MANY_MARKS)
+    private fun annotate(state: ViewPageState, additions: List<PageMark>): CompletableFuture<ViewStepResult> {
+        if (additions.size > MAX_MARKS - count) return result(ViewRefusal.TOO_MANY_MARKS)
         if (additions.isEmpty()) return result(ViewRefusal.REGION)
-        for (mark in additions) {
-            mark.refusal()?.let { return result(it) }
-            resolve(state, page, mark.target, onScreen = true).refusal?.let { return result(it) }
+        for (mark in additions) mark.refusal()?.let { return result(it) }
+        val captures = additions.mapNotNull { (it.target as? MarkTarget.Capture)?.id }.associateWith {
+            state.captures[it] ?: return result(ViewRefusal.REGION)
         }
-        authority = Authority(page.documentId, requireNotNull(state.attachmentId))
-        marks = marks + additions
+        // A just-invalidated live map cannot invalidate a committed frozen image.
+        val document = state.page?.documentId ?: authority?.documentId ?: captures.values.firstOrNull()?.documentId
+            ?: return result(ViewRefusal.REGION)
+        val batch = Annotation(additions.toList(), captures, state.inputPermit)
+        val outcome = placement(state, document, batch)
+        outcome?.refusal?.let { return result(it) }
+        authority = Authority(document, requireNotNull(state.attachmentId))
+        if (outcome == null) held.add(batch) else {
+            marks = marks + batch.marks
+            batch.reply.complete(outcome)
+        }
         changed()
-        return result()
+        return batch.reply
+    }
+
+    /** Null means at least one valid frozen target still needs its own verified layout. */
+    private fun placement(state: ViewPageState, document: String, batch: Annotation): ViewStepResult? {
+        if (batch.captures.any { (id, frozen) -> state.captures[id] != frozen }) return ViewStepResult(ViewRefusal.REGION)
+        var captureInLayout = batch.captures.isEmpty()
+        for (mark in batch.marks) {
+            val target = resolve(state, state.page, mark.target, onScreen = true, document = document)
+            target.refusal?.let { return ViewStepResult(it) }
+            if (target.bounds != null) {
+                batch.unverified.remove(mark.target)
+                if (mark.target is MarkTarget.Capture) captureInLayout = true
+            }
+        }
+        return if (batch.unverified.isEmpty() && captureInLayout) ViewStepResult() else null
     }
 
     private fun scroll(state: ViewPageState, page: ViewPageGeometry, elementId: String): CompletableFuture<ViewStepResult> {
@@ -177,20 +244,20 @@ class ViewStepExecutor(
 
     private fun resolve(
         state: ViewPageState,
-        page: ViewPageGeometry,
+        page: ViewPageGeometry?,
         target: MarkTarget,
         onScreen: Boolean,
+        document: String? = page?.documentId,
     ): Resolved {
         val resolved = when (target) {
-            is MarkTarget.Element -> element(page, target.id)
+            is MarkTarget.Element -> element(page?.takeIf { it.viewport.valid } ?: return refused(ViewRefusal.REGION), target.id)
             is MarkTarget.Capture -> {
-                val frozen = state.captures[target.id]
-                if (frozen == null || frozen.documentId != page.documentId || frozen.layoutId == null ||
-                    frozen.layoutId != page.layoutId) return refused(ViewRefusal.REGION)
+                val frozen = state.captures[target.id] ?: return refused(ViewRefusal.REGION)
+                if (frozen.documentId != document || frozen.layoutId.isNullOrEmpty()) return refused(ViewRefusal.REGION)
                 val bounds = frozen.resolve(target.rect) ?: return refused(ViewRefusal.REGION)
-                if (frozen.redactedPixels.any(target.rect.box()::intersects) || page.overlapsSecure(bounds)) {
-                    return refused(ViewRefusal.SECURE_FIELD)
-                }
+                if (frozen.redactedPixels.any(target.rect.box()::intersects)) return refused(ViewRefusal.SECURE_FIELD)
+                if (page?.viewport?.valid != true || page.layoutId != frozen.layoutId) return Resolved(null)
+                if (page.overlapsSecure(bounds)) return refused(ViewRefusal.SECURE_FIELD)
                 Resolved(bounds)
             }
         }

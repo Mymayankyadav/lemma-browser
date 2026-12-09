@@ -62,6 +62,7 @@ internal class CompanionPageMarks(
         return state.copy(
             page = page?.let { live.includeTargets(it, state.attachmentId) },
             captures = if (state.attachmentId != null && captureAttachment == state.attachmentId) captures else emptyMap(),
+            inputPermit = live.permit,
         )
     }
 
