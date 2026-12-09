@@ -12,6 +12,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.PrivateTabsActivity
 
@@ -26,6 +27,7 @@ class MainActivity : ComponentActivity() {
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         if (debuggable && intent.getBooleanExtra(EXTRA_DRIVE_FIXTURE_WINDOW, false)) {
             // Drive instrumentation mounts its own Gecko view in this activity.
+            ProfileManager(this).openPersonal(this, "about:blank") { }.close()
             setContentView(FrameLayout(this))
             return
         }
