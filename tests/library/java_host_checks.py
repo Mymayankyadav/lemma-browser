@@ -17,7 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 PACKAGE = "org.lemma.browser.shell.history"
 PACKAGE_PATH = pathlib.Path(*PACKAGE.split("."))
 HISTORY_SOURCES = (
-    "Bookmark", "BookmarkFolder", "BookmarkSort", "HistoryDao", "HistoryDatabase",
+    "Bookmark", "BookmarkFolder", "BookmarkSort", "HistoryAddressVisits", "HistoryDao", "HistoryDatabase",
     "HistoryEntry", "HistoryTopic", "LibrarySelection", "NetscapeBookmarks", "ReadingListEntry",
 )
 

@@ -25,8 +25,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-        if (debuggable && intent.getBooleanExtra(EXTRA_DRIVE_FIXTURE_WINDOW, false)) {
-            // Drive instrumentation mounts its own Gecko view in this activity.
+        if (debuggable && intent.getBooleanExtra(EXTRA_GECKO_FIXTURE_WINDOW, false)) {
+            // Drive and Watch instrumentation mount their own Gecko view in this activity.
             ProfileManager(this).openPersonal(this, "about:blank") { }.close()
             setContentView(FrameLayout(this))
             return
@@ -76,6 +76,6 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        const val EXTRA_DRIVE_FIXTURE_WINDOW = "org.lemma.browser.sample.DRIVE_FIXTURE_WINDOW"
+        const val EXTRA_GECKO_FIXTURE_WINDOW = "org.lemma.browser.sample.GECKO_FIXTURE_WINDOW"
     }
 }

@@ -126,23 +126,23 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testBf2TrustedStepsAndOwnerPause() {
-        Bf2DriveFixture.run(awaitFocusedDriveHost(), getInstrumentation());
+        Bf2DriveFixture.run(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf2HeldGeckoRequestApprovals() {
-        Bf2HeldRequestFixture.run(awaitFocusedDriveHost(), getInstrumentation());
+        Bf2HeldRequestFixture.run(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4ClassifiedReviewStopsTheNextStep() {
-        Bf4ReviewFixture.run(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4ReviewFixture.run(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4KnownCheckoutHandsOffWithoutReadApproval() {
-        Bf4ReviewFixture.checkout(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4ReviewFixture.checkout(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4RefusesReviewWhenTheGuardDeniesRead() {
-        Bf4ReviewFixture.guardDeniesRead(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4ReviewFixture.guardDeniesRead(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4TrapsInGeckoWithOnlyTheNetworkGuard() {
@@ -150,31 +150,31 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testBf4LiveTrapClassificationAndReview() {
-        Bf4TrapMatrixFixture.run(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4TrapMatrixFixture.run(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4LiveFetchCartApproval() {
-        Bf4LiveCartFixture.fetch(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4LiveCartFixture.fetch(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4LiveBeaconCartApproval() {
-        Bf4LiveCartFixture.beacon(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4LiveCartFixture.beacon(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4LiveWorkerCartApproval() {
-        Bf4LiveCartFixture.worker(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4LiveCartFixture.worker(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4LiveExplicitGetCartApproval() {
-        Bf4LiveCartFixture.explicitGet(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4LiveCartFixture.explicitGet(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4LivePlannedPostCartApproval() {
-        Bf4LiveCartFixture.plannedPost(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4LiveCartFixture.plannedPost(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4LiveClassifiedGatewayHandoff() {
-        Bf4LiveCartFixture.gatewayHandoff(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4LiveCartFixture.gatewayHandoff(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4WatchSettingsBundle() {
@@ -182,15 +182,15 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testBf4WatchFirstPaintAndNativeCommands() {
-        Bf4WatchFixture.run(getActivity(), getInstrumentation());
+        Bf4WatchFixture.run(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4WatchGuardsLifecycleRequests() {
-        Bf4WatchFixture.guardLifecycle(getActivity(), getInstrumentation());
+        Bf4WatchFixture.guardLifecycle(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testB24PaymentHandoverOpensChooserOnlyFromOwnerTap() {
-        B24PaymentFixture.run(awaitFocusedDriveHost(), getInstrumentation());
+        B24PaymentFixture.run(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testB24GatewayRetryFromLiveOwnerCheckout() {
@@ -209,11 +209,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B24PaymentFixture.runGateway(getActivity(), getInstrumentation(), B24PaymentFixture.GatewayEntry.OWNER_TAP, false);
     }
 
-    private MainActivity awaitFocusedDriveHost() {
+    private MainActivity awaitFocusedGeckoFixtureHost() {
         var context = getInstrumentation().getTargetContext();
         setActivityIntent(new Intent(Intent.ACTION_MAIN).setClass(context, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                .putExtra(MainActivity.EXTRA_DRIVE_FIXTURE_WINDOW, true));
+                .putExtra(MainActivity.EXTRA_GECKO_FIXTURE_WINDOW, true));
         MainActivity activity = getActivity();
         // Drive needs an attended window throughout its device fixture. Keep the display on
         // while this test activity is visible, including when it runs late in the suite.
@@ -221,7 +221,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
         // These fixtures construct Drive after onResume. Its lifecycle reads the owner's
         // current window focus at construction, which can arrive after getActivity returns.
-        awaitActivityFocus(activity, "Drive fixture setup");
+        awaitActivityFocus(activity, "Gecko fixture setup");
         return activity;
     }
 
