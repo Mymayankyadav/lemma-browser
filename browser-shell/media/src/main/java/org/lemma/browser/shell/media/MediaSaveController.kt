@@ -34,7 +34,6 @@ internal class MediaSavePage(
     val address: String,
     val title: String,
     val current: () -> Boolean,
-    val eme: () -> Boolean,
     val request: (String, JSONObject, (JSONObject?) -> Unit) -> Unit,
     val download: (JSONObject, MediaDownloadDetails, () -> Boolean, (URI) -> Boolean) -> Unit,
 )
@@ -53,7 +52,7 @@ private class OwnerMedia(
     fun request() = JSONObject().put("id", id).put("source", source)
 
     companion object {
-        fun read(value: JSONObject?, eme: Boolean): OwnerMedia? {
+        fun read(value: JSONObject?): OwnerMedia? {
             value ?: return null
             val id = value.optString("id").takeIf { it.length in 1..64 } ?: return null
             val type = value.optString("type")
@@ -69,7 +68,7 @@ private class OwnerMedia(
             val links = value.optJSONArray("links")
             val tracks = value.optJSONArray("captions")
             return OwnerMedia(id, type == "video", safeMediaLabel(value.optString("title")), source, frame,
-                MediaSource.classify(source, native, eme), value.optString("licence"),
+                MediaSource.classify(source, native), value.optString("licence"),
                 List((links?.length() ?: 0).coerceAtMost(8)) { links!!.optString(it) },
                 List((tracks?.length() ?: 0).coerceAtMost(16)) {
                     val track = tracks!!.optJSONObject(it)
@@ -97,7 +96,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
             if (!page.current() || closed) return@request
             val entries = reply?.optJSONArray("media")
             val media = List((entries?.length() ?: 0).coerceAtMost(16)) {
-                OwnerMedia.read(entries?.optJSONObject(it), page.eme())
+                OwnerMedia.read(entries?.optJSONObject(it))
             }.filterNotNull()
             if (media.isEmpty()) { notice(R.string.browser_media_unavailable); return@request }
             fun select(entry: OwnerMedia) {
@@ -170,7 +169,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
         fun begin() {
             if (!page.current() || closed) return
             page.request("b36-check", media.request()) { reply ->
-                val live = OwnerMedia.read(reply?.optJSONObject("media"), page.eme())
+                val live = OwnerMedia.read(reply?.optJSONObject("media"))
                 val expected = siteIndex?.let { media.links.getOrNull(it) }
                 if (!page.current() || live == null || live.source != media.source || live.id != media.id ||
                     !canSave(live, decision(page, live)) ||
@@ -189,7 +188,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
                     if (!authorized()) return@recordSave
                     val origin = webMediaAddress(page.address)?.let(::ruleOrigin)?.value ?: return@recordSave
                     val metadata = MediaDownloadDetails(title(page, live), live.video, origin, licenceLabel(page, live))
-                    val request = live.request()
+                    val request = live.request().put("licence", live.licence)
                     if (siteIndex != null && expected != null) request.put("index", siteIndex).put("address", expected)
                     page.download(request, metadata, authorized) { address ->
                         permittedDestination(page, address)
@@ -210,7 +209,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
         val frameAddress = webMediaAddress(media.frame) ?: return Decision.BLOCKED
         val frame = ruleOrigin(frameAddress) ?: return Decision.BLOCKED
         val source = webMediaAddress(media.source) ?: return Decision.BLOCKED
-        if (!engine.requestable(origin) || !engine.requestable(frame) || page.eme() ||
+        if (!engine.requestable(origin) || !engine.requestable(frame) ||
             !permittedDestination(page, source) || !permittedDestination(page, frameAddress)) return Decision.BLOCKED
         val hint = media.licence.isNotEmpty() && frame == origin
         val supplied = hooks.rules?.invoke(origin)

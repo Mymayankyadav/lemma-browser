@@ -260,6 +260,20 @@ test('B36 cancels a saved-moment seek still waiting for metadata when the owner 
   assert.equal(e.node.currentTime, 0);
 });
 
+test('B36 checks the chosen file independently of a protected player in the same document', async () => {
+  const e = engine();
+  const protectedPlayer = { ...e.node, currentSrc: 'https://fixture.invalid/protected.mp4', mediaKeys: {} };
+  e.document.querySelectorAll = selector => selector === '*' ? [e.node, protectedPlayer] : [];
+  const [list] = await e.media('b36-list');
+  assert.deepEqual(Array.from(list.media, item => item.kind), ['DIRECT_FILE', 'PROTECTED']);
+  const target = list.media[0];
+  const [clear] = await e.media('b36-check', target);
+  assert.equal(clear.media.kind, 'DIRECT_FILE');
+  e.node.mediaKeys = {};
+  const [nowProtected] = await e.media('b36-check', target);
+  assert.equal(nowProtected.media.kind, 'PROTECTED');
+});
+
 test('B36 can begin a screened direct transfer above the ordinary menu resource limit', async () => {
   const e = engine();
   const [result] = await e.media('b36-list');

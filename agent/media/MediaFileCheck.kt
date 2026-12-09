@@ -5,11 +5,12 @@ import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileInputStream
-import java.io.FilterInputStream
+import java.io.FilterReader
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.RandomAccessFile
 import java.net.URI
+import java.nio.charset.Charset
 import java.util.Locale
 
 const val MAX_STAGED_MEDIA_BYTES = 1024L * 1024 * 1024
@@ -188,7 +189,6 @@ fun screenMediaDownload(
                     if (count < 0) break
                     total += count
                     if (media) check(total <= MAX_STAGED_MEDIA_BYTES)
-                    else check((0 until count).none { buffer[it].isNonTextControl() })
                     output.write(buffer, 0, count)
                 }
             }
@@ -243,7 +243,8 @@ fun screenMediaDownload(
                         "application/typescript", "application/x-typescript"))
                 check(used > 0 && !hasTransportPackets(prefix, used))
                 val staged = stage(input, media = false)
-                checkOrdinaryText(staged, progress)
+                check(!hasMediaHeader(staged, text))
+                checkOrdinaryText(staged, attachmentCharset(mime, text), progress)
                 staged.replay()
             }
         }
@@ -259,28 +260,50 @@ private fun File.replay(): InputStream = object : FileInputStream(this) {
     override fun close() { try { super.close() } finally { this@replay.delete() } }
 }
 
-private fun Byte.isNonTextControl(): Boolean {
-    val value = toInt()
-    return value in 0..31 && value != 9 && value != 10 && value != 13
-}
-
 private fun hasTransportPackets(prefix: ByteArray, size: Int): Boolean =
     listOf(0 to 188, 4 to 192, 0 to 204).any { (start, packet) ->
         size > start + packet * 2 && (0..2).all { prefix[start + it * packet] == 0x47.toByte() }
     }
 
+private fun hasMediaHeader(file: File, prefix: String): Boolean {
+    if (prefix.startsWith("\u001a\u0045\u00df\u00a3") || prefix.startsWith("OggS") || prefix.startsWith("fLaC") ||
+        prefix.startsWith("RIFF") && prefix.drop(8).startsWith("WAVE")) return true
+    return RandomAccessFile(file, "r").use { input ->
+        runCatching { input.hasMp3Frame() }.getOrDefault(false) || runCatching {
+            input.seek(0)
+            input.mp4Boxes(input.length()).any { it.type == "ftyp" || it.type == "moov" }
+        }.getOrDefault(false)
+    }
+}
+
+private val contentCharset = Regex(""";\s*charset\s*=\s*(?:"([^"]+)"|([^;\s]+))""", RegexOption.IGNORE_CASE)
+private val xmlCharset = Regex("""^<\?xml\s+[^?]*encoding\s*=\s*['"]([A-Za-z0-9._-]+)['"]""")
+
+private fun attachmentCharset(mime: String?, prefix: String): Charset {
+    val declared = contentCharset.find(mime.orEmpty())?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }
+    if (declared != null) return Charset.forName(declared)
+    return when {
+        prefix.startsWith("\u0000\u0000\u00fe\u00ff") || prefix.startsWith("\u00ff\u00fe\u0000\u0000") -> Charset.forName("UTF-32")
+        prefix.startsWith("\u00fe\u00ff") || prefix.startsWith("\u00ff\u00fe") -> Charsets.UTF_16
+        else -> xmlCharset.find(prefix)?.groupValues?.get(1)?.let(Charset::forName) ?: Charsets.UTF_8
+    }
+}
+
 /** XML permits a long prologue before MPD. Check the full text with bounded memory. */
-private fun checkOrdinaryText(file: File, progress: () -> Boolean) {
-    val input = object : FilterInputStream(file.inputStream()) {
-        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+private fun checkOrdinaryText(file: File, charset: Charset, progress: () -> Boolean) {
+    val input = InputStreamReader(file.inputStream(), charset.newDecoder())
+    val checked = object : FilterReader(input) {
+        override fun read(buffer: CharArray, offset: Int, length: Int): Int {
             check(progress())
-            return super.read(buffer, offset, length)
+            val count = super.read(buffer, offset, length)
+            check((offset until offset + count).none { buffer[it].code in 0..31 && buffer[it] !in "\t\n\r" })
+            return count
         }
     }
-    InputStreamReader(input, Charsets.UTF_8.newDecoder()).buffered().use { reader ->
+    checked.buffered().use { reader ->
         check(!reader.isStreamingManifest())
         val buffer = CharArray(16 * 1024)
-        while (reader.read(buffer) >= 0) { /* Validate UTF-8 through EOF. */ }
+        while (reader.read(buffer) >= 0) { /* Validate the declared encoding through EOF. */ }
     }
     check(progress())
 }

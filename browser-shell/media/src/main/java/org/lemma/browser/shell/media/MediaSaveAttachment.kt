@@ -96,7 +96,7 @@ class MediaSaveAttachment @JvmOverloads constructor(
         val root = connection.root(address) ?: return unavailable()
         val token = context?.targetToken?.takeIf { context.target == MenuTarget.MEDIA }
         val frames = connection.frames().filter { !it.topLevel && (token != null || it.hasMedia) }
-        val candidates = (listOf(root) + frames).take(16)
+        val candidates = listOf(root) + if (token == null) frames.take(15) else frames
         val stamp = beginFlow()
         val revision = connection.revision
         val isCurrent = {
@@ -104,7 +104,7 @@ class MediaSaveAttachment @JvmOverloads constructor(
         }
         val documentsById = mutableMapOf<String, MediaDocumentConnection.Document>()
         controller.show(MediaSavePage(address, context?.title ?: activity.title.toString(), isCurrent,
-            { connection.requestedMediaKeys }, { operation, parameters, receive ->
+            { operation, parameters, receive ->
                 if (operation == "b36-list") {
                     listMedia(connection, candidates, token, isCurrent, documentsById, receive)
                 } else {
@@ -168,7 +168,9 @@ class MediaSaveAttachment @JvmOverloads constructor(
         val transfer = MediaDownloadTransfer(activity, disk, details, offered, current, destination,
             { connection.send(document, it) }) { response ->
             connection.forget(request)
-            if (response != null) downloads.offer(response, details, current)
+            if (response != null) downloads.offer(response, details, current) { ready ->
+                confirmLiveMedia(connection, document, parameters, current, ready)
+            }
             else if (current()) unavailable()
         }
         request = connection.request(document, if (offered) "b36-site-download" else "b36-download", parameters,
@@ -176,6 +178,28 @@ class MediaSaveAttachment @JvmOverloads constructor(
             if (reply == null) { transfer.cancel(); true } else transfer.receive(reply)
         }
         transfer.awaitFirstReply(request)
+    }
+
+    private fun confirmLiveMedia(
+        connection: MediaDocumentConnection,
+        document: MediaDocumentConnection.Document,
+        parameters: JSONObject,
+        current: () -> Boolean,
+        ready: (Boolean) -> Unit,
+    ) {
+        // A grant permits the page to ask for media keys. Gecko still determines the state of this player.
+        val beforeCheck = document.keyPermissionRevision
+        val id = parameters.optString("id")
+        val source = parameters.optString("source")
+        val index = parameters.optInt("index", -1)
+        connection.request(document, "b36-check", JSONObject().put("id", id).put("source", source)) { reply ->
+            val media = reply?.takeIf { it.optBoolean("ok") }?.optJSONObject("media")
+            ready(current() && document.keyPermissionRevision == beforeCheck && media != null &&
+                media.optString("kind") == "DIRECT_FILE" && media.optString("id") == id && media.optString("source") == source &&
+                media.optString("licence") == parameters.optString("licence") &&
+                (index < 0 || media.optJSONArray("links")?.optString(index) == parameters.optString("address")))
+            true
+        }
     }
 
     private fun hasMedia(url: String?): Boolean {

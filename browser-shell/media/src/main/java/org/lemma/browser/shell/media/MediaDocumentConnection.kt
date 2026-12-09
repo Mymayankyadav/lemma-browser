@@ -37,6 +37,7 @@ internal class MediaDocumentConnection(
         val topLevel: Boolean get() = port.sender.isTopLevel
         var address: String? = null
         var hasMedia = false
+        var keyPermissionRevision = 0L
     }
 
     private class Pending(val document: Document, val receive: (JSONObject?) -> Boolean, val timeout: Runnable?)
@@ -48,8 +49,6 @@ internal class MediaDocumentConnection(
     private var closed = false
     var revision = 0L
         private set
-    var requestedMediaKeys = false
-        private set
 
     private val priorProgress = session.progressDelegate
     private val priorNavigation = session.navigationDelegate
@@ -58,7 +57,6 @@ internal class MediaDocumentConnection(
         priorProgress ?: object : GeckoSession.ProgressDelegate {}) { name, _ ->
         if (name == "onPageStart") {
             revision++
-            requestedMediaKeys = false
             navigationStarted()
             release()
         }
@@ -71,12 +69,7 @@ internal class MediaDocumentConnection(
         }
     }
     private val permission = observeDelegate(PermissionDelegate::class.java,
-        priorPermission ?: object : PermissionDelegate {}) { name, args ->
-        if (name == "onContentPermissionRequest" &&
-            (args[1] as PermissionDelegate.ContentPermission).permission == PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS) {
-            requestedMediaKeys = true
-        }
-    }
+        priorPermission ?: object : PermissionDelegate {}, after = ::observeKeyPermission)
 
     init {
         session.progressDelegate = progress
@@ -90,6 +83,22 @@ internal class MediaDocumentConnection(
     fun frames() = documents.values.filter { it.address != null }
 
     fun contains(document: Document) = documents[document.port] === document
+
+    private fun observeKeyPermission(name: String, args: Array<out Any?>, result: Any?) {
+        if (name != "onContentPermissionRequest" || result !is GeckoResult<*>) return
+        val permission = args[1] as PermissionDelegate.ContentPermission
+        if (permission.privateMode || permission.permission != PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS) return
+        val origin = webMediaAddress(permission.uri)?.let(::mediaDocumentOrigin) ?: return
+        val affected = documents.values.filter { it.origin == origin }.associateWith { it.address }
+        val atRequest = revision
+        result.accept({ value ->
+            if (value == PermissionDelegate.ContentPermission.VALUE_ALLOW) handler.post {
+                if (!closed && revision == atRequest) affected.forEach { (document, address) ->
+                    if (contains(document) && document.address == address) document.keyPermissionRevision++
+                }
+            }
+        }, {})
+    }
 
     override fun onConnect(port: WebExtension.Port) {
         val sender = port.sender
@@ -178,12 +187,17 @@ internal class MediaDocumentConnection(
 }
 
 /** Forward every Gecko callback, including Java default methods on the original delegate. */
-private fun <T> observeDelegate(type: Class<T>, original: T, before: (String, Array<out Any?>) -> Unit): T =
+private fun <T> observeDelegate(
+    type: Class<T>,
+    original: T,
+    after: (String, Array<out Any?>, Any?) -> Unit = { _, _, _ -> },
+    before: (String, Array<out Any?>) -> Unit = { _, _ -> },
+): T =
     checkNotNull(type.cast(Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args ->
         val parameters = args ?: emptyArray()
         before(method.name, parameters)
         try {
-            method.invoke(original, *parameters)
+            method.invoke(original, *parameters).also { after(method.name, parameters, it) }
         } catch (failure: InvocationTargetException) {
             throw failure.targetException
         }

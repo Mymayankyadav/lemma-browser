@@ -30,7 +30,12 @@ internal class MediaOwnerDownloads(
 ) {
     private val owner = OwnerInteraction(secureDialogs = false, canPresent = canPresent)
 
-    fun offer(download: VerifiedMediaDownload, details: MediaDownloadDetails, authorized: () -> Boolean) {
+    fun offer(
+        download: VerifiedMediaDownload,
+        details: MediaDownloadDetails,
+        authorized: () -> Boolean,
+        revalidate: ((Boolean) -> Unit) -> Unit,
+    ) {
         val input = download.body
         if (!authorized()) {
             BrowserDownloads.discard(input)
@@ -47,8 +52,17 @@ internal class MediaOwnerDownloads(
                 val permissions = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) arrayOf(WRITE_EXTERNAL_STORAGE)
                     else emptyArray()
                 BrowserSystemActivity.permit(activity, permissions) { allowed ->
-                    if (allowed && authorized()) request.finish { publish(download.address, input, name, download.mime, details) }
-                    else request.cancel()
+                    if (!allowed || !authorized()) request.cancel()
+                    else revalidate { live ->
+                        val ownerStillAuthorizes = authorized()
+                        if (live && ownerStillAuthorizes) request.finish { publish(download.address, input, name, download.mime, details) }
+                        else {
+                            if (request.pending && ownerStillAuthorizes) {
+                                Toast.makeText(activity, R.string.browser_media_unavailable, Toast.LENGTH_SHORT).show()
+                            }
+                            request.cancel()
+                        }
+                    }
                 }
             }.create())
     }

@@ -18,6 +18,7 @@ import org.lemma.browser.shell.media.mediaOptions
 import java.io.File
 import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
+import java.nio.charset.Charset
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.io.SequenceInputStream
@@ -189,6 +190,29 @@ class B36MediaOptionsTest {
                 SequenceInputStream(ByteArrayInputStream(largeText),
                     ByteArrayInputStream("--><delivery:MPD xmlns:delivery='urn:mpeg:dash:schema:mpd:2011'/>".toByteArray())))
             assertEquals(null, screenMediaDownload(delayedManifest, URI("$address/document.xml"), "application/xml", false, cache))
+            assertTrue(cache.listFiles().orEmpty().isEmpty())
+        } finally {
+            cache.deleteRecursively()
+        }
+    }
+
+    @Test fun declaredCharacterSetsPreserveTextWithoutAllowingAnEncodedPlaylist() {
+        val cache = kotlin.io.path.createTempDirectory("lemma-b36").toFile()
+        try {
+            val original = "Notes du cours d’été\n".toByteArray(Charset.forName("windows-1252"))
+            val ordinary = screenMediaDownload(ByteArrayInputStream(original), URI("$address/notes.txt"),
+                "text/plain; charset=\"windows-1252\"", false, cache)
+            assertTrue(checkNotNull(ordinary).use { it.readBytes().contentEquals(original) })
+            val wideText = "Notes du cours d’été".toByteArray(Charsets.UTF_16)
+            val wide = screenMediaDownload(ByteArrayInputStream(wideText), URI("$address/notes.txt"),
+                "text/plain", false, cache)
+            assertTrue(checkNotNull(wide).use { it.readBytes().contentEquals(wideText) })
+            val manifest = "<?xml version=\"1.0\"?><MPD/>".toByteArray(Charsets.UTF_16)
+            assertEquals(null, screenMediaDownload(ByteArrayInputStream(manifest), URI("$address/document.xml"),
+                "application/xml; charset=UTF-16", false, cache))
+            val media = sequenceOf(File("testing/fixtures/b36"), File("../testing/fixtures/b36")).first(File::isDirectory)
+            assertEquals(null, screenMediaDownload(File(media, "protected.mp4").inputStream(), URI("$address/attachment"),
+                "text/plain; charset=ISO-8859-1", false, cache))
             assertTrue(cache.listFiles().orEmpty().isEmpty())
         } finally {
             cache.deleteRecursively()
