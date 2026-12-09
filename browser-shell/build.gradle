@@ -110,9 +110,13 @@ abstract class PrepareReaderAssets extends DefaultTask {
 def prepareReaderAssets = tasks.register('prepareReaderAssets', PrepareReaderAssets) {
     readerArchive.from(configurations.readerComponentAssets)
     readerAssets.set(layout.projectDirectory.dir('pagetools/reader'))
+    outputDirectory.set(layout.buildDirectory.dir('generated/assets/reader'))
 }
-androidComponents.onVariants(androidComponents.selector().all()) { variant ->
-    variant.sources.assets.addGeneratedSourceDirectory(prepareReaderAssets) { it.outputDirectory }
+// Hosts add their tab manifest and menu assets when they configure the shell.
+// Accessing variant.sources here captures the source sets before those registrations.
+android.sourceSets.main.assets.srcDir(prepareReaderAssets.flatMap { it.outputDirectory })
+tasks.matching { it.name.startsWith('merge') && it.name.endsWith('Assets') }.configureEach {
+    dependsOn prepareReaderAssets
 }
 
 tasks.register('b31ReaderViewTest', Exec) {
