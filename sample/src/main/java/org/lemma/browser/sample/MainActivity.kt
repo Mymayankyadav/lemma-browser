@@ -9,6 +9,7 @@ import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
 import android.widget.Button
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import org.lemma.browser.shell.ManualTabView
@@ -16,6 +17,7 @@ import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.TabGroup
 
 internal const val CATALOGUE = "http://127.0.0.1:8765/"
+internal const val DRIVE_FIXTURE_WINDOW = "org.lemma.browser.sample.DRIVE_FIXTURE_WINDOW"
 
 class MainActivity : ComponentActivity() {
     private lateinit var tray: ManualTabView
@@ -27,7 +29,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val privateAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         val privateEntry: () -> Unit = { PrivateTabsActivity.openSwitcher(this, CATALOGUE) }
-        val fixtureAvailable = privateAvailable && applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        if (debuggable && intent.getBooleanExtra(DRIVE_FIXTURE_WINDOW, false)) {
+            setContentView(FrameLayout(this))
+            return
+        }
+        val fixtureAvailable = privateAvailable && debuggable
         val b6Fixture = if (fixtureAvailable) listOf(Button(this).apply {
             setText(R.string.open_private_fixture)
             isAllCaps = false

@@ -81,6 +81,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     private static final String CATALOGUE = "http://127.0.0.1:8765/";
     private static final String COOKIES = CATALOGUE + "b6/";
     private static final String STRICT_PRIVATE_TITLE = "Strict private browsing";
+    private static boolean driveRuntimePrimed;
 
     public FixtureTest() {
         super(MainActivity.class);
@@ -234,10 +235,20 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private MainActivity awaitFocusedDriveHost() {
+        setActivityIntent(new Intent(getInstrumentation().getTargetContext(), MainActivity.class)
+                .putExtra(MainActivityKt.DRIVE_FIXTURE_WINDOW, true));
         MainActivity activity = getActivity();
-        // Keep the test window awake during sequences of programmatic input.
-        getInstrumentation().runOnMainSync(() ->
-                activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
+        getInstrumentation().runOnMainSync(() -> {
+            ViewGroup content = activity.findViewById(android.R.id.content);
+            assertTrue("Drive fixture must start with an empty window",
+                    content.getChildAt(0) instanceof ViewGroup host && host.getChildCount() == 0);
+            // Drive supplies its own page; prime the Personal runtime once for isolated runs too.
+            if (!driveRuntimePrimed) {
+                new ProfileManager(activity).openPersonal(activity, "about:blank", title -> Unit.INSTANCE).close();
+                driveRuntimePrimed = true;
+            }
+            activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        });
         // These fixtures construct Drive after onResume. Its lifecycle reads the owner's
         // current window focus at construction, which can arrive after getActivity returns.
         awaitActivityFocus(activity, "Drive fixture setup");
