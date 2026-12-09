@@ -2,6 +2,8 @@
 package org.lemma.browser.core
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import java.util.UUID
 import org.json.JSONObject
 import org.lemma.browser.guard.AuditChannel
@@ -45,20 +47,23 @@ internal class ProvenancePeerRead(
     private var evidence: JSONObject? = null
 
     fun start() {
+        val main = Handler(Looper.getMainLooper())
         val controller = runtime.webExtensionController
         controller.ensureBuiltIn("resource://android/assets/lemma-provenance-peer/", PEER_ID).then { initial ->
             val extension = checkNotNull(initial)
             if (extension.metaData.allowedInPrivateBrowsing) GeckoResult.fromValue(extension)
             else controller.setAllowedInPrivateBrowsing(extension, true)
         }.accept({ extension ->
-            if (open && extension != null) {
-                observer = extension
-                extension.setMessageDelegate(this, PEER_APP)
-                GuardChannel.call(rule, GuardChannel.EVALUATE, Bundle.EMPTY).accept({ vote ->
-                    if (open && vote?.getBoolean("allowed") == true) configure() else failed()
-                }, { failed() })
+            main.post {
+                if (open && extension != null) {
+                    observer = extension
+                    extension.setMessageDelegate(this, PEER_APP)
+                    GuardChannel.call(rule, GuardChannel.EVALUATE, Bundle.EMPTY).accept({ vote ->
+                        if (open && vote?.getBoolean("allowed") == true) configure() else failed()
+                    }, { failed() })
+                }
             }
-        }, { failed() })
+        }, { main.post { failed() } })
     }
 
     private fun configure() {

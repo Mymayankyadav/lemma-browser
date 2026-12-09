@@ -2,6 +2,8 @@
 package org.lemma.browser.core
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,6 +26,7 @@ internal class ProvenanceUploadOperation(
     input: Bundle,
     private val complete: (JSONObject?) -> Unit,
 ) : AutoCloseable {
+    private val main = Handler(Looper.getMainLooper())
     private val authority = checkNotNull(input.getBinder("authority"))
     private val length = input.getInt("length").also { require(it in 4..ProvenanceRun.MAX_JPEG_BYTES) }
     private var connection: WebExtension.Port? = null
@@ -36,21 +39,25 @@ internal class ProvenanceUploadOperation(
     private var readingPage = false
 
     fun start() {
-        allowed("prepare").accept({ permitted ->
-            if (closed) return@accept
-            if (permitted != true) { finish(null); return@accept }
-            val controller = runtime.webExtensionController
-            controller.ensureBuiltIn("resource://android/assets/lemma-lens-upload/", EXTENSION).then { initial ->
-                val installed = checkNotNull(initial)
-                if (installed.metaData.allowedInPrivateBrowsing) GeckoResult.fromValue(installed)
-                else controller.setAllowedInPrivateBrowsing(installed, true)
-            }.accept({ installed ->
+        allowed("prepare").accept({ permitted -> main.post { prepare(permitted) } }, { main.post { finish(null) } })
+    }
+
+    private fun prepare(permitted: Boolean?) {
+        if (closed) return
+        if (permitted != true) { finish(null); return }
+        val controller = runtime.webExtensionController
+        controller.ensureBuiltIn("resource://android/assets/lemma-lens-upload/", EXTENSION).then { initial ->
+            val installed = checkNotNull(initial)
+            if (installed.metaData.allowedInPrivateBrowsing) GeckoResult.fromValue(installed)
+            else controller.setAllowedInPrivateBrowsing(installed, true)
+        }.accept({ installed ->
+            main.post {
                 if (!closed && installed != null) {
                     attach(installed, this)
                     configure()
                 }
-            }, { finish(null) })
-        }, { finish(null) })
+            }
+        }, { main.post { finish(null) } })
     }
 
     private fun configure() {
