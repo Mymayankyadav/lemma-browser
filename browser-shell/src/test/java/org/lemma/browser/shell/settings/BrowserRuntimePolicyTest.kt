@@ -29,4 +29,13 @@ class BrowserRuntimePolicyTest {
         assertTrue(strict.blockThirdPartyCookies)
         assertTrue(strict.suspendBackgroundMedia)
     }
+
+    @Test fun retainedTabSuspendsMediaUntilUndoRestoresTheCurrentPreference() {
+        val retained = BrowserRuntimePolicy.resolve(false, false, TrackingProtectionMode.STANDARD,
+            ThirdPartyCookieMode.ALLOW, backgroundPlay = true, retainedForUndo = true)
+        assertTrue(retained.suspendBackgroundMedia)
+        val restored = BrowserRuntimePolicy.resolve(false, false, TrackingProtectionMode.STANDARD,
+            ThirdPartyCookieMode.ALLOW, backgroundPlay = true, retainedForUndo = false)
+        assertFalse(restored.suspendBackgroundMedia)
+    }
 }

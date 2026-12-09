@@ -12,6 +12,7 @@ import org.mozilla.geckoview.LemmaSessionRuntime
 internal class GeckoBrowserSettings(
     private val session: GeckoSession,
     private val preferences: BrowserPreferences,
+    private val retainedForUndo: () -> Boolean = { false },
     private val onFailure: () -> Unit,
 ) : AutoCloseable {
     private val main = Handler(Looper.getMainLooper())
@@ -36,13 +37,14 @@ internal class GeckoBrowserSettings(
     /** Pop-ups acquire their runtime after their new-session handoff, so the host also calls this on load. */
     fun apply() {
         if (closed) return
-        val runtime = LemmaSessionRuntime.forSession(session) ?: return
         val policy = BrowserRuntimePolicy.resolve(
             privateMode, preferences[BrowserPreferences.HttpsOnly],
             preferences[BrowserPreferences.TrackingProtection], preferences[BrowserPreferences.ThirdPartyCookies],
-            preferences[BrowserPreferences.BackgroundPlay],
+            preferences[BrowserPreferences.BackgroundPlay], retainedForUndo(),
         )
         runCatching {
+            session.settings.suspendMediaWhenInactive = policy.suspendBackgroundMedia
+            val runtime = LemmaSessionRuntime.forSession(session) ?: return
             runtime.settings.apply {
                 allowInsecureConnections = if (policy.httpsOnly) GeckoRuntimeSettings.HTTPS_ONLY
                     else GeckoRuntimeSettings.HTTPS_ONLY_PRIVATE
@@ -84,7 +86,6 @@ internal class GeckoBrowserSettings(
                     setAllowListConvenienceTrackingProtection(!policy.strictTracking)
                 }
             }
-            session.settings.suspendMediaWhenInactive = policy.suspendBackgroundMedia
             GeckoCaptionSettings.apply(runtime, preferences[BrowserPreferences.ShowCaptions],
                 preferences[BrowserPreferences.ReadingLanguages], privateMode,
                 preferences[BrowserPreferences.SecureDns] == SecureDnsMode.Automatic, onFailure)

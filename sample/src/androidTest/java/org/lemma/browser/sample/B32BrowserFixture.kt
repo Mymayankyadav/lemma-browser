@@ -2,7 +2,6 @@
 package org.lemma.browser.sample
 
 import android.app.Activity
-import android.app.Dialog
 import android.app.Instrumentation
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
@@ -30,6 +29,7 @@ import org.lemma.browser.shell.settings.SecureDnsMode
 import org.lemma.browser.shell.settings.BrowserOrigin
 import org.lemma.browser.shell.settings.BrowserPreferences
 import org.lemma.browser.shell.settings.BrowserSettingsView
+import org.lemma.browser.shell.settings.Homepage
 import org.lemma.browser.shell.settings.SitePermission
 import org.lemma.browser.shell.settings.PermissionState
 import org.lemma.browser.shell.settings.PdfViewer
@@ -412,18 +412,8 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         val key = BrowserPreferences.AddressBar
         val previous = preferences[key]
         val shell = onMain { activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView }
-        var dialog: Dialog? = null
+        onMain { preferences.set(key, AddressBarPosition.BOTTOM) }
         try {
-            onMain {
-                preferences.set(key, AddressBarPosition.BOTTOM)
-                shell.setTabSettingsOpener {
-                    val settings = Dialog(activity)
-                    dialog = settings
-                    settings.setContentView(BrowserSettingsView(activity, preferences) { settings.dismiss() })
-                    settings.show()
-                    settings.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                }
-            }
             assertPillPosition(AddressBarPosition.BOTTOM)
             onMain { shell.openTabSwitcher() }
             click(activity.getString(R.string.switcher_actions))
@@ -442,11 +432,22 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             onMain { assertTrue(shell.onBackPressed()) }
             assertPillPosition(AddressBarPosition.TOP)
         } finally {
-            onMain {
-                dialog?.dismiss()
-                shell.setTabSettingsOpener(null)
-                preferences.set(key, previous)
-            }
+            onMain { preferences.set(key, previous) }
+        }
+    }
+
+    fun verifyHomepage() = B32SiteFixture().use { fixture ->
+        val preferences = BrowserPreferences.from(activity)
+        val key = BrowserPreferences.Homepage
+        val previous = preferences[key]
+        val url = checkNotNull(Homepage.Url.parse("${fixture.origin}/b32/languages"))
+        try {
+            onMain { preferences.set(key, url) }
+            click("Menu")
+            click(activity.getString(R.string.new_tab))
+            awaitTitle("B32 language fixture")
+        } finally {
+            onMain { preferences.set(key, previous) }
         }
     }
 

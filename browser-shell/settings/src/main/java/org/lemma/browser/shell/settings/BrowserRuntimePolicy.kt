@@ -15,11 +15,12 @@ internal data class BrowserRuntimePolicy(
             tracking: TrackingProtectionMode,
             cookies: ThirdPartyCookieMode,
             backgroundPlay: Boolean,
+            retainedForUndo: Boolean = false,
         ) = BrowserRuntimePolicy(
             httpsOnly = privateMode || httpsOnly,
             strictTracking = privateMode || tracking == TrackingProtectionMode.STRICT,
             blockThirdPartyCookies = privateMode || cookies == ThirdPartyCookieMode.BLOCK,
-            suspendBackgroundMedia = privateMode || !backgroundPlay,
+            suspendBackgroundMedia = privateMode || retainedForUndo || !backgroundPlay,
         )
     }
 }

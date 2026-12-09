@@ -68,6 +68,10 @@ public final class B32FixtureTest extends ActivityInstrumentationTestCase2<MainA
         withFreshTabs(B32BrowserFixture::verifyAddressBarFromTabSwitcherSettings);
     }
 
+    public void testB32NewPersonalTabUsesTheSavedHomepage() throws Exception {
+        withFreshTabs(B32BrowserFixture::verifyHomepage);
+    }
+
     public void testB32AskWhereToSaveOpensTheAndroidDocumentPicker() throws Exception {
         withFreshTabs(B32BrowserFixture::verifyDownloadPicker);
     }
