@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.marks
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.lemma.browser.agent.watch.CaptureRect
+import org.lemma.browser.agent.watch.FrozenCapture
+import org.lemma.browser.agent.watch.MarkTarget
+import org.lemma.browser.agent.watch.MarkType
+import org.lemma.browser.agent.watch.PageBox
+import org.lemma.browser.agent.watch.PageMark
+import org.lemma.browser.agent.watch.ViewPageElement
+import org.lemma.browser.agent.watch.ViewPageGeometry
+import org.lemma.browser.agent.watch.ViewPageState
+import org.lemma.browser.agent.watch.ViewRefusal
+import org.lemma.browser.agent.watch.ViewSessionMode
+import org.lemma.browser.agent.watch.ViewStep
+import org.lemma.browser.agent.watch.ViewStepExecutor
+import org.lemma.browser.agent.watch.WatchItemAnchor
+import org.lemma.browser.agent.watch.WatchOperation
+import java.util.concurrent.CompletableFuture
+
+class ViewStepExecutorTest {
+    private val viewport = PageBox(0.0, 50.0, 400.0, 500.0)
+    private val target = PageBox(20.0, 125.0, 100.0, 145.0)
+    private val secure = PageBox(20.0, 220.0, 100.0, 260.0)
+    private val page = ViewPageGeometry("active-document", viewport, mapOf(
+        "pm:answer" to ViewPageElement(target, watchItem = WatchItemAnchor("123456:1", "e1")),
+        "pm:password" to ViewPageElement(secure, secure = true),
+        "pm:overlap" to ViewPageElement(secure.inset(-2.0)),
+        "pm:toolbar" to ViewPageElement(PageBox(20.0, 0.0, 100.0, 20.0)),
+        "pm:switch" to ViewPageElement(PageBox(120.0, 125.0, 145.0, 145.0)),
+    ), protectedRegions = listOf(PageBox(120.0, 110.0, 180.0, 155.0)))
+    private var state = ViewPageState(page, ViewSessionMode.WATCH, "attached")
+    private var scrolls = 0
+    private var overlays = 0
+    private val executor = ViewStepExecutor({ state }, { window, box ->
+        assertEquals(viewport, window)
+        assertEquals(target, box)
+        scrolls++
+        true
+    }, { command ->
+        assertEquals("e1", command.items.single().ref)
+        overlays++
+        CompletableFuture.completedFuture(true)
+    }, {})
+    private val box = PageMark(MarkType.BOX, MarkTarget.Element("pm:answer"))
+
+    @Test fun s6RejectsUnsafeLabelsAndMarkBatchesAtomically() {
+        for (label in listOf("https://example.invalid", "<b>Read this</b>", "one.example", "[Click](#item)",
+            "&lt;Close&gt;", "a".repeat(81), "http:localhost", "**Next**")) {
+            val mark = PageMark(MarkType.LABEL, box.target, label = label)
+            assertEquals(ViewRefusal.LABEL, apply(ViewStep.Annotate(listOf(box, mark))))
+            assertEquals(0, executor.presentation().count)
+        }
+        assertEquals(ViewRefusal.TOO_MANY_MARKS, apply(ViewStep.Annotate(List(13) { box })))
+        assertEquals(null, apply(ViewStep.Annotate(List(12) { box })))
+        assertEquals(ViewRefusal.TOO_MANY_MARKS, apply(ViewStep.Annotate(listOf(box))))
+        assertEquals(12, executor.presentation().count)
+    }
+
+    @Test fun s6RejectsToolbarSecureFieldAndSheetWithNoVisibleMark() {
+        assertEquals(ViewRefusal.REGION, annotate("pm:toolbar"))
+        assertEquals(ViewRefusal.REGION, annotate("pm:switch"))
+        assertEquals(ViewRefusal.SECURE_FIELD, annotate("pm:password"))
+        assertEquals(ViewRefusal.SECURE_FIELD, annotate("pm:overlap"))
+        assertEquals(ViewRefusal.REGION, annotate("pm:absent"))
+        assertEquals(0, executor.presentation().count)
+        assertEquals(null, annotate("pm:answer"))
+        state = state.copy(sheetOpen = true)
+        assertEquals(ViewRefusal.REGION, annotate("pm:answer"))
+        assertEquals(1, executor.presentation().count)
+        assertTrue(executor.presentation().visible.isEmpty())
+        state = state.copy(sheetOpen = false)
+        assertEquals(1, executor.presentation().visible.size)
+    }
+
+    @Test fun s6DeniesLookupApprovalAndNeverAskBeforeAnyEffect() {
+        val step = ViewStep.Annotate(listOf(box))
+        for (mode in listOf(ViewSessionMode.LOOKUP, ViewSessionMode.DRIVE, ViewSessionMode.NONE)) {
+            state = state.copy(mode = mode)
+            assertEquals(ViewRefusal.DENIED, apply(step))
+            assertEquals(ViewRefusal.DENIED, apply(ViewStep.ScrollTo("pm:answer")))
+        }
+        state = state.copy(mode = ViewSessionMode.LIVE, approvalWaiting = true)
+        assertEquals(ViewRefusal.DENIED, apply(step))
+        assertEquals(ViewRefusal.DENIED, apply(ViewStep.ScrollTo("pm:answer")))
+        state = state.copy(approvalWaiting = false, attachmentId = null)
+        assertEquals(ViewRefusal.DENIED, apply(step))
+        state = state.copy(attachmentId = "attached", neverAsk = true)
+        assertEquals(ViewRefusal.NEVER_ASK, apply(step))
+        state = state.copy(neverAsk = false, privateTab = true)
+        assertEquals(ViewRefusal.DENIED, apply(step))
+        assertEquals(0, scrolls)
+        assertEquals(0, executor.presentation().count)
+    }
+
+    @Test fun s6ClearCountTracksNavigationAttachmentAndGeometry() {
+        assertEquals(null, annotate("pm:answer"))
+        assertEquals(target, executor.presentation().visible.single().bounds)
+        val moving = PageBox(40.0, 140.0, 115.0, 160.0)
+        state = state.copy(page = page.copy(elements = page.elements + ("pm:answer" to ViewPageElement(moving))))
+        assertEquals(moving, executor.presentation().visible.single().bounds)
+        state = state.copy(page = page.copy(secureRegions = listOf(target)))
+        assertTrue(executor.presentation().visible.isEmpty())
+        assertEquals(1, executor.presentation().count)
+        assertEquals(null, apply(ViewStep.ClearMarks))
+        assertEquals(0, executor.presentation().count)
+        state = state.copy(page = page)
+        assertEquals(null, annotate("pm:answer"))
+        state = state.copy(page = page.copy(documentId = "next-document"))
+        assertEquals(0, executor.presentation().count)
+        assertEquals(null, annotate("pm:answer"))
+        state = state.copy(attachmentId = "new-attach")
+        assertEquals(0, executor.presentation().count)
+    }
+
+    @Test fun frozenMarksResolveOnlyInsideTheRightCaptureAndOutsideMasks() {
+        val id = "72051b5e-5095-4ae3-a60d-21ebb68d0427"
+        val frozen = FrozenCapture(page.documentId, PageBox(10.0, 80.0, 160.0, 180.0), 300, 200,
+            listOf(PageBox(150.0, 10.0, 180.0, 40.0)))
+        state = state.copy(captures = mapOf(id to frozen))
+        fun captured(x: Int, y: Int, w: Int, h: Int) = apply(ViewStep.Annotate(listOf(
+            box.copy(target = MarkTarget.Capture(id, CaptureRect(x, y, w, h))),
+        )))
+        assertEquals(null, captured(10, 20, 30, 50))
+        assertEquals(PageBox(15.0, 90.0, 30.0, 115.0), executor.presentation().visible.single().bounds)
+        assertEquals(ViewRefusal.SECURE_FIELD, captured(150, 15, 10, 10))
+        assertEquals(ViewRefusal.REGION, captured(295, 20, 20, 10))
+        assertEquals(ViewRefusal.REGION, captured(10, 20, 0, 10))
+        state = state.copy(page = page.copy(documentId = "other"))
+        assertEquals(ViewRefusal.REGION, captured(10, 20, 30, 50))
+        assertEquals(0, executor.presentation().count)
+    }
+
+    @Test fun onlyLiveRoutesAnApprovedViewOverlayToTheWatchPath() {
+        val step = ViewStep.Overlay(WatchOperation.HIGHLIGHT, listOf("pm:answer"), null)
+        assertEquals(ViewRefusal.DENIED, apply(step))
+        state = state.copy(mode = ViewSessionMode.LIVE)
+        assertEquals(null, apply(step))
+        assertEquals(ViewRefusal.DENIED, apply(step.copy(operation = WatchOperation.REORDER)))
+        assertEquals(ViewRefusal.SECURE_FIELD, apply(step.copy(elementIds = listOf("pm:password"))))
+        assertEquals(null, apply(ViewStep.ScrollTo("pm:answer")))
+        assertEquals(ViewRefusal.SECURE_FIELD, apply(ViewStep.ScrollTo("pm:password")))
+        assertEquals(1, overlays)
+        assertEquals(1, scrolls)
+    }
+
+    private fun annotate(id: String) = apply(ViewStep.Annotate(listOf(box.copy(target = MarkTarget.Element(id)))))
+    private fun apply(step: ViewStep) = executor.execute(step).join().refusal
+}

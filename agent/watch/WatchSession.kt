@@ -103,6 +103,12 @@ class WatchSession internal constructor(
 
     fun apply(raw: JSONObject): CompletableFuture<Boolean> = apply(WatchCommand.parse(raw))
 
+    /** The native view-step route shares the current Watch policy and owner lifecycle. */
+    fun hasViewAuthority(): Boolean {
+        checkMainThread()
+        return started && port != null && available() && permitted(WatchAction.VIEW)
+    }
+
     override fun onConnect(candidate: WebExtension.Port) {
         val sender = candidate.sender
         val uri = runCatching { URI(sender.url) }.getOrNull()

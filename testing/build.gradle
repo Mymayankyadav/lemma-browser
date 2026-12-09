@@ -310,3 +310,11 @@ project(':browser-core').plugins.withId('com.android.library') {
 project(':browser-core').dependencies {
     api project(':rules')
 }
+
+// B35 keeps the drawing surface and the Companion bridge in their scoped feature roots.
+project(':browser-shell').plugins.withId('com.android.library') {
+    project(':browser-shell').android.sourceSets.main {
+        java.srcDirs(rootProject.file('browser-shell/marks/src/main/java'),
+            rootProject.file('browser-shell/companion/src/main/java'))
+    }
+}
