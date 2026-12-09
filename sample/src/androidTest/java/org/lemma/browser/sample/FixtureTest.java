@@ -83,6 +83,22 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         super(MainActivity.class);
     }
 
+    public void testB35ViewStepContract() {
+        B35MarksFixture.contract(getInstrumentation());
+    }
+
+    public void testB35DrawnCaptureRedactsBeforeEncoding() {
+        B35MarksFixture.capture(getActivity(), getInstrumentation());
+    }
+
+    public void testB35MarksReanchorAndClear() {
+        B35MarksFixture.anchors(getActivity(), getInstrumentation());
+    }
+
+    public void testB35LiveWatchOverlay() {
+        Bf4WatchFixture.liveOverlay(getActivity(), getInstrumentation());
+    }
+
     public void testB1PassiveLifecycleFixture() {
         B1LifecycleFixture.run(getActivity(), getInstrumentation());
     }

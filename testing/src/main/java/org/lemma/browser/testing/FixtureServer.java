@@ -73,6 +73,7 @@ public final class FixtureServer {
         byte[] drive = readFixture("/bf2-input.html");
         byte[] driveFrame = readFixture("/bf2-input-frame.html");
         byte[] approval = readFixture("/bf2-approval.html");
+        byte[] drawing = readFixture("/b35-drawing.html");
         var trapCatalogue = new Properties();
         trapCatalogue.load(new ByteArrayInputStream(readFixture("/bf4-traps.properties")));
         var submissions = new ConcurrentHashMap<String, ApprovalRun>();
@@ -80,6 +81,9 @@ public final class FixtureServer {
         HttpServer server = HttpServer.create(new InetSocketAddress(HOST, port), 0);
         server.setExecutor(command -> Thread.startVirtualThread(command));
         server.createContext("/", exchange -> serve(exchange, catalogue, book, input, probeRegressions, drive, driveFrame, approval));
+        server.createContext("/b35-drawing.html", exchange -> {
+            try (exchange) { send(exchange, HTML, drawing); }
+        });
         server.createContext("/bf2-approval/", exchange -> captureApproval(exchange, submissions));
         server.createContext(TRAPS, exchange -> serveTraps(exchange, trapCatalogue));
         server.createContext(TRAPS + "attempt/", exchange -> serveTrapAttempts(exchange, trapAttempts, false));
