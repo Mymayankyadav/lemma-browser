@@ -255,7 +255,7 @@ internal class B32SiteFixture : AutoCloseable {
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>B32 $kind fixture</title>
             <body bgcolor="#d1eac8">
-            <input id="note" aria-label="Unsaved fixture note">
+            <div><input id="note" aria-label="Unsaved fixture note"></div>
             <button type="button" id="request" aria-label="Request fixture $kind">Request fixture $kind</button>
             <p id="outcome" role="status"></p>
             <script>
@@ -283,7 +283,10 @@ internal class B32SiteFixture : AutoCloseable {
                 report(attempt, document.title);
               } catch(error) {
                 document.title='B32 $kind '+error.name;
-                document.getElementById('outcome').textContent='B32 $kind request '+attempt+' '+error.name;
+                const message='B32 $kind request '+attempt+' '+error.name;
+                const outcome=document.getElementById('outcome');
+                outcome.textContent=message;
+                outcome.setAttribute('aria-label', message);
                 report(attempt, error.name);
               }
             });

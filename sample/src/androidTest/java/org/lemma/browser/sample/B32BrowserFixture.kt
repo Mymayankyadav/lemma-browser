@@ -121,19 +121,19 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             val session = onMain { checkNotNull(full.session) }
             B39TransferredTab(activity, instrumentation, session).use {
                 captureStep(fixture, it.mini.geckoView, "mini Off") {
-                    clickCapture(it.mini.geckoView, route)
+                    clickCapture(fixture, it.mini.geckoView, route, 2)
                     requireCaptureDenial(fixture, route, 2)
                 }
             }
             captureStep(fixture, full, "full Off after return") {
-                clickCapture(full, route)
+                clickCapture(fixture, full, route, 3)
                 requireCaptureDenial(fixture, route, 3)
             }
 
             onMain { preferences.update(exceptions) { it.set(origin, PermissionState.ASK) } }
             B39TransferredTab(activity, instrumentation, session).use {
                 captureStep(fixture, it.mini.geckoView, "mini Ask") {
-                    clickCapture(it.mini.geckoView, route)
+                    clickCapture(fixture, it.mini.geckoView, route, 4)
                     requireNode("Site permission")
                 }
                 // Returning the session must dismiss the pending Ask and reject this request.
@@ -162,23 +162,28 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         } catch (failure: AssertionError) {
             val root = automation.rootInActiveWindow
             val labels = root?.visibleNodes().orEmpty()
-                .flatMap { listOfNotNull(it.text?.toString(), it.contentDescription?.toString()) }.distinct()
+                .flatMap { listOfNotNull(it.text?.toString(), it.contentDescription?.toString()) }
+                .map { it.replace(Regex("\\s+"), " ").trim() }.filter { it.isNotEmpty() }.distinct()
+            val receipts = fixture.captureEvents.filter { it["page"]?.endsWith("?off") == true }.asReversed()
             val surface = onMain {
                 "session=${view.session != null}, focused=${view.isFocused}, windowFocus=${view.hasWindowFocus()}, " +
                     "bounds=${view.screenBounds()}, title=${activity.title}"
             }
-            throw AssertionError("$stage: ${failure.message}\n$surface\n" +
-                "Active window=${root?.windowId}, package=${root?.packageName}, labels=$labels\n" +
-                "Capture receipts=${fixture.captureEvents}", failure)
+            throw AssertionError("Capture receipts=$receipts | $stage: ${failure.message} | $surface | " +
+                "active window=${root?.windowId}, package=${root?.packageName}, labels=$labels", failure)
         }
     }
 
     private fun requireCaptureDenial(fixture: B32SiteFixture, route: String, attempt: Int) {
         requireNode("B32 $route request $attempt NotAllowedError")
-        await("Missing request $attempt denial from the capture document", 8_000) {
+        requireCaptureReceipt(fixture, route, attempt, "NotAllowedError")
+    }
+
+    private fun requireCaptureReceipt(fixture: B32SiteFixture, route: String, attempt: Int, outcome: String) {
+        await("Missing $outcome receipt for $route request $attempt", 8_000) {
             fixture.captureEvents.any { event ->
                 event["page"] == "${fixture.origin}/b32/$route?off" && event["attempt"] == attempt.toString() &&
-                    event["outcome"] == "NotAllowedError"
+                    event["outcome"] == outcome
             }
         }
     }
@@ -193,16 +198,20 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         return bounds
     }
 
-    private fun clickCapture(view: GeckoView, route: String) {
-        val page = onMain { view.screenBounds() }
-        val target = requireNode("Request fixture $route") { node ->
+    private fun clickCapture(fixture: B32SiteFixture, view: GeckoView, route: String, attempt: Int) {
+        val label = "Request fixture $route"
+        fun currentButton() = requireNode(label) { node ->
+            if (!node.refresh() || !node.isVisibleToUser || !node.isClickable ||
+                (node.text?.toString() != label && node.contentDescription?.toString() != label)) return@requireNode false
             val bounds = Rect().also(node::getBoundsInScreen)
-            node.isClickable && page.contains(bounds.centerX(), bounds.centerY())
+            onMain { view.screenBounds().contains(bounds.centerX(), bounds.centerY()) }
         }
-        // Both full and mini share a window. Activate the virtual button on the surface that owns the document.
+        val target = currentButton()
         assertTrue(target.isAccessibilityFocused || target.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS))
-        assertTrue(target.performAction(AccessibilityNodeInfo.ACTION_CLICK))
         instrumentation.waitForIdleSync()
+        // Focus can rebuild Gecko's virtual tree. Activate a current button once and require its DOM event.
+        assertTrue(currentButton().performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        requireCaptureReceipt(fixture, route, attempt, "started")
     }
 
     fun verifyDetachedShellDoesNotApproveLocation() = B32SiteFixture().use { fixture ->
