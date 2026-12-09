@@ -34,11 +34,16 @@ import org.mozilla.geckoview.StorageController
 
 /** UI-thread adapter for one manual Gecko session. Private overrides live only in its process. */
 internal class GeckoSiteInformation(
-    private val activity: Activity,
+    private val fullActivity: Activity,
     private val session: GeckoSession,
     private val preferences: BrowserPreferences,
-    private val isForeground: () -> Boolean,
+    private val cancelFullInteraction: () -> Unit = {},
+    private val fullForeground: () -> Boolean,
 ) : SiteSettingsBinding, AutoCloseable {
+    private var mini: MiniSurface? = null
+    private val activity get() = mini?.activity ?: fullActivity
+    private fun isForeground() = mini?.isForeground?.invoke() ?: fullForeground()
+
     val privateMode = session.settings.usePrivateMode
     private val storage get() = LemmaSessionRuntime.forSession(session)?.storageController
     private val contextId = session.settings.contextId
@@ -119,7 +124,9 @@ internal class GeckoSiteInformation(
     }
 
     private val previousPermissions = session.permissionDelegate
-    private val permissions = object : PermissionDelegate {
+    private val permissions = object : SitePermissions {
+        override val policy get() = this@GeckoSiteInformation
+
         override fun onAndroidPermissionsRequest(
             session: GeckoSession,
             permissions: Array<out String>?,
@@ -135,16 +142,18 @@ internal class GeckoSiteInformation(
                 }
                 kind != null && configuredState(currentOrigin, kind) == PermissionState.OFF
             }
-            if (blocked || previousPermissions == null) callback.reject()
-            else previousPermissions.onAndroidPermissionsRequest(session, permissions, callback)
+            val fallback = mini?.permissions ?: previousPermissions
+            if (blocked || !isForeground() || fallback == null) callback.reject()
+            else fallback.onAndroidPermissionsRequest(session, permissions, callback)
         }
 
         override fun onContentPermissionRequest(session: GeckoSession, permission: ContentPermission): GeckoResult<Int>? {
             if (permission.permission == PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION) {
                 return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
             }
+            val fallback = mini?.permissions ?: previousPermissions
             val kind = StoredSitePermission.ofType(permission.permission)
-                ?: return previousPermissions?.onContentPermissionRequest(session, permission)
+                ?: return fallback?.onContentPermissionRequest(session, permission)
             val origin = BrowserOrigin.parse(permission.uri)
             val requestingOrigin = permission.thirdPartyOrigin?.let { BrowserOrigin.parse(it.substringBefore('^')) }
             if (origin == null || !matches(origin) || (permission.thirdPartyOrigin != null && origin != requestingOrigin)) {
@@ -155,8 +164,8 @@ internal class GeckoSiteInformation(
                 PermissionState.ASK -> {
                     if (kind.sitePermission == SitePermission.AUTOPLAY) {
                         requestAutoplayApproval(origin)
-                    } else if (kind.sitePermission == SitePermission.LOCATION && previousPermissions != null) {
-                        previousPermissions.onContentPermissionRequest(session, permission)
+                    } else if (kind.sitePermission == SitePermission.LOCATION && fallback != null) {
+                        fallback.onContentPermissionRequest(session, permission)
                     } else {
                         val response = GeckoResult<Int>()
                         prompt(origin, kind.sitePermission.label) { allow ->
@@ -197,14 +206,15 @@ internal class GeckoSiteInformation(
                 video?.let { configuredState(currentOrigin, SitePermission.CAMERA) },
                 audio?.let { configuredState(currentOrigin, SitePermission.MICROPHONE) },
             )
+            val fallback = mini?.permissions ?: previousPermissions
             if (PermissionState.OFF in states || states.isEmpty() || (video != null && camera == null) ||
                 (audio != null && microphone == null) || origin == null || !isForeground()
             ) {
                 callback.reject()
             } else if (states.all { it == PermissionState.ON } && matches(origin) && activity.hasWindowFocus()) {
                 guardedCallback.grant(camera, microphone)
-            } else if (previousPermissions != null) {
-                previousPermissions.onMediaPermissionRequest(session, uri, video, audio, guardedCallback)
+            } else if (fallback != null) {
+                fallback.onMediaPermissionRequest(session, uri, video, audio, guardedCallback)
             } else callback.reject()
         }
     }
@@ -219,7 +229,8 @@ internal class GeckoSiteInformation(
     }
 
     private val previousPrompts = session.promptDelegate
-    private val prompts = object : ForwardingGeckoDelegates.Prompts(previousPrompts) {
+    private val prompts = sitePrompts(previousPrompts)
+    private fun sitePrompts(fallback: PromptDelegate?) = object : ForwardingGeckoDelegates.Prompts(fallback) {
         override fun onPopupPrompt(session: GeckoSession, prompt: PromptDelegate.PopupPrompt): GeckoResult<PromptDelegate.PromptResponse> =
             popupOrRedirect(prompt, prompt::confirm)
 
@@ -313,9 +324,49 @@ internal class GeckoSiteInformation(
     }
 
     fun unselect() {
+        if (mini == null) dismissInteractions()
+    }
+
+    private fun dismissInteractions() {
         sheet?.dismiss()
         owner.cancel()
         cancelClipboard()
+    }
+
+    /** Keep the live document's policy and send interactive requests to its current window. */
+    fun attachMini(
+        activity: Activity,
+        isForeground: () -> Boolean,
+        permissions: PermissionDelegate,
+        prompts: PromptDelegate,
+    ): MiniSurface {
+        mini?.close()
+        cancelFullInteraction()
+        dismissInteractions()
+        return MiniSurface(activity, isForeground, permissions, prompts).also {
+            mini = it
+            session.promptDelegate = it.prompts
+        }
+    }
+
+    inner class MiniSurface internal constructor(
+        val activity: Activity,
+        val isForeground: () -> Boolean,
+        val permissions: PermissionDelegate,
+        fallbackPrompts: PromptDelegate,
+    ) : AutoCloseable {
+        val prompts: PromptDelegate = sitePrompts(fallbackPrompts)
+
+        fun cancelInteraction() {
+            if (mini === this) dismissInteractions()
+        }
+
+        override fun close() {
+            if (mini !== this) return
+            dismissInteractions()
+            mini = null
+            if (session.promptDelegate === prompts) session.promptDelegate = this@GeckoSiteInformation.prompts
+        }
     }
 
     private fun cancelClipboard() {
@@ -728,6 +779,7 @@ internal class GeckoSiteInformation(
     override fun close() {
         if (closed) return
         closed = true
+        mini?.close()
         unselect()
         playbackSubscription?.close()
         preferenceObserver?.close()
@@ -741,9 +793,16 @@ internal class GeckoSiteInformation(
         if (privateMode && --openPrivateSessions == 0) privatePermissions.clear()
     }
 
-    private companion object {
+    private interface SitePermissions : PermissionDelegate {
+        val policy: GeckoSiteInformation
+    }
+
+    companion object {
+        fun forSession(session: GeckoSession): GeckoSiteInformation? =
+            (session.permissionDelegate as? SitePermissions)?.policy
+
         // The Strict host runs in its own PID, and Gecko expires Private permissions with the session.
-        val privatePermissions = mutableMapOf<Pair<BrowserOrigin, SitePermission>, PermissionState>()
-        var openPrivateSessions = 0
+        private val privatePermissions = mutableMapOf<Pair<BrowserOrigin, SitePermission>, PermissionState>()
+        private var openPrivateSessions = 0
     }
 }

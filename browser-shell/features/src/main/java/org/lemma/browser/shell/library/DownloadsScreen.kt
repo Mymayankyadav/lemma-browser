@@ -10,8 +10,8 @@ import org.lemma.browser.shell.features.DownloadCategory
 import org.lemma.browser.shell.features.DownloadController
 import org.lemma.browser.shell.features.DownloadFileAction
 import org.lemma.browser.shell.features.DownloadRecord
-import org.lemma.browser.shell.features.DownloadRisk
 import org.lemma.browser.shell.features.DownloadState
+import org.lemma.browser.shell.features.openWarning
 import java.io.InputStream
 import java.text.NumberFormat
 import org.mozilla.geckoview.GeckoSession
@@ -133,18 +133,12 @@ internal class DownloadsScreen(
     ) { downloads.retry(activity, record.id, regeneratePdf, downloadContext, navigationRules) }
 
     private fun open(record: DownloadRecord, action: DownloadFileAction) {
-        val risk = record.risk
-        if (risk == null) {
+        val warning = record.openWarning(ui)
+        if (warning == null) {
             perform(record, action)
             return
         }
-        val type = ui.getString(when (risk) {
-            DownloadRisk.APK -> R.string.library_risk_apk
-            DownloadRisk.SCRIPT -> R.string.library_risk_script
-        })
-        val host = record.sourceHost.ifBlank { ui.getString(R.string.library_unknown_source) }
-        confirm(R.string.library_risky_file, record.name + "\n" +
-            ui.getString(R.string.library_item_details, type, host), R.string.library_open_anyway) {
+        confirm(R.string.library_risky_file, warning, R.string.library_open_anyway) {
             perform(record, action, riskAccepted = true)
         }
     }

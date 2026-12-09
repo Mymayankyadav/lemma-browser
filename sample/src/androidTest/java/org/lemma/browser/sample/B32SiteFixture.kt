@@ -245,8 +245,11 @@ internal class B32SiteFixture : AutoCloseable {
             <title>B32 $kind fixture</title>
             <input id="note" aria-label="Unsaved fixture note">
             <button type="button" id="request">Request fixture $kind</button>
+            <p id="outcome" role="status"></p>
             <script>
+            let attempts = 0;
             document.getElementById('request').addEventListener('click', async () => {
+              const attempt = ++attempts;
               try {
                 const stream=await navigator.mediaDevices.getUserMedia({${if (kind == "camera") "video" else "audio"}:true});
                 window.fixtureStream=stream;
@@ -256,7 +259,10 @@ internal class B32SiteFixture : AutoCloseable {
                     ? 'B32 $kind stopped with note intact' : 'B32 $kind capture remains';
                 };
                 document.title=stream.getTracks().some(track => track.readyState==='live') ? 'B32 $kind granted' : 'B32 $kind inactive';
-              } catch(error) { document.title='B32 $kind '+error.name; }
+              } catch(error) {
+                document.title='B32 $kind '+error.name;
+                document.getElementById('outcome').textContent='B32 $kind request '+attempt+' '+error.name;
+              }
             });
             </script></html>
         """.trimIndent()

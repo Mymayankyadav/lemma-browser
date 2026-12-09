@@ -337,6 +337,14 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B39MiniBrowserFixture.fullTabDelegates(getActivity(), getInstrumentation(), this::clickTabControl);
     }
 
+    public void testB39MiniDownloadUsesPickerAndSharedLibrary() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9-links.html");
+            awaitManualTitle(activity, "Fixture downloads and app links");
+            B39MiniDownloadFixture.verify(activity, getInstrumentation());
+        });
+    }
+
     public void testB39InlineAudioLeavesWithoutPictureInPicture() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B39MiniMediaFixture.inlineAudioLeavesWithoutPictureInPicture(

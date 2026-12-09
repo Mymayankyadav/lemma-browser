@@ -562,6 +562,17 @@ object B33DownloadFixture {
         B30MenuFixture.clickPageMenuItem(instrumentation, activity.getString(R.string.library_downloads))
     }
 
+    fun verifyLibraryRow(activity: MainActivity, instrumentation: Instrumentation, name: String) {
+        openDownloads(activity, instrumentation)
+        await("Downloaded file in Library: $name") {
+            val window = instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString()
+            if (window?.contains("permissioncontroller") == true) {
+                allowNotificationsIfRequested(activity, instrumentation)
+            }
+            findControl(instrumentation, name, click = false, ownerPackage = activity.packageName)
+        }
+    }
+
     fun control(activity: MainActivity, instrumentation: Instrumentation, label: String, click: Boolean = false,
         ownerPackage: String = activity.packageName,
     ) {

@@ -10,7 +10,9 @@ import org.lemma.browser.shell.TabIconConnection
 import org.lemma.browser.shell.TabInlineVideo
 import org.lemma.browser.shell.TabMediaDelegate
 import org.lemma.browser.shell.features.AppLinks
+import org.lemma.browser.shell.features.BrowserDownloadRetry
 import org.lemma.browser.shell.features.BrowserDownloads
+import org.lemma.browser.shell.features.DownloadRecord
 import org.lemma.browser.shell.features.BrowserMedia
 import org.lemma.browser.shell.features.BrowserPermissions
 import org.lemma.browser.shell.features.BrowserPrompts
@@ -19,6 +21,7 @@ import org.lemma.browser.shell.features.OwnerInteraction
 import org.lemma.browser.shell.features.browserOrigin
 import org.lemma.browser.shell.features.geckoWebAddress
 import org.lemma.browser.shell.menuDelegate
+import org.lemma.browser.shell.siteinfo.GeckoSiteInformation
 import org.lemma.browser.shell.startIconReader
 import org.lemma.browser.shell.tabs.GeckoTabSessionView
 import org.lemma.browser.shell.tabs.MiniPersonalTab
@@ -30,14 +33,14 @@ import org.mozilla.geckoview.WebResponse
 
 /** Keeps mini presentation metadata and installs interactive delegates only on its mini surface. */
 internal class MiniTabBinding(
-    activity: Activity,
+    private val activity: Activity,
     tab: MiniPersonalTab<GeckoSession>,
     initial: MiniTabPresentation,
     initialPlayback: MiniTabPlayback,
     private val faviconCache: TabFaviconCache,
     private val hasMiniSurface: () -> Boolean,
     private val canInteract: () -> Boolean,
-    onDownloaded: (MiniDownloads.SavedDownload) -> Unit,
+    onDownloaded: (DownloadRecord) -> Unit,
     private val onChanged: () -> Unit,
 ) : AutoCloseable {
     val session = tab.session
@@ -63,7 +66,8 @@ internal class MiniTabBinding(
     private val owner = OwnerInteraction(secureDialogs = false) {
         canInteract() && activity.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed
     }
-    val downloads = MiniDownloads(activity, owner, onDownloaded)
+    val downloads = MiniDownloads(activity, owner, canInteract, onDownloaded,
+        (tab.fullView as? GeckoTabSessionView)?.view?.getTag(R.id.mini_full_tab_downloads) as? BrowserDownloads)
     private val links = AppLinks(activity, owner)
     private val prompts = BrowserPrompts(activity, owner)
     private val permissions = BrowserPermissions(activity, owner)
@@ -80,6 +84,8 @@ internal class MiniTabBinding(
         private val originalProgress = session.progressDelegate
         private val originalPrompt = session.promptDelegate
         private val originalPermission = session.permissionDelegate
+        var siteSurface: GeckoSiteInformation.MiniSurface? = null
+            private set
 
         private val content = object : GeckoSession.ContentDelegate by
             (originalContent ?: object : GeckoSession.ContentDelegate {}) {
@@ -96,7 +102,7 @@ internal class MiniTabBinding(
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 when {
-                    hasMiniSurface() -> downloads.offer(response)
+                    hasMiniSurface() -> if (!BrowserDownloadRetry.receiveBlobReplay(session, response)) downloads.offer(response)
                     originalContent != null -> originalContent.onExternalResponse(session, response)
                     else -> BrowserDownloads.discard(response.body)
                 }
@@ -181,11 +187,17 @@ internal class MiniTabBinding(
             session.contentDelegate = content
             session.navigationDelegate = navigation
             session.progressDelegate = progress
-            session.promptDelegate = prompts
-            session.permissionDelegate = permissions
+            val policy = GeckoSiteInformation.forSession(session)
+            if (policy == null) {
+                session.promptDelegate = prompts
+                session.permissionDelegate = permissions
+            } else {
+                siteSurface = policy.attachMini(activity, canInteract, permissions, prompts)
+            }
         }
 
         fun restore() {
+            siteSurface?.close()
             if (session.contentDelegate === content) session.contentDelegate = originalContent
             if (session.navigationDelegate === navigation) session.navigationDelegate = originalNavigation
             if (session.progressDelegate === progress) session.progressDelegate = originalProgress
@@ -347,7 +359,10 @@ internal class MiniTabBinding(
         else if (playing) media?.play() else media?.pause()
     }
 
-    fun cancelInteraction() = owner.cancel()
+    fun cancelInteraction() {
+        owner.cancel()
+        surface?.siteSurface?.cancelInteraction()
+    }
 
     override fun close() {
         closed = true

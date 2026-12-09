@@ -9,26 +9,23 @@ import android.app.Fragment
 import android.content.ActivityNotFoundException
 import android.content.ContentResolver
 import android.content.Context
-import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.Build
-import android.os.Environment
 import android.provider.DocumentsContract
-import android.provider.MediaStore
 import android.view.View
 import android.view.ViewTreeObserver
-import android.webkit.URLUtil
 import android.widget.Toast
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.features.BrowserDownloads
 import org.lemma.browser.shell.features.OwnerInteraction
-import org.lemma.browser.shell.features.safeFileName
+import org.lemma.browser.shell.features.DownloadController
+import org.lemma.browser.shell.features.DownloadRecord
+import org.lemma.browser.shell.features.downloadResponse
+import org.lemma.browser.shell.features.normalMimeType
 import org.mozilla.geckoview.WebResponse
-import java.io.IOException
-import java.io.InputStream
 import java.util.concurrent.Executors
 
 /** Personal download destinations and the platform picker for the owner-visible browser. */
@@ -36,10 +33,11 @@ internal class BrowserDownloadSettings(
     private val activity: Activity,
     private val preferences: BrowserPreferences,
     private val readerAvailable: () -> Boolean = { false },
+    downloadOwner: OwnerInteraction? = null,
     private val settingsWindow: () -> View? = { activity.window.decorView },
 ) : AutoCloseable {
     private var closed = false
-    private val download = OwnerInteraction(secureDialogs = false) { canPresent() && activity.hasWindowFocus() }
+    private val download = downloadOwner ?: OwnerInteraction(secureDialogs = false) { canPresent() && activity.hasWindowFocus() }
     private val folder = OwnerInteraction(secureDialogs = false) { canPresent() && settingsWindow()?.hasWindowFocus() == true }
     private val app = activity.applicationContext
     private val resolver = app.contentResolver
@@ -56,11 +54,12 @@ internal class BrowserDownloadSettings(
         get() = effectivePdfViewer(preferences[BrowserPreferences.OpenPdfsIn], readerAvailable()) == PdfViewer.ANDROID_VIEWER
 
     /** Takes responsibility for configured destinations and owner-confirmed Android PDF viewing. */
-    fun offer(response: WebResponse, stillSelected: () -> Boolean): Boolean {
+    fun offer(response: WebResponse, stillSelected: () -> Boolean): Boolean = offer(response, null, stillSelected)
+
+    fun offer(response: WebResponse, onSaved: ((DownloadRecord) -> Unit)?, stillSelected: () -> Boolean): Boolean {
         val location = preferences[BrowserPreferences.DownloadLocation]
         val ask = preferences[BrowserPreferences.AskWhereToSave]
-        val mime = response.headers["Content-Type"]?.substringBefore(';')?.trim()
-            ?.takeIf { it.contains('/') } ?: "application/octet-stream"
+        val mime = normalMimeType(response.headers["Content-Type"])
         val pdf = mime.equals("application/pdf", ignoreCase = true) && opensPdfInAndroid
         if (!pdf && !ask && location == defaultLocation) return false
         val body = response.body ?: return true
@@ -69,14 +68,24 @@ internal class BrowserDownloadSettings(
             return true
         }
         val request = download.begin { BrowserDownloads.discard(body) } ?: return true
-        val name = safeFileName(URLUtil.guessFileName(response.uri, response.headers["Content-Disposition"], mime))
+        val file = response.downloadResponse(body)
+        val name = file.name
         val tree = location.treeUri()
-        val afterSave: ((Uri) -> Unit)? = if (pdf) { uri ->
-            // A small PDF can finish saving before Android restores focus after the confirmation.
-            if (canPresent() && stillSelected()) afterFocus(activity.window.decorView) { visible ->
-                if (visible && canPresent() && stillSelected()) openPdf(uri)
+        val controller = DownloadController.forContext(app)
+        fun save(target: Uri?) {
+            controller.enqueue(response.uri, file.copy(documentUri = target), repeatable = false,
+                sourceSession = { null }, navigationRules = null) { result ->
+                result.onFailure { controller.finishNotice(result) }
+                result.onSuccess { record ->
+                    if (onSaved == null) notify(R.string.b32_download_saved) else onSaved(record)
+                    if (pdf && record.risk == null && canPresent() && stillSelected()) {
+                        afterFocus(activity.window.decorView) { visible ->
+                            if (visible && canPresent() && stillSelected()) controller.fileUri(record)?.let(::openPdf)
+                        }
+                    }
+                }
             }
-        } else null
+        }
         val description = if (pdf) activity.getString(R.string.b32_pdf_open_description, name)
             else if (ask) activity.getString(R.string.b32_download_choose_destination, name)
             else activity.getString(R.string.b32_download_save_to_folder, name, locationLabel(location))
@@ -87,14 +96,22 @@ internal class BrowserDownloadSettings(
             .setPositiveButton(if (pdf) R.string.b32_pdf_save_open else R.string.browser_save) { _, _ ->
                 when {
                     !stillSelected() -> request.cancel()
-                    ask -> selectDestination(request, body, mime, name, tree, stillSelected, afterSave)
+                    ask -> selectDestination(request, mime, name, tree, stillSelected, ::save)
                     tree != null -> request.finish {
-                        save(body, afterSave) { DocumentsContract.createDocument(resolver, tree.documentUri(), mime, name) }
+                        disk.execute {
+                            val target = runCatching {
+                                DocumentsContract.createDocument(resolver, tree.documentUri(), mime, name)
+                            }.getOrNull()
+                            if (target == null) {
+                                BrowserDownloads.discard(body)
+                                notify(R.string.browser_download_failed)
+                            } else save(target)
+                        }
                     }
                     pdf && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> request.finish {
-                        savePdfToDownloads(body, name, checkNotNull(afterSave))
+                        save(null)
                     }
-                    pdf -> selectDestination(request, body, mime, name, null, stillSelected, afterSave)
+                    pdf -> selectDestination(request, mime, name, null, stillSelected, ::save)
                     else -> {
                         request.cancel()
                         notify(R.string.b32_download_folder_unavailable)
@@ -114,15 +131,15 @@ internal class BrowserDownloadSettings(
 
     private fun selectDestination(
         request: OwnerInteraction.Request,
-        body: InputStream,
         mime: String,
         name: String,
         tree: Uri?,
         stillSelected: () -> Boolean,
-        afterSave: ((Uri) -> Unit)?,
+        save: (Uri) -> Unit,
     ) {
         request.hide()
-        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).apply {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .addFlags(URI_GRANTS or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_ACTIVITY_NO_USER_ACTION).apply {
             type = mime
             putExtra(Intent.EXTRA_TITLE, name)
             tree?.let { putExtra(DocumentsContract.EXTRA_INITIAL_URI, it.documentUri()) }
@@ -130,7 +147,13 @@ internal class BrowserDownloadSettings(
         val launched = pick(activity.window.decorView, intent) { result, ownerVisible ->
             val target = result?.data?.takeIf { DocumentsContract.isDocumentUri(app, it) }
             if (target != null && ownerVisible && request.pending && stillSelected()) {
-                request.finish { save(body, afterSave) { target } }
+                request.finish {
+                    val flags = result.flags and URI_GRANTS
+                    if (flags != 0 && result.flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0) {
+                        runCatching { resolver.takePersistableUriPermission(target, flags) }
+                    }
+                    save(target)
+                }
             } else {
                 request.cancel()
                 if (target != null) disk.execute { removeIncomplete(target) }
@@ -202,49 +225,6 @@ internal class BrowserDownloadSettings(
     }
 
     private fun Uri.documentUri(): Uri = DocumentsContract.buildDocumentUriUsingTree(this, DocumentsContract.getTreeDocumentId(this))
-
-    private fun save(body: InputStream, afterSave: ((Uri) -> Unit)? = null, destination: () -> Uri?) {
-        disk.execute {
-            var target: Uri? = null
-            val saved = runCatching {
-                body.use { input ->
-                    val uri = destination() ?: throw IOException("Could not create download")
-                    target = uri
-                    val output = resolver.openOutputStream(uri, "wt") ?: throw IOException("Could not open download")
-                    output.use { input.copyTo(it) }
-                }
-            }.isSuccess
-            if (!saved) target?.let(::removeIncomplete)
-            notify(if (saved) R.string.b32_download_saved else R.string.browser_download_failed)
-            if (saved) target?.let { uri -> ui.post { afterSave?.invoke(uri) } }
-        }
-    }
-
-    @android.annotation.TargetApi(Build.VERSION_CODES.Q)
-    private fun savePdfToDownloads(body: InputStream, name: String, afterSave: (Uri) -> Unit) {
-        disk.execute {
-            var target: Uri? = null
-            val saved = runCatching {
-                body.use { input ->
-                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME, name)
-                        put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
-                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                        put(MediaStore.Downloads.IS_PENDING, 1)
-                    }) ?: throw IOException("Could not create PDF download")
-                    target = uri
-                    val output = resolver.openOutputStream(uri) ?: throw IOException("Could not open PDF download")
-                    output.use { input.copyTo(it) }
-                    if (resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null) != 1) {
-                        throw IOException("Could not publish PDF download")
-                    }
-                }
-            }.isSuccess
-            if (!saved) target?.let { runCatching { resolver.delete(it, null, null) } }
-            notify(if (saved) R.string.b32_download_saved else R.string.browser_download_failed)
-            if (saved) target?.let { uri -> ui.post { afterSave(uri) } }
-        }
-    }
 
     private fun openPdf(uri: Uri) {
         try {

@@ -31,6 +31,7 @@ import org.lemma.browser.shell.TabBadge
 import org.lemma.browser.shell.TabBadgeProvider
 import org.lemma.browser.shell.TabFaviconCache
 import org.lemma.browser.shell.features.BrowserFullscreen
+import org.lemma.browser.shell.features.DownloadRecord
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.omnibox.AddressBarPosition
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
@@ -96,7 +97,7 @@ class MiniBrowserView(
     private var openingAddress = false
     private var find: MiniFindPanel? = null
     private var companionView: View? = null
-    private var download: Pair<MiniDownloads, MiniDownloads.SavedDownload>? = null
+    private var download: Pair<MiniDownloads, DownloadRecord>? = null
 
     private val card = FrameLayout(activity).apply {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -600,7 +601,11 @@ class MiniBrowserView(
                 MiniTabBinding(
                     activity, tab, host.presentationFor(tab), host.playbackFor(tab), favicons,
                     hasMiniSurface = { geckoView.session === tab.session },
-                    canInteract = { isInteractivePage() && geckoView.session === tab.session },
+                    canInteract = {
+                        isInteractivePage() && controller.snapshot.foreground && !controller.snapshot.obscured &&
+                            !openingAddress && addressOverlay == null && windowVisibility == VISIBLE &&
+                            geckoView.isShown && geckoView.session === tab.session
+                    },
                     onDownloaded = { saved ->
                         bindings[tab.id]?.downloads?.let { downloads -> showDownloaded(downloads, saved) }
                     },
@@ -950,7 +955,7 @@ class MiniBrowserView(
         session.reload()
     }
 
-    private fun showDownloaded(downloads: MiniDownloads, saved: MiniDownloads.SavedDownload) {
+    private fun showDownloaded(downloads: MiniDownloads, saved: DownloadRecord) {
         if (closed) return
         download = downloads to saved
         snackbar.visibility = visibleWhen(isInteractivePage())

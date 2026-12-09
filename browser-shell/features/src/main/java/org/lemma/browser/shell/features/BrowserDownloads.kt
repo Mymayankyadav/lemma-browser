@@ -5,6 +5,7 @@ import android.Manifest.permission.WRITE_EXTERNAL_STORAGE
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -28,16 +29,17 @@ internal class BrowserDownloads(
         if (!privateMode) DownloadRequestObserver.install(activity)
     }
 
-    fun offer(response: WebResponse) {
+    fun withOwner(activity: Activity, owner: OwnerInteraction) =
+        BrowserDownloads(activity, owner, privateMode, sourceSession, navigationRules)
+
+    fun offer(response: WebResponse, onSaved: ((DownloadRecord) -> Unit)? = null) {
         val body = response.body ?: return
         val repeatable = !privateMode && DownloadRequestObserver.confirmsGet(response)
-        val mimeType = normalMimeType(response.headers["Content-Type"])
-        val filename = guessDownloadName(response.uri, response.headers["Content-Disposition"], mimeType)
-        val size = responseSize(response.headers["Content-Length"], response.headers["Content-Encoding"])
+        val download = response.downloadResponse(body)
         val request = owner.begin { discard(body) } ?: return
         request.show(AlertDialog.Builder(activity)
             .setTitle(R.string.browser_download)
-            .setMessage(activity.getString(R.string.browser_download_description, filename))
+            .setMessage(activity.getString(R.string.browser_download_description, download.name))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.browser_save) { _, _ ->
                 request.hide()
@@ -45,12 +47,12 @@ internal class BrowserDownloads(
                 BrowserSystemActivity.permit(activity, permissions) { allowed ->
                     if (!allowed) request.cancel()
                     else request.finish {
-                        val download = DownloadResponse(body, filename, mimeType, size,
-                            statusCode = response.statusCode, headers = response.headers,
-                            address = downloadAddress(response.uri))
                         if (privateMode) savePrivate(activity.applicationContext, download)
                         else DownloadController.forContext(activity).let { controller ->
-                            controller.enqueue(response.uri, download, repeatable, sourceSession, navigationRules)
+                            controller.enqueue(response.uri, download, repeatable, sourceSession, navigationRules) { result ->
+                                val record = result.getOrNull()
+                                if (record != null && onSaved != null) onSaved(record) else controller.finishNotice(result)
+                            }
                             // Saving proceeds even if the independent notification request is denied.
                             controller.requestNotifications(activity)
                         }
@@ -95,7 +97,15 @@ internal data class DownloadResponse(
     val headers: Map<String, String> = emptyMap(),
     val address: String? = null,
     val beforePublish: BeforeDownloadPublish? = null,
+    val documentUri: Uri? = null,
 )
+
+internal fun WebResponse.downloadResponse(stream: InputStream): DownloadResponse {
+    val mime = normalMimeType(headers["Content-Type"])
+    return DownloadResponse(stream, guessDownloadName(uri, headers["Content-Disposition"], mime), mime,
+        responseSize(headers["Content-Length"], headers["Content-Encoding"]),
+        statusCode = statusCode, headers = headers, address = downloadAddress(uri))
+}
 
 internal fun retryDownloadResponse(response: WebResponse, prior: DownloadRecord, body: InputStream): DownloadResponse {
     if (response.statusCode !in 200..299 && !(response.uri.startsWith("blob:") && response.statusCode == 0)) {

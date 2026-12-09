@@ -3061,6 +3061,7 @@ class ManualTabView private constructor(
             val session = checkNotNull(view.session)
             AndroidPasswordFilling.configure(view, personal = !privateMode)
             view.setTag(R.id.mini_full_tab_media, media)
+            view.setTag(R.id.mini_full_tab_downloads, features.downloads)
             bindFavicon()
             // Gecko injects the Reader script into existing pages and queues its port until the delegate binds.
             bindPageTools()
@@ -3088,7 +3089,9 @@ class ManualTabView private constructor(
                     showFailure(BrowserFailure(BrowserError.fromGecko(error, offline()), target, error.code))
                 },
             )
-            siteInformation = GeckoSiteInformation(activity, session, browserPreferences, ::ownsVisiblePage).also {
+            siteInformation = GeckoSiteInformation(activity, session, browserPreferences, features::unselect) {
+                view.session === session && ownsVisiblePage()
+            }.also {
                 it.refreshPolicy(firstAddress)
             }
             browserSettings = GeckoBrowserSettings(session, browserPreferences,
@@ -3245,6 +3248,7 @@ class ManualTabView private constructor(
             menuInstalling = false
             finishLoad()
             browser?.view?.setTag(R.id.mini_full_tab_media, null)
+            browser?.view?.setTag(R.id.mini_full_tab_downloads, null)
             media.closeInlineVideo()
             documentGeneration++
             if (attached === this) downloadSettings?.cancelDownload()

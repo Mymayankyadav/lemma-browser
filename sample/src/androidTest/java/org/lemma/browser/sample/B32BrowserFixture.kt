@@ -112,6 +112,29 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             dismissDialog()
             click("Request fixture $route")
             awaitTitle("B32 $route NotAllowedError")
+            requireNode("B32 $route request 1 NotAllowedError")
+            val loadedBeforeTransfer = fixture.captureLoads
+            val session = onMain {
+                checkNotNull(activity.window.decorView.descendants().filterIsInstance<GeckoView>().single().session)
+            }
+            val blocked = preferences[exceptions]
+            try {
+                B39TransferredTab(activity, instrumentation, session).use {
+                    click("Request fixture $route")
+                    requireNode("B32 $route request 2 NotAllowedError")
+                    onMain { preferences.set(exceptions, previous) }
+                    click("Request fixture $route")
+                    requireNode("Site permission")
+                    // Returning the session must dismiss the pending Ask and reject this request.
+                }
+                requireNode("B32 $route request 3 NotAllowedError")
+            } finally {
+                onMain { preferences.set(exceptions, blocked) }
+            }
+            click("Request fixture $route")
+            requireNode("B32 $route request 4 NotAllowedError")
+            assertEquals("Capture checks must use the same live document across the transfer",
+                loadedBeforeTransfer, fixture.captureLoads)
         } finally {
             onMain { preferences.set(exceptions, previous) }
             try {
