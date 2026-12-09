@@ -16,8 +16,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import mozilla.components.concept.engine.manifest.WebAppManifest
 import org.json.JSONObject
-import org.lemma.browser.shell.MenuIds
-import org.lemma.browser.shell.MenuRegistry
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.features.BrowserDownloads
 import org.mozilla.geckoview.GeckoRuntime
@@ -35,6 +33,7 @@ internal class PageTools(
     private val shareLink: (String) -> Unit,
     private val copyLink: (String) -> Unit,
     private val notice: (Int) -> Unit,
+    private val sendToReader: () -> SendToReader?,
 ) : AutoCloseable {
     private val settings = PageToolSettings(activity, privateMode)
     private val main = Handler(Looper.getMainLooper())
@@ -53,7 +52,6 @@ internal class PageTools(
     private var closed = false
     private var reader: ReaderWindow? = null
     private var dialog: Dialog? = null
-    var sendToReader: SendToReader? = null
 
     private val translateButton = activity.toolButton(R.string.page_translate) { onTranslate() }
     private val translateMessage = TextView(activity).apply {
@@ -88,23 +86,24 @@ internal class PageTools(
 
     init { settings.shareablePreferences.registerOnSharedPreferenceChangeListener(preferences) }
 
-    fun register(registry: MenuRegistry) {
-        registry.register(MenuIds.PageTranslate, { available()?.translation?.offer?.showRow == true }) {
+    /** The active shell supplies B30's ordered registry. Availability is checked when it opens. */
+    fun register(register: (id: String, visible: () -> Boolean, run: () -> Unit) -> Unit) {
+        register("page.translate", { available()?.translation?.offer?.showRow == true }) {
             explicitOffer = selected
             refresh()
         }
-        registry.register(MenuIds.ReaderView, { available()?.source?.available == true }) {
+        register("page.reader-view", { available()?.source?.available == true }) {
             available()?.let { openReader(it, listen = false) }
         }
-        registry.register(MenuIds.PageListen, { available()?.source?.available == true }) {
+        register("page.listen", { available()?.source?.available == true }) {
             available()?.let { openReader(it, listen = true) }
         }
-        registry.register(MenuIds.Zoom, { available() != null }) { available()?.let(::showZoom) }
-        registry.register(MenuIds.Print, { available()?.loaded == true }) { available()?.let(::showPrint) }
-        registry.register(MenuIds.AddToHomeScreen, { available()?.let { !privateMode && shortcuts.supported } == true }) {
+        register("page.zoom", { available() != null }) { available()?.let(::showZoom) }
+        register("page.print", { available()?.loaded == true }) { available()?.let(::showPrint) }
+        register("page.add-to-home-screen", { available()?.let { !privateMode && shortcuts.supported } == true }) {
             available()?.let(::showHomeScreen)
         }
-        registry.register(MenuIds.SharePage, { available() != null }) { available()?.let(::showShare) }
+        register("page.share", { available() != null }) { available()?.let(::showShare) }
     }
 
     fun select(document: Document?) {
@@ -125,7 +124,7 @@ internal class PageTools(
     }
 
     fun createDocument(view: GeckoView, session: GeckoSession, runtime: GeckoRuntime): Document {
-        if (!privateMode && supported == null) {
+        if (supported == null) {
             supported = false
             RuntimeTranslation.isTranslationsEngineSupported().accept({
                 if (!closed) {
@@ -203,8 +202,8 @@ internal class PageTools(
         val url = page.url ?: return
         reader?.close()
         readerIcon.isSelected = true
-        val guardedSend = if (privateMode || sendToReader == null) null else { article: ReaderArticle ->
-            if (isCurrent(page)) sendToReader?.invoke(article)
+        val guardedSend = if (privateMode || sendToReader() == null) null else { article: ReaderArticle ->
+            if (isCurrent(page)) sendToReader()?.invoke(article)
             Unit
         }
         val next = ReaderWindow(activity, privateMode, page.runtime, request, url, page.title, style,
@@ -220,14 +219,7 @@ internal class PageTools(
         // Several owner windows can share the same Gecko runtime. Background windows never select its zoom.
         if (!fromZoomControls && !activity.hasWindowFocus()) return
         val runtime = page?.runtime ?: return
-        val runtimeSettings = runtime.settings
-        // Keep the Android user's font scale while the runtime is taking per-site font factors.
-        val factor = settings.zoom.at(page.url) / 100f * activity.resources.configuration.fontScale
-        if (runtimeSettings.automaticFontSizeAdjustment) runtimeSettings.setAutomaticFontSizeAdjustment(false)
-        if (runtimeSettings.fontSizeFactor != factor) runtimeSettings.setFontSizeFactor(factor)
-        if (runtimeSettings.forceUserScalableEnabled != settings.forceZoom) {
-            runtimeSettings.setForceUserScalableEnabled(settings.forceZoom)
-        }
+        applyPageZoom(runtime, activity, settings, page.url)
     }
 
     private fun showZoom(page: Document) {
@@ -391,8 +383,10 @@ internal class PageTools(
             private set
         var secure = false
         var manifest: JSONObject? = null
-        val translation = PageTranslation(session, settings, privateMode,
-            url = { url }, supported = { supported == true }, selected = { isCurrent(this) }, changed = ::changed)
+        val translation = PageTranslation(
+            session, GeckoDocumentTranslation(activity, session, runtime, privateMode, ::changed), settings, privateMode,
+            url = { url }, supported = { supported == true }, selected = { isCurrent(this) }, changed = ::changed,
+        )
         val source = ReaderSource(session, runtime, privateMode, { url }, ::changed)
 
         fun startNavigation(address: String) {

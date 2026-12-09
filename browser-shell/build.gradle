@@ -9,6 +9,7 @@ android {
     compileSdk 36
     defaultConfig {
         minSdk 26
+        consumerProguardFiles 'pagetools/consumer-rules.pro'
         javaCompileOptions {
             annotationProcessorOptions {
                 arguments += ['room.schemaLocation': file('history/schemas').absolutePath]
@@ -16,6 +17,8 @@ android {
         }
     }
     sourceSets {
+        debug.manifest.srcFile 'pagetools/src/main/AndroidManifest.xml'
+        release.manifest.srcFile 'pagetools/src/main/AndroidManifest.xml'
         main {
             ['history', 'features', 'autofill', 'ask', 'pagetools'].each { feature ->
                 java.srcDir "${feature}/src/main/java"
@@ -23,7 +26,7 @@ android {
             }
             java.srcDir rootProject.file('memory-signals/src/main/java')
             res.srcDir rootProject.file('memory-signals/src/main/res')
-            assets.srcDir layout.buildDirectory.dir('generated/readerAssets')
+            assets.srcDir 'pagetools/src/main/assets'
         }
     }
     compileOptions {
@@ -64,18 +67,47 @@ dependencies {
     testImplementation 'junit:junit:4.13.2'
 }
 
-// Keep the pinned component's readerability, source serialization and Readability scripts.
-// The isolated document uses a one-use cache and exports only cleaned article text.
-def prepareReaderAssets = tasks.register('prepareReaderAssets', Sync) {
-    into layout.buildDirectory.dir('generated/readerAssets/extensions/lemma-reader')
-    from({ zipTree(configurations.readerComponentAssets.singleFile) }) {
-        include 'assets/extensions/readerview/readability/**',
-            'assets/extensions/readerview/readerview-content.js'
-        eachFile { entry ->
-            entry.relativePath = new RelativePath(true, entry.relativePath.segments.drop(3) as String[])
+abstract class PrepareReaderAssets extends DefaultTask {
+    @Classpath
+    abstract ConfigurableFileCollection getReaderArchive()
+
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getReaderAssets()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDirectory()
+
+    @Inject
+    abstract ArchiveOperations getArchives()
+
+    @Inject
+    abstract FileSystemOperations getFiles()
+
+    @TaskAction
+    void bundle() {
+        // Keep the pinned component's readerability, source serialization and Readability scripts.
+        def component = archives.zipTree(readerArchive.singleFile)
+        files.sync {
+            into outputDirectory.dir('extensions/lemma-reader')
+            from(component) {
+                include 'assets/extensions/readerview/readability/**',
+                    'assets/extensions/readerview/readerview-content.js'
+                eachFile { entry ->
+                    entry.relativePath = new RelativePath(true, entry.relativePath.segments.drop(3) as String[])
+                }
+                includeEmptyDirs = false
+            }
+            from readerAssets
         }
-        includeEmptyDirs = false
     }
-    from 'pagetools/reader'
 }
-tasks.named('preBuild').configure { dependsOn prepareReaderAssets }
+
+def prepareReaderAssets = tasks.register('prepareReaderAssets', PrepareReaderAssets) {
+    readerArchive.from(configurations.readerComponentAssets)
+    readerAssets.set(layout.projectDirectory.dir('pagetools/reader'))
+    outputDirectory.set(layout.buildDirectory.dir('generated/readerAssets'))
+}
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    variant.sources.assets.addGeneratedSourceDirectory(prepareReaderAssets) { it.outputDirectory }
+}

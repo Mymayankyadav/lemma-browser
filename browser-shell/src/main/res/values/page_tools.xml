@@ -2,6 +2,7 @@
 <resources>
     <item name="page_translation_bar" type="id" />
     <item name="page_reader_button" type="id" />
+    <item name="page_reader_host" type="id" />
     <string name="page_translate">Translate</string>
     <string name="page_translate_pair">Translate from %1$s to %2$s</string>
     <string name="page_translate_options">Translation options</string>

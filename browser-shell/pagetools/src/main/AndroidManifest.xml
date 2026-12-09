@@ -1,0 +1,14 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+    <application>
+        <activity
+            android:name="org.lemma.browser.shell.pagetools.PageShortcutActivity"
+            android:exported="false" />
+    </application>
+</manifest>

@@ -50,10 +50,8 @@ internal fun translationOffer(
     neverLanguages: Set<String>,
     neverSites: Set<String>,
     allowedPairs: Set<String>,
-    privateMode: Boolean = false,
 ): TranslationOffer = when {
-    // Gecko 145 writes the most recent target language to its profile even in Private.
-    privateMode || !supported || pair == null || site == null -> TranslationOffer.HIDDEN
+    !supported || pair == null || site == null -> TranslationOffer.HIDDEN
     site in neverSites || pair.from in neverLanguages -> TranslationOffer.MANUAL
     pair.from in always && pair.key in allowedPairs -> TranslationOffer.AUTOMATIC
     offer -> TranslationOffer.OFFER

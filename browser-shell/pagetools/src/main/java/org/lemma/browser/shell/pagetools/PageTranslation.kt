@@ -6,11 +6,11 @@ import android.os.Looper
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.TranslationsController.RuntimeTranslation
 import org.mozilla.geckoview.TranslationsController.SessionTranslation
-import org.mozilla.geckoview.TranslationsController.SessionTranslation.TranslationOptions
 import org.mozilla.geckoview.TranslationsController.SessionTranslation.TranslationState
 
 internal class PageTranslation(
     private val session: GeckoSession,
+    private val engine: GeckoDocumentTranslation,
     private val settings: PageToolSettings,
     private val privateMode: Boolean,
     private val url: () -> String?,
@@ -44,15 +44,15 @@ internal class PageTranslation(
         start = ::translate,
     )
 
-    init { if (!privateMode) session.translationsSessionDelegate = this }
+    init { session.translationsSessionDelegate = this }
 
     val offer: TranslationOffer
         get() = translationOffer(
-            supported(), pair, siteKey(url()), settings.offerTranslation,
+            supported() && engine.ready, pair, siteKey(url()), settings.offerTranslation,
             settings.autoLanguages(pair),
             settings.values(PageToolPreferences.NEVER_TRANSLATE_LANGUAGES),
             settings.values(PageToolPreferences.NEVER_TRANSLATE_SITES),
-            settings.values(PageToolPreferences.ALLOWED_PAIRS), privateMode,
+            settings.values(PageToolPreferences.ALLOWED_PAIRS),
         )
 
     val always get() = pair?.from in settings.values(PageToolPreferences.ALWAYS_TRANSLATE)
@@ -164,7 +164,7 @@ internal class PageTranslation(
     }
 
     private fun translate(pair: LanguagePair, allowDownload: Boolean) {
-        val translator = session.sessionTranslation ?: return
+        val pageUrl = url() ?: return
         val document = generation
         val token = ++attempt
         busy = true
@@ -177,31 +177,40 @@ internal class PageTranslation(
                 changed()
             }
         }, TIMEOUT_MILLIS)
-        fun begin(bytes: Long?) {
+
+        fun finish(result: GeckoDocumentTranslation.Result) {
+            if (closed || document != generation || token != attempt || result == GeckoDocumentTranslation.Result.STARTED) return
+            ownerPair = null
+            ownerDownloadBytes = null
+            busy = false
+            failed = result != GeckoDocumentTranslation.Result.STALE
+            changed()
+        }
+
+        fun begin(bound: GeckoDocumentTranslation.Document, bytes: Long?) {
             if (closed || document != generation || token != attempt || !busy) return
-            if (!selected() || pair != this.pair) {
-                busy = false
-                changed()
+            if (!selected() || pair != this.pair || pageUrl != url() ||
+                (!allowDownload && offer != TranslationOffer.AUTOMATIC)) {
+                finish(GeckoDocumentTranslation.Result.STALE)
                 return
             }
             if (allowDownload) {
                 ownerPair = pair
                 ownerDownloadBytes = bytes
             }
-            translator.translate(pair.from, pair.to, TranslationOptions.Builder().downloadModel(allowDownload).build())
-                .accept({}, {
-                    if (!closed && document == generation && token == attempt) {
-                        ownerPair = null
-                        ownerDownloadBytes = null
-                        busy = false
-                        failed = true
-                        changed()
-                    }
-                })
+            engine.translate(bound, pair, allowDownload, ::finish)
         }
-        if (allowDownload) {
-            RuntimeTranslation.checkPairDownloadSize(pair.from, pair.to).accept({ begin(it) }, { begin(null) })
-        } else begin(null)
+
+        engine.capture(pageUrl) { bound ->
+            if (bound == null) {
+                finish(GeckoDocumentTranslation.Result.STALE)
+                return@capture
+            }
+            if (allowDownload && !privateMode) {
+                RuntimeTranslation.checkPairDownloadSize(pair.from, pair.to)
+                    .accept({ begin(bound, it) }, { begin(bound, null) })
+            } else begin(bound, null)
+        }
     }
 
     private fun recordDownloadedModels() {
@@ -224,6 +233,7 @@ internal class PageTranslation(
         closed = true
         reset()
         if (session.translationsSessionDelegate === this) session.translationsSessionDelegate = previous
+        engine.close()
     }
 
     private companion object { const val TIMEOUT_MILLIS = 120_000L }

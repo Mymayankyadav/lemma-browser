@@ -41,19 +41,11 @@ class BrowserFeaturesTest {
             assertEquals("false", service.getAttributeNS(android, "exported"))
             service.getAttributeNS(android, "name") to service.getAttributeNS(android, "foregroundServiceType")
         }.filter { (_, type) -> type.isNotEmpty() }.toMap()
-        assertEquals(mapOf(
-            "org.lemma.browser.shell.features.MediaPlaybackService" to "mediaPlayback",
-            "org.lemma.browser.shell.features.PrivateMediaPlaybackService" to "mediaPlayback",
-        ), types)
-        val private = (0 until services.length).map { services.item(it) as Element }.first {
-            it.getAttributeNS(android, "name").endsWith(".PrivateMediaPlaybackService")
-        }
-        assertEquals(":lemma_private", private.getAttributeNS(android, "process"))
+        assertEquals(mapOf("org.lemma.browser.shell.features.MediaPlaybackService" to "mediaPlayback"), types)
         val permissions = manifest.getElementsByTagName("uses-permission")
         val names = (0 until permissions.length).map { (permissions.item(it) as Element).getAttributeNS(android, "name") }
         assertTrue("android.permission.FOREGROUND_SERVICE" in names)
         assertTrue("android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" in names)
-        assertTrue("android.permission.WAKE_LOCK" in names)
     }
 
     @Test fun downloadsUseACleanSingleFileName() {

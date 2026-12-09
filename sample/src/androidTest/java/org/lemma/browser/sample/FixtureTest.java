@@ -268,8 +268,8 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 var imported = new AtomicReference<org.lemma.browser.shell.pagetools.ReaderArticle>();
                 getInstrumentation().runOnMainSync(() -> {
                     android.view.ViewGroup content = activity.findViewById(android.R.id.content);
-                    var browser = (org.lemma.browser.shell.ManualTabView) content.getChildAt(0);
-                    browser.setSendToReader(data -> { imported.set(data); return kotlin.Unit.INSTANCE; });
+                    org.lemma.browser.shell.pagetools.PageReaderHost.setSendToReader(content.getChildAt(0),
+                            data -> { imported.set(data); return kotlin.Unit.INSTANCE; });
                 });
                 clickTabControl("Reader view");
                 assertTrue("Reader view should expose the article title on its own screen",
@@ -403,6 +403,21 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         assertEquals(start, install.getDataString());
         assertEquals("org.lemma.browser.shell.OPEN_INSTALLED_WEB_APP", install.getAction());
         assertEquals(scope, install.getStringExtra("org.lemma.browser.shell.PWA_SCOPE"));
+
+        MainActivity activity = getActivity();
+        awaitActivityFocus(activity, "open the pinned shortcut window");
+        var monitor = getInstrumentation().addMonitor(component.getClassName(), null, false);
+        Activity shortcut = null;
+        try {
+            getInstrumentation().runOnMainSync(() -> activity.startActivity(site));
+            shortcut = getInstrumentation().waitForMonitorWithTimeout(monitor, 10_000);
+            assertNotNull("A pinned link should start Lemma’s Gecko shortcut window", shortcut);
+            assertTrue("The shortcut should render its link in the personal browser",
+                    tabControl("Change article route", false, 10_000));
+        } finally {
+            if (shortcut != null) getInstrumentation().runOnMainSync(shortcut::finish);
+            getInstrumentation().removeMonitor(monitor);
+        }
     }
 
     public void testB31HindiFixtureAndOwnerPdfDownload() throws Exception {

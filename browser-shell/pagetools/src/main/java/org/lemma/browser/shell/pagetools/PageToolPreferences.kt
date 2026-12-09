@@ -2,6 +2,7 @@
 package org.lemma.browser.shell.pagetools
 
 import android.content.Context
+import org.mozilla.geckoview.GeckoRuntime
 
 /** SharedPreferences contract for Settings › Browser. Model entries are "language=bytes" or "source:target=bytes". */
 object PageToolPreferences {
@@ -57,4 +58,12 @@ internal class PageToolSettings(context: Context, private val privateMode: Boole
         if (privateMode) sessionSets[key] = values
         else prefs.edit().putStringSet(key, values).apply()
     }
+}
+
+internal fun applyPageZoom(runtime: GeckoRuntime, context: Context, settings: PageToolSettings, url: String?) {
+    val engine = runtime.settings
+    val factor = settings.zoom.at(url) / 100f * context.resources.configuration.fontScale
+    if (engine.automaticFontSizeAdjustment) engine.setAutomaticFontSizeAdjustment(false)
+    if (engine.fontSizeFactor != factor) engine.setFontSizeFactor(factor)
+    if (engine.forceUserScalableEnabled != settings.forceZoom) engine.setForceUserScalableEnabled(settings.forceZoom)
 }

@@ -20,8 +20,8 @@ class B31PageToolsTest {
     private fun policy(
         support: Boolean = true, pair: LanguagePair? = hindi, offer: Boolean = true,
         always: Set<String> = emptySet(), neverLanguages: Set<String> = emptySet(),
-        neverSites: Set<String> = emptySet(), allowed: Set<String> = emptySet(), privateMode: Boolean = false,
-    ) = translationOffer(support, pair, "book.example", offer, always, neverLanguages, neverSites, allowed, privateMode)
+        neverSites: Set<String> = emptySet(), allowed: Set<String> = emptySet(),
+    ) = translationOffer(support, pair, "book.example", offer, always, neverLanguages, neverSites, allowed)
 
     @Test fun translationRequiresEngineSupportAndADistinctPair() {
         assertEquals(TranslationOffer.HIDDEN, policy(support = false))
@@ -40,7 +40,6 @@ class B31PageToolsTest {
         assertEquals(TranslationOffer.AUTOMATIC, policy(always = always, allowed = approved))
         assertEquals(TranslationOffer.MANUAL, policy(always = always, allowed = approved, neverLanguages = always))
         assertEquals(TranslationOffer.MANUAL, policy(always = always, allowed = approved, neverSites = setOf("book.example")))
-        assertEquals(TranslationOffer.HIDDEN, policy(privateMode = true, always = always, allowed = approved))
     }
 
     @Test fun onlyATranslateTapCanDispatchAModelDownload() {
@@ -55,7 +54,7 @@ class B31PageToolsTest {
         )
         val always = setOf("hi")
         dispatch.automatic(policy(always = always), hindi, { selected }, results::add)
-        dispatch.tapped(policy(privateMode = true), hindi)
+        dispatch.tapped(policy(support = false), hindi)
         assertTrue(sizeChecks.isEmpty())
         assertTrue(requests.isEmpty())
 

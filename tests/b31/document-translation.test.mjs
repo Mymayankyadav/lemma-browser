@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import test from 'node:test';
+
+const assets = 'browser-shell/pagetools/src/main/assets/extensions/lemma-page-translations';
+const sessionId = 'a'.repeat(32);
+const url = 'https://books.example.test/hindi';
+const recentTargets = 'browser.translations.mostRecentTargetLanguages';
+const privateProfile = 'lemma-b6-foreground-private';
+
+function gecko({
+  privateMode = false, profile = 'lemma-personal', locked = false, size = async () => 0,
+  beforeTranslate = async () => {},
+} = {}) {
+  const calls = [];
+  const preferences = new Map();
+  const observers = new Map();
+  const notify = name => observers.get(name)?.observe();
+  const prefs = {
+    prefIsLocked: () => locked,
+    prefHasUserValue: name => preferences.has(name),
+    clearUserPref(name) {
+      if (preferences.delete(name)) notify(name);
+    },
+    setCharPref(name, value) {
+      preferences.set(name, value);
+      notify(name);
+    },
+    addObserver(name, observer) { observers.set(name, observer); },
+  };
+  const browser = { currentURI: { spec: url }, browsingContext: {} };
+  function commit(innerWindowId, address = url) {
+    const actor = {
+      languageState: { requestedLanguagePair: null },
+      async translate({ sourceLanguage, targetLanguage }, autoTranslate) {
+        calls.push({ innerWindowId, sourceLanguage, targetLanguage, autoTranslate });
+        await beforeTranslate();
+        this.languageState.requestedLanguagePair = { sourceLanguage, targetLanguage };
+        prefs.setCharPref(recentTargets, targetLanguage);
+      },
+    };
+    browser.currentURI = { spec: address };
+    browser.browsingContext.currentWindowGlobal = {
+      innerWindowId,
+      getActor(name) {
+        assert.equal(name, 'Translations');
+        return actor;
+      },
+    };
+  }
+  commit(101);
+
+  const environment = vm.createContext({
+    ExtensionAPI: class {},
+    ChromeUtils: {
+      importESModule(uri) {
+        if (uri.endsWith('/TranslationsParent.sys.mjs')) {
+          return { TranslationsParent: { getExpectedTranslationDownloadSize: size } };
+        }
+        assert.ok(uri.endsWith('/PrivateBrowsingUtils.sys.mjs'));
+        return { PrivateBrowsingUtils: { isBrowserPrivate: () => privateMode } };
+      },
+    },
+    Ci: { nsIFile: {} },
+    Services: {
+      prefs,
+      wm: {
+        getEnumerator(windowType) {
+          assert.equal(windowType, 'navigator:geckoview');
+          return [{ name: sessionId, browser }];
+        },
+      },
+      dirsvc: { get: name => ({ leafName: name === 'ProfD' ? profile : '' }) },
+      io: {
+        newURI(raw) {
+          const parsed = new URL(raw);
+          return {
+            schemeIs: scheme => parsed.protocol === `${scheme}:`,
+            userPass: parsed.username || parsed.password,
+            spec: parsed.href,
+          };
+        },
+      },
+    },
+  });
+  const execute = name => vm.runInContext(readFileSync(`${assets}/${name}`, 'utf8'), environment, { filename: name });
+  execute('parent.js');
+
+  let receive;
+  let reply;
+  environment.browser = {
+    ...new environment.lemmaPageTranslations().getAPI(),
+    runtime: {
+      connectNative(name) {
+        assert.equal(name, 'lemmaPageTranslations');
+        return {
+          onMessage: { addListener(listener) { receive = listener; } },
+          postMessage(message) { reply = message; },
+        };
+      },
+    },
+  };
+  execute('background.js');
+  async function request(action, fields) {
+    await receive({ id: 12, sessionId, url, privateMode, action, ...fields });
+    assert.equal(reply.id, 12);
+    return reply.status;
+  }
+  return {
+    calls, commit, request,
+    capture: () => request('capture'),
+    translate: (documentId, allowDownload = false) => request('translate', {
+      documentId, source: 'hi', target: 'en', allowDownload,
+    }),
+    readProfileSnapshot: () => new Map(preferences),
+    seedRecentTarget: value => prefs.setCharPref(recentTargets, value),
+  };
+}
+
+test('the cached Gecko engine check cannot retarget an automatic request after a same-URL reload', async () => {
+  let finishCheck;
+  let startCheck;
+  const checked = new Promise(resolve => { startCheck = resolve; });
+  const engine = gecko({
+    async size(source, target) {
+      assert.equal(source, 'hi');
+      assert.equal(target, 'en');
+      startCheck();
+      return new Promise(resolve => { finishCheck = resolve; });
+    },
+  });
+  const oldDocument = await engine.capture();
+  assert.equal(oldDocument, '101');
+  const translating = engine.translate(oldDocument);
+  await checked;
+  engine.commit(102);
+  finishCheck(0);
+  assert.equal(await translating, 'stale');
+  assert.equal(await engine.capture(), '102');
+  assert.deepEqual(engine.calls, []);
+});
+
+test('only a cached or owner-authorized request reaches the bound translation actor', async () => {
+  let bytes = 345;
+  let sizeChecks = 0;
+  const engine = gecko({ size: async () => { sizeChecks++; return bytes; } });
+  const document = await engine.capture();
+  assert.equal(sizeChecks, 0);
+  assert.equal(await engine.translate(document), 'needs-model');
+  assert.deepEqual(engine.calls, []);
+  assert.equal(await engine.translate(document, true), 'started');
+  assert.equal(sizeChecks, 1);
+  bytes = 0;
+  engine.commit(102);
+  assert.equal(await engine.translate(document, true), 'stale');
+  assert.equal(await engine.translate(await engine.capture()), 'started');
+  assert.deepEqual(engine.calls, [
+    { innerWindowId: 101, sourceLanguage: 'hi', targetLanguage: 'en', autoTranslate: false },
+    { innerWindowId: 102, sourceLanguage: 'hi', targetLanguage: 'en', autoTranslate: true },
+  ]);
+  engine.commit(103, 'https://book.example.test/other');
+  assert.equal(await engine.capture(), 'stale');
+});
+
+test('Private translation clears Gecko’s recent target before a profile snapshot', async () => {
+  const engine = gecko({ privateMode: true, profile: privateProfile });
+  engine.seedRecentTarget('de');
+  assert.equal(await engine.translate(await engine.capture(), true), 'started');
+  assert.equal(engine.calls.length, 1);
+  assert.equal(engine.readProfileSnapshot().has(recentTargets), false);
+  engine.seedRecentTarget('fr');
+  assert.equal(engine.readProfileSnapshot().has(recentTargets), false);
+});
+
+test('duplicate requests cannot trigger Gecko’s translate-after-reload path', async () => {
+  let began;
+  let finish;
+  const dispatched = new Promise(resolve => { began = resolve; });
+  const engine = gecko({
+    async beforeTranslate() {
+      began();
+      await new Promise(resolve => { finish = resolve; });
+    },
+  });
+  const document = await engine.capture();
+  const first = engine.translate(document, true);
+  await dispatched;
+  assert.equal(await engine.translate(document, true), 'unavailable');
+  finish();
+  assert.equal(await first, 'started');
+  assert.equal(await engine.translate(document, true), 'unavailable');
+  assert.equal(engine.calls.length, 1);
+});
+
+test('a missing or ineffective Private preference guard refuses the request without touching history', async () => {
+  for (const engine of [gecko({ privateMode: true }), gecko({
+    privateMode: true, profile: privateProfile, locked: true,
+  })]) {
+    engine.seedRecentTarget('de');
+    assert.equal(await engine.translate(await engine.capture(), true), 'unavailable');
+    assert.deepEqual(engine.calls, []);
+    assert.equal(engine.readProfileSnapshot().get(recentTargets), 'de');
+  }
+  const regular = gecko();
+  assert.equal(await regular.request('capture', { privateMode: true }), 'stale');
+  assert.equal(await regular.translate(await regular.capture(), true), 'started');
+  assert.equal(regular.readProfileSnapshot().get(recentTargets), 'en');
+});
+
+test('the packaged translation bridge has no page permissions or content scripts', async () => {
+  const manifest = JSON.parse(readFileSync(`${assets}/manifest.json`, 'utf8'));
+  assert.equal(manifest.content_scripts, undefined);
+  assert.equal(manifest.web_accessible_resources, undefined);
+  assert.deepEqual(manifest.permissions, ['geckoViewAddons', 'nativeMessaging']);
+  assert.deepEqual(Object.keys(manifest.experiment_apis.lemmaPageTranslations), ['schema', 'parent']);
+  const engine = gecko();
+  assert.equal(await engine.request('unknown'), 'unavailable');
+  assert.equal(await engine.request('capture', { url: 'https://secret@books.example.test/hindi' }), 'stale');
+});
