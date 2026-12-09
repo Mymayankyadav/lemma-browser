@@ -17,7 +17,6 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
-import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -49,12 +48,11 @@ import org.lemma.browser.shell.settings.AddressBarPosition
 import org.lemma.browser.shell.settings.BrowserDownloadSettings
 import org.lemma.browser.shell.settings.BrowserPreferences
 import org.lemma.browser.shell.settings.BrowserSettingsHost
-import org.lemma.browser.shell.settings.BrowserSettingsView
 import org.lemma.browser.shell.settings.GeckoBrowserSettings
 import org.lemma.browser.shell.settings.Homepage
 import org.lemma.browser.shell.settings.PdfViewer
 import org.lemma.browser.shell.features.BrowserDownloads
-import org.lemma.browser.shell.settings.SafeBrowsingStatus
+import org.lemma.browser.shell.settings.openBrowserSettingsDialog
 import org.lemma.browser.shell.siteinfo.ClaudeSiteAccessHost
 import org.lemma.browser.shell.siteinfo.GeckoSiteInformation
 import org.mozilla.geckoview.GeckoView
@@ -276,22 +274,15 @@ class ManualTabView private constructor(
         if (closed || browserSettingsDialog?.isShowing == true) return
         clearAddressFocus()
         siteInformationDialog?.dismiss()
-        val dialog = Dialog(activity)
         val host = settingsHost.copy(
             privateMode = privateMode,
             siteSettings = if (privateMode) null else attached?.siteInformation,
-            safeBrowsing = settingsHost.safeBrowsing
-                ?: SafeBrowsingStatus.Available("Google Safe Browsing v4 (google4)"),
             backgroundPlayAvailable = !privateMode,
             pictureInPictureAvailable = fullscreen.supportsPictureInPicture,
             downloads = settingsHost.downloads ?: downloadSettings?.controls,
         )
-        dialog.setContentView(BrowserSettingsView(activity, browserPreferences, host) { dialog.dismiss() })
-        dialog.setOnDismissListener { browserSettingsDialog = null }
-        if (privateMode) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        browserSettingsDialog = dialog
-        dialog.show()
-        dialog.window?.setLayout(MATCH_PARENT, MATCH_PARENT)
+        browserSettingsDialog = openBrowserSettingsDialog(activity, browserPreferences, host,
+            getSession = { (attached?.browser?.view as? GeckoView)?.session }) { browserSettingsDialog = null }
     }
 
     /** The Activity forwards its platform callback; dialogs/focus changes never trigger picture-in-picture. */

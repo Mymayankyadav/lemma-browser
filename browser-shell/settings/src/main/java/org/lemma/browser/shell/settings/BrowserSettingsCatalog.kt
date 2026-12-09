@@ -22,6 +22,7 @@ internal class BrowserSettingsCatalog(
     private val preferences: BrowserPreferences,
     private val host: BrowserSettingsHost,
     private val editors: SettingsEditors,
+    private val safeBrowsingStatus: () -> SafeBrowsingStatus? = { host.safeBrowsing },
 ) {
     fun groups(): List<SettingGroup> = if (host.privateMode) privateGroups() else listOf(
         group(R.string.b32_settings_basics, basics()),
@@ -295,15 +296,20 @@ internal class BrowserSettingsCatalog(
     }
 
     private fun safeBrowsing(): SettingRow {
-        val status = host.safeBrowsing
-        return when (status) {
-            is SafeBrowsingStatus.Available -> choice(R.string.b32_settings_safe_browsing, BrowserPreferences.SafeBrowsing,
-                options(SafeBrowsingMode.STANDARD to R.string.b32_settings_standard, SafeBrowsingMode.OFF to R.string.b32_settings_off),
-                keywords = listOf("phishing", "malware", status.provider), extra = status.provider)
-            else -> row(R.string.b32_settings_safe_browsing, {
-                pair(onOff(false), (status as? SafeBrowsingStatus.Unavailable)?.reason ?: str(R.string.b32_settings_safe_browsing_unavailable))
-            }, listOf("phishing", "malware"))
-        }
+        val title = str(R.string.b32_settings_safe_browsing)
+        val key = BrowserPreferences.SafeBrowsing
+        val options = options(SafeBrowsingMode.STANDARD to R.string.b32_settings_standard,
+            SafeBrowsingMode.OFF to R.string.b32_settings_off)
+        val labels = options.toMap()
+        return SettingRow(title, summary = {
+            when (val status = safeBrowsingStatus()) {
+                is SafeBrowsingStatus.Available -> pair(labels.getValue(preferences[key]), status.provider)
+                is SafeBrowsingStatus.Unavailable -> pair(onOff(false), status.reason)
+                null -> pair(onOff(false), str(R.string.b32_settings_safe_browsing_unavailable))
+            }
+        }, keywords = listOf("phishing", "malware") + labels.values,
+            open = { editors.choose(title, key, options) },
+            canOpen = { safeBrowsingStatus() is SafeBrowsingStatus.Available })
     }
 
     private fun secureDns(): SettingRow {

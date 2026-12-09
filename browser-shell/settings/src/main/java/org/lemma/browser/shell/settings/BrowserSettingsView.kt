@@ -60,10 +60,13 @@ class BrowserSettingsView(
         visibility = GONE
     }
     private var observer: AutoCloseable? = null
+    private var safeBrowsingStatus = host.safeBrowsing
+    private var readSafeBrowsing: (((SafeBrowsingStatus) -> Unit) -> Unit)? = null
+    private val checkSafeBrowsing = Runnable(::refreshSafeBrowsing)
     private var undoAction: (() -> Unit)? = null
     private val clearNotice = Runnable { clearChangeNotice() }
     private val editors = SettingsEditors(activity, preferences, host.siteSettings, ::showChange, ::showFailure)
-    private val groups = BrowserSettingsCatalog(activity, preferences, host, editors).groups().map { group ->
+    private val groups = BrowserSettingsCatalog(activity, preferences, host, editors) { safeBrowsingStatus }.groups().map { group ->
         val header = activity.settingsHeading(group.title, 16f).apply {
             setPaddingRelative(dp(16), dp(20), dp(16), dp(6))
         }
@@ -120,15 +123,34 @@ class BrowserSettingsView(
         search.setSelection(search.length())
     }
 
+    internal fun useSafeBrowsingStatus(read: ((SafeBrowsingStatus) -> Unit) -> Unit) {
+        safeBrowsingStatus = SafeBrowsingStatus.Unavailable(text(R.string.b32_settings_safe_browsing_waiting))
+        readSafeBrowsing = read
+        if (isAttachedToWindow) post(checkSafeBrowsing)
+    }
+
+    private fun refreshSafeBrowsing() {
+        readSafeBrowsing?.invoke { status ->
+            if (isAttachedToWindow) {
+                safeBrowsingStatus = status
+                refresh()
+                // The engine updates on its own schedule. Only re-read local status while Settings is visible.
+                if (status is SafeBrowsingStatus.Unavailable) postDelayed(checkSafeBrowsing, 15_000)
+            }
+        }
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         observer = preferences.observe { activity.runOnUiThread(::refresh) }
+        if (readSafeBrowsing != null) post(checkSafeBrowsing)
         refresh()
     }
 
     override fun onDetachedFromWindow() {
         observer?.close()
         observer = null
+        removeCallbacks(checkSafeBrowsing)
         editors.close()
         clearChangeNotice()
         super.onDetachedFromWindow()
@@ -209,6 +231,7 @@ internal class SettingRow(
     val keywords: List<String> = emptyList(),
     val checked: (() -> Boolean)? = null,
     val open: (() -> Unit)? = null,
+    val canOpen: () -> Boolean = { true },
 )
 
 internal data class SettingGroup(val title: String, val rows: List<SettingRow>)
@@ -242,10 +265,11 @@ private class DisplayRow(activity: Activity, private val row: SettingRow, closeK
             if (activity.theme.resolveAttribute(android.R.attr.selectableItemBackground, background, true)) {
                 setBackgroundResource(background.resourceId)
             }
-            isFocusable = true
             setOnClickListener {
-                closeKeyboard()
-                open()
+                if (row.canOpen()) {
+                    closeKeyboard()
+                    open()
+                }
             }
         }
         accessibilityDelegate = object : AccessibilityDelegate() {
@@ -253,7 +277,7 @@ private class DisplayRow(activity: Activity, private val row: SettingRow, closeK
             override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
                 info.text = row.title
-                if (row.open != null) info.className = if (toggle == null) Button::class.java.name else Switch::class.java.name
+                if (isClickable) info.className = if (toggle == null) Button::class.java.name else Switch::class.java.name
                 if (toggle != null) {
                     info.isCheckable = true
                     info.isChecked = toggle.isChecked
@@ -265,6 +289,9 @@ private class DisplayRow(activity: Activity, private val row: SettingRow, closeK
     }
 
     fun refresh(search: SettingsSearch, group: String): Boolean {
+        val canOpen = row.open != null && row.canOpen()
+        isClickable = canOpen
+        isFocusable = canOpen
         val latest = row.summary()
         if (value.text.toString() != latest) {
             value.text = latest

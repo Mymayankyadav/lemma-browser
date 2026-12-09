@@ -3,6 +3,7 @@
     "namespace": "lemmaSiteData",
     "functions": [
       { "name": "initialize", "type": "function", "async": true, "parameters": [] },
+      { "name": "safeBrowsingStatus", "type": "function", "async": true, "parameters": [] },
       { "name": "watchMedia", "type": "function", "async": true, "parameters": [
         {"name":"sessionId","type":"string"}, {"name":"enabled","type":"boolean"}
       ] },

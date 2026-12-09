@@ -48,6 +48,7 @@ internal class GeckoSiteInformation(
     private var sheet: Dialog? = null
     private var presentation: SiteInformationSheet? = null
     private var autoplaySnapshot: Pair<PermissionState, PermissionState>? = null
+    private var autoplayApproval: GeckoResult<Int>? = null
     private var pendingPolicyReload: Pair<BrowserOrigin, Long>? = null
     private var policyReloadOrigin: BrowserOrigin? = null
     private val owner = OwnerInteraction(privateMode) {
@@ -99,6 +100,7 @@ internal class GeckoSiteInformation(
             pendingPolicyReload = null
             cancelClipboard()
             if (!preserveSheet) sheet?.dismiss()
+            autoplayApproval = null
             owner.cancel()
             security = null
             allowSoundForPage = false
@@ -151,7 +153,9 @@ internal class GeckoSiteInformation(
             return when (val state = effectiveRequestState(origin, kind)) {
                 PermissionState.ON, PermissionState.OFF -> GeckoResult.fromValue(state.toGeckoPermissionValue())
                 PermissionState.ASK -> {
-                    if (kind.sitePermission == SitePermission.LOCATION && previousPermissions != null) {
+                    if (kind.sitePermission == SitePermission.AUTOPLAY) {
+                        requestAutoplayApproval(origin)
+                    } else if (kind.sitePermission == SitePermission.LOCATION && previousPermissions != null) {
                         previousPermissions.onContentPermissionRequest(session, permission)
                     } else {
                         val response = GeckoResult<Int>()
@@ -268,12 +272,7 @@ internal class GeckoSiteInformation(
 
     init {
         if (privateMode) openPrivateSessions++
-        LemmaSessionRuntime.forSession(session)?.let { runtime ->
-            playbackSubscription = GeckoSiteData.observePlayback(runtime, LemmaSessionRuntime.sessionId(session)) { event ->
-                if (matches(event.origin) && event.privateMode == privateMode &&
-                    event.contextId == LemmaSessionRuntime.storageContextId(session).orEmpty()) promptForSound()
-            }
-        }
+        watchPlayback()
         session.navigationDelegate = navigation
         session.progressDelegate = progress
         session.permissionDelegate = permissions
@@ -281,6 +280,15 @@ internal class GeckoSiteInformation(
         session.selectionActionDelegate = selection
         session.mediaSessionDelegate = media
         session.mediaDelegate = recording
+    }
+
+    private fun watchPlayback() {
+        if (playbackSubscription != null) return
+        val runtime = LemmaSessionRuntime.forSession(session) ?: return
+        playbackSubscription = GeckoSiteData.observePlayback(runtime, LemmaSessionRuntime.sessionId(session)) { event ->
+            if (matches(event.origin) && event.privateMode == privateMode &&
+                event.contextId == LemmaSessionRuntime.storageContextId(session).orEmpty()) promptForSound()
+        }
     }
 
     fun show(
@@ -346,6 +354,21 @@ internal class GeckoSiteInformation(
             (override ?: engineDefault(StoredSitePermission.SILENT_AUTOPLAY))
     }
 
+    private fun requestAutoplayApproval(origin: BrowserOrigin): GeckoResult<Int> {
+        // Gecko creates separate audible and inaudible requests for the same document.
+        // Both must receive the decision from the single owner dialog.
+        autoplayApproval?.let { return it }
+        val result = GeckoResult<Int>()
+        autoplayApproval = result
+        prompt(origin, SitePermission.AUTOPLAY.label) { allow ->
+            val stillAsking = siteOverride(origin, SitePermission.AUTOPLAY) == PermissionState.ASK
+            result.complete(if (allow && autoplayApproval === result && matches(origin) && stillAsking) {
+                ContentPermission.VALUE_ALLOW
+            } else ContentPermission.VALUE_DENY)
+        }
+        return result
+    }
+
     fun autoplayChangeNeedsReload(origin: BrowserOrigin, state: PermissionState?): Boolean {
         val next = (state ?: engineDefault(StoredSitePermission.AUDIBLE_AUTOPLAY)) to
             (state ?: engineDefault(StoredSitePermission.SILENT_AUTOPLAY))
@@ -372,6 +395,7 @@ internal class GeckoSiteInformation(
         if (origin != currentOrigin) {
             cancelClipboard()
             sheet?.dismiss()
+            autoplayApproval = null
             owner.cancel()
             allowSoundForPage = false
             soundPrompted = false
@@ -382,6 +406,8 @@ internal class GeckoSiteInformation(
     }
 
     private fun applyPolicy(origin: BrowserOrigin?) {
+        // A new popup is handed to Gecko closed and acquires its runtime before loading.
+        watchPlayback()
         val sound = configuredState(origin, SitePermission.SOUND)
         val soundAllowed = origin == currentOrigin && allowSoundForPage
         audio.muteAudio(sound == PermissionState.OFF || (sound == PermissionState.ASK && !soundAllowed))

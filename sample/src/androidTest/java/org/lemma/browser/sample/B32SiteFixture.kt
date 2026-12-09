@@ -51,11 +51,11 @@ internal class B32SiteFixture : AutoCloseable {
         val stage = request[1].substringAfter('?', "fixture").takeIf { SAFE_STAGE.matches(it) } ?: "fixture"
         val html = when (path) {
             "/b32/camera", "/b32/microphone" -> { captureLoads++; capturePage(path.substringAfterLast('/')) }
-            "/b32/autoplay" -> { autoplayLoads++; AUTOPLAY_PAGE }
+            "/b32/autoplay" -> { autoplayLoads++; autoplayPage(stage) }
             "/b32/sound" -> SOUND_PAGE
-            "/b32/clipboard" -> CLIPBOARD_PAGE
+            "/b32/clipboard" -> clipboardPage(stage)
             "/b32/clipboard-frame" -> """<!doctype html><title>B32 clipboard frame fixture</title>
-                <iframe src="$otherOrigin/b32/clipboard" allow="clipboard-read" title="Fixture embedded page"></iframe>
+                <iframe src="$otherOrigin/b32/clipboard?frame" allow="clipboard-read" title="Fixture embedded page"></iframe>
                 <script>addEventListener('message', event => {
                   if(event.origin === '$otherOrigin' && typeof event.data?.b32Clipboard === 'string') document.title=event.data.b32Clipboard;
                 });</script>""".trimIndent()
@@ -126,23 +126,25 @@ internal class B32SiteFixture : AutoCloseable {
             };
             </script>
         """.trimIndent()
-        val CLIPBOARD_PAGE = """
+        fun clipboardPage(stage: String) = """
             <!doctype html>
             <html lang="en">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>B32 clipboard fixture</title>
+            <title>B32 clipboard $stage ready</title>
             <button type="button" id="request">Read fixture clipboard</button>
             <script>
-            function report(value) {
+            function report(outcome) {
+                const value = "B32 clipboard $stage " + outcome;
                 document.title = value;
                 if (parent !== window) parent.postMessage({b32Clipboard: value}, '*');
             }
             document.getElementById("request").addEventListener("click", async () => {
+                report("pending");
                 try {
                     const text = await navigator.clipboard.readText();
-                    report(text === "B32 synthetic clipboard" ? "B32 clipboard read" : "B32 clipboard mismatch");
+                    report(text === "B32 synthetic clipboard" ? "read" : "mismatch");
                 } catch (error) {
-                    report("B32 clipboard " + error.name);
+                    report(error.name);
                 }
             });
             </script>
@@ -200,12 +202,36 @@ internal class B32SiteFixture : AutoCloseable {
             putShort(1); putShort(1); putInt(8000); putInt(8000); putShort(1); putShort(8)
             put("data".toByteArray()); putInt(1600); repeat(1600) { put(128.toByte()) }
         }.array()
-        val AUTOPLAY_PAGE = """
-            <!doctype html><title>B32 autoplay starting</title>
-            <audio muted src="/b32/tone.wav"></audio>
-            <script>document.querySelector('audio').play().then(() => {
-              document.title='B32 autoplay allowed';
-            }).catch(error => { document.title=error.name==='NotAllowedError' ? 'B32 autoplay blocked' : 'B32 autoplay '+error.name; });</script>
+        fun autoplayPage(stage: String) = """
+            <!doctype html><title>B32 autoplay $stage starting</title>
+            <audio id="muted" muted preload="none" src="/b32/tone.wav"></audio>
+            <audio id="audible" preload="none" src="/b32/tone.wav"></audio>
+            <script>
+            const outcome = { muted: 'starting', audible: 'starting' };
+            function report(kind, state) {
+              outcome[kind] = state;
+              document.title = 'B32 autoplay $stage ' + outcome.muted + ' ' + outcome.audible;
+            }
+            for (const media of document.querySelectorAll('audio')) {
+              let denied = 0;
+              async function attempt() {
+                try {
+                  await media.play();
+                  report(media.id, 'playing');
+                } catch (error) {
+                  if (error.name !== 'NotAllowedError') {
+                    report(media.id, error.name);
+                    return;
+                  }
+                  // Gecko 145 rejects play() while native permission is still pending.
+                  // Probe without a web gesture until it accepts play or stays blocked.
+                  if (++denied === 8) report(media.id, 'blocked');
+                  setTimeout(attempt, 250);
+                }
+              }
+              attempt();
+            }
+            </script>
         """.trimIndent()
         val SOUND_PAGE = """
             <!doctype html><title>B32 sound fixture</title>

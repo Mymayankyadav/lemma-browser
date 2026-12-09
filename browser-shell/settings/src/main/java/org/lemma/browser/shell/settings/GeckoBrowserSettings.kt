@@ -52,19 +52,12 @@ internal class GeckoBrowserSettings(
                 setGlobalPrivacyControl(preferences[BrowserPreferences.GlobalPrivacyControl])
                 val languages = preferences[BrowserPreferences.ReadingLanguages]
                 locales = languages.takeUnless { it.isEmpty() }?.toTypedArray()
+                // The runtime bridge owns Gecko's Automatic controller for live changes, including initial entry.
+                // GeckoView's Android autoselect flag would enqueue a second init on first foreground.
                 when (val dns = preferences[BrowserPreferences.SecureDns]) {
-                    SecureDnsMode.Off -> {
-                        setDohAutoselectEnabled(false)
-                    }
-                    SecureDnsMode.Automatic -> {
-                        // Automatic uses Gecko's provider selection; explicit providers never silently fall back.
-                        setTrustedRecursiveResolverUri("")
-                        setDohAutoselectEnabled(true)
-                    }
-                    is SecureDnsMode.Provider -> {
-                        setDohAutoselectEnabled(false)
-                        setTrustedRecursiveResolverUri(dns.endpoint)
-                    }
+                    SecureDnsMode.Off -> Unit
+                    SecureDnsMode.Automatic -> setTrustedRecursiveResolverUri("")
+                    is SecureDnsMode.Provider -> setTrustedRecursiveResolverUri(dns.endpoint)
                 }
                 setTrustedRecursiveResolverMode(preferences[BrowserPreferences.SecureDns].engineResolverMode())
                 contentBlocking.apply {

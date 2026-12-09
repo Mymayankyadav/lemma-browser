@@ -80,6 +80,12 @@
     <string name="b32_settings_delete_on_exit">Delete browsing data when you leave Lemma</string>
     <string name="b32_settings_safe_browsing">Safe Browsing</string>
     <string name="b32_settings_safe_browsing_unavailable">No Safe Browsing provider is configured</string>
+    <string name="b32_settings_safe_browsing_google">Google Safe Browsing v4</string>
+    <string name="b32_settings_safe_browsing_missing_key">This build is missing the Google Safe Browsing key</string>
+    <string name="b32_settings_safe_browsing_updates_off">This build has Safe Browsing list updates disabled</string>
+    <string name="b32_settings_safe_browsing_waiting">Google Safe Browsing lists have not loaded yet</string>
+    <string name="b32_settings_safe_browsing_no_page">Open a web page to start Safe Browsing</string>
+    <string name="b32_settings_safe_browsing_status_error">Could not check GeckoView’s Safe Browsing lists</string>
     <string name="b32_settings_https_only">HTTPS-Only mode</string>
     <string name="b32_settings_https_private">Always on in Private</string>
     <string name="b32_settings_https_exceptions">HTTPS-Only exceptions</string>

@@ -22,6 +22,7 @@ import android.widget.TextView
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertTrue
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.settings.AddressBarPosition
 import org.lemma.browser.shell.settings.AutoplayMode
 import org.lemma.browser.shell.settings.SecureDnsMode
@@ -31,9 +32,12 @@ import org.lemma.browser.shell.settings.BrowserSettingsView
 import org.lemma.browser.shell.settings.SitePermission
 import org.lemma.browser.shell.settings.PermissionState
 import org.lemma.browser.shell.settings.PdfViewer
+import org.lemma.browser.shell.settings.SafeBrowsingMode
 import org.mozilla.geckoview.ExperimentalGeckoViewApi
 import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoSession.PermissionDelegate
+import org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.LemmaSessionRuntime
 import java.util.concurrent.CompletableFuture
@@ -56,10 +60,13 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         val preferences = BrowserPreferences.from(activity)
         val exceptions = BrowserPreferences.permissionExceptions(permission)
         val previous = preferences[exceptions]
-        geckoResult { GeckoPreferenceController.setGeckoPref(FAKE_CAMERA, true, GeckoPreferenceController.PREF_BRANCH_USER) }
         try {
+            geckoResult { GeckoPreferenceController.setGeckoPref(FAKE_MEDIA_DEVICES, true, GeckoPreferenceController.PREF_BRANCH_USER) }
+            // Gecko only reports fake camera/microphone devices as active recording
+            // when they participate in its normal permission flow.
+            geckoResult { GeckoPreferenceController.setGeckoPref(FAKE_MEDIA_PERMISSION, true, GeckoPreferenceController.PREF_BRANCH_USER) }
             navigate("${fixture.origin}/b32/$route?ask", "B32 $route fixture")
-            click("Site information")
+            openSiteInformation()
             assertControl(label, "Ask", checkable = true)
             dismissDialog()
             click("Request fixture $route")
@@ -67,22 +74,28 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             click("Allow")
             awaitTitle("B32 $route granted")
             val loads = fixture.captureLoads
-            click("Site information")
+            openSiteInformation()
             click(label)
             click("Off")
             assertControl(label, "Off", checkable = true)
             awaitTitle("B32 $route stopped with note intact")
             dismissDialog()
+            click("Request fixture $route")
+            awaitTitle("B32 $route NotAllowedError")
             assertEquals("Disabling capture must not reload and lose page state", loads, fixture.captureLoads)
             navigate("${fixture.origin}/b32/$route?off", "B32 $route fixture")
-            click("Site information")
+            openSiteInformation()
             assertControl(label, "Off", checkable = true)
             dismissDialog()
             click("Request fixture $route")
             awaitTitle("B32 $route NotAllowedError")
         } finally {
             onMain { preferences.set(exceptions, previous) }
-            geckoResult { GeckoPreferenceController.clearGeckoUserPref(FAKE_CAMERA) }
+            try {
+                geckoResult { GeckoPreferenceController.clearGeckoUserPref(FAKE_MEDIA_PERMISSION) }
+            } finally {
+                geckoResult { GeckoPreferenceController.clearGeckoUserPref(FAKE_MEDIA_DEVICES) }
+            }
         }
     }
 
@@ -104,7 +117,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
                     navigate("$origin/b32/seed?$stage", "B32 cookie $stage seeded")
                     navigate("$origin/b32/read?$stage-before", "B32 cookie $stage-before present")
                 }
-                click("Site information")
+                openSiteInformation()
                 requireCookieCount("1 cookie")
                 click("Clear data for this site", scroll = true)
                 requireNode(activity.getString(R.string.b32_siteinfo_clear_message, "localhost")) {
@@ -118,7 +131,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
                 }
                 navigate("${fixture.childOrigin}/b32/read?child-cancelled", "B32 cookie child-cancelled present")
                 navigate("${fixture.origin}/b32/read?target-cancelled", "B32 cookie target-cancelled present")
-                click("Site information")
+                openSiteInformation()
                 click("Clear data for this site", scroll = true)
                 requireNode(activity.getString(R.string.b32_siteinfo_clear_message, "localhost"))
                 click("Clear data")
@@ -150,8 +163,9 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         }
         try {
             for (state in listOf("Ask", "On")) {
-                navigate("${fixture.origin}/b32/clipboard?${state.lowercase()}", "B32 clipboard fixture")
-                click("Site information")
+                val stage = state.lowercase()
+                navigate("${fixture.origin}/b32/clipboard?$stage", "B32 clipboard $stage ready")
+                openSiteInformation()
                 click("Clipboard", scroll = true)
                 click(state)
                 dismissDialog()
@@ -159,15 +173,15 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
                     .setPrimaryClip(ClipData.newPlainText("B32 fixture", "B32 synthetic clipboard")) }
                 click("Read fixture clipboard")
                 if (state == "Ask") click("Paste", allWindows = true)
-                awaitTitle("B32 clipboard read")
+                awaitTitle("B32 clipboard $stage read")
                 assertTrue("Clipboard On must complete without a Paste confirmation", appNodes(allWindows = true)
                     .none { it.text?.toString().equals("Paste", ignoreCase = true) })
             }
             navigate("${fixture.origin}/b32/clipboard-frame", "B32 clipboard frame fixture")
             click("Read fixture clipboard")
             click("Paste", allWindows = true)
-            awaitTitle("B32 clipboard read")
-            navigate("${fixture.origin}/b32/clipboard?navigation", "B32 clipboard fixture")
+            awaitTitle("B32 clipboard frame read")
+            navigate("${fixture.origin}/b32/clipboard?navigation", "B32 clipboard navigation ready")
             onMain { preferences.update(key) { it.set(origin, PermissionState.ASK) } }
             onMain { activity.getSystemService(ClipboardManager::class.java)
                 .setPrimaryClip(ClipData.newPlainText("B32 fixture", "B32 synthetic clipboard")) }
@@ -176,13 +190,13 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             navigate("${fixture.origin}/b32/camera?after-clipboard", "B32 camera fixture")
             assertTrue("A stale clipboard action survived navigation", appNodes(allWindows = true)
                 .none { it.text?.toString().equals("Paste", ignoreCase = true) })
-            navigate("${fixture.origin}/b32/clipboard?off", "B32 clipboard fixture")
-            click("Site information")
+            navigate("${fixture.origin}/b32/clipboard?off", "B32 clipboard off ready")
+            openSiteInformation()
             click("Clipboard", scroll = true)
             click("Off")
             dismissDialog()
             click("Read fixture clipboard")
-            awaitTitle("B32 clipboard NotAllowedError")
+            awaitTitle("B32 clipboard off NotAllowedError")
         } finally {
             automation.serviceInfo = automation.serviceInfo.apply { flags = previousFlags }
             onMain {
@@ -206,7 +220,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
                 preferences.update(storage) { it.set(origin, PermissionState.OFF) }
             }
             navigate("${fixture.origin}/b32/script?disabled", "B32 script fixture")
-            click("Site information")
+            openSiteInformation()
             click("Reset permissions", scroll = true)
             requireNode("Permissions reset", scroll = true)
             assertEquals(null, preferences[javascript].entries[origin])
@@ -319,11 +333,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             requireNode("Open PDFs in") { it.announcesState("Android viewer") }
             click("Back")
             await("The browser did not resume after PDF settings", 8_000) { onMain(activity::hasWindowFocus) }
-            onMain {
-                val address = activity.findViewById<EditText>(R.id.browser_address)
-                address.setText("${fixture.origin}/b32/fixture.pdf")
-                address.onEditorAction(EditorInfo.IME_ACTION_GO)
-            }
+            enterAddress("${fixture.origin}/b32/fixture.pdf")
             requireNode("Open PDF?")
             assertEquals(null, opened.get())
             click("Save and open")
@@ -399,32 +409,55 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         val preferences = BrowserPreferences.from(activity)
         val key = BrowserPreferences.SecureDns
         val previous = preferences[key]
-        fun engine(name: String): Any? {
-            val result = CompletableFuture<Any?>()
-            onMain { GeckoPreferenceController.getGeckoPref(name).accept(
-                { result.complete(it?.value) }, { result.completeExceptionally(checkNotNull(it)) }) }
+        val regionService = "browser.region.network.url"
+        val mode = "network.trr.mode"
+        val initialized = "doh-rollout.doneFirstRun"
+        val region = "doh-rollout.home-region"
+        fun engine(names: List<String>): List<GeckoPreferenceController.GeckoPreference<*>> {
+            val result = CompletableFuture<List<GeckoPreferenceController.GeckoPreference<*>>>()
+            onMain { GeckoPreferenceController.getGeckoPrefs(names).accept(
+                { result.complete(checkNotNull(it)) }, { result.completeExceptionally(checkNotNull(it)) }) }
             return result.get(10, TimeUnit.SECONDS)
         }
-        fun automaticIsRunning() = engine("network.trr.mode") == 0 &&
-            engine("network.android_doh.autoselect_enabled") == true && engine("doh-rollout.doneFirstRun") == true
+        fun expectEngine(stage: String, automatic: Boolean) {
+            var currentMode: Any? = null
+            var controllerStarted = false
+            var hasRegion = false
+            try {
+                await(stage, 15_000) {
+                    val state = engine(listOf(mode, initialized, region)).associate { it.pref to it.value }
+                    currentMode = state[mode]
+                    controllerStarted = state[initialized] == true
+                    hasRegion = !(state[region] as? String).isNullOrEmpty()
+                    currentMode == (if (automatic) 0 else 5) && controllerStarted == automatic && (!automatic || hasRegion)
+                }
+            } catch (failure: AssertionError) {
+                throw AssertionError("$stage (mode=$currentMode, controller=$controllerStarted, regionReady=$hasRegion)", failure)
+            }
+        }
+        val previousRegionService = engine(listOf(regionService)).single().userValue as? String
         try {
+            // The controller must initialize even if the emulator has no cached country and cannot look it up.
+            geckoResult { GeckoPreferenceController.setGeckoPref(regionService, "", GeckoPreferenceController.PREF_BRANCH_USER) }
             onMain { preferences.set(key, SecureDnsMode.Off) }
-            await("Secure DNS did not start Off", 10_000) { engine("network.trr.mode") == 5 }
+            expectEngine("Secure DNS did not start Off", automatic = false)
             openSettings()
             searchSettings("Secure DNS")
             click("Secure DNS")
             click("Automatic")
-            await("Automatic did not initialize Gecko's provider selection after Off startup", 15_000, ::automaticIsRunning)
+            expectEngine("Automatic did not initialize Gecko's provider selection after Off startup", automatic = true)
             click("Secure DNS")
             click("Off")
-            await("Off did not stop automatic provider selection", 10_000) {
-                engine("network.trr.mode") == 5 && engine("doh-rollout.doneFirstRun") != true
-            }
+            expectEngine("Off did not stop automatic provider selection", automatic = false)
             click("Undo")
-            await("Undo did not restart Automatic Secure DNS", 15_000, ::automaticIsRunning)
+            expectEngine("Undo did not restart Automatic Secure DNS", automatic = true)
             click("Back")
         } finally {
             onMain { preferences.set(key, previous) }
+            geckoResult {
+                if (previousRegionService == null) GeckoPreferenceController.clearGeckoUserPref(regionService)
+                else GeckoPreferenceController.setGeckoPref(regionService, previousRegionService, GeckoPreferenceController.PREF_BRANCH_USER)
+            }
         }
     }
 
@@ -437,7 +470,10 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         val origin = checkNotNull(BrowserOrigin.parse(fixture.origin))
         try {
             onMain { preferences.set(key, AutoplayMode.ALLOW); preferences.update(siteKey) { it.remove(origin) } }
-            navigate("${fixture.origin}/b32/autoplay", "B32 autoplay allowed")
+            val autoplayPage = "${fixture.origin}/b32/autoplay?settings"
+            val playing = "B32 autoplay settings playing playing"
+            val blocked = "B32 autoplay settings blocked blocked"
+            navigate(autoplayPage, playing)
             val loads = fixture.autoplayLoads
             openSettings()
             searchSettings("Media Autoplay")
@@ -450,20 +486,20 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             click("Autoplay")
             click("Block all")
             click("Apply and reload")
-            awaitTitle("B32 autoplay blocked")
+            awaitTitle(blocked)
             assertTrue(fixture.autoplayLoads > loads)
             click("Undo")
-            awaitTitle("B32 autoplay allowed")
+            awaitTitle(playing)
             click("Back")
             await("Browser focus did not return after autoplay settings", 8_000) { onMain(activity::hasWindowFocus) }
-            click("Site information")
+            openSiteInformation()
             click("Autoplay", scroll = true)
             click("Off")
             click("Apply and reload")
-            awaitTitle("B32 autoplay blocked")
+            awaitTitle(blocked)
             assertControl("Autoplay", "Off", checkable = true, scroll = true)
             click("Undo")
-            awaitTitle("B32 autoplay allowed")
+            awaitTitle(playing)
             click("Autoplay", scroll = true)
             click("Ask")
             click("Apply and reload")
@@ -471,13 +507,31 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             // The activity alone has no focus here; the browser must still show its owner prompt.
             requireNode("Allow")
             click("Allow")
-            awaitTitle("B32 autoplay allowed")
+            awaitTitle(playing)
             assertControl("Autoplay", "Ask", checkable = true, scroll = true)
-            click("Undo")
-            awaitTitle("B32 autoplay allowed")
+            assertAutoplayEngineVerdict(origin, ContentPermission.VALUE_ALLOW)
             dismissDialog()
+            navigate("${fixture.origin}/b32/autoplay?deny", "B32 autoplay deny blocked blocked")
+            click("Deny")
+            assertAutoplayEngineVerdict(origin, ContentPermission.VALUE_DENY)
+            awaitTitle("B32 autoplay deny blocked blocked")
         } finally {
             onMain { preferences.set(siteKey, oldExceptions); preferences.set(key, previous) }
+        }
+    }
+
+    private fun assertAutoplayEngineVerdict(origin: BrowserOrigin, value: Int) {
+        val permissionTypes = setOf(PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE, PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE)
+        await("The engine did not record autoplay value $value for both permission types", 8_000) {
+            val result = CompletableFuture<Set<Int>>()
+            onMain {
+                val session = checkNotNull(activity.window.decorView.descendants().filterIsInstance<GeckoView>().first().session)
+                val runtime = checkNotNull(LemmaSessionRuntime.forSession(session))
+                runtime.storageController.getPermissions(origin.value, session.settings.contextId, false).accept({ permissions ->
+                    result.complete(permissions.orEmpty().filter { it.value == value }.mapTo(mutableSetOf()) { it.permission })
+                }, { result.completeExceptionally(checkNotNull(it)) })
+            }
+            result.get(8, TimeUnit.SECONDS).containsAll(permissionTypes)
         }
     }
 
@@ -487,7 +541,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         val previous = preferences[key]
         try {
             navigate("${fixture.origin}/b32/sound", "B32 sound fixture")
-            click("Site information")
+            openSiteInformation()
             click("Sound", scroll = true)
             click("Ask")
             dismissDialog()
@@ -552,7 +606,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         }
         click("Back")
 
-        click("Site information")
+        openSiteInformation()
         assertControl("Camera", "Ask", checkable = true, scroll = true)
         assertControl("Clear data for this site", scroll = true)
         onMain { assertLabelsFit(activeWindow()) }
@@ -584,7 +638,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
     private fun assertPillPosition(position: AddressBarPosition) {
         await("The address pill did not move to $position", 8_000) {
             onMain {
-                val pill = checkNotNull(activity.findViewById<View>(R.id.browser_address_pill))
+                val pill = checkNotNull(activity.findViewById<View>(R.id.browser_omnibox_pill))
                 val page = activity.window.decorView.descendants().filterIsInstance<GeckoView>().firstOrNull()
                     ?: return@onMain false
                 val pillBounds = Rect()
@@ -598,10 +652,44 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         }
     }
 
+    fun verifySafeBrowsingProvider() {
+        val preferences = BrowserPreferences.from(activity)
+        val key = BrowserPreferences.SafeBrowsing
+        val previous = preferences[key]
+        onMain { preferences.set(key, SafeBrowsingMode.STANDARD) }
+        try {
+            openSettings()
+            searchSettings("Safe Browsing")
+            var state = ""
+            val available = activity.getString(R.string.b32_settings_summary_pair,
+                activity.getString(R.string.b32_settings_standard),
+                activity.getString(R.string.b32_settings_safe_browsing_google))
+            try {
+                await("Gecko did not report downloaded Safe Browsing lists", 90_000) {
+                    val row = appNodes(allWindows = false).firstOrNull { it.text?.toString() == "Safe Browsing" &&
+                        it.className?.toString()?.endsWith("EditText") != true }
+                    state = if (Build.VERSION.SDK_INT >= 30) row?.stateDescription?.toString().orEmpty()
+                        else row?.contentDescription?.toString().orEmpty()
+                    row?.isClickable == true && row.announcesState(available)
+                }
+            } catch (error: AssertionError) {
+                throw AssertionError("Expected installed Google v4 lists. Native settings reported '$state'.", error)
+            }
+            click("Back")
+        } finally {
+            onMain { preferences.set(key, previous) }
+        }
+    }
+
     private fun openSettings() {
         click("Menu")
         click("Browser settings", scroll = true)
         requireNode("Browser")
+    }
+
+    private fun openSiteInformation() {
+        val label = activity.getString(R.string.browser_site_info)
+        click(label, matchesLabel = { it?.startsWith("$label,") == true })
     }
 
     private fun searchSettings(query: String) {
@@ -610,12 +698,18 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
     }
 
     private fun navigate(url: String, title: String) {
+        enterAddress(url)
+        awaitTitle(title)
+    }
+
+    private fun enterAddress(url: String) {
         onMain {
+            val content = activity.findViewById<ViewGroup>(android.R.id.content)
+            (content.getChildAt(0) as ManualTabView).openOmnibox()
             val address = activity.findViewById<EditText>(R.id.browser_address)
             address.setText(url)
             address.onEditorAction(EditorInfo.IME_ACTION_GO)
         }
-        awaitTitle(title)
     }
 
     private fun awaitTitle(title: String) {
@@ -652,8 +746,9 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         contentDescription?.endsWith(state) == true
     }
 
-    private fun click(label: String, scroll: Boolean = false, allWindows: Boolean = false) {
-        requireNode(label, scroll, allWindows = allWindows) { labelled ->
+    private fun click(label: String, scroll: Boolean = false, allWindows: Boolean = false,
+                      matchesLabel: (String?) -> Boolean = { it.equals(label, ignoreCase = true) }) {
+        requireNode(label, scroll, allWindows, matchesLabel) { labelled ->
             // A settings search query can equal the row title; activate the row, not its search field.
             if (labelled.className?.toString()?.endsWith("EditText") == true) return@requireNode false
             // Android's popup-menu title sits three layouts below its clickable ListMenuItemView.
@@ -754,7 +849,8 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
     }
 
     companion object {
-        private const val FAKE_CAMERA = "media.navigator.streams.fake"
+        private const val FAKE_MEDIA_DEVICES = "media.navigator.streams.fake"
+        private const val FAKE_MEDIA_PERMISSION = "media.navigator.permission.fake"
 
         @JvmStatic
         fun useLargeText(instrumentation: Instrumentation): AutoCloseable {

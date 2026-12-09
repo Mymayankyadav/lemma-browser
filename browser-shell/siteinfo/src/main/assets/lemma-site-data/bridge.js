@@ -13,6 +13,11 @@ port.onMessage.addListener(async ({ handshake, id, origin, contextId, privateMod
   }
   if (!Number.isSafeInteger(id)) return;
   try {
+    if (operation === "safeBrowsingStatus") {
+      const status = await browser.lemmaSiteData.safeBrowsingStatus();
+      port.postMessage({ id, status });
+      return;
+    }
     if (operation === "watchMedia") {
       await browser.lemmaSiteData.watchMedia(sessionId, enabled);
       port.postMessage({ id, ok: true });

@@ -11,10 +11,12 @@ const parentSource = readFileSync(new URL('site-data-api.js', directory), 'utf8'
 
 function child(camera = 1, microphone = 0) {
   const revocations = [];
-  const service = { mediaCaptureWindowState(_window, video, audio) { video.value = camera; audio.value = microphone; } };
+  const service = { STATE_NOCAPTURE: 0,
+    mediaCaptureWindowState(_window, video, audio) { video.value = camera; audio.value = microphone; },
+  };
   const context = vm.createContext({ JSWindowActorChild: class {}, Cc: {
     '@mozilla.org/mediaManagerService;1': { getService: () => service },
-  }, Ci: { nsIMediaManagerService: { STATE_NOCAPTURE: 0 } }, Services: { obs: {
+  }, Ci: { nsIMediaManagerService: {} }, Services: { obs: {
     notifyObservers(subject, topic, id) { assert.equal(subject, null); assert.equal(topic, 'getUserMedia:revoke'); revocations.push(id); },
   } } });
   vm.runInContext(childSource, context);
@@ -51,17 +53,28 @@ test('a stale or different tab document cannot be revoked', () => {
 
 test('the parent checks the exact session origin, container and Private state before targeting its frames', async () => {
   const commands = [];
-  const frame = { innerWindowId: 17, documentPrincipal: { isContentPrincipal: true, originNoSuffix: 'https://fixture.example',
+  const frame = { isCurrentGlobal: true, innerWindowId: 17, documentPrincipal: { isContentPrincipal: true, originNoSuffix: 'https://fixture.example',
     originAttributes: { privateBrowsingId: 0, geckoViewSessionContextId: 'gvctx706572736f6e616c' } },
     getActor(name) { assert.equal(name, 'LemmaSiteCapture'); return { sendQuery: async (operation, data) => { commands.push([operation, data.expectedTopId]); return true; } }; },
   };
-  const window = { browser: { browsingContext: { currentWindowGlobal: frame, children: [] } } };
+  const detached = { isCurrentGlobal: true, getActor() { this.isCurrentGlobal = false; throw new Error('Frame closed'); } };
+  const childFrame = { isCurrentGlobal: true, getActor() { return { sendQuery: async (operation, data) => {
+    commands.push(['embedded', operation, data.expectedTopId]);
+    return true;
+  } }; } };
+  const window = { browser: { browsingContext: { currentWindowGlobal: frame, children: [
+    { currentWindowGlobal: detached, children: [] }, { currentWindowGlobal: childFrame, children: [] },
+  ] } } };
   const context = vm.createContext({ ExtensionAPI: class {}, ExtensionCommon: { EventManager: class { api() { return {}; } } },
-    ChromeUtils: { registerWindowActor() {} },
+    ChromeUtils: { registerWindowActor(name, { parent, child }) {
+      assert.equal(name, 'LemmaSiteCapture');
+      assert.equal(parent.esModuleURI, 'resource://android/assets/lemma-site-data/capture-parent.sys.mjs');
+      assert.equal(child.esModuleURI, 'resource://android/assets/lemma-site-data/capture-child.sys.mjs');
+    } },
     Services: { ww: { getWindowByName: id => id === 'owned-session' ? window : null } } });
   vm.runInContext(parentSource, context);
   const extension = new context.lemmaSiteData();
-  extension.extension = { rootURI: { resolve: file => `moz-extension://fixture/${file}` } };
+  extension.extension = { rootURI: { resolve: file => `jar:file:///fixture.apk!/assets/lemma-site-data/${file}` } };
   const api = extension.getAPI().lemmaSiteData;
   for (const [id, origin, container, privateMode] of [
     ['other', 'https://fixture.example', 'gvctx706572736f6e616c', false],
@@ -69,7 +82,10 @@ test('the parent checks the exact session origin, container and Private state be
     ['owned-session', 'https://fixture.example', 'other', false],
     ['owned-session', 'https://fixture.example', 'gvctx706572736f6e616c', true],
   ]) assert.equal(await api.revokeCapture(id, origin, container, privateMode, true, false), false);
+  frame.isCurrentGlobal = false;
+  assert.equal(await api.revokeCapture('owned-session', 'https://fixture.example', 'gvctx706572736f6e616c', false, true, false), false);
   assert.deepEqual(commands, []);
+  frame.isCurrentGlobal = true;
   assert.equal(await api.revokeCapture('owned-session', 'https://fixture.example', 'gvctx706572736f6e616c', false, true, false), true);
-  assert.deepEqual(commands, [['StopCapture', '17']]);
+  assert.deepEqual(commands, [['StopCapture', '17'], ['embedded', 'StopCapture', '17']]);
 });

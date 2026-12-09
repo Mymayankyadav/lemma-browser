@@ -22,6 +22,12 @@ internal object GeckoSiteData {
     fun observePlayback(runtime: GeckoRuntime, sessionId: String, onPlayback: (SitePlayback) -> Unit): AutoCloseable =
         readers.getOrPut(runtime) { Reader(runtime) }.observePlayback(sessionId, onPlayback)
 
+    fun safeBrowsingStatus(runtime: GeckoRuntime, onResult: (String?) -> Unit) {
+        readers.getOrPut(runtime) { Reader(runtime) }.request(JSONObject().put("operation", "safeBrowsingStatus")) { message ->
+            onResult(message?.optString("status"))
+        }
+    }
+
     fun read(
         runtime: GeckoRuntime,
         origin: BrowserOrigin,

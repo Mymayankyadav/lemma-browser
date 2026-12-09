@@ -19,19 +19,26 @@ test('a trusted ordinary audio play is reported even when tab-muted and shorter 
   const messages = [];
   actor.sendAsyncMessage = (...args) => messages.push(args);
   const audio = Object.assign(new HTMLMediaElement(), { paused: false, muted: false, volume: 1, duration: 0.2 });
-  actor.handleEvent({ type: 'play', isTrusted: true, target: audio });
+  actor.handleEvent({ type: 'play', isTrusted: true, originalTarget: audio, target: {} });
   assert.deepEqual(messages, [['MediaStarted']]);
-  actor.handleEvent({ type: 'play', isTrusted: false, target: audio });
-  actor.handleEvent({ type: 'play', isTrusted: true, target: {} });
+  actor.handleEvent({ type: 'play', isTrusted: false, originalTarget: audio });
+  actor.handleEvent({ type: 'play', isTrusted: true, originalTarget: {} });
   audio.muted = true;
-  actor.handleEvent({ type: 'play', isTrusted: true, target: audio });
+  actor.handleEvent({ type: 'play', isTrusted: true, originalTarget: audio });
   audio.muted = false;
   actor.manager.isCurrentGlobal = false;
-  actor.handleEvent({ type: 'play', isTrusted: true, target: audio });
+  actor.handleEvent({ type: 'play', isTrusted: true, originalTarget: audio });
   assert.equal(messages.length, 1);
   actor.manager.isCurrentGlobal = true;
-  actor.handleEvent({ type: 'volumechange', isTrusted: true, target: audio });
+  audio.paused = true;
+  actor.handleEvent({ type: 'volumechange', isTrusted: true, originalTarget: audio });
+  assert.equal(messages.length, 1);
+  // A short clip can finish between Gecko scheduling and dispatching the trusted play event.
+  actor.handleEvent({ type: 'play', isTrusted: true, originalTarget: audio });
   assert.equal(messages.length, 2);
+  audio.paused = false;
+  actor.handleEvent({ type: 'volumechange', isTrusted: true, originalTarget: audio });
+  assert.equal(messages.length, 3);
 });
 
 test('playback crosses only a subscribed exact session and must still match its document, origin and private/container state', async () => {
@@ -46,12 +53,17 @@ test('playback crosses only a subscribed exact session and must still match its 
   const context = vm.createContext({ ExtensionAPI: class {},
     ExtensionCommon: { EventManager: class { constructor(options) { this.options = options; }
       api() { return { addListener: callback => this.options.register({ async: callback }) }; } } },
-    ChromeUtils: { registerWindowActor() {}, importESModule: () => ({ playbackListeners: listeners }) },
+    ChromeUtils: { registerWindowActor(_name, { child }) {
+      assert.equal(child.events.play.mozSystemGroup, true);
+    }, importESModule: uri => {
+      assert.equal(uri, 'resource://android/assets/lemma-site-data/capture-parent.sys.mjs');
+      return { playbackListeners: listeners };
+    } },
     Services: { ww: { getWindowByName: id => id === 'owned-session' ? window : null } },
   });
   vm.runInContext(parentSource, context);
   const extension = new context.lemmaSiteData();
-  extension.extension = { rootURI: { resolve: file => `moz-extension://fixture/${file}` } };
+  extension.extension = { rootURI: { resolve: file => `jar:file:///fixture.apk!/assets/lemma-site-data/${file}` } };
   const api = extension.getAPI().lemmaSiteData;
   const events = [];
   const unsubscribe = api.onMediaStarted.addListener(event => events.push(event));

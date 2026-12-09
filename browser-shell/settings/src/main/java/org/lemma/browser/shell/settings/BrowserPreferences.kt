@@ -3,8 +3,11 @@ package org.lemma.browser.shell.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import java.io.File
+import java.io.IOException
 import java.util.Collections
 import java.util.Locale
+import java.util.Properties
 import java.util.WeakHashMap
 import org.lemma.browser.shell.settings.Homepage as HomepageValue
 import org.lemma.browser.shell.settings.NewTabShortcuts as ShortcutTiles
@@ -35,7 +38,10 @@ internal interface BrowserPreferenceStorage {
 }
 
 /** One store for the personal browser, independent of the view displaying it. */
-class BrowserPreferences internal constructor(private val storage: BrowserPreferenceStorage) {
+class BrowserPreferences internal constructor(
+    private val storage: BrowserPreferenceStorage,
+    legacy: () -> Map<String, Any?> = { emptyMap() },
+) {
     private val lock = Any()
     private val listeners = mutableListOf<(BrowserPreferenceKey<*>) -> Unit>()
     private val revisions = mutableMapOf<BrowserPreferenceKey<*>, Long>()
@@ -44,11 +50,12 @@ class BrowserPreferences internal constructor(private val storage: BrowserPrefer
     init {
         val values = storage.read()
         if ((values[SchemaId] as? Int ?: 0) < SchemaVersion) {
+            val previous = legacy() + values
             val changes = buildMap {
                 for (key in allKeys) {
                     if (key.storageId in values) continue
                     val oldValue = sequenceOf(key.id).plus(key.legacyNames)
-                        .mapNotNull { key.migrate(values[it]) }.firstOrNull()
+                        .mapNotNull { key.migrate(previous[it]) }.firstOrNull()
                     if (oldValue != null) put(key.storageId, oldValue)
                 }
                 put(SchemaId, SchemaVersion)
@@ -104,7 +111,7 @@ class BrowserPreferences internal constructor(private val storage: BrowserPrefer
     companion object {
         internal const val StoreName = "browser_preferences"
         internal const val SchemaId = "browser.preferences.schema"
-        internal const val SchemaVersion = 1
+        internal const val SchemaVersion = 2
         private val instances = WeakHashMap<Context, BrowserPreferences>()
 
         @JvmStatic
@@ -112,7 +119,10 @@ class BrowserPreferences internal constructor(private val storage: BrowserPrefer
         fun from(context: Context): BrowserPreferences {
             val app = context.applicationContext
             return instances.getOrPut(app) {
-                BrowserPreferences(AndroidPreferenceStorage(app.getSharedPreferences(StoreName, Context.MODE_PRIVATE)))
+                BrowserPreferences(AndroidPreferenceStorage(app.getSharedPreferences(StoreName, Context.MODE_PRIVATE))) {
+                    val oldChrome = app.getSharedPreferences("lemma.browser.chrome", Context.MODE_PRIVATE).all
+                    legacyBrowserPreferences(oldChrome, legacyTabPreferences(File(app.noBackupFilesDir, "tab-preferences")))
+                }
             }
         }
 
@@ -130,7 +140,7 @@ class BrowserPreferences internal constructor(private val storage: BrowserPrefer
                 }
             },
         )
-        val SearchSuggestions = boolean("searchSuggestions", true, "suggestionsEnabled")
+        val SearchSuggestions = boolean("searchSuggestions", false, "suggestionsEnabled")
         val AddressBar = choice("addressBarPosition", AddressBarPosition.BOTTOM, "addressBar")
         val ToolbarShortcut = choice("toolbarShortcut", Shortcut.FORWARD)
         val Homepage = BrowserPreferenceKey<HomepageValue>(
@@ -234,6 +244,30 @@ class BrowserPreferences internal constructor(private val storage: BrowserPrefer
             ScreenshotsInAsk,
         ) + permissionDefaults.values + permissionOverrides.values
     }
+}
+
+internal fun legacyBrowserPreferences(chrome: Map<String, Any?>, tabs: Map<String, Any?>): Map<String, Any?> =
+    tabs + mapOf(
+        BrowserPreferences.AddressBar.id to chrome["address_bar_position"],
+        BrowserPreferences.ToolbarShortcut.id to chrome["toolbar_shortcut"],
+        BrowserPreferences.SearchSuggestions.id to chrome["search_suggestions"],
+        BrowserPreferences.SearchEngine.id to when (val engine = chrome["search_engine"]) {
+            "custom" -> chrome["custom_search_url"]
+            else -> engine
+        },
+        BrowserPreferences.NewTabShortcuts.id to when (val shortcuts = chrome["new_tab_shortcuts"]) {
+            "hide" -> ShortcutTiles.HIDE_SHORTCUTS.name
+            else -> shortcuts
+        },
+    )
+
+private fun legacyTabPreferences(file: File): Map<String, String> = try {
+    val properties = Properties().apply { file.inputStream().use(::load) }
+    properties.stringPropertyNames().associateWith(properties::getProperty)
+} catch (_: IOException) {
+    emptyMap()
+} catch (_: IllegalArgumentException) {
+    emptyMap()
 }
 
 private class AndroidPreferenceStorage(private val preferences: SharedPreferences) : BrowserPreferenceStorage {

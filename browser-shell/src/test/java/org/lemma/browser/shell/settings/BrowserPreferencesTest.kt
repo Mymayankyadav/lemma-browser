@@ -14,7 +14,7 @@ class BrowserPreferencesTest {
         val storage = MemoryPreferenceStorage()
         val preferences = BrowserPreferences(storage)
         assertEquals(SearchEngine.BuiltIn(BuiltInSearchEngine.GOOGLE), preferences[BrowserPreferences.SearchEngine])
-        assertTrue(preferences[BrowserPreferences.SearchSuggestions])
+        assertFalse(preferences[BrowserPreferences.SearchSuggestions])
         assertEquals(AddressBarPosition.BOTTOM, preferences[BrowserPreferences.AddressBar])
         assertEquals(ToolbarShortcut.FORWARD, preferences[BrowserPreferences.ToolbarShortcut])
         assertEquals(Homepage.LemmaNewTab, preferences[BrowserPreferences.Homepage])
@@ -92,6 +92,34 @@ class BrowserPreferencesTest {
         val migrated = storage.read()
         assertEquals(AddressBarPosition.BOTTOM, BrowserPreferences(storage)[BrowserPreferences.AddressBar])
         assertEquals(migrated, storage.read())
+    }
+
+    @Test
+    fun upgradesActualOmniboxAndTabStoreKeysWithoutOverwritingSavedSettings() {
+        val storage = MemoryPreferenceStorage(mapOf(
+            BrowserPreferences.SchemaId to 1,
+            BrowserPreferences.AddressBar.storageId to "BOTTOM",
+        ))
+        val preferences = BrowserPreferences(storage) {
+            legacyBrowserPreferences(
+                chrome = mapOf("address_bar_position" to "top", "toolbar_shortcut" to "bookmark",
+                    "search_suggestions" to true, "search_engine" to "custom",
+                    "custom_search_url" to "https://search.example.test/?q=%s", "new_tab_shortcuts" to "hide"),
+                tabs = mapOf("inactiveTabsDays" to "21", "closeTabsAfter" to "never", "tabGroupsEnabled" to "false",
+                    "lockPrivateTabs" to "false"),
+            )
+        }
+
+        assertEquals(AddressBarPosition.BOTTOM, preferences[BrowserPreferences.AddressBar])
+        assertEquals(ToolbarShortcut.BOOKMARK, preferences[BrowserPreferences.ToolbarShortcut])
+        assertTrue(preferences[BrowserPreferences.SearchSuggestions])
+        assertEquals("https://search.example.test/?q=fixture", preferences[BrowserPreferences.SearchEngine].searchUrl("fixture"))
+        assertEquals(NewTabShortcuts.HIDE_SHORTCUTS, preferences[BrowserPreferences.NewTabShortcuts])
+        assertEquals(TabAge.DAYS_21, preferences[BrowserPreferences.InactiveTabsDays])
+        assertEquals(TabAge.NEVER, preferences[BrowserPreferences.CloseTabsAfter])
+        assertFalse(preferences[BrowserPreferences.TabGroupsEnabled])
+        assertFalse(preferences[BrowserPreferences.LockPrivateTabs])
+        assertEquals(BrowserPreferences.SchemaVersion, storage.read()[BrowserPreferences.SchemaId])
     }
 
     @Test

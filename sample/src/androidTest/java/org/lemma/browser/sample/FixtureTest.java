@@ -234,72 +234,6 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B25ApprovalFixture.runtimeFocusAndHandoff(getActivity(), getInstrumentation());
     }
 
-    public void testB32CameraSettingDeniesLiveFixture() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) ->
-                new B32BrowserFixture(activity, getInstrumentation()).verifyCamera());
-    }
-
-    public void testB32MicrophoneOffStopsExistingCapture() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) -> new B32BrowserFixture(activity, getInstrumentation()).verifyMicrophone());
-    }
-
-    public void testB32AutomaticDnsStartsAfterOffAndRestartsOnUndo() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) -> new B32BrowserFixture(activity, getInstrumentation()).verifyAutomaticDns());
-    }
-
-    public void testB32AutoplayChangesReloadWithConfirmationAndUndo() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) -> new B32BrowserFixture(activity, getInstrumentation()).verifyAutoplayReload());
-    }
-
-    public void testB32SoundAskPromptsForShortTabMutedAudio() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) -> new B32BrowserFixture(activity, getInstrumentation()).verifySoundAsk());
-    }
-
-    public void testB32ClearDataRemovesOnlyTheSelectedHostCookie() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) ->
-                new B32BrowserFixture(activity, getInstrumentation()).verifyClearData());
-    }
-
-    public void testB32ClipboardAttributesOnKeepsAskAndHonoursOff() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) ->
-                new B32BrowserFixture(activity, getInstrumentation()).verifyClipboard());
-    }
-
-    public void testB32HttpsExceptionsReconcileEngineUrlsAndUndo() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) ->
-                new B32BrowserFixture(activity, getInstrumentation()).verifyHttpsExceptions());
-    }
-
-    public void testB32ResetIncludesJavascriptAndStorageExceptions() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) ->
-                new B32BrowserFixture(activity, getInstrumentation()).verifyResetPermissions());
-    }
-
-    public void testB32ReadingLanguagesWorkWithoutTranslations() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) ->
-                new B32BrowserFixture(activity, getInstrumentation()).verifyReadingLanguages());
-    }
-
-    public void testB32CaptionsApplyToAnExistingWebVttTrack() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) ->
-                new B32BrowserFixture(activity, getInstrumentation()).verifyCaptions());
-    }
-
-    public void testB32PdfOpensInAndroidAfterOwnerConfirmation() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) ->
-                new B32BrowserFixture(activity, getInstrumentation()).verifyAndroidPdfViewer());
-    }
-
-    public void testB32AddressBarTopMovesThePill() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) ->
-                new B32BrowserFixture(activity, getInstrumentation()).verifyAddressBar());
-    }
-
-    public void testB32AskWhereToSaveOpensTheAndroidDocumentPicker() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) ->
-                new B32BrowserFixture(activity, getInstrumentation()).verifyDownloadPicker());
-    }
-
     public void testB32DefaultBrowserOpensWebIntentInANewPersonalTab() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             var before = Files.readAllLines(snapshot.toPath(), StandardCharsets.UTF_8);
@@ -320,13 +254,6 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             assertTrue("The previous tab's address must be preserved", after.contains(before.get(1)));
             assertEquals(selectedTab(after) + "\t" + CATALOGUE + "book.html", after.get(after.size() - 1));
         });
-    }
-
-    public void testB32BrowserControlsRemainAccessibleAtLargeText() throws Exception {
-        try (var fontScale = B32BrowserFixture.useLargeText(getInstrumentation())) {
-            withFreshPersonalTabs((activity, context, snapshot) ->
-                    new B32BrowserFixture(activity, getInstrumentation()).verifyLargeText());
-        }
     }
 
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {

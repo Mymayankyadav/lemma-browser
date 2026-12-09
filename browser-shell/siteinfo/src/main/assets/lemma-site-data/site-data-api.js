@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
 "use strict";
 
+// Built-in add-on rootURIs resolve to jar: URLs. Gecko's system-module loader
+// requires the original resource: URL for native experiment modules and actors.
+const MODULE_ROOT = "resource://android/assets/lemma-site-data/";
+
 this.lemmaSiteData = class extends ExtensionAPI {
   getAPI(context) {
     if (!this.captureActorRegistered) {
       ChromeUtils.registerWindowActor("LemmaSiteCapture", {
         allFrames: true,
-        parent: { esModuleURI: this.extension.rootURI.resolve("capture-parent.sys.mjs") },
-        child: { esModuleURI: this.extension.rootURI.resolve("capture-child.sys.mjs"),
-          events: { play: { capture: true }, volumechange: { capture: true } } },
+        parent: { esModuleURI: `${MODULE_ROOT}capture-parent.sys.mjs` },
+        child: { esModuleURI: `${MODULE_ROOT}capture-child.sys.mjs`,
+          events: { play: { capture: true, mozSystemGroup: true }, volumechange: { capture: true, mozSystemGroup: true } } },
       });
       this.captureActorRegistered = true;
     }
     this.mediaSessions ||= new Set();
     const mediaSessions = this.mediaSessions;
-    const mediaModule = () => ChromeUtils.importESModule(this.extension.rootURI.resolve("capture-parent.sys.mjs"));
+    const mediaModule = () => ChromeUtils.importESModule(`${MODULE_ROOT}capture-parent.sys.mjs`);
     const currentMediaDocument = (sessionId, origin, contextId, privateMode, documentId) => {
       const top = Services.ww.getWindowByName(sessionId)?.browser?.browsingContext;
       const global = top?.currentWindowGlobal;
@@ -30,7 +34,7 @@ this.lemmaSiteData = class extends ExtensionAPI {
         initialize: async () => {
           if (!this.uninstallClipboard) {
             const { installClipboardAttribution } = ChromeUtils.importESModule(
-              this.extension.rootURI.resolve("clipboard-attribution.sys.mjs"));
+              `${MODULE_ROOT}clipboard-attribution.sys.mjs`);
             const { GeckoViewClipboardPermission } = ChromeUtils.importESModule(
               "resource://gre/modules/GeckoViewClipboardPermission.sys.mjs");
             const { PromptUtils } = ChromeUtils.importESModule("resource://gre/modules/PromptUtils.sys.mjs");
@@ -43,6 +47,14 @@ this.lemmaSiteData = class extends ExtensionAPI {
         },
         async validateMedia(sessionId, origin, contextId, privateMode, documentId) {
           return Boolean(currentMediaDocument(sessionId, origin, contextId, privateMode, documentId));
+        },
+        async safeBrowsingStatus() {
+          const { safeBrowsingStatus } = ChromeUtils.importESModule(
+            `${MODULE_ROOT}safe-browsing.sys.mjs`);
+          const { SafeBrowsing } = ChromeUtils.importESModule("resource://gre/modules/SafeBrowsing.sys.mjs");
+          const manager = Cc["@mozilla.org/url-classifier/listmanager;1"].getService(Ci.nsIUrlListManager);
+          const database = Cc["@mozilla.org/url-classifier/dbservice;1"].getService(Ci.nsIUrlClassifierDBService);
+          return safeBrowsingStatus(SafeBrowsing, manager, database, Services.prefs);
         },
         onMediaStarted: new ExtensionCommon.EventManager({
           context, name: "lemmaSiteData.onMediaStarted", register: fire => {
@@ -71,23 +83,30 @@ this.lemmaSiteData = class extends ExtensionAPI {
           const global = top?.currentWindowGlobal;
           const principal = global?.documentPrincipal;
           const attributes = principal?.originAttributes;
-          if ((!cameraOff && !microphoneOff) || !principal?.isContentPrincipal ||
+          if ((!cameraOff && !microphoneOff) || !global?.isCurrentGlobal || !principal?.isContentPrincipal ||
               principal.originNoSuffix !== origin ||
               (attributes.geckoViewSessionContextId || "") !== contextId ||
               attributes.privateBrowsingId !== (privateMode ? 1 : 0)) return false;
           const expectedTopId = String(global.innerWindowId);
           const frames = [];
           function collect(context) {
-            if (context.currentWindowGlobal) frames.push(context.currentWindowGlobal);
+            const frame = context.currentWindowGlobal;
+            if (frame?.isCurrentGlobal) frames.push(frame);
             for (const child of context.children) collect(child);
           }
           collect(top);
-          const results = await Promise.all(frames.map(frame =>
-            frame.getActor("LemmaSiteCapture").sendQuery("StopCapture", {
-              expectedTopId, cameraOff, microphoneOff,
-            }).catch(() => false)
-          ));
-          return top.currentWindowGlobal === global && results.every(Boolean);
+          const results = await Promise.all(frames.map(async frame => {
+            try {
+              return await frame.getActor("LemmaSiteCapture").sendQuery("StopCapture", {
+                expectedTopId, cameraOff, microphoneOff,
+              });
+            } catch {
+              // Closing or navigating a frame already ends its captures. An actor
+              // failure in another live frame must not interrupt the remaining queries.
+              return !frame.isCurrentGlobal;
+            }
+          }));
+          return global.isCurrentGlobal && top.currentWindowGlobal === global && results.every(Boolean);
         },
         async usage(origin, contextId, privateMode) {
           const url = Services.io.newURI(origin);

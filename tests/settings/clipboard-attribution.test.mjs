@@ -97,7 +97,7 @@ test('the parent API initializes exactly one engine hook and removes it when the
     ChromeUtils: {
       registerWindowActor() {}, unregisterWindowActor() {},
       importESModule(url) {
-        if (url.endsWith('/clipboard-attribution.sys.mjs')) return { installClipboardAttribution };
+        if (url === 'resource://android/assets/lemma-site-data/clipboard-attribution.sys.mjs') return { installClipboardAttribution };
         if (url.endsWith('/GeckoViewClipboardPermission.sys.mjs')) return { GeckoViewClipboardPermission: f.clipboard };
         if (url.endsWith('/PromptUtils.sys.mjs')) return { PromptUtils: { objectToPropBag: value => value } };
         throw new Error(`Unexpected import ${url}`);
@@ -106,7 +106,7 @@ test('the parent API initializes exactly one engine hook and removes it when the
   });
   vm.runInContext(readFileSync(new URL('../../browser-shell/siteinfo/src/main/assets/lemma-site-data/site-data-api.js', import.meta.url), 'utf8'), context);
   const extension = new context.lemmaSiteData();
-  extension.extension = { rootURI: { resolve: file => `moz-extension://fixture/${file}` } };
+  extension.extension = { rootURI: { resolve: file => `jar:file:///android/fixture.apk!/assets/lemma-site-data/${file}` } };
   const api = extension.getAPI().lemmaSiteData;
   await api.initialize();
   const installed = f.clipboard.confirmUserPaste;
