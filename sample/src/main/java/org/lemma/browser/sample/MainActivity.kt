@@ -3,19 +3,19 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 package org.lemma.browser.sample
 
-import android.app.Activity
 import android.content.Intent
 import android.content.res.Configuration
 import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
 import android.widget.Button
+import androidx.activity.ComponentActivity
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.PrivateTabsActivity
 
 internal const val CATALOGUE = "http://127.0.0.1:8765/"
 
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
     private lateinit var tray: ManualTabView
     private var aiFixture: AiFixturePanel? = null
 

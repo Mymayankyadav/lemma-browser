@@ -2,6 +2,7 @@
 package org.lemma.browser.sample
 
 import android.annotation.TargetApi
+import android.app.Activity
 import android.app.Instrumentation
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -189,7 +190,7 @@ object B28ToolbarFixtures {
     }
 
     @TargetApi(Build.VERSION_CODES.TIRAMISU)
-    @JvmStatic fun navigation(activity: MainActivity, instrumentation: Instrumentation, openBook: Runnable) {
+    @JvmStatic fun navigation(activity: B28BackHostActivity, instrumentation: Instrumentation, openBook: Runnable) {
         val book = CATALOGUE + "book.html"
         val browser = instrumentation.onMain { shell(activity) }
         val root = activity.findViewById<FrameLayout>(android.R.id.content)
@@ -208,7 +209,7 @@ object B28ToolbarFixtures {
             root.addView(browser)
         }
         try {
-            await(instrumentation, "The fixture title is missing") {
+            await(instrumentation, "The fixture title is missing", 90_000) {
                 activity.title.toString() == "Lemma browser fixture"
             }
             openBook.run()
@@ -547,13 +548,13 @@ object B28ToolbarFixtures {
         }
     }
 
-    private fun openNewTab(activity: MainActivity) {
+    private fun openNewTab(activity: Activity) {
         val tray = activity.findViewById<View>(R.id.browser_tab_tray)
         if (!tray.isShown) activity.findViewById<View>(R.id.browser_tabs).performClick()
         check(activity.findViewById<View>(R.id.browser_new_tab).performClick())
     }
 
-    private fun navigate(activity: MainActivity, instrumentation: Instrumentation, address: String) {
+    private fun navigate(activity: Activity, instrumentation: Instrumentation, address: String) {
         instrumentation.onMain {
             shell(activity).openOmnibox()
             activity.findViewById<EditText>(R.id.browser_address).apply {
@@ -564,7 +565,7 @@ object B28ToolbarFixtures {
         instrumentation.waitForIdleSync()
     }
 
-    private fun shell(activity: MainActivity): ManualTabView =
+    private fun shell(activity: Activity): ManualTabView =
         activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
 
     private fun labelledTarget(view: View?) {

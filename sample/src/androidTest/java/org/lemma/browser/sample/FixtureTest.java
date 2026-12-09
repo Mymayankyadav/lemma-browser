@@ -96,8 +96,19 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testB28HistoryAndSystemBack() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.navigation(
-                activity, getInstrumentation(), () -> clickTabControl("Read the sample book record")));
+        Instrumentation instrumentation = getInstrumentation();
+        Context context = instrumentation.getTargetContext();
+        File snapshot = personalTabSnapshot(context);
+        Files.deleteIfExists(snapshot.toPath());
+        Intent intent = new Intent(context, B28BackHostActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        B28BackHostActivity activity = (B28BackHostActivity) instrumentation.startActivitySync(intent);
+        try {
+            B28ToolbarFixtures.navigation(activity, instrumentation, () -> clickTabControl("Read the sample book record"));
+        } finally {
+            instrumentation.runOnMainSync(activity::finish);
+            instrumentation.waitForIdleSync();
+            Files.deleteIfExists(snapshot.toPath());
+        }
     }
 
     public void testB28SwipeSwitchScrollHideAndReload() throws Exception {
