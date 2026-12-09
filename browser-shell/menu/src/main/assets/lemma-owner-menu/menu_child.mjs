@@ -203,18 +203,25 @@ function describe(node, container = '') {
 
 export class LemmaOwnerMenuChild extends JSWindowActorChild {
   receiveMessage({ name, data }) {
-    if (name !== 'BindMedia' || data !== EXTENSION) return false;
+    if (data !== EXTENSION || (name !== 'BindMedia' && name !== 'MediaFrame')) return false;
     const extension = ExtensionProcessScript.getExtensionChild(EXTENSION);
-    return Boolean(extension && this.bindMedia(extension));
+    return Boolean(extension && this.bindMedia(extension, name === 'MediaFrame'));
   }
 
-  bindMedia(extension) {
+  bindMedia(extension, mediaFrame = false) {
     const window = this.contentWindow;
     const document = window?.document;
     if (document?.nodePrincipal?.originAttributes?.privateBrowsingId !== 0) return false;
     const context = extension.getContext(window);
     if (!context?.sandbox) return false;
     const sandbox = Cu.waiveXrays(context.sandbox);
+    if (mediaFrame) {
+      if (window !== window.top) return false;
+      // The child may discover media before the top document's content script has run.
+      sandbox.lemmaOwnerMediaRootNeeded = true;
+      sandbox.lemmaOwnerMediaRootReady?.();
+      return true;
+    }
     if (!Object.hasOwn(sandbox, 'lemmaOwnerMediaCommand')) {
       Cu.exportFunction((json, callback) => {
         let command;
@@ -229,17 +236,15 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
   handleEvent(event) {
     if (event.type === 'pagehide') { this.release(); return; }
     if (!event.isTrusted) return;
-    if (event.type !== 'contextmenu' && event.type !== 'pageshow') { this.recoverRepeatedImagePress(event); return; }
+    if (event.type !== 'contextmenu') { this.recoverRepeatedImagePress(event); return; }
     const extension = ExtensionProcessScript.getExtensionChild(EXTENSION);
     if (!extension) return;
-    if (event.type === 'pageshow') { this.bindMedia(extension); return; }
     this.imageTouch = null;
     const document = this.contentWindow.document;
     const context = extension.getContext(this.contentWindow);
     if (!context?.sandbox) return;
     const sandbox = Cu.waiveXrays(context.sandbox);
     if (typeof sandbox.lemmaOwnerMenuPost !== 'function') return;
-    this.bindMedia(extension);
     let node = event.composedTarget || event.target;
     while (node && !['img', 'audio', 'video', 'a', 'area'].includes(node.localName)) node = node.parentElement;
     if (!node || node.ownerDocument !== document) return;

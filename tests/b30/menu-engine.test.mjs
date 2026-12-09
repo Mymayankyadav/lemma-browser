@@ -9,13 +9,22 @@ const menuAssets = new URL('../../browser-shell/menu/src/main/assets/lemma-owner
 const source = readFileSync(new URL('menu_child.mjs', menuAssets), 'utf8');
 const bridge = readFileSync(new URL('menu_bridge.js', menuAssets), 'utf8');
 
-function startBridge(script = bridge) {
+const mediaBridge = readFileSync(new URL('media_bridge.js', menuAssets), 'utf8');
+const manifest = JSON.parse(readFileSync(new URL('manifest.json', menuAssets), 'utf8'));
+
+function startBridge(script = bridge, { media = false, frame = false, privateMode = false } = {}) {
   const events = new Map();
   const ports = [];
   const commands = [];
-  function connectNative() {
+  const bindings = [];
+  let notifyMutation;
+  function listen(name, handler) {
+    if (!events.has(name)) events.set(name, new Set());
+    events.get(name).add(handler);
+  }
+  function connectNative(name) {
     const port = {
-      messages: [], disconnects: 0,
+      name, messages: [], disconnects: 0,
       onMessage: { addListener(handler) { port.receive = handler; } },
       onDisconnect: { addListener(handler) { port.closed = handler; } },
       postMessage(value) { this.messages.push(value); },
@@ -25,18 +34,85 @@ function startBridge(script = bridge) {
     return port;
   }
   const sandbox = {
-    browser: { extension: { inIncognitoContext: false }, runtime: { connectNative } },
-    document: { querySelector: () => null, querySelectorAll: () => [] },
-    window: { addEventListener() {}, removeEventListener() {} },
+    browser: { extension: { inIncognitoContext: privateMode }, runtime: { connectNative,
+      sendMessage: async message => { bindings.push(message.type); return false; } } },
+    document: { querySelector: () => media ? {} : null, querySelectorAll: () => [] },
+    window: { addEventListener: listen, removeEventListener: (name, handler) => events.get(name)?.delete(handler) },
     location: { href: 'https://fixture.invalid/media' },
-    MutationObserver: class { observe() {} disconnect() {} }, clearTimeout,
-    addEventListener: (name, handler) => events.set(name, handler),
+    MutationObserver: class {
+      constructor(handler) { this.handler = handler; }
+      observe() { notifyMutation = this.handler; }
+      disconnect() { notifyMutation = undefined; }
+    }, setTimeout, clearTimeout,
+    addEventListener: listen,
     lemmaOwnerMenuCommand: value => commands.push(JSON.parse(value).operation),
     lemmaOwnerMediaCommand: value => commands.push(JSON.parse(value).operation),
   };
-  vm.runInNewContext(script, sandbox);
-  return { ports, commands, fire: name => events.get(name)(), post: value => sandbox.lemmaOwnerMenuPost(value) };
+  sandbox.window.top = frame ? {} : sandbox.window;
+  vm.createContext(sandbox);
+  const run = source => vm.runInContext(source, sandbox);
+  run(script);
+  return { ports, commands, bindings, sandbox, run, mutate: () => notifyMutation?.(), setMedia: present => { media = present; },
+    fire: name => events.get(name)?.forEach(handler => handler()), post: value => sandbox.lemmaOwnerMenuPost(value) };
 }
+
+async function runPhase(doc, phase, read = name => readFileSync(new URL(name, menuAssets), 'utf8')) {
+  for (const item of manifest.content_scripts.filter(item => item.run_at === phase)) {
+    for (const name of item.js) doc.run(await read(name));
+  }
+}
+
+test('Gecko can finish the document_start scripts while the media script is still unavailable', async () => {
+  const doc = startBridge('');
+  let finishMedia;
+  const unavailable = new Promise(resolve => { finishMedia = resolve; });
+  const phase = runPhase(doc, 'document_start',
+    name => name === 'media_bridge.js' ? unavailable : readFileSync(new URL(name, menuAssets), 'utf8'));
+  try {
+    assert.equal(await Promise.race([phase.then(() => 'parsed'), new Promise(resolve =>
+      setImmediate(() => resolve('waiting for media')))]), 'parsed');
+    assert.equal(doc.ports.length, 0);
+  } finally {
+    finishMedia(mediaBridge);
+    await phase;
+  }
+});
+
+test('ordinary documents, frames and Private players never queue an unowned native connection', async () => {
+  for (const state of [{}, { frame: true }, { media: true, privateMode: true }]) {
+    const doc = startBridge('', state);
+    for (const phase of ['document_start', 'document_end', 'document_idle']) await runPhase(doc, phase);
+    for (const event of ['pageshow', 'pagehide', 'pageshow']) doc.fire(event);
+    assert.equal(doc.ports.length, 0);
+    assert.deepEqual(doc.bindings, []);
+  }
+});
+
+test('a paused player reports its address immediately and a late metadata event discovers new media', () => {
+  for (const initiallyPresent of [true, false]) {
+    const doc = startBridge(mediaBridge, { media: initiallyPresent });
+    if (!initiallyPresent) {
+      assert.equal(doc.ports.length, 0);
+      doc.setMedia(true);
+      doc.fire('loadedmetadata');
+    }
+    assert.equal(doc.ports.length, 1);
+    assert.equal(doc.ports[0].name, 'lemma.media_save');
+    assert.deepEqual(JSON.parse(doc.ports[0].messages[0]), {
+      type: 'b36-media-present', present: true, address: 'https://fixture.invalid/media',
+    });
+    assert.deepEqual(doc.bindings, []);
+  }
+});
+
+test('a dynamically inserted paused player can advertise presence without a metadata event', async () => {
+  const doc = startBridge(mediaBridge);
+  doc.setMedia(true);
+  doc.mutate();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(doc.ports.length, 1);
+  assert.equal(JSON.parse(doc.ports[0].messages[0]).present, true);
+});
 
 test('ordinary documents and their frames need no native menu connection', () => {
   const doc = startBridge();
@@ -76,8 +152,7 @@ for (const first of ['pagehide', 'close-port']) {
 
 for (const first of ['pagehide', 'b36-close-port']) {
   test(`B36 retires only the original media port across ${first} and a queued disconnect`, () => {
-    const script = readFileSync(new URL('media_bridge.js', menuAssets), 'utf8');
-    const doc = startBridge(script);
+    const doc = startBridge(mediaBridge, { media: true });
     const [old] = doc.ports;
     if (first === 'pagehide') doc.fire('pagehide');
     old.receive({ operation: 'b36-close-port' });
@@ -105,16 +180,16 @@ test('the menu and the Personal download observer have separate extension identi
   assert.equal(observer.incognito, 'not_allowed');
   assert.ok(!menu.permissions.includes('webRequestBlocking'));
   assert.ok(!observer.permissions.includes('nativeMessagingFromContent'));
-  for (const script of [...menu.background.scripts, ...menu.content_scripts[0].js,
+  for (const script of [...menu.background.scripts, ...menu.content_scripts.flatMap(item => item.js),
     menu.experiment_apis.lemmaOwnerMenu.parent.script, menu.experiment_apis.lemmaOwnerMenu.schema]) {
     assert.ok(readFileSync(new URL(script, menuAssets)).length > 0);
   }
 });
 
-function engine(type = 'video', fields = {}, hasContext = true) {
+function engine(type = 'video', fields = {}, hasContext = true, contentSandbox) {
   const notifications = [];
   const calls = [];
-  const sandbox = { lemmaOwnerMenuPost: value => notifications.push(JSON.parse(value)) };
+  const sandbox = contentSandbox ?? { lemmaOwnerMenuPost: value => notifications.push(JSON.parse(value)) };
   const document = { URL: 'https://fixture.invalid/lesson',
     nodePrincipal: { originAttributes: { privateBrowsingId: 0, geckoViewSessionContextId: 'personal' } } };
   const listeners = new Map();
@@ -443,9 +518,65 @@ test('untrusted page events cannot establish an owner target or native commands'
   assert.deepEqual(e.notifications, []);
 });
 
-test('B36 can wait for the isolated content script when the page appears first', () => {
+test('only the reporting media frame and its own top document participate', async () => {
+  for (const topAlreadyParsed of [false, true]) {
+    const top = startBridge('');
+    const child = startBridge('', { media: true, frame: true });
+    function geckoWindow(doc) {
+      const { actor } = engine('video', {}, true, doc.sandbox);
+      actor.contentWindow.top = doc === top ? actor.contentWindow : {};
+      return { getActor: () => ({
+        sendQuery: (name, data) => actor.receiveMessage({ name, data }),
+        sendAsyncMessage: (name, data) => actor.receiveMessage({ name, data }),
+      }) };
+    }
+    const frame = { id: 31, currentWindowGlobal: geckoWindow(child) };
+    const tab = { currentWindowGlobal: geckoWindow(top), getAllBrowsingContextsInSubtree: () => [tab, frame] };
+    const api = { ExtensionAPI: class {} };
+    vm.runInNewContext(readFileSync(new URL('menu_api.js', menuAssets), 'utf8'), api);
+    const experiment = new api.lemmaOwnerMenu();
+    experiment.registered = true;
+    experiment.extension = { id: 'owner-menu@lemma.invalid',
+      tabManager: { get: id => { assert.equal(id, 7); return { browser: { browsingContext: tab } }; } } };
+    const { lemmaOwnerMenu } = experiment.getAPI();
+    let handle;
+    const runtime = { id: experiment.extension.id, onMessage: { addListener: listener => { handle = listener; } } };
+    vm.runInNewContext(readFileSync(new URL('menu_background.js', menuAssets), 'utf8'), {
+      browser: { lemmaOwnerMenu, runtime },
+    });
+    const sender = { id: runtime.id, tab: { id: 7 }, frameId: 31 };
+    const message = { type: 'lemma-bind-owner-media' };
+    assert.equal(await handle(message, { ...sender, frameId: 32 }), false);
+    assert.equal(await handle(message, { ...sender, id: 'another-extension' }), undefined);
+    assert.equal(top.sandbox.lemmaOwnerMediaRootNeeded, undefined);
+    if (topAlreadyParsed) top.run(mediaBridge);
+    assert.equal(top.ports.length, 0);
+    child.sandbox.browser.runtime.sendMessage = value => handle(value, sender);
+    child.run(mediaBridge);
+    if (!topAlreadyParsed) top.run(mediaBridge);
+    assert.deepEqual([child, top].map(doc => JSON.parse(doc.ports[0].messages[0]).present), [true, false]);
+    assert.ok(top.sandbox.lemmaOwnerMediaRootNeeded);
+  }
+});
+
+test('release during page loading never starts or revives an owner request', async () => {
+  const doc = startBridge(mediaBridge, { media: true });
+  delete doc.sandbox.lemmaOwnerMediaCommand;
+  const port = doc.ports[0];
+  await port.receive({ operation: 'b36-release' });
+  assert.deepEqual(doc.bindings, []);
+  let finishBind;
+  doc.sandbox.browser.runtime.sendMessage = () => new Promise(resolve => { finishBind = resolve; });
+  const pending = port.receive({ operation: 'b36-resume', request: 1 });
+  await port.receive({ operation: 'b36-release' });
+  doc.sandbox.lemmaOwnerMediaCommand = command => doc.commands.push(JSON.parse(command).operation);
+  finishBind(true);
+  await pending;
+  assert.deepEqual(doc.commands, []);
+});
+
+test('a missing content sandbox declines an owner media request', () => {
   const e = engine('video', {}, false);
-  e.actor.handleEvent({ type: 'pageshow', isTrusted: true });
   assert.equal(e.actor.receiveMessage({ name: 'BindMedia', data: 'owner-menu@lemma.invalid' }), false);
 });
 

@@ -14,7 +14,7 @@ this.lemmaOwnerMenu = class extends ExtensionAPI {
           matches: ['http://*/*', 'https://*/*'],
           child: {
             esModuleURI: `resource://${this.resource}/menu_child.mjs`,
-            events: { contextmenu: { capture: true, mozSystemGroup: true }, pageshow: {}, pagehide: {} },
+            events: { contextmenu: { capture: true, mozSystemGroup: true }, pagehide: {} },
           },
         });
         this.registered = true;
@@ -23,10 +23,14 @@ this.lemmaOwnerMenu = class extends ExtensionAPI {
         this.resources.setSubstitution(this.resource, null);
         throw error;
       }
-    }, bindMedia: async tabId => {
+    }, bindMedia: async (tabId, frameId) => {
       if (!this.registered) return false;
-      const global = this.extension.tabManager.get(tabId).browser.browsingContext.currentWindowGlobal;
-      return global ? global.getActor(ACTOR).sendQuery('BindMedia', this.extension.id) : false;
+      const top = this.extension.tabManager.get(tabId).browser.browsingContext;
+      // Gecko gives extension subframes their browsing-context ID; resolve only inside the sender's tab.
+      const frame = frameId === 0 ? top : top.getAllBrowsingContextsInSubtree().find(context => context.id === frameId);
+      if (!frame?.currentWindowGlobal) return false;
+      if (frame !== top) top.currentWindowGlobal?.getActor(ACTOR).sendAsyncMessage('MediaFrame', this.extension.id);
+      return frame.currentWindowGlobal.getActor(ACTOR).sendQuery('BindMedia', this.extension.id);
     } } };
   }
 

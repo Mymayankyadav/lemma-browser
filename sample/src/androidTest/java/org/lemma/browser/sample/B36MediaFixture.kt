@@ -14,6 +14,8 @@ import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import org.json.JSONObject
 import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.MenuContext
+import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.media.MediaTranscript
 import org.lemma.browser.shell.R as ShellR
 import org.mozilla.geckoview.GeckoView
@@ -29,7 +31,7 @@ import java.util.concurrent.TimeUnit
 object B36MediaFixture {
     @JvmStatic
     fun run(activity: MainActivity, instrumentation: Instrumentation) {
-        val browser = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        val browser = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
         val captions = LinkedBlockingQueue<MediaTranscript>()
         instrumentation.runOnMainSync { activity.mediaSaveHooks.notes = { captions.offer(it) } }
         Bf4PasskeyTlsFixture().use { tls ->
@@ -57,6 +59,19 @@ object B36MediaFixture {
                 val url = urls.getValue(id)
                 if (url != first) instrumentation.runOnMainSync { navigate(activity, url) }
                 await("fixture $id to load") { titleIs(activity, instrumentation, title) }
+                // The native sheet snapshots the actions when opened. A page title can arrive before
+                // the separate media-presence message, especially for a player that has never played.
+                await("Save options capability for $id") {
+                    var available = false
+                    instrumentation.runOnMainSync {
+                        val address = browser.selectedPersonalTab()?.address
+                        if (address == url.toASCIIString()) {
+                            val context = MenuContext(MenuTarget.PAGE, isPrivate = false, url = address)
+                            available = browser.menuRegistry.actions(context).any { it.label == "Save options…" }
+                        }
+                    }
+                    available
+                }
                 openOptions(instrumentation)
                 val why = activity.getString(ShellR.string.browser_media_why)
                 val direct = activity.getString(ShellR.string.browser_media_save_video_file)

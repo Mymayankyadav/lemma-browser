@@ -1,38 +1,54 @@
 // SPDX-License-Identifier: MPL-2.0
-// The Personal media channel has its own document lifetime, independent of the context menu.
+// Discover Personal players after parsing. Documents without media need no native delegate.
 (() => {
+  if (browser.extension.inIncognitoContext) return;
   let mediaPort;
-  let stopPresence = () => {};
+  let shown = true;
+  let reported;
+  let timer;
+  const observer = new MutationObserver(schedule);
+  const bind = () => browser.runtime.sendMessage({ type: 'lemma-bind-owner-media' }).catch(() => false);
+
   function retire(current) {
     if (mediaPort !== current) return;
     mediaPort = null;
-    stopPresence();
+    reported = undefined;
     globalThis.lemmaOwnerMediaCommand?.('{"operation":"b36-release"}', () => {});
   }
 
-  function closeMedia() {
+  function hide() {
+    shown = false;
+    globalThis.lemmaOwnerMediaRootNeeded = false;
+    clearTimeout(timer);
+    timer = undefined;
+    observer.disconnect();
     const current = mediaPort;
-    if (!current) return;
-    retire(current);
-    current.disconnect();
+    if (current) {
+      retire(current);
+      current.disconnect();
+    }
   }
 
   function connectMedia() {
-    if (mediaPort || browser.extension.inIncognitoContext) return;
     const current = browser.runtime.connectNative('lemma.media_save');
     mediaPort = current;
+    let revision = 0;
     current.onMessage.addListener(async message => {
       if (mediaPort !== current) return;
-      if (message?.operation === 'b36-close-port') { closeMedia(); return; }
-      if (message?.operation === 'b36-presence') { report(true); return; }
-      if (!/^b36-(?:list|check|moment|resume|captions|download|site-download|resource-ack|resource-cancel|resource-redirect|release)$/.test(message?.operation)) return;
+      const operation = message?.operation;
+      if (operation === 'b36-close-port') { hide(); return; }
+      if (operation === 'b36-presence') { report(true); return; }
+      if (!/^b36-(?:list|check|moment|resume|captions|download|site-download|resource-ack|resource-cancel|resource-redirect|release)$/.test(operation)) return;
+      if (operation === 'b36-release') revision++;
+      const atRequest = revision;
       if (typeof globalThis.lemmaOwnerMediaCommand !== 'function') {
-        await browser.runtime.sendMessage({ type: 'lemma-bind-owner-media' }).catch(() => false);
+        // Only a new owner request needs the actor. Navigation can release an unused document.
+        if (operation === 'b36-list' || operation === 'b36-resume') await bind();
       }
-      if (mediaPort !== current) return;
+      if (mediaPort !== current || atRequest !== revision) return;
       const command = globalThis.lemmaOwnerMediaCommand;
       if (typeof command !== 'function') {
-        current.postMessage(JSON.stringify({ type: 'reply', request: message.request, ok: false }));
+        if (message.request !== undefined) current.postMessage(JSON.stringify({ type: 'reply', request: message.request, ok: false }));
         return;
       }
       command(JSON.stringify(message), value => {
@@ -40,51 +56,54 @@
       });
     });
     current.onDisconnect.addListener(() => retire(current));
+    // Android also needs an authenticated top document for a player that lives in a frame.
+    if (window !== window.top) void bind();
+    return current;
+  }
 
-    let reported;
-    let timer;
-    const observer = new MutationObserver(schedule);
-    function report(force = false) {
-      if (mediaPort !== current) return;
-      try {
-        const roots = [document];
-        let present = false;
-        let inspected = 0;
-        for (const root of roots) {
-          if (root !== document) observer.observe(root, { childList: true, subtree: true });
-          if (root.querySelector('audio,video')) { present = true; break; }
-          for (const element of root.querySelectorAll('*')) {
-            if (element.shadowRoot) roots.push(element.shadowRoot);
-            if (++inspected === 12_000) break;
-          }
-          if (inspected >= 12_000) break;
-        }
-        const state = JSON.stringify({ type: 'b36-media-present', present, address: location.href });
-        if (force || state !== reported) {
-          current.postMessage(state);
-          reported = state;
-        }
-      } catch { /* Gecko can close the port while the document is going away. */ }
+  function hasPlayer() {
+    const roots = [document];
+    let inspected = 0;
+    for (const root of roots) {
+      if (root !== document) observer.observe(root, { childList: true, subtree: true });
+      if (root.querySelector('audio,video')) return true;
+      for (const element of root.querySelectorAll('*')) {
+        if (element.shadowRoot) roots.push(element.shadowRoot);
+        if (++inspected >= 12_000) return false;
+      }
     }
-    function schedule() {
-      if (timer !== undefined) return;
-      timer = setTimeout(() => { timer = undefined; report(); }, 80);
-    }
+    return false;
+  }
+
+  function report(force = false) {
+    if (!shown) return;
+    const present = hasPlayer();
+    if (!present && !mediaPort && !globalThis.lemmaOwnerMediaRootNeeded) return;
+    try {
+      const port = mediaPort ?? connectMedia();
+      const state = JSON.stringify({ type: 'b36-media-present', present, address: location.href });
+      if (force || state !== reported) {
+        port.postMessage(state);
+        reported = state;
+      }
+    } catch { /* The document may already be closing. */ }
+  }
+
+  function schedule() {
+    if (shown && timer === undefined) timer = setTimeout(() => { timer = undefined; report(); }, 80);
+  }
+
+  function observe() {
+    shown = true;
     observer.observe(document, { childList: true, subtree: true });
-    window.addEventListener('loadedmetadata', schedule, true);
-    window.addEventListener('hashchange', schedule);
-    window.addEventListener('popstate', schedule);
-    stopPresence = () => {
-      clearTimeout(timer);
-      observer.disconnect();
-      window.removeEventListener('loadedmetadata', schedule, true);
-      window.removeEventListener('hashchange', schedule);
-      window.removeEventListener('popstate', schedule);
-    };
     report();
   }
 
-  addEventListener('pageshow', connectMedia);
-  addEventListener('pagehide', closeMedia);
-  connectMedia();
+  globalThis.lemmaOwnerMediaRootReady = () => report();
+  window.addEventListener('loadedmetadata', () => report(), true);
+  window.addEventListener('hashchange', schedule);
+  window.addEventListener('popstate', schedule);
+  addEventListener('pageshow', observe);
+  addEventListener('pagehide', hide);
+  observe();
 })();
