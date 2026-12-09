@@ -4,6 +4,7 @@ package org.lemma.browser.shell.companion
 import android.view.View
 import android.view.Window
 import org.lemma.browser.agent.watch.SharedWatchTargets
+import org.lemma.browser.agent.watch.ViewPageElement
 import org.lemma.browser.agent.watch.ViewPageGeometry
 import org.lemma.browser.agent.watch.ViewPageState
 import org.lemma.browser.agent.watch.ViewSessionMode
@@ -30,7 +31,7 @@ internal class CompanionLiveWatch(
     var session: WatchSession? = null
         private set
 
-    private class Pending(val maps: List<CaptureDraft>, val targets: SharedWatchTargets?)
+    private class Pending(val drafts: List<CaptureDraft>, val page: ViewPageGeometry, val cards: Collection<ViewPageElement>)
     private var pending: Pending? = null
     private var shared: SharedWatchTargets? = null
     private var previousPage: ViewPageGeometry? = null
@@ -62,37 +63,36 @@ internal class CompanionLiveWatch(
 
     /** Read locally after Send. Retrying the owner message reuses B34's original signed payload. */
     fun prepareSend(
-        tab: CompanionTab,
         drafts: List<CaptureDraft>,
         tools: B35PageTools,
-    ): CompletableFuture<List<CaptureDraft>> {
-        val maps = drafts.filter { it.page == tab && it.kind == CaptureKind.PAGE && it.elementIds.isNotEmpty() }
+    ): CompletableFuture<Unit> {
         val state = current()
         val page = state.page
-        if (maps.isEmpty() || page == null || state.approvalWaiting || liveId(state) == null) {
-            return CompletableFuture.completedFuture(drafts)
+        if (page == null || state.approvalWaiting || liveId(state) == null) {
+            return CompletableFuture.completedFuture(Unit)
         }
         sync()
         // Opening the underlying Watch actor must never hold up a Companion Send.
-        val watch = session ?: return CompletableFuture.completedFuture(drafts)
-        if (!watch.hasDocument || !watch.resumeFromOwner()) return CompletableFuture.completedFuture(drafts)
-        val ids = maps.flatMapTo(mutableSetOf()) { it.elementIds }
+        val watch = session ?: return CompletableFuture.completedFuture(Unit)
+        if (!watch.hasDocument || !watch.resumeFromOwner()) return CompletableFuture.completedFuture(Unit)
         // Reading BF4 replaces its previous snapshot. Revoke it before accepting another step.
         shared = null
         pending = null
         previousPage = null
         return tools.readLiveWatchTargets().handle { targets, failure ->
             if (session === watch && state.attachmentId == liveId(current()) && failure == null && targets != null) {
-                pending = Pending(maps, SharedWatchTargets.bind(page, ids, targets.values))
+                pending = Pending(drafts, page, targets.values)
             }
-            drafts
+            Unit
         }
     }
 
-    fun shared(drafts: List<CaptureDraft>) {
+    fun shared(sent: List<SentCapture>) {
         val selected = pending ?: return
-        if (selected.maps.all { map -> drafts.any { it === map } }) {
-            shared = selected.targets
+        val committed = sent.filter { it.draft in selected.drafts }
+        if (committed.map { it.draft } == selected.drafts) {
+            val ids = committed.flatMapTo(mutableSetOf()) { it.elementIds }
+            shared = SharedWatchTargets.bind(selected.page, ids, selected.cards)
             previousPage = null
         }
         pending = null

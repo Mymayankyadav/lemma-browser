@@ -2,6 +2,7 @@
 package org.lemma.browser.shell.companion
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -26,6 +27,11 @@ class DrawingAttachmentTest {
         assertEquals("Second row", draft.text)
         assertEquals(listOf("pm:row"), draft.elementIds)
         assertSame(crop.encoded, draft.jpeg)
+        assertTrue(draft.sharesViewTargetsWith(page))
+        assertFalse(draft.sharesViewTargetsWith(page.copy(id = "another-tab")))
+        assertFalse(draft.copy(drawing = null).sharesViewTargetsWith(page))
+        assertFalse(draft.copy(elementIds = emptyList()).sharesViewTargetsWith(page))
+        assertTrue(draft.copy(kind = CaptureKind.PAGE, drawing = null).sharesViewTargetsWith(page))
 
         val staged = CompanionDrafts(null).apply { openSheet() }
         assertTrue(staged.stage(CompanionChip.DRAWING, listOf(draft)))

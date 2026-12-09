@@ -155,8 +155,8 @@ internal class CompanionPageMarks(
         }
     }
 
-    fun rememberCapture(attachment: CompanionAttachment?, id: String, anchor: FrozenCapture) {
-        if (closed || document != projection.documentVersion || attachment == null ||
+    private fun rememberCapture(attachment: CompanionAttachment, id: String, anchor: FrozenCapture) {
+        if (closed || document != projection.documentVersion ||
             anchor.documentId != (projection.current(tab)?.documentId ?: documentId) ||
             authority().attachmentId != attachment.marksId) return
         if (captureAttachment != attachment.marksId) captures.clear()
@@ -164,10 +164,19 @@ internal class CompanionPageMarks(
         captures[id] = anchor
     }
 
-    fun prepareSend(drafts: List<CaptureDraft>) =
-        live?.prepareSend(tab, drafts, tools) ?: CompletableFuture.completedFuture(drafts)
+    fun prepareSend(drafts: List<CaptureDraft>): CompletableFuture<Unit> {
+        val watch = live ?: return CompletableFuture.completedFuture(Unit)
+        val sharing = drafts.filter { it.sharesViewTargetsWith(tab) }
+        if (sharing.isEmpty()) return CompletableFuture.completedFuture(Unit)
+        return projection.read(tab).thenCompose { watch.prepareSend(sharing, tools) }
+    }
 
-    fun shared(drafts: List<CaptureDraft>) { live?.shared(drafts) }
+    fun shared(attachment: CompanionAttachment, sent: List<SentCapture>) {
+        for (capture in sent) capture.draft.drawing?.let { drawing ->
+            rememberCapture(attachment, capture.id, drawing.attachment.anchor(drawing.expanded))
+        }
+        live?.shared(sent)
+    }
 
     fun stop() {
         tools.stop()

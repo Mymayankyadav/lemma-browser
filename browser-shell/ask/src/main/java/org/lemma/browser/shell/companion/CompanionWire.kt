@@ -33,7 +33,12 @@ internal object CompanionWire {
     fun captureUrl(kind: CaptureKind, value: String) = if (kind == CaptureKind.FILE && value.isEmpty()) "" else safePage(value)
     fun validCode(value: String) = code.matches(value)
 
-    fun capture(authority: CompanionSendAuthority, id: UUID, draft: CaptureDraft, now: Instant): String {
+    data class PreparedCapture(val request: String, val elementIds: List<String>)
+
+    fun capture(authority: CompanionSendAuthority, id: UUID, draft: CaptureDraft, now: Instant): String =
+        prepareCapture(authority, id, draft, now).request
+
+    fun prepareCapture(authority: CompanionSendAuthority, id: UUID, draft: CaptureDraft, now: Instant): PreparedCapture {
         val url = captureUrl(draft.kind, draft.safeUrl)
             ?: throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
         val wire = JSONObject().put("capture_id", id.toString()).put("session_id", authority.sessionId.toString())
@@ -104,7 +109,7 @@ internal object CompanionWire {
             if (refs.length() != 0) wire.put("element_ids", refs)
         }
         require(captureIsValid(wire))
-        return envelope.toString()
+        return PreparedCapture(envelope.toString(), wire.optJSONArray("element_ids")?.strings().orEmpty())
     }
 
     fun turn(authority: CompanionSendAuthority, id: UUID, question: String, captures: List<UUID>,

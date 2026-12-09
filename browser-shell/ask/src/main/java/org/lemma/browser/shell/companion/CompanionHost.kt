@@ -15,7 +15,7 @@ data class CompanionProtectedSurfaces(
 )
 
 /** Owner settings and native host actions for a personal browser surface. */
-class CompanionHost(
+class CompanionHost @JvmOverloads constructor(
     val transport: CompanionTransport? = null,
     val contextDefault: () -> CompanionDefault = { CompanionDefault.NOTHING },
     val groupForTab: ((String) -> String)? = null,

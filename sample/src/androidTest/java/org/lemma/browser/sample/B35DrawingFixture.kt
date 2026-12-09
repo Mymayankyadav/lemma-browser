@@ -126,7 +126,7 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
             await("Stop retires the Live attachment and its marks") { liveAttach in relay.stopped && !clearShown() }
             check(step(liveAttach, liveMark) == "refused:denied")
             drawAfterToolbarCollapses(tls)
-            B35LiveRouteFixture.run(activity, test, tls)
+            B35LiveRouteFixture.run(activity, test, tls) { overlay -> loop(overlay) }
         }
     }
 

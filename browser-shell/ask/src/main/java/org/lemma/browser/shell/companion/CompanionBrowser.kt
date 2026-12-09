@@ -802,14 +802,11 @@ class CompanionBrowser private constructor(
             check(stillAllowed())
             val marks = pageMarks
             val prepared = if (attached?.mode == ViewSessionMode.LIVE) marks?.prepareSend(drafts) else null
-            (prepared ?: CompletableFuture.completedFuture(drafts)).thenComposeAsync({
+            (prepared ?: CompletableFuture.completedFuture(Unit)).thenComposeAsync({
                 check(stillAllowed())
-                localDrafts.send(page, question, attached, source, onDrawingSent = { id, anchor ->
-                    marks?.rememberCapture(attached, id, anchor)
-                }, stillAllowed = ::stillAllowed).thenApply { sent ->
-                    if (attached != null && stillAllowed()) marks?.shared(drafts)
-                    sent to source
-                }
+                localDrafts.send(page, question, attached, source, onCapturesSent = { captures ->
+                    if (attached != null && stillAllowed()) marks?.shared(attached, captures)
+                }, stillAllowed = ::stillAllowed).thenApply { sent -> sent to source }
             }, main)
         }, main).whenCompleteAsync({ completed, requestFailure ->
             val sent = completed?.first

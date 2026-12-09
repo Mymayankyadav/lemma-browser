@@ -3,6 +3,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Live results</title>
+<style>
+  body { margin: 0; }
+  main { padding: 18vh 18vw 0 28vw; }
+  article { min-height: 24vh; }
+  h2 { margin: 0; font: bold min(5vh, 22px) sans-serif; }
+  img, input { display: block; max-width: 95%; }
+</style>
 <main class="s-main-slot">
   <article data-component-type="s-search-result">
     <h2 aria-label="Desk lamp">Desk lamp</h2>
@@ -12,11 +19,13 @@
     <h2 aria-label="Reading chair">Reading chair</h2>
     <input type="password" aria-label="Account password" value="Fixture-only">
   </article>
+  <article data-component-type="s-search-result"><h2>Book stand</h2></article>
 </main>
 <script>
-  const result = document.querySelector("article");
-  new MutationObserver(() => {
-    document.title = getComputedStyle(result).display === "none" ? "Desk lamp hidden" : "Live results";
-  }).observe(result, { attributes: true });
+  for (const result of document.querySelectorAll("article")) {
+    new MutationObserver(() => {
+      if (getComputedStyle(result).display === "none") document.title = result.querySelector("h2").textContent + " hidden";
+    }).observe(result, { attributes: true });
+  }
 </script>
 </html>
