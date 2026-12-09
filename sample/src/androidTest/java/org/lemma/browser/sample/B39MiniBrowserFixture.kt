@@ -243,15 +243,28 @@ internal object B39MiniBrowserFixture {
                             omnibox.width == fixture.miniCard().width && !fixture.mini.controller.snapshot.pageVisible
                     }
                 }
+                val question = "Which title is open?"
+                instrumentation.onUi {
+                    submitOmnibox(fixture.mini, "@ask $question", fixture.px(48))
+                    check(fixture.askedQuestion == question) { "The mini omnibox discarded the typed Ask draft" }
+                    check(fixture.events.location == server.url)
+                }
+                await("the page visible again after submitting Ask") {
+                    instrumentation.onUi { fixture.mini.controller.snapshot.pageVisible }
+                }
                 val target = CATALOGUE + "b9-links.html"
                 instrumentation.onUi {
-                    val overlay = fixture.mini.findViewById<View>(R.id.omnibox_overlay)
-                    val field = overlay.findViewById<EditText>(R.id.browser_address)
-                    check(field.hasFocus() && field.width >= fixture.px(48))
-                    val input = checkNotNull(field.onCreateInputConnection(EditorInfo()))
-                    check(input.commitText(target, 1) && field.text.toString() == target)
-                    check(input.performEditorAction(EditorInfo.IME_ACTION_GO))
+                    check(fixture.mini.findViewById<View>(R.id.browser_address).performClick())
                 }
+                await("the shared editor to regain focus") {
+                    instrumentation.onUi {
+                        val overlay = fixture.mini.findViewById<View>(R.id.omnibox_overlay)
+                        overlay?.findViewById<EditText>(R.id.browser_address)?.let {
+                            it.hasFocus() && it.width >= fixture.px(48)
+                        } == true
+                    }
+                }
+                instrumentation.onUi { submitOmnibox(fixture.mini, target, fixture.px(48)) }
                 await("the typed URL committed in the same mini session") {
                     instrumentation.onUi {
                         fixture.events.location == target && fixture.mini.geckoView.session === fixture.tab.session &&
@@ -262,6 +275,15 @@ internal object B39MiniBrowserFixture {
                 instrumentation.onUi(fixture::close)
             }
         }
+    }
+
+    private fun submitOmnibox(mini: MiniBrowserView, text: String, minWidth: Int) {
+        val overlay = mini.findViewById<View>(R.id.omnibox_overlay)
+        val field = overlay.findViewById<EditText>(R.id.browser_address)
+        check(field.hasFocus() && field.width >= minWidth)
+        val input = checkNotNull(field.onCreateInputConnection(EditorInfo()))
+        check(input.commitText(text, 1) && field.text.toString() == text)
+        check(input.performEditorAction(EditorInfo.IME_ACTION_GO))
     }
 
     @JvmStatic
@@ -510,7 +532,12 @@ internal object B39MiniBrowserFixture {
             private set
         var returned: MiniPersonalTab<GeckoSession>? = null
             private set
+        var askedQuestion: String? = null
+            private set
         val mini = MiniBrowserView(activity, object : MiniBrowserHost {
+            override val askFromOmnibox: ((String) -> Unit)? =
+                if (controls) { question -> askedQuestion = question } else null
+
             override fun openInFull(tab: MiniPersonalTab<GeckoSession>) {
                 returned = tab
                 full.view.visibility = View.VISIBLE

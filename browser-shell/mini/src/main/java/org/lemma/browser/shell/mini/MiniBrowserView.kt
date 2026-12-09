@@ -847,7 +847,7 @@ class MiniBrowserView(
             share = ::share,
             onDismiss = request.dismiss,
         )
-        request.ask?.let { ask -> overlay.setHostHooks(OmniboxHostHooks(onAsk = { ask() })) }
+        host.askFromOmnibox?.let { overlay.setHostHooks(OmniboxHostHooks(onAsk = it)) }
         addressSlot.addView(overlay.view, LayoutParams(MATCH_PARENT, MATCH_PARENT))
         // In a small dock the editor stays above the IME while suggestions scroll inside the card.
         overlay.show(request.address, AddressBarPosition.TOP, restoreFocus = address)

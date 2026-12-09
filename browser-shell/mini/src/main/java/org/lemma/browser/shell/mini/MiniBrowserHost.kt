@@ -32,6 +32,8 @@ interface MiniBrowserHost {
 
     /** When registered by the Tutor workspace, Ask can also focus its composer. */
     val askTutor: (() -> Unit)? get() = null
+    /** Receives the draft accepted by B28's typed Ask action. */
+    val askFromOmnibox: ((String) -> Unit)? get() = null
     val openFullDrive: ((HandOffToFullDrive) -> Unit)? get() = null
     fun driveTaskFor(tab: MiniPersonalTab<GeckoSession>): String? = null
 }
