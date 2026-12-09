@@ -48,17 +48,22 @@ export function evaluateMerge(ctx, cfg = CONFIG) {
   const changes = sig.verdicts.filter((v) => v.kind === 'changes');
   const needed = task?.lock ? 2 : 1;
   const { ok: approvals, ignored } = orderApprovals({ verdicts: sig.verdicts, head: pr.headSha, orders: ctx.orders, trailers: ctx.trailers });
+  const waitingForApproval = [];
   if (changes.length) reasons.push(`${changes[0].agent} answered ${changes[0].verdict} on this head${changes[0].what ? `: ${changes[0].what.split('\n')[0]}` : ''}`);
   else if (approvals.length < needed) {
-    reasons.push(`${approvals.length} of ${needed} order-signed approval(s) on ${pr.headSha.slice(0, 7)}${task?.lock ? ' (a 🔒 task needs 2, from different orders)' : ''}`);
-    reasons.push(...ignored, ...sig.ignored);
+    waitingForApproval.push(`${approvals.length} of ${needed} order-signed approval(s) on ${pr.headSha.slice(0, 7)}${task?.lock ? ' (a 🔒 task needs 2, from different orders)' : ''}`);
+    waitingForApproval.push(...ignored, ...sig.ignored);
   }
   for (const n of cfg.requiredChecks) if (ctx.checks?.[n] !== 'success') reasons.push(`${n} is ${ctx.checks?.[n] ?? 'missing'} on the current head (it must be green)`);
 
-  // once-per-PR full run, only after everything else holds
+  // Once-per-head full run. Mayank, 9 Dec 2026: it starts as soon as everything except the approvals holds (Ready on
+  // the head, green gate and pr-gate, no Rework), so it runs while the review does instead of after it. A head that
+  // changes after review is a new head and gets its own run, as before.
   let dispatchE2e = false;
   let retryE2e = false;
-  if (!reasons.length) {
+  const blocked = reasons.length > 0;
+  reasons.push(...waitingForApproval);
+  if (!blocked) {
     const e = ctx.e2e;
     if (!e) { dispatchE2e = true; reasons.push(`${E2E} has not run on this head: CI starts it now`); }
     else if (e.state === 'pending') {

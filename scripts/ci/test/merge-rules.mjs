@@ -93,6 +93,22 @@ test('rule 3: gate and pr-gate green; full-e2e is dispatched once, then must suc
   assert.equal(lost2.retryE2e, false);
   assert.match(evaluateMerge(ctx({ e2e: { state: 'failure', description: 'instrumentation failed', updated_at: at(25) } })).reasons.join(' '), /failure on this head: instrumentation failed/);
 });
+test('full-e2e starts with the review: Ready and green checks are enough, approvals are not (9 Dec 2026)', () => {
+  const noApproval = evaluateMerge(ctx({ e2e: null, comments: [ready()] }));
+  assert.equal(noApproval.dispatchE2e, true);
+  assert.equal(noApproval.merge, false);
+  assert.match(noApproval.reasons.join(' '), /0 of 1 order-signed approval/);
+  assert.equal(evaluateMerge(ctx({ e2e: null, comments: [] })).dispatchE2e, false); // no Ready on the head
+  const rework = cm(3, `Rework\nOrder: R-T1-eeeeeee-1 · Head: ${H} · Agent: codex-R-T1-eeeeeee-1\n1. wrong layer`, 7);
+  assert.equal(evaluateMerge(ctx({ e2e: null, comments: [ready(), rework] })).dispatchE2e, false);
+  assert.equal(evaluateMerge(ctx({ e2e: null, comments: [ready()], checks: { ...green, [CONFIG.requiredChecks[0]]: 'pending' } })).dispatchE2e, false);
+  const passed = evaluateMerge(ctx({ comments: [ready()] })); // e2e already green, approval still missing
+  assert.equal(passed.merge, false);
+  assert.equal(passed.dispatchE2e, false);
+  assert.deepEqual(passed.reasons, ['0 of 1 order-signed approval(s) on eeeeeee']);
+  const locked = evaluateMerge(ctx({ e2e: null, pr: { ...ctx().pr, number: 5, title: 'T2 Locked', body: 'Task: T2 · Agent: chat-2#k7q3' }, comments: [ready(), appr('R-T2-eeeeeee-1')] }));
+  assert.equal(locked.dispatchE2e, true); // a 🔒 task with one of two approvals also starts its run
+});
 test('verdict and Ready formats', () => {
   const l2 = `Order: R-B11-b08f629-2 · Head: ${H} · Agent: codex-R-B11-b08f629-2`;
   assert.deepEqual(parseVerdict(`Approve\n${l2}`), { kind: 'approve', verdict: 'approve', order: 'R-B11-b08f629-2', head: H, agent: 'codex-R-B11-b08f629-2', what: '' });

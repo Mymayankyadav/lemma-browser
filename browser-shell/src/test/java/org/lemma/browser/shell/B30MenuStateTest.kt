@@ -41,17 +41,24 @@ class B30MenuStateTest {
     @Test fun backgroundTabPersistsOneSnapshotWithOriginalSelection() {
         val before = TabSnapshot(4, listOf(ManualTab("a"), ManualTab("b")), "a")
         val writes = mutableListOf<Pair<TabSnapshot, TabSnapshot>>()
-        val after = menuPersistBackground(before, "new", "https://example.test/file", 100) { old, next -> writes += old to next }
+        var failWrites = false
+        val model = MenuTabModel(before, true, save = { old, next ->
+            if (failWrites) throw IOException("Full disk")
+            writes += old to next
+        }, now = { 100 }, newId = { if (failWrites) "failed" else "new" })
+        val live = model.tabs
+        model.openBackground("https://example.test/file", null)
+        val after = live.snapshot
         assertEquals(listOf("a", "new", "b"), after.tabs.map { it.id })
         assertEquals("a", after.selected)
-        assertEquals(5L, after.revision)
+        assertTrue(after.revision > before.revision)
         assertEquals(listOf(before to after), writes)
         assertEquals(listOf("a", "b"), before.tabs.map { it.id })
-        var live = before
+        failWrites = true
         try {
-            live = menuPersistBackground(before, "failed", null, 100) { _, _ -> throw IOException("Full disk") }
+            model.openBackground("https://example.test/again", null)
             fail("A failed write must not publish the next tab state")
-        } catch (_: IOException) { assertSame(before, live) }
+        } catch (_: IOException) { assertSame(after, live.snapshot) }
     }
 
     @Test fun backgroundInsertionIsActiveAndPreservesPinnedTabsGroupsAndUndoHistory() {
@@ -60,13 +67,62 @@ class B30MenuStateTest {
         val closed = ClosedTabs("undo", listOf(ManualTab("closed")), emptyList(), listOf(1), "closed", null)
         val before = TabSnapshot(4, listOf(ManualTab("a", pinned = true), ManualTab("b", pinned = true),
             ManualTab("c", groupId = group.id)), "a", listOf(group), listOf(closed))
-        val after = menuBackgroundSnapshot(before, "new", "https://example.test/file", now)
+        val model = MenuTabModel(before, true, save = { _, _ -> }, now = { now }, newId = { "new" })
+        model.openBackground("https://example.test/file", MenuTabGroup.Existing(group.id))
+        val after = model.tabs.snapshot
+        assertEquals(group.id, after.tabs.single { it.id == "new" }.groupId)
+        assertNull(after.tabs.single { it.id == "a" }.groupId)
         assertEquals(listOf("a", "b", "new", "c"), after.tabs.map(ManualTab::id))
         assertEquals(before.selected, after.selected)
         assertEquals(before.groups, after.groups)
         assertEquals(before.recentlyClosed, after.recentlyClosed)
         assertEquals(now, after.tabs.first { it.id == "new" }.lastTouchedAt)
-        assertFalse(ManualTabs(after, retainLastTab = true, now = { now }).inactiveTabs(14).any { it.id == "new" })
+        assertFalse(model.tabs.inactiveTabs(14).any { it.id == "new" })
+    }
+
+    @Test fun groupedBackgroundLinkKeepsTheLiveMultiCloseUndoAndCanBeRestoredFromRecent() {
+        val group = TabGroup("study", "Study", TabGroupColour.BLUE)
+        val before = TabSnapshot(1, listOf(ManualTab("opener"), ManualTab("two"), ManualTab("three")),
+            "opener", listOf(group))
+        val writes = mutableListOf<TabSnapshot>()
+        val model = MenuTabModel(before, true, save = { _, next -> writes += next }, now = { 101 }, newId = { "book" })
+        val live = model.tabs
+        val undo = checkNotNull(live.closeTabs(listOf("two", "three")))
+        // B29 stores the combined Undo token in memory and individual rows in Recently closed.
+        assertFalse(live.snapshot.recentlyClosed.any { it.id == undo.id })
+        writes.clear()
+        assertEquals("book", model.openBackground("https://example.test/book", MenuTabGroup.Existing(group.id)))
+        assertEquals(listOf(live.snapshot), writes)
+        assertEquals("opener", live.snapshot.selected)
+        assertTrue(live.restore(undo))
+        live.select("book")
+        live.close("book")
+        assertTrue(live.restore(live.snapshot.recentlyClosed.first()))
+        assertEquals("book", live.snapshot.selected)
+        assertEquals(group.id, live.snapshot.tabs.single { it.id == "book" }.groupId)
+    }
+
+    @Test fun newGroupAndBackgroundLinkAreCommittedTogetherOrNeitherIsCreated() {
+        val before = TabSnapshot(2, listOf(ManualTab("opener")), "opener")
+        var full = true
+        val writes = mutableListOf<TabSnapshot>()
+        val model = MenuTabModel(before, true, save = { old, next ->
+            assertSame(before, old)
+            if (full) throw IOException("Full disk")
+            writes += next
+        }, now = { 101 }, newId = { "link" })
+        val choice = MenuTabGroup.New("Biology")
+        try {
+            model.openBackground("https://example.test/book", choice)
+            fail("Creating a new group for the link needs a successful save")
+        } catch (_: IOException) { assertSame(before, model.tabs.snapshot) }
+        full = false
+        assertEquals("link", model.openBackground("https://example.test/book", choice))
+        val result = model.tabs.snapshot
+        assertEquals(listOf(result), writes)
+        assertEquals("Biology", result.groups.single().name)
+        assertEquals(result.groups.single().id, result.tabs.single { it.id == "link" }.groupId)
+        assertEquals("opener", result.selected)
     }
 
     @Test fun pictureInPictureRequiresBothFullscreenAcknowledgmentsForTheExactTarget() {
