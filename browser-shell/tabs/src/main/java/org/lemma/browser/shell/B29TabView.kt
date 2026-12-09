@@ -449,11 +449,11 @@ class ManualTabView private constructor(
         val valid = addresses.map { webAddress(it)?.toASCIIString() ?: return false }.distinct()
         openTabSwitcher()
         if (!switcherOpen) return false
-        if (valid.size <= MAX_TABS - tabs.snapshot.tabs.size) {
+        if (preferences.tabGroupsEnabled && valid.size <= MAX_TABS - tabs.snapshot.tabs.size) {
             return change { addGroupTabs(group.id, valid) }
         }
 
-        // Keep the whole report selectable. An overflow group uses one Personal tab on demand.
+        // The report picker stays available when ordinary groups are hidden or the batch cannot fit.
         citedGroups[group.id] = CitedPages(valid)
         switcher.refresh()
         switcher.showCitedPages(group)

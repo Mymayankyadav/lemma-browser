@@ -95,7 +95,12 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     public void testB38CitedSourcesOpenWithOnePersonalSlotFree() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
-                B38CitedSourcesFixture.run(activity, getInstrumentation()));
+                B38CitedSourcesFixture.run(activity, getInstrumentation(), true));
+    }
+
+    public void testB38CitedSourcesStayGroupedWithTabGroupsDisabled() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B38CitedSourcesFixture.run(activity, getInstrumentation(), false));
     }
 
     public void testB38QueuedResearchRechecksApprovalBeforeServiceRead() {

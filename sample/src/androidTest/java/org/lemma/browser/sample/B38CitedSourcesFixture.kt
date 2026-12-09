@@ -12,6 +12,7 @@ import org.lemma.browser.guard.AuditDestination
 import org.lemma.browser.guard.NetworkAudit
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.TabGroupColour
+import org.lemma.browser.shell.TabPreferences
 import org.lemma.browser.shell.research.ResearchContractHost
 import org.lemma.browser.shell.research.ResearchContractUpdates
 import org.lemma.browser.shell.research.ResearchDepth
@@ -32,15 +33,16 @@ import org.lemma.browser.shell.tabs.TabDatabase
 import java.io.File
 import java.util.concurrent.CompletableFuture
 
-/** Opens a completed Standard report through the native card and B29's Personal switcher. */
+/** Opens completed reports through the native card and B29's Personal switcher. */
 object B38CitedSourcesFixture {
     private const val QUESTION = "Which fixture records support the finding?"
     private const val GROUP_NAME = "Research · $QUESTION · sources"
     private const val CITATION_COUNT = 25
     private const val PERSONAL_CAPACITY = 24
 
-    @JvmStatic fun run(activity: MainActivity, instrumentation: Instrumentation) {
-        val paths = (1..CITATION_COUNT).map { "cited-page-$it" }
+    @JvmStatic fun run(activity: MainActivity, instrumentation: Instrumentation, groupsEnabled: Boolean) {
+        val citationCount = if (groupsEnabled) CITATION_COUNT else 2
+        val paths = (1..citationCount).map { "cited-page-$it" }
         val references = paths.map { "https://reference.fixture.invalid/$it" }
         // The catalogue and book give the first and last URLs different document titles.
         val destinations = paths.mapIndexed { index, path ->
@@ -48,15 +50,20 @@ object B38CitedSourcesFixture {
             "$CATALOGUE$document?$path"
         }
         val tray = activity.researchTabTray
+        val preferences = TabPreferences(activity)
+        val previousGroupsPreference = preferences.tabGroupsEnabled
         val db = Room.databaseBuilder(activity, TabDatabase::class.java,
             File(activity.noBackupFilesDir, TabDatabase.FILE_NAME).absolutePath)
             .addMigrations(TabDatabase.MIGRATION_1_2).build()
         var feature: ResearchFeature? = null
         try {
+            preferences.tabGroupsEnabled = groupsEnabled
             instrumentation.onUi {
-                val existing = checkNotNull(tray.tabGroups).create("Existing Personal pages", TabGroupColour.GREY)
-                val occupied = List(PERSONAL_CAPACITY - 2) { "${CATALOGUE}book.html?existing=$it" }
-                check(tray.openTabGroupAddresses(existing, occupied)) { "Could not seed the occupied Personal slots" }
+                if (groupsEnabled) {
+                    val existing = checkNotNull(tray.tabGroups).create("Existing Personal pages", TabGroupColour.GREY)
+                    val occupied = List(PERSONAL_CAPACITY - 2) { "${CATALOGUE}book.html?existing=$it" }
+                    check(tray.openTabGroupAddresses(existing, occupied)) { "Could not seed the occupied Personal slots" }
+                }
 
                 val groups = ResearchTabGroupsAdapter(ResearchWatchTabs(activity), tray) { group, urls ->
                     check(urls == references) { "The report did not pass all validated citations to B29" }
@@ -75,16 +82,18 @@ object B38CitedSourcesFixture {
                 ))
                 feature = research
                 activity.setContentView(research.watchView)
+                val depth = if (groupsEnabled) ResearchDepth.STANDARD else ResearchDepth.QUICK
                 research.controller.start(ResearchRequest(
-                    QUESTION, depth = ResearchDepth.STANDARD, visibility = ResearchVisibility.BACKGROUND,
+                    QUESTION, depth = depth, visibility = ResearchVisibility.BACKGROUND,
                 ))
                 val report = checkNotNull(research.controller.progress())
                 check(report.state == ResearchState.DONE && report.citedUrls == references) {
-                    "The completed report must contain all $CITATION_COUNT validated citations"
+                    "The completed report must contain all $citationCount validated citations"
                 }
             }
             val original = db.snapshot().tabs().associate { it.id to it.address }
-            check(original.size == PERSONAL_CAPACITY - 1) { "The test requires one unoccupied Personal slot" }
+            val expectedOccupied = if (groupsEnabled) PERSONAL_CAPACITY - 1 else 1
+            check(original.size == expectedOccupied) { "Expected $expectedOccupied occupied Personal slots" }
 
             instrumentation.onUi {
                 val button = activity.findViewById<View>(R.id.research_open_sources_button)
@@ -124,8 +133,14 @@ object B38CitedSourcesFixture {
                 }
             }
             check(assertGroupedSelection(db, group.id, original) == viewer)
+            check(preferences.tabGroupsEnabled == groupsEnabled)
         } finally {
-            try { instrumentation.onUi { feature?.close() } } finally { db.close() }
+            try {
+                instrumentation.onUi { feature?.close() }
+            } finally {
+                db.close()
+                preferences.tabGroupsEnabled = previousGroupsPreference
+            }
         }
     }
 
@@ -153,7 +168,7 @@ object B38CitedSourcesFixture {
         val snapshot = db.snapshot()
         val selected = checkNotNull(snapshot.status()).selected
         val tabs = snapshot.tabs().associate { it.id to it.address }
-        check(tabs.size == PERSONAL_CAPACITY && selected !in original && tabs - selected == original) {
+        check(tabs.size == original.size + 1 && selected !in original && tabs - selected == original) {
             "Opening a citation must use one slot without displacing an existing Personal tab"
         }
         check(snapshot.details().filter { it.groupId == groupId }.map { it.id } == listOf(selected)) {
