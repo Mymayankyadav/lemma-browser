@@ -65,6 +65,40 @@ test('Live can affect a public thumbnail card while its screenshot and the adjac
   assert.ok(data.placement.every(region => !overlaps(region, data.card)));
 });
 
+test('the circled Live headings clear the painted guards only when separated from their protected siblings', async t => {
+  const results = await readFile(new URL('../fixtures/b35-live-results.html', import.meta.url), 'utf8');
+  const bridge = await readFile(join(assets, 'bridge.js'), 'utf8');
+  const host = `
+    const listener = { addListener() {} };
+    browser.runtime = { onMessage: listener, connectNative: () => ({
+      onMessage: listener, onDisconnect: listener, postMessage() {},
+    }) };
+    globalThis.lemmaNativeCompanionCover = () => () => true;
+  `;
+  const browser = await fixtureBrowser(t, { '/': results }, [...scripts, host, bridge]);
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 740, height: 255, deviceScaleFactor: 2.625, mobile: true });
+  await browser.load('/');
+  for (const adjacent of [false, true]) {
+    if (adjacent) await browser.evaluate("document.querySelectorAll('article > img, article > input').forEach(node => node.style.marginBlock = '0')");
+    const { entries, rectangles, opaque } = await browser.evaluate(`(async () => {
+      lemmaFillFields.enableDetection();
+      await document.fonts.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const { entries } = await lemmaPageMap.drawingGeometry(() => {});
+      const { rectangles, opaque, proof } = await beginCompanionCapture({ address: location.href }, () => null);
+      endCompanionCapture(proof, () => false);
+      return { entries, rectangles, opaque };
+    })()`, true);
+    for (const name of ['Desk lamp', 'Reading chair']) {
+      const { bounds: [left, top, right, bottom], secure } = entries.find(entry => entry.name === name);
+      const overlaps = ([l, t, r, b]) => l < right && left < r && t < bottom && top < b;
+      assert.equal(secure, false, name);
+      assert.equal(rectangles.some(overlaps), false, name);
+      assert.equal(opaque.some(overlaps), adjacent, name);
+    }
+  }
+});
+
 test('the packaged Companion drawing projection keeps B34 IDs, withholds field values, and follows scroll and reflow', async t => {
   const browser = await fixtureBrowser(t, { '/': html }, scripts);
   await browser.load('/');

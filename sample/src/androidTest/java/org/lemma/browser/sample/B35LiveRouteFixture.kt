@@ -132,7 +132,13 @@ internal object B35LiveRouteFixture {
         check(drawing.getString("kind") == "area" && drawing.has("strokes"))
         val ids = drawing.getJSONArray("element_ids")
         val shared = (0 until ids.length()).map(ids::getString).toSet()
-        fun drawnId(name: String) = frozen.elements.first { it.text == name && it.elementId in shared }.elementId
+        fun drawnId(name: String): String {
+            val matching = frozen.elements.filter { it.text == name }
+            check(matching.isNotEmpty()) { "The frozen drawing did not select the $name heading" }
+            return checkNotNull(matching.firstOrNull { it.elementId in shared }) {
+                "The Drawing upload omitted the selected $name heading"
+            }.elementId
+        }
 
         val image = drawing.getJSONObject("image")
         val width = image.getInt("width")

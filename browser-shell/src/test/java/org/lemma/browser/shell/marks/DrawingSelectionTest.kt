@@ -44,6 +44,29 @@ class DrawingSelectionTest {
         assertNull(selectDrawing(ViewPageGeometry("page", PageBox(200.0, 200.0, 300.0, 300.0), emptyMap()), listOf(loop)))
     }
 
+    @Test fun circledResultHeadingsMustClearThumbnailAndPasswordMasks() {
+        val viewport = PageBox(0.0, 0.0, 800.0, 364.0)
+        val loop = DrawingStroke(DrawingTool.PEN, listOf(DrawPoint(160.0, 320.0), DrawPoint(616.0, 320.0),
+            DrawPoint(616.0, 58.0), DrawPoint(160.0, 58.0), DrawPoint(160.0, 320.0)), 3.0, 0)
+
+        // These are the heading and padded mask bounds from the landscape Live results page.
+        fun selectedIds(gap: Double): List<String> {
+            val elements = mapOf(
+                "pm:lamp" to ViewPageElement(PageBox(224.0, 65.52, 656.0, 87.52), "Desk lamp"),
+                "pm:chair" to ViewPageElement(PageBox(224.0, 152.87, 656.0, 174.87), "Reading chair"),
+                "pm:password" to ViewPageElement(PageBox(224.0, 174.87 + gap, 419.67, 196.87 + gap), secure = true),
+                "pm:book" to ViewPageElement(PageBox(224.0, 240.22, 656.0, 262.22), "Book stand"),
+            )
+            val thumbnailMask = PageBox(221.0, 84.0 + gap, 291.0, 139.0 + gap)
+            val passwordMask = PageBox(221.0, 171.0 + gap, 423.0, 200.0 + gap)
+            val page = ViewPageGeometry("page", viewport, elements, secureRegions = listOf(thumbnailMask, passwordMask))
+            return requireNotNull(selectDrawing(page, listOf(loop))).elementIds
+        }
+
+        assertEquals(listOf("pm:book"), selectedIds(0.0))
+        assertEquals(listOf("pm:lamp", "pm:chair", "pm:book"), selectedIds(10.0))
+    }
+
     @Test fun undoRestoresAnErasureAsOneGesture() {
         val pen = DrawingStroke(DrawingTool.PEN, listOf(DrawPoint(1.0, 1.0)), 3.0, 0)
         val second = pen.copy(points = listOf(DrawPoint(3.0, 3.0)))
