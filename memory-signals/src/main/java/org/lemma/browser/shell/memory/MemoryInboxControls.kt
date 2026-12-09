@@ -35,7 +35,7 @@ internal class MemoryInboxControls(private val activity: Activity) {
     }
 
     private fun openLegacy() = load { state ->
-        val drafts = state.pending
+        val drafts = state.visibleDrafts
         val labels = drafts.map { activity.getString(R.string.memory_list_label, label(it.category), it.text) }
         show(AlertDialog.Builder(activity)
             .setTitle(R.string.memory_browsing)

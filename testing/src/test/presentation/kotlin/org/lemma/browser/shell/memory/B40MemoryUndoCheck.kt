@@ -15,6 +15,9 @@ object B40MemoryUndoCheck {
         restartDoesNotResurrectAnAlreadyRemovedKeep()
         failedDeliveryReturnsDraft()
         disablingCategoriesPreservesTheOwnersUndeliveredKeep()
+        keepUndoPreservesEditsAcrossCategoryChanges()
+        rejectUndoPreservesEditsAcrossCategoryChanges()
+        hiddenEditsLeaveRoomForCurrentSuggestions()
         rejectUndoAndCategoryChanges()
         interruptedKeepReturnsEditedDraftAfterRestart()
         undoPreservesSuggestionsAddedWhileSnackbarIsVisible()
@@ -134,6 +137,65 @@ object B40MemoryUndoCheck {
             reopened.propose(listOf(first))
             check(reopened.state().pending.isEmpty() && reopened.state().kept == listOf(edited))
         }
+    }
+
+    private fun keepUndoPreservesEditsAcrossCategoryChanges() {
+        for (disableBeforeUndo in listOf(false, true)) {
+            val file = InMemoryFile()
+            val inbox = inbox(file)
+            val edited = first.copy(text = "I grow orchids for the scent")
+            val keep = checkNotNull(inbox.keepForUndo(first.id, edited.text))
+            if (disableBeforeUndo) inbox.choose(emptySet())
+            check(inbox.undo(keep))
+            if (!disableBeforeUndo) inbox.choose(emptySet())
+
+            val reopened = MemoryInbox(file)
+            reopened.propose(listOf(first, second))
+            val hidden = reopened.state()
+            check(hidden.pending == listOf(edited) && hidden.visibleDrafts.isEmpty())
+            check(hidden.kept.isEmpty() && hidden.uncommittedKeeps.isEmpty())
+            check(reopened.keepForUndo(first.id, edited.text) == null && reopened.rejectForUndo(first.id) == null)
+            check(reopened.commit(keep, KeptMemorySink { error("An undone Keep must not publish") }))
+            reopened.choose(setOf(first.category))
+            check(reopened.state().visibleDrafts == listOf(edited))
+            reopened.propose(listOf(first))
+            check(reopened.state().visibleDrafts == listOf(edited))
+        }
+    }
+
+    private fun rejectUndoPreservesEditsAcrossCategoryChanges() {
+        val file = InMemoryFile()
+        val inbox = inbox(file)
+        val edited = first.copy(text = "Only grow indoor orchids")
+        val keep = checkNotNull(inbox.keepForUndo(first.id, edited.text))
+        check(inbox.undo(keep))
+        val reject = checkNotNull(inbox.rejectForUndo(edited.id))
+        inbox.choose(emptySet())
+        check(inbox.undo(reject))
+
+        val reopened = MemoryInbox(file)
+        check(reopened.state().visibleDrafts.isEmpty() && reopened.state().dismissed.isEmpty())
+        reopened.choose(setOf(first.category))
+        reopened.propose(listOf(first))
+        check(reopened.state().visibleDrafts == listOf(edited))
+    }
+
+    private fun hiddenEditsLeaveRoomForCurrentSuggestions() {
+        val inbox = inbox()
+        val edited = first.copy(text = "I grow orchids")
+        check(inbox.undo(checkNotNull(inbox.keepForUndo(first.id, edited.text))))
+        val food = BrowsingMemory("fixture-food", MemoryCategory.FOOD, "Often read about tea")
+        val generated = (0 until 48).map { food.copy(id = "food-$it") }
+        inbox.choose(setOf(food.category))
+        inbox.propose(generated)
+        check(inbox.state().visibleDrafts == generated)
+        check(inbox.state().pending.single { it.id == first.id } == edited)
+
+        val reject = checkNotNull(inbox.rejectForUndo(generated.first().id))
+        inbox.propose(listOf(food))
+        check(inbox.state().visibleDrafts == listOf(food) + generated.drop(1))
+        check(inbox.undo(reject))
+        check(inbox.state().visibleDrafts.toSet() == (generated + food).toSet())
     }
 
     private fun rejectUndoAndCategoryChanges() {

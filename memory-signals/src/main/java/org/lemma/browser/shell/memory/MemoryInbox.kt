@@ -8,7 +8,9 @@ internal data class MemoryInboxState(
     val dismissed: Set<String> = emptySet(),
     val uncommittedKeeps: List<BrowsingMemory> = emptyList(),
     val editedDrafts: Set<String> = emptySet(),
-)
+) {
+    val visibleDrafts: List<BrowsingMemory> get() = pending.filter { it.category in categories }
+}
 
 internal interface MemoryStateFile {
     fun read(): MemoryInboxState
@@ -20,7 +22,7 @@ internal sealed interface MemoryChange {
     val index: Int
 
     data class Kept(override val memory: BrowsingMemory, override val index: Int, val saved: BrowsingMemory) : MemoryChange
-    data class Rejected(override val memory: BrowsingMemory, override val index: Int) : MemoryChange
+    data class Rejected(override val memory: BrowsingMemory, override val index: Int, val edited: Boolean) : MemoryChange
     data class Removed(override val memory: BrowsingMemory, override val index: Int) : MemoryChange
 }
 
@@ -57,7 +59,8 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
 
     fun choose(categories: Set<MemoryCategory>) {
         val before = state()
-        val pending = before.pending.filter { it.category in categories }
+        // Category choices suppress suggestions. Keep the owner's drafts available for re-enabling.
+        val pending = before.pending.filter { it.category in categories || it.id in before.editedDrafts }
         stateFile.write(before.copy(categories = categories, pending = pending,
             editedDrafts = before.editedDrafts.intersect(pending.map(BrowsingMemory::id).toSet())))
     }
@@ -69,13 +72,14 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
         val incoming = memories.filter { it.category in before.categories && it.id !in resolved }
             .map { edited[it.id] ?: it }
         val existing = before.pending.map(BrowsingMemory::id).toSet()
-        val room = (PENDING_LIMIT - before.pending.size).coerceAtLeast(0)
         val pending = if (undoable.values.any { it is MemoryChange.Kept || it is MemoryChange.Rejected }) {
+            val room = (PENDING_LIMIT - before.visibleDrafts.size).coerceAtLeast(0)
             incoming.filterNot { it.id in existing }.distinctBy(BrowsingMemory::id).take(room) + before.pending
         } else {
             val merged = (incoming + before.pending).distinctBy(BrowsingMemory::id)
+            val visibleEdits = edited.values.count { it.category in before.categories }
             val generated = merged.filterNot { it.id in edited }
-                .take((PENDING_LIMIT - edited.size).coerceAtLeast(0)).map(BrowsingMemory::id).toSet()
+                .take((PENDING_LIMIT - visibleEdits).coerceAtLeast(0)).map(BrowsingMemory::id).toSet()
             merged.filter { it.id in edited || it.id in generated }
         }
         if (pending != before.pending) stateFile.write(before.copy(pending = pending))
@@ -104,10 +108,14 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
 
     fun rejectForUndo(id: String): MemoryChange.Rejected? {
         val before = state()
-        val index = before.pending.indexOfFirst { it.id == id }
+        val index = before.pending.indexOfFirst { it.id == id && it.category in before.categories }
         if (index < 0) return null
-        val change = MemoryChange.Rejected(before.pending[index], index)
-        stateFile.write(before.copy(pending = before.pending.filterNot { it.id == id }, dismissed = before.dismissed + id))
+        val change = MemoryChange.Rejected(before.pending[index], index, id in before.editedDrafts)
+        stateFile.write(before.copy(
+            pending = before.pending.filterNot { it.id == id },
+            dismissed = before.dismissed + id,
+            editedDrafts = before.editedDrafts - id,
+        ))
         undoable[id] = change
         return change
     }
@@ -133,10 +141,19 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
         if (undoable[id] !== change) return false
         val before = state()
         val after = when (change) {
-            is MemoryChange.Kept -> before.copy(pending = restoreDraft(before, change.copy(memory = change.saved)), kept = before.kept.filterNot { it.id == id },
+            is MemoryChange.Kept -> before.copy(
+                pending = restore(before.pending, change.copy(memory = change.saved)),
+                kept = before.kept.filterNot { it.id == id },
                 uncommittedKeeps = before.uncommittedKeeps.filterNot { it.id == id },
-                editedDrafts = if (change.saved.category in before.categories) before.editedDrafts + id else before.editedDrafts - id)
-            is MemoryChange.Rejected -> before.copy(pending = restoreDraft(before, change), dismissed = before.dismissed - id)
+                editedDrafts = before.editedDrafts + id,
+            )
+            is MemoryChange.Rejected -> {
+                val pending = if (change.edited || change.memory.category in before.categories) {
+                    restore(before.pending, change)
+                } else before.pending
+                before.copy(pending = pending, dismissed = before.dismissed - id,
+                    editedDrafts = if (change.edited) before.editedDrafts + id else before.editedDrafts)
+            }
             is MemoryChange.Removed -> before.copy(kept = restore(before.kept, change), dismissed = before.dismissed - id)
         }
         stateFile.write(after)
@@ -158,16 +175,12 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
             }
             stateFile.write(before.copy(uncommittedKeeps = before.uncommittedKeeps.filterNot { it.id == id }))
         }
-        if (change is MemoryChange.Rejected) {
-            val before = state()
-            if (id in before.editedDrafts) stateFile.write(before.copy(editedDrafts = before.editedDrafts - id))
-        }
         undoable.remove(id)
         return delivered
     }
 
     private fun keepChange(before: MemoryInboxState, id: String, ownerText: String): MemoryChange.Kept? {
-        val index = before.pending.indexOfFirst { it.id == id }
+        val index = before.pending.indexOfFirst { it.id == id && it.category in before.categories }
         if (index < 0) return null
         val text = ownerText.trim().takeIf { it.isNotEmpty() && it.length <= 512 } ?: return null
         val draft = before.pending[index]
@@ -180,9 +193,6 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
             uncommittedKeeps = before.uncommittedKeeps.filterNot { it.id == change.memory.id } +
                 if (undoable) listOf(change.saved) else emptyList()))
     }
-
-    private fun restoreDraft(before: MemoryInboxState, change: MemoryChange): List<BrowsingMemory> =
-        if (change.memory.category in before.categories) restore(before.pending, change) else before.pending
 
     private fun restore(rows: List<BrowsingMemory>, change: MemoryChange) =
         rows.filterNot { it.id == change.memory.id }.toMutableList().apply {

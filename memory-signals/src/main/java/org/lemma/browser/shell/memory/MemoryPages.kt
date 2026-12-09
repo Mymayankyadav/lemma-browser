@@ -93,12 +93,13 @@ internal class MemoryPages(
         private fun renderInbox(state: MemoryInboxState) {
             page(R.string.memory_browsing, activity.getString(R.string.memory_intro))
             content.place(button(R.string.memory_categories) { categories(state.categories) }, 8, WRAP)
-            if (state.pending.isNotEmpty()) {
+            val drafts = state.visibleDrafts
+            if (drafts.isNotEmpty()) {
                 val heading = row()
                 heading.addView(section(R.string.memory_to_review), LinearLayout.LayoutParams(0, WRAP, 1f))
-                heading.addView(tag(state.pending.size.toString()))
+                heading.addView(tag(drafts.size.toString()))
                 content.place(heading, 28)
-                state.pending.forEach { draft -> content.place(suggestion(draft), 12) }
+                drafts.forEach { draft -> content.place(suggestion(draft), 12) }
             } else if (state.kept.isEmpty()) {
                 content.place(body(activity.getString(R.string.memory_empty), 14f, colors.textSecondary), 28)
             }
