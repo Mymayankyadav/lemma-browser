@@ -42,7 +42,7 @@ test('S-1 and S-4: the live page-map covers every classified field in page, area
   const afterAuthorRule = await browser.evaluate(`(() => {
     const image = document.querySelector('img');
     if (!image.complete || image.naturalWidth === 0) throw new Error('Fixture image did not decode');
-    document.styleSheets[0].insertRule('img::before { content: attr(alt); }');
+    document.styleSheets[0].insertRule('figure::before { content: "Author caption"; }');
     return lemmaPageMap.companionPlan({});
   })()`, true);
   assert.equal(afterAuthorRule, null, 'an authored image caption still refuses the screenshot');
