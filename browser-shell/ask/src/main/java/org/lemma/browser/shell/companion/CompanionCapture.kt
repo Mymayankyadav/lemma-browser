@@ -32,7 +32,7 @@ internal data class PickerMap(val width: Float, val height: Float, val entries: 
 internal data class PageLabel(val url: String, val title: String)
 
 internal sealed interface CaptureRequest {
-    data class Selection(val raw: String) : CaptureRequest
+    data class Selection(val raw: String? = null) : CaptureRequest
     data class Page(val visibleOnly: Boolean = false, val screenshot: Boolean = false) : CaptureRequest
     data class Element(val id: String) : CaptureRequest
     data class Image(val id: String) : CaptureRequest

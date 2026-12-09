@@ -52,6 +52,7 @@ internal class CompanionPanel(
         fun reveal(page: CompanionTab, reference: CompanionReference)
         fun copy(answer: CompanionSay)
         fun pin(page: CompanionTab, answer: CompanionSay, auto: Boolean = false, button: Button? = null)
+        fun pinState(page: CompanionTab, answer: CompanionSay, button: Button)
         fun card(page: CompanionTab, answer: CompanionSay)
         fun notes(page: CompanionTab, answer: CompanionSay)
         fun reopenChat()
@@ -271,6 +272,7 @@ internal class CompanionPanel(
             isHorizontalScrollBarEnabled = false
             addView(row)
         })
+        actions.pinState(page, answer, pin)
     }
 
     private fun reflectVisibility() {
@@ -282,6 +284,7 @@ internal class CompanionPanel(
         status.visibility = if (!showingPeek && status.text.isNotEmpty()) VISIBLE else GONE
         chipsScroll.visibility = if (searchable && hasChips && !showingPeek) VISIBLE else GONE
         composer.visibility = if (searchable) VISIBLE else GONE
+        send.visibility = if (modeAvailable) VISIBLE else GONE
     }
 
     private fun text(size: Float) = TextView(context).apply {

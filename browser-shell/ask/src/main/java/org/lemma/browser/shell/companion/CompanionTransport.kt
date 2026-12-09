@@ -19,7 +19,11 @@ data class CompanionSendAuthority(
 sealed interface CompanionEvent {
     val group: String
 
-    data class Attachment(override val group: String, val state: CompanionAttachment?) : CompanionEvent
+    data class Attachment(
+        override val group: String,
+        val state: CompanionAttachment?,
+        val ended: CompanionAttachment? = null,
+    ) : CompanionEvent
 
     /** The host supplies an audited browser-view-step (say) for this session or turn. */
     data class Say(
@@ -39,6 +43,8 @@ interface CompanionTransport {
     fun observe(receive: (CompanionEvent) -> Unit): AutoCloseable
     fun offerAttachCode(group: String): CompletionStage<CompanionAttachOffer>
     fun stop(group: String, attachment: CompanionAttachment)
+    /** Suspend owner-visible relay effects while the browser is backgrounded, bubbled or locked. */
+    fun ownerVisibility(visible: Boolean)
 
     /** Resolve the current device context on Send. A null attachment requests a Hand-off context. */
     fun sendAuthority(group: String, attachment: CompanionAttachment?): CompletionStage<CompanionSendAuthority>

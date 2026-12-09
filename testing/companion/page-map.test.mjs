@@ -17,7 +17,7 @@ test('S-1 and S-4: the live page-map covers every classified field in page, area
   const proof = await browser.evaluate(`(() => {
     lemmaFillFields.enableDetection();
     const target = lemmaPageMap.companionPicker('element').entries.find(entry => entry.name === 'Classification table');
-    const before = [...document.querySelectorAll('input')].map(node => {
+    const before = [...document.querySelectorAll('input[id]')].map(node => {
       const box = node.getBoundingClientRect();
       return [node.id, box.left, box.top, box.right, box.bottom];
     });
@@ -37,7 +37,7 @@ test('S-1 and S-4: the live page-map covers every classified field in page, area
   }
   assert.ok(proof.after.some(field => field.includes('value="B34PasswordGlyph"')));
   assert.equal(await browser.evaluate("document.querySelectorAll('style').length"), 1);
-  assert.equal(await browser.evaluate("document.querySelectorAll('input').length"), 5);
+  assert.equal(await browser.evaluate("document.querySelectorAll('input').length"), 6);
 });
 
 test('S-5: BF2 text and structured outline preserve visible labels without hidden or form value data', async t => {
@@ -48,20 +48,51 @@ test('S-5: BF2 text and structured outline preserve visible labels without hidde
     const picker = lemmaPageMap.companionPicker('element');
     const anchor = picker.entries.find(entry => entry.name === 'Classified fields');
     const full = await lemmaPageMap.companionMap(false);
-    const selection = lemmaPageMap.companionSelection('Compare 4111111111111111');
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelector('#selection'));
+    document.getSelection().addRange(range);
+    const selection = lemmaPageMap.companionSelection();
+    document.getSelection().removeAllRanges();
     const image = lemmaPageMap.companionPicker('image').entries[0];
     return { full, element: lemmaPageMap.companionDetails(anchor.id), selection,
       image: lemmaPageMap.companionDetails(image.id, 'image') };
   })()`, true);
   const serialized = JSON.stringify(result);
-  assert.doesNotMatch(serialized, /Hidden fixture words|B34PasswordGlyph|413907|7812|4111111111111111|432\.10|onclick/);
+  assert.doesNotMatch(serialized, /Hidden fixture words|Hidden selection value|B34PasswordGlyph|413907|7812|4111111111111111|432\.10|unsent ordinary value|onclick/);
   assert.match(JSON.stringify(result.element.outline), /"tag":"table"/);
   assert.match(JSON.stringify(result.element.outline), /"tag":"a","children":/);
   assert.match(JSON.stringify(result.element.outline), /Password/);
-  assert.match(result.selection.text, /Compare ••••/);
+  assert.match(result.selection.text, /••••/);
+  assert.equal(result.selection.heading, "Compare plans");
   assert.match(result.image.text, /One orange book/);
   assert.ok(result.full.entries.every(item => !('value' in item) && !('options' in item) && !('states' in item)));
   assert.ok(result.full.entries.some(item => item.role === 'heading' && item.name === 'Compare plans'));
+  assert.ok(result.full.entries.some(item => item.role === 'field-label' && item.name === 'Contact preference'));
+});
+
+test('selection requires top-document range provenance and text refs can be revealed', async t => {
+  const browser = await fixtureBrowser(t, { '/': page, '/frame': '<p>Unrelated frame selection</p>' },
+    [isolatedAPI, ...scripts, secureClassifier]);
+  await browser.load('/');
+  const result = await browser.evaluate(`(async () => {
+    const foreign = document.createElement('iframe');
+    foreign.src = '/frame';
+    const loaded = new Promise(resolve => foreign.addEventListener('load', resolve, { once: true }));
+    document.body.append(foreign);
+    await loaded;
+    foreign.focus();
+    const range = foreign.contentDocument.createRange();
+    range.selectNodeContents(foreign.contentDocument.querySelector('p'));
+    foreign.contentDocument.getSelection().addRange(range);
+    const rejected = lemmaPageMap.companionSelection('Unrelated frame selection');
+    foreign.remove();
+    const map = await lemmaPageMap.companionMap(false);
+    const item = map.entries.find(entry => entry.role === 'text' && entry.name === 'Annual plan costs less.');
+    const ref = await lemmaPageMap.companionReveal(item.id);
+    return { rejected, ref };
+  })()`, true);
+  assert.equal(result.rejected, null);
+  assert.equal(result.ref.rect.length, 4);
 });
 
 test('a focused editable masks the dropdown region and an animated layout is refused', async t => {

@@ -10,6 +10,9 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.Toast
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.PrivateTabsActivity
+import org.lemma.browser.shell.companion.CompanionBrowser
 
 internal class AskControls(
     private val activity: Activity,
@@ -35,7 +38,7 @@ internal class AskControls(
         setOnClickListener {
             @Suppress("UNCHECKED_CAST")
             val open = actions.getTag(R.id.companion_entry) as? (String) -> Unit
-            input?.question?.let { open?.invoke(it.drop(4).trim()) }
+            input?.let { open?.invoke(if (it.companion) it.question.drop(4).trim() else it.question) }
         }
     }
 
@@ -46,15 +49,24 @@ internal class AskControls(
         addButton(R.string.ask_chatgpt, R.id.ask_chatgpt, AskProvider.CHATGPT)
         addView(send, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         addView(companion, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        if (activity !is PrivateTabsActivity) addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {
+                val browser = view.parent as? ManualTabView ?: return
+                if (view.getTag(R.id.companion_entry) == null) view.post { CompanionBrowser.mount(activity, browser) }
+            }
+            override fun onViewDetachedFromWindow(view: View) = Unit
+        })
     }
 
     fun update(input: AddressBarInput) {
         this.input = input as? AddressBarInput.Ask
         val explicit = this.input?.companion == true
-        actions.visibility = if (this.input == null || explicit && actions.getTag(R.id.companion_entry) == null) View.GONE else View.VISIBLE
+        val installed = actions.getTag(R.id.companion_entry) != null
+        val useCompanion = installed && (explicit || !attached)
+        actions.visibility = if (activity is PrivateTabsActivity || this.input == null || explicit && !installed) View.GONE else View.VISIBLE
         for (index in 0 until actions.childCount) {
             val item = actions.getChildAt(index)
-            item.visibility = if (if (explicit) item === companion else item !== companion && (item === send) == attached) {
+            item.visibility = if (if (useCompanion) item === companion else item !== companion && (item === send) == attached) {
                 View.VISIBLE
             } else View.GONE
         }

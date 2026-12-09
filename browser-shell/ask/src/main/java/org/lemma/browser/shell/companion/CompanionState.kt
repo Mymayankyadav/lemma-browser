@@ -96,16 +96,14 @@ sealed interface CompanionPresence {
 
 internal class CompanionPresenceState {
     private var attachment: CompanionAttachment? = null
-    private var blocked: Pair<UUID, Long>? = null
+    private val retired = mutableMapOf<UUID, Long>()
     private var stoppedAt: Instant? = null
 
     fun confirmed(value: CompanionAttachment?, now: Instant) {
-        if (value != null && blocked?.let { (session, version) ->
-                session == value.sessionId && value.version <= version
-            } == true
-        ) return
+        if (value != null && value.version <= (retired[value.sessionId] ?: -1)) return
         val previous = attachment
         if (value != null && previous?.sessionId == value.sessionId && value.version < previous.version) return
+        if (previous != null && (value == null || previous.sessionId != value.sessionId)) retire(previous)
         attachment = value
         if (value != null) stoppedAt = null
         else if (previous != null) stoppedAt = minOf(now, previous.expiresAt)
@@ -113,7 +111,7 @@ internal class CompanionPresenceState {
 
     fun deactivate(now: Instant): CompanionAttachment? {
         val stopped = attachment ?: return null
-        blocked = stopped.sessionId to stopped.version
+        retire(stopped)
         stoppedAt = minOf(now, stopped.expiresAt)
         attachment = null
         return stopped
@@ -124,6 +122,10 @@ internal class CompanionPresenceState {
         if (active != null && now < active.expiresAt) return CompanionPresence.Listening(active)
         val lapse = active?.expiresAt ?: stoppedAt
         return lapse?.let(CompanionPresence::Lapsed) ?: CompanionPresence.HandOff
+    }
+
+    private fun retire(attachment: CompanionAttachment) {
+        retired.merge(attachment.sessionId, attachment.version, ::maxOf)
     }
 }
 
@@ -147,6 +149,7 @@ internal class CompanionThread {
     val turns = mutableMapOf<String, Pair<Long, CompanionTab>>()
     var lastLivePage: CompanionTab? = null
     var attachOffer: CompanionAttachOffer? = null
+    var pendingAttachment: CompanionAttachment? = null
 
     fun newTopic() {
         messages.clear()
