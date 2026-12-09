@@ -24,6 +24,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -884,12 +885,11 @@ class ManualTabView private constructor(
             val address = geckoWebAddress(entry.address)?.toASCIIString()
             entry.title.ifBlank { address ?: resources.getString(R.string.tab_loading) }
         }.toTypedArray()
-        navigationDialog?.dismiss()
-        navigationDialog = AlertDialog.Builder(activity)
+        showNavigationDialog(AlertDialog.Builder(activity)
             .setTitle(if (back) R.string.browser_back_history else R.string.browser_forward_history)
             .setItems(labels) { _, index -> if (attached === page) page.jump(entries[index]) }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .create())
         return true
     }
 
@@ -898,12 +898,20 @@ class ManualTabView private constructor(
         val address = page.displayAddress ?: return
         val host = browserDisplayAddress(address)?.first ?: return
         val state = resources.getString(page.siteStatus)
-        navigationDialog?.dismiss()
-        navigationDialog = AlertDialog.Builder(activity)
+        showNavigationDialog(AlertDialog.Builder(activity)
             .setTitle(R.string.browser_site_info_title)
             .setMessage("$host\n$state")
             .setPositiveButton(android.R.string.ok, null)
-            .show()
+            .create())
+    }
+
+    private fun showNavigationDialog(dialog: AlertDialog) {
+        navigationDialog?.dismiss()
+        navigationDialog = dialog
+        dialog.setOnDismissListener { if (navigationDialog === dialog) navigationDialog = null }
+        // Dialogs own their windows and do not inherit the Private Activity's capture protection.
+        if (privateMode) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.show()
     }
 
     private fun bookmarkPage() {

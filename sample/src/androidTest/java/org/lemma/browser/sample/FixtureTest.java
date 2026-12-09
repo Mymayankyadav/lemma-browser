@@ -41,6 +41,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -420,7 +421,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 actOnBrowserWindowView(org.lemma.browser.shell.R.id.new_tab_private_lock_switch, 15_000,
                         node -> node.isCheckable() && node.isEnabled() == canLock
                                 && activity.getString(org.lemma.browser.shell.R.string.new_tab_private_lock)
-                                        .contentEquals(node.getText())));
+                                        .equals(String.valueOf(node.getText()))));
         assertFalse("Private home exposed Personal shortcuts",
                 actOnBrowserWindowView(org.lemma.browser.shell.R.id.new_tab_shortcut_tile, 500, node -> true));
         assertFalse("Private home exposed Continue rows",
@@ -1129,28 +1130,9 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 node -> node.performAction(AccessibilityNodeInfo.ACTION_CLICK))) {
             getInstrumentation().waitForIdleSync();
         }
-        AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
-        assertNotNull("No active browser window", root);
-        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
-        queue.add(root);
-        boolean opened = false;
-        while (!queue.isEmpty()) {
-            AccessibilityNodeInfo node = queue.removeFirst();
-            String text = String.valueOf(node.getText());
-            String description = String.valueOf(node.getContentDescription());
-            if (!opened && node.isVisibleToUser()
-                    && (text.matches("[0-9]+ tabs?") || description.matches("[0-9]+ tabs?"))) {
-                opened = node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-            }
-            if (!opened) {
-                for (int index = 0; index < node.getChildCount(); index++) {
-                    AccessibilityNodeInfo child = node.getChild(index);
-                    if (child != null) queue.add(child);
-                }
-            }
-            node.recycle();
-        }
-        assertTrue("Could not open the tab tray", opened);
+        assertTrue("Could not open the tab tray", actOnBrowserWindowView(
+                org.lemma.browser.shell.R.id.browser_tabs, 15_000,
+                node -> node.performAction(AccessibilityNodeInfo.ACTION_CLICK)));
         getInstrumentation().waitForIdleSync();
     }
 
@@ -1513,6 +1495,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         clickActiveSwitcherView("tab_switcher_tab", 1);
         clickTabControl("Read the sample book record");
         assertTrue("Private book did not render", tabControl("Sample book record", false, 15_000));
+        verifySecurePrivateChromeDialog(org.lemma.browser.shell.R.id.browser_back,
+                AccessibilityNodeInfo.ACTION_LONG_CLICK, org.lemma.browser.shell.R.string.browser_back_history);
+        verifySecurePrivateChromeDialog(org.lemma.browser.shell.R.id.browser_site_chip,
+                AccessibilityNodeInfo.ACTION_CLICK, org.lemma.browser.shell.R.string.browser_site_info_title);
         openTabTray();
         clickActiveSwitcherView("tab_switcher_tab", 0);
         assertTrue("Private switch did not reattach the catalogue", tabControl("Lemma browser fixture", false, 15_000));
@@ -1536,6 +1522,42 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         assertEquals("Private activity mutated the personal snapshot", before,
                 new String(Files.readAllBytes(snapshot.toPath()), StandardCharsets.UTF_8));
         Log.i("LemmaB6", "B7 manual_private=separate_tray switch close_last_undo ephemeral_reopen personal_snapshot_unchanged");
+    }
+
+    private void verifySecurePrivateChromeDialog(int control, int action, int title) throws Exception {
+        String browserWindow = focusedWindow();
+        assertTrue("Private chrome did not open its dialog", actOnBrowserWindowView(control, 15_000,
+                node -> node.performAction(action)));
+        try {
+            String label = getInstrumentation().getTargetContext().getString(title);
+            assertTrue("The Private dialog title was missing", tabControl(label, false, 15_000));
+            String dialog = focusedWindow();
+            assertFalse("Expected a distinct dialog window for " + label, browserWindow.equals(dialog));
+            Matcher window = Pattern.compile("(?ms)^\\h*Window #\\d+ " + Pattern.quote(dialog)
+                    + ":\\R(.*?)(?=^\\h*Window #\\d+ |\\z)").matcher(windowDump("windows"));
+            assertTrue("Could not find the focused Private dialog for " + label, window.find());
+            assertTrue("Private dialog permits screen capture: " + label,
+                    Pattern.compile("(?m)^\\h*fl=[^\\r\\n]*\\bSECURE\\b").matcher(window.group(1)).find());
+        } finally {
+            getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            getInstrumentation().waitForIdleSync();
+        }
+    }
+
+    private String focusedWindow() throws IOException {
+        Matcher result = Pattern.compile("mCurrentFocus=(Window\\{[^}]+})").matcher(windowDump("displays"));
+        assertTrue("No focused window in the device fixture", result.find());
+        return result.group(1);
+    }
+
+    private String windowDump(String view) throws IOException {
+        try (var reader = new BufferedReader(new InputStreamReader(new ParcelFileDescriptor.AutoCloseInputStream(
+                getInstrumentation().getUiAutomation().executeShellCommand("dumpsys -t 4 window " + view)),
+                StandardCharsets.UTF_8))) {
+            var dump = new StringBuilder();
+            for (String line; (line = reader.readLine()) != null;) dump.append(line).append('\n');
+            return dump.toString();
+        }
     }
 
     private void enableSwitcherViewIds() {
