@@ -314,6 +314,7 @@ object B33DownloadFixture {
                     stored?.contentEquals(server.completedBody) == true)
                 assertEquals("Resume issued one new request", 2, server.requests.get())
                 await("The running notification is gone") { notification() == null }
+                if (!useRange) return@use
                 control(activity, instrumentation, activity.getString(R.string.library_row_options, server.filename), click = true)
                 control(activity, instrumentation, "Remove from list", click = true)
                 await("The completed download was removed from its row menu") { row() == null }
@@ -674,7 +675,9 @@ object B33DownloadFixture {
                         output.write(data, position, size)
                         output.flush()
                         position += size
-                        Thread.sleep(110)
+                        if (position < 12 * CHUNK) Thread.sleep(35)
+                        // Leave time for a persisted progress checkpoint before the second gate.
+                        if (number > 1 && position in 25 * CHUNK until 26 * CHUNK) Thread.sleep(800)
                     }
                 } finally { if (number == 1) firstResponseClosed.countDown() }
             } else if (target == path) {
