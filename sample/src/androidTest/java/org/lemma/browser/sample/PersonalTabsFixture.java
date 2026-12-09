@@ -2,7 +2,9 @@
 package org.lemma.browser.sample;
 
 import static junit.framework.Assert.assertEquals;
+import static junit.framework.Assert.fail;
 
+import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.os.SystemClock;
@@ -11,6 +13,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayDeque;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -23,19 +26,41 @@ final class PersonalTabsFixture {
 
     private PersonalTabsFixture() {}
 
+    static MainActivity openFreshTabs(Instrumentation instrumentation, Supplier<MainActivity> getActivity)
+            throws IOException {
+        reset(instrumentation.getTargetContext());
+        return getActivity.get();
+    }
+
     static void withFreshTabs(Instrumentation instrumentation, Supplier<MainActivity> getActivity, Check check)
             throws Exception {
         Context context = instrumentation.getTargetContext();
-        reset(context);
-        MainActivity activity = getActivity.get();
+        MainActivity activity = openFreshTabs(instrumentation, getActivity);
         try {
             awaitCatalogueTitle(instrumentation, activity);
             check.run(activity, context, snapshot(context));
         } finally {
-            instrumentation.runOnMainSync(getActivity.get()::finish);
-            instrumentation.waitForIdleSync();
-            reset(context);
+            finishAndReset(instrumentation, getActivity.get());
         }
+    }
+
+    static void finishAndReset(Instrumentation instrumentation, Activity activity) throws IOException {
+        finishAndAwaitDestruction(instrumentation, activity);
+        reset(instrumentation.getTargetContext());
+    }
+
+    static void finishAndAwaitDestruction(Instrumentation instrumentation, Activity activity) {
+        instrumentation.runOnMainSync(activity::finish);
+        // The main queue can go idle before Android delivers onDestroy. Until then Gecko
+        // can still commit a location and the tab store can recreate its compatibility file.
+        var destroyed = new AtomicBoolean();
+        long deadline = SystemClock.elapsedRealtime() + 10_000;
+        do {
+            instrumentation.runOnMainSync(() -> destroyed.set(activity.isDestroyed()));
+            if (destroyed.get()) return;
+            SystemClock.sleep(25);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        fail("The previous tab host did not finish onDestroy: " + activity.getClass().getSimpleName());
     }
 
     static File snapshot(Context context) {

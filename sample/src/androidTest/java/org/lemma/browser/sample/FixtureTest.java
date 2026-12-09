@@ -83,9 +83,21 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     private static final String CATALOGUE = "http://127.0.0.1:8765/";
     private static final String COOKIES = CATALOGUE + "b6/";
     private static final String STRICT_PRIVATE_TITLE = "Strict private browsing";
+    private MainActivity freshPersonalHost;
 
     public FixtureTest() {
         super(MainActivity.class);
+    }
+
+    @Override
+    protected void tearDown() throws Exception {
+        try {
+            if (freshPersonalHost != null) {
+                PersonalTabsFixture.finishAndReset(getInstrumentation(), freshPersonalHost);
+            }
+        } finally {
+            super.tearDown();
+        }
     }
 
     public void testB38VisibleResearchPausesOnTouchBubbleLeaveAndLock() {
@@ -182,7 +194,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testBf4TrapsInGeckoWithOnlyTheNetworkGuard() {
-        Bf4GuardTrapFixture.run(getActivity(), getInstrumentation());
+        Bf4GuardTrapFixture.run(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4LiveTrapClassificationAndReview() {
@@ -245,11 +257,14 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B24PaymentFixture.runGateway(getActivity(), getInstrumentation(), B24PaymentFixture.GatewayEntry.OWNER_TAP, false);
     }
 
-    private MainActivity awaitFocusedGeckoFixtureHost() {
-        var context = getInstrumentation().getTargetContext();
-        setActivityIntent(new Intent(Intent.ACTION_MAIN).setClass(context, MainActivity.class)
+    static Intent geckoFixtureWindowIntent(Context context) {
+        return new Intent(Intent.ACTION_MAIN).setClass(context, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                .putExtra(MainActivity.EXTRA_GECKO_FIXTURE_WINDOW, true));
+                .putExtra(MainActivity.EXTRA_GECKO_FIXTURE_WINDOW, true);
+    }
+
+    private MainActivity awaitFocusedGeckoFixtureHost() {
+        setActivityIntent(geckoFixtureWindowIntent(getInstrumentation().getTargetContext()));
         MainActivity activity = getActivity();
         getInstrumentation().runOnMainSync(() -> {
             ViewGroup content = activity.findViewById(android.R.id.content);
@@ -412,7 +427,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             connection.disconnect();
         }
 
-        awaitCatalogueTitle(getActivity());
+        awaitCatalogueTitle(openFreshPersonalTabs());
     }
 
     private void awaitCatalogueTitle(MainActivity activity) {
@@ -436,8 +451,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     public void testB29GroupsRestoreAfterRestartAndExposeLabels() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             B29TabFixtures.createGroup(activity, getInstrumentation());
-            getInstrumentation().runOnMainSync(activity::finish);
-            getInstrumentation().waitForIdleSync();
+            PersonalTabsFixture.finishAndAwaitDestruction(getInstrumentation(), activity);
             MainActivity restarted = (MainActivity) getInstrumentation().startActivitySync(
                     new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                             .setClass(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -1139,6 +1153,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         PersonalTabsFixture.withFreshTabs(getInstrumentation(), this::getActivity, check);
     }
 
+    private MainActivity openFreshPersonalTabs() throws IOException {
+        freshPersonalHost = PersonalTabsFixture.openFreshTabs(getInstrumentation(), this::getActivity);
+        return freshPersonalHost;
+    }
+
     private void enterAddress(MainActivity activity, String location) {
         getInstrumentation().runOnMainSync(() -> {
             ViewGroup content = activity.findViewById(android.R.id.content);
@@ -1208,8 +1227,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         assertTrue("Switching back reloaded the document",
                 tabControl("Temporary marker set", false, 10_000));
 
-        getInstrumentation().runOnMainSync(activity::finish);
-        getInstrumentation().waitForIdleSync();
+        PersonalTabsFixture.finishAndAwaitDestruction(getInstrumentation(), activity);
         assertTrue("Original host did not finish", activity.isFinishing());
         MainActivity restarted = (MainActivity) getInstrumentation().startActivitySync(
                 new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -1433,7 +1451,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testB6PersonalUsesPinnedRecommendedTrackingDefaults() throws Exception {
-        MainActivity activity = getActivity();
+        MainActivity activity = openFreshPersonalTabs();
         awaitCatalogueTitle(activity);
         CountDownLatch read = new CountDownLatch(1);
         AtomicReference<String> mismatch = new AtomicReference<>();
@@ -1536,7 +1554,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testForegroundPrivateEntryUsesSeparateStrictRuntime() throws Exception {
-        MainActivity activity = getActivity();
+        MainActivity activity = openFreshPersonalTabs();
         ProfileManager profiles = new ProfileManager(activity, () -> true);
         PageOpener<BrowserPage> personal = (url, onTitle) ->
                 show(activity, profiles.openPersonal(activity, url, onTitle));
@@ -1810,7 +1828,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testStrictPrivateEntryConfirmsTheDedicatedRenderedHost() throws Exception {
-        MainActivity activity = getActivity();
+        MainActivity activity = openFreshPersonalTabs();
         awaitCatalogueTitle(activity);
         awaitActivityFocus(activity, "Strict entry initial focus");
         var component = new ComponentName(activity.getPackageName(),
@@ -1846,7 +1864,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testStrictPrivateEntryRefusesOffMainAndCancelsOnce() throws Exception {
-        MainActivity activity = getActivity();
+        MainActivity activity = openFreshPersonalTabs();
         awaitCatalogueTitle(activity);
         awaitActivityFocus(activity, "Refusal/cancellation initial focus");
         int before = appProcessPid(activity, ":lemma_private");

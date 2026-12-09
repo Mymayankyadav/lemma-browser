@@ -37,6 +37,11 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
     private val codeConsumed = CompletableFuture<Boolean>()
     private val invalidatePassword = CountDownLatch(1)
 
+    override fun setUp() {
+        super.setUp()
+        setActivityIntent(FixtureTest.geckoFixtureWindowIntent(instrumentation.targetContext))
+    }
+
     fun testSecurePromptFocusAndCheckoutDepartureUseDistinctLifecyclePaths() {
         val owner = activity
         await("the unlocked fixture activity") { instrumentation.ui(owner::hasWindowFocus) }
