@@ -4,11 +4,13 @@ package org.lemma.browser.sample
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
+import android.graphics.Rect
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.MotionEvent
 import android.view.inputmethod.EditorInfo
+import android.view.inspector.WindowInspector
 import android.widget.EditText
 import android.widget.TextView
 import org.json.JSONArray
@@ -24,6 +26,7 @@ import org.mozilla.geckoview.GeckoView
 import java.io.File
 import java.net.URI
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
@@ -490,14 +493,36 @@ object B34CompanionFixture {
         return null
     }
 
-    private fun clickWindowText(test: Instrumentation, label: String) {
+    internal fun clickWindowText(test: Instrumentation, label: String) {
+        fun target(view: View): Pair<Float, Float>? {
+            if (!view.isShown) return null
+            if (view is TextView && view.text.toString() == label) {
+                val visible = Rect()
+                if (view.getLocalVisibleRect(visible)) {
+                    val screen = IntArray(2).also(view::getLocationOnScreen)
+                    return screen[0] + visible.exactCenterX() to screen[1] + visible.exactCenterY()
+                }
+            }
+            if (view is ViewGroup) for (index in 0 until view.childCount) {
+                target(view.getChildAt(index))?.let { return it }
+            }
+            return null
+        }
         val end = SystemClock.elapsedRealtime() + 8_000
         do {
-            val root = test.uiAutomation.rootInActiveWindow
-            val row = root?.findAccessibilityNodeInfosByText(label)?.firstOrNull { it.text?.toString() == label }
-            if (row?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true ||
-                row?.parent?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
-            ) return
+            // PopupMenu rows live in their own window. Their label need not own ACTION_CLICK.
+            val point = onUi(test) {
+                WindowInspector.getGlobalWindowViews().asReversed().firstNotNullOfOrNull(::target)
+            }
+            if (point != null) {
+                val down = SystemClock.uptimeMillis()
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, point.first, point.second, 0)
+                    try { test.sendPointerSync(event) } finally { event.recycle() }
+                }
+                test.waitForIdleSync()
+                return
+            }
             SystemClock.sleep(50)
         } while (SystemClock.elapsedRealtime() < end)
         error("Could not choose $label")
@@ -516,12 +541,17 @@ object B34CompanionFixture {
             if (onUi(test, condition)) return
             SystemClock.sleep(35)
         } while (SystemClock.elapsedRealtime() < deadline)
-        error("Companion device condition timed out")
+        val caller = Throwable().stackTrace.first { it.fileName == "B34CompanionFixture.kt" && !it.methodName.startsWith("await") }
+        error("Companion condition timed out at ${caller.methodName} (${caller.fileName}:${caller.lineNumber})")
     }
 
     private fun <T> onUi(test: Instrumentation, execute: () -> T): T {
         val result = CompletableFuture<T>()
         test.runOnMainSync { runCatching(execute).fold(result::complete, result::completeExceptionally) }
-        return result.get(3, TimeUnit.SECONDS)
+        try {
+            return result.get(3, TimeUnit.SECONDS)
+        } catch (failure: ExecutionException) {
+            throw failure.cause ?: failure
+        }
     }
 }

@@ -46,8 +46,10 @@ final class B34GeckoFixture {
     }
 
     static String headingReference(CompanionBrowser view, Instrumentation test) throws Exception {
-        return awaitMap(test, session(view, test)).getEntries().stream()
-            .filter(entry -> entry.getName().equals("Compare plans")).findFirst().orElseThrow().getId();
+        PickerMap map = awaitMap(test, session(view, test));
+        return map.getEntries().stream().filter(entry -> entry.getName().equals("Compare plans")).findFirst()
+            .orElseThrow(() -> new AssertionError("Compare plans heading missing from " + map.getEntries().size()
+                + " picker entries in a " + map.getWidth() + " × " + map.getHeight() + " viewport")).getId();
     }
 
     static void awaitLabel(CompanionBrowser view, Instrumentation test, String address) throws Exception {

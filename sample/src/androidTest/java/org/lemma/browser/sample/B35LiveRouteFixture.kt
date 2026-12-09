@@ -7,7 +7,6 @@ import android.content.res.Configuration
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
-import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
@@ -52,12 +51,7 @@ internal object B35LiveRouteFixture {
             } while (SystemClock.elapsedRealtime() < deadline)
             error("Timed out waiting for $label")
         }
-        fun choose(label: String) = await("the $label option") {
-            val row = test.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(label)
-                ?.firstOrNull { it.text?.toString() == label }
-            row?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true ||
-                row?.parent?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
-        }
+        fun choose(label: String) = B34CompanionFixture.clickWindowText(test, label)
         fun gecko() = activity.tray.descendants().filterIsInstance<GeckoView>().single { it.isShown }
         await("landscape browser") { onUi {
             activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -73,10 +67,8 @@ internal object B35LiveRouteFixture {
         val url = tls.registerPage(URI(CATALOGUE + "b35-live-results.html")).toString()
         val relay = checkNotNull(activity.companionFixture)
         onUi {
-            activity.findViewById<EditText>(R.id.browser_address).apply {
-                setText(url)
-                onEditorAction(EditorInfo.IME_ACTION_GO)
-            }
+            Bf1AskFixtures.edit(activity, url)
+            activity.findViewById<EditText>(R.id.browser_address).onEditorAction(EditorInfo.IME_ACTION_GO)
         }
         await("the results page") { onUi {
             activity.tray.selectedPersonalTab()?.address == url && activity.title.toString() == "Live results"
