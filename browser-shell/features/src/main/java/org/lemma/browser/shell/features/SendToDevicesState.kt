@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.features
 
-import java.util.concurrent.CompletionStage
-
 /** A destination from the owner's Lemma device list. */
 data class BrowserHandoffDevice(
     val id: String,
@@ -11,42 +9,24 @@ data class BrowserHandoffDevice(
     val hasWaitingDriveRequest: Boolean = false,
 )
 
-/** A confirmed delivery that the device transport can recall. */
-fun interface BrowserTabDelivery {
-    /** Resolves to false if the delivery can no longer be recalled. */
-    fun undo(): CompletionStage<Boolean>
-}
+internal class SendToDevicesState(
+    suppliedDevices: List<BrowserHandoffDevice>,
+    val qrAvailable: Boolean,
+) {
+    enum class Phase { CHOOSING, WAITING_TO_SEND, SENDING, SEND_FAILED, SENT }
+    class ScheduledSend(val device: BrowserHandoffDevice, val deadlineMillis: Long)
 
-/** The signed-in host provides discovery and the existing cross-device delivery path. */
-interface BrowserDeviceHandoff {
-    fun devices(): CompletionStage<List<BrowserHandoffDevice>>
-
-    /** Resolve after the transport accepts the tab for this device, with its recall operation. */
-    fun send(deviceId: String, address: String): CompletionStage<BrowserTabDelivery>
-}
-
-internal class SendToDevicesState(val qrAvailable: Boolean) {
-    enum class Phase { LOADING, LOAD_FAILED, CHOOSING, SENDING, SEND_FAILED, SENT }
-
-    var phase = Phase.LOADING
+    val devices = suppliedDevices.filter { it.id.isNotBlank() && it.name.isNotBlank() }
+        .distinctBy(BrowserHandoffDevice::id)
+    var phase = Phase.CHOOSING
         private set
-    var devices = emptyList<BrowserHandoffDevice>()
+    var selectedId: String? = devices.singleOrNull()?.id
         private set
-    var selectedId: String? = null
-        private set
-    private var delivery: BrowserTabDelivery? = null
+    private var scheduled: ScheduledSend? = null
 
     val canChoose: Boolean get() = phase == Phase.CHOOSING || phase == Phase.SEND_FAILED
     val canSend: Boolean get() = canChoose && selectedId != null
-    val canShowQr: Boolean get() = qrAvailable && phase != Phase.SENDING && phase != Phase.SENT
-
-    fun loadFinished(available: List<BrowserHandoffDevice>?) {
-        if (phase != Phase.LOADING) return
-        devices = available.orEmpty().filter { it.id.isNotBlank() && it.name.isNotBlank() }
-            .distinctBy(BrowserHandoffDevice::id)
-        selectedId = devices.singleOrNull()?.id
-        phase = if (available == null) Phase.LOAD_FAILED else Phase.CHOOSING
-    }
+    val canShowQr: Boolean get() = qrAvailable && canChoose
 
     fun select(id: String) {
         if (!canChoose || devices.none { it.id == id }) return
@@ -54,19 +34,34 @@ internal class SendToDevicesState(val qrAvailable: Boolean) {
         selectedId = id
     }
 
-    fun beginSend(): BrowserHandoffDevice? {
+    fun scheduleSend(nowMillis: Long): ScheduledSend? {
         if (!canSend) return null
         val device = devices.first { it.id == selectedId }
+        phase = Phase.WAITING_TO_SEND
+        return ScheduledSend(device, nowMillis + SEND_DELAY_MILLIS).also { scheduled = it }
+    }
+
+    fun undoSend(send: ScheduledSend, nowMillis: Long): Boolean {
+        if (scheduled !== send || phase != Phase.WAITING_TO_SEND || nowMillis >= send.deadlineMillis) return false
+        scheduled = null
+        phase = Phase.CHOOSING
+        return true
+    }
+
+    fun beginDelivery(send: ScheduledSend, nowMillis: Long): Boolean {
+        if (scheduled !== send || phase != Phase.WAITING_TO_SEND || nowMillis < send.deadlineMillis) return false
         phase = Phase.SENDING
-        return device
+        return true
     }
 
-    fun sendFinished(confirmed: BrowserTabDelivery?): BrowserHandoffDevice? {
-        if (phase != Phase.SENDING) return null
-        delivery = confirmed
-        phase = if (confirmed == null) Phase.SEND_FAILED else Phase.SENT
-        return if (confirmed == null) null else devices.first { it.id == selectedId }
+    fun finishDelivery(send: ScheduledSend, accepted: Boolean): Boolean {
+        if (scheduled !== send || phase != Phase.SENDING) return false
+        scheduled = null
+        phase = if (accepted) Phase.SENT else Phase.SEND_FAILED
+        return true
     }
 
-    fun takeUndo(): BrowserTabDelivery? = delivery.also { delivery = null }
+    private companion object {
+        const val SEND_DELAY_MILLIS = 5_000L
+    }
 }

@@ -8,11 +8,16 @@ import android.os.Build
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.FrameLayout
 import org.lemma.browser.core.B40SurfaceScreenshotFixture
+import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R as BrowserR
 import org.lemma.browser.shell.features.B40BrowserFixtureActivity
 import org.lemma.browser.shell.features.B40MediaSurfaceFixture
+import org.lemma.browser.shell.features.BrowserHandoffDevice
+import org.lemma.browser.shell.features.SendToDevices
 import org.lemma.browser.shell.memory.B40MemoryPersistenceFixture
+import java.util.concurrent.CompletableFuture
 
 @Suppress("DEPRECATION")
 class B40SurfaceScreenshotTest : InstrumentationTestCase() {
@@ -64,6 +69,36 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
         await("The fixture browser did not enter picture-in-picture") { onMain { activity.isInPictureInPictureMode } }
         onMain { fixture.verifyPinnedPage() }
         if (Build.VERSION.SDK_INT >= 33) verifyPictureInPicturePlayback(activity)
+    }
+
+    fun testSendUndoCancelsTheExistingHostCallbackBeforeDelivery() = withBrowserFixture { activity ->
+        val deliveries = mutableListOf<Triple<String, String, Long>>()
+        val cancelled = BrowserHandoffDevice("fixture-cancelled", "First fixture device")
+        val destination = BrowserHandoffDevice("fixture-destination", "Second fixture device")
+        val handoff = onMain {
+            val tabs = activity.findViewById<FrameLayout>(android.R.id.content).getChildAt(0) as ManualTabView
+            SendToDevices(activity, tabs, sendToPhone = { device, address ->
+                deliveries.add(Triple(device, address, SystemClock.uptimeMillis()))
+                CompletableFuture.completedFuture(true)
+            })
+        }
+        try {
+            onMain { check(handoff.show(listOf(cancelled))) }
+            clickBrowserControl(activity.getString(BrowserR.string.browser_send_tab))
+            clickBrowserControl(activity.getString(BrowserR.string.browser_snackbar_undo))
+            onMain { check(handoff.show(listOf(destination)) && deliveries.isEmpty()) }
+            val beforeSend = SystemClock.uptimeMillis()
+            clickBrowserControl(activity.getString(BrowserR.string.browser_send_tab))
+
+            await("The selected device did not receive the original tab") { onMain { deliveries.isNotEmpty() } }
+            onMain {
+                val (device, address, deliveredAt) = deliveries.single()
+                check(device == destination.id && address == "http://127.0.0.1:8765/b9-media.html")
+                check(deliveredAt - beforeSend >= 5_000) { "The existing sender ran before the Undo deadline" }
+            }
+        } finally {
+            onMain(handoff::close)
+        }
     }
 
     private fun withBrowserFixture(run: (B40BrowserFixtureActivity) -> Unit) {

@@ -33,7 +33,7 @@ internal class BrowserUndoSnackbar(private val activity: Activity) {
         anchor: FrameLayout,
         colors: LemmaColors,
         message: CharSequence,
-        onUndo: () -> Unit,
+        onUndo: (() -> Unit)? = null,
         onDismiss: () -> Unit = {},
     ) {
         dismiss()
@@ -54,24 +54,25 @@ internal class BrowserUndoSnackbar(private val activity: Activity) {
             setTextColor(colors.textPrimary.toInt())
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        val undo = Button(activity).apply {
-            setText(R.string.browser_snackbar_undo)
-            isAllCaps = false
-            minimumHeight = dp(48)
-            textSize = 14f
-            setTextColor(colors.linkFg.toInt())
-            stateListAnimator = null
-            background = RippleDrawable(ColorStateList.valueOf(colors.selectionSubtle.toInt()), null,
-                GradientDrawable().apply { setColor(0xFFFFFFFF.toInt()); cornerRadius = dp(8).toFloat() })
-        }
-        row.addView(undo)
         val entry = Entry(row, onDismiss)
         current = entry
-        undo.setOnClickListener {
-            if (current === entry) {
-                remove(entry)
-                onUndo()
-            }
+        if (onUndo != null) {
+            row.addView(Button(activity).apply {
+                setText(R.string.browser_snackbar_undo)
+                isAllCaps = false
+                minimumHeight = dp(48)
+                textSize = 14f
+                setTextColor(colors.linkFg.toInt())
+                stateListAnimator = null
+                background = RippleDrawable(ColorStateList.valueOf(colors.selectionSubtle.toInt()), null,
+                    GradientDrawable().apply { setColor(0xFFFFFFFF.toInt()); cornerRadius = dp(8).toFloat() })
+                setOnClickListener {
+                    if (current === entry) {
+                        remove(entry)
+                        onUndo()
+                    }
+                }
+            })
         }
         val params = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {

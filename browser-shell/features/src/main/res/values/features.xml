@@ -56,12 +56,9 @@
     <string name="browser_send_tab_to">Send tab to…</string>
     <string name="browser_send_tab">Send</string>
     <string name="browser_handoff_qr">Show QR code</string>
-    <string name="browser_devices_loading">Loading devices…</string>
-    <string name="browser_devices_unavailable">Could not load your devices.</string>
     <string name="browser_devices_empty">No other devices available.</string>
     <string name="browser_device_waiting">Drive request waiting</string>
-    <string name="browser_device_sending">Sending…</string>
+    <string name="browser_tab_send_pending">Sending to %1$s…</string>
     <string name="browser_device_send_failed">Could not send the tab. Try again.</string>
     <string name="browser_tab_sent">Sent to %1$s</string>
-    <string name="browser_tab_undo_failed">Could not recall the sent tab.</string>
 </resources>

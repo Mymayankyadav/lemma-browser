@@ -12,6 +12,7 @@ import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
@@ -33,7 +34,6 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import org.lemma.browser.approvals.BrowserSurfaceOptions
 import org.lemma.browser.approvals.LemmaColors
 import org.lemma.browser.approvals.LemmaTokens
@@ -48,11 +48,14 @@ fun interface BrowserHandoffQr {
     fun show(activity: Activity, address: String)
 }
 
-/** Owner-facing entry for the host's Send action. Use on the activity's UI thread. */
+/**
+ * Owner-facing sheet for the existing Continue on phone flow. The sender reports
+ * acceptance through its result. Call from the activity's UI thread.
+ */
 class SendToDevices(
     private val activity: Activity,
     private val tabs: ManualTabView,
-    private val handoff: BrowserDeviceHandoff,
+    private val sendToPhone: (deviceId: String, address: String) -> CompletionStage<Boolean>,
     private val qr: BrowserHandoffQr? = null,
 ) : AutoCloseable {
     private val ui = Handler(Looper.getMainLooper())
@@ -66,19 +69,19 @@ class SendToDevices(
 
     init { tabs.addOnAttachStateChangeListener(attachment) }
 
-    /** Install the action in the host's Share menu when a personal tab can be sent. */
-    fun addActionTo(menu: Menu): MenuItem? {
+    /** Use the device list already available to the host's existing handoff action. */
+    fun addActionTo(menu: Menu, knownDevices: () -> List<BrowserHandoffDevice>): MenuItem? {
         if (availableTab() == null) return null
-        return menu.add(R.string.browser_send_to_devices).setOnMenuItemClickListener { show() }
+        return menu.add(R.string.browser_send_to_devices).setOnMenuItemClickListener { show(knownDevices()) }
     }
 
     /** Open directly from the existing device handoff action. */
-    fun show(): Boolean {
+    fun show(knownDevices: List<BrowserHandoffDevice>): Boolean {
         if (sheet != null) return false
         val tab = availableTab() ?: return false
         val origin = webAddress(tab.address)?.host ?: return false
         val colors = BrowserSurfaceOptions.from(activity).palette(activity)
-        val pending = Sheet(tab, origin, colors)
+        val pending = Sheet(tab, origin, colors, knownDevices)
         sheet = pending
         return pending.show()
     }
@@ -89,7 +92,7 @@ class SendToDevices(
         tabs.removeOnAttachStateChangeListener(attachment)
         val open = sheet
         sheet = null
-        open?.dialog?.dismiss()
+        open?.close()
         snackbar.dismiss()
     }
 
@@ -104,9 +107,11 @@ class SendToDevices(
         private val tab: ManualTabView.SelectedTab,
         origin: String,
         private val colors: LemmaColors,
+        suppliedDevices: List<BrowserHandoffDevice>,
     ) {
-        val dialog = Dialog(activity)
-        private val state = SendToDevicesState(qrAvailable = qr != null)
+        private val dialog = Dialog(activity)
+        private val state = SendToDevicesState(suppliedDevices, qrAvailable = qr != null)
+        private var sendTask: Runnable? = null
         private val devices = RadioGroup(activity).apply { orientation = LinearLayout.VERTICAL }
         private val status = label("", LemmaTokens.Type.supporting, colors.textSecondary).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -152,8 +157,9 @@ class SendToDevices(
                 setDimAmount(0.35f)
             }
             dialog.setOnDismissListener {
-                if (sheet === this && state.phase != SendToDevicesState.Phase.SENDING) sheet = null
+                if (sheet === this && state.canChoose) sheet = null
             }
+            installDevices()
             render()
         }
 
@@ -165,13 +171,13 @@ class SendToDevices(
                 return false
             }
             dialog.window?.setLayout(minOf(dp(520), activity.resources.displayMetrics.widthPixels), WRAP_CONTENT)
-            onResult(handoff::devices) { result ->
-                if (sheet !== this || !dialog.isShowing) return@onResult
-                state.loadFinished(result)
-                installDevices()
-                render()
-            }
             return true
+        }
+
+        fun close() {
+            sendTask?.let(ui::removeCallbacks)
+            sendTask = null
+            dialog.dismiss()
         }
 
         private fun installDevices() {
@@ -223,12 +229,9 @@ class SendToDevices(
 
         private fun render() {
             val message = when (state.phase) {
-                SendToDevicesState.Phase.LOADING -> R.string.browser_devices_loading
-                SendToDevicesState.Phase.LOAD_FAILED -> R.string.browser_devices_unavailable
                 SendToDevicesState.Phase.CHOOSING -> R.string.browser_devices_empty.takeIf { state.devices.isEmpty() }
-                SendToDevicesState.Phase.SENDING -> R.string.browser_device_sending
                 SendToDevicesState.Phase.SEND_FAILED -> R.string.browser_device_send_failed
-                SendToDevicesState.Phase.SENT -> null
+                SendToDevicesState.Phase.WAITING_TO_SEND, SendToDevicesState.Phase.SENDING, SendToDevicesState.Phase.SENT -> null
             }
             status.visibility = if (message == null) View.GONE else View.VISIBLE
             if (message != null) status.setText(message)
@@ -240,19 +243,46 @@ class SendToDevices(
 
         private fun sendTab() {
             if (!canAct()) return
-            val destination = state.beginSend() ?: return
-            render()
-            onResult({ handoff.send(destination.id, tab.address) }) { delivery ->
-                if (sheet !== this) return@onResult
-                val sent = state.sendFinished(delivery)
-                if (sent != null) {
-                    sheet = null
-                    dialog.dismiss()
-                    showSent(sent)
-                } else if (dialog.isShowing) {
+            val anchor = activity.findViewById<FrameLayout>(android.R.id.content) ?: return
+            val scheduled = state.scheduleSend(SystemClock.uptimeMillis()) ?: return
+            val task = Runnable { deliver(scheduled, anchor) }
+            sendTask = task
+            dialog.dismiss()
+            snackbar.show(anchor, colors, activity.getString(R.string.browser_tab_send_pending, scheduled.device.name),
+                onUndo = {
+                    if (sheet === this && state.undoSend(scheduled, SystemClock.uptimeMillis())) {
+                        ui.removeCallbacks(task)
+                        sendTask = null
+                        sheet = null
+                    }
+                })
+            // Dispatch follows the owner-confirmed deadline even if the snackbar is dismissed.
+            ui.postAtTime(task, scheduled.deadlineMillis)
+        }
+
+        private fun deliver(scheduled: SendToDevicesState.ScheduledSend, anchor: FrameLayout) {
+            sendTask = null
+            if (sheet !== this) return
+            snackbar.dismiss()
+            if (activity.isFinishing || activity.isDestroyed || !state.beginDelivery(scheduled, SystemClock.uptimeMillis())) {
+                sheet = null
+                return
+            }
+            onResult({ sendToPhone(scheduled.device.id, tab.address) }) { result ->
+                val accepted = result == true
+                if (sheet !== this || !state.finishDelivery(scheduled, accepted)) return@onResult
+                if (!accepted && availableTab() == tab && activity.hasWindowFocus() && show()) {
                     render()
                 } else {
                     sheet = null
+                    val message = if (accepted) {
+                        activity.getString(R.string.browser_tab_sent, scheduled.device.name)
+                    } else {
+                        activity.getString(R.string.browser_device_send_failed)
+                    }
+                    if (!activity.isFinishing && !activity.isDestroyed && anchor.isAttachedToWindow) {
+                        snackbar.show(anchor, colors, message)
+                    }
                 }
             }
         }
@@ -265,19 +295,6 @@ class SendToDevices(
 
         private fun canAct(): Boolean = sheet === this && dialog.isShowing &&
             dialog.window?.decorView?.hasWindowFocus() == true && availableTab() == tab
-
-        private fun showSent(device: BrowserHandoffDevice) {
-            if (closed || activity.isFinishing || activity.isDestroyed) return
-            val anchor = activity.findViewById<FrameLayout>(android.R.id.content) ?: return
-            snackbar.show(anchor, colors, activity.getString(R.string.browser_tab_sent, device.name), onUndo = {
-                val delivery = state.takeUndo() ?: return@show
-                onResult(delivery::undo) { recalled ->
-                    if (recalled != true && !closed && !activity.isFinishing && !activity.isDestroyed) {
-                        Toast.makeText(activity, R.string.browser_tab_undo_failed, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }, onDismiss = { state.takeUndo() })
-        }
 
         private fun button(label: Int, primary: Boolean, action: () -> Unit) = Button(activity).apply {
             setText(label)
