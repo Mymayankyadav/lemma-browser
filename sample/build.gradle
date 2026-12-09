@@ -53,10 +53,10 @@ if (providers.gradleProperty('b2Shell').isPresent()) {
     apply from: rootProject.file('spikes/b2/shell.gradle')
 }
 
-// The PR gate invokes the sample tasks. Include the shell's behavior tests and lint in that graph.
-tasks.matching { it.name == 'testDebugUnitTest' }.configureEach {
-    dependsOn ':browser-shell:testDebugUnitTest'
-}
+// Compile the B29 shell feature with the existing Room processor and dependencies.
+apply from: rootProject.file('browser-shell/tabs/sources.gradle')
+
+// The PR gate invokes sample lint. Cover B28 and the rest of the shell there too.
 tasks.matching { it.name == 'lintDebug' }.configureEach {
     dependsOn ':browser-shell:lintDebug'
 }

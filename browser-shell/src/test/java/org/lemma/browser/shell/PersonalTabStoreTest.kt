@@ -7,6 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -77,7 +78,41 @@ class PersonalTabStoreTest {
         val reopened = PersonalTabStore(file, START).load()!!
         assertEquals(listOf(START, null), reopened.tabs.map { manualTabStartAddress(it, START) })
         assertEquals(NATIVE_NEW_TAB_ADDRESS, reopened.tabs.last().address)
+        assertNull(reopened.tabs.last().host)
         assertEquals(TWO, reopened.selected)
+    }
+
+    @Test fun personalPersistenceKeepsGroupsAndProjectsOnlySafeAddressesIntoActiveAndRecentRows() {
+        var saved: TabSnapshot? = null
+        val persistence = object : PersonalTabStore.Persistence {
+            override fun load() = saved
+            override fun save(previous: TabSnapshot, next: TabSnapshot) {
+                assertEquals(saved?.revision ?: 0L, previous.revision)
+                saved = next
+            }
+            override fun close() = Unit
+        }
+        val file = File(folder.root, "tabs")
+        val store = PersonalTabStore(file, START, persistence)
+        val model = ManualTabs(retainLastTab = true, save = store::save, now = { DAY_MILLIS })
+        model.initialize()
+        val id = model.snapshot.tabs.single().id
+        val legacy = file.readText()
+        val group = model.createGroup("Fixture group", TabGroupColour.BLUE, listOf(id), "claude")
+        model.remember(id, "$BOOK?token=excluded#marker")
+        model.rememberTitle(id, "Callback token=excluded")
+        assertEquals(legacy, file.readText())
+        assertEquals(group, store.load()!!.groups.single())
+        assertNull(store.load()!!.tabs.single().address)
+        assertTrue(store.load()!!.tabs.single().title.isEmpty())
+        assertEquals("$BOOK?token=excluded#marker", model.snapshot.tabs.single().address)
+
+        model.closeGroup(group.id)
+        val closed = store.load()!!.recentlyClosed.single()
+        assertEquals(group, closed.groups.single())
+        assertNull(closed.tabs.single().address)
+        assertTrue(closed.tabs.single().title.isEmpty())
+        assertFalse(file.readText().contains("excluded"))
     }
 
     private companion object {

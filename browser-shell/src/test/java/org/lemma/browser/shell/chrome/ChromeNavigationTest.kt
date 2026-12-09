@@ -6,7 +6,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.lemma.browser.shell.ManualTab
 import org.lemma.browser.shell.ManualTabs
+import org.lemma.browser.shell.TabGroupColour
+import org.lemma.browser.shell.manualTabStartAddress
 
 class ChromeNavigationTest {
     @Test fun historyMenuUsesRealIndexesAndTheNearestEntriesFirst() {
@@ -52,6 +55,25 @@ class ChromeNavigationTest {
         tabs.selectAdjacent(-1)
         tabs.selectAdjacent(-1)
         assertEquals("first", tabs.snapshot.selected)
+    }
+
+    @Test fun groupedNativeHomeKeepsItsIdentityThroughCloseAndUndo() {
+        var now = 10L
+        val tabs = ManualTabs(retainLastTab = true, now = { now }, newId = listOf("start", "home").iterator()::next)
+        tabs.pin("start", true)
+        now = 20L
+        tabs.open(nativeHome = true)
+        val group = tabs.createGroup("Reading", TabGroupColour.BLUE, listOf("home"))
+        val undo = checkNotNull(tabs.closeGroup(group.id))
+        assertEquals("start", tabs.snapshot.selected)
+        assertTrue(tabs.restore(undo))
+
+        val restored = tabs.snapshot.tabs
+        assertEquals(listOf("start", "home"), restored.map(ManualTab::id))
+        assertEquals("home", tabs.snapshot.selected)
+        assertEquals(group.id, restored.last().groupId)
+        assertEquals(20L, restored.last().lastTouchedAt)
+        assertNull(manualTabStartAddress(restored.last(), "https://example.test/"))
     }
 
     @Test fun forwardFromHomeUsesTheFirstEntryEvenAfterJumpingFromTheEnd() {

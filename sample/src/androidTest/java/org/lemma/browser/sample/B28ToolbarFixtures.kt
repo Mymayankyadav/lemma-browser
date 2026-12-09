@@ -295,8 +295,8 @@ object B28ToolbarFixtures {
                 openNewTab(activity)
                 shell(activity).handleBack()
                 activity.findViewById<View>(R.id.browser_tabs).performClick()
-                val tray = activity.findViewById<View>(R.id.browser_tab_tray)
-                descendants(tray).first { it.contentDescription?.toString() == "Close Personal tab 1" }.performClick()
+                val tray = activity.findViewById<View>(R.id.tab_switcher)
+                descendants(tray).first { it.id == R.id.tab_switcher_close_tab && it.isShown }.performClick()
                 openNewTab(activity)
                 assertTrue(activity.findViewById<View>(R.id.omnibox_paste_and_go).performClick())
             }
@@ -356,7 +356,9 @@ object B28ToolbarFixtures {
             instrumentation.onMain { activity.findViewById<View>(R.id.browser_reload_stop).performClick() }
             await(instrumentation, "Reload did not reach the fixture server") { server.requests.get() > loaded }
             gesture(instrumentation, instrumentation.onMain { activity.findViewById(R.id.browser_omnibox) }, .5f, .9f, .5f, -.8f)
-            await(instrumentation, "Swipe up did not open the tab tray") { activity.findViewById<View>(R.id.browser_tab_tray).isShown }
+            await(instrumentation, "Swipe up did not open the tab switcher") {
+                activity.findViewById<View>(R.id.tab_switcher).isShown
+            }
         }
     }
 
@@ -415,9 +417,8 @@ object B28ToolbarFixtures {
                     assertFalse("A first-load denial must not be covered by GeckoView",
                         descendants(shell(activity)).filterIsInstance<GeckoView>().any { it.isShown })
                     activity.findViewById<View>(R.id.browser_tabs).performClick()
-                    val tray = activity.findViewById<View>(R.id.browser_tab_tray)
-                    descendants(tray).filterIsInstance<TextView>()
-                        .first { it.text.toString() == "Personal tab 1" }.performClick()
+                    val tray = activity.findViewById<View>(R.id.tab_switcher)
+                    descendants(tray).first { it.id == R.id.tab_switcher_tab && it.isShown }.performClick()
                     assertEquals(CATALOGUE, shell(activity).selectedPersonalTab()?.address)
                     shell(activity).openOmnibox()
                     activity.findViewById<View>(R.id.omnibox_scope_tabs).performClick()
@@ -563,9 +564,9 @@ object B28ToolbarFixtures {
     }
 
     private fun openNewTab(activity: Activity) {
-        val tray = activity.findViewById<View>(R.id.browser_tab_tray)
+        val tray = activity.findViewById<View>(R.id.tab_switcher)
         if (!tray.isShown) activity.findViewById<View>(R.id.browser_tabs).performClick()
-        check(activity.findViewById<View>(R.id.browser_new_tab).performClick())
+        check(activity.findViewById<View>(R.id.tab_switcher_add).performClick())
     }
 
     private fun navigate(activity: Activity, instrumentation: Instrumentation, address: String) {
