@@ -91,6 +91,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B38ResearchFixture.run(getActivity(), getInstrumentation());
     }
 
+    public void testB38CitedSourcesOpenWithOnePersonalSlotFree() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B38CitedSourcesFixture.run(activity, getInstrumentation()));
+    }
+
     public void testB38QueuedResearchRechecksApprovalBeforeServiceRead() {
         org.lemma.browser.guard.ResearchAuthorizationFixture.run(getInstrumentation().getTargetContext(), getInstrumentation());
     }

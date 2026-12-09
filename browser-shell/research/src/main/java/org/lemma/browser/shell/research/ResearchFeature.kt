@@ -5,7 +5,11 @@ import android.app.Activity
 import android.content.pm.ApplicationInfo
 import android.graphics.drawable.Drawable
 import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import org.lemma.browser.guard.AuditDestination
 import org.lemma.browser.lookups.GuardedPublicResearchLookup
 import org.lemma.browser.lookups.PublicResearchAccess
@@ -47,7 +51,10 @@ class ResearchFeature private constructor(
 
     init {
         browserContent.addView(browserProgress)
-        watchView.addView(browserContent)
+        watchView.addView(ScrollView(activity).apply {
+            isFillViewport = true
+            addView(browserContent, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
 
     fun register(hooks: ResearchHookRegistry) = entryPoints.register(hooks)

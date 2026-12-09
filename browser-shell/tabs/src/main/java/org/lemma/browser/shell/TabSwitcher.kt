@@ -60,6 +60,8 @@ internal class TabSwitcher(
         fun change(action: () -> Unit)
         fun bookmark(tabs: List<ManualTab>)
         fun share(tabs: List<ManualTab>)
+        fun citedPages(groupId: String): List<String>
+        fun openCitedPage(groupId: String, address: String)
         fun moveToPrivate(tabs: List<ManualTab>)
         fun sendToWeb(tabs: List<ManualTab>)
         fun settings()
@@ -228,6 +230,11 @@ internal class TabSwitcher(
             cardsWithGroups(active, visibleTabGroups(tabs.snapshot.groups, active, all))
         }
         addCards(items, columns)
+        if (!groupsEnabled && !selecting && query.isBlank()) {
+            // The report action explicitly creates these collections even when ordinary groups are hidden.
+            addCards(tabs.snapshot.groups.filter { host.citedPages(it.id).isNotEmpty() }
+                .map { groupCard(it, emptyList()) }, columns)
+        }
         if (visible.isEmpty() && items.isEmpty()) {
             val label = if (query.isBlank()) R.string.switcher_empty else R.string.switcher_no_matches
             content.addView(style.text(context.getString(label), color = style.secondary).apply {
@@ -544,14 +551,24 @@ internal class TabSwitcher(
     }
 
     private fun groupMenu(anchor: View, group: TabGroup) {
-        presentMenu(anchor, group.name, listOf(
-            Choice(R.string.switcher_rename_group) { editGroupName(group) },
-            Choice(R.string.switcher_change_colour) { showGroupColours(group) },
-            Choice(R.string.switcher_ungroup) { host.change { tabs.ungroup(group.id) } },
-            Choice(R.string.switcher_close_group) {
-                host.closeGroup(group.id)
-            },
-        ))
+        val choices = buildList {
+            if (host.citedPages(group.id).isNotEmpty()) {
+                add(Choice(R.string.research_cited_pages) { showCitedPages(group) })
+            }
+            add(Choice(R.string.switcher_rename_group) { editGroupName(group) })
+            add(Choice(R.string.switcher_change_colour) { showGroupColours(group) })
+            add(Choice(R.string.switcher_ungroup) { host.change { tabs.ungroup(group.id) } })
+            add(Choice(R.string.switcher_close_group) { host.closeGroup(group.id) })
+        }
+        presentMenu(anchor, group.name, choices)
+    }
+
+    fun showCitedPages(group: TabGroup) {
+        val pages = host.citedPages(group.id)
+        if (pages.isEmpty()) return
+        showDialog(AlertDialog.Builder(activity).setTitle(group.name)
+            .setItems(pages.toTypedArray()) { _, index -> host.openCitedPage(group.id, pages[index]) }
+            .setNegativeButton(android.R.string.cancel, null).create())
     }
 
     private fun showGroupColours(group: TabGroup) {
@@ -764,6 +781,10 @@ internal class TabSwitcher(
 
     private fun groupCard(group: TabGroup, members: List<ManualTab>): View {
         val colour = style.groupColour(group.colour)
+        val citedCount = host.citedPages(group.id).size
+        val count = if (citedCount == 0) countLabel(members.size) else resources.getQuantityString(
+            R.plurals.research_cited_pages_count, citedCount, citedCount,
+        )
         val firstUnpinned = members.firstOrNull { !it.pinned }
         val expandLabel = context.getString(
             if (group.collapsed) R.string.switcher_expand_group else R.string.switcher_collapse_group, group.name,
@@ -802,7 +823,7 @@ internal class TabSwitcher(
             setPadding(style.dp(8), style.dp(4), style.dp(2), style.dp(4))
             contentDescription = listOfNotNull(
                 context.getString(R.string.switcher_group_actions, group.name),
-                countLabel(members.size),
+                count,
                 group.badge?.takeIf { it.isNotBlank() }?.let(::badgeLabel),
             ).joinToString(", ")
             style.run {
@@ -813,7 +834,7 @@ internal class TabSwitcher(
                 setTypeface(typeface, Typeface.BOLD)
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             })
-            addView(style.text(countLabel(members.size), 12f, style.secondary).apply {
+            addView(style.text(count, 12f, style.secondary).apply {
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             })
         }

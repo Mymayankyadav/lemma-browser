@@ -88,6 +88,9 @@ interface ResearchScheduler {
 
 fun interface ResearchTabGroups {
     fun create(name: String, colour: String, badge: String): ResearchTabGroup
+
+    /** Citations are opened by the owner in the Personal tray after the run. */
+    fun createCitedGroup(name: String, colour: String, badge: String): ResearchTabGroup = create(name, colour, badge)
 }
 
 interface ResearchTabGroup : AutoCloseable {

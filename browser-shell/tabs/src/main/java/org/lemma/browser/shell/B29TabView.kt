@@ -128,6 +128,8 @@ class ManualTabView private constructor(
     private var iconExtension: WebExtension? = null
     private var iconInstallStarted = false
     private val pages = mutableMapOf<String, Page>()
+    private class CitedPages(val addresses: List<String>, var readingTab: String? = null)
+    private val citedGroups = mutableMapOf<String, CitedPages>()
     private val popups = mutableListOf<Page>()
     private val viewport = FrameLayout(activity)
     private val pageTitle = TextView(activity).apply {
@@ -312,27 +314,37 @@ class ManualTabView private constructor(
     /** Opens the owner's cited pages in the switcher through the normal Personal tab host. */
     fun openTabGroupAddresses(group: TabGroup, addresses: List<String>): Boolean {
         if (privateMode || closed || addresses.isEmpty() ||
-            tabs.snapshot.groups.none { it.id == group.id } ||
-            addresses.size > MAX_TABS - tabs.snapshot.tabs.size
+            tabs.snapshot.groups.none { it.id == group.id }
         ) return false
-        val valid = addresses.map { webAddress(it)?.toASCIIString() ?: return false }
-        val existing = tabs.snapshot.tabs.mapTo(mutableSetOf(), ManualTab::id)
+        val valid = addresses.map { webAddress(it)?.toASCIIString() ?: return false }.distinct()
         openTabSwitcher()
         if (!switcherOpen) return false
-        return change {
-            tabs.openAddresses(valid)
-            val added = tabs.snapshot.tabs.mapNotNull { tab -> tab.id.takeUnless(existing::contains) }
-            try {
-                tabs.addToGroup(added, group.id)
-            } catch (error: IOException) {
-                try {
-                    tabs.removeForPrivate(added)
-                } catch (rollback: IOException) {
-                    error.addSuppressed(rollback)
-                }
-                throw error
-            }
+        if (valid.size <= MAX_TABS - tabs.snapshot.tabs.size) {
+            return change { addGroupTabs(group.id, valid) }
         }
+
+        // Keep the whole report selectable. An overflow group uses one Personal tab on demand.
+        citedGroups[group.id] = CitedPages(valid)
+        switcher.refresh()
+        switcher.showCitedPages(group)
+        return true
+    }
+
+    private fun addGroupTabs(groupId: String, addresses: List<String>): List<String> {
+        val existing = tabs.snapshot.tabs.mapTo(mutableSetOf(), ManualTab::id)
+        tabs.openAddresses(addresses)
+        val added = tabs.snapshot.tabs.mapNotNull { tab -> tab.id.takeUnless(existing::contains) }
+        try {
+            tabs.addToGroup(added, groupId)
+        } catch (error: IOException) {
+            try {
+                tabs.removeForPrivate(added)
+            } catch (rollback: IOException) {
+                error.addSuppressed(rollback)
+            }
+            throw error
+        }
+        return added
     }
 
     fun setTabBadgeProvider(provider: TabBadgeProvider?) {
@@ -412,6 +424,7 @@ class ManualTabView private constructor(
     private fun syncViews() {
         if (closed || privateLocked) return
         val snapshot = tabs.snapshot
+        citedGroups.keys.removeAll { id -> snapshot.groups.none { it.id == id } }
         val count = snapshot.tabs.size
         val countLabel = resources.getQuantityString(R.plurals.tab_count, count, count)
         tabsButton.text = countLabel
@@ -851,6 +864,11 @@ class ManualTabView private constructor(
         popups.clear()
         pages.values.forEach(::closePage)
         pages.clear()
+        // An unvisited, in-memory citation list has no durable browser pages to restore.
+        citedGroups.keys.filter { id -> tabs.snapshot.tabs.none { it.groupId == id } }.forEach { id ->
+            runCatching { tabs.ungroup(id) }
+        }
+        citedGroups.clear()
         store?.close()
     }
 
@@ -1124,6 +1142,26 @@ class ManualTabView private constructor(
                 if (tabs.snapshot.selected == id) tabs.touch(id) else tabs.select(id)
             }
             if (saved) closeSwitcher()
+        }
+
+        override fun citedPages(groupId: String): List<String> = citedGroups[groupId]?.addresses.orEmpty()
+
+        override fun openCitedPage(groupId: String, address: String) {
+            val citations = citedGroups[groupId] ?: return
+            if (closed || privateMode || !switcherOpen || address !in citations.addresses) return
+            val readingTab = tabs.snapshot.tabs.firstOrNull {
+                it.id == citations.readingTab && it.groupId == groupId && !it.pinned
+            }
+            if (readingTab != null) {
+                open(readingTab.id)
+                if (attached?.tabId == readingTab.id && attached?.location != address) navigate(address)
+            } else if (tabs.snapshot.tabs.size == MAX_TABS) {
+                showNotice(R.string.research_cited_tab_capacity)
+            } else if (this@ManualTabView.change {
+                citations.readingTab = addGroupTabs(groupId, listOf(address)).single()
+            }) {
+                closeSwitcher()
+            }
         }
 
         override fun newTab() {

@@ -20,7 +20,7 @@ class ResearchReportNavigation(
         ) return false
         // This is the owner's navigation of validated citations after the chat has finished.
         // It must remain available when the run's session approval has ended.
-        val group = runCatching { tabGroups.create("Research · $question · sources", "purple", "claude") }
+        val group = runCatching { tabGroups.createCitedGroup("Research · $question · sources", "purple", "claude") }
             .getOrNull() ?: return false
         if (runCatching { group.openSources(citedUrls) }.getOrDefault(false)) return true
         runCatching { group.close() }

@@ -11,11 +11,16 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
+import android.widget.TextView
 import org.lemma.browser.guard.AuditDestination
 import org.lemma.browser.guard.NetworkAudit
+import org.lemma.browser.shell.R
+import org.lemma.browser.shell.TabGroup
 import org.lemma.browser.shell.TabGroupColour
 import org.lemma.browser.shell.research.*
 import org.lemma.browser.shell.tabs.ResearchTabGroupsAdapter
+import org.lemma.browser.shell.tabs.ResearchWatchTabs
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
@@ -25,11 +30,11 @@ internal object B38ResearchFixture {
     @JvmStatic
     fun run(activity: MainActivity, instrumentation: Instrumentation) {
         val loads = CopyOnWriteArrayList<CompletableFuture<ResearchDocument>>()
-        val tabs = CopyOnWriteArrayList<FixtureTab>()
         val stops = CopyOnWriteArrayList<String>()
         lateinit var feature: ResearchFeature
         lateinit var controller: ResearchRunController
         lateinit var view: ResearchWatchView
+        lateinit var tabs: ResearchWatchTabs
         lateinit var browserContent: View
         val power = requireNotNull(activity.getSystemService(PowerManager::class.java))
         val keyguard = requireNotNull(activity.getSystemService(KeyguardManager::class.java))
@@ -41,6 +46,7 @@ internal object B38ResearchFixture {
         instrumentation.b38OnUi {
             browserContent = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
             val tray = activity.researchTabTray
+            tabs = ResearchWatchTabs(activity)
             feature = checkNotNull(ResearchFeature.install(
                 activity, ResearchDistribution.CANARY, privateHost = false,
                 audit = AuditDestination("b38-device-fixture", NetworkAudit {}), access = b38FixtureAccess(activity),
@@ -58,19 +64,11 @@ internal object B38ResearchFixture {
                     override fun sourceAdded(runId: String, source: ResearchSourceRead) = Unit
                     override fun siteSkipped(runId: String, origin: String) = Unit
                 },
-                tabGroups = ResearchTabGroupsAdapter(checkNotNull(tray.tabGroups), tray::releaseEmptyTabGroup) { group ->
-                    check(group.name == "Research · Fixture research")
-                    check(group.colour == TabGroupColour.PURPLE)
-                    check(group.badge == "claude")
-                    object : ResearchTabGroup {
-                        override fun open(url: String): ResearchTab = FixtureTab().also(tabs::add)
-                        override fun openSources(urls: List<String>) = tray.openTabGroupAddresses(group, urls)
-                        override fun close() { tabs.forEach(FixtureTab::close) }
-                    }
-                }, reportHost = ResearchReaderHost {},
+                tabGroups = ResearchTabGroupsAdapter(tabs, tray), reportHost = ResearchReaderHost {},
             ))
             controller = feature.controller
             view = feature.watchView
+            feature.addBrowserContent(tabs)
             // Companion mounts a separate card observing the same production run.
             feature.addBrowserContent(feature.companionProgress(activity))
             activity.setContentView(view)
@@ -84,6 +82,11 @@ internal object B38ResearchFixture {
                 power.isInteractive && !keyguard.isKeyguardLocked && instrumentation.b38OnUi { view.hasWindowFocus() }
             }
             screenNeedsWake = false
+        }
+
+        fun members(): List<Button> {
+            val strip = tabs.findViewById<ViewGroup>(R.id.research_watch_members)
+            return List(strip.childCount) { index -> strip.getChildAt(index) as Button }
         }
 
         try {
@@ -105,15 +108,38 @@ internal object B38ResearchFixture {
             }
             instrumentation.b38OnUi {
                 check(loads.size == 1)
+                val heading = tabs.findViewById<View>(R.id.research_watch_group)
+                val group = heading.tag as TabGroup
+                check(group.name == "Research · Fixture research")
+                check(group.colour == TabGroupColour.PURPLE && group.badge == "claude")
+                check(members().single().getTag(R.id.research_watch_group) == group.id)
                 val now = SystemClock.uptimeMillis()
                 val event = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 8f, 8f, 0)
                 try { view.dispatchTouchEvent(event) } finally { event.recycle() }
                 check(controller.progress()?.state == ResearchState.PAUSED)
                 check(loads.last().isCancelled)
-                check(tabs.last().closed)
+                check(members().isEmpty() && heading.tag == group)
 
                 view.refreshWatchState()
                 check(controller.resume())
+                val first = "https://reference.fixture.invalid/public-report"
+                val second = "https://reference.fixture.invalid/visible-injection"
+                controller.addSource(first)
+                controller.addSource(second)
+                check(loads.size == 2)
+                loads.last().complete(ResearchDocument(first, "First reference", "First public finding."))
+                check(loads.size == 3)
+                loads.last().complete(ResearchDocument(second, "Second reference", "Second public finding."))
+                val completed = members()
+                check(completed.map { it.text.toString() } == listOf("First reference", "Second reference"))
+                check(completed.map { it.tag }.toSet().size == 2)
+                check(completed.all { it.getTag(R.id.research_watch_group) == group.id })
+                val document = tabs.findViewById<TextView>(R.id.research_watch_document)
+                check(completed[1].isSelected && document.text.toString() == "Second public finding.")
+                check(completed[0].performClick())
+                check(completed[0].isSelected && !completed[1].isSelected)
+                check(document.text.toString() == "First public finding." && loads.size == 3)
+
                 controller.addSource("https://reference.fixture.invalid/bubble")
                 view.setBubble(true)
                 check(controller.progress()?.state == ResearchState.PAUSED)
@@ -155,7 +181,9 @@ internal object B38ResearchFixture {
                 controller.stop()
                 check(SystemClock.elapsedRealtime() - before < 2_000)
                 check(controller.progress()?.state == ResearchState.STOPPED)
-                check(loads.last().isCancelled && tabs.all { it.closed })
+                check(loads.last().isCancelled && members().isEmpty())
+                check(tabs.visibility == View.GONE && tabs.findViewById<View>(R.id.research_watch_group).tag == null)
+                check(tabs.findViewById<TextView>(R.id.research_watch_document).text.isEmpty())
                 check(stops.size == 1)
             }
         } finally {
@@ -175,12 +203,6 @@ internal object B38ResearchFixture {
                 browserContent.isAttachedToWindow && activity.hasWindowFocus()
             }
         }
-    }
-
-    private class FixtureTab : ResearchTab {
-        var closed = false
-        override fun show(source: ResearchSource, publicText: String?) = Unit
-        override fun close() { closed = true }
     }
 
     private fun waitFor(label: String, condition: () -> Boolean) {

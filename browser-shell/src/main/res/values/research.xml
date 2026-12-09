@@ -67,6 +67,12 @@
     <string name="research_report_ready">Report ready</string>
     <string name="research_open_sources">Open sources as a tab group</string>
     <string name="research_open_sources_failed">Couldn’t open the source tabs</string>
+    <string name="research_cited_pages">Cited pages</string>
+    <string name="research_cited_tab_capacity">Close a Personal tab to open a cited page</string>
+    <plurals name="research_cited_pages_count">
+        <item quantity="one">%d cited page</item>
+        <item quantity="other">%d cited pages</item>
+    </plurals>
 
     <color name="research_surface">#FFFFFF</color>
     <color name="research_field">#F2EFE9</color>

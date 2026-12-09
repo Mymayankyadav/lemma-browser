@@ -21,6 +21,7 @@ import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.TabGroup
 import org.lemma.browser.shell.research.*
 import org.lemma.browser.shell.tabs.ResearchTabGroupsAdapter
+import org.lemma.browser.shell.tabs.ResearchWatchTabs
 import java.util.concurrent.CompletableFuture
 
 /** Debug canary host. Uses the production composition with synthetic pages and an owner-chat substitute. */
@@ -29,33 +30,9 @@ internal class B38ResearchSamplePanel(
     tabs: ManualTabView,
     showCitedGroup: (TabGroup, List<String>) -> Boolean,
 ) : LinearLayout(activity), AutoCloseable {
-    private val sourceViews = LinearLayout(activity).apply { orientation = VERTICAL }
-    private val groups = ResearchTabGroupsAdapter(checkNotNull(tabs.tabGroups), tabs::releaseEmptyTabGroup) { model ->
-        val group = LinearLayout(activity).apply {
-            orientation = VERTICAL
-            addView(TextView(activity).apply {
-                text = "${if (model.badge == "claude") "C · " else ""}${model.name}"
-                contentDescription = "Claude research tab group, ${model.name}"
-            })
-        }
-        sourceViews.addView(group)
-        object : ResearchTabGroup {
-            override fun open(url: String): ResearchTab {
-                val page = TextView(activity).apply { text = "Reading $url" }
-                group.addView(page)
-                return object : ResearchTab {
-                    override fun show(source: ResearchSource, publicText: String?) {
-                        page.text = "${source.title}\n${publicText ?: "Not used"}"
-                    }
-                    override fun close() { group.removeView(page) }
-                }
-            }
-            override fun openSources(urls: List<String>): Boolean {
-                if (urls != listOf(FIXTURE_REPORT)) return false
-                return showCitedGroup(model, listOf("${CATALOGUE}book.html"))
-            }
-            override fun close() { sourceViews.removeView(group) }
-        }
+    private val watchTabs = ResearchWatchTabs(activity)
+    private val groups = ResearchTabGroupsAdapter(watchTabs, tabs) { group, urls ->
+        urls == listOf(FIXTURE_REPORT) && showCitedGroup(group, listOf("${CATALOGUE}book.html"))
     }
     private val ownerChat = object : ResearchContractHost {
         private var current: ResearchContractUpdates? = null
@@ -135,7 +112,7 @@ internal class B38ResearchSamplePanel(
             }
         })
         feature.addBrowserContent(controls)
-        feature.addBrowserContent(sourceViews)
+        feature.addBrowserContent(watchTabs)
         addView(feature.watchView)
     }
 
@@ -156,11 +133,11 @@ internal class B38ResearchSamplePanel(
 }
 
 /** This synthetic authenticated host authorizes only the bundled fixture sites. */
-internal fun b38FixtureAccess(activity: Activity): PublicResearchAccess {
+internal fun b38FixtureAccess(activity: Activity, extraPaths: List<String> = emptyList()): PublicResearchAccess {
     check(activity.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
     val defaults = RuleDefaults.bundled()
     val site = "https://reference.fixture.invalid"
-    val recipes = listOf("public-report", "visible-injection", "touch", "bubble", "leave", "lock", "stop")
+    val recipes = (listOf("public-report", "visible-injection", "touch", "bubble", "leave", "lock", "stop") + extraPaths)
         .map { path -> SiteRecipe("fixture-$path", "ai:public", site, "$site/$path",
             extraction = RecipeExtraction(publicReadability = true)) }
     val byUrl = recipes.associateBy(SiteRecipe::urlTemplate)
