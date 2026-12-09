@@ -2202,7 +2202,6 @@ class ManualTabView private constructor(
         private var restoreDelegates: (() -> Unit)? = null
         private var menuExtension: WebExtension? = null
         private var menuInstalling = false
-        private var menuBridgeFinished = false
         private val menuPorts = mutableSetOf<WebExtension.Port>()
         private val menuTargets = mutableMapOf<WebExtension.Port, MenuEngineTarget>()
         private val menuClaims = MenuGestureClaims<WebExtension.Port>()
@@ -2212,7 +2211,6 @@ class ManualTabView private constructor(
         var contextPending: (() -> Unit)? = null
         private var pipTarget: String? = null
         private var pipElementConfirmed = false
-        private val initialNavigation = MenuInitialNavigation()
 
         fun targetFor(context: MenuContext): MenuEngineTarget? = menuTarget?.takeIf {
             it.token == context.targetToken && it.revision == documentRevision && it.live && it.port in menuPorts
@@ -2447,16 +2445,11 @@ class ManualTabView private constructor(
         private fun installMenuBridge() {
             val engine = session?.takeIf { it.isOpen } ?: return
             if (menuExtension != null || menuInstalling) return
-            fun ready() {
-                if (session !== engine || closed || released) return
-                menuBridgeFinished = true
-                initialNavigation.finish(allow = true)
-            }
             fun installed(extension: WebExtension?) {
                 if (session !== engine) return
                 menuInstalling = false
-                if (closed || released || !engine.isOpen) return
-                if (extension == null) { ready(); return }
+                if (extension == null || closed || released || !engine.isOpen) return
+                // Gecko injects into existing documents and queues native connections until this delegate binds.
                 menuExtension = extension
                 engine.webExtensionController.setMessageDelegate(extension, object : WebExtension.MessageDelegate {
                     override fun onConnect(port: WebExtension.Port) {
@@ -2495,7 +2488,6 @@ class ManualTabView private constructor(
                         })
                     }
                 }, MENU_NATIVE_APP)
-                ready()
             }
             menuInstalling = true
             ensureMenuExtension(engine).accept(
@@ -2969,7 +2961,6 @@ class ManualTabView private constructor(
         }
 
         fun stop() {
-            initialNavigation.finish(allow = false)
             gecko?.stop()
             pendingAddress = null
             finishLoad()
@@ -2983,10 +2974,8 @@ class ManualTabView private constructor(
 
         fun closeBrowser() {
             removeMenuDelegates()
-            menuBridgeFinished = false
             menuInstalling = false
             menuExtension = null
-            initialNavigation.finish(allow = false)
             finishLoad()
             iconConnection?.close()
             iconConnection = null
@@ -3086,18 +3075,6 @@ class ManualTabView private constructor(
         }
 
         override fun onLoadRequest(request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
-            if (menuBridgeFinished || !request.isDirectNavigation) return decideLoadRequest(request)
-            if (privateLocked || closed || released) return GeckoResult.deny()
-            // Gecko asks before committing a direct load to history. Hold that request, including its flags.
-            val result = GeckoResult<AllowOrDeny>()
-            initialNavigation.defer { proceed ->
-                if (proceed) result.completeFrom(decideLoadRequest(request) ?: GeckoResult.allow())
-                else result.complete(AllowOrDeny.DENY)
-            }
-            return result
-        }
-
-        private fun decideLoadRequest(request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
             if (privateLocked || closed || released) return GeckoResult.deny()
             val target = geckoWebAddress(request.uri)?.toASCIIString()
             val denial = target?.let(navigationRules::denialReason)
