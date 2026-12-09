@@ -45,7 +45,7 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
         val runner = instrumentation
         val activity = runner.startActivitySync(
             Intent(runner.targetContext, B40BrowserFixtureActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
+        ) as B40BrowserFixtureActivity
         try {
             await("The fixture browser did not load its media page") {
                 onMain { activity.hasWindowFocus() && activity.title.toString() == "Fixture browser media" }
