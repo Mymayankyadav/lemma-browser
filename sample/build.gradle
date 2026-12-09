@@ -49,9 +49,18 @@ dependencies {
     testImplementation 'junit:junit:4.13.2'
 }
 
+androidComponents.finalizeDsl { sample ->
+    // Feature setup also registers SecureFillDeviceTest. Keep all classes in the default suite.
+    def arguments = sample.defaultConfig.testInstrumentationRunnerArguments
+    arguments.put('class', arguments.get('class') + ',org.lemma.browser.sample.B28FixtureTest')
+}
+
 if (providers.gradleProperty('b2Shell').isPresent()) {
     apply from: rootProject.file('spikes/b2/shell.gradle')
 }
+
+// Compile the B29 shell feature with the existing Room processor and dependencies.
+apply from: rootProject.file('browser-shell/tabs/sources.gradle')
 
 def browserShell = project(':browser-shell')
 browserShell.apply from: browserShell.file('mini/mini.gradle')

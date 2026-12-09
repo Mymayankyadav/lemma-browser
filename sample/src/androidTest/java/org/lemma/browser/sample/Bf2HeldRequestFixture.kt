@@ -101,7 +101,15 @@ internal object Bf2HeldRequestFixture {
                     .getOrNull() == "Held request fixture"
             }
             check(instrumentation.onUi(runner::giveBack))
+            var selectedControl = ""
             fun click(label: String, vararg queued: DriveStep): CompletableFuture<List<StepResult>> {
+                selectedControl = label
+                // Give the native chrome time to lay out after the preceding sheet closes.
+                val frame = CompletableFuture<Unit>()
+                instrumentation.onUi {
+                    chrome.postOnAnimation { chrome.postOnAnimation { frame.complete(Unit) } }
+                }
+                frame.get(5, TimeUnit.SECONDS)
                 val data = instrumentation.onUi { browser.read(PageRead(PageScope.PAGE)) }.get(8, TimeUnit.SECONDS).data
                 val entries = data.getJSONArray("elements")
                 val ref = (0 until entries.length()).map(entries::getJSONObject)
@@ -109,8 +117,8 @@ internal object Bf2HeldRequestFixture {
                 return instrumentation.onUi { runner.run(listOf(DriveStep.Click(ElementRef(data.getString("id"), ref)), *queued)) }
             }
             fun approval(result: CompletableFuture<List<StepResult>>): DriveApproval {
-                await("a sheet for the assembled request") {
-                    check(!result.isDone) { "The request ended before approval: ${result.join()}" }
+                await("a sheet for $selectedControl") {
+                    check(!result.isDone) { "$selectedControl ended before approval: ${result.join()}" }
                     instrumentation.onUi { runner.state.mode == DriveMode.WAITING_FOR_YOU }
                 }
                 return instrumentation.onUi { checkNotNull(runner.state.approval) }
@@ -357,8 +365,11 @@ internal object Bf2HeldRequestFixture {
             check(instrumentation.onUi { runner.state.mode == DriveMode.STOPPED && !runner.giveBack() })
             check(observe() == "$beforeStop\n" + """late-receipt {"item":"lab book","quantity":3}""")
         } catch (failure: Exception) {
-            val detail = instrumentation.onUi { "${runner.state.mode}/${runner.state.pauseReason}, $proofs" }
-            throw AssertionError("Held request fixture ($detail)", failure)
+            val detail = instrumentation.onUi {
+                "${runner.state.mode}/${runner.state.pauseReason}, ownerFocus=${activity.hasWindowFocus()}, " +
+                    "lifecycleAvailable=${lifetime.isAvailable()}, browserAvailable=${browser.isAvailable()}, $proofs"
+            }
+            throw AssertionError("Held request fixture ($detail): ${failure.message}", failure)
         } finally {
             instrumentation.onUi {
                 runner.stop()
