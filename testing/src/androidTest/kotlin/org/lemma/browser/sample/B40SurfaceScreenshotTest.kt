@@ -185,7 +185,7 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
         try {
             await("The fixture browser did not load its media page") {
                 onMain {
-                    val browser = activity.findViewById<FrameLayout>(android.R.id.content).getChildAt(0) as ManualTabView
+                    val browser = browser(activity)
                     // The restored tab can supply its title before Gecko commits the first history entry.
                     activity.hasWindowFocus() && activity.title.toString() == "Fixture browser media" &&
                         browser.selectedPersonalTab()?.address == "http://127.0.0.1:8765/b9-media.html" &&

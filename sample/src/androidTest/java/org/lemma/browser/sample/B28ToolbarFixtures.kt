@@ -256,13 +256,16 @@ object B28ToolbarFixtures {
         instrumentation.onMain { openNewTab(activity) }
         navigate(activity, instrumentation, CATALOGUE)
         await(instrumentation, "The first native-home history entry did not load") {
-            shell(activity).selectedPersonalTab()?.address == CATALOGUE
+            shell(activity).selectedPersonalTab()?.address == CATALOGUE && activity.title.toString() == "Lemma browser fixture" &&
+                activity.findViewById<View>(R.id.browser_load_progress).visibility != View.VISIBLE
         }
         navigate(activity, instrumentation, book)
         await(instrumentation, "The second native-home history entry did not load") {
-            shell(activity).selectedPersonalTab()?.address == book
+            shell(activity).selectedPersonalTab()?.address == book && activity.title.toString() == "Sample book record" &&
+                activity.findViewById<View>(R.id.browser_load_progress).visibility != View.VISIBLE
         }
         openBackHistory(activity, instrumentation)
+        awaitAccessibleText(instrumentation, "Lemma browser fixture")
         clickAccessibleText(instrumentation, "New tab")
         await(instrumentation, "The history jump did not show native home") {
             activity.findViewById<View>(R.id.new_tab_search)?.isShown == true

@@ -1092,6 +1092,8 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         withFreshPersonalTabs((activity, context, snapshot) -> {
             enterAddress(activity, CATALOGUE + "b9-media.html");
             awaitManualTitle(activity, "Fixture browser media");
+            assertTrue("The media page did not expose its fullscreen control before Ask opened",
+                    tabControl("Open fixture full screen", false, 10_000));
             var chat = new Bf1AskFixtures.FakeChat();
             getInstrumentation().runOnMainSync(() -> {
                 Bf1AskFixtures.attach(activity, chat);
