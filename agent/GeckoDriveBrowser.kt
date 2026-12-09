@@ -791,8 +791,7 @@ class GeckoDriveBrowser(
             gesture.thenCompose { ready ->
                 if (!ready) return@thenCompose done(false)
                 if (request != null) return@thenCompose done(true)
-                if (downloads != null) return@thenCompose if (downloads.media != null) awaitMediaDownload(downloads)
-                    else poll(::running, 8_000L) { done(downloads.received) }
+                if (downloads != null) return@thenCompose awaitDownload(downloads)
                 val committed = if (step is DriveStep.Type) type(tab, args, step.text, ::current) else done(true)
                 committed.thenCompose { typed ->
                     if (!typed) done(false)
@@ -1025,20 +1024,23 @@ class GeckoDriveBrowser(
         return result
     }
 
-    override fun hasMediaDownloadProgress(): Boolean = download?.let {
-        it.media != null && it.authorized() && (it.received || it.checking && !it.finished && mediaDownloadActive(it))
+    override fun hasDownloadProgress(): Boolean = download?.let {
+        it.authorized() && (it.received || it.checking && !it.finished && downloadActive(it))
     } == true
 
-    private fun mediaDownloadActive(download: Download): Boolean =
-        SystemClock.elapsedRealtime() - download.activityAt.get() < 12_000L
+    private fun downloadActive(download: Download): Boolean {
+        val timeout = if (download.checking || download.media != null) 12_000L else 8_000L
+        return SystemClock.elapsedRealtime() - download.activityAt.get() < timeout
+    }
 
-    private fun awaitMediaDownload(pending: Download): CompletableFuture<Boolean> {
+    private fun awaitDownload(pending: Download): CompletableFuture<Boolean> {
+        if (!pending.checking && pending.media == null) pending.activityAt.set(SystemClock.elapsedRealtime())
         val result = CompletableFuture<Boolean>()
         fun check() {
             when {
                 download !== pending || !pending.authorized() -> result.complete(false)
                 pending.finished -> result.complete(pending.received)
-                !mediaDownloadActive(pending) -> result.complete(false)
+                !downloadActive(pending) -> result.complete(false)
                 else -> scheduler.after(100) { check() }
             }
         }

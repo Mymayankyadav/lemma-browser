@@ -211,6 +211,8 @@ class B36MediaOptionsTest {
             assertEquals(null, screenMediaDownload(ByteArrayInputStream(manifest), URI("$address/document.xml"),
                 "application/xml; charset=UTF-16", false, cache))
             val media = sequenceOf(File("testing/fixtures/b36"), File("../testing/fixtures/b36")).first(File::isDirectory)
+            assertEquals(null, screenMediaDownload(File(media, "playlist.m3u8").inputStream(), URI("$address/attachment"),
+                "text/plain; charset=UTF-16LE", false, cache))
             assertEquals(null, screenMediaDownload(File(media, "protected.mp4").inputStream(), URI("$address/attachment"),
                 "text/plain; charset=ISO-8859-1", false, cache))
             assertTrue(cache.listFiles().orEmpty().isEmpty())

@@ -580,7 +580,7 @@ class StepRunner(
         batch.deadline?.close()
         batch.deadline = scheduler.after(STEP_TIMEOUT_MS) {
             if (active === batch) {
-                if (batch.prepared?.context?.mediaDownload != null && browser.hasMediaDownloadProgress()) timeout(batch)
+                if (batch.prepared?.context?.step is DriveStep.Download && browser.hasDownloadProgress()) timeout(batch)
                 else finishUnpreparedStep(batch, StepOutcome.FAILED)
             }
         }

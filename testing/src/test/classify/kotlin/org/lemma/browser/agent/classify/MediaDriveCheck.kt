@@ -80,10 +80,12 @@ internal object MediaDriveCheck {
         check(policy.evaluate(context.copy(destination = foreign, target = context.target?.copy(destination = foreign))) ==
             StepPermission.Block) { "An installed never-ask download destination must remain blocked for media" }
         val script = URI("${origin.value}/utils.ts")
-        check(policy.evaluate(context.copy(destination = script, target = context.target?.copy(destination = script),
-            mediaDownload = null)) == StepPermission.Allow)
+        val ordinary = context.copy(destination = script, target = context.target?.copy(destination = script), mediaDownload = null)
+        check(policy.evaluate(ordinary) == StepPermission.Allow)
         verifyTransferDeadline(context, completes = true)
         verifyTransferDeadline(context, completes = false)
+        verifyTransferDeadline(ordinary, completes = true)
+        verifyTransferDeadline(ordinary, completes = false)
         println("B36 Drive save requires a direct decoder proof and a locked Allow rule")
     }
 
@@ -113,7 +115,7 @@ internal object MediaDriveCheck {
                 authorized = stillAuthorized
                 return transfer
             }
-            override fun hasMediaDownloadProgress() = progressing
+            override fun hasDownloadProgress() = progressing
             override fun cancelInput() { cancelled = true }
         }
         val runner = StepRunner(browser, DrivePolicy { StepPermission.Allow }, {
@@ -124,8 +126,9 @@ internal object MediaDriveCheck {
         }, { events.add(it) }, clock)
         check(runner.giveBack())
         val expected = if (completes) StepOutcome.APPLIED else StepOutcome.FAILED
+        val expectedAction = if (context.mediaDownload == null) context.step.action else "media.save"
         val result = runner.run(listOf(context.step)).thenApply { outcomes ->
-            check(events.single().action == "media.save")
+            check(events.single().action == expectedAction)
             check(events.single().outcome == expected)
             outcomes.single().outcome
         }

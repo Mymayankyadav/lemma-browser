@@ -137,7 +137,7 @@ interface DriveBrowser {
     fun onDriveModeChanged(mode: DriveMode) = Unit
     fun tabs(): List<DriveTab>
     fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?>
-    fun hasMediaDownloadProgress(): Boolean = false
+    fun hasDownloadProgress(): Boolean = false
     /** Complete with [SensitiveEditorRefusal] if a live editor no longer allows safe typing. */
     fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean>
     fun holdRequest(

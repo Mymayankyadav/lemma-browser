@@ -11,6 +11,8 @@ import java.io.InputStreamReader
 import java.io.RandomAccessFile
 import java.net.URI
 import java.nio.charset.Charset
+import java.nio.charset.CharsetDecoder
+import java.nio.charset.CodingErrorAction
 import java.util.Locale
 
 const val MAX_STAGED_MEDIA_BYTES = 1024L * 1024 * 1024
@@ -244,7 +246,7 @@ fun screenMediaDownload(
                 check(used > 0 && !hasTransportPackets(prefix, used))
                 val staged = stage(input, media = false)
                 check(!hasMediaHeader(staged, text))
-                checkOrdinaryText(staged, attachmentCharset(mime, text), progress)
+                checkOrdinaryText(staged, mime, text, progress)
                 staged.replay()
             }
         }
@@ -279,34 +281,40 @@ private fun hasMediaHeader(file: File, prefix: String): Boolean {
 private val contentCharset = Regex(""";\s*charset\s*=\s*(?:"([^"]+)"|([^;\s]+))""", RegexOption.IGNORE_CASE)
 private val xmlCharset = Regex("""^<\?xml\s+[^?]*encoding\s*=\s*['"]([A-Za-z0-9._-]+)['"]""")
 
-private fun attachmentCharset(mime: String?, prefix: String): Charset {
-    val declared = contentCharset.find(mime.orEmpty())?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }
-    if (declared != null) return Charset.forName(declared)
-    return when {
-        prefix.startsWith("\u0000\u0000\u00fe\u00ff") || prefix.startsWith("\u00ff\u00fe\u0000\u0000") -> Charset.forName("UTF-32")
-        prefix.startsWith("\u00fe\u00ff") || prefix.startsWith("\u00ff\u00fe") -> Charsets.UTF_16
-        else -> xmlCharset.find(prefix)?.groupValues?.get(1)?.let(Charset::forName) ?: Charsets.UTF_8
-    }
+private fun attachmentCharset(prefix: String): Charset = when {
+    prefix.startsWith("\u0000\u0000\u00fe\u00ff") || prefix.startsWith("\u00ff\u00fe\u0000\u0000") -> Charset.forName("UTF-32")
+    prefix.startsWith("\u00fe\u00ff") || prefix.startsWith("\u00ff\u00fe") -> Charsets.UTF_16
+    else -> xmlCharset.find(prefix)?.groupValues?.get(1)?.let(Charset::forName) ?: Charsets.UTF_8
 }
 
 /** XML permits a long prologue before MPD. Check the full text with bounded memory. */
-private fun checkOrdinaryText(file: File, charset: Charset, progress: () -> Boolean) {
-    val input = InputStreamReader(file.inputStream(), charset.newDecoder())
-    val checked = object : FilterReader(input) {
-        override fun read(buffer: CharArray, offset: Int, length: Int): Int {
-            check(progress())
-            val count = super.read(buffer, offset, length)
-            check((offset until offset + count).none { buffer[it].code in 0..31 && buffer[it] !in "\t\n\r" })
-            return count
-        }
+private fun checkOrdinaryText(file: File, mime: String?, prefix: String, progress: () -> Boolean) {
+    val intrinsic = attachmentCharset(prefix)
+    val declared = contentCharset.find(mime.orEmpty())?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }
+        ?.let(Charset::forName) ?: intrinsic
+    // A response label can lie about an otherwise recognizable playlist's encoding.
+    if (declared != intrinsic) {
+        val decoder = intrinsic.newDecoder().onMalformedInput(CodingErrorAction.REPLACE)
+            .onUnmappableCharacter(CodingErrorAction.REPLACE)
+        attachmentReader(file, decoder, progress, strictText = false).use { check(!it.isStreamingManifest()) }
     }
-    checked.buffered().use { reader ->
+    attachmentReader(file, declared.newDecoder(), progress, strictText = true).use { reader ->
         check(!reader.isStreamingManifest())
         val buffer = CharArray(16 * 1024)
         while (reader.read(buffer) >= 0) { /* Validate the declared encoding through EOF. */ }
     }
     check(progress())
 }
+
+private fun attachmentReader(file: File, decoder: CharsetDecoder, progress: () -> Boolean, strictText: Boolean): BufferedReader =
+    object : FilterReader(InputStreamReader(file.inputStream(), decoder)) {
+        override fun read(buffer: CharArray, offset: Int, length: Int): Int {
+            check(progress())
+            val count = super.read(buffer, offset, length)
+            if (strictText) check((offset until offset + count).none { buffer[it].code in 0..31 && buffer[it] !in "\t\n\r" })
+            return count
+        }
+    }.buffered()
 
 private fun BufferedReader.isStreamingManifest(): Boolean {
     consume("\uFEFF")
