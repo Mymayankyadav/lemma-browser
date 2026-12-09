@@ -16,7 +16,6 @@ import android.widget.Toast
 import org.lemma.browser.approvals.BrowserSurfaceOptions
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R
-import org.mozilla.geckoview.GeckoView
 
 internal class BrowserFullscreen(private val activity: Activity, private val privateMode: Boolean) {
     private var windowFlags: Int? = null
@@ -65,10 +64,14 @@ internal class BrowserFullscreen(private val activity: Activity, private val pri
 
     fun enterPictureInPicture() {
         if (!supportsPictureInPicture || activity.isInPictureInPictureMode) return
+        val page = renderedBrowserPage(activity)
+        // Android keeps the Gecko viewport and its children in PiP. Close native content
+        // screens through their normal dismissal path before the viewport can be pinned.
+        (page?.parent as? FrameLayout)?.let { BrowserContentOverlay.dismissFrom(it) }
         controls?.setPictureInPicture(true)
         val entered = try {
             if (BrowserSurfaceOptions.from(activity).enabled) {
-                BrowserPictureInPicture(activity, renderedPage(), windowFlags != null) {
+                BrowserPictureInPicture(activity, page, windowFlags != null) {
                     controls?.setPictureInPicture(false)
                 }.enter()
             } else {
@@ -86,7 +89,7 @@ internal class BrowserFullscreen(private val activity: Activity, private val pri
     }
 
     private fun addRotationControl(options: BrowserSurfaceOptions) {
-        val media = renderedPage() ?: return
+        val media = renderedBrowserPage(activity) ?: return
         val viewport = media.parent as? FrameLayout ?: return
         val shell = viewport.parent as? ManualTabView ?: return
         // ManualTabView's fullscreen row follows the viewport, alongside the existing exit and PiP actions.
@@ -108,15 +111,6 @@ internal class BrowserFullscreen(private val activity: Activity, private val pri
         row.layoutParams = row.layoutParams.apply { height = 0 }
         chrome.attachTo(viewport, media)
         controls = chrome
-    }
-
-    private fun renderedPage(): GeckoView? {
-        val address = activity.findViewById<View>(R.id.browser_address) ?: return null
-        val shell = generateSequence(address.parent) { it.parent }.filterIsInstance<ManualTabView>().firstOrNull() ?: return null
-        return (0 until shell.childCount).asSequence()
-            .mapNotNull { shell.getChildAt(it) as? FrameLayout }
-            .mapNotNull { it.getChildAt(0) as? GeckoView }
-            .singleOrNull { it.isShown && it.isAttachedToWindow }
     }
 
     private fun requestOrientation(orientation: Int): Boolean = try {

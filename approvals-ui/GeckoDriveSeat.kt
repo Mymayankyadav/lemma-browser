@@ -166,7 +166,6 @@ class GeckoDriveSeat(
     private val visibleAudit = DriveAudit { event ->
         activityLog.record(event)
     }
-    private val paymentPresentation = if (paymentHandover == null) null else DrivePaymentPresentation(activity, view)
 
     init {
         view.setDriveActivityLog(activityLog)
@@ -406,7 +405,6 @@ class GeckoDriveSeat(
     override fun close() {
         if (closed) return
         closed = true
-        paymentPresentation?.close()
         try {
             runner.stop()
         } finally {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.features
 
+import android.app.Activity
 import android.content.Context
 import android.os.Build
 import android.view.KeyEvent
@@ -8,6 +9,18 @@ import android.view.View
 import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.R
+import org.mozilla.geckoview.GeckoView
+
+internal fun renderedBrowserPage(activity: Activity): GeckoView? {
+    val address = activity.findViewById<View>(R.id.browser_address) ?: return null
+    val shell = generateSequence(address.parent) { it.parent }.filterIsInstance<ManualTabView>().firstOrNull() ?: return null
+    return (0 until shell.childCount).asSequence()
+        .mapNotNull { shell.getChildAt(it) as? FrameLayout }
+        .mapNotNull { it.getChildAt(0) as? GeckoView }
+        .singleOrNull { it.isShown && it.isAttachedToWindow }
+}
 
 /** A native content page that leaves the surrounding browser toolbar in its own layout. */
 internal class BrowserContentOverlay(
@@ -66,5 +79,13 @@ internal class BrowserContentOverlay(
     override fun onDetachedFromWindow() {
         dismiss()
         super.onDetachedFromWindow()
+    }
+
+    companion object {
+        fun dismissFrom(viewport: FrameLayout) {
+            (viewport.childCount - 1 downTo 0)
+                .mapNotNull { viewport.getChildAt(it) as? BrowserContentOverlay }
+                .forEach(BrowserContentOverlay::dismiss)
+        }
     }
 }

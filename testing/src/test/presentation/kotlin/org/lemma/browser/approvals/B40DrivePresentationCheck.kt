@@ -29,7 +29,7 @@ object B40DrivePresentationCheck {
         countdownUsesTheExistingApprovalDeadline()
         activityUsesTheRecordedStepList()
         confirmationUsesMerchantDetails()
-        paymentReturnBelongsToTheVisibleCheckout()
+        onlyACheckoutBoundLaunchOffersPaymentAcknowledgement()
         println("B40 Drive presentation checks passed")
     }
 
@@ -49,20 +49,24 @@ object B40DrivePresentationCheck {
         check(roles(LemmaTokens.v8Palette(BrowserSurfaceTheme.NIGHT, false)) == graphite)
     }
 
-    private fun paymentReturnBelongsToTheVisibleCheckout() {
-        val state = PaymentReturnState()
-        check(!state.returned(true))
-        state.left(false)
-        check(!state.returned(true))
-        state.left(true)
-        check(state.returned(true))
-        check(!state.returned(true))
-        state.left(true)
-        state.reset()
-        check(!state.returned(true))
-        state.left(true)
-        check(!state.returned(false))
-        check(!state.returned(true))
+    private fun onlyACheckoutBoundLaunchOffersPaymentAcknowledgement() {
+        data class FixtureCheckout(val site: String)
+        val state = PaymentLaunchSignal()
+        check(state.acknowledgement() == null)
+        val first = FixtureCheckout("shop.fixture.invalid")
+        state.update(first)
+        val stale = checkNotNull(state.acknowledgement())
+        state.update(first)
+        check(!state.reported) // Rendering checkout again must not advance the handoff.
+        val replacement = first.copy()
+        state.update(replacement)
+        check(!stale() && !state.reported)
+        val launch = checkNotNull(state.acknowledgement())
+        check(launch() && state.reported && !launch())
+        state.update(null)
+        check(!state.reported && state.acknowledgement() == null)
+        state.update(replacement)
+        check(!launch() && !state.reported)
     }
 
     private fun bandFollowsRuntimeModes() {

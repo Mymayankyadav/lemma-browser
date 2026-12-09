@@ -39,7 +39,8 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
         // than silently claiming delivery or replaying it to a different host/account.
         val interrupted = before.uncommittedKeeps
         val ids = interrupted.map(BrowsingMemory::id).toSet()
-        val restored = interrupted.filter { it.category in before.categories }
+        val savedIds = before.kept.map(BrowsingMemory::id).toSet()
+        val restored = interrupted.filter { it.id in savedIds && it.id !in before.dismissed && it.category in before.categories }
         val after = before.copy(
             pending = (restored + before.pending)
                 .distinctBy(BrowsingMemory::id),
@@ -114,7 +115,13 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
         val index = before.kept.indexOfFirst { it.id == id }
         if (index < 0) return null
         val change = MemoryChange.Removed(before.kept[index], index)
-        stateFile.write(before.copy(kept = before.kept.filterNot { it.id == id }, dismissed = before.dismissed + id))
+        // This newer owner choice supersedes any pending Keep for the same memory. Retire the
+        // recovery marker with the row so either callback order (or a restart) sees the removal.
+        stateFile.write(before.copy(
+            kept = before.kept.filterNot { it.id == id },
+            dismissed = before.dismissed + id,
+            uncommittedKeeps = before.uncommittedKeeps.filterNot { it.id == id },
+        ))
         undoable[id] = change
         return change
     }

@@ -102,8 +102,7 @@ class DriveChrome(
     private var paymentPrompt: PaymentPrompt? = null
     private var paymentPayee: Pair<String, String>? = null
     private var paymentCheckoutVisible = false
-    private var paymentAppOpened = false
-    private val paymentReturn = PaymentReturnState()
+    private val paymentLaunch = PaymentLaunchSignal()
     private var retryPayment: () -> Unit = {}
     private class Receipt(val confirmation: DriveOrderConfirmation, val openOrder: () -> Unit)
     private var orderReceipt: Receipt? = null
@@ -282,30 +281,15 @@ class DriveChrome(
         if (usesV8Surfaces && paymentPrompt?.site == merchantSite && !paymentCheckoutVisible) render()
     }
 
-    /** The trusted payment-app integration reports an actual owner handoff. Merely
-     * revealing checkout (including Back) must not display a payment-completed action. */
-    fun onPaymentAppOpened(merchantSite: String): Boolean {
-        val prompt = paymentPrompt ?: return false
-        if (!usesV8Surfaces || !paymentCheckoutVisible || prompt.site != merchantSite || prompt.canRetry) return false
-        paymentAppOpened = true
-        render()
-        return true
+    /**
+     * Capture on the UI thread at the start of a trusted app handoff. Invoke only after
+     * Android accepts the owner-initiated launch. Departure, return, and payment success
+     * are separate from that signal.
+     */
+    fun paymentAppLaunchAcknowledgement(): (() -> Boolean)? {
+        val acknowledge = paymentLaunch.acknowledgement() ?: return null
+        return { acknowledge().also { accepted -> if (accepted) render() } }
     }
-
-    internal fun onPaymentWindowLeft(eligible: Boolean = true) {
-        paymentReturn.left(eligible && usesV8Surfaces && paymentCheckoutVisible && paymentPrompt?.canRetry == false)
-    }
-
-    internal fun onPaymentWindowReturned(): Boolean {
-        val available = usesV8Surfaces && paymentCheckoutVisible && paymentPrompt?.canRetry == false
-        if (!paymentReturn.returned(available)) return false
-        // Returning offers an owner acknowledgement; it is not evidence that any payment succeeded.
-        paymentAppOpened = true
-        render()
-        return true
-    }
-
-    internal fun resetPaymentWindow() = paymentReturn.reset()
 
     /** Present a trusted merchant confirmation while the owner has control of the browser. */
     fun setOrderConfirmation(confirmation: DriveOrderConfirmation?, openOrder: () -> Unit = {}) {
@@ -333,13 +317,7 @@ class DriveChrome(
         this.passkey = approval
         if (payment == null || payment.site != paymentPrompt?.site) {
             paymentCheckoutVisible = false
-            paymentAppOpened = false
-            paymentReturn.reset()
             if (paymentPrompt != null) paymentPayee = null
-        }
-        if (payment?.canRetry == true) {
-            paymentAppOpened = false
-            paymentReturn.reset()
         }
         this.paymentPrompt = payment
         this.retryPayment = retry
@@ -414,7 +392,7 @@ class DriveChrome(
     }
 
     override fun onDetachedFromWindow() {
-        paymentReturn.reset()
+        paymentLaunch.update(null)
         val retired = passkey
         passkey = null
         ticker?.close()
@@ -440,6 +418,7 @@ class DriveChrome(
         locating = false
         highlight.set(null, null, palette.trustYours)
         val visible = sessionEnd > 0 && state.mode != DriveMode.STOPPED
+        paymentLaunch.update(paymentPrompt?.takeIf { usesV8Surfaces && visible && paymentCheckoutVisible && !it.canRetry })
         bandInput.visibility = if (visible) VISIBLE else GONE
         bandStop = null
         handOffOverlay.visibility = GONE
@@ -528,7 +507,7 @@ class DriveChrome(
         val payment = paymentPrompt
         val action = when {
             payment != null && paymentCheckoutVisible ->
-                button(if (paymentAppOpened) "Done, I paid" else "Give back",
+                button(if (paymentLaunch.reported) "Done, I paid" else "Give back",
                     "Give back to $client after your payment handover", primary = true, press = giveBack)
             presentation.action == DriveBandAction.TAKE_OVER -> button("Take over", "Take over browsing", press = takeOver)
             presentation.action == DriveBandAction.GIVE_BACK -> button("Give back", "Give back to $client", press = giveBack)

@@ -105,7 +105,7 @@ object B40SurfaceScreenshotFixture {
         chrome.setPaymentPayee(MERCHANT, PAYEE)
         chrome.update(DriveState(DriveMode.YOUR_TURN), "Claude", TASK, DEADLINE, PaymentPrompt(MERCHANT, AMOUNT))
         val openUpi = chrome.landmark<Button>(R.id.b40_open_upi)
-        check(!chrome.onPaymentAppOpened(MERCHANT))
+        check(chrome.paymentAppLaunchAcknowledgement() == null)
         chrome.withScreenshot { actual ->
             val panel = chrome.landmark<View>(R.id.b40_payment_sheet)
             val details = chrome.landmark<View>(R.id.b40_payment_details)
@@ -123,10 +123,9 @@ object B40SurfaceScreenshotFixture {
         // Existing B24 owner completion also works for QR/collect and hosts without app-launch notifications.
         check(chrome.landmark<View>(R.id.b40_drive_band).visibleButton("Give back").performClick())
         check(handbacks == 1)
-        check(!chrome.onPaymentAppOpened("unrelated.fixture.invalid"))
-        check(!chrome.onPaymentWindowReturned())
-        chrome.onPaymentWindowLeft()
-        check(chrome.onPaymentWindowReturned())
+        val reportLaunch = checkNotNull(chrome.paymentAppLaunchAcknowledgement())
+        check(chrome.landmark<View>(R.id.b40_drive_band).visibleButton("Give back").isEnabled)
+        check(reportLaunch())
         check(chrome.landmark<View>(R.id.b40_drive_band).visibleButton("Done, I paid").isEnabled)
         verifyCompanionAndReceipt(chrome, phone, page, siteChip)
         verifyOrdinarySiteApproval(chrome, clock)
@@ -139,8 +138,7 @@ object B40SurfaceScreenshotFixture {
         check(chrome.landmark<View>(R.id.b40_drive_band).visibleButton("Give back").performClick())
         check(handbacks == 3)
         check(chrome.visibleButton("Continue checkout").performClick() && retries == 1)
-        chrome.onPaymentWindowLeft()
-        check(!chrome.onPaymentWindowReturned())
+        check(chrome.paymentAppLaunchAcknowledgement() == null && !reportLaunch())
         chrome.update(DriveState(DriveMode.STOPPED), "Claude", TASK, DEADLINE)
     }
 

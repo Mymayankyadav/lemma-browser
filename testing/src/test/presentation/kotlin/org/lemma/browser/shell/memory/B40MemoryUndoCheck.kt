@@ -10,6 +10,9 @@ object B40MemoryUndoCheck {
     fun main(args: Array<String>) {
         keepUndoRestoresDraftAndPreventsUpload()
         dismissingKeepBeforeRemovingDeliversOnce()
+        removingWhileAnotherPaneCanUndoKeepRetiresBothChoices()
+        undoOfOverlappingRemovalRestoresTheEditedSavedMemory()
+        restartDoesNotResurrectAnAlreadyRemovedKeep()
         failedDeliveryReturnsDraft()
         rejectUndoAndCategoryChanges()
         interruptedKeepReturnsEditedDraftAfterRestart()
@@ -56,6 +59,53 @@ object B40MemoryUndoCheck {
         val secondRemove = checkNotNull(inbox.removeForUndo(first.id))
         check(inbox.commit(secondRemove, sink) && !inbox.undo(secondRemove))
         check(inbox.state().kept.isEmpty() && uploads == listOf(edited))
+    }
+
+    private fun removingWhileAnotherPaneCanUndoKeepRetiresBothChoices() {
+        for (keepSettlesFirst in listOf(false, true)) {
+            val file = InMemoryFile()
+            val inbox = inbox(file)
+            val uploads = mutableListOf<BrowsingMemory>()
+            val sink = KeptMemorySink(uploads::add)
+            val firstPane = checkNotNull(inbox.keepForUndo(first.id, "I grow orchids"))
+            check(inbox.state().kept.single().text == "I grow orchids")
+            val secondPane = checkNotNull(inbox.removeForUndo(first.id))
+
+            check(file.read().uncommittedKeeps.isEmpty())
+            check(MemoryInbox(file).state().pending == listOf(second))
+            check(!inbox.undo(firstPane))
+            for (change in if (keepSettlesFirst) listOf(firstPane, secondPane) else listOf(secondPane, firstPane)) {
+                check(inbox.commit(change, sink))
+            }
+            check(uploads.isEmpty())
+            val restarted = MemoryInbox(file)
+            restarted.propose(listOf(first))
+            val state = restarted.state()
+            check(state.pending == listOf(second) && state.kept.isEmpty() && state.dismissed == setOf(first.id))
+        }
+    }
+
+    private fun undoOfOverlappingRemovalRestoresTheEditedSavedMemory() {
+        val file = InMemoryFile()
+        val inbox = inbox(file)
+        val edited = first.copy(text = "I grow orchids")
+        val keep = checkNotNull(inbox.keepForUndo(first.id, edited.text))
+        val remove = checkNotNull(inbox.removeForUndo(first.id))
+        check(inbox.undo(remove))
+        check(inbox.commit(keep, KeptMemorySink { error("The superseded Keep must not publish") }))
+        val state = MemoryInbox(file).state()
+        check(state.kept == listOf(edited) && state.pending == listOf(second))
+        check(state.dismissed.isEmpty() && state.uncommittedKeeps.isEmpty())
+    }
+
+    private fun restartDoesNotResurrectAnAlreadyRemovedKeep() {
+        val file = InMemoryFile()
+        val orphaned = first.copy(text = "I grow orchids")
+        file.write(MemoryInboxState(categories = setOf(first.category), pending = listOf(second),
+            dismissed = setOf(first.id), uncommittedKeeps = listOf(orphaned)))
+        val state = MemoryInbox(file).state()
+        check(state.pending == listOf(second) && state.kept.isEmpty())
+        check(state.dismissed == setOf(first.id) && state.uncommittedKeeps.isEmpty())
     }
 
     private fun failedDeliveryReturnsDraft() {

@@ -25,6 +25,16 @@ object B40MemoryPersistenceFixture {
             recovered.propose(listOf(generated))
             check(recovered.state().pending == listOf(edited))
             check(recovered.state().kept.isEmpty() && recovered.state().uncommittedKeeps.isEmpty())
+
+            val firstPane = checkNotNull(recovered.keepForUndo(edited.id, edited.text))
+            val secondPane = checkNotNull(recovered.removeForUndo(edited.id))
+            check(recovered.commit(firstPane, KeptMemorySink { error("The superseded Keep must not publish") }))
+            check(recovered.commit(secondPane, null))
+            val afterRemoval = MemoryInbox(MemoryInboxFile(snapshot))
+            afterRemoval.propose(listOf(generated))
+            val removed = afterRemoval.state()
+            check(removed.pending.isEmpty() && removed.kept.isEmpty() && removed.uncommittedKeeps.isEmpty())
+            check(removed.dismissed == setOf(edited.id))
         } finally {
             AtomicFile(snapshot).delete()
         }

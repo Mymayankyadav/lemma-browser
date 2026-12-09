@@ -23,10 +23,9 @@ import android.widget.Toast
 import org.lemma.browser.approvals.LemmaColors
 import org.lemma.browser.core.R as CoreR
 import org.lemma.browser.shell.R
-import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.features.BrowserContentOverlay
 import org.lemma.browser.shell.features.BrowserUndoSnackbar
-import org.mozilla.geckoview.GeckoView
+import org.lemma.browser.shell.features.renderedBrowserPage
 import kotlin.math.roundToInt
 
 internal class MemoryPages(
@@ -67,12 +66,7 @@ internal class MemoryPages(
         private var revision = 0
         private var busy = false
         fun show() {
-            val address = activity.findViewById<View>(R.id.browser_address)
-            val shell = address?.let { generateSequence(it.parent) { parent -> parent.parent }
-                .filterIsInstance<ManualTabView>().firstOrNull() }
-            val viewport = shell?.let { tabs -> (0 until tabs.childCount).asSequence()
-                .mapNotNull { tabs.getChildAt(it) as? FrameLayout }
-                .firstOrNull { it.getChildAt(0) is GeckoView } }
+            val viewport = renderedBrowserPage(activity)?.parent as? FrameLayout
             if (viewport == null) {
                 showError()
                 if (session === this) session = null

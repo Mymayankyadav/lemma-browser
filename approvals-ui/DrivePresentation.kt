@@ -59,15 +59,23 @@ internal class YourTurnTimeout {
     }
 }
 
-/** One presentation-only leave/return cycle for the current owner checkout. */
-internal class PaymentReturnState {
-    private var departed = false
-    fun reset() { departed = false }
-    fun left(checkoutVisible: Boolean) { departed = checkoutVisible }
-    fun returned(checkoutVisible: Boolean): Boolean {
-        val resumed = departed && checkoutVisible
-        departed = false
-        return resumed
+/** A trusted host can report one app launch for a particular, still-visible checkout. */
+internal class PaymentLaunchSignal {
+    private class Checkout(val prompt: Any, var reported: Boolean = false)
+    private var current: Checkout? = null
+    val reported: Boolean get() = current?.reported == true
+
+    fun update(prompt: Any?) {
+        if (current?.prompt !== prompt) current = prompt?.let { Checkout(it) }
+    }
+
+    fun acknowledgement(): (() -> Boolean)? {
+        val checkout = current ?: return null
+        return acknowledge@{
+            if (current !== checkout || checkout.reported) return@acknowledge false
+            checkout.reported = true
+            true
+        }
     }
 }
 

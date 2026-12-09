@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.features
 
+import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Rect
@@ -11,6 +12,10 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import org.lemma.browser.approvals.LemmaTokens
+import org.lemma.browser.shell.memory.MemoryInbox
+import org.lemma.browser.shell.memory.MemoryInboxState
+import org.lemma.browser.shell.memory.MemoryPages
+import org.lemma.browser.shell.memory.MemoryStateFile
 
 /** Exercises the exact native control surround installed by BrowserFullscreen. */
 object B40MediaSurfaceFixture {
@@ -88,5 +93,28 @@ object B40MediaSurfaceFixture {
         memory.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK))
         check(!memory.isShowing && memory.parent == null && dismissed == 1)
         check(page.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_AUTO)
+    }
+
+    fun enterPictureInPictureFromMemories(activity: Activity) {
+        val fullscreen = BrowserFullscreen(activity, privateMode = false)
+        check(fullscreen.supportsPictureInPicture)
+        val page = checkNotNull(renderedBrowserPage(activity))
+        val session = checkNotNull(page.session)
+        val viewport = page.parent as FrameLayout
+        val previousAccessibility = page.importantForAccessibility
+        val inbox = MemoryInbox(object : MemoryStateFile {
+            override fun read() = MemoryInboxState()
+            override fun write(state: MemoryInboxState) = Unit
+        })
+        val memories = MemoryPages(activity, inbox) { null }
+        memories.open(LemmaTokens.v8WarmPaper)
+        val overlay = viewport.getChildAt(viewport.childCount - 1) as BrowserContentOverlay
+        check(overlay.isShowing && page.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
+
+        fullscreen.enterPictureInPicture()
+
+        check(overlay.parent == null && !overlay.isShowing) { "PiP preserved the Memories pane" }
+        check(page.parent === viewport && page.session === session)
+        check(page.importantForAccessibility == previousAccessibility)
     }
 }

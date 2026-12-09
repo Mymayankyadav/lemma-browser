@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import android.test.InstrumentationTestCase
 import org.lemma.browser.core.B40SurfaceScreenshotFixture
 import org.lemma.browser.shell.features.B40MediaSurfaceFixture
@@ -31,6 +33,36 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
             result = runCatching { B40MediaSurfaceFixture.verifyContentPage(instrumentation.targetContext) }
         }
         checkNotNull(result).getOrThrow()
+    }
+
+    fun testPictureInPictureDismissesMemoriesBeforePinningThePage() {
+        val runner = instrumentation
+        val activity = runner.startActivitySync(
+            Intent(runner.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        try {
+            awaitOnDevice { activity.hasWindowFocus() }
+            var result: Result<Unit>? = null
+            runner.runOnMainSync {
+                result = runCatching { B40MediaSurfaceFixture.enterPictureInPictureFromMemories(activity) }
+            }
+            checkNotNull(result).getOrThrow()
+            awaitOnDevice { activity.isInPictureInPictureMode }
+        } finally {
+            runner.runOnMainSync { activity.finish() }
+            runner.waitForIdleSync()
+        }
+    }
+
+    private fun awaitOnDevice(ready: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        do {
+            var satisfied = false
+            instrumentation.runOnMainSync { satisfied = ready() }
+            if (satisfied) return
+            SystemClock.sleep(50)
+        } while (SystemClock.uptimeMillis() < deadline)
+        error("The fixture Activity did not reach the expected window state")
     }
 
     private fun checkTheme(theme: String, dark: Boolean) {
