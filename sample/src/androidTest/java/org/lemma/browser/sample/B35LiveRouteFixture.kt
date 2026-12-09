@@ -94,16 +94,17 @@ internal object B35LiveRouteFixture {
         await("the focused page with the sheet dismissed") { onUi {
             activity.hasWindowFocus() && !activity.findViewById<View>(R.id.companion_compose).isShown
         } }
-        val applied = onUi {
+        fun hideResult(name: String) = onUi {
             val captureId = relay.messages.values.last().getJSONObject("payload").getJSONArray("capture_ids").getString(0)
             val map = JSONObject(relay.uploads.getValue(captureId).getString("text")).getJSONArray("elements")
             val title = (0 until map.length()).map(map::getJSONObject)
-                .single { it.optString("role") == "heading" && it.optString("name") == "Desk lamp" }
+                .single { it.optString("role") == "heading" && it.optString("name") == name }
             val tab = checkNotNull(activity.tray.selectedPersonalTab()).id
             relay.viewStep(JSONObject().put("kind", "hide")
                 .put("element_ids", JSONArray().put(title.getString("id"))), attached, tab)
-        }
-        check(applied.get(10, TimeUnit.SECONDS) == "applied")
+        }.get(10, TimeUnit.SECONDS)
+        check(hideResult("Reading chair").startsWith("refused:")) { "Live hid a result containing a password field" }
+        check(hideResult("Desk lamp") == "applied") { "Live did not hide the result with a public thumbnail" }
         await("the hidden result and its guarded result audit") { onUi {
             activity.tray.descendants().filterIsInstance<TextView>().any { it.text.toString() == "Desk lamp hidden" } &&
                 relay.watchAudit.any { it.operation == WatchOperation.HIDE && it.phase == WatchAuditPhase.RESULT && it.applied }

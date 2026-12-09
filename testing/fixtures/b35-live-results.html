@@ -4,8 +4,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Live results</title>
 <main class="s-main-slot">
-  <article data-component-type="s-search-result"><h2>Desk lamp</h2></article>
-  <article data-component-type="s-search-result"><h2>Reading chair</h2></article>
+  <article data-component-type="s-search-result">
+    <h2 aria-label="Desk lamp">Desk lamp</h2>
+    <img width="64" height="48" alt="Product photo" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='48'%3E%3Crect width='64' height='48' fill='teal'/%3E%3C/svg%3E">
+  </article>
+  <article data-component-type="s-search-result">
+    <h2 aria-label="Reading chair">Reading chair</h2>
+    <input type="password" aria-label="Account password" value="Fixture-only">
+  </article>
 </main>
 <script>
   const result = document.querySelector("article");

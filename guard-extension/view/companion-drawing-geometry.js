@@ -77,9 +77,9 @@ async function drawingGeometry(invalidated) {
   if (!stable()) return null;
   const data = await read({ scope: 'page', secureFill: true, companion: true });
   if (!stable() || !validateRead(data.id)) return null;
-  // This is the same preflight used by B34 begin/end. A surface the classifier cannot
-  // prove safe has no drawing geometry. The actual JPEG still requires the compositor proof.
-  const plan = companionPlan({});
+  // Public thumbnails can be pointed at or hidden with their result card. Their pixels
+  // still pass through B34's regular screenshot preflight and opaque covers on capture.
+  const plan = companionPlan({}, true);
   if (!plan) return null;
   const { pageLeft, pageTop, left, top, width, height } = plan.view;
   const viewport = [pageLeft, pageTop, pageLeft + width, pageTop + height];

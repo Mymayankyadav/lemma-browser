@@ -153,6 +153,13 @@ pageMapAssets.configure {
         }
         def exports = '  return { read, review, validateRead,'
         addHook('page-map.js', exports, drawingGeometry.getText('UTF-8') + '\n  return { drawingGeometry, read, review, validateRead,')
+        // Only the internal geometry call requests placement. Every screenshot keeps B34's media masks.
+        addHook('page-map.js', 'function companionPlan(options) {', 'function companionPlan(options, forViewPlacement = false) {')
+        addHook('page-map.js', 'screenshotMask(null, undefined, { rect, media })',
+            'screenshotMask(null, undefined, { rect, media, forViewPlacement })')
+        addHook('page-map.js', 'const disclosedMedia = companion?.media === node;',
+            '''const disclosedMedia = companion?.media === node ||
+        (companion?.forViewPlacement === true && node.localName === 'img' && node.namespaceURI === 'http://www.w3.org/1999/xhtml');''')
         def picker = "        case 'picker':"
         addHook('bridge.js', picker, '''        case 'drawing-geometry':
           data = await lemmaPageMap.drawingGeometry(() => {

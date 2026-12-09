@@ -16,6 +16,29 @@ const scripts = [
 ];
 const html = await readFile(new URL('../fixtures/b35-drawing.html', import.meta.url), 'utf8');
 
+test('Live can affect a public thumbnail card while its screenshot and the adjacent credential stay protected', async t => {
+  const results = await readFile(new URL('../fixtures/b35-live-results.html', import.meta.url), 'utf8');
+  const browser = await fixtureBrowser(t, { '/': results }, scripts);
+  await browser.load('/');
+  const data = await browser.evaluate(`(async () => {
+    lemmaFillFields.enableDetection();
+    await document.fonts.ready;
+    const bounds = selector => {
+      const {left, top, right, bottom} = document.querySelector(selector).getBoundingClientRect();
+      return [left, top, right, bottom];
+    };
+    return { thumbnail: bounds('img'), field: bounds('input'), card: bounds('article'),
+      screenshot: lemmaPageMap.companionPlan({}).rectangles,
+      placement: (await lemmaPageMap.drawingGeometry(() => {})).secureRegions };
+  })()`, true);
+  const overlaps = ([l,t,r,b], [x,y,u,v]) => l < u && x < r && t < v && y < b;
+  const covers = (masks, [x,y,u,v]) => masks.some(([l,t,r,b]) => l <= x && t <= y && r >= u && b >= v);
+  assert.ok(covers(data.screenshot, data.thumbnail));
+  assert.ok(covers(data.screenshot, data.field));
+  assert.ok(covers(data.placement, data.field));
+  assert.ok(data.placement.every(region => !overlaps(region, data.card)));
+});
+
 test('the packaged Companion drawing projection keeps B34 IDs, withholds field values, and follows scroll and reflow', async t => {
   const browser = await fixtureBrowser(t, { '/': html }, scripts);
   await browser.load('/');
