@@ -2257,7 +2257,7 @@ class ManualTabView private constructor(
         var siteInformation: GeckoSiteInformation? = null
             private set
         private var browserSettings: GeckoBrowserSettings? = null
-        private var initialLoadDecision: GeckoResult<AllowOrDeny>? = null
+        private var loadAfterBind = false
         private var documentGeneration = 0L
         private var pdfOfferedGeneration = -1L
         private val visits = history?.let { store ->
@@ -2940,15 +2940,12 @@ class ManualTabView private constructor(
 
         fun open(): BrowserPage? {
             val address = initialAddress ?: return null
-            // Gecko may ask about this direct load inside openPersonal/openPrivate, before bind.
-            val decision = GeckoResult<AllowOrDeny>()
-            initialLoadDecision = decision
-            var outcome = AllowOrDeny.DENY
+            loadAfterBind = false
             return try {
                 val page = if (privateMode) profiles.openPrivate(activity, address, this)
                     else profiles.openPersonal(activity, address, this)
                 bind(page, address)
-                outcome = AllowOrDeny.ALLOW
+                if (loadAfterBind) page.navigate(address)
                 page
             } catch (_: IllegalStateException) {
                 closeBrowser()
@@ -2956,9 +2953,6 @@ class ManualTabView private constructor(
             } catch (_: IOException) {
                 closeBrowser()
                 null
-            } finally {
-                initialLoadDecision = null
-                decision.complete(outcome)
             }
         }
 
@@ -3258,6 +3252,12 @@ class ManualTabView private constructor(
 
         override fun onLoadRequest(request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
             if (privateLocked || closed || released) return GeckoResult.deny()
+            // Gecko can request the first URI inside openPersonal/openPrivate. Load it synchronously
+            // after binding the site policy so a later omnibox navigation cannot overtake it.
+            if (browser == null && request.isDirectNavigation) {
+                loadAfterBind = true
+                return GeckoResult.deny()
+            }
             val target = geckoWebAddress(request.uri)?.toASCIIString()
             val denial = target?.let(navigationRules::denialReason)
             if (denial != null) {
@@ -3268,7 +3268,7 @@ class ManualTabView private constructor(
             if (session != null && BrowserDownloadRetry.allowBlobReplay(session, request)) {
                 return GeckoResult.fromValue(AllowOrDeny.ALLOW)
             }
-            return features.links.decide(request) ?: initialLoadDecision
+            return features.links.decide(request)
         }
 
         override fun onExternalResponse(response: WebResponse): Boolean {
