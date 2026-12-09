@@ -394,6 +394,7 @@ internal class PageTools(
             url = { url }, supported = { supported == true }, selected = { isCurrent(this) }, changed = ::changed,
         )
         val source = ReaderSource(session, runtime, privateMode, { url }, ::changed)
+        val readerReady = source.install()
 
         fun startNavigation(address: String) {
             generation++

@@ -23,8 +23,8 @@ internal class ReaderSource(
     private var readable = false
     val available get() = readable && matchingPort() != null
 
-    fun install(ready: () -> Unit) {
-        readerExtension(runtime, privateMode).accept({ loaded ->
+    fun install(): GeckoResult<Void> =
+        readerExtension(runtime, privateMode).then { loaded ->
             if (!closed && session.isOpen && loaded != null) {
                 extension = loaded
                 session.webExtensionController.setMessageDelegate(loaded, object : WebExtension.MessageDelegate {
@@ -61,9 +61,8 @@ internal class ReaderSource(
                     }
                 }, SOURCE_PORT)
             }
-            ready()
-        }, { ready() })
-    }
+            GeckoResult.fromValue<Void>(null)
+        }
 
     fun reset() {
         readable = false

@@ -2209,6 +2209,8 @@ class ManualTabView private constructor(
             if (menuExtension != null || menuInstalling) return
             fun ready() {
                 if (session !== engine || closed || released) return
+                menuInstalling = false
+                if (menuBridgeFinished) return
                 menuBridgeFinished = true
                 initialNavigation.take()?.let { address ->
                     if (bootstrapDocument) {
@@ -2216,12 +2218,29 @@ class ManualTabView private constructor(
                     } else browser?.navigate(address)
                 }
             }
+            fun awaitReader() {
+                val reader = bindPageTools()?.readerReady
+                if (!bootstrapDocument || reader == null) {
+                    ready()
+                    return
+                }
+                // The Reader content script connects at document_idle. Give its delegate time to
+                // attach before loading the first page, with a deadline if Gecko cannot install it.
+                val deadline = Runnable(::ready)
+                menuUi.postDelayed(deadline, READER_STARTUP_TIMEOUT_MS)
+                val installed = {
+                    menuUi.removeCallbacks(deadline)
+                    ready()
+                }
+                reader.accept({ installed() }, { installed() })
+            }
             fun installed(extension: WebExtension?) {
                 if (session !== engine) return
-                menuInstalling = false
-                if (closed || released || !engine.isOpen) return
-                if (extension == null) { ready(); return }
-                menuBridgeFinished = true
+                if (closed || released || !engine.isOpen) {
+                    menuInstalling = false
+                    return
+                }
+                if (extension == null) { awaitReader(); return }
                 menuExtension = extension
                 engine.webExtensionController.setMessageDelegate(extension, object : WebExtension.MessageDelegate {
                     override fun onConnect(port: WebExtension.Port) {
@@ -2260,7 +2279,7 @@ class ManualTabView private constructor(
                         })
                     }
                 }, MENU_NATIVE_APP)
-                ready()
+                awaitReader()
             }
             menuInstalling = true
             ensureMenuExtension(engine).accept(
@@ -3108,6 +3127,7 @@ class ManualTabView private constructor(
         private const val ASK_PREFIX = "@ask "
         private const val WIDE_DP = 700
         private const val SLOW_LOAD_MS = 8_000L
+        private const val READER_STARTUP_TIMEOUT_MS = 5_000L
         private const val UNDO_MILLIS = 5_000L
         private const val PREVIEW_WIDTH = 320
         private const val PREVIEW_HEIGHT = 420

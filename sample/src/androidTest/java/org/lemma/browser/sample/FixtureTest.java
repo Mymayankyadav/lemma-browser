@@ -343,7 +343,6 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 assertTrue("Gecko must reflow the current page at the new zoom", larger > before);
 
                 clickPageMenu("New tab");
-                awaitCatalogueTitle(activity);
                 enterAddress(activity, "http://localhost:8765/b31-zoom.html");
                 awaitManualTitle(activity, "Zoom page fixture");
                 clickTabControl("Zoom sample");
@@ -393,10 +392,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             enterAddress(activity, article);
             awaitManualTitle(activity, "The library on the hill");
             awaitAddress(activity, article);
-            clickTabControl("Menu");
-            if (!tabControl("Find in page", true, 1_500)) {
-                B30MenuFixture.clickPageMenuItem(getInstrumentation(), "Find in page");
-            }
+            clickPageMenu("Find in page");
             setFindQuery(activity, "Orchid");
             assertTrue(tabControl("1 of 3 matches", false, 5_000));
             clickTabControl("Find options");
@@ -410,6 +406,19 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             clickTabControl("Match case");
             assertTrue(tabControl("1 of 1 matches", false, 5_000));
             clickTabControl("Close find");
+        });
+    }
+
+    public void testB31ReaderIsAvailableOnTheFirstPageOfANewTab() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            clickPageMenu("New tab");
+            String article = CATALOGUE + "b31-reader.html";
+            enterAddress(activity, article);
+            awaitManualTitle(activity, "The library on the hill");
+            assertTrue("The first document must connect the Reader icon", tabControl("Reader view", false, 10_000));
+            clickPageMenu("Reader view");
+            assertTrue("The menu must open the isolated article", tabControl("The library on the hill", false, 10_000));
+            clickTabControl("Close Reader view");
         });
     }
 
