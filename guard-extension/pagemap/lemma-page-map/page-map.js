@@ -1946,6 +1946,23 @@ const lemmaPageMap = (() => {
     return 'pm:' + documentId + ':' + refFor(node);
   }
 
+  function siteMediaDownload(link) {
+    if (hiddenAncestry(link) || link.disabled ||
+        !(link.hasAttribute('download') || /^download(?:\s|$)/i.test(link.textContent.trim()))) return false;
+    let address;
+    if (link.localName === 'a') address = mediaAddress(link.href);
+    else {
+      const form = link.form;
+      const target = link.getAttribute('formtarget') ?? form?.target;
+      if (link.type !== 'submit' || link.name || form?.elements.length !== 1 ||
+          (link.getAttribute('formmethod') ?? form.method).toLowerCase() !== 'get' || target && target !== '_self'
+      ) return false;
+      address = mediaAddress(link.hasAttribute('formaction') ? link.formAction : form.action);
+      if (address?.search || address?.hash) return false;
+    }
+    return Boolean(address) && !/\.(?:m3u8?|mpd|m4s|cmfa|cmfv|ts|ism|isml)$/i.test(address.pathname);
+  }
+
   async function mediaInfo() {
     const root = document.documentElement;
     const address = location.href;
@@ -1964,11 +1981,8 @@ const lemmaPageMap = (() => {
       if (!node.isConnected || (node.currentSrc || node.src || '') !== selected || mediaSelection(node) !== declaration) continue;
       const doc = node.ownerDocument;
       const licence = mediaLicence(doc, secrets, selected);
-      const links = source === 'direct' ? [...doc.querySelectorAll('a[href],button')].filter(link =>
-        !hiddenAncestry(link) && (link.hasAttribute('download') || /^(?:download)(?:\s|$)/i.test(link.textContent.trim())) &&
-        (link.localName === 'button' || mediaAddress(link.href)) &&
-        !/\.(?:m3u8?|mpd|m4s|cmfa|cmfv|ts|ism|isml)$/i.test(mediaAddress(link.href)?.pathname ?? '')
-      ).slice(0, 8).map(link => ({ element_id: mediaElementId(link), text: 'Download' })) : [];
+      const links = source === 'direct' ? [...doc.querySelectorAll('a[href],button')].filter(siteMediaDownload)
+        .slice(0, 8).map(link => ({ element_id: mediaElementId(link), text: 'Download' })) : [];
       const captions = [...node.querySelectorAll('track[src]')].filter(track =>
         ['captions', 'subtitles'].includes(track.kind) && mediaAddress(track.src)
       ).slice(0, 16).map(track => ({ lang: mediaText(track.srclang, secrets, 32) || 'und', kind: track.kind }));

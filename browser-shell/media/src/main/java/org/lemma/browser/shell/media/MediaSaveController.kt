@@ -36,8 +36,8 @@ internal class MediaSavePage(
     val current: () -> Boolean,
     val eme: () -> Boolean,
     val request: (String, JSONObject, (JSONObject?) -> Unit) -> Unit,
-    val download: (JSONObject, String, String, () -> Boolean) -> Unit,
-    val siteDownload: (JSONObject, String, () -> Boolean) -> Unit,
+    val download: (JSONObject, MediaDownloadDetails, () -> Boolean, (URI) -> Boolean) -> Unit,
+    val siteDownload: (JSONObject, String, MediaDownloadDetails, () -> Boolean) -> Unit,
 )
 
 private class OwnerMedia(
@@ -115,7 +115,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
 
     private fun showOptions(page: MediaSavePage, media: OwnerMedia) {
         val app = resolveMediaApp(activity, page.address)
-        val options = mediaOptions(media.kind, decision(page, media), media.links.isNotEmpty(), app != null,
+        val options = mediaOptions(media.kind, decision(page, media), siteLinks(page, media).isNotEmpty(), app != null,
             media.captions.isNotEmpty() && (hooks.notes != null || hooks.reader != null), hooks.lookup != null)
         val items = options.map { option ->
             activity.getString(when (option) {
@@ -156,10 +156,12 @@ internal class MediaSaveController(private val activity: Activity, private val h
     }
 
     private fun chooseSiteDownload(page: MediaSavePage, media: OwnerMedia) {
-        if (media.links.size == 1) confirmSave(page, media, 0)
+        val links = siteLinks(page, media)
+        if (links.isEmpty()) return
+        if (links.size == 1) confirmSave(page, media, links.single())
         else showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_site_download)
-            .setItems(media.links.map { webMediaAddress(it)?.host.orEmpty() }.toTypedArray()) { _, index ->
-                activity.window.decorView.post { confirmSave(page, media, index) }
+            .setItems(links.map { webMediaAddress(media.links[it])?.host.orEmpty() }.toTypedArray()) { _, index ->
+                activity.window.decorView.post { confirmSave(page, media, links[index]) }
             }.setNegativeButton(android.R.string.cancel, null).create())
     }
 
@@ -172,7 +174,8 @@ internal class MediaSaveController(private val activity: Activity, private val h
                 val live = OwnerMedia.read(reply?.optJSONObject("media"), page.eme())
                 val expected = siteIndex?.let { media.links.getOrNull(it) }
                 if (!page.current() || live == null || live.source != media.source || live.id != media.id ||
-                    !canSave(live, decision(page, live)) || siteIndex != null && live.links.getOrNull(siteIndex) != expected
+                    !canSave(live, decision(page, live)) ||
+                    siteIndex != null && (live.links.getOrNull(siteIndex) != expected || siteIndex !in siteLinks(page, live))
                 ) {
                     if (page.current()) notice(R.string.browser_media_unavailable)
                     return@request
@@ -180,13 +183,19 @@ internal class MediaSaveController(private val activity: Activity, private val h
                 val authorized = {
                     val latest = decision(page, live)
                     page.current() && !closed && canSave(live, latest) &&
-                        (policy == Decision.ASK_EVERY_TIME || latest == Decision.ALLOW)
+                        (policy == Decision.ASK_EVERY_TIME || latest == Decision.ALLOW) &&
+                        (siteIndex == null || siteIndex in siteLinks(page, live))
                 }
                 recordSave(page, live, siteIndex != null) {
                     if (!authorized()) return@recordSave
+                    val origin = webMediaAddress(page.address)?.let(::ruleOrigin)?.value ?: return@recordSave
+                    val metadata = MediaDownloadDetails(title(page, live), origin, licenceLabel(page, live))
                     if (siteIndex != null && expected != null) {
-                        page.siteDownload(live.request().put("index", siteIndex).put("address", expected), expected, authorized)
-                    } else page.download(live.request(), live.source, title(page, live), authorized)
+                        page.siteDownload(live.request().put("index", siteIndex).put("address", expected),
+                            expected, metadata, authorized)
+                    } else page.download(live.request(), metadata, authorized) { address ->
+                        permittedDestination(page, address)
+                    }
                 }
             }
         }
@@ -200,8 +209,11 @@ internal class MediaSaveController(private val activity: Activity, private val h
 
     private fun decision(page: MediaSavePage, media: OwnerMedia): Decision {
         val origin = webMediaAddress(page.address)?.let(::ruleOrigin) ?: return Decision.BLOCKED
-        val frame = webMediaAddress(media.frame)?.let(::ruleOrigin) ?: return Decision.BLOCKED
-        if (!engine.requestable(origin) || !engine.requestable(frame) || page.eme()) return Decision.BLOCKED
+        val frameAddress = webMediaAddress(media.frame) ?: return Decision.BLOCKED
+        val frame = ruleOrigin(frameAddress) ?: return Decision.BLOCKED
+        val source = webMediaAddress(media.source) ?: return Decision.BLOCKED
+        if (!engine.requestable(origin) || !engine.requestable(frame) || page.eme() ||
+            !permittedDestination(page, source) || !permittedDestination(page, frameAddress)) return Decision.BLOCKED
         val hint = media.licence.isNotEmpty() && frame == origin
         val supplied = hooks.rules?.invoke(origin)
         if (supplied != null) {
@@ -214,6 +226,19 @@ internal class MediaSaveController(private val activity: Activity, private val h
         return engine.evaluate(request, hasMediaLicenceHint = hint)
     }
 
+    private fun permittedDestination(page: MediaSavePage, address: URI): Boolean {
+        val pageOrigin = webMediaAddress(page.address)?.let(::ruleOrigin) ?: return false
+        val destination = ruleOrigin(address) ?: return false
+        if (!engine.requestable(destination)) return false
+        val policy = hooks.rules?.invoke(pageOrigin) ?: return true
+        return policy.request.origin == pageOrigin && policy.request.action == ActionClass.MEDIA_SAVE &&
+            policy.engine.requestable(destination)
+    }
+
+    private fun siteLinks(page: MediaSavePage, media: OwnerMedia): List<Int> = media.links.indices.filter { index ->
+        webMediaAddress(media.links[index])?.let { permittedDestination(page, it) } == true
+    }
+
     private fun canSave(media: OwnerMedia, decision: Decision) =
         media.kind == MediaSource.DIRECT && decision in setOf(Decision.ALLOW, Decision.ASK_EVERY_TIME)
 
@@ -222,7 +247,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
             val record = JSONObject().put("action", "media.save").put("time_ms", System.currentTimeMillis())
                 .put("site", webMediaAddress(page.address)?.let(::ruleOrigin)?.value)
                 .put("source", webMediaAddress(media.source)?.let(::ruleOrigin)?.value)
-                .put("licence", media.licence).put("option", if (site) "site" else "file")
+                .put("title", title(page, media)).put("licence", media.licence).put("option", if (site) "site" else "file")
             val written = runCatching { audit.appendText(record.toString() + "\n") }.isSuccess
             activity.runOnUiThread {
                 if (page.current() && !closed) {
@@ -351,9 +376,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
 
     private fun lookup(page: MediaSavePage, media: OwnerMedia) {
         val origin = webMediaAddress(page.address)?.let(::ruleOrigin)?.value ?: return
-        val reference = if (webMediaAddress(page.address) == webMediaAddress(media.source)) origin else page.address
-        val title = title(page, media).takeUnless { it.contains("://") || it.contains("blob:") }.orEmpty()
-        runCatching { hooks.lookup?.invoke(OfficialMediaLookup(title, reference)) }
+        runCatching { hooks.lookup?.invoke(OfficialMediaLookup(mediaLookupTitle(title(page, media)), origin)) }
     }
 
     private fun title(page: MediaSavePage, media: OwnerMedia) =

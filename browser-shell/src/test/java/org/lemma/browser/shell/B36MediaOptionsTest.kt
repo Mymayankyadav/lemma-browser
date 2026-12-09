@@ -6,11 +6,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.lemma.browser.agent.media.MediaSource
+import org.lemma.browser.agent.media.screenMediaDownload
 import org.lemma.browser.agent.media.verifyDirectMediaFile
 import org.lemma.browser.rules.Decision
 import org.lemma.browser.shell.media.MediaOption
+import org.lemma.browser.shell.media.mediaLookupTitle
 import org.lemma.browser.shell.media.mediaOptions
 import java.io.File
+import java.io.ByteArrayInputStream
+import java.nio.ByteBuffer
 import java.net.URI
 
 class B36MediaOptionsTest {
@@ -64,5 +68,31 @@ class B36MediaOptionsTest {
         assertFalse(verifyDirectMediaFile(File(data, "protected.mp4"), path, "video/mp4"))
         assertFalse(verifyDirectMediaFile(File(data, "playlist.m3u8"), path, "video/mp4"))
         assertFalse(verifyDirectMediaFile(File(data, "manifest.mpd"), path, "application/octet-stream"))
+    }
+
+    @Test fun mediaBehindAnOpaqueLeadingBoxCannotUseTheOrdinaryDriveDownloadPath() {
+        val data = sequenceOf(File("testing/fixtures/b36"), File("../testing/fixtures/b36")).first(File::isDirectory)
+        val cache = kotlin.io.path.createTempDirectory("lemma-b36").toFile()
+        try {
+            val free = ByteBuffer.allocate(560).putInt(560).put("free".toByteArray()).array()
+            val mp4 = free + File(data, "direct.mp4").readBytes()
+            val disguised = ByteArrayInputStream(mp4)
+            assertEquals(null, screenMediaDownload(disguised, URI("$address/attachment"), "application/octet-stream", false, cache))
+            val direct = screenMediaDownload(ByteArrayInputStream(mp4), URI("$address/direct.mp4"), "video/mp4", true, cache)
+            assertTrue(checkNotNull(direct).use { it.readBytes().contentEquals(mp4) })
+            val cancelled = screenMediaDownload(ByteArrayInputStream(mp4), URI("$address/direct.mp4"), "video/mp4", true, cache) { false }
+            assertEquals(null, cancelled)
+            assertTrue(cache.listFiles().orEmpty().isEmpty())
+            val ordinary = screenMediaDownload(ByteArrayInputStream("Fixture document".toByteArray()),
+                URI("$address/document"), "text/plain", false, cache)
+            assertEquals("Fixture document", checkNotNull(ordinary).use { it.reader().readText() })
+        } finally {
+            cache.deleteRecursively()
+        }
+    }
+
+    @Test fun companionTitleOmitsPossibleMediaAddresses() {
+        assertEquals("Lecture", mediaLookupTitle("Lecture /media/course.mp4?token=synthetic#t=1"))
+        assertEquals("Lecture", mediaLookupTitle("Lecture https://archive.invalid/course.mp4#t=15"))
     }
 }

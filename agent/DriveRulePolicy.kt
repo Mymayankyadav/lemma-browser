@@ -133,6 +133,8 @@ class DriveRulePolicy private constructor(
         val source = context.page.httpsDriveOrigin() ?: return StepPermission.Block
         if (action == ActionClass.DOWNLOAD && context.destination?.let { MediaSource.mayBeDownload(it) } == true) {
             val evidence = context.mediaDownload ?: return StepPermission.Block
+            val downloadOrigin = context.destination.httpsDriveOrigin() ?: return StepPermission.Block
+            if (!engine.requestable(downloadOrigin)) return StepPermission.Block
             val mediaRules = rulesFor(source, ActionClass.MEDIA_SAVE) ?: return StepPermission.Block
             if (engine.evaluate(mediaRules.request, mediaRules.site, mediaRules.session, mediaRules.relaxation,
                     hasMediaLicenceHint = evidence.hasLicenceHint) != Decision.ALLOW

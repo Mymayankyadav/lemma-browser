@@ -290,8 +290,12 @@ class GeckoDriveBrowser(
         val uri: URI,
         val authorized: () -> Boolean,
         val media: MediaDownloadEvidence?,
+        val activityAt: java.util.concurrent.atomic.AtomicLong,
+        val cancelled: java.util.concurrent.atomic.AtomicBoolean = java.util.concurrent.atomic.AtomicBoolean(),
         var received: Boolean = false,
         var checking: Boolean = false,
+        var finished: Boolean = false,
+        var body: java.io.InputStream? = null,
     )
 
     private val scheduler = AndroidDriveScheduler()
@@ -745,7 +749,8 @@ class GeckoDriveBrowser(
             if (step is DriveStep.Select) installChoice(tab, args, proof, ::current)
             val downloads = if (step is DriveStep.Download) {
                 val uri = prepared.context.destination ?: return@thenCompose done(false)
-                Download(tab.id, uri, ::running, prepared.context.mediaDownload).also { download = it }
+                Download(tab.id, uri, ::running, prepared.context.mediaDownload,
+                    java.util.concurrent.atomic.AtomicLong(SystemClock.elapsedRealtime())).also { download = it }
             } else null
             if (step is DriveStep.Type) editor = tab.session
             agentLoad = tab.session
@@ -786,7 +791,8 @@ class GeckoDriveBrowser(
             gesture.thenCompose { ready ->
                 if (!ready) return@thenCompose done(false)
                 if (request != null) return@thenCompose done(true)
-                if (downloads != null) return@thenCompose poll(::running, 8_000L) { done(downloads.received) }
+                if (downloads != null) return@thenCompose if (downloads.media != null) awaitMediaDownload(downloads)
+                    else poll(::running, 8_000L) { done(downloads.received) }
                 val committed = if (step is DriveStep.Type) type(tab, args, step.text, ::current) else done(true)
                 committed.thenCompose { typed ->
                     if (!typed) done(false)
@@ -1019,6 +1025,27 @@ class GeckoDriveBrowser(
         return result
     }
 
+    override fun hasMediaDownloadProgress(): Boolean = download?.let {
+        it.media != null && it.authorized() && (it.received || it.checking && !it.finished && mediaDownloadActive(it))
+    } == true
+
+    private fun mediaDownloadActive(download: Download): Boolean =
+        SystemClock.elapsedRealtime() - download.activityAt.get() < 12_000L
+
+    private fun awaitMediaDownload(pending: Download): CompletableFuture<Boolean> {
+        val result = CompletableFuture<Boolean>()
+        fun check() {
+            when {
+                download !== pending || !pending.authorized() -> result.complete(false)
+                pending.finished -> result.complete(pending.received)
+                !mediaDownloadActive(pending) -> result.complete(false)
+                else -> scheduler.after(100) { check() }
+            }
+        }
+        check()
+        return result
+    }
+
     private fun createTab(id: String, chat: Boolean, opener: Tab? = null): Tab {
         check(Looper.myLooper() == Looper.getMainLooper() && !closed && tabs.size < StepRunner.MAX_TABS)
         check(id == "t${++tabSequence}")
@@ -1105,10 +1132,17 @@ class GeckoDriveBrowser(
                     return
                 }
                 pending.checking = true
+                pending.body = body
+                pending.activityAt.set(SystemClock.elapsedRealtime())
                 downloadChecks.execute {
                     val checked = screenMediaDownload(body, pending.uri, response.headers["Content-Type"],
-                        pending.media != null, view.context.cacheDir)
+                        pending.media != null, view.context.cacheDir) {
+                        pending.activityAt.set(SystemClock.elapsedRealtime())
+                        !pending.cancelled.get()
+                    }
                     scheduler.dispatch {
+                        pending.body = null
+                        pending.finished = true
                         if (checked == null) return@dispatch
                         val screened = WebResponse.Builder(response.uri).statusCode(response.statusCode)
                             .apply { response.headers.forEach { (key, value) -> header(key, value) } }.body(checked).build()
@@ -1186,6 +1220,10 @@ class GeckoDriveBrowser(
         choiceCleanup?.invoke()
         choiceCleanup = null
         editor = null
+        download?.let { pending ->
+            pending.cancelled.set(true)
+            pending.body?.let { stream -> CompletableFuture.runAsync { runCatching { stream.close() } } }
+        }
         download = null
     }
 

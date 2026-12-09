@@ -6,6 +6,12 @@ import org.lemma.browser.rules.Decision
 
 internal enum class MediaOption { SITE_DOWNLOAD, SAVE_FILE, APP, CAPTIONS, MOMENT, LOOKUP, WHY }
 
+private val mediaAddressInTitle = Regex(
+    """(?i)\b(?:https?|ftp|file|blob|data|magnet):[^\s<>]+|\S*[.](?:mp4|webm|mp3|m4a|m3u8?|mpd)(?:[?#][^\s<>]*)?""",
+)
+
+internal fun mediaLookupTitle(title: String) = title.replace(mediaAddressInTitle, "").trim()
+
 internal fun mediaOptions(
     source: MediaSource,
     decision: Decision,

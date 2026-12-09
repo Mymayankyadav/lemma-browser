@@ -32,8 +32,10 @@ import java.util.Base64
 internal object MediaDriveCheck {
     fun run() {
         val origin = checkNotNull(Origin.parse("https://lectures.fixture.invalid"))
+        val neverAsk = checkNotNull(Origin.parse("https://never-ask.fixture.invalid"))
         val defaults = RuleDefaults.parse(checkNotNull(RuleDefaults::class.java.getResource("/site-rules.defaults.yaml"))
-            .readText().replaceFirst("  download: blocked", "  download: allow") + "  ${origin.value}: general\n")
+            .readText().replaceFirst("  download: blocked", "  download: allow") +
+            "  ${origin.value}: general\n  ${neverAsk.value}: general\n")
         val now = 1_700_000_000L
         val phone = key()
         val lock = key()
@@ -47,10 +49,10 @@ internal object MediaDriveCheck {
             sign(lock, statement.approvalSigningBytes("lock")))
         var proof: SignedRelaxation? = null
         val policy = ClassifiedDrivePolicy(DriveClassifier(), engine, { target, action ->
-            if (target != origin) null else DriveRuleInputs(request.copy(action = action),
+            if (target != origin && target != neverAsk) null else DriveRuleInputs(request.copy(origin = target, action = action),
                 relaxation = proof.takeIf { action == ActionClass.MEDIA_SAVE })
         })
-        val target = ElementRef("fixture:snapshot", "download")
+        val target = ElementRef("123-456-789:1", "e1")
         val direct = URI("${origin.value}/lecture.mp4")
         val context = StepContext(DriveStep.Download(target), "tab", URI("${origin.value}/course"), direct,
             StepTarget(target, "link", "Download lecture", "", false, direct, null, emptyList(),
@@ -63,6 +65,10 @@ internal object MediaDriveCheck {
         check(policy.evaluate(context) == StepPermission.Allow)
         check(policy.evaluate(context.copy(mediaDownload = null)) == StepPermission.Block)
         check(policy.evaluate(context.copy(mediaDownload = MediaDownloadEvidence(false))) == StepPermission.Block)
+        val foreign = URI("${neverAsk.value}/lecture.mp4")
+        check(engine.evaluate(request.copy(origin = neverAsk, action = ActionClass.DOWNLOAD)) == Decision.ALLOW)
+        check(policy.evaluate(context.copy(destination = foreign, target = context.target?.copy(destination = foreign))) ==
+            StepPermission.Block) { "An installed never-ask download destination must remain blocked for media" }
         println("B36 Drive save requires a direct decoder proof and a locked Allow rule")
     }
 

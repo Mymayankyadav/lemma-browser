@@ -91,7 +91,8 @@ function engine(type = 'video', fields = {}) {
   };
   vm.runInNewContext(source.replace('export class LemmaOwnerMenuChild', 'globalThis.Actor = class LemmaOwnerMenuChild'), context);
   const actor = new context.Actor();
-  actor.contentWindow = { document, windowUtils: { setHandlingUserInput: () => ({ destruct() {} }) } };
+  actor.contentWindow = { document, getComputedStyle: () => ({ visibility: 'visible' }),
+    windowUtils: { setHandlingUserInput: () => ({ destruct() {} }) } };
   document.defaultView = actor.contentWindow;
   actor.docShell = { QueryInterface: () => loadContext };
   const press = (isTrusted = true) => actor.handleEvent({ type: 'contextmenu', isTrusted, composedTarget: node, screenX: 70, screenY: 32 });
@@ -145,6 +146,65 @@ test('B36 refuses forged identities, a changed declared source and a Safe Browsi
   const [changed] = await e.media('b36-download', entry);
   assert.equal(changed.ok, false);
   assert.equal(e.channels.length, 0);
+});
+
+test('B36 screens a visible site control against its bound GET destination', async () => {
+  const e = engine();
+  const site = 'https://fixture.invalid/official.mp4';
+  const clicked = [];
+  const button = { localName: 'button', textContent: 'Download', type: 'submit', name: '',
+    disabled: false, isConnected: true, form: { action: site, method: 'post', elements: [true] },
+    getAttribute: () => null, hasAttribute: () => false, getClientRects: () => [true], closest: () => null,
+    click: () => clicked.push(true) };
+  e.document.querySelectorAll = selector => selector === 'video,audio' ? [e.node] :
+    selector === 'a[href],button' ? [button] : [];
+  let [result] = await e.media('b36-list');
+  let [entry] = result.media;
+  assert.equal(entry.links.length, 0);
+  const [refused] = await e.media('b36-site-download', { ...entry, address: site, index: 0 });
+  assert.equal(refused.ok, false);
+  assert.equal(clicked.length, 0);
+  button.form.method = 'get';
+  [result] = await e.media('b36-list');
+  [entry] = result.media;
+  assert.deepEqual(Array.from(entry.links), [site]);
+  const [applied] = await e.media('b36-site-download', { ...entry, address: site, index: 0 });
+  assert.equal(applied.ok, true);
+  assert.deepEqual(e.safeBrowsing.checked, [site]);
+  assert.equal(clicked.length, 1);
+});
+
+test('B36 can begin a screened direct transfer above the ordinary menu resource limit', async () => {
+  const e = engine();
+  const [result] = await e.media('b36-list');
+  const replies = await e.media('b36-download', result.media[0]);
+  const [channel] = e.channels;
+  channel.contentLength = 220 * 1024 * 1024;
+  channel.contentType = 'video/mp4';
+  channel.listener.onStartRequest(channel);
+  assert.deepEqual(replies.map(result => result.phase), ['start']);
+  assert.equal(channel.cancelled, undefined);
+  await e.media('b36-release');
+  assert.equal(channel.cancelled, -1);
+});
+
+test('B36 waits for the phone to approve each classified redirect destination', async () => {
+  const e = engine();
+  const [result] = await e.media('b36-list');
+  const replies = await e.media('b36-download', result.media[0]);
+  const [channel] = e.channels;
+  const destination = { URI: { spec: 'https://never-ask.fixture.invalid/movie.mp4', scheme: 'https' } };
+  const redirectStatus = [];
+  channel.notificationCallbacks.asyncOnChannelRedirect(channel, destination, 0, {
+    onRedirectVerifyCallback: status => redirectStatus.push(status),
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(replies[0].phase, 'redirect');
+  assert.equal(replies[0].url, destination.URI.spec);
+  assert.equal(redirectStatus.length, 0);
+  await e.media('b36-resource-redirect', { approved: false });
+  assert.deepEqual(redirectStatus, [-1]);
+  await e.media('b36-release');
 });
 
 test('the shipped actor uses native decoder evidence for direct, encrypted and streaming targets', async () => {

@@ -579,7 +579,10 @@ class StepRunner(
     private fun timeout(batch: Batch) {
         batch.deadline?.close()
         batch.deadline = scheduler.after(STEP_TIMEOUT_MS) {
-            if (active === batch) finishUnpreparedStep(batch, StepOutcome.FAILED)
+            if (active === batch) {
+                if (batch.prepared?.context?.mediaDownload != null && browser.hasMediaDownloadProgress()) timeout(batch)
+                else finishUnpreparedStep(batch, StepOutcome.FAILED)
+            }
         }
     }
 

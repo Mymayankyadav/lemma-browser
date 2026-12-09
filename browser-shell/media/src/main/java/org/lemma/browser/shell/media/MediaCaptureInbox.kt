@@ -7,6 +7,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
+@ConsistentCopyVisibility
 data class MediaMoment internal constructor(
     val title: String,
     val pageUrl: String,

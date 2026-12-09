@@ -9,12 +9,12 @@ import java.io.RandomAccessFile
 import java.net.URI
 import java.util.Locale
 
-private const val MAX_MEDIA_BYTES = 128L * 1024 * 1024
+const val MAX_STAGED_MEDIA_BYTES = 1024L * 1024 * 1024
 
 /** A fresh HTTP response can differ from the source the decoder inspected. Fail closed before publication. */
 fun verifyDirectMediaFile(file: File, address: URI, mime: String?): Boolean {
     val type = mime?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
-    if (!MediaSource.isDirectPath(address) || file.length() !in 1..MAX_MEDIA_BYTES) return false
+    if (!MediaSource.isDirectPath(address) || file.length() !in 1..MAX_STAGED_MEDIA_BYTES) return false
     val extension = address.path.substringAfterLast('.').lowercase(Locale.ROOT)
     return runCatching {
         RandomAccessFile(file, "r").use { input ->
@@ -157,6 +157,7 @@ private fun RandomAccessFile.hasMp3Frame(): Boolean {
 /** Preserve the ordinary Drive download path while excluding media concealed by an opaque response type. */
 fun screenMediaDownload(
     body: InputStream, address: URI, mime: String?, verified: Boolean, cache: File,
+    progress: () -> Boolean = { true },
 ): InputStream? {
     var file: File? = null
     val screened = runCatching {
@@ -167,14 +168,16 @@ fun screenMediaDownload(
                     val buffer = ByteArray(16 * 1024)
                     var total = 0L
                     while (true) {
+                        check(progress())
                         val count = input.read(buffer)
                         if (count < 0) break
                         total += count
-                        check(total <= MAX_MEDIA_BYTES)
+                        check(total <= MAX_STAGED_MEDIA_BYTES)
                         output.write(buffer, 0, count)
                     }
                 }
             }
+            check(progress())
             check(verifyDirectMediaFile(staged, address, mime))
             object : FileInputStream(staged) {
                 override fun close() { try { super.close() } finally { staged.delete() } }
@@ -192,12 +195,22 @@ fun screenMediaDownload(
             }
             val text = String(prefix, 0, used, Charsets.ISO_8859_1)
             val leading = text.trimStart('\u00ef', '\u00bb', '\u00bf', ' ', '\r', '\n', '\t')
-            val mp4 = text.length >= 8 && text.substring(4, 8) in setOf("ftyp", "moov", "mdat", "styp") &&
-                !(text.length >= 12 && text.substring(8, 12) in setOf("avif", "avis", "heic", "heix", "mif1", "msf1"))
-            check(!(text.startsWith("ID3") || text.startsWith("OggS") || text.startsWith("fLaC") ||
-                text.startsWith("\u001aE\u00df\u00a3") || text.startsWith("RIFF") && text.drop(8).startsWith("WAVE") ||
-                text.getOrNull(0) == '\u00ff' && (text.getOrNull(1)?.code ?: 0) and 0xe0 == 0xe0 && !text.startsWith("\u00ff\u00d8\u00ff") ||
-                mp4 || leading.startsWith("#EXTM3U", true) || Regex("<(?:[\\w-]+:)?MPD(?:\\s|>)").containsMatchIn(leading)))
+            val type = mime?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
+            val recognizedFile = when {
+                text.startsWith("%PDF-") -> type in setOf("application/pdf", "application/octet-stream")
+                text.startsWith("\u0089PNG\r\n\u001a\n") -> type in setOf("image/png", "application/octet-stream")
+                text.startsWith("\u00ff\u00d8\u00ff") -> type in setOf("image/jpeg", "application/octet-stream")
+                text.startsWith("GIF87a") || text.startsWith("GIF89a") -> type in setOf("image/gif", "application/octet-stream")
+                text.startsWith("RIFF") && text.drop(8).startsWith("WEBP") -> type in setOf("image/webp", "application/octet-stream")
+                text.length >= 12 && text.substring(4, 8) == "ftyp" -> type in setOf("image/avif", "image/heic") &&
+                    text.substring(8, 12) in setOf("avif", "avis", "heic", "heix")
+                else -> false
+            }
+            val recognizedText = (type?.startsWith("text/") == true || type in setOf("application/json", "application/xml")) &&
+                used > 0 && text.none { it.code < 32 && it !in listOf('\t', '\r', '\n') } &&
+                !leading.startsWith("#EXTM3U", true) && !Regex("<(?:[\\w-]+:)?MPD(?:\\s|>)").containsMatchIn(leading)
+            // Opaque binary requires positive non-media identification. Container headers can follow a free/skip box.
+            check(recognizedFile || recognizedText)
             input.reset()
             input
         }

@@ -4,6 +4,7 @@ const { NetUtil } = ChromeUtils.importESModule('resource://gre/modules/NetUtil.s
 const { setTimeout, clearTimeout } = ChromeUtils.importESModule('resource://gre/modules/Timer.sys.mjs');
 const EXTENSION = 'owner-menu@lemma.invalid';
 const LIMIT = 32 * 1024 * 1024;
+const MEDIA_LIMIT = 1024 * 1024 * 1024;
 const DIRECT_CONTAINERS = new Set(['audio/wave', 'audio/x-wav', 'audio/wav', 'audio/x-pn-wav',
   'audio/mp4', 'audio/x-m4a', 'video/mp4', 'video/quicktime', 'video/x-m4v', 'audio/mpeg',
   'audio/ogg', 'video/ogg', 'application/ogg', 'audio/webm', 'video/webm', 'audio/flac', 'audio/x-flac']);
@@ -79,13 +80,32 @@ function licenceHint(document, source) {
   return generic ? 'site' : '';
 }
 
+function downloadAddress(node) {
+  if (node.localName === 'a') return web(node.href) && !stream(node.href) ? node.href : null;
+  const form = node.form;
+  if (node.type !== 'submit' || !form || node.name || form.elements.length !== 1) return null;
+  const method = node.getAttribute('formmethod') ?? form.method;
+  const target = node.getAttribute('formtarget') ?? form.target;
+  const address = node.hasAttribute('formaction') ? node.formAction : form.action;
+  try {
+    const uri = Services.io.newURI(address);
+    return method.toLowerCase() === 'get' && (!target || target === '_self') &&
+      web(address) && !uri.query && !uri.ref && !stream(address) ? address : null;
+  } catch { return null; }
+}
+
 function offeredDownloads(document) {
-  return [...document.querySelectorAll('a[href],button')].filter(node =>
-    !node.disabled && node.getClientRects().length && !node.closest('[hidden],[inert],[aria-hidden="true"]') &&
-    document.defaultView.getComputedStyle(node).visibility === 'visible' &&
-    (node.hasAttribute('download') || /^download(?:\s|$)/i.test(node.textContent.trim())) &&
-    (node.localName === 'button' || web(node.href) && !stream(node.href))
-  ).slice(0, 8);
+  const links = [];
+  for (const node of document.querySelectorAll('a[href],button')) {
+    if (node.disabled || !node.getClientRects().length || node.closest('[hidden],[inert],[aria-hidden="true"]') ||
+        document.defaultView.getComputedStyle(node).visibility !== 'visible' ||
+        !(node.hasAttribute('download') || /^download(?:\s|$)/i.test(node.textContent.trim()))
+    ) continue;
+    const address = downloadAddress(node);
+    if (address) links.push({ link: node, address });
+    if (links.length === 8) break;
+  }
+  return links;
 }
 
 function web(value) {
@@ -258,7 +278,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     if (!this.liveMedia(entry)) return null;
     const state = describe(node, container);
     const kind = node.mediaKeys ? 'PROTECTED' : state.kind === 'DIRECT_FILE' && !mediaFile(state.source) ? 'UNKNOWN' : state.kind;
-    entry.links = kind === 'DIRECT_FILE' ? offeredDownloads(document).map(link => ({ link, address: link.href || state.source })) : [];
+    entry.links = kind === 'DIRECT_FILE' ? offeredDownloads(document) : [];
     entry.tracks = [...node.querySelectorAll('track[src]')].filter(track =>
       ['captions', 'subtitles'].includes(track.kind) && web(track.src)
     ).slice(0, 16);
@@ -280,6 +300,15 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     if (operation === 'b36-resource-ack' || operation === 'b36-resource-cancel') {
       if (this.resource?.media && this.resource.request === request) {
         await this.command({ operation: operation.slice(4), request }, reply);
+      }
+      return;
+    }
+    if (operation === 'b36-resource-redirect') {
+      const resource = this.resource;
+      if (resource?.media && resource.request === request) {
+        const redirect = resource.redirect;
+        resource.redirect = null;
+        redirect?.(command.approved === true);
       }
       return;
     }
@@ -335,7 +364,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     if (operation === 'b36-site-download' && previousLink && command.address === previousLink.address &&
         entry.links.some(item => item.link === previousLink.link && item.address === previousLink.address) &&
         await safeMediaDownload(Services.io.newURI(previousLink.address), entry.document) && this.liveMedia(entry) &&
-        previousLink.link.isConnected && (previousLink.link.href || entry.source) === previousLink.address) {
+        previousLink.link.isConnected && downloadAddress(previousLink.link) === previousLink.address) {
       const input = entry.document.defaultView.windowUtils.setHandlingUserInput(true);
       try { previousLink.link.click(); } finally { input.destruct(); }
       reply({ ok: true });
@@ -629,6 +658,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       securityFlags: Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL | Ci.nsILoadInfo.SEC_COOKIES_INCLUDE,
       contentPolicyType: Ci.nsIContentPolicy.TYPE_SAVEAS_DOWNLOAD });
     const resource = this.resource = { channel, request: command.request, waiting: false, size: 0, reply, media: Boolean(mediaEntry) };
+    const limit = mediaEntry ? MEDIA_LIMIT : LIMIT;
     const emit = data => reply({ resource: true, ...data });
     const valid = () => this.resource === resource && (mediaEntry ?
       this.liveMedia(mediaEntry) && mediaEntry.node.isEncrypted === false && !mediaEntry.node.mediaKeys &&
@@ -647,11 +677,22 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
           if (ok) resource.channel = next;
           callback.onRedirectVerifyCallback(ok ? Cr.NS_OK : Cr.NS_ERROR_ABORT);
         }
-        if (allowed && mediaEntry) safeMediaDownload(next.URI, document).then(ok => settle(ok && valid()));
-        else settle(allowed);
+        if (allowed && mediaEntry) {
+          safeMediaDownload(next.URI, document).then(ok => {
+            if (!ok || !valid()) { settle(false); return; }
+            resource.redirect = approved => settle(approved && valid());
+            emit({ phase: 'redirect', url: next.URI.spec });
+          });
+        } else settle(allowed);
       },
     };
-    resource.timer = setTimeout(() => this.cancelResource(), 30_000);
+    const refreshDeadline = () => {
+      clearTimeout(resource.timer);
+      resource.timer = setTimeout(() => {
+        if (this.resource === resource) this.cancelResource();
+      }, 30_000);
+    };
+    refreshDeadline();
     channel.asyncOpen({
       QueryInterface: ChromeUtils.generateQI(['nsIStreamListener', 'nsIRequestObserver']),
       onStartRequest: request => {
@@ -660,16 +701,18 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
           if (!valid() || !http.requestSucceeded || stream(http.URI.spec)) throw new Error('Unavailable');
           if (mediaEntry && (http.responseStatus !== 200 || !mediaFile(http.URI.spec))) throw new Error('Not a direct file');
           const header = name => { try { return http.getResponseHeader(name).slice(0, 8192); } catch { return ''; } };
-          if (http.contentLength > LIMIT) throw new Error('Too large');
+          if (http.contentLength > limit) throw new Error('Too large');
+          if (mediaEntry) refreshDeadline();
           emit({ phase: 'start', url: http.URI.spec, mime: http.contentType,
             disposition: header('Content-Disposition') });
         } catch { resource.channel.cancel(Cr.NS_ERROR_ABORT); }
       },
       onDataAvailable: (_request, input, _offset, count) => {
-        if (!valid() || count > 256 * 1024 || resource.size + count > LIMIT) {
+        if (!valid() || count > 256 * 1024 || resource.size + count > limit) {
           resource.channel.cancel(Cr.NS_ERROR_ABORT); return;
         }
         resource.size += count;
+        if (mediaEntry) refreshDeadline();
         const bytes = NetUtil.readInputStreamToString(input, count);
         resource.channel.suspend();
         resource.waiting = true;
@@ -690,6 +733,9 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     if (!resource) return;
     this.resource = null;
     clearTimeout(resource.timer);
+    const redirect = resource.redirect;
+    resource.redirect = null;
+    redirect?.(false);
     if (resource.waiting) { resource.waiting = false; resource.channel.resume(); }
     resource.channel.cancel(Cr.NS_ERROR_ABORT);
     // Settle the old native request now. Its eventual deadline must never cancel a later transfer.
