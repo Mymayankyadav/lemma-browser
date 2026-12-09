@@ -6,6 +6,8 @@ import { fixtureBrowser } from '../../tests/browser-fixture.mjs';
 import { bridge } from '../guard/test-bridge.mjs';
 import { pages } from './pages.mjs';
 import { trapSite } from './site.mjs';
+import './research-fixture.test.mjs';
+import './research-reader.test.mjs';
 
 const source = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
 const scripts = await Promise.all(['privacy.js', 'page-map.js', 'page-input.js', 'page-capture.js']

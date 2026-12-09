@@ -15,17 +15,22 @@ import androidx.activity.OnBackPressedCallback
 import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.PrivateTabsActivity
+import org.lemma.browser.shell.TabGroup
 
 internal const val CATALOGUE = "http://127.0.0.1:8765/"
+internal const val DRIVE_FIXTURE_WINDOW = "org.lemma.browser.sample.DRIVE_FIXTURE_WINDOW"
 
 class MainActivity : ComponentActivity() {
     private lateinit var tray: ManualTabView
     private var aiFixture: AiFixturePanel? = null
+    private var researchFixture: B38ResearchSamplePanel? = null
+    internal val researchTabTray: ManualTabView get() = tray
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-        if (debuggable && intent.getBooleanExtra(EXTRA_GECKO_FIXTURE_WINDOW, false)) {
+        if (debuggable && (intent.getBooleanExtra(EXTRA_GECKO_FIXTURE_WINDOW, false) ||
+                intent.getBooleanExtra(DRIVE_FIXTURE_WINDOW, false))) {
             // Drive and Watch instrumentation mount their own Gecko view in this activity.
             ProfileManager(this).openPersonal(this, "about:blank") { }.close()
             setContentView(FrameLayout(this))
@@ -41,10 +46,13 @@ class MainActivity : ComponentActivity() {
         }) else emptyList()
         aiFixture = if (fixtureAvailable) AiFixturePanel(this, ::selectedPersonalTab) else null
         tray = ManualTabView.personal(this, CATALOGUE, privateEntry, b6Fixture + listOfNotNull(aiFixture))
-        setContentView(tray)
+        researchFixture = if (fixtureAvailable && intent.getBooleanExtra("org.lemma.browser.sample.RESEARCH_FIXTURE", false)) {
+            B38ResearchSamplePanel(this, tray, ::showCitedGroup)
+        } else null
+        setContentView(researchFixture ?: tray)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (!tray.onBackPressed()) {
+                if (researchFixture?.isShown == true || !tray.onBackPressed()) {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
                     isEnabled = true
@@ -53,14 +61,26 @@ class MainActivity : ComponentActivity() {
         })
     }
 
+    override fun onResume() {
+        super.onResume()
+        researchFixture?.setForeground(true)
+    }
+
     private fun selectedPersonalTab(): ManualTabView.SelectedTab? =
         if (::tray.isInitialized) tray.selectedPersonalTab() else null
+
+    private fun showCitedGroup(group: TabGroup, addresses: List<String>): Boolean {
+        if (!tray.openTabGroupAddresses(group, addresses)) return false
+        setContentView(tray)
+        return true
+    }
 
     private fun openFixture(component: String) {
         startActivity(Intent().setClassName(packageName, component))
     }
 
     override fun onPause() {
+        researchFixture?.setForeground(false)
         aiFixture?.stop()
         super.onPause()
     }
@@ -68,9 +88,11 @@ class MainActivity : ComponentActivity() {
     override fun onPictureInPictureModeChanged(inPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(inPictureInPictureMode, newConfig)
         if (::tray.isInitialized) tray.onPictureInPictureModeChanged(inPictureInPictureMode)
+        researchFixture?.setBubble(inPictureInPictureMode)
     }
 
     override fun onDestroy() {
+        researchFixture?.close()
         if (::tray.isInitialized) tray.close()
         super.onDestroy()
     }

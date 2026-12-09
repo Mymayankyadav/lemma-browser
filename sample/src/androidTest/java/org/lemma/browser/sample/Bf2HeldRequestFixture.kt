@@ -369,7 +369,8 @@ internal object Bf2HeldRequestFixture {
                 "${runner.state.mode}/${runner.state.pauseReason}, ${FixtureTest.driveWindowState(activity)}, " +
                     "lifecycleAvailable=${lifetime.isAvailable()}, browserAvailable=${browser.isAvailable()}, $proofs"
             } + ", " + FixtureTest.currentFixtureWindow(instrumentation)
-            throw AssertionError("Held request fixture ($detail): ${failure.message}", failure)
+            val window = runCatching { FixtureTest.fixtureWindowState(activity, instrumentation) }.getOrDefault("window unavailable")
+            throw AssertionError("Held request fixture ($detail, $window): ${failure.message}", failure)
         } finally {
             instrumentation.onUi {
                 runner.stop()

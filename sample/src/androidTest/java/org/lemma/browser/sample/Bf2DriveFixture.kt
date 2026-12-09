@@ -580,7 +580,8 @@ internal object Bf2DriveFixture {
                     "mapperReady=${mapper?.isReady}, $proofs"
             } + ", " + FixtureTest.currentFixtureWindow(instrumentation)
             val location = failure.stackTrace.firstOrNull { it.fileName == "Bf2DriveFixture.kt" }
-            throw AssertionError("Driving fixture at ${location?.lineNumber} after $lastOutcomes ($detail): ${failure.message}", failure)
+            val window = runCatching { FixtureTest.fixtureWindowState(activity, instrumentation) }.getOrDefault("window unavailable")
+            throw AssertionError("Driving fixture at ${location?.lineNumber} after $lastOutcomes ($detail, $window): ${failure.message}", failure)
         } finally {
             instrumentation.onUi {
                 runner.stop()

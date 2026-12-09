@@ -52,7 +52,7 @@ class RecipeRuntime(context: Context, recipes: Collection<SiteRecipe>, audit: Au
     }
 }
 
-private class AndroidRateStore(context: Context) : RateStore {
+internal class AndroidRateStore(context: Context) : RateStore {
     private val store = context.getSharedPreferences("lemma.recipe-rates", Context.MODE_PRIVATE)
 
     override fun read(key: String): RateRecord? = store.getString(key, null)?.let { raw ->

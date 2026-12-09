@@ -88,6 +88,42 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         super(MainActivity.class);
     }
 
+    public void testB38VisibleResearchPausesOnTouchBubbleLeaveAndLock() {
+        B38ResearchFixture.run(getActivity(), getInstrumentation());
+    }
+
+    public void testB38CitedSourcesOpenWithOnePersonalSlotFree() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B38CitedSourcesFixture.run(activity, getInstrumentation(), true));
+    }
+
+    public void testB38CitedSourcesStayGroupedWithTabGroupsDisabled() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B38CitedSourcesFixture.run(activity, getInstrumentation(), false));
+    }
+
+    public void testB38QueuedResearchRechecksApprovalBeforeServiceRead() {
+        org.lemma.browser.guard.ResearchAuthorizationFixture.run(getInstrumentation().getTargetContext(), getInstrumentation());
+    }
+
+    public void testB38ReadRecipesInitializeAndResolveBoundedArguments() {
+        org.lemma.browser.guard.ResearchAuthorizationFixture.checkRecipeTemplates();
+    }
+
+    public void testB38ResearchRejectsResponseCookiesAndPersonalProfileCookies() throws Exception {
+        MainActivity activity = getActivity();
+        ProfileManager profiles = new ProfileManager(activity, () -> true);
+        PageOpener<BrowserPage> personal = (url, onTitle) -> show(activity, profiles.openPersonal(activity, url, onTitle));
+        AutoCloseable seed = openAndExpect(personal, "seed-personal", "seeded-personal");
+        try {
+            assertTrue("Research accepted a response cookie or inherited the personal jar",
+                    org.lemma.browser.guard.ResearchCookieFixture.check(activity).get(75, TimeUnit.SECONDS));
+            verifyCookie(personal, "personal");
+        } finally {
+            closeOnMain(seed);
+        }
+    }
+
     public void testB1PassiveLifecycleFixture() {
         B1LifecycleFixture.run(getActivity(), getInstrumentation());
     }
@@ -215,10 +251,12 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra(MainActivity.EXTRA_GECKO_FIXTURE_WINDOW, true));
         MainActivity activity = getActivity();
-        // Drive needs an attended window throughout its device fixture. Keep the display on
-        // while this test activity is visible, including when it runs late in the suite.
-        getInstrumentation().runOnMainSync(() ->
-                activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
+        getInstrumentation().runOnMainSync(() -> {
+            ViewGroup content = activity.findViewById(android.R.id.content);
+            assertTrue("Gecko fixture must start with an empty window",
+                    content.getChildAt(0) instanceof ViewGroup host && host.getChildCount() == 0);
+            activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        });
         // These fixtures construct Drive after onResume. Its lifecycle reads the owner's
         // current window focus at construction, which can arrive after getActivity returns.
         awaitActivityFocus(activity, "Gecko fixture setup");
@@ -625,6 +663,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 }
             }
             assertTrue("The HTTP authentication dialog did not expose a masked field", masked);
+            awaitActivityWindowFocus(activity, false, "The HTTP authentication dialog did not gain focus", 10_000);
             clickDialogButton("CANCEL");
             awaitActivityFocus(activity, "dismiss the HTTP authentication dialog");
         });
@@ -1861,6 +1900,15 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         var focused = new AtomicBoolean();
         getInstrumentation().runOnMainSync(() -> focused.set(activity.hasWindowFocus()));
         return focused.get();
+    }
+
+    static String fixtureWindowState(Activity activity, Instrumentation instrumentation) {
+        var power = activity.getSystemService(PowerManager.class);
+        var keyguard = activity.getSystemService(KeyguardManager.class);
+        var root = instrumentation.getUiAutomation().getRootInActiveWindow();
+        String active = root == null ? "none" : root.getPackageName() + "/" + root.getClassName();
+        return "interactive=" + power.isInteractive() + ", keyguardLocked=" + keyguard.isKeyguardLocked()
+                + ", activeWindow=" + active;
     }
 
     private void awaitActivityFocus(MainActivity activity, String stage) {
