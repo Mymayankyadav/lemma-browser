@@ -32,6 +32,7 @@ import org.lemma.browser.shell.MenuAskRequest
 import org.lemma.browser.shell.MenuMediaSource
 import org.lemma.browser.shell.MenuQuote
 import org.lemma.browser.shell.PrivateTabsActivity
+import org.lemma.browser.shell.TabGroupColour
 import org.lemma.browser.shell.R as ShellR
 import org.lemma.browser.shell.provenance.BrowserProvenance
 import org.lemma.browser.shell.provenance.ProvenanceActions
@@ -276,6 +277,65 @@ object B30MenuFixture {
         }
 
     @JvmStatic
+    fun tabMenuActions(activity: MainActivity, instrumentation: Instrumentation) =
+        Run(activity, instrumentation).use { run ->
+            val groupName = "B30 fixture study group"
+            val bookTitle = "Sample book record"
+            val bookUrl = "$ORIGIN/book.html"
+            val openerId = instrumentation.onUi {
+                checkNotNull(run.tray.tabGroups).create(groupName, TabGroupColour.BLUE)
+                checkNotNull(run.tray.selectedPersonalTab()).id
+            }
+            check(run.openContext("group-link", ContextElement.TYPE_NONE).linkUri == bookUrl)
+            run.click("Open in new tab in group", ShellR.id.browser_menu_sheet)
+            run.click(groupName)
+            if (!run.switcherAfterDialog("the group picker closing")) run.click("2 tabs")
+            val group = run.node("$groupName, group actions, 1 tab")
+            if (group.stateDescription?.toString() == "Expanded") run.click("Collapse $groupName")
+            run.tabCards(1)
+            instrumentation.onUi {
+                val ungrouped = run.tray.descendants().single { it.id == ShellR.id.tab_switcher_tab && it.isShown }
+                check(ungrouped.tag == openerId) { "The opened link must belong to the group and the opener must stay outside it" }
+            }
+            run.click("Expand $groupName")
+            run.tabCards(2)
+            instrumentation.onUi {
+                val card = run.tray.descendants().single {
+                    it.id == ShellR.id.tab_switcher_tab && it.isShown && it.tag != openerId
+                }
+                check(card.performClick()) { "Could not open the grouped link card" }
+            }
+            val openedTab = await("the grouped link opening in Gecko") {
+                instrumentation.onUi {
+                    run.tray.selectedPersonalTab()?.takeIf {
+                        it.id != openerId && it.address == bookUrl && activity.title.toString() == bookTitle
+                    }
+                }
+            }
+
+            run.click("2 tabs")
+            run.click("Close $bookTitle")
+            run.tabCards(1)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            run.click("Menu")
+            run.click("Recent tabs", ShellR.id.browser_menu_sheet)
+            run.click("Restore $bookTitle")
+            if (run.switcherAfterDialog("the Recent tabs dialog closing")) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            }
+            await("Recent tabs restoring the same tab") {
+                instrumentation.onUi {
+                    run.tray.selectedPersonalTab()?.takeIf { it.id == openedTab.id && it.address == bookUrl }
+                }
+            }
+            run.click("Menu")
+            run.click("Back to workspace", ShellR.id.browser_menu_sheet)
+            await("Back to workspace leaving the Personal browser") {
+                instrumentation.onUi { activity.isFinishing || activity.isDestroyed }.takeIf { it }
+            }
+        }
+
+    @JvmStatic
     fun accessibility(activity: MainActivity, instrumentation: Instrumentation) =
         Run(activity, instrumentation).use { run ->
             run.load("link")
@@ -355,12 +415,14 @@ object B30MenuFixture {
                 run.click("Menu")
                 run.node("New tab", ShellR.id.browser_menu_sheet)
                 val rows = run.privateMenuLabels()
-                check(listOf("Bookmarks", "History", "Downloads", "Reading list", "Watch with Claude", "Pinned answers", "Settings")
+                check(listOf("Bookmarks", "History", "Downloads", "Reading list", "Recent tabs", "Watch with Claude", "Pinned answers", "Settings")
                     .none { it in rows }) { "Private menu leaked personal actions $rows" }
                 run.click("Back to workspace")
                 await("the private menu returning to the personal workspace") {
                     instrumentation.onUi { activity.hasWindowFocus() }.takeIf { it }
                 }
+                instrumentation.onUi { PrivateTabsActivity.openSwitcher(activity, run.url("link")) }
+                run.click("Close ${run.expectedTitle("link")}")
             } finally {
                 if (!instrumentation.onUi { activity.hasWindowFocus() }) {
                     if (run.privateMenuIsOpen()) instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
@@ -881,6 +943,12 @@ object B30MenuFixture {
             automation.rootInActiveWindow?.descendants()?.filter {
                 it.isVisibleToUser && it.viewIdResourceName?.endsWith("/tab_switcher_tab") == true
             }?.toList()?.takeIf { it.size == count }
+        }
+
+        fun switcherAfterDialog(description: String): Boolean = await(description) {
+            instrumentation.onUi {
+                if (activity.hasWindowFocus()) tray.findViewById<View>(ShellR.id.tab_switcher)?.isShown == true else null
+            }
         }
 
         fun hasNode(label: String) = findNode(label, null) != null
