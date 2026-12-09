@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name">Lemma fixture browser</string>
     <string name="open_private_fixture">Open private fixture</string>
+    <string name="browser_link_unavailable">This browser build cannot open links from other apps</string>
     <string name="allow_ai_fixture">Allow AI fixture tabs</string>
     <string name="new_ai_tab">New AI tab</string>
     <string name="attach_ai_tab">Attach AI</string>

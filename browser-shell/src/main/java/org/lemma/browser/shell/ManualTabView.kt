@@ -45,6 +45,7 @@ import org.lemma.browser.shell.history.HistoryVisits
 import org.lemma.browser.shell.memory.KeptMemorySink
 import org.lemma.browser.shell.memory.MemoryInboxControls
 import org.lemma.browser.shell.settings.AddressBarPosition
+import org.lemma.browser.shell.settings.BrowserActivityActions
 import org.lemma.browser.shell.settings.BrowserDownloadSettings
 import org.lemma.browser.shell.settings.BrowserPreferences
 import org.lemma.browser.shell.settings.BrowserSettingsHost
@@ -67,7 +68,7 @@ class ManualTabView private constructor(
     private val store: PersonalTabStore?,
     openPrivate: (() -> Unit)?,
     extraControls: List<View>,
-) : LinearLayout(activity), AutoCloseable {
+) : LinearLayout(activity), AutoCloseable, BrowserActivityActions {
     /** B28/B29 and host features share the same typed, persisted settings. */
     val browserPreferences = BrowserPreferences.from(activity)
     private val profiles = ProfileManager(activity)
@@ -237,7 +238,7 @@ class ManualTabView private constructor(
     }
 
     /** A default-browser VIEW intent opens a validated web address in a new Personal tab. */
-    fun openExternalAddress(location: String) {
+    override fun openExternalAddress(location: String) {
         if (closed || privateMode) return
         val target = webAddress(location)?.toASCIIString() ?: return
         if (tabs.snapshot.tabs.size >= MAX_TABS) {
@@ -286,7 +287,7 @@ class ManualTabView private constructor(
     }
 
     /** The Activity forwards its platform callback; dialogs/focus changes never trigger picture-in-picture. */
-    fun onUserLeaveHint() {
+    override fun onUserLeaveHint() {
         if (!closed && fullscreenPage != null && browserSettingsDialog?.isShowing != true &&
             siteInformationDialog?.isShowing != true && browserPreferences[BrowserPreferences.PictureInPictureOnLeave]
         ) {

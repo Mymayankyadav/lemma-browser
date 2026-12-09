@@ -62,12 +62,5 @@ if (providers.gradleProperty('b2Shell').isPresent()) {
 // Compile the B29 shell feature with the existing Room processor and dependencies.
 apply from: rootProject.file('browser-shell/tabs/sources.gradle')
 
-// B32 adds source roots to the existing shell AAR from this in-scope build file.
-project(':browser-shell').plugins.withId('com.android.library') {
-    project(':browser-shell').android.sourceSets.main {
-        java.srcDirs(rootProject.file('browser-shell/settings/src/main/java'),
-            rootProject.file('browser-shell/siteinfo/src/main/java'))
-        assets.srcDir(rootProject.file('browser-shell/siteinfo/src/main/assets'))
-        assets.srcDir(rootProject.file('browser-shell/settings/src/main/assets'))
-    }
-}
+// Keep the sample's stacked build working until the shell can apply its own B32 source script.
+apply from: project(':browser-shell').file('settings/sources.gradle')

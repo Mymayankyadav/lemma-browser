@@ -8,11 +8,14 @@ import android.content.res.Configuration
 import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import android.widget.Button
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.PrivateTabsActivity
+import org.lemma.browser.shell.settings.BrowserActivityActions
 
 internal const val CATALOGUE = "http://127.0.0.1:8765/"
 
@@ -52,7 +55,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openExternalLink(request: Intent?) {
-        if (request?.action == Intent.ACTION_VIEW) request.dataString?.let(tray::openExternalAddress)
+        if (request?.action != Intent.ACTION_VIEW) return
+        val address = request.dataString ?: return
+        val actions = browserActivityActions()
+        if (actions != null) actions.openExternalAddress(address)
+        else Toast.makeText(this, R.string.browser_link_unavailable, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun browserActivityActions(): BrowserActivityActions? {
+        if (!::tray.isInitialized) return null
+        val browser: View = tray
+        return browser as? BrowserActivityActions
     }
 
     private fun selectedPersonalTab(): ManualTabView.SelectedTab? =
@@ -69,7 +82,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (::tray.isInitialized) tray.onUserLeaveHint()
+        browserActivityActions()?.onUserLeaveHint()
     }
 
     override fun onPictureInPictureModeChanged(inPictureInPictureMode: Boolean, newConfig: Configuration) {
