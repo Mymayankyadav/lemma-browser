@@ -3,6 +3,7 @@ package org.lemma.browser.approvals
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -63,23 +64,29 @@ class DriveChrome(
 ) : FrameLayout(context) {
     private val column = stack()
     private val page = FrameLayout(context)
+    private val activityInput = DriveInputFrame(context, ownerInput, ::openActivityOnTouch, ::openActivityOnKey)
+    private var activityToggle: View? = null
     private val band = stack()
     private var bandStop: View? = null
     private val bandInput = DriveInputFrame(context, ownerInput, ::stopOnBandTouch, ::stopOnBandKey)
     private val handOff = stack()
+    private val companionStrip = FrameLayout(context)
+    private var companionStripHost: ViewGroup? = null
     private val handOffOverlay = ScrollView(context).apply {
         visibility = GONE
         addView(handOff, LayoutParams(MATCH, WRAP))
     }
     private val toolbar = DriveInputFrame(context, ownerInput)
-    private val tabTray = DriveInputFrame(context, ownerInput).apply { visibility = GONE }
+    private val tabTray = DriveInputFrame(context, ownerInput, ::stopOnTrayTouch, ::stopOnTrayKey).apply { visibility = GONE }
     private val trayColumn = stack()
     private val trayStatus = horizontal().apply { gravity = Gravity.CENTER_VERTICAL }
     private val trayContent = FrameLayout(context)
     private var browserView: View? = null
+    private var browserAccessibility: Int? = null
     private val toastLayer = FrameLayout(context).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
     private val highlight = Highlight(context)
     private var sheet: FrameLayout? = null
+    private var positionSheet: (() -> Unit)? = null
     private var shownApprovalId: Long? = null
     private var ticker: AutoCloseable? = null
     private var toastTimer: AutoCloseable? = null
@@ -93,29 +100,49 @@ class DriveChrome(
     private var passkey: PasskeyPrompt? = null
     private var passkeySheet: PasskeySheet? = null
     private var paymentPrompt: PaymentPrompt? = null
+    private var paymentPayee: String? = null
+    private var paymentCheckoutVisible = false
+    private val paymentLaunch = PaymentLaunchSignal()
     private var retryPayment: () -> Unit = {}
+    private class Receipt(val confirmation: DriveOrderConfirmation, val openOrder: () -> Unit)
+    private var orderReceipt: Receipt? = null
+    private var orderConfirmation: View? = null
+    private var activity: DriveActivityLog? = null
+    private var activityObservation: AutoCloseable? = null
+    private var activityExpanded = false
+    private val yourTurnTimeout = YourTurnTimeout()
     private var client = "Claude"
     private var task = ""
     private var sessionEnd = 0L
     private var rev = 0L
     private var bandDetail: TextView? = null
+    private var v8Band: V8DriveBand? = null
+    private var v8TrayBand: V8DriveBand? = null
     private var approvalClock: TextView? = null
     private var approvalRing: ApprovalRing? = null
     private var blockChoice: Button? = null
     private var approvalButtons: List<Button> = emptyList()
     private var cropReady = false
     private var locating = false
-    internal var palette = colors
+    private var legacyPalette = colors
+    private var optionsOverride: BrowserSurfaceOptions? = null
+    private var surfaceOptions = BrowserSurfaceOptions.from(context)
+    internal val usesV8Surfaces: Boolean get() = surfaceOptions.enabled
+    internal var palette = if (usesV8Surfaces) surfaceOptions.palette(context) else colors
         private set
 
     init {
-        setBackgroundColor(colors.surfacePage.toInt())
+        setBackgroundColor(palette.surfacePage.toInt())
         page.addView(highlight, LayoutParams(MATCH, MATCH))
         page.addView(handOffOverlay, LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
         column.addView(page, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        column.addView(activityInput, LinearLayout.LayoutParams(MATCH, WRAP))
         bandInput.addView(band, LayoutParams(MATCH, WRAP))
         column.addView(bandInput, LinearLayout.LayoutParams(MATCH, WRAP))
+        column.addView(companionStrip, LinearLayout.LayoutParams(MATCH, WRAP))
         column.addView(toolbar, LinearLayout.LayoutParams(MATCH, WRAP))
+        arrangeChrome()
+        toolbar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> positionSheet?.invoke() }
         addView(column, LayoutParams(MATCH, MATCH))
         trayColumn.addView(trayStatus, LinearLayout.LayoutParams(MATCH, WRAP))
         trayColumn.addView(trayContent, LinearLayout.LayoutParams(MATCH, 0, 1f))
@@ -126,14 +153,46 @@ class DriveChrome(
     }
 
     fun setBrowserView(view: View) {
+        clearOrderConfirmation()
+        orderReceipt = null
         browserView?.let(page::removeView)
         browserView = view
         page.addView(view, 0, LayoutParams(MATCH, MATCH))
+        renderOrderConfirmation()
     }
 
     fun setToolbar(view: View?) {
         toolbar.removeAllViews()
         if (view != null) toolbar.addView(view, LayoutParams(MATCH, WRAP))
+    }
+
+    /** B34 may mount the owner-handoff reason in its Companion strip. Null uses the
+     * native strip above the toolbar; this content never follows a page target. */
+    fun setCompanionStripHost(host: ViewGroup?) {
+        require(host !== handOff && host !== handOffOverlay)
+        companionStripHost = host
+        arrangeChrome()
+        render()
+    }
+
+    private fun arrangeChrome() {
+        // Move only chrome children; the live Gecko page must stay attached during theme changes.
+        column.removeView(bandInput)
+        column.removeView(activityInput)
+        if (usesV8Surfaces) {
+            column.addView(bandInput, 0, LinearLayout.LayoutParams(MATCH, WRAP))
+            column.addView(activityInput, 1, LinearLayout.LayoutParams(MATCH, WRAP))
+        } else {
+            val afterPage = column.indexOfChild(page) + 1
+            column.addView(activityInput, afterPage, LinearLayout.LayoutParams(MATCH, WRAP))
+            column.addView(bandInput, afterPage + 1, LinearLayout.LayoutParams(MATCH, WRAP))
+        }
+        val handOffParent: ViewGroup = if (usesV8Surfaces) companionStripHost ?: companionStrip else page
+        if (handOffOverlay.parent !== handOffParent) {
+            (handOffOverlay.parent as? ViewGroup)?.removeView(handOffOverlay)
+            if (handOffParent === page) handOffParent.addView(handOffOverlay, LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+            else handOffParent.addView(handOffOverlay, ViewGroup.LayoutParams(MATCH, WRAP))
+        }
     }
 
     /** Mount the host's tab tray below its native session indicator. */
@@ -150,8 +209,17 @@ class DriveChrome(
     private fun renderTrayStatus() {
         tabTray.setBackgroundColor(palette.surfacePage.toInt())
         trayStatus.removeAllViews()
+        v8TrayBand = null
         trayStatus.visibility = if (sessionEnd > 0 && state.mode != DriveMode.STOPPED) VISIBLE else GONE
         if (trayStatus.visibility != VISIBLE) return
+        if (usesV8Surfaces) {
+            trayStatus.setPadding(0, 0, 0, 0)
+            val presentation = v8BandPresentation(scheduler.nowMillis()) ?: return
+            val shown = buildV8Band(presentation)
+            v8TrayBand = shown
+            trayStatus.addView(shown.view, LinearLayout.LayoutParams(MATCH, dp(56)))
+            return
+        }
         val driving = state.mode == DriveMode.DRIVING || state.mode == DriveMode.WAITING_FOR_YOU
         val status = when (state.mode) {
             DriveMode.DRIVING -> "$client is driving"
@@ -171,9 +239,67 @@ class DriveChrome(
     }
 
     fun setPalette(colors: LemmaColors) {
-        palette = colors
-        setBackgroundColor(colors.surfacePage.toInt())
+        legacyPalette = colors
+        updateSurfacePalette()
+    }
+
+    /** Supply options directly when this view is mounted outside a [BrowserSurfaceHost]. */
+    fun setBrowserSurfaceOptions(options: BrowserSurfaceOptions?) {
+        optionsOverride = options
+        refreshSurfaceOptions()
+    }
+
+    /** Reread the host's in-app appearance after it changes on an already attached view. */
+    fun refreshSurfaceOptions() {
+        val options = optionsOverride ?: BrowserSurfaceOptions.from(context)
+        val colors = if (options.enabled) options.palette(context) else legacyPalette
+        if (surfaceOptions == options && palette == colors) return
+        surfaceOptions = options
+        updateSurfacePalette()
+    }
+
+    private fun updateSurfacePalette() {
+        palette = if (usesV8Surfaces) surfaceOptions.palette(context) else legacyPalette
+        setBackgroundColor(palette.surfacePage.toInt())
+        arrangeChrome()
         render()
+    }
+
+    /** Bind the same audit destination that supplies the host's What Claude saw screen. */
+    fun setDriveActivityLog(log: DriveActivityLog?) {
+        activity = log
+        observeActivity()
+        renderActivity()
+    }
+
+    /** Bind independently verified payee information to the checkout that requested it. */
+    fun paymentPayeeUpdater(): ((String?) -> Boolean)? {
+        val checkout = paymentPrompt ?: return null
+        return update@{ payee ->
+            if (paymentPrompt !== checkout || state.mode == DriveMode.STOPPED) return@update false
+            val label = payee?.trim()?.takeIf(String::isNotEmpty)
+            if (paymentPayee != label) {
+                paymentPayee = label
+                if (usesV8Surfaces && !paymentCheckoutVisible) render()
+            }
+            true
+        }
+    }
+
+    /**
+     * Capture on the UI thread at the start of a trusted app handoff. Invoke only after
+     * Android accepts the owner-initiated launch. Departure, return, and payment success
+     * are separate from that signal.
+     */
+    fun paymentAppLaunchAcknowledgement(): (() -> Boolean)? {
+        val acknowledge = paymentLaunch.acknowledgement() ?: return null
+        return { acknowledge().also { accepted -> if (accepted) render() } }
+    }
+
+    /** Present a trusted merchant confirmation while the owner has control of the browser. */
+    fun setOrderConfirmation(confirmation: DriveOrderConfirmation?, openOrder: () -> Unit = {}) {
+        orderReceipt = confirmation?.let { Receipt(it.copy(items = it.items.toList()), openOrder) }
+        renderOrderConfirmation()
     }
 
     fun update(state: DriveState, client: String, task: String, expiresAt: Long) =
@@ -194,6 +320,10 @@ class DriveChrome(
         val retired = passkey?.takeIf { it !== approval }
         this.state = state
         this.passkey = approval
+        if (payment == null || payment.site != paymentPrompt?.site) {
+            paymentCheckoutVisible = false
+        }
+        if (paymentPrompt !== payment) paymentPayee = null
         this.paymentPrompt = payment
         this.retryPayment = retry
         this.client = client
@@ -206,6 +336,7 @@ class DriveChrome(
 
     fun showSetup(request: DriveSetupRequest, start: (DriveSetupSelection) -> Boolean) {
         if (sessionEnd > 0 && state.mode != DriveMode.STOPPED) return
+        orderReceipt = null
         setup = Setup(request, start)
         render()
     }
@@ -219,6 +350,10 @@ class DriveChrome(
         val approval = state.approval
         if (approval != null) {
             decide(approval.id, ApprovalChoice.BLOCK)
+            return true
+        }
+        if (usesV8Surfaces && paymentPrompt != null && sheet != null) {
+            revealPaymentCheckout()
             return true
         }
         if (setup == null) return false
@@ -252,15 +387,24 @@ class DriveChrome(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        observeActivity()
         render()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refreshSurfaceOptions()
+    }
+
     override fun onDetachedFromWindow() {
+        paymentLaunch.update(null)
         val retired = passkey
         passkey = null
         ticker?.close()
         toastTimer?.close()
         toastLayer.removeAllViews()
+        activityObservation?.close()
+        activityObservation = null
         clearSheet()
         rev++
         super.onDetachedFromWindow()
@@ -275,24 +419,33 @@ class DriveChrome(
         band.removeAllViews()
         handOff.removeAllViews()
         bandDetail = null
+        v8Band = null
         locating = false
         highlight.set(null, null, palette.trustYours)
         val visible = sessionEnd > 0 && state.mode != DriveMode.STOPPED
+        paymentLaunch.update(paymentPrompt?.takeIf { usesV8Surfaces && visible && paymentCheckoutVisible && !it.canRetry })
         bandInput.visibility = if (visible) VISIBLE else GONE
         bandStop = null
         handOffOverlay.visibility = GONE
+        companionStrip.visibility = GONE
+        yourTurnTimeout.update(usesV8Surfaces && visible && state.mode == DriveMode.YOUR_TURN, scheduler.nowMillis())
+        renderActivity()
+        renderOrderConfirmation()
         renderTrayStatus()
         if (visible) {
             val payment = paymentPrompt
             if (payment != null) {
-                showPaymentBand(payment)
+                if (usesV8Surfaces) {
+                    showV8Band()
+                    if (paymentCheckoutVisible && payment.canRetry) showPaymentRetry()
+                } else showPaymentBand(payment)
             } else {
                 when (state.mode) {
                     DriveMode.DRIVING -> highlight.set(palette.trustAi, null, palette.trustYours)
                     DriveMode.YOUR_TURN -> state.handOff?.let(::showHandOff)
                     else -> Unit
                 }
-                showBand()
+                if (usesV8Surfaces) showV8Band() else showBand()
             }
         }
         val approval = state.approval
@@ -305,9 +458,12 @@ class DriveChrome(
                 val built = createPasskeySheet(passkey, client, task) { choice ->
                     if (stillVisible()) passkey.choose(choice)
                 }
-                val header = approvalHeader("$client paused before this step") { if (stillVisible()) stop() }
+                val caption = if (usesV8Surfaces) "Review step" else "$client paused before this step"
+                val header = approvalHeader(caption, built.approvalClock.takeIf { usesV8Surfaces }) {
+                    if (stillVisible()) stop()
+                }
                 passkeySheet = built
-                modal(built.content, built.title, header) {
+                modal(built.content, built.title, header, surfaceId = R.id.b40_approval_sheet) {
                     if (stillVisible() && passkey.markPresented()) {
                         ticker?.close()
                         tick(version)
@@ -315,6 +471,9 @@ class DriveChrome(
                 }
             }
             approval != null -> renderApproval(approval, version)
+            usesV8Surfaces && visible && paymentPrompt != null && !paymentCheckoutVisible -> {
+                renderPaymentSheet(checkNotNull(paymentPrompt), version)
+            }
             setup != null -> {
                 val current = checkNotNull(setup)
                 val panel = createDriveSetup(current.request, current.draft) start@{ selection ->
@@ -328,6 +487,134 @@ class DriveChrome(
             }
         }
         if ((visible || passkey != null) && ticker == null) tick(version)
+    }
+
+    private fun v8BandPresentation(now: Long): DriveBandPresentation? {
+        if (paymentPrompt != null) return DriveBandPresentation(
+            "Payment handoff",
+            if (paymentCheckoutVisible) "Tap the site's UPI option" else "$client is paused",
+            amber = true,
+        )
+        return driveBandPresentation(state.mode, client, task, sessionEnd - now, state.handOff?.prompt)
+    }
+
+    private fun showV8Band() {
+        band.setPadding(0, 0, 0, 0)
+        band.background = null
+        val shown = buildV8Band(checkNotNull(v8BandPresentation(scheduler.nowMillis())))
+        v8Band = shown
+        bandStop = shown.stop
+        shown.view.id = R.id.b40_drive_band
+        band.addView(shown.view, LinearLayout.LayoutParams(MATCH, dp(56)))
+    }
+
+    private fun buildV8Band(presentation: DriveBandPresentation): V8DriveBand {
+        val payment = paymentPrompt
+        val action = when {
+            payment != null && paymentCheckoutVisible ->
+                button(if (paymentLaunch.reported) "Done, I paid" else "Give back",
+                    "Give back to $client after your payment handover", primary = true, press = giveBack)
+            presentation.action == DriveBandAction.TAKE_OVER -> button("Take over", "Take over browsing", press = takeOver)
+            presentation.action == DriveBandAction.GIVE_BACK -> button("Give back", "Give back to $client", press = giveBack)
+            else -> null
+        }
+        val stopDescription = if (payment == null) "Stop $client's drive session" else "Cancel payment handover and stop Drive"
+        return createV8DriveBand(presentation, action, stopDescription, stop)
+    }
+
+    private fun renderPaymentSheet(payment: PaymentPrompt, version: Long) {
+        val body = createPaymentSheet(payment, paymentPayee, {
+            if (rev == version && paymentPrompt === payment) revealPaymentCheckout()
+        }, {
+            if (rev == version && paymentPrompt === payment) retryPayment()
+        }, {
+            if (rev == version && paymentPrompt === payment) giveBack()
+        })
+        val header = approvalHeader("UPI payment") { if (rev == version && paymentPrompt === payment) stop() }
+        modal(body, "UPI payment", header, surfaceId = R.id.b40_payment_sheet)
+    }
+
+    private fun revealPaymentCheckout() {
+        // The B24 boundary launches the chooser from a physical tap on the site's own UPI option.
+        paymentCheckoutVisible = true
+        render()
+    }
+
+    private fun showPaymentRetry() {
+        handOffOverlay.visibility = VISIBLE
+        companionStrip.visibility = if (companionStripHost == null) VISIBLE else GONE
+        handOff.setPadding(dp(16), dp(10), dp(16), dp(12))
+        handOff.background = round(palette.surfaceRaised, LemmaTokens.Shape.radius3, palette.borderSubtle)
+        handOff.addView(label("Checkout is paused. Continue when you're ready.", LemmaTokens.Type.supporting, palette.textSecondary))
+        handOff.addView(button("Continue checkout", "Continue checkout", press = retryPayment))
+    }
+
+    private fun observeActivity() {
+        activityObservation?.close()
+        activityObservation = if (isAttachedToWindow) activity?.observe(::renderActivity) else null
+    }
+
+    private fun renderActivity() {
+        activityInput.removeAllViews()
+        activityToggle = null
+        if (state.mode == DriveMode.STOPPED) activityExpanded = false
+        val visible = usesV8Surfaces && sessionEnd > 0 && state.mode != DriveMode.STOPPED && paymentPrompt == null
+        activityInput.visibility = if (visible) VISIBLE else GONE
+        if (!visible) return
+        val steps = if (activityExpanded) activity?.steps.orEmpty() else emptyList()
+        val (card, toggle) = createActivityCard(activity?.summary ?: "No activity yet", steps, activityExpanded, ::toggleActivity)
+        card.id = R.id.b40_activity_card
+        activityToggle = toggle
+        activityInput.addView(card, LayoutParams(MATCH, WRAP).apply {
+            marginStart = dp(12)
+            marginEnd = dp(12)
+            bottomMargin = dp(6)
+        })
+    }
+
+    private fun toggleActivity() {
+        val expanded = !activityExpanded
+        ownerInput(PauseReason.TOUCH)
+        if (state.mode == DriveMode.STOPPED) return
+        activityExpanded = expanded
+        renderActivity()
+    }
+
+    private fun openActivityOnTouch(event: MotionEvent): Boolean {
+        val header = activityToggle ?: return false
+        return hit(activityInput, header, event) && header.performClick()
+    }
+
+    private fun openActivityOnKey(event: KeyEvent): Boolean {
+        val header = activityToggle ?: return false
+        return header.hasFocus() && isActivationKey(event) && header.performClick()
+    }
+
+    private fun renderOrderConfirmation() {
+        clearOrderConfirmation()
+        val receipt = orderReceipt ?: return
+        if (!usesV8Surfaces || setup != null || !receipt.confirmation.visibleFor(state.mode, paymentPrompt != null)) return
+        val view = createOrderConfirmation(receipt.confirmation, task, activity?.steps.orEmpty()) {
+            if (orderReceipt === receipt) {
+                orderReceipt = null
+                clearOrderConfirmation()
+                receipt.openOrder()
+            }
+        }
+        view.id = R.id.b40_order_confirmation
+        browserView?.let {
+            browserAccessibility = it.importantForAccessibility
+            it.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        orderConfirmation = view
+        page.addView(view, LayoutParams(MATCH, MATCH))
+    }
+
+    private fun clearOrderConfirmation() {
+        orderConfirmation?.let(page::removeView)
+        browserAccessibility?.let { browserView?.importantForAccessibility = it }
+        browserAccessibility = null
+        orderConfirmation = null
     }
 
     private fun showPaymentBand(payment: PaymentPrompt) {
@@ -393,17 +680,34 @@ class DriveChrome(
 
     private fun stopOnBandTouch(event: MotionEvent): Boolean {
         val button = bandStop ?: return false
-        val bandPosition = IntArray(2).also(bandInput::getLocationOnScreen)
-        val buttonPosition = IntArray(2).also(button::getLocationOnScreen)
-        val x = bandPosition[0] + event.x - buttonPosition[0]
-        val y = bandPosition[1] + event.y - buttonPosition[1]
-        if (x < 0 || y < 0 || x >= button.width || y >= button.height) return false
+        if (!hit(bandInput, button, event)) return false
         stop()
         return true
     }
 
+    private fun stopOnTrayTouch(event: MotionEvent): Boolean {
+        val button = v8TrayBand?.stop ?: return false
+        if (!hit(tabTray, button, event)) return false
+        stop()
+        return true
+    }
+
+    private fun hit(frame: View, button: View, event: MotionEvent): Boolean {
+        val bandPosition = IntArray(2).also(frame::getLocationOnScreen)
+        val buttonPosition = IntArray(2).also(button::getLocationOnScreen)
+        val x = bandPosition[0] + event.x - buttonPosition[0]
+        val y = bandPosition[1] + event.y - buttonPosition[1]
+        return x >= 0 && y >= 0 && x < button.width && y < button.height
+    }
+
     private fun stopOnBandKey(event: KeyEvent): Boolean {
         if (bandStop?.hasFocus() != true || !isActivationKey(event)) return false
+        stop()
+        return true
+    }
+
+    private fun stopOnTrayKey(event: KeyEvent): Boolean {
+        if (v8TrayBand?.stop?.hasFocus() != true || !isActivationKey(event)) return false
         stop()
         return true
     }
@@ -413,19 +717,23 @@ class DriveChrome(
             event.keyCode == KeyEvent.KEYCODE_SPACE)
 
     private fun showHandOff(info: DriveHandOff) {
-        handOffOverlay.visibility = if (info.target == null) VISIBLE else INVISIBLE
-        handOff.background = round(palette.surfaceRaised, 0f, palette.borderSubtle)
+        handOff.id = R.id.b40_your_turn_reason
+        handOffOverlay.visibility = if (usesV8Surfaces || info.target == null) VISIBLE else INVISIBLE
+        companionStrip.visibility = if (usesV8Surfaces && companionStripHost == null) VISIBLE else GONE
+        val radius = if (usesV8Surfaces) LemmaTokens.Shape.radius3 else 0f
+        handOff.background = round(palette.surfaceRaised, radius, palette.borderSubtle)
         handOff.setPadding(dp(16), dp(10), dp(16), dp(12))
-        handOff.addView(heading("Your turn: ${info.prompt.replaceFirstChar { it.lowercase() }}"))
+        handOff.addView(heading(if (usesV8Surfaces) info.prompt else "Your turn: ${info.prompt.replaceFirstChar { it.lowercase() }}"))
         handOff.addView(label(info.explanation, LemmaTokens.Type.supporting, palette.textSecondary))
         handOff.addView(horizontal().apply {
             addView(button("Give back to $client", "Give back to $client", press = giveBack))
-            addView(button("Stop", "Stop $client's drive session", danger = true, press = stop))
+            if (!usesV8Surfaces) addView(button("Stop", "Stop $client's drive session", danger = true, press = stop))
         })
         placeHandOff(null)
     }
 
     private fun placeHandOff(bounds: RectF?) {
+        if (usesV8Surfaces) return
         val params = handOffOverlay.layoutParams as LayoutParams
         val top = bounds != null && bounds.centerY() >= page.height / 2f
         val space = if (bounds == null) page.height
@@ -492,9 +800,16 @@ class DriveChrome(
     private fun renderApproval(approval: DriveApproval, version: Long) {
         val first = shownApprovalId != approval.id
         shownApprovalId = approval.id
-        val content = stack().apply { setPadding(dp(16), 0, dp(16), dp(20)) }
-        val header = approvalHeader("$client wants to") { if (rev == version) stop() }
-        modal(content, "Approve a step", header)
+        val content = if (usesV8Surfaces) sheetBody() else stack().apply { setPadding(dp(16), 0, dp(16), dp(20)) }
+        val siteApproval = approval.kind == StepKind.NAVIGATE || approval.kind == StepKind.TAB_OPEN
+        val caption = when {
+            !usesV8Surfaces -> "$client wants to"
+            siteApproval -> "Site approval"
+            else -> "Review step"
+        }
+        if (usesV8Surfaces) approvalClock = countdownLabel()
+        val header = approvalHeader(caption, approvalClock) { if (rev == version) stop() }
+        modal(content, "Approve a step", header, surfaceId = R.id.b40_approval_sheet)
         if (first && approval.target?.requestMethod == null) {
             showApproval(approval, version, content)
             return
@@ -517,12 +832,18 @@ class DriveChrome(
         }
     }
 
-    private fun approvalHeader(caption: String, stopAction: () -> Unit): LinearLayout = panel().apply {
-        setPadding(paddingLeft, paddingTop, paddingRight, 0)
+    private fun approvalHeader(caption: String, clock: TextView? = null, stopAction: () -> Unit): LinearLayout =
+        (if (usesV8Surfaces) stack() else panel()).apply {
+        setPadding(if (usesV8Surfaces) dp(16) else paddingLeft, if (usesV8Surfaces) 0 else paddingTop,
+            if (usesV8Surfaces) dp(12) else paddingRight, 0)
         addView(horizontal().apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(label(caption, LemmaTokens.Type.caption, palette.trustAi, bold = true),
+            if (usesV8Surfaces) minimumHeight = dp(56)
+            val color = if (usesV8Surfaces) palette.textPrimary else palette.trustAi
+            val size = if (usesV8Surfaces) LemmaTokens.Type.supporting else LemmaTokens.Type.caption
+            addView(label(caption, size, color, bold = true),
                 LinearLayout.LayoutParams(0, WRAP, 1f))
+            clock?.let { addView(it, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) }) }
             addView(button("Stop", "Stop $client's drive session", danger = true, press = stopAction).apply {
                 setOnTouchListener { view, event ->
                     if (event.actionMasked == MotionEvent.ACTION_DOWN) view.performClick()
@@ -531,13 +852,25 @@ class DriveChrome(
                 setOnKeyListener { view, _, event -> isActivationKey(event) && view.performClick() }
             })
         })
+        if (usesV8Surfaces) addView(divider(), LinearLayout.LayoutParams(MATCH, dp(1)))
     }
 
     private fun showApproval(approval: DriveApproval, version: Long, content: LinearLayout, screenedCrop: Bitmap? = null) {
         val target = approval.target
         if (target?.requestMethod != null && screenedCrop == null) return
-        content.addView(heading(actionName(approval.kind, target)))
-        content.addView(label(approval.displayAddress ?: "Address hidden", LemmaTokens.Type.caption, palette.textSecondary, mono = true))
+        val address = approval.displayAddress ?: "Address hidden"
+        val action = if (usesV8Surfaces && approval.kind in setOf(StepKind.NAVIGATE, StepKind.TAB_OPEN)) {
+            if (approval.kind == StepKind.TAB_OPEN) "Open $address in a new tab?" else "Open $address?"
+        } else actionName(approval.kind, target)
+        val table = if (usesV8Surfaces) detailsTable().apply { id = R.id.b40_approval_details } else content
+        if (usesV8Surfaces) {
+            content.addView(chip("Waiting for approval", palette.statusWarning, palette.statusWarningSubtle))
+            content.addView(sheetHeadline(action))
+            fieldRow(table, "Site", address)
+        } else {
+            content.addView(heading(action))
+            content.addView(label(address, LemmaTokens.Type.caption, palette.textSecondary, mono = true))
+        }
         val image = ImageView(context).apply {
             contentDescription = "Preview of ${target?.name.orEmpty().ifEmpty { "the selected element" }}"
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -560,25 +893,30 @@ class DriveChrome(
                             image.setImageBitmap(bitmap)
                             image.visibility = VISIBLE
                         } else {
-                            content.addView(label("Element preview unavailable", LemmaTokens.Type.caption, palette.textSecondary), 3)
+                            content.addView(label("Element preview unavailable", LemmaTokens.Type.caption, palette.textSecondary),
+                                content.indexOfChild(image) + 1)
                         }
                     }
                 }
             }
         }
         if (target != null && (target.formMethod != null || target.requestMethod != null)) {
-            content.addView(heading("Fields to submit"))
-            if (target.fields.isEmpty()) content.addView(label("No fields", LemmaTokens.Type.supporting, palette.textSecondary))
-            for (field in target.fields) fieldRow(content, field.name, if (field.masked) "••••" else field.value,
+            table.addView(heading("Fields to submit"))
+            if (target.fields.isEmpty()) table.addView(label("No fields", LemmaTokens.Type.supporting, palette.textSecondary))
+            for (field in target.fields) fieldRow(table, field.name, if (field.masked) "••••" else field.value,
                 field.masked, field.type.announcement)
         }
         when (approval.kind) {
-            StepKind.TYPE -> fieldRow(content, "Text to enter", approval.textToEnter.orEmpty())
-            StepKind.SELECT -> fieldRow(content, "Option", target?.choiceLabel.orEmpty())
-            StepKind.CHECK -> fieldRow(content, "Set to", if (approval.checked == true) "Checked" else "Unchecked")
+            StepKind.TYPE -> fieldRow(table, "Text to enter", approval.textToEnter.orEmpty())
+            StepKind.SELECT -> fieldRow(table, "Option", target?.choiceLabel.orEmpty())
+            StepKind.CHECK -> fieldRow(table, "Set to", if (approval.checked == true) "Checked" else "Unchecked")
             else -> Unit
         }
-        if (task.isNotBlank()) fieldRow(content, "Your task", task)
+        if (task.isNotBlank()) fieldRow(table, "Your task", task)
+        if (usesV8Surfaces) {
+            content.addView(table, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+            content.addView(sheetNotice("Approve only this step"), LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) })
+        }
         fun choose(choice: ApprovalChoice) {
             if (rev == version && state.approval === approval) decide(approval.id, choice)
         }
@@ -606,15 +944,17 @@ class DriveChrome(
             content.addView(label(approval.sessionOrigins.joinToString(" · "), LemmaTokens.Type.caption, palette.textSecondary, mono = true))
         }
         approvalButtons = listOfNotNull(allow, allowSession)
-        val timer = FrameLayout(context).apply {
-            approvalRing = ApprovalRing(context, palette.trustAi.toInt(), palette.borderSubtle.toInt()).also {
-                addView(it, LayoutParams(MATCH, MATCH))
+        if (!usesV8Surfaces) {
+            val timer = FrameLayout(context).apply {
+                approvalRing = ApprovalRing(context, palette.trustAi.toInt(), palette.borderSubtle.toInt()).also {
+                    addView(it, LayoutParams(MATCH, MATCH))
+                }
+                approvalClock = label("", LemmaTokens.Type.caption, palette.textSecondary, mono = true).also {
+                    addView(it, LayoutParams(WRAP, WRAP, Gravity.CENTER))
+                }
             }
-            approvalClock = label("", LemmaTokens.Type.caption, palette.textSecondary, mono = true).also {
-                addView(it, LayoutParams(WRAP, WRAP, Gravity.CENTER))
-            }
+            footer.addView(timer, LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginStart = dp(8) })
         }
-        footer.addView(timer, LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginStart = dp(8) })
         content.addView(footer)
         content.addView(label("Orders, payments and passwords come back to you.", LemmaTokens.Type.caption, palette.textSecondary))
     }
@@ -622,6 +962,16 @@ class DriveChrome(
     private fun tick(version: Long) {
         if (rev != version) return
         val now = scheduler.nowMillis()
+        if (usesV8Surfaces) {
+            if (yourTurnTimeout.expired(now)) {
+                takeOver()
+                if (rev != version) return
+            }
+            v8BandPresentation(now)?.let {
+                v8Band?.update(it)
+                v8TrayBand?.update(it)
+            }
+        }
         val remaining = ((sessionEnd - now + 59_999) / 60_000).coerceAtLeast(0)
         bandDetail?.text = if (state.mode == DriveMode.DRIVING) {
             listOf(task, "$remaining min left").filter(String::isNotBlank).joinToString(" · ")
@@ -630,9 +980,14 @@ class DriveChrome(
         val enableAt = approval?.shownAt?.plus(StepRunner.APPROVAL_TAP_GUARD_MS)
         passkeySheet?.tick()
         if (approval != null) {
-            val seconds = ((approval.expiresAt - now + 999L) / 1_000L).coerceAtLeast(0)
-            approvalClock?.text = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
-            approvalClock?.contentDescription = "Approval time left, ${seconds / 60} minutes ${seconds % 60} seconds"
+            val countdown = ApprovalCountdown(approval.expiresAt - now)
+            approvalClock?.let { clock ->
+                if (usesV8Surfaces) setApprovalCountdown(clock, countdown)
+                else {
+                    clock.text = countdown.display
+                    clock.contentDescription = countdown.announcement("Approval time left")
+                }
+            }
             val ready = now >= checkNotNull(enableAt) && now < approval.expiresAt
             blockChoice?.isEnabled = ready
             approvalButtons.forEach { it.isEnabled = ready && cropReady }
@@ -651,9 +1006,13 @@ class DriveChrome(
         }
     }
 
-    private fun modal(content: LinearLayout, title: String, header: View? = null, onPresented: (() -> Unit)? = null) {
+    private fun modal(
+        content: LinearLayout, title: String, header: View? = null, surfaceId: Int = View.NO_ID,
+        onPresented: (() -> Unit)? = null,
+    ) {
+        val restyled = usesV8Surfaces && surfaceId != View.NO_ID
         val overlay = FrameLayout(context).apply {
-            setBackgroundColor((LemmaTokens.warmGraphite.surfaceSunken.toInt() and 0x00ffffff) or 0x66000000)
+            if (!restyled) setBackgroundColor((LemmaTokens.warmGraphite.surfaceSunken.toInt() and 0x00ffffff) or 0x66000000)
             isClickable = true
             if (Build.VERSION.SDK_INT >= 28) accessibilityPaneTitle = title
         }
@@ -676,13 +1035,30 @@ class DriveChrome(
             orientation = LinearLayout.VERTICAL
             clipToOutline = true
             elevation = dp(8).toFloat()
-            background = round(palette.surfaceOverlay, LemmaTokens.Shape.radius4)
+            background = if (restyled) round(palette.surfaceOverlay, LemmaTokens.Shape.radius3, palette.borderSubtle)
+                else round(palette.surfaceOverlay, LemmaTokens.Shape.radius4)
+            if (restyled) id = surfaceId
             header?.let { addView(it, LinearLayout.LayoutParams(MATCH, WRAP)) }
             addView(ScrollView(context).apply {
                 addView(content, LayoutParams(MATCH, WRAP))
             }, LinearLayout.LayoutParams(MATCH, WRAP))
         }
-        overlay.addView(panel, LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+        if (restyled) {
+            val scrim = View(context).apply {
+                setBackgroundColor(if (palette == LemmaTokens.v8WarmGraphite) 0x8c000000.toInt() else 0x61181716)
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            overlay.addView(scrim, LayoutParams(MATCH, MATCH))
+            overlay.addView(panel, LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply {
+                marginStart = dp(16)
+                marginEnd = dp(16)
+            })
+            positionSheet = {
+                val bottomInset = toolbar.height
+                applyBottomMargin(scrim, bottomInset)
+                applyBottomMargin(panel, bottomInset + dp(12))
+            }.also { it() }
+        } else overlay.addView(panel, LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
         column.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         tabTray.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         addView(overlay, LayoutParams(MATCH, MATCH))
@@ -690,11 +1066,19 @@ class DriveChrome(
         overlay.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
     }
 
+    private fun applyBottomMargin(view: View, margin: Int) {
+        val params = view.layoutParams as LayoutParams
+        if (params.bottomMargin == margin) return
+        params.bottomMargin = margin
+        view.layoutParams = params
+    }
+
     private fun clearSheet() {
         setup?.let { current ->
             current.panel?.let { current.draft = it.selection() }
             current.panel = null
         }
+        positionSheet = null
         sheet?.let(::removeView)
         sheet = null
         passkeySheet = null
@@ -759,25 +1143,48 @@ class DriveChrome(
         })
     }
 
-    internal fun fieldRow(parent: LinearLayout, name: String, value: String, masked: Boolean = false, type: String? = null) {
+    internal fun fieldRow(
+        parent: LinearLayout, name: String, value: String, masked: Boolean = false, type: String? = null,
+    ) {
+        parent.addView(detailRow(name, value, masked, type))
+    }
+
+    internal fun detailRow(
+        name: String, value: String, masked: Boolean = false, type: String? = null, fallback: String = "Empty",
+    ): LinearLayout {
         val row = horizontal().apply {
             setPadding(0, dp(8), 0, dp(8))
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-            val spoken = if (masked) "sensitive value masked" else listOfNotNull(value.ifEmpty { "empty" }, type).joinToString(", ")
+            val spoken = if (masked) "sensitive value masked"
+                else listOfNotNull(value.ifEmpty { fallback.lowercase() }, type).joinToString(", ")
             contentDescription = "$name, $spoken"
         }
         row.addView(label(name, LemmaTokens.Type.supporting, palette.textSecondary).apply {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        row.addView(label(value.ifEmpty { "Empty" }, LemmaTokens.Type.supporting, palette.textPrimary).apply {
-            gravity = Gravity.END
+        row.addView(label(value.ifEmpty { fallback }, LemmaTokens.Type.supporting, palette.textPrimary, bold = usesV8Surfaces).apply {
+            gravity = if (usesV8Surfaces) Gravity.START else Gravity.END
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }, LinearLayout.LayoutParams(0, WRAP, 2f).apply { marginStart = dp(6) })
-        parent.addView(row)
+        return row
     }
 
     internal fun heading(text: String) = label(text, LemmaTokens.Type.subhead, palette.textPrimary, bold = true).apply {
         if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+    }
+
+    internal fun countdownLabel() = label("", LemmaTokens.Type.caption, palette.textSecondary, mono = true).apply {
+        id = R.id.b40_approval_countdown
+        maxLines = 2
+        maxWidth = dp(132)
+    }
+
+    internal fun setApprovalCountdown(view: TextView, countdown: ApprovalCountdown) {
+        val caption = "Expires in ${countdown.display}"
+        if (view.text.toString() == caption) return
+        view.text = caption
+        view.setTextColor((if (countdown.finalMinute || countdown.expired) palette.statusWarning else palette.textSecondary).toInt())
+        view.contentDescription = countdown.announcement("Approval time left")
     }
 
     internal fun label(value: String, size: Float, color: Long, bold: Boolean = false, mono: Boolean = false) =
@@ -802,7 +1209,7 @@ class DriveChrome(
         textSize = LemmaTokens.Type.supporting
         typeface = context.resources.getFont(R.font.lemma_drive_body_semibold)
         minimumHeight = dp(LemmaTokens.Shape.button)
-        minimumWidth = dp(LemmaTokens.Shape.touch)
+        minimumWidth = dp(if (usesV8Surfaces) LemmaTokens.Shape.button else LemmaTokens.Shape.touch)
         minWidth = minimumWidth
         minHeight = minimumHeight
         setPadding(dp(9), dp(5), dp(9), dp(5))
@@ -811,9 +1218,10 @@ class DriveChrome(
             arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
             intArrayOf(palette.textDisabled.toInt(), fg.toInt()),
         ))
+        val fill = if (primary) palette.actionBg else if (usesV8Surfaces) palette.surfaceRaised else palette.surfaceMuted
         background = RippleDrawable(
             ColorStateList.valueOf(palette.statePressed.toInt()),
-            round(if (primary) palette.actionBg else palette.surfaceMuted, LemmaTokens.Shape.radius2, palette.borderSubtle),
+            round(fill, LemmaTokens.Shape.radius2, palette.borderSubtle),
             null,
         )
         setOnClickListener { if (isEnabled) press() }

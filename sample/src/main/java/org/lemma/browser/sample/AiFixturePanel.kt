@@ -5,7 +5,6 @@ import android.widget.Button
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
-import org.lemma.browser.core.LookupPrototypeControl
 import org.lemma.browser.core.LookupPrototypeOpenResult
 import org.lemma.browser.core.LookupPrototypeSession
 import org.lemma.browser.core.ProfileManager
@@ -16,19 +15,13 @@ internal class AiFixturePanel(
     private val activity: MainActivity,
     private val personalSelection: () -> ManualTabView.SelectedTab?,
 ) : LinearLayout(activity) {
-    private class Tab {
-        lateinit var lease: LookupPrototypeSession
-        var opened = false
-        var marker: String? = null
-    }
-
-    private var profiles: ProfileManager? = null
-    private val tabs = mutableListOf<Tab>()
-    private var selected: Tab? = null
-    private var control: LookupPrototypeControl? = null
+    private var grant: AiFixtureGrant? = null
+    private val tabs = mutableListOf<AiFixtureTab>()
+    private var selected: AiFixtureTab? = null
     private val permit = button(R.string.allow_ai_fixture) {
         if (activity.hasWindowFocus()) {
-            profiles = ProfileManager(activity, ::hasForegroundGrant)
+            val manager = ProfileManager(activity, ::hasForegroundGrant)
+            grant = AiFixtureGrant(manager.lookupSessions, manager::stopLookupPrototype)
             render()
         }
     }
@@ -47,14 +40,11 @@ internal class AiFixturePanel(
     }
     private val attachedActions = LinearLayout(activity).apply {
         addView(button(R.string.take_back) {
-            releaseControl()
+            grant?.takeBack()
             render()
         })
         addView(button(R.string.follow_fixture) {
-            if (control?.followSyntheticTarget() != true) {
-                releaseControl()
-                render()
-            }
+            if (grant?.follow() != true) render()
         })
     }
 
@@ -71,10 +61,10 @@ internal class AiFixturePanel(
     }
 
     private fun hasForegroundGrant(): Boolean =
-        profiles != null && activity.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed
+        grant != null && activity.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed
 
     private fun openTab(transfer: Boolean) {
-        val manager = profiles ?: return
+        val owner = grant ?: return
         if (!hasForegroundGrant()) return
         val source = if (transfer) personalSelection() else null
         if (transfer && source?.address != READ_FIXTURE) {
@@ -82,12 +72,12 @@ internal class AiFixturePanel(
             return
         }
         notice.visibility = GONE
-        val tab = Tab()
+        val tab = AiFixtureTab()
         val lease = try {
-            manager.lookupSessions.open(
+            owner.sessions.open(
                 AI_PROFILE,
                 source?.address ?: READ_FIXTURE,
-                { result -> completeOpen(tab, source, result) },
+                tab::recordOpen,
                 { title ->
                     tab.marker = title
                     if (selected === tab) render()
@@ -97,17 +87,21 @@ internal class AiFixturePanel(
             showNotice(R.string.ai_tab_open_failed)
             return
         }
-        releaseControl()
-        tab.lease = lease
+        if (grant !== owner) {
+            lease.close()
+            return
+        }
+        owner.takeBack()
         tabs.add(tab)
         selected = tab
+        tab.onOpen { result -> completeOpen(tab, lease, source, result) }
         lease.onClosed {
-            if (profiles === manager && !hasForegroundGrant()) {
+            if (grant === owner && !hasForegroundGrant()) {
                 stop()
                 return@onClosed
             }
             if (tabs.remove(tab) && selected === tab) {
-                releaseControl()
+                owner.takeBack()
                 selected = tabs.lastOrNull()
             }
             render()
@@ -116,7 +110,8 @@ internal class AiFixturePanel(
     }
 
     private fun completeOpen(
-        tab: Tab,
+        tab: AiFixtureTab,
+        lease: LookupPrototypeSession,
         source: ManualTabView.SelectedTab?,
         result: LookupPrototypeOpenResult,
     ) {
@@ -125,40 +120,34 @@ internal class AiFixturePanel(
             showNotice(R.string.ai_tab_open_failed)
             return
         }
-        tab.opened = true
         if (selected === tab && source != null && personalSelection() == source) {
-            control = tab.lease.attachSyntheticControl { selected === tab && hasForegroundGrant() }
+            grant?.attach(lease) { selected === tab && hasForegroundGrant() }
         }
         render()
     }
 
-    private fun releaseControl() {
-        control?.close()
-        control = null
-    }
-
     fun stop() {
-        val manager = profiles ?: return
-        profiles = null
-        releaseControl()
+        val owner = grant ?: return
+        grant = null
         selected = null
         tabs.clear()
-        manager.stopLookupPrototype()
+        owner.stop()
         notice.visibility = GONE
         render()
     }
 
     private fun render() {
-        val authorized = profiles != null
+        val authorized = grant != null
+        val attached = grant?.attached == true
         permit.visibility = if (authorized) GONE else VISIBLE
         status.visibility = if (authorized) VISIBLE else GONE
         actions.visibility = status.visibility
         tabStrip.visibility = if (tabs.isEmpty()) GONE else VISIBLE
-        attachedActions.visibility = if (control != null) VISIBLE else GONE
+        attachedActions.visibility = if (attached) VISIBLE else GONE
         marker.visibility = if (selected?.marker == null) GONE else VISIBLE
         marker.text = selected?.marker
         status.setText(when {
-            control != null -> R.string.ai_controls_isolated_tab
+            attached -> R.string.ai_controls_isolated_tab
             selected?.opened == true -> R.string.ai_isolated_tab_read_only
             selected != null -> R.string.ai_tab_opening
             else -> R.string.ai_fixture_allowed
@@ -171,7 +160,7 @@ internal class AiFixturePanel(
                 isSelected = selected === tab
                 setOnClickListener {
                     if (selected !== tab) {
-                        releaseControl()
+                        grant?.takeBack()
                         selected = tab
                         render()
                     }

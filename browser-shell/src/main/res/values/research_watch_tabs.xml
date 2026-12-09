@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="research_watch_group_badge">C · %1$s</string>
+    <string name="research_watch_loading">Reading %1$s</string>
+    <item type="id" name="research_watch_group" />
+    <item type="id" name="research_watch_members" />
+    <item type="id" name="research_watch_member" />
+    <item type="id" name="research_watch_document" />
+</resources>

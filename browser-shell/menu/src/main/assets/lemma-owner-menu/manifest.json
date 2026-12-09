@@ -1,0 +1,20 @@
+{
+  "manifest_version": 2,
+  "name": "Lemma owner menus",
+  "version": "1.1",
+  "browser_specific_settings": { "gecko": { "id": "owner-menu@lemma.invalid" } },
+  "permissions": ["geckoViewAddons", "nativeMessaging", "nativeMessagingFromContent", "http://*/*", "https://*/*"],
+  "experiment_apis": {
+    "lemmaOwnerMenu": {
+      "schema": "menu_schema.json",
+      "parent": { "scopes": ["addon_parent"], "paths": [["lemmaOwnerMenu"]], "script": "menu_api.js" }
+    }
+  },
+  "background": { "scripts": ["menu_background.js"] },
+  "content_scripts": [{
+    "matches": ["http://*/*", "https://*/*"],
+    "all_frames": true,
+    "run_at": "document_start",
+    "js": ["menu_bridge.js"]
+  }]
+}

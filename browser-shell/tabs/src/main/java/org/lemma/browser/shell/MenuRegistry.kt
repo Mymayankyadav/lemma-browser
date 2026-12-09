@@ -50,12 +50,21 @@ internal class MenuGestureClaims<T> {
     fun clear() = current.clear()
 }
 
-internal class MenuInitialNavigation(private var address: String?) {
-    private var ownerQueued = false
-    fun queue(value: String) { address = value; ownerQueued = true }
-    fun observedNavigation() { if (!ownerQueued) supersede() }
-    fun supersede() { address = null; ownerQueued = false }
-    fun take(): String? = address.also { supersede() }
+/** Hold the original direct load until its session's menu delegate is bound. Only the latest load can proceed. */
+internal class MenuInitialNavigation {
+    private var pending: ((Boolean) -> Unit)? = null
+
+    fun defer(decide: (Boolean) -> Unit) {
+        val previous = pending
+        pending = decide
+        previous?.invoke(false)
+    }
+
+    fun finish(allow: Boolean) {
+        val decision = pending
+        pending = null
+        decision?.invoke(allow)
+    }
 }
 
 internal class MenuFocusHandoff(

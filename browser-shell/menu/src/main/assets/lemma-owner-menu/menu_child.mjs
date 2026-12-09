@@ -84,7 +84,9 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     const extension = ExtensionProcessScript.getExtensionChild(EXTENSION);
     if (!extension) return;
     const document = this.contentWindow.document;
-    const sandbox = Cu.waiveXrays(extension.getContext(this.contentWindow).sandbox);
+    const context = extension.getContext(this.contentWindow);
+    if (!context?.sandbox) return;
+    const sandbox = Cu.waiveXrays(context.sandbox);
     if (typeof sandbox.lemmaOwnerMenuPost !== 'function') return;
     let node = event.composedTarget || event.target;
     while (node && !['img', 'audio', 'video', 'a', 'area'].includes(node.localName)) node = node.parentElement;
