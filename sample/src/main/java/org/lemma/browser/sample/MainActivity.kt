@@ -78,7 +78,7 @@ class MainActivity : ComponentActivity() {
         setContentView(companion)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (!companion.back()) {
+                if (!companion.back() && !tray.onBackPressed()) {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
                     isEnabled = true

@@ -38,6 +38,7 @@ import org.lemma.browser.shell.MenuContext
 import org.lemma.browser.shell.MenuIds
 import org.lemma.browser.shell.MenuQuote
 import org.lemma.browser.shell.MenuTarget
+import org.lemma.browser.shell.PersonalTabStore
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.ask.AskSayAnswer
 import org.lemma.browser.shell.ask.AskSource
@@ -45,6 +46,7 @@ import org.lemma.browser.shell.ask.CompanionEntry
 import org.lemma.browser.shell.ask.PinnedAnswers
 import org.lemma.browser.shell.ask.companionEntry
 import org.lemma.browser.shell.omnibox.OmniboxOverlay
+import org.lemma.browser.shell.personal
 import org.lemma.browser.agent.CompanionRect
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
@@ -77,6 +79,8 @@ class CompanionBrowser private constructor(
     private val threads = mutableMapOf<String, CompanionThread>()
     private val localDrafts = CompanionDrafts(host.transport?.let { CompanionSender(it, main, Instant::now) })
     private val chips get() = localDrafts.chips
+    private var groupSelection: String? = null
+    private var groupsByTab: Map<String, String> = emptyMap()
     private var tab: CompanionTab? = null
     private var gecko: GeckoView? = null
     private var selection: Pair<CompanionTab, CaptureDraft>? = null
@@ -104,6 +108,7 @@ class CompanionBrowser private constructor(
     private val address = browser.findViewById<View>(R.id.browser_address)
     private val omnibox = browser.findViewById<View>(R.id.omnibox_overlay)
         ?.getTag(R.id.companion_omnibox) as? OmniboxOverlay
+    private val groupStore = if (omnibox != null && host.groupForTab == null) PersonalTabStore.personal(activity, "") else null
     private val toolbarAsk = browser.findViewById<View>(R.id.browser_ask)
     private val askEntry = CompanionEntry(host.transport != null, ::open) {
         syncPage()
@@ -252,7 +257,7 @@ class CompanionBrowser private constructor(
 
     private fun openWith(question: String, defaultContext: Boolean) {
         if (closed) return
-        syncPage()
+        syncPage(refreshGroups = true)
         val current = tab
         val newlyOpened = !expanded
         if (current != null && question.isNotBlank() && access.refusal(current) == null) {
@@ -317,13 +322,18 @@ class CompanionBrowser private constructor(
         backRegistration = null
     }
 
-    private fun syncPage() {
+    private fun syncPage(refreshGroups: Boolean = false) {
         if (closed) return
         val currentView = childGecko(browser)
         val selected = browser.selectedPersonalTab()
+        if (selected?.id != groupSelection || refreshGroups) {
+            groupSelection = selected?.id
+            // The switcher clears selection while the owner edits groups. Read the committed groups on return.
+            if (selected != null) groupsByTab = tabGroups()
+        }
         val currentSession = currentView?.session
         val next = if (selected != null && currentSession != null && !currentSession.settings.usePrivateMode) {
-            CompanionTab(selected.id, host.groupForTab(selected.id), selected.address)
+            CompanionTab(selected.id, groupForTab(selected.id, groupsByTab), selected.address)
         } else null
         gecko = currentView
         if (currentSession != null && !currentSession.settings.usePrivateMode) {
@@ -434,10 +444,21 @@ class CompanionBrowser private constructor(
         }
     }
 
-    private fun personalTabs(): List<CompanionTab> = host.personalTabs?.invoke()
-        ?: omnibox?.personalTabs()?.mapNotNull { tab ->
-            tab.address?.let { CompanionTab(tab.id, host.groupForTab(tab.id), it, tab.title) }
-        } ?: sessions.values.mapNotNull(Session::tab)
+    private fun tabGroups(): Map<String, String> = runCatching {
+        groupStore?.load()?.tabs?.associate { it.id to (it.groupId ?: "ungrouped") }
+    }.getOrNull().orEmpty()
+
+    private fun groupForTab(id: String, groups: Map<String, String>): String =
+        host.groupForTab?.invoke(id) ?: groups[id] ?: "tab:$id"
+
+    private fun personalTabs(): List<CompanionTab> {
+        host.personalTabs?.let { return it() }
+        val tabs = omnibox?.personalTabs() ?: return sessions.values.mapNotNull(Session::tab)
+        val groups = tabGroups()
+        return tabs.mapNotNull { tab ->
+            tab.address?.let { CompanionTab(tab.id, groupForTab(tab.id, groups), it, tab.title) }
+        }
+    }
 
     private fun selectTab(id: String): Boolean = host.selectPersonalTab?.invoke(id) ?: (omnibox?.selectPersonalTab(id) == true)
 
@@ -617,7 +638,7 @@ class CompanionBrowser private constructor(
         expanded && !closed && !sending && !preparing && access.refusal(tab) == null
 
     private fun sendQuestion() {
-        syncPage()
+        syncPage(refreshGroups = true)
         val page = tab ?: return
         if (access.refusal(page) != null) return refreshHeader()
         if (!canCompose() || !ownerCanListen()) return
@@ -706,6 +727,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun keepHere() {
+        syncPage(refreshGroups = true)
         val transport = host.transport ?: return status(R.string.ask_chat_unavailable)
         val page = tab ?: return
         if (!canCompose() || !ownerCanListen()) return
@@ -1114,6 +1136,7 @@ class CompanionBrowser private constructor(
         browser.menuRegistry.unregister(MenuIds.DrawToAsk)
         for (session in sessions.values) session.bridge.close()
         sessions.clear()
+        groupStore?.close()
         io.shutdown()
         if (ownsBrowser) browser.close()
     }

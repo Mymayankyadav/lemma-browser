@@ -290,6 +290,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 B34CompanionFixture.exerciseLateHandOff(activity, getInstrumentation()));
     }
 
+    public void testB34TabGroupsKeepSeparateDrafts() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseTabGroups(activity, getInstrumentation()));
+    }
+
     public void testB18ProviderDraftsWithoutCompanionTransport() throws Exception {
         setActivityIntent(new Intent().putExtra(MainActivityKt.COMPANION_DRAFTS_FIXTURE, true));
         withFreshPersonalTabs((activity, context, snapshot) ->

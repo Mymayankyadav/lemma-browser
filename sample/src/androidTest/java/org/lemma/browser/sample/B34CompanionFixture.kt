@@ -138,6 +138,26 @@ object B34CompanionFixture {
         }
     }
 
+    @JvmStatic fun exerciseTabGroups(activity: MainActivity, test: Instrumentation) {
+        B29TabFixtures.createGroup(activity, test)
+        onUi(test) {
+            activity.onBackPressedDispatcher.onBackPressed()
+            check(activity.tray.selectedPersonalTab() != null)
+            activity.companion.open("A question for the study group")
+        }
+        await(test) { activity.findViewById<EditText>(R.id.companion_compose).text.toString() == "A question for the study group" }
+        onUi(test) {
+            check(activity.companion.hide())
+            activity.tray.openTabSwitcher()
+            check(activity.findViewById<View>(R.id.tab_switcher_add).performClick())
+        }
+        navigate(activity, test, "http://127.0.0.1:8765/b34-companion.html")
+        onUi(test) {
+            activity.companion.open()
+            check(activity.findViewById<EditText>(R.id.companion_compose).text.isEmpty())
+        }
+    }
+
     @JvmStatic fun exerciseNeverAsk(activity: MainActivity, test: Instrumentation) {
         navigate(activity, test, "http://localhost:8765/b34-companion.html")
         onUi(test) { activity.companion.open() }
