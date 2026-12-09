@@ -88,8 +88,8 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
         });
         if (!valid) return null;
 
-        // Firefox's browser-owned canvas frame is outside the page's DOM and
-        // cascade. Author code cannot inspect or paint the one-use witness.
+        // Firefox's anonymous content is outside the page's DOM and cascade.
+        // Author code cannot inspect or paint the one-use witness.
         this.releaseCompanionCover?.();
         const utils = window.windowUtils;
         const beforeId = utils.lastTransactionId;
@@ -109,25 +109,28 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
         events.addEventListener('MozAfterPaint', afterPaint, true);
         unobservePaint = () => events.removeEventListener('MozAfterPaint', afterPaint, true);
         content = document.insertAnonymousContent();
-        const canvas = document.createElementNS('http://www.w3.org/1999/xhtml', 'canvas');
-        canvas.width = Math.ceil(width);
-        canvas.height = Math.ceil(height);
-        canvas.style.cssText = 'position:absolute!important;pointer-events:none!important;' +
-          `left:${pageLeft}px!important;top:${pageTop}px!important;width:${canvas.width}px!important;height:${canvas.height}px!important`;
-        canvas.setAttribute('aria-hidden', 'true');
-        const paint = canvas.getContext('2d', { alpha: true });
+        // Solid backgrounds are display-list primitives. Canvas2D would give the
+        // shield its own asynchronous image pipeline on WebRender.
+        const html = 'http://www.w3.org/1999/xhtml';
+        const shield = document.createElementNS(html, 'div');
+        shield.style.cssText = 'position:absolute!important;pointer-events:none!important;' +
+          'overflow:clip!important;forced-color-adjust:none!important;' +
+          `left:${pageLeft}px!important;top:${pageTop}px!important;width:${width}px!important;height:${height}px!important`;
+        shield.setAttribute('aria-hidden', 'true');
         for (const [x, y, right, bottom, color] of regions) {
-          paint.fillStyle = color;
-          paint.fillRect(x, y, right - x, bottom - y);
+          const box = document.createElementNS(html, 'div');
+          box.style.cssText = `position:absolute!important;left:${x}px!important;top:${y}px!important;` +
+            `width:${right - x}px!important;height:${bottom - y}px!important;background-color:${color}!important`;
+          shield.appendChild(box);
         }
-        content.root.appendChild(canvas);
+        content.root.appendChild(shield);
         // Gecko records an invalidation for callers awaiting this document's pending paint.
         void utils.isMozAfterPaintPending;
         const release = () => {
           if (this.releaseCompanionCover !== release) return;
           this.releaseCompanionCover = null;
           unobservePaint();
-          try { document.removeAnonymousContent(content); } catch { /* The canvas frame has been retired. */ }
+          try { document.removeAnonymousContent(content); } catch { /* The document already retired the shield. */ }
         };
         this.releaseCompanionCover = release;
         return Cu.exportFunction(operation => {
@@ -156,7 +159,7 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
       } catch {
         unobservePaint?.();
         if (content) {
-          try { document.removeAnonymousContent(content); } catch { /* The canvas frame has been retired. */ }
+          try { document.removeAnonymousContent(content); } catch { /* The document already retired the shield. */ }
         }
         return null;
       }

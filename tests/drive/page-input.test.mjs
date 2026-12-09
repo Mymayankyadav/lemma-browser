@@ -32,7 +32,7 @@ async function nativeEditorActor(extension) {
 }
 
 test('a Companion shield seals only after its document paint is acknowledged and rejects a subsequent transaction', async () => {
-  let notifyPaint, removed = false;
+  let notifyPaint, shield, removed = false;
   const view = { width: 100, height: 100, pageLeft: 0, pageTop: 0 };
   const utils = { lastTransactionId: 20, paintCount: 3, isMozAfterPaintPending: false };
   const window = { visualViewport: view, windowUtils: utils, windowRoot: {
@@ -41,16 +41,30 @@ test('a Companion shield seals only after its document paint is acknowledged and
   } };
   window.top = window;
   window.document = { defaultView: window,
-    insertAnonymousContent: () => ({ root: { appendChild() {} } }),
+    insertAnonymousContent: () => ({ root: { appendChild(element) { shield = element; } } }),
     removeAnonymousContent() { removed = true; },
-    createElementNS: () => ({ style: {}, setAttribute() {}, getContext: () => ({ fillRect() {} }) }),
+    createElementNS: (namespace, tag) => ({ namespace, tag, style: {}, setAttribute() {}, children: [],
+      appendChild(child) { this.children.push(child); } }),
   };
   const sandbox = {};
   const Actor = await nativeEditorActor({ getContext: () => ({ sandbox }) });
   const actor = new Actor();
   actor.contentWindow = window;
   assert.equal(actor.receiveMessage({ name: 'Bind', data: 'page-map@lemma.invalid' }), true);
-  const cover = sandbox.lemmaNativeCompanionCover(JSON.stringify({ ...view, regions: Array(4).fill([2, 2, 10, 10, '#234567']) }));
+  const regions = [[12, 18, 46, 32, '#000000'], [2, 2, 10, 10, '#234567'], [90, 2, 98, 10, '#456789'],
+    [2, 90, 10, 98, '#765432'], [90, 90, 98, 98, '#987654']];
+  const cover = sandbox.lemmaNativeCompanionCover(JSON.stringify({ ...view, regions }));
+  assert.equal(shield.tag, 'div');
+  assert.equal(shield.namespace, 'http://www.w3.org/1999/xhtml');
+  assert.equal(shield.children.length, regions.length);
+  for (const [index, box] of shield.children.entries()) {
+    const [left, top, right, bottom, color] = regions[index];
+    assert.equal(box.tag, 'div');
+    for (const [prop, value] of Object.entries({ left, top, width: right - left, height: bottom - top })) {
+      assert.ok(box.style.cssText.includes(`${prop}:${value}px!important`));
+    }
+    assert.ok(box.style.cssText.includes(`background-color:${color}!important`));
+  }
   assert.equal(cover('seal'), 'pending');
   utils.lastTransactionId++;
   utils.paintCount++;
