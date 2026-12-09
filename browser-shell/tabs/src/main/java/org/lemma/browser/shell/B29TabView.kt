@@ -164,7 +164,7 @@ class ManualTabView private constructor(
     private val tabs = menuTabs.tabs
     private var vacantPrivateId = tabs.snapshot.selected.takeIf { privateMode }
     private val preferences = TabPreferences(activity)
-    private val handler = Handler(Looper.getMainLooper())
+    private val uiHandler = Handler(Looper.getMainLooper())
     private val style = TabSwitcherStyle(activity, privateMode)
     private var privateLocked = privateMode && initiallyLocked
     private var switcherOpen = showSwitcherInitially
@@ -465,7 +465,7 @@ class ManualTabView private constructor(
         // Presentation can bind to that runtime, but cannot postpone or restart page creation.
         startIconReader({
             ManualTabIcons.install(activity, privateMode).accept({ extension ->
-                handler.post {
+                uiHandler.post {
                     if (!closed) {
                         iconExtension = extension
                         pages.values.forEach { it.bindFavicon() }
@@ -627,7 +627,7 @@ class ManualTabView private constructor(
 
     private fun rememberUndo(entry: ClosedTabs?, label: Int) {
         if (entry == null) return
-        handler.removeCallbacks(expireUndo)
+        uiHandler.removeCallbacks(expireUndo)
         val timeout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             activity.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
                 ?.getRecommendedTimeoutMillis(
@@ -637,11 +637,11 @@ class ManualTabView private constructor(
                 )?.toLong() ?: UNDO_MILLIS
         } else UNDO_MILLIS
         undoWindow.offer(PendingClose(entry, label), timeout)
-        handler.postDelayed(expireUndo, timeout)
+        uiHandler.postDelayed(expireUndo, timeout)
     }
 
     private fun clearUndo() {
-        handler.removeCallbacks(expireUndo)
+        uiHandler.removeCallbacks(expireUndo)
         undoWindow.clear()
         prunePages()
         updateUndo()
@@ -1506,14 +1506,16 @@ class ManualTabView private constructor(
         val url = stamp.page.location ?: return
         if (!stamp.isCurrent()) return
         session.saveAsPdf().accept({ input ->
-            if (input != null && stamp.isCurrent()) {
-                offerMenuDownload(stamp, WebResponse.Builder(url)
-                    .header("Content-Type", "application/pdf")
-                    .header("Content-Disposition", "attachment; filename=page.pdf")
-                    .body(input).build())
-            } else BrowserDownloads.discard(input)
+            activity.runOnUiThread {
+                if (input != null && stamp.isCurrent()) {
+                    offerMenuDownload(stamp, WebResponse.Builder(url)
+                        .header("Content-Type", "application/pdf")
+                        .header("Content-Disposition", "attachment; filename=page.pdf")
+                        .body(input).build())
+                } else BrowserDownloads.discard(input)
+            }
         }, {
-            if (stamp.isCurrent()) showNotice(R.string.browser_download_failed)
+            activity.runOnUiThread { if (stamp.isCurrent()) showNotice(R.string.browser_download_failed) }
         })
     }
 
@@ -1821,7 +1823,7 @@ class ManualTabView private constructor(
         ask?.hide()
         dismissMenuSurfaces()
         switcher.hide()
-        handler.removeCallbacksAndMessages(null)
+        uiHandler.removeCallbacksAndMessages(null)
         faviconCache.close()
         undoWindow.clear()
         leaveFullscreen()
@@ -2176,12 +2178,11 @@ class ManualTabView private constructor(
                     } else browser?.navigate(address)
                 }
             }
-            menuInstalling = true
-            ensureMenuExtension(engine).accept({ extension ->
-                if (session !== engine) return@accept
+            fun installed(extension: WebExtension?) {
+                if (session !== engine) return
                 menuInstalling = false
-                if (closed || released || !engine.isOpen) return@accept
-                if (extension == null) { ready(); return@accept }
+                if (closed || released || !engine.isOpen) return
+                if (extension == null) { ready(); return }
                 menuBridgeFinished = true
                 menuExtension = extension
                 engine.webExtensionController.setMessageDelegate(extension, object : WebExtension.MessageDelegate {
@@ -2222,12 +2223,12 @@ class ManualTabView private constructor(
                     }
                 }, MENU_NATIVE_APP)
                 ready()
-            }, {
-                if (session === engine) {
-                    menuInstalling = false
-                    ready()
-                }
-            })
+            }
+            menuInstalling = true
+            ensureMenuExtension(engine).accept(
+                { extension -> activity.runOnUiThread { installed(extension) } },
+                { activity.runOnUiThread { installed(null) } },
+            )
         }
 
         fun menuContext(target: MenuTarget) = MenuContext(
@@ -2811,7 +2812,7 @@ class ManualTabView private constructor(
             if (!loaded || released || privateLocked) return
             rememberTitle()
             loadFavicon()
-            if (switcherOpen) handler.postDelayed({ capturePreview(this) }, 180L)
+            if (switcherOpen) uiHandler.postDelayed({ capturePreview(this) }, 180L)
         }
 
         override fun onLoadRequest(request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
