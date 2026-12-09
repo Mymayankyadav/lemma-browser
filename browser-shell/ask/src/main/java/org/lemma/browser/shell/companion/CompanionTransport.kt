@@ -32,6 +32,16 @@ sealed interface CompanionEvent {
         val turnCode: String?,
         val stepJson: String,
     ) : CompanionEvent
+
+    /** One audited OS-L46 step from the relay, bound to the owner tab and confirmed attach generation. */
+    data class ViewStep(
+        override val group: String,
+        val tabId: String,
+        val sessionId: UUID,
+        val attachmentVersion: Long,
+        val stepJson: String,
+        val result: (String) -> Unit,
+    ) : CompanionEvent
 }
 
 /**

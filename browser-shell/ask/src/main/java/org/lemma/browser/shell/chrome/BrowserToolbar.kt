@@ -34,6 +34,7 @@ import android.widget.TextView
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.ask.companionEntry
 import org.lemma.browser.shell.companion.CompanionBrowser
+import org.lemma.browser.shell.marks.MarksRail
 import org.lemma.browser.shell.omnibox.AddressBarPosition
 import org.lemma.browser.shell.omnibox.ToolbarShortcut
 import java.net.URI
@@ -120,6 +121,8 @@ internal class BrowserToolbar(
         setBackgroundColor(colors.surface)
     }
     private var collapsed = false
+    private var pageChrome: FrameLayout? = null
+    private var clearChip: Button? = null
     private var shortcut = ToolbarShortcut.FORWARD
     private var layoutKey: Pair<AddressBarPosition, Boolean>? = null
     private var state: ToolbarState? = null
@@ -157,14 +160,15 @@ internal class BrowserToolbar(
         setOnLongClickListener { actions.history(true) }
     }
     private val forward = iconButton(R.id.browser_forward) {
-        when (shortcut) {
+        when (availableShortcut()) {
             ToolbarShortcut.FORWARD -> actions.forward()
             ToolbarShortcut.NEW_TAB -> actions.newTab()
             ToolbarShortcut.SHARE -> actions.share()
             ToolbarShortcut.BOOKMARK -> actions.bookmark()
+            ToolbarShortcut.DRAW_TO_ASK -> ask.performLongClick()
         }
     }.apply {
-        setOnLongClickListener { shortcut == ToolbarShortcut.FORWARD && actions.history(false) }
+        setOnLongClickListener { availableShortcut() == ToolbarShortcut.FORWARD && actions.history(false) }
     }
     private val bookmark = iconButton(R.id.browser_bookmark) { actions.bookmark() }
     private val ask = iconButton(R.id.browser_ask) { button ->
@@ -175,6 +179,11 @@ internal class BrowserToolbar(
     }
     private val tabs = iconButton(R.id.browser_tabs) { actions.tabs() }
     private val menu = iconButton(R.id.browser_menu) { actions.menu(it) }
+    private val marksRail = if (privateMode) null else MarksRail(context) { chip, host ->
+        clearChip = chip
+        pageChrome = host
+        placeClearChip()
+    }.apply { id = R.id.b35_marks_rail }
     private val pill = ToolbarGestureRow(context, sideways = actions.swipeTab, upwards = actions.openTray).apply {
         id = R.id.browser_omnibox_pill
         gravity = Gravity.CENTER_VERTICAL
@@ -184,6 +193,7 @@ internal class BrowserToolbar(
         }
         addView(site, LinearLayout.LayoutParams(dp(48), dp(48)))
         addView(address, LinearLayout.LayoutParams(0, dp(48), 1f))
+        marksRail?.let(::addView)
     }
     private val actionRow = ToolbarGestureRow(context, upwards = actions.openTray, phoneActions = true).apply {
         id = R.id.browser_action_row
@@ -267,13 +277,14 @@ internal class BrowserToolbar(
         updateSite(siteGlyph, siteLabel, addressValue != null)
         back.update(Glyph.BACK, R.string.browser_back)
         back.isLongClickable = state.backHistory
-        when (shortcut) {
+        when (availableShortcut()) {
             ToolbarShortcut.FORWARD -> forward.update(Glyph.FORWARD, R.string.browser_forward, state.forward)
             ToolbarShortcut.NEW_TAB -> forward.update(Glyph.ADD, R.string.new_tab, state.capacity)
             ToolbarShortcut.SHARE -> forward.update(Glyph.SHARE, R.string.share_page, state.canShare)
             ToolbarShortcut.BOOKMARK -> forward.update(Glyph.STAR, R.string.history_save_bookmark, state.canBookmark)
+            ToolbarShortcut.DRAW_TO_ASK -> forward.update(Glyph.PEN, R.string.b35_draw, state.address != null)
         }
-        forward.isLongClickable = shortcut == ToolbarShortcut.FORWARD && state.forward
+        forward.isLongClickable = availableShortcut() == ToolbarShortcut.FORWARD && state.forward
         bookmark.update(Glyph.STAR, R.string.history_save_bookmark, state.canBookmark)
         ask.update(
             if (privateMode) Glyph.ADD else Glyph.ASK,
@@ -301,6 +312,10 @@ internal class BrowserToolbar(
         progress.visibility = if (state.loading) View.VISIBLE else View.INVISIBLE
         progress.invalidate()
     }
+
+    private fun availableShortcut(): ToolbarShortcut =
+        if (shortcut == ToolbarShortcut.DRAW_TO_ASK && (privateMode || ask.companionEntry == null))
+            ToolbarShortcut.FORWARD else shortcut
 
     private fun updateAddress(value: String?, searchTerms: String?) {
         val display = searchTerms?.let { it to "" } ?: value?.let(::browserDisplayAddress)
@@ -331,8 +346,26 @@ internal class BrowserToolbar(
         )
     }
 
+    private fun placeClearChip() {
+        val chip = clearChip ?: return
+        val rail = marksRail ?: return
+        val overlay = pageChrome?.takeIf { collapsed }
+        if (chip.parent === (overlay ?: rail)) return
+        chip.detach()
+        if (overlay == null) {
+            rail.addView(chip, LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT))
+        } else {
+            // Share B29's protected 48 dp reveal strip without restoring rows or resizing Gecko.
+            // Keep Clear at the same elevation as the reveal and slow-load buttons for hit testing.
+            val slowLoad = overlay.findViewById<View>(R.id.browser_slow_load)
+            overlay.addView(chip, overlay.indexOfChild(slowLoad),
+                FrameLayout.LayoutParams(WRAP_CONTENT, chip.dp(48), Gravity.BOTTOM or Gravity.END))
+        }
+    }
+
     fun updateCollapse(hide: Boolean, animate: Boolean) {
         collapsed = hide
+        placeClearChip()
         val reduceMotion = !ValueAnimator.areAnimatorsEnabled()
         listOf(top, bottom).forEach { row ->
             row.animate().cancel()
@@ -451,7 +484,7 @@ private class ToolbarGestureRow(
     }
 }
 
-private enum class Glyph { BACK, FORWARD, CLOSE, RELOAD, MENU, ADD, ASK, STAR, SHARE, TABS, LOCK, PRIVATE, FILE, INFO, WARNING }
+private enum class Glyph { BACK, FORWARD, CLOSE, RELOAD, MENU, ADD, ASK, STAR, SHARE, TABS, LOCK, PRIVATE, FILE, INFO, WARNING, PEN }
 
 /** One native icon set keeps the touch targets and their labels independent of font scale. */
 private class ToolbarIcon(
@@ -506,6 +539,7 @@ private class ToolbarIcon(
                 canvas.lines(12f, 5f, 12f, 19f)
             }
             Glyph.ASK -> canvas.lines(12f, 3f, 14.5f, 9.5f, 21f, 12f, 14.5f, 14.5f, 12f, 21f, 9.5f, 14.5f, 3f, 12f, 9.5f, 9.5f, 12f, 3f)
+            Glyph.PEN -> canvas.lines(4f, 20f, 5f, 15f, 16f, 4f, 20f, 8f, 9f, 19f, 4f, 20f)
             Glyph.STAR -> canvas.lines(12f, 3f, 14.7f, 9f, 21f, 9.6f, 16.3f, 14f, 17.7f, 20.5f, 12f, 17.2f, 6.3f, 20.5f, 7.7f, 14f, 3f, 9.6f, 9.3f, 9f, 12f, 3f)
             Glyph.SHARE -> {
                 canvas.lines(8f, 11f, 16f, 6f)

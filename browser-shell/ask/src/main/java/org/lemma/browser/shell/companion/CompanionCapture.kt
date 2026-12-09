@@ -14,7 +14,7 @@ internal data class CaptureVideo(val time: Int, val duration: Int?, val captions
 }
 
 /** In-memory only. No IDs or persistence are assigned while composing. */
-internal data class CaptureDraft(
+internal data class CaptureDraft @JvmOverloads constructor(
     val page: CompanionTab,
     val kind: CaptureKind,
     val safeUrl: String = "",
@@ -25,7 +25,12 @@ internal data class CaptureDraft(
     val jpeg: CompanionJpeg? = null,
     val video: CaptureVideo? = null,
     val selectionCut: Boolean = false,
-)
+    val drawing: DrawingChoice? = null,
+    val elementNames: Map<String, String> = emptyMap(),
+) {
+    fun sharesViewTargetsWith(tab: CompanionTab) =
+        page == tab && elementIds.isNotEmpty() && (kind == CaptureKind.PAGE || drawing != null)
+}
 
 internal data class PickerEntry(val id: String, val name: String, val rect: CompanionRect)
 internal data class PickerMap(val width: Float, val height: Float, val entries: List<PickerEntry>)
@@ -72,5 +77,12 @@ internal class CompanionDrafts(private val sender: CompanionSender?) {
     }
 
     fun send(page: CompanionTab, question: String, attachment: CompanionAttachment?, label: PageLabel, stillAllowed: () -> Boolean) =
-        checkNotNull(sender).send(page, question, selected.values.flatten(), attachment, label) { open && stillAllowed() }
+        send(page, question, attachment, label, null, stillAllowed)
+
+    fun send(
+        page: CompanionTab, question: String, attachment: CompanionAttachment?, label: PageLabel,
+        onCapturesSent: ((List<SentCapture>) -> Unit)?, stillAllowed: () -> Boolean,
+    ) = checkNotNull(sender).send(page, question, selected.values.flatten(), attachment, label, onCapturesSent) {
+        open && stillAllowed()
+    }
 }

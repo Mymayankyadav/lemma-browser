@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.core
 
+import android.view.Window
 import org.lemma.browser.agent.watch.FilterEffect
 import org.lemma.browser.agent.watch.FilterField
 import org.lemma.browser.agent.watch.ResultsSite
@@ -12,6 +13,7 @@ import org.lemma.browser.agent.watch.WatchPolicy
 import org.lemma.browser.guard.NetworkAudit
 import org.lemma.browser.rules.Origin
 import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
 
@@ -29,10 +31,17 @@ object WatchRuntimeFixture {
     fun attach(
         view: WatchGeckoView, extension: WebExtension, isWatching: () -> Boolean,
         policy: WatchPolicy = WatchPolicy { _, _ -> true }, audit: WatchAudit,
-    ) = WatchSession(view, extension, isWatching, audit, policy) {
+    ) = WatchSession(view, extension, isWatching, audit, policy, ::fixtureOrigin)
+
+    fun attachLive(
+        view: GeckoView, ownerWindow: Window, extension: WebExtension, isListening: () -> Boolean,
+        policy: WatchPolicy, audit: WatchAudit,
+    ) = WatchSession(view, extension, isListening, audit, policy, ::fixtureOrigin, ownerWindow)
+
+    private fun fixtureOrigin(uri: URI): Origin? {
         val page = URI(PAGE)
-        Origin.parse("https://watch.fixture.invalid").takeIf { _ ->
-            it.scheme == page.scheme && it.rawAuthority == page.rawAuthority && it.rawPath == page.rawPath
+        return Origin.parse("https://watch.fixture.invalid").takeIf {
+            uri.scheme == page.scheme && uri.rawAuthority == page.rawAuthority && uri.rawPath == page.rawPath
         }
     }
 

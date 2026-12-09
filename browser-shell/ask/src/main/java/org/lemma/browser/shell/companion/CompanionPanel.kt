@@ -17,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.marks.DrawingChip
 import kotlin.math.abs
 
 internal enum class SheetHeight { PEEK, HALF, FULL }
@@ -33,6 +34,7 @@ internal fun CompanionChip.label(): Int = when (this) {
     CompanionChip.FILE -> R.string.companion_file
     CompanionChip.ANOTHER_TAB -> R.string.companion_tab
     CompanionChip.VISIBLE_TEXT -> R.string.companion_visible
+    CompanionChip.DRAWING -> R.string.b35_drawing
 }
 
 internal class CompanionPanel(
@@ -45,6 +47,8 @@ internal class CompanionPanel(
         fun stop()
         fun keep()
         fun addContext()
+        fun draw()
+        fun drawingSize(expanded: Boolean)
         fun dismissChip(chip: CompanionChip)
         fun draft(text: String)
         fun send()
@@ -125,6 +129,11 @@ internal class CompanionPanel(
         text = "+"
         contentDescription = context.getString(R.string.companion_attachment)
     }
+    private val pen = action(R.string.b35_draw, actions::draw).apply {
+        id = R.id.b35_composer_pen
+        text = "✎"
+        contentDescription = context.getString(R.string.b35_draw)
+    }
     private var changingDraft = false
     private val question = EditText(context).apply {
         id = R.id.companion_compose
@@ -175,6 +184,7 @@ internal class CompanionPanel(
         addView(openChat)
         addView(chipsScroll)
         composer.addView(add)
+        composer.addView(pen)
         composer.addView(question, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         composer.addView(send)
         addView(composer)
@@ -186,6 +196,7 @@ internal class CompanionPanel(
         searchable = allowed
         modeAvailable = available
         add.visibility = if (contextAllowed) VISIBLE else GONE
+        pen.visibility = if (contextAllowed) VISIBLE else GONE
         canOpenChat = reopen
         val sendLabel = if (listening) R.string.companion_send else R.string.companion_send_claude
         if (send.text != context.getString(sendLabel)) send.setText(sendLabel)
@@ -212,6 +223,8 @@ internal class CompanionPanel(
         busy = sending
         question.isEnabled = !sending
         add.isEnabled = !sending
+        pen.isEnabled = !sending
+        chips.findViewById<DrawingChip>(R.id.b35_drawing_chip)?.setEditable(!sending)
         send.isEnabled = !sending && validQuestion(text.trim())
         reflectVisibility()
     }
@@ -219,6 +232,13 @@ internal class CompanionPanel(
     fun chips(selected: Map<CompanionChip, List<CaptureDraft>>) {
         chips.removeAllViews()
         for ((chip, drafts) in selected) {
+            val drawing = drafts.singleOrNull()?.drawing
+            if (drawing != null) {
+                chips.addView(DrawingChip(context, drawing.attachment, drawing.expanded, actions::drawingSize) {
+                    actions.dismissChip(chip)
+                }.apply { setEditable(!busy) })
+                continue
+            }
             val label = context.getString(if (drafts.any(CaptureDraft::selectionCut)) R.string.companion_cut else chip.label())
             chips.addView(action(chip.label()) { if (!busy) actions.dismissChip(chip) }.apply {
                 text = "$label  ×"

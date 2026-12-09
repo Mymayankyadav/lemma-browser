@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en" data-fixture-sampled>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live results</title>
+<style>
+  body { margin: 0; }
+  main { padding: 18vh 18vw 0 28vw; }
+  article { min-height: 24vh; }
+  h2 { margin: 0; font: bold min(5vh, 22px) sans-serif; }
+  img, input { display: block; max-width: 95%; }
+</style>
+<main class="s-main-slot">
+  <article data-component-type="s-search-result">
+    <h2 aria-label="Desk lamp">Desk lamp</h2>
+    <img width="64" height="48" alt="Product photo" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='48'%3E%3Crect width='64' height='48' fill='teal'/%3E%3C/svg%3E">
+  </article>
+  <article data-component-type="s-search-result">
+    <h2 aria-label="Reading chair">Reading chair</h2>
+    <input type="password" aria-label="Account password" value="Fixture-only">
+  </article>
+  <article data-component-type="s-search-result"><h2>Book stand</h2></article>
+</main>
+<script>
+  for (const result of document.querySelectorAll("article")) {
+    new MutationObserver(() => {
+      if (getComputedStyle(result).display === "none") document.title = result.querySelector("h2").textContent + " hidden";
+    }).observe(result, { attributes: true });
+  }
+</script>
+</html>

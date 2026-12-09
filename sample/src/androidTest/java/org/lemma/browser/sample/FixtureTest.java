@@ -126,6 +126,27 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         }
     }
 
+    public void testB35ViewStepContract() {
+        B35MarksFixture.contract(getInstrumentation());
+    }
+
+    public void testB35OnlyCommittedElementIdsReachLive() throws Exception {
+        B35SharedCaptureFixture.verify();
+    }
+
+    public void testB35DrawnCaptureRedactsBeforeEncoding() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B35DrawingFixture.capture(activity, getInstrumentation()));
+    }
+
+    public void testB35MarksReanchorAndClear() {
+        B35MarksFixture.anchors(getActivity(), getInstrumentation());
+    }
+
+    public void testB35LiveWatchOverlay() {
+        Bf4WatchFixture.liveOverlay(getActivity(), getInstrumentation());
+    }
+
     public void testB1PassiveLifecycleFixture() {
         B1LifecycleFixture.run(getActivity(), getInstrumentation());
     }

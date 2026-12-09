@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.companion
 
+import org.lemma.browser.agent.watch.ViewSessionMode
+import org.lemma.browser.agent.watch.WatchInputState
 import org.lemma.browser.rules.Origin
 import java.net.URI
 import java.time.Instant
@@ -17,6 +19,7 @@ enum class CompanionDefault { NOTHING, SELECTION, VISIBLE_TEXT, PAGE_MAP }
 
 enum class CompanionChip {
     SELECTION, ELEMENT, IMAGE, VIDEO_MOMENT, AREA, WHOLE_PAGE, FILE, ANOTHER_TAB, VISIBLE_TEXT,
+    DRAWING,
 }
 
 internal fun defaultChip(setting: CompanionDefault, hasSelection: Boolean) = when (setting) {
@@ -83,11 +86,15 @@ internal class CompanionAccess(
 }
 
 /** Only an attachment update confirmed by the host can enter Listening. */
-data class CompanionAttachment(
+data class CompanionAttachment @JvmOverloads constructor(
     val sessionId: UUID,
     val version: Long,
     val expiresAt: Instant,
-)
+    val mode: ViewSessionMode = ViewSessionMode.NONE,
+) {
+    internal fun sameViewSession(other: CompanionAttachment?): Boolean =
+        other != null && sessionId == other.sessionId && version == other.version && mode == other.mode
+}
 
 sealed interface CompanionPresence {
     data object HandOff : CompanionPresence
@@ -97,6 +104,8 @@ sealed interface CompanionPresence {
 
 internal class CompanionPresenceState {
     private var attachment: CompanionAttachment? = null
+    var viewInput: WatchInputState? = null
+        private set
     private val retired = mutableMapOf<UUID, Long>()
     private var stoppedAt: Instant? = null
 
@@ -105,6 +114,10 @@ internal class CompanionPresenceState {
         val previous = attachment
         if (value != null && previous?.sessionId == value.sessionId && value.version < previous.version) return
         if (previous != null && (value == null || previous.sessionId != value.sessionId)) retire(previous)
+        if (value == null || !value.sameViewSession(previous)) {
+            viewInput?.pause()
+            viewInput = if (value?.mode == ViewSessionMode.WATCH || value?.mode == ViewSessionMode.LIVE) WatchInputState() else null
+        }
         attachment = value
         if (value != null) stoppedAt = null
         else if (previous != null) stoppedAt = minOf(now, previous.expiresAt)
@@ -115,6 +128,8 @@ internal class CompanionPresenceState {
         retire(stopped)
         stoppedAt = minOf(now, stopped.expiresAt)
         attachment = null
+        viewInput?.pause()
+        viewInput = null
         return stopped
     }
 

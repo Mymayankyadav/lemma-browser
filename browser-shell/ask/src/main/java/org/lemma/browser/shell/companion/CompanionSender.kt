@@ -13,6 +13,9 @@ internal sealed interface SendResult {
     data class HandOff(val turn: CompanionWire.Turn) : SendResult
 }
 
+/** Exact element IDs committed in an owner message after the per-capture wire budget is applied. */
+internal data class SentCapture(val draft: CaptureDraft, val id: String, val elementIds: List<String>)
+
 internal class CompanionSender(
     private val transport: CompanionTransport,
     private val main: Executor,
@@ -40,6 +43,16 @@ internal class CompanionSender(
         attachment: CompanionAttachment?,
         pageLabel: PageLabel,
         stillAllowed: () -> Boolean,
+    ): CompletionStage<SendResult> = send(page, question, drafts, attachment, pageLabel, null, stillAllowed)
+
+    fun send(
+        page: CompanionTab,
+        question: String,
+        drafts: List<CaptureDraft>,
+        attachment: CompanionAttachment?,
+        pageLabel: PageLabel,
+        onCapturesSent: ((List<SentCapture>) -> Unit)?,
+        stillAllowed: () -> Boolean,
     ): CompletionStage<SendResult> {
         require(validQuestion(question) && drafts.size <= COMPANION_MAX_ATTACHMENTS)
         require(stillAllowed())
@@ -56,17 +69,17 @@ internal class CompanionSender(
             retry = send
             // Build every payload before uploading any of them. A refused chip cannot cause a partial Send.
             val uploads = send.drafts.mapIndexed { index, draft ->
-                CompanionWire.capture(authority, send.captures[index], draft, send.sentAt)
+                CompanionWire.prepareCapture(authority, send.captures[index], draft, send.sentAt)
             }
             val finalRequest = if (attachment == null) {
                 CompanionWire.turn(authority, send.id, send.question, send.captures, label, send.sentAt)
             } else CompanionWire.ownerMessage(send.question, send.captures)
 
             var chain: CompletionStage<String?> = CompletableFuture.completedFuture(null)
-            for (request in uploads) {
+            for (capture in uploads) {
                 chain = chain.thenComposeAsync({ reply ->
                     check(reply == null && stillAllowed())
-                    transport.signedUpload(request)
+                    transport.signedUpload(capture.request)
                 }, main)
             }
             chain.thenComposeAsync({ reply ->
@@ -84,6 +97,9 @@ internal class CompanionSender(
                 }
             }, main).thenApplyAsync({ result ->
                 if (retry === send) retry = null
+                onCapturesSent?.invoke(send.drafts.mapIndexed { index, draft ->
+                    SentCapture(draft, send.captures[index].toString(), uploads[index].elementIds)
+                })
                 result
             }, main)
         }, main)

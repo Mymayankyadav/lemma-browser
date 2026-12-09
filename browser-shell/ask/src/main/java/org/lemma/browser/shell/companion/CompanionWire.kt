@@ -33,7 +33,12 @@ internal object CompanionWire {
     fun captureUrl(kind: CaptureKind, value: String) = if (kind == CaptureKind.FILE && value.isEmpty()) "" else safePage(value)
     fun validCode(value: String) = code.matches(value)
 
-    fun capture(authority: CompanionSendAuthority, id: UUID, draft: CaptureDraft, now: Instant): String {
+    data class PreparedCapture(val request: String, val elementIds: List<String>)
+
+    fun capture(authority: CompanionSendAuthority, id: UUID, draft: CaptureDraft, now: Instant): String =
+        prepareCapture(authority, id, draft, now).request
+
+    fun prepareCapture(authority: CompanionSendAuthority, id: UUID, draft: CaptureDraft, now: Instant): PreparedCapture {
         val url = captureUrl(draft.kind, draft.safeUrl)
             ?: throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
         val wire = JSONObject().put("capture_id", id.toString()).put("session_id", authority.sessionId.toString())
@@ -65,7 +70,22 @@ internal object CompanionWire {
             wire.put("image", JSONObject(image.toString()).put("blob", "${authority.ownerId}/$id"))
             envelope.put("image_base64", Base64.getEncoder().encodeToString(jpeg.bytes))
         }
+        val drawing = draft.drawing?.attachment
+        val strokeLabels = JSONArray()
+        if (drawing != null) {
+            val strokes = JSONObject().put("count", drawing.markCount).put("labels", strokeLabels)
+            wire.put("strokes", strokes)
+            meta.put("strokes", strokes)
+        }
         var available = 8_192 - jsonbBytes(meta)
+        if (drawing != null) {
+            for (label in drawing.labels) {
+                val size = JSONObject.quote(label).toByteArray(Charsets.UTF_8).size + 2
+                if (size > available) break
+                strokeLabels.put(label)
+                available -= size
+            }
+        }
         val video = meta.optJSONObject("video")
         if (video != null && draft.video != null) {
             val captions = video.getJSONArray("captions")
@@ -89,7 +109,7 @@ internal object CompanionWire {
             if (refs.length() != 0) wire.put("element_ids", refs)
         }
         require(captureIsValid(wire))
-        return envelope.toString()
+        return PreparedCapture(envelope.toString(), wire.optJSONArray("element_ids")?.strings().orEmpty())
     }
 
     fun turn(authority: CompanionSendAuthority, id: UUID, question: String, captures: List<UUID>,
