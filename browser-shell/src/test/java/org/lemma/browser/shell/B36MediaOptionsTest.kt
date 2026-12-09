@@ -17,6 +17,7 @@ import java.io.File
 import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
 import java.io.ByteArrayOutputStream
+import java.util.zip.GZIPOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import java.net.URI
@@ -104,7 +105,7 @@ class B36MediaOptionsTest {
         assertEquals("Lecture", mediaLookupTitle("Lecture https://archive.invalid/course.mp4#t=15"))
     }
 
-    @Test fun ordinaryDownloadsRejectDelayedDashMarkupAndKeepTypedZipAndOfficeFiles() {
+    @Test fun ordinaryDownloadsRejectDelayedDashMarkupAndKeepArchivesAndOfficeFiles() {
         val cache = kotlin.io.path.createTempDirectory("lemma-b36").toFile()
         try {
             val delayedManifest = "<?xml version=\"1.0\"?><!--${" ".repeat(1_024)}--><dash:MPD xmlns:dash=\"urn:mpeg:dash:schema:mpd:2011\"/>"
@@ -130,10 +131,24 @@ class B36MediaOptionsTest {
                     archive.closeEntry()
                 }
             }.toByteArray()
-            for (mime in listOf("application/zip", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")) {
+            for (mime in listOf("application/zip", "application/octet-stream",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document")) {
                 val ordinary = screenMediaDownload(ByteArrayInputStream(zipped), uri, mime, false, cache)
                 assertTrue(checkNotNull(ordinary).use { it.readBytes().contentEquals(zipped) })
             }
+            val gzip = ByteArrayOutputStream().apply {
+                GZIPOutputStream(this).use { it.write("Lecture notes".toByteArray()) }
+            }.toByteArray()
+            for (mime in listOf("application/gzip", "application/octet-stream")) {
+                val ordinary = screenMediaDownload(ByteArrayInputStream(gzip), URI("$address/notes.gz"), mime, false, cache)
+                assertTrue(checkNotNull(ordinary).use { it.readBytes().contentEquals(gzip) })
+            }
+            assertEquals(null, screenMediaDownload(
+                ByteArrayInputStream(gzip), URI("$address/playlist.m3u8"), "application/gzip", false, cache,
+            ))
+            assertEquals(null, screenMediaDownload(
+                ByteArrayInputStream(delayedManifest.toByteArray()), URI("$address/notes.gz"), "application/gzip", false, cache,
+            ))
         } finally {
             cache.deleteRecursively()
         }

@@ -2,6 +2,7 @@
 <resources>
     <string name="browser_media_choose">Choose video or audio</string>
     <string name="browser_media_save_options">Save options</string>
+    <string name="browser_media_save_options_menu">Save options…</string>
     <string name="browser_media_site_download">Download (offered by the site)</string>
     <string name="browser_media_save_video_file">Save video file</string>
     <string name="browser_media_save_audio_file">Save audio file</string>

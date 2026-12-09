@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="license" href="https://creativecommons.org/licenses/by/4.0/">
-<title>B36 direct Ask</title>
+<title>B36 direct Ask loading</title>
 <video id="fixture-media" title="Synthetic lecture" width="240" controls preload="auto" src="direct.mp4">
   <track src="captions.vtt" kind="captions" srclang="en" label="English">
 </video>
@@ -11,6 +11,7 @@
 <button type="button" id="fixture-seek">Seek to two seconds</button>
 <script>
   const player = document.getElementById("fixture-media");
+  player.addEventListener("loadedmetadata", () => { document.title = "B36 direct Ask"; }, { once: true });
   document.getElementById("fixture-seek").addEventListener("click", () => { player.currentTime = 2; });
   player.addEventListener("seeked", () => {
     if (Math.abs(player.currentTime - 2) < 0.1) document.title = "B36 direct Ask at two seconds";

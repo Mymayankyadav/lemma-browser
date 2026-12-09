@@ -218,9 +218,12 @@ fun screenMediaDownload(
                 text.startsWith("RIFF") && text.drop(8).startsWith("WEBP") -> type in setOf("image/webp", "application/octet-stream")
                 text.length >= 12 && text.substring(4, 8) == "ftyp" -> type in setOf("image/avif", "image/heic") &&
                     text.substring(8, 12) in setOf("avif", "avis", "heic", "heix")
-                text.startsWith("PK\u0003\u0004") || text.startsWith("PK\u0005\u0006") -> type == "application/zip" ||
-                    type?.startsWith("application/vnd.openxmlformats-officedocument.") == true ||
-                    type?.startsWith("application/vnd.oasis.opendocument.") == true
+                text.startsWith("PK\u0003\u0004") || text.startsWith("PK\u0005\u0006") ->
+                    type in setOf("application/zip", "application/x-zip-compressed", "application/octet-stream") ||
+                        type?.startsWith("application/vnd.openxmlformats-officedocument.") == true ||
+                        type?.startsWith("application/vnd.oasis.opendocument.") == true
+                text.startsWith("\u001f\u008b\u0008") -> type in setOf("application/gzip", "application/x-gzip") ||
+                    type == "application/octet-stream" && address.path.endsWith(".gz", ignoreCase = true)
                 else -> false
             }
             // Opaque binary requires positive non-media identification. Container headers can follow a free/skip box.

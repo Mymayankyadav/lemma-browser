@@ -258,6 +258,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         }
     }
 
+    public void testB36MediaSaveOptions() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B36MediaFixture.run(activity, getInstrumentation()));
+    }
+
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
         URL ready = new URL("http://127.0.0.1:8765/ready");
         HttpURLConnection connection = (HttpURLConnection) ready.openConnection();

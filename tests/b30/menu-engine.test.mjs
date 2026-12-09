@@ -245,6 +245,21 @@ test('B36 uses a shadow player identity to refuse reopening a replaced playlist 
   assert.equal(e.node.currentTime, 0);
 });
 
+test('B36 cancels a saved-moment seek still waiting for metadata when the owner leaves', async () => {
+  const e = engine();
+  const [list] = await e.media('b36-list');
+  const [capture] = await e.media('b36-moment', { id: list.media[0].id });
+  e.node.currentTime = 0;
+  e.node.readyState = 0;
+  const pending = e.media('b36-resume', { ...capture.moment, seconds: capture.moment.position });
+  await e.media('b36-release');
+  e.node.readyState = 2;
+  e.listeners.get('loadedmetadata')();
+  const [result] = await pending;
+  assert.equal(result.ok, false);
+  assert.equal(e.node.currentTime, 0);
+});
+
 test('B36 can begin a screened direct transfer above the ordinary menu resource limit', async () => {
   const e = engine();
   const [result] = await e.media('b36-list');

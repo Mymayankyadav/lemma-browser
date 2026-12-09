@@ -279,19 +279,19 @@ internal class MediaSaveController(private val activity: Activity, private val h
         }
     }
 
-    fun showInbox(open: (MediaMoment) -> Unit) {
+    fun showInbox(current: () -> Boolean, open: (MediaMoment) -> Unit) {
         if (closed) return
         disk.execute {
             val entries = inbox.list()
             activity.runOnUiThread {
-                if (closed) return@runOnUiThread
+                if (closed || !current()) return@runOnUiThread
                 val builder = AlertDialog.Builder(activity).setTitle(R.string.browser_media_capture_inbox)
                     .setPositiveButton(android.R.string.ok, null)
                 if (entries.isEmpty()) builder.setMessage(R.string.browser_media_capture_empty)
                 else builder.setView(ScrollView(activity).apply {
                     addView(LinearLayout(activity).apply {
                         orientation = LinearLayout.VERTICAL
-                        entries.forEach { moment -> addView(inboxRow(moment, open)) }
+                        entries.forEach { moment -> addView(inboxRow(moment) { if (current()) open(it) }) }
                     })
                 })
                 showDialog(builder.create())

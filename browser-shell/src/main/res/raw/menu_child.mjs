@@ -412,7 +412,8 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       return;
     }
     if (operation === 'b36-resume') {
-      const result = await this.resumeMoment(document, command);
+      const revision = this.mediaRevision;
+      const result = await this.resumeMoment(document, command, () => this.mediaRevision === revision);
       reply({ ok: result });
       return;
     }
@@ -486,7 +487,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       kind: node.localName, frame: entry.frame, thumbnail: thumbnail.length <= 80_000 ? thumbnail : '' } : null;
   }
 
-  async resumeMoment(document, { kind, ordinal, domId, seconds, frame, sourceId }) {
+  async resumeMoment(document, { kind, ordinal, domId, seconds, frame, sourceId }, current) {
     if (!['video', 'audio'].includes(kind) || !Number.isInteger(ordinal) || ordinal < 0 ||
         typeof domId !== 'string' || domId.length > 256 || !Number.isFinite(seconds) || seconds < 0 ||
         frame !== document.URL || typeof sourceId !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(sourceId)) return false;
@@ -501,7 +502,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
         timer = setTimeout(settle, 8_000);
       });
     }
-    if (this.contentWindow.document !== document || document.URL !== frame || !node.isConnected ||
+    if (!current() || this.contentWindow.document !== document || document.URL !== frame || !node.isConnected ||
         node.readyState < 1 || momentSource(node) !== sourceId) return false;
     if (node.seekable.length) {
       const first = node.seekable.start(0);
@@ -551,6 +552,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
   }
 
   releaseMedia() {
+    this.mediaRevision = (this.mediaRevision ?? 0) + 1;
     this.mediaEntries = null;
     if (this.resource?.media) this.cancelResource();
   }

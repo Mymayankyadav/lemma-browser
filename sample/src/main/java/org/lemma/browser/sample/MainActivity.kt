@@ -13,11 +13,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.PrivateTabsActivity
+import org.lemma.browser.shell.media.MediaSaveAttachment
+import org.lemma.browser.shell.media.MediaSaveHooks
 
 internal const val CATALOGUE = "http://127.0.0.1:8765/"
 
 class MainActivity : ComponentActivity() {
     private lateinit var tray: ManualTabView
+    private lateinit var mediaSave: MediaSaveAttachment
+    internal val mediaSaveHooks = MediaSaveHooks()
     private var aiFixture: AiFixturePanel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -32,6 +36,7 @@ class MainActivity : ComponentActivity() {
         }) else emptyList()
         aiFixture = if (fixtureAvailable) AiFixturePanel(this, ::selectedPersonalTab) else null
         tray = ManualTabView.personal(this, CATALOGUE, privateEntry, b6Fixture + listOfNotNull(aiFixture))
+        mediaSave = MediaSaveAttachment(this, tray, mediaSaveHooks)
         setContentView(tray)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -56,12 +61,23 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onStart() {
+        super.onStart()
+        mediaSave.setForeground(true)
+    }
+
+    override fun onStop() {
+        mediaSave.setForeground(false)
+        super.onStop()
+    }
+
     override fun onPictureInPictureModeChanged(inPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(inPictureInPictureMode, newConfig)
         if (::tray.isInitialized) tray.onPictureInPictureModeChanged(inPictureInPictureMode)
     }
 
     override fun onDestroy() {
+        if (::mediaSave.isInitialized) mediaSave.close()
         if (::tray.isInitialized) tray.close()
         super.onDestroy()
     }

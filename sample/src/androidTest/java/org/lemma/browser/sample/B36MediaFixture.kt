@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.sample
+
+import android.annotation.TargetApi
+import android.app.Instrumentation
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.view.View
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
+import org.json.JSONObject
+import org.lemma.browser.shell.media.MediaTranscript
+import org.lemma.browser.shell.R as ShellR
+import org.mozilla.geckoview.GeckoView
+import java.io.File
+import java.net.URI
+import java.security.MessageDigest
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+/** S-7 against the same owner menus and Gecko transport as the sample app. */
+@TargetApi(Build.VERSION_CODES.Q)
+object B36MediaFixture {
+    @JvmStatic
+    fun run(activity: MainActivity, instrumentation: Instrumentation) {
+        val browser = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        val captions = LinkedBlockingQueue<MediaTranscript>()
+        instrumentation.runOnMainSync { activity.mediaSaveHooks.notes = { captions.offer(it) } }
+        Bf4PasskeyTlsFixture().use { tls ->
+            val pages = linkedMapOf(
+                "direct-off" to "B36 direct Off",
+                "hls" to "B36 HLS",
+                "dash" to "B36 DASH",
+                "mse" to "B36 MSE",
+                "eme" to "B36 EME encrypted",
+                "direct-ask" to "B36 direct Ask",
+            )
+            val urls = pages.keys.associateWith { tls.registerMediaResource("b36/$it.html") }
+            for (name in listOf("direct.mp4", "protected.mp4", "playlist.m3u8", "manifest.mpd", "captions.vtt")) {
+                tls.registerMediaResource("b36/$name")
+            }
+            val first = urls.getValue("direct-off")
+            val ready = CompletableFuture<Unit>()
+            instrumentation.runOnMainSync {
+                val gecko = descendants(browser).filterIsInstance<GeckoView>().single { it.isShown }
+                tls.attachCertificate(checkNotNull(gecko.session), first, pages.getValue("direct-off"), ready)
+                navigate(activity, first)
+            }
+            ready.get(25, TimeUnit.SECONDS)
+            for ((id, title) in pages) {
+                val url = urls.getValue(id)
+                if (url != first) instrumentation.runOnMainSync { navigate(activity, url) }
+                await("fixture $id to load") { titleIs(activity, instrumentation, title) }
+                openOptions(instrumentation)
+                val why = activity.getString(ShellR.string.browser_media_why)
+                val direct = activity.getString(ShellR.string.browser_media_save_video_file)
+                val offered = activity.getString(ShellR.string.browser_media_site_download)
+                if (id == "direct-ask") {
+                    check(has(instrumentation, offered)) { "The licensed fixture's download link was missing" }
+                    verifyAskAndDownload(activity, instrumentation, direct, tls.origin.toASCIIString())
+                    openOptions(instrumentation)
+                    click(instrumentation, "Save captions as text")
+                    val transcript = checkNotNull(captions.poll(12, TimeUnit.SECONDS))
+                    check(transcript.pageUrl == url.toASCIIString())
+                    check(transcript.text.contains("[00:00] Synthetic lecture caption") &&
+                        transcript.text.contains("[00:02] Second fixture cue"))
+                    verifyCapture(activity, instrumentation, first)
+                } else {
+                    check(!has(instrumentation, direct) && !has(instrumentation, offered)) { "Save row leaked on $id" }
+                    if (id == "direct-off") {
+                        check(!has(instrumentation, why))
+                        click(instrumentation, activity.getString(android.R.string.cancel))
+                    } else {
+                        click(instrumentation, why)
+                        await("the protected explanation on $id") {
+                            has(instrumentation, activity.getString(ShellR.string.browser_media_stream_explanation))
+                        }
+                        click(instrumentation, activity.getString(android.R.string.ok))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun verifyAskAndDownload(activity: MainActivity, instrumentation: Instrumentation, direct: String, origin: String) {
+        val ask = activity.getString(ShellR.string.browser_media_confirm_save)
+        val save = activity.getString(ShellR.string.browser_save)
+        click(instrumentation, direct)
+        await("the first Ask confirmation") { has(instrumentation, ask) }
+        click(instrumentation, activity.getString(android.R.string.cancel))
+        openOptions(instrumentation)
+        click(instrumentation, direct)
+        await("a second independent Ask confirmation") { has(instrumentation, ask) }
+        click(instrumentation, save)
+        await("the Android download warning") { has(instrumentation, activity.getString(ShellR.string.browser_download)) }
+        val licence = activity.getString(ShellR.string.browser_media_licence_cc)
+        val warning = activity.getString(ShellR.string.browser_download_description, "Synthetic lecture.mp4")
+        check(has(instrumentation, "$warning\nSynthetic lecture\n$origin\n$licence"))
+        val directory = File(activity.noBackupFilesDir, "media-downloads")
+        val existing = directory.listFiles().orEmpty().toSet()
+        click(instrumentation, save)
+        var entry: File? = null
+        var saved: Uri? = null
+        try {
+            await("the published file and its provenance") {
+                val file = directory.listFiles { it.extension == "json" }.orEmpty().singleOrNull { it !in existing }
+                    ?: return@await false
+                entry = file
+                val metadata = JSONObject(file.readText())
+                check(metadata.getString("title") == "Synthetic lecture")
+                check(metadata.getString("source_origin") == origin && metadata.getString("page_origin") == origin)
+                check(metadata.getString("licence_hint") == licence)
+                val uri = Uri.parse(metadata.getString("saved"))
+                saved = uri
+                activity.contentResolver.query(uri, arrayOf(MediaStore.Downloads.IS_PENDING), null, null, null)?.use {
+                    it.moveToFirst() && it.getInt(0) == 0
+                } == true
+            }
+            val payload = checkNotNull(activity.contentResolver.openInputStream(checkNotNull(saved))).use { it.readBytes() }
+            val digest = MessageDigest.getInstance("SHA-256").digest(payload).joinToString("") { "%02x".format(it) }
+            check(digest == "3ff0b4c303378650e45f514dba2e9db9545731cbd9f06698577134970e320eac")
+        } finally {
+            saved?.let { activity.contentResolver.delete(it, null, null) }
+            entry?.delete()
+        }
+    }
+
+    private fun verifyCapture(activity: MainActivity, instrumentation: Instrumentation, first: URI) {
+        val directory = File(activity.noBackupFilesDir, "media-capture-inbox")
+        val previous = directory.listFiles().orEmpty().toSet()
+        try {
+            click(instrumentation, "Seek to two seconds")
+            await("the player to seek to two seconds") {
+                titleIs(activity, instrumentation, "B36 direct Ask at two seconds")
+            }
+            openOptions(instrumentation)
+            click(instrumentation, "Save this moment")
+            await("the captured moment on disk") {
+                directory.listFiles { file -> file.extension == "json" && file !in previous }.orEmpty().isNotEmpty()
+            }
+            instrumentation.runOnMainSync { navigate(activity, first) }
+            await("navigation away from the saved moment") { titleIs(activity, instrumentation, "B36 direct Off") }
+            openMenuItem(instrumentation, "Capture inbox")
+            click(instrumentation, "Synthetic lecture · 00:02")
+            await("the reopened player to resume at two seconds") {
+                titleIs(activity, instrumentation, "B36 direct Ask at two seconds")
+            }
+        } finally {
+            directory.listFiles { file -> file.extension == "json" && file !in previous }.orEmpty().forEach(File::delete)
+        }
+    }
+
+    private fun navigate(activity: MainActivity, uri: URI) {
+        val address = activity.findViewById<EditText>(ShellR.id.browser_address)
+        address.setText(uri.toASCIIString())
+        address.onEditorAction(EditorInfo.IME_ACTION_GO)
+    }
+
+    private fun descendants(view: View): Sequence<View> = sequence {
+        yield(view)
+        if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(descendants(view.getChildAt(index)))
+    }
+
+    private fun titleIs(activity: MainActivity, instrumentation: Instrumentation, title: String): Boolean {
+        var matches = false
+        instrumentation.runOnMainSync { matches = activity.title.toString() == title }
+        return matches
+    }
+
+    private fun openOptions(instrumentation: Instrumentation) {
+        openMenuItem(instrumentation, "Save options…")
+        await("the media Save options sheet") { has(instrumentation, "Save this moment") }
+    }
+
+    private fun openMenuItem(instrumentation: Instrumentation, label: String) {
+        click(instrumentation, "Menu")
+        B30MenuFixture.clickPageMenuItem(instrumentation, label)
+    }
+
+    private fun has(instrumentation: Instrumentation, label: String): Boolean = any(instrumentation, label) { true }
+
+    private fun click(instrumentation: Instrumentation, label: String) = await("click $label") {
+        any(instrumentation, label) { node ->
+            var item: AccessibilityNodeInfo? = node
+            while (item != null) {
+                if (item.isClickable) return@any item.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                item = item.parent
+            }
+            false
+        }
+    }
+
+    private fun any(instrumentation: Instrumentation, label: String, predicate: (AccessibilityNodeInfo) -> Boolean): Boolean =
+        instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(label).orEmpty().any {
+            it.isVisibleToUser && (it.text?.toString() == label || it.contentDescription?.toString() == label) && predicate(it)
+        }
+
+    private fun await(description: String, detect: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + 12_000
+        do {
+            if (detect()) return
+            SystemClock.sleep(40)
+        } while (SystemClock.uptimeMillis() < end)
+        error("Timed out waiting for $description")
+    }
+}

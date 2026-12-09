@@ -37,7 +37,12 @@ internal class MediaDownloadTransfer(
     private var bytes = 0L
     private var request = -1L
 
-    fun awaitFirstReply() = refreshDeadline()
+    fun awaitFirstReply(id: Long) {
+        request = id
+        if (!settled.get()) refreshDeadline()
+    }
+
+    fun cancel() = finish(false)
 
     private fun refreshDeadline() {
         handler.removeCallbacks(stalled)
@@ -119,10 +124,7 @@ internal class MediaDownloadTransfer(
                     .body(input).build()
             }.getOrNull()
             if (response == null) file?.delete()
-            activity.runOnUiThread {
-                if (current()) complete(response)
-                else disk.execute { runCatching { response?.body?.close() } }
-            }
+            activity.runOnUiThread { complete(response) }
         }
     }
 
