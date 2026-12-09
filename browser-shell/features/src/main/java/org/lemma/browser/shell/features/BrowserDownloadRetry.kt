@@ -8,6 +8,9 @@ import android.net.Uri
 import org.json.JSONObject
 import org.lemma.browser.core.BrowserPage
 import org.lemma.browser.core.ProfileManager
+import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.BrowserNavigationRules
+import org.lemma.browser.shell.chrome.navigationDenial
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
@@ -20,6 +23,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.util.UUID
+
+internal class DownloadPolicyDenied : IOException("Download blocked by site rules")
 
 /** Replays in the existing personal Gecko container, including its cookies and live blob URLs. */
 internal object BrowserDownloadRetry {
@@ -58,6 +63,7 @@ internal object BrowserDownloadRetry {
     }
 
     fun open(context: Context, prior: DownloadRecord, sourceSession: (String) -> GeckoSession?,
+        navigationRules: BrowserNavigationRules?,
         headers: Map<String, String> = emptyMap(),
         cancelled: () -> Boolean,
     ): DownloadResponse {
@@ -69,6 +75,14 @@ internal object BrowserDownloadRetry {
         val abandoned = AtomicBoolean()
         val delivered = AtomicBoolean()
         val response = LinkedBlockingQueue<Result<DownloadResponse>>(1)
+        fun requireAllowed(value: String) {
+            val target = geckoWebAddress(value)?.toASCIIString()?.let(::downloadPageAddress)
+                ?: throw IOException("Invalid download source")
+            if (navigationRules == null ||
+                navigationDenial(navigationRules, target, context.getString(R.string.browser_rule_unavailable)) != null) {
+                throw DownloadPolicyDenied()
+            }
+        }
         fun closeRequest() { ui.post { cleanup.getAndSet(null)?.invoke() } }
         fun complete(result: Result<DownloadResponse>) {
             if (abandoned.get() || !delivered.compareAndSet(false, true)) {
@@ -121,6 +135,7 @@ internal object BrowserDownloadRetry {
                     return@post
                 }
 
+                requireAllowed(address)
                 var inheriting = false
                 var issued = false
                 var committed = "about:blank"
@@ -144,14 +159,21 @@ internal object BrowserDownloadRetry {
                     override fun onLocation(location: String) { committed = location }
 
                     override fun onLoadRequest(request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny> {
+                        if (request.uri == "about:blank" || request.uri == blank || (issued && request.uri == script)) {
+                            return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+                        }
+                        try {
+                            requireAllowed(request.uri)
+                        } catch (error: IOException) {
+                            complete(Result.failure(error))
+                            return GeckoResult.fromValue(AllowOrDeny.DENY)
+                        }
                         // A validator belongs to the requested resource and must not follow a redirect.
                         if (ranged && request.isRedirect) {
                             complete(Result.failure(IOException("The range request was redirected")))
                             return GeckoResult.fromValue(AllowOrDeny.DENY)
                         }
-                        return GeckoResult.fromValue(if (request.uri == "about:blank" || request.uri == blank ||
-                            (issued && request.uri == script) || retryDownloadAddress(request.uri) != null)
-                            AllowOrDeny.ALLOW else AllowOrDeny.DENY)
+                        return GeckoResult.fromValue(AllowOrDeny.ALLOW)
                     }
 
                     override fun onExternalResponse(external: WebResponse): Boolean {
@@ -185,6 +207,12 @@ internal object BrowserDownloadRetry {
                         }
                         if (!success || delivered.get() || issued) return
                         if (inheriting && committed == blank) {
+                            try {
+                                requireAllowed(target)
+                            } catch (error: IOException) {
+                                complete(Result.failure(error))
+                                return
+                            }
                             // Only our clean inherited document runs code; the fetched resource never does.
                             val body = "void (function(){const target=${JSONObject.quote(target)};" +
                                 "if(document.URL!==${JSONObject.quote(blank)}||self.origin!==new URL(target).origin)return;" +
@@ -195,7 +223,7 @@ internal object BrowserDownloadRetry {
                             checkNotNull(retrySession).settings.allowJavascript = true
                             checkNotNull(retrySession).loadUri(checkNotNull(script))
                         } else if (!inheriting && targetStarted) {
-                            val resolved = retryDownloadAddress(committed)
+                            val resolved = downloadAddress(committed)
                             if (resolved == null) complete(Result.failure(IOException("Invalid download source")))
                             else { target = resolved; inherit(checkNotNull(retrySession)) }
                         }

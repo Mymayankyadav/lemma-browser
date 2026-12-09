@@ -249,7 +249,7 @@ class ManualTabView private constructor(
         unavailableReason = { preferences.lockPrivateTabsUnavailableReason },
     )
     private var newTabHooks = if (privateMode) NewTabHooks(privateTabLock = privateLock) else NewTabHooks()
-    private var navigationRules: BrowserNavigationRules? = null
+    private val navigationRules = HostNavigationPolicy(resources.getString(R.string.browser_rule_unavailable))
     private val homePage = lazy {
         NewTabPage(activity, privateMode, history, ::openOmnibox, ::openHomeLink).apply {
             setHooks(newTabHooks)
@@ -342,6 +342,7 @@ class ManualTabView private constructor(
             reader = { downloadReader },
             regeneratePdf = ::generateCurrentPdf,
             downloadContext = ::downloadContext,
+            navigationRules = navigationRules,
         ).also { library = it }
         current.show(page)
     }
@@ -363,7 +364,7 @@ class ManualTabView private constructor(
 
     /** Adds host denials to the existing navigation policy; it cannot grant or relax a rule. */
     fun setNavigationRules(rules: BrowserNavigationRules?) {
-        if (!closed) navigationRules = rules
+        if (!closed) navigationRules.rules = rules
     }
 
     /** Presents an already-denied native navigation together with its technical rule reason. */
@@ -1373,7 +1374,7 @@ class ManualTabView private constructor(
     override fun close() {
         if (closed) return
         closed = true
-        navigationRules = null
+        navigationRules.close()
         preferenceObserver?.close()
         preferenceObserver = null
         backRegistration?.close()
@@ -1409,6 +1410,7 @@ class ManualTabView private constructor(
         val features = ManualPageFeatures(
             activity, privateMode,
             sourceSession = downloadOwner.let { owner -> { address -> owner.get()?.downloadContext(address) } },
+            navigationRules = navigationRules,
         ) {
             !closed && !privateLocked && !switcherOpen && attached === this && !navigation.atNativeHome && failure == null
         }
@@ -1806,9 +1808,7 @@ class ManualTabView private constructor(
         override fun onLoadRequest(request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
             if (privateLocked) return GeckoResult.fromValue(AllowOrDeny.DENY)
             val target = geckoWebAddress(request.uri)?.toASCIIString()
-            val denial = target?.let {
-                navigationDenial(navigationRules, it, resources.getString(R.string.browser_rule_unavailable))
-            }
+            val denial = target?.let(navigationRules::denialReason)
             if (denial != null) {
                 showFailure(BrowserFailure(BrowserError.RULE, target, reason = denial), retainsPage = true)
                 return GeckoResult.fromValue(AllowOrDeny.DENY)
@@ -2023,5 +2023,19 @@ class ManualTabView private constructor(
             activity, startPage, true, null, null, emptyList(), canRenderThumbnails, leavePrivate, initiallyLocked,
             showSwitcherInitially, onSystemOwnerInvalidated, onSystemOwnerReady,
         )
+    }
+}
+
+/** UI-thread policy shared by this host's pages and their background download replays. */
+private class HostNavigationPolicy(private val unavailableReason: String) : BrowserNavigationRules {
+    var rules: BrowserNavigationRules? = null
+    private var closedWithRules = false
+
+    override fun denialReason(address: String): String? = if (closedWithRules) unavailableReason
+        else navigationDenial(rules, address, unavailableReason)
+
+    fun close() {
+        closedWithRules = rules != null
+        rules = null
     }
 }

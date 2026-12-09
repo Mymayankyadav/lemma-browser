@@ -5,6 +5,7 @@ import android.app.Activity
 import android.net.Uri
 import android.text.format.Formatter
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.BrowserNavigationRules
 import org.lemma.browser.shell.features.DownloadCategory
 import org.lemma.browser.shell.features.DownloadController
 import org.lemma.browser.shell.features.DownloadFileAction
@@ -21,6 +22,7 @@ internal class DownloadsScreen(
     private val reader: () -> ((Uri, String) -> Unit)?,
     private val regeneratePdf: (String, (Result<InputStream>) -> Unit) -> Unit,
     private val downloadContext: (String) -> GeckoSession?,
+    private val navigationRules: BrowserNavigationRules,
 ) : LibraryListScreen(activity, R.string.library_downloads, R.string.library_downloads_search) {
     private var allRecords = emptyList<DownloadRecord>()
     private var category = DownloadCategory.ALL
@@ -128,7 +130,7 @@ internal class DownloadsScreen(
     private fun retry(record: DownloadRecord) = action(
         if (record.canRetry) R.string.library_retry else R.string.library_retry_unavailable,
         record.canRetry,
-    ) { downloads.retry(activity, record.id, regeneratePdf, downloadContext) }
+    ) { downloads.retry(activity, record.id, regeneratePdf, downloadContext, navigationRules) }
 
     private fun open(record: DownloadRecord, action: DownloadFileAction) {
         val risk = record.risk

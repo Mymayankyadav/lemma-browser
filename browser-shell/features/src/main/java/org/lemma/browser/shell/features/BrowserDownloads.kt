@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.webkit.URLUtil
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.BrowserNavigationRules
 import org.mozilla.geckoview.WebResponse
 import org.mozilla.geckoview.GeckoSession
 import java.io.IOException
@@ -21,6 +22,7 @@ internal class BrowserDownloads(
     private val owner: OwnerInteraction,
     private val privateMode: Boolean,
     private val sourceSession: (String) -> GeckoSession?,
+    private val navigationRules: BrowserNavigationRules?,
 ) {
     init {
         if (!privateMode) DownloadRequestObserver.install(activity)
@@ -48,7 +50,7 @@ internal class BrowserDownloads(
                             address = downloadAddress(response.uri))
                         if (privateMode) savePrivate(activity.applicationContext, download)
                         else DownloadController.forContext(activity).let { controller ->
-                            controller.enqueue(response.uri, download, repeatable, sourceSession)
+                            controller.enqueue(response.uri, download, repeatable, sourceSession, navigationRules)
                             // Saving proceeds even if the independent notification request is denied.
                             controller.requestNotifications(activity)
                         }

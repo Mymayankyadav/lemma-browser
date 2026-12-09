@@ -13,6 +13,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.widget.Toast
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.BrowserNavigationRules
 import org.lemma.browser.shell.history.HistoryStore
 import org.mozilla.geckoview.GeckoSession
 import java.io.File
@@ -106,6 +107,7 @@ class DownloadController private constructor(private val context: Context) {
     fun retry(activity: Activity, id: String,
         regeneratePdf: ((String, (Result<InputStream>) -> Unit) -> Unit)? = null,
         sourceSession: (String) -> GeckoSession? = { null },
+        navigationRules: BrowserNavigationRules? = null,
     ) {
         disk.execute {
             val entry = runCatching { store.get(id) }.getOrNull() ?: return@execute
@@ -118,7 +120,7 @@ class DownloadController private constructor(private val context: Context) {
                 }
                 prior.retryAddress != null -> {
                     val replay: OpenDownload = { transfer, generation, headers ->
-                        BrowserDownloadRetry.open(activity.applicationContext, prior, sourceSession, headers) {
+                        BrowserDownloadRetry.open(activity.applicationContext, prior, sourceSession, navigationRules, headers) {
                             transfer.isObsolete(generation)
                         }
                     }
@@ -247,8 +249,9 @@ class DownloadController private constructor(private val context: Context) {
         response: DownloadResponse,
         repeatable: Boolean,
         sourceSession: (String) -> GeckoSession?,
+        navigationRules: BrowserNavigationRules?,
     ) = enqueue(address, response, networkDownload = true, repeatable = repeatable,
-        sourceSession = sourceSession, result = ::finishNotice)
+        sourceSession = sourceSession, navigationRules = navigationRules, result = ::finishNotice)
 
     private fun enqueue(
         address: String,
@@ -257,6 +260,7 @@ class DownloadController private constructor(private val context: Context) {
         repeatable: Boolean = false,
         sourceTitle: String? = null,
         sourceSession: (String) -> GeckoSession? = { null },
+        navigationRules: BrowserNavigationRules? = null,
         result: (Result<DownloadRecord>) -> Unit,
     ) {
         val source = downloadPageAddress(geckoWebAddress(address)?.toASCIIString() ?: address)
@@ -282,7 +286,9 @@ class DownloadController private constructor(private val context: Context) {
         )
         val replay: OpenDownload? = if (canPause) {
             { transfer, generation, headers ->
-                BrowserDownloadRetry.open(context, record, sourceSession, headers) { transfer.isObsolete(generation) }
+                BrowserDownloadRetry.open(context, record, sourceSession, navigationRules, headers) {
+                    transfer.isObsolete(generation)
+                }
             }
         } else null
         disk.execute {
@@ -443,7 +449,7 @@ class DownloadController private constructor(private val context: Context) {
             val next = try {
                 open(headers)
             } catch (error: IOException) {
-                if (obsolete()) throw error
+                if (error is DownloadPolicyDenied || obsolete()) throw error
                 null
             }
             if (next != null) {

@@ -459,6 +459,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 B33DownloadFixture.pauseAndResume(activity, getInstrumentation(), false));
     }
 
+    public void testB33NotificationResumeHonorsRedirectRules() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33DownloadFixture.pauseAndResume(activity, getInstrumentation(), true, true));
+    }
+
     public void testB33DownloadRemainsControllableAfterClearingHistoryWithNotificationsDenied() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B33DownloadFixture.downloadAfterClearingHistory(activity, getInstrumentation()));

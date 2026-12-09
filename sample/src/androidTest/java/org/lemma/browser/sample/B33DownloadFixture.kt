@@ -27,6 +27,7 @@ import junit.framework.Assert.assertNotNull
 import junit.framework.Assert.assertTrue
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.BrowserNavigationRules
 import org.lemma.browser.shell.features.DownloadController
 import org.lemma.browser.shell.features.DownloadFileAction
 import org.lemma.browser.shell.features.DownloadRecord
@@ -119,6 +120,21 @@ object B33DownloadFixture {
                 }
                 control(activity, instrumentation, "Menu", click = true)
                 control(activity, instrumentation, "Downloads", click = true)
+                if (redirect) {
+                    val initialDenials = blockAddress(activity, instrumentation, server.fileAddress)
+                    control(activity, instrumentation, "Retry", click = true)
+                    await("The current site rule denied the initial Retry URL") { initialDenials.get() > 0 }
+                    await("Blocked Retry returns to Failed") { row()?.state == DownloadState.FAILED }
+                    assertEquals("The blocked initial URL received no replay request", 1, server.requests.get())
+
+                    val redirectDenials = blockAddress(activity, instrumentation, server.redirectAddress)
+                    control(activity, instrumentation, "Retry", click = true)
+                    await("The current site rule denied the anchored Retry redirect") { redirectDenials.get() > 0 }
+                    await("Blocked redirect returns to Failed") { row()?.state == DownloadState.FAILED }
+                    assertEquals("The allowed initial URL received the replay", 2, server.requests.get())
+                    assertEquals("The blocked redirect received no HTTP request", 0, server.redirectedRequests.get())
+                    instrumentation.runOnMainSync { shell(activity).setNavigationRules(null) }
+                }
                 control(activity, instrumentation, "Retry", click = true)
                 await("Retry completes the same download row") { row()?.let { it.id == failed.id && it.state == DownloadState.COMPLETE } == true }
                 val saved = checkNotNull(row())
@@ -129,9 +145,11 @@ object B33DownloadFixture {
                     assertTrue("The creator session delivered the exact replay attempt",
                         replayedBlob.get()?.substringAfter('#', "")?.startsWith("lemma-download-") == true)
                 } else {
-                    assertEquals("Both requests use the browser's cookie container", 2, server.authenticatedRequests.get())
+                    assertEquals("All delivered requests use the browser's cookie container",
+                        if (redirect) 3 else 2, server.authenticatedRequests.get())
                 }
                 if (redirect) {
+                    assertEquals("The authorized redirect received exactly one request", 1, server.redirectedRequests.get())
                     assertEquals("localhost", saved.sourceHost)
                     assertTrue("The redirected response is identified as an APK", saved.name.endsWith(".apk"))
                     control(activity, instrumentation, saved.name, click = true)
@@ -141,7 +159,10 @@ object B33DownloadFixture {
                     control(activity, instrumentation, "Cancel", click = true)
                 }
             } finally {
-                instrumentation.runOnMainSync { session?.let { if (it.isOpen) it.contentDelegate = original } }
+                instrumentation.runOnMainSync {
+                    if (redirect) shell(activity).setNavigationRules(null)
+                    session?.let { if (it.isOpen) it.contentDelegate = original }
+                }
                 row()?.let { record ->
                     if (record.state == DownloadState.COMPLETE) {
                         val deleted = LinkedBlockingQueue<Boolean>()
@@ -224,10 +245,11 @@ object B33DownloadFixture {
 
     @JvmStatic @JvmOverloads fun pauseAndResume(activity: MainActivity, instrumentation: Instrumentation,
         useRange: Boolean = true,
+        blockResumeRedirect: Boolean = false,
     ) {
         val manager = activity.getSystemService(NotificationManager::class.java)
         val downloads = DownloadController.forContext(activity)
-        ThrottledResponse(rangeSupported = useRange, replaceOnRestart = !useRange).use { server ->
+        ThrottledResponse(redirectRetry = blockResumeRedirect, rangeSupported = useRange, replaceOnRestart = !useRange).use { server ->
             fun row() = downloads.records().firstOrNull { it.name == server.filename }
             var finished: DownloadRecord? = null
             try {
@@ -266,6 +288,8 @@ object B33DownloadFixture {
                 await("Paused notification has Resume and Cancel") {
                     notification()?.actions?.map { it.title.toString().lowercase() } == listOf("resume", "cancel")
                 }
+                val redirectDenials = if (blockResumeRedirect) blockAddress(activity, instrumentation, server.redirectAddress)
+                    else null
                 val resume = checkNotNull(notification()).actions.first().actionIntent
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     val options = ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(
@@ -273,6 +297,15 @@ object B33DownloadFixture {
                     )
                     resume.send(activity, 0, null, null, null, null, options.toBundle())
                 } else resume.send()
+                if (redirectDenials != null) {
+                    await("The current site rule denied the notification Resume redirect") { redirectDenials.get() > 0 }
+                    await("Blocked notification Resume ends the transfer") { row()?.state == DownloadState.FAILED }
+                    assertEquals("The blocked redirect received no HTTP request", 0, server.redirectedRequests.get())
+                    assertEquals("A policy denial stops the ranged replay without a restart", 2, server.requests.get())
+                    assertEquals("bytes=$pausedBytes-", server.resumeRange.get())
+                    assertEquals(server.validator, server.resumeValidator.get())
+                    return@use
+                }
                 await("Resumed download advanced past the paused offset") {
                     row()?.let { it.state == DownloadState.DOWNLOADING && it.bytesDownloaded > pausedBytes } == true
                 }
@@ -312,6 +345,7 @@ object B33DownloadFixture {
                 val completedId = checkNotNull(finished).id
                 await("Undo restored the completed download row") { row()?.id == completedId }
             } finally {
+                if (blockResumeRedirect) instrumentation.runOnMainSync { shell(activity).setNavigationRules(null) }
                 val record = finished ?: row()
                 if (record != null) {
                     if (record.state == DownloadState.COMPLETE) {
@@ -504,13 +538,28 @@ object B33DownloadFixture {
 
     private fun navigate(activity: MainActivity, instrumentation: Instrumentation, address: String) {
         instrumentation.runOnMainSync {
-            val content = activity.findViewById<ViewGroup>(android.R.id.content)
-            (content.getChildAt(0) as ManualTabView).openOmnibox()
+            shell(activity).openOmnibox()
             activity.findViewById<EditText>(R.id.browser_address).apply {
                 setText(address)
                 onEditorAction(EditorInfo.IME_ACTION_GO)
             }
         }
+    }
+
+    private fun shell(activity: MainActivity): ManualTabView =
+        activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
+
+    private fun blockAddress(activity: MainActivity, instrumentation: Instrumentation, blocked: String): AtomicInteger {
+        val denials = AtomicInteger()
+        instrumentation.runOnMainSync {
+            shell(activity).setNavigationRules(BrowserNavigationRules { address ->
+                if (address != blocked) null else {
+                    denials.incrementAndGet()
+                    "Fixture site rule"
+                }
+            })
+        }
+        return denials
     }
 
     fun control(activity: MainActivity, instrumentation: Instrumentation, label: String, click: Boolean = false,
@@ -571,6 +620,8 @@ object B33DownloadFixture {
         val filename = "lemma-b33-${UUID.randomUUID()}." + if (inlineDownload) "txt" else "bin"
         private val path = "/b33/${UUID.randomUUID()}/"
         val address = "http://127.0.0.1:${listener.localPort}$path"
+        val fileAddress = address + filename
+        val redirectAddress = "http://localhost:${listener.localPort}/redirected.apk"
         val body = ByteArray(48 * CHUNK) { ((it * 31) xor (it ushr 8)).toByte() }
         val completedBody = if (replaceOnRestart) body.copyOf().apply { this[0] = 93 } else body
         val validator = "\"lemma-fixture-v1\""
@@ -581,6 +632,7 @@ object B33DownloadFixture {
         val sendRest = CountDownLatch(1)
         val authenticatedRequests = AtomicInteger()
         val requests = AtomicInteger()
+        val redirectedRequests = AtomicInteger()
         private val cookie = "lemma_b33_${UUID.randomUUID().toString().replace('-', '_')}=allowed"
 
         init {
@@ -622,11 +674,6 @@ object B33DownloadFixture {
                     }
                     authenticatedRequests.incrementAndGet()
                 } else 0
-                if (redirectRetry && attempt > 1) {
-                    output.write(("HTTP/1.1 302 Found\r\nLocation: http://localhost:${listener.localPort}/redirected.apk\r\n" +
-                        "Content-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray())
-                    return
-                }
                 fun header(name: String) = headers.firstOrNull { it.substringBefore(':').equals(name, ignoreCase = true) }
                     ?.substringAfter(':')?.trim()
                 val requestedRange = header("Range")
@@ -634,6 +681,11 @@ object B33DownloadFixture {
                 if (number > 1) {
                     resumeRange.set(requestedRange)
                     resumeValidator.set(ifRange)
+                    if (redirectRetry) {
+                        output.write(("HTTP/1.1 302 Found\r\nLocation: $redirectAddress\r\n" +
+                            "Content-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray())
+                        return
+                    }
                 }
                 val offset = if (rangeSupported && ifRange == validator) {
                     requestedRange?.removePrefix("bytes=")?.removeSuffix("-")?.toIntOrNull()
@@ -682,6 +734,7 @@ object B33DownloadFixture {
                     "Content-Length: ${page.size}\r\nConnection: close\r\n\r\n").toByteArray())
                 output.write(page)
             } else if (target == "/redirected.apk") {
+                redirectedRequests.incrementAndGet()
                 output.write(("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\n" +
                     "Content-Disposition: attachment; filename=redirected.apk\r\nContent-Length: ${body.size}\r\n" +
                     "Cache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray())
