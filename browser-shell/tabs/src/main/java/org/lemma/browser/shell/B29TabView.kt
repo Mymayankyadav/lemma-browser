@@ -2456,8 +2456,10 @@ class ManualTabView private constructor(
                         val sender = port.sender
                         if (sender.session !== engine || sender.webExtension.id != MENU_EXTENSION_ID ||
                             sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT ||
-                            safeMenuUrl(sender.url) == null || closed) {
-                            port.disconnect()
+                            safeMenuUrl(sender.url) == null || closed || released || session !== engine ||
+                            !engine.isOpen || menuExtension !== extension) {
+                            port.setDelegate(object : WebExtension.PortDelegate {})
+                            closeMenuPort(port)
                             return
                         }
                         menuPorts += port
@@ -2601,14 +2603,22 @@ class ManualTabView private constructor(
         }
 
         fun removeMenuDelegates() {
-            releaseMenuTargets()
-            menuPorts.toList().forEach { it.disconnect() }
+            // Gecko 145 may already have queued a peer disconnect on the UI thread.
+            // Retire native ownership first and let the content script disconnect once.
+            val ports = menuPorts.toList()
             menuPorts.clear()
+            releaseMenuTargets()
             menuExtension?.let { session?.webExtensionController?.setMessageDelegate(it, null, MENU_NATIVE_APP) }
+            menuExtension = null
+            ports.forEach(::closeMenuPort)
             resetMediaPlayback()
             restoreDelegates?.invoke()
             restoreDelegates = null
             editorSelection = null
+        }
+
+        private fun closeMenuPort(port: WebExtension.Port) {
+            runCatching { port.postMessage(JSONObject().put("operation", "close-port")) }
         }
 
         fun installMenuDelegates() {
@@ -2975,7 +2985,6 @@ class ManualTabView private constructor(
         fun closeBrowser() {
             removeMenuDelegates()
             menuInstalling = false
-            menuExtension = null
             finishLoad()
             iconConnection?.close()
             iconConnection = null

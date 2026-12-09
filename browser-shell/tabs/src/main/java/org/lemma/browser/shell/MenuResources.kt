@@ -40,11 +40,15 @@ internal fun ensureMenuExtension(session: GeckoSession): GeckoResult<WebExtensio
     val runtime = method.invoke(session) as GeckoRuntime
     menuExtensions.getOrPut(runtime) {
         val controller = runtime.webExtensionController
-        controller.ensureBuiltIn("resource://android/assets/lemma-owner-menu/", MENU_EXTENSION_ID).then { extension ->
-            val installed = checkNotNull(extension)
+        val result = controller.ensureBuiltIn("resource://android/assets/lemma-owner-menu/", MENU_EXTENSION_ID).then { extension ->
+            val installed = extension ?: return@then GeckoResult.fromException<WebExtension>(
+                IllegalStateException("Gecko returned no owner menu extension"),
+            )
             if (installed.metaData.allowedInPrivateBrowsing) GeckoResult.fromValue(installed)
             else controller.setAllowedInPrivateBrowsing(installed, true)
         }
+        result.accept({}, { if (menuExtensions[runtime] === result) menuExtensions.remove(runtime) })
+        result
     }
 } catch (failure: Exception) {
     GeckoResult.fromException(failure)

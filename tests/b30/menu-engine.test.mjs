@@ -6,6 +6,67 @@ import vm from 'node:vm';
 
 const menuAssets = new URL('../../browser-shell/menu/src/main/assets/lemma-owner-menu/', import.meta.url);
 const source = readFileSync(new URL('menu_child.mjs', menuAssets), 'utf8');
+const bridge = readFileSync(new URL('menu_bridge.js', menuAssets), 'utf8');
+
+function startBridge() {
+  const events = new Map();
+  const ports = [];
+  const commands = [];
+  function connectNative() {
+    const port = {
+      messages: [], disconnects: 0,
+      onMessage: { addListener(handler) { port.receive = handler; } },
+      onDisconnect: { addListener(handler) { port.closed = handler; } },
+      postMessage(value) { this.messages.push(value); },
+      disconnect() { this.disconnects++; },
+    };
+    ports.push(port);
+    return port;
+  }
+  const sandbox = {
+    browser: { runtime: { connectNative } },
+    addEventListener: (name, handler) => events.set(name, handler),
+    lemmaOwnerMenuCommand: value => commands.push(JSON.parse(value).operation),
+  };
+  vm.runInNewContext(bridge, sandbox);
+  return { ports, commands, fire: name => events.get(name)(), post: value => sandbox.lemmaOwnerMenuPost(value) };
+}
+
+test('ordinary documents and their frames need no native menu connection', () => {
+  const doc = startBridge();
+  doc.fire('pageshow');
+  doc.fire('pagehide');
+  doc.post('late context');
+  doc.fire('pageshow');
+  assert.equal(doc.ports.length, 0);
+  doc.post('first trusted context');
+  doc.post('target update');
+  assert.equal(doc.ports.length, 1);
+  assert.deepEqual(doc.ports[0].messages, ['first trusted context', 'target update']);
+});
+
+for (const first of ['pagehide', 'close-port']) {
+  test(`a queued disconnect and ${first} retire just the originating menu port`, () => {
+    const doc = startBridge();
+    doc.post('first context');
+    const [old] = doc.ports;
+    if (first === 'pagehide') doc.fire('pagehide');
+    old.receive({ operation: 'close-port' });
+    doc.fire('pagehide');
+    doc.post('late context');
+    assert.equal(old.disconnects, 1);
+    assert.equal(doc.ports.length, 1);
+    assert.deepEqual(doc.commands, ['release']);
+    doc.fire('pageshow');
+    doc.post('restored context');
+    old.closed();
+    old.receive({ operation: 'close-port' });
+    doc.ports[1].receive({ operation: 'inspect' });
+    assert.deepEqual(doc.ports[1].messages, ['restored context']);
+    assert.deepEqual(doc.commands, ['release', 'inspect']);
+    assert.equal(doc.ports[1].disconnects, 0);
+  });
+}
 
 test('the menu and the Personal download observer have separate extension identities and permissions', () => {
   const menu = JSON.parse(readFileSync(new URL('manifest.json', menuAssets), 'utf8'));
@@ -21,7 +82,7 @@ test('the menu and the Personal download observer have separate extension identi
   }
 });
 
-function engine(type = 'video', fields = {}) {
+function engine(type = 'video', fields = {}, hasContext = true) {
   const notifications = [];
   const calls = [];
   const sandbox = { lemmaOwnerMenuPost: value => notifications.push(JSON.parse(value)) };
@@ -50,7 +111,7 @@ function engine(type = 'video', fields = {}) {
   const loadContext = { useTrackingProtection: true };
   let serial = 0;
   const imports = {
-    ExtensionProcessScript: { getExtensionChild: () => ({ getContext: () => ({ sandbox }) }) },
+    ExtensionProcessScript: { getExtensionChild: () => ({ getContext: () => hasContext ? { sandbox } : null }) },
     NetUtil: {
       newChannel: options => {
         const channel = { options, suspends: 0, resumes: 0, contentType: 'text/plain', contentLength: 7,
@@ -144,6 +205,13 @@ test('the shipped actor uses native decoder evidence for direct, encrypted and s
 test('untrusted page events cannot establish an owner target or native commands', async () => {
   const e = engine();
   await e.press(false);
+  assert.equal(e.actor.target, undefined);
+  assert.deepEqual(e.notifications, []);
+});
+
+test('a context gesture before the content script has a sandbox leaves the target unclaimed', async () => {
+  const e = engine('img', {}, false);
+  await e.press();
   assert.equal(e.actor.target, undefined);
   assert.deepEqual(e.notifications, []);
 });
