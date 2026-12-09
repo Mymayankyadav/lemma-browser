@@ -5,6 +5,8 @@ const { setTimeout, clearTimeout } = ChromeUtils.importESModule('resource://gre/
 const EXTENSION = 'owner-menu@lemma.invalid';
 const LIMIT = 32 * 1024 * 1024;
 const MEDIA_LIMIT = 1024 * 1024 * 1024;
+const IMAGE_TOUCH_EVENTS = ['touchstart', 'touchmove', 'touchend', 'touchcancel'];
+const IMAGE_TOUCH_SLOP = 8; // CSS pixels, measured from the start of the press.
 const DIRECT_CONTAINERS = new Set(['audio/wave', 'audio/x-wav', 'audio/wav', 'audio/x-pn-wav',
   'audio/mp4', 'audio/x-m4a', 'video/mp4', 'video/quicktime', 'video/x-m4v', 'audio/mpeg',
   'audio/ogg', 'video/ogg', 'application/ogg', 'audio/webm', 'video/webm', 'audio/flac', 'audio/x-flac']);
@@ -224,10 +226,12 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
 
   handleEvent(event) {
     if (event.type === 'pagehide') { this.release(); return; }
-    if (!event.isTrusted || (event.type !== 'contextmenu' && event.type !== 'pageshow')) return;
+    if (!event.isTrusted) return;
+    if (event.type !== 'contextmenu' && event.type !== 'pageshow') { this.recoverRepeatedImagePress(event); return; }
     const extension = ExtensionProcessScript.getExtensionChild(EXTENSION);
     if (!extension) return;
     if (event.type === 'pageshow') { this.bindMedia(extension); return; }
+    this.imageTouch = null;
     const document = this.contentWindow.document;
     const sandbox = Cu.waiveXrays(extension.getContext(this.contentWindow).sandbox);
     if (typeof sandbox.lemmaOwnerMenuPost !== 'function') return;
@@ -243,6 +247,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     const target = this.target = { node, document, initial, token: Services.uuid.generateUUID().toString(),
       elementId: this.elements.get(node),
       screenX: Math.round(event.screenX), screenY: Math.round(event.screenY) };
+    this.observeImageTouches(initial.type === 'image');
     const state = () => this.state(target);
     Cu.exportFunction((json, callback) => {
       let command;
@@ -268,6 +273,52 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       this.unobserve = () => { for (const type of events) node.removeEventListener(type, update); };
     }
     return this.prove(target).then(post);
+  }
+
+  observeImageTouches(enabled) {
+    if (enabled === Boolean(this.imageTouchWindow)) return;
+    const options = { capture: true, mozSystemGroup: true, passive: true };
+    if (enabled) {
+      this.imageTouchWindow = this.contentWindow;
+      for (const type of IMAGE_TOUCH_EVENTS) this.imageTouchWindow.addEventListener(type, this, options);
+    } else {
+      for (const type of IMAGE_TOUCH_EVENTS) this.imageTouchWindow.removeEventListener(type, this, options);
+      this.imageTouchWindow = null;
+    }
+  }
+
+  recoverRepeatedImagePress(event) {
+    const target = this.target;
+    const point = event.changedTouches?.length === 1 ? event.changedTouches[0] : null;
+    if (event.type === 'touchstart') {
+      this.imageTouch = null;
+      if (point && !event.defaultPrevented && event.touches.length === 1 &&
+          target?.initial.type === 'image' && point.target === target.node && this.state(target)) {
+        this.imageTouch = { target, id: point.identifier, x: point.clientX, y: point.clientY, start: event.timeStamp };
+      }
+      return;
+    }
+    const touch = this.imageTouch;
+    if (!touch) return;
+    if (event.type === 'touchcancel' || event.defaultPrevented || !point || point.identifier !== touch.id ||
+        Math.hypot(point.clientX - touch.x, point.clientY - touch.y) > IMAGE_TOUCH_SLOP) {
+      this.imageTouch = null;
+      return;
+    }
+    if (event.type !== 'touchend') return;
+    this.imageTouch = null;
+    const delay = Services.prefs.getIntPref('ui.click_hold_context_menus.delay', 500);
+    if (event.touches.length !== 0 || event.timeStamp - touch.start < delay || !this.state(touch.target) ||
+        !target.document.hasFocus() || target.document.elementFromPoint(point.clientX, point.clientY) !== target.node) return;
+    // Gecko 145 can drop the first image press's APZ release after a scroll-controller change.
+    // If the next hold completed without a context event, ask Gecko to hit-test it once. A normal
+    // contextmenu or its touchcancel already cleared this candidate. Only Gecko's delegate opens UI.
+    const win = this.contentWindow;
+    try {
+      win.synthesizeMouseEvent('contextmenu', point.clientX, point.clientY,
+        { identifier: touch.id, button: 0, buttons: 1, inputSource: win.MouseEvent.MOZ_SOURCE_TOUCH },
+        { toWindow: true, isDOMEventSynthesized: false });
+    } catch { /* The compositor window can close before dispatch. */ }
   }
 
   state(target = this.target) {
@@ -791,6 +842,8 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
 
   release() {
     this.releaseMedia();
+    this.imageTouch = null;
+    this.observeImageTouches(false);
     this.cancelResource();
     this.unobserve?.();
     this.unobserve = null;

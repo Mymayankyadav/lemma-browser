@@ -38,7 +38,9 @@ def main():
         if digest not in verified.get(jar.name, set()):
             raise SystemExit(f"Jar does not match repository verification metadata: {jar.name}")
     classpath = os.pathsep.join(str(jar) for jar in jars)
-    source = (root / "browser-shell/src/main/java/org/lemma/browser/shell/ManualTabView.kt").read_text()
+    shell_sources = root / "browser-shell/src/main/java/org/lemma/browser/shell"
+    tab_sources = root / "browser-shell/tabs/src/main/java/org/lemma/browser/shell"
+    source = (shell_sources / "ManualTabView.kt").read_text()
     begin = "// B30_MENU_MODEL_BEGIN"
     end = "// B30_MENU_MODEL_END"
     if source.count(begin) != 1 or source.count(end) != 1:
@@ -55,7 +57,8 @@ def main():
         subprocess.run([
             "java", "-Djava.io.tmpdir=" + temporary, "-cp", classpath, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
             "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath", classpath,
-            "-d", str(classes), str(model_file), str(root / "browser-shell/src/main/java/org/lemma/browser/shell/ManualTabs.kt"),
+            "-d", str(classes), str(model_file), str(shell_sources / "ManualTabs.kt"),
+            str(shell_sources / "WebAddress.kt"), str(tab_sources / "TabGroups.kt"),
             *(str(test) for test in tests),
         ], check=True)
         subprocess.run([
