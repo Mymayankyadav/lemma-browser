@@ -7,6 +7,7 @@ import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Instrumentation;
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.ComponentName;
@@ -24,6 +25,7 @@ import android.os.Debug;
 import android.os.Environment;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
 import android.provider.MediaStore;
@@ -34,6 +36,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
@@ -206,10 +209,22 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     private MainActivity awaitFocusedDriveHost() {
         MainActivity activity = getActivity();
+        // Synthetic chrome actions do not consistently reset Android's idle timer. Keep the
+        // fixture window awake through setup and owner handovers, when the Drive seat may clear
+        // its own keep-awake flag. Android still reports real focus losses and backgrounding.
+        getInstrumentation().runOnMainSync(() ->
+                activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
         // These fixtures construct Drive after onResume. Its lifecycle reads the owner's
         // current window focus at construction, which can arrive after getActivity returns.
         awaitActivityFocus(activity, "Drive fixture setup");
         return activity;
+    }
+
+    static String driveWindowState(MainActivity activity) {
+        return "ownerFocus=" + activity.hasWindowFocus()
+                + ", ownerLifecycle=" + activity.getLifecycle().getCurrentState()
+                + ", interactive=" + activity.getSystemService(PowerManager.class).isInteractive()
+                + ", keyguardLocked=" + activity.getSystemService(KeyguardManager.class).isKeyguardLocked();
     }
 
     public void testBf2WarmPaperApprovalScreenshotAndTalkBack() {

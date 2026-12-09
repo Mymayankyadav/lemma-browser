@@ -366,7 +366,7 @@ internal object Bf2HeldRequestFixture {
             check(observe() == "$beforeStop\n" + """late-receipt {"item":"lab book","quantity":3}""")
         } catch (failure: Exception) {
             val detail = instrumentation.onUi {
-                "${runner.state.mode}/${runner.state.pauseReason}, ownerFocus=${activity.hasWindowFocus()}, " +
+                "${runner.state.mode}/${runner.state.pauseReason}, ${FixtureTest.driveWindowState(activity)}, " +
                     "lifecycleAvailable=${lifetime.isAvailable()}, browserAvailable=${browser.isAvailable()}, $proofs"
             }
             throw AssertionError("Held request fixture ($detail): ${failure.message}", failure)
