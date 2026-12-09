@@ -31,8 +31,6 @@ import org.lemma.browser.agent.watch.ViewStepExecutor
 import org.lemma.browser.agent.watch.ViewStepResult
 import org.lemma.browser.agent.watch.ViewStepWire
 import org.lemma.browser.agent.watch.WatchSession
-import org.lemma.browser.shell.MenuIds
-import org.lemma.browser.shell.MenuRegistry
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.companion.CompanionDrawingHost
 import org.mozilla.geckoview.GeckoView
@@ -62,8 +60,11 @@ class B35PageTools(
     private var closed = false
     private var captureRevision = 0L
     private var captureRetry: Runnable? = null
+    private var waitingForGeometry = false
     private var geckoAccessibility = gecko.importantForAccessibility
     private var previousFocus: View? = null
+    internal var onDrawingClosed: () -> Unit = {}
+    internal val isDrawing get() = drawing != null
 
     private val clearChip = Button(activity).apply {
         id = R.id.b35_marks_clear
@@ -80,7 +81,6 @@ class B35PageTools(
     )
     private val marks = MarksLayer(activity, ::presentation, ::surface, ::showDetails, ::refresh)
     private var lastPresentation: MarksPresentation? = null
-    private var entries: (() -> Unit)? = null
     private val preDraw = ViewTreeObserver.OnPreDrawListener {
         refresh()
         true
@@ -103,41 +103,6 @@ class B35PageTools(
         gecko.addOnAttachStateChangeListener(detach)
     }
 
-    /** A shared entry point for the Companion pen, Ask long-press, toolbar and B30 menu. */
-    fun bindDrawingEntries(
-        menu: MenuRegistry,
-        composerPen: View,
-        askButton: View,
-        toolbarShortcut: View,
-        closeCompanion: () -> Unit,
-    ) {
-        entries?.invoke()
-        if (session.settings.usePrivateMode || companion.pageState().privateTab) {
-            composerPen.visibility = View.GONE
-            toolbarShortcut.visibility = View.GONE
-            return
-        }
-        composerPen.contentDescription = activity.getString(R.string.b35_draw)
-        toolbarShortcut.contentDescription = activity.getString(R.string.b35_draw)
-        fun launch() {
-            closeCompanion()
-            main.post { beginDrawing() }
-        }
-        composerPen.setOnClickListener { launch() }
-        toolbarShortcut.setOnClickListener { launch() }
-        askButton.setOnLongClickListener {
-            launch()
-            true
-        }
-        menu.register(MenuIds.DrawToAsk, { !it.isPrivate }) { launch() }
-        entries = {
-            composerPen.setOnClickListener(null)
-            toolbarShortcut.setOnClickListener(null)
-            askButton.setOnLongClickListener(null)
-            menu.unregister(MenuIds.DrawToAsk)
-        }
-    }
-
     fun beginDrawing(): ViewStepResult {
         val state = companion.pageState()
         if (privatePage(state)) return ViewStepResult(ViewRefusal.DENIED)
@@ -145,13 +110,7 @@ class B35PageTools(
             notify(R.string.b35_ask_off)
             return ViewStepResult(ViewRefusal.NEVER_ASK)
         }
-        if (!usable() || state.page == null || state.approvalWaiting || state.sheetOpen || drawing != null) {
-            return ViewStepResult(ViewRefusal.REGION)
-        }
-        val surface = surface() ?: return ViewStepResult(ViewRefusal.REGION)
-        // Drawing freezes the full page surface. If a browser chrome inset or secure system surface
-        // changes its dimensions, the Companion must provide a new proof for the smaller page first.
-        if (surface.top != 0.0 || surface.right != gecko.width.toDouble() || surface.bottom != gecko.height.toDouble()) {
+        if (!usable() || state.approvalWaiting || state.sheetOpen || drawing != null) {
             return ViewStepResult(ViewRefusal.REGION)
         }
         val overlay = DrawOverlay(activity,
@@ -232,7 +191,15 @@ class B35PageTools(
     }
 
     /** Republish after a page-map layout, sheet or attachment change, including changes without an Android layout. */
-    fun onPageStateChanged() = refresh()
+    fun onPageStateChanged() {
+        refresh()
+        val active = drawing ?: return
+        val viewport = companion.pageState().page?.viewport ?: return
+        if (waitingForGeometry && usable() && matchesSurface(viewport)) {
+            waitingForGeometry = false
+            captureDrawing(active, captureRevision, attempts = 25)
+        }
+    }
 
     fun cancelDrawing() {
         val overlay = drawing ?: return
@@ -243,11 +210,13 @@ class B35PageTools(
         gecko.importantForAccessibility = geckoAccessibility
         previousFocus?.takeIf { it.isAttachedToWindow && it.isShown }?.requestFocus()
         previousFocus = null
+        onDrawingClosed()
         refresh()
     }
 
     private fun retireCapture() {
         captureRevision++
+        waitingForGeometry = false
         captureRetry?.let(main::removeCallbacks)
         captureRetry = null
     }
@@ -257,6 +226,7 @@ class B35PageTools(
         captureRetry?.let(main::removeCallbacks)
         if (attempts == 0) {
             notify(R.string.b35_capture_unavailable)
+            cancelDrawing()
             return
         }
         val retry = Runnable {
@@ -275,8 +245,11 @@ class B35PageTools(
             return
         }
         val page = state.page
-        if (page == null || !usable() || !matchesSurface(page.viewport)) {
-            queueCapture(overlay, revision, attempts)
+        val surface = surface()
+        if (page == null || !usable() ||
+            surface != PageBox(0.0, 0.0, gecko.width.toDouble(), gecko.height.toDouble()) ||
+            !matchesSurface(page.viewport)) {
+            if (attempts == 0) waitingForGeometry = true else queueCapture(overlay, revision, attempts)
             return
         }
         val documentId = page.documentId
@@ -423,8 +396,6 @@ class B35PageTools(
         if (closed) return
         closed = true
         onNavigation()
-        entries?.invoke()
-        entries = null
         gecko.removeOnAttachStateChangeListener(detach)
         val observer = viewport.viewTreeObserver
         if (observer.isAlive) observer.removeOnPreDrawListener(preDraw)

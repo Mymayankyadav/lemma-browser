@@ -2,6 +2,7 @@
 package org.lemma.browser.shell.companion
 
 import org.json.JSONObject
+import org.lemma.browser.agent.watch.FrozenCapture
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -39,6 +40,16 @@ internal class CompanionSender(
         drafts: List<CaptureDraft>,
         attachment: CompanionAttachment?,
         pageLabel: PageLabel,
+        stillAllowed: () -> Boolean,
+    ): CompletionStage<SendResult> = send(page, question, drafts, attachment, pageLabel, null, stillAllowed)
+
+    fun send(
+        page: CompanionTab,
+        question: String,
+        drafts: List<CaptureDraft>,
+        attachment: CompanionAttachment?,
+        pageLabel: PageLabel,
+        onDrawingSent: ((String, FrozenCapture) -> Unit)?,
         stillAllowed: () -> Boolean,
     ): CompletionStage<SendResult> {
         require(validQuestion(question) && drafts.size <= COMPANION_MAX_ATTACHMENTS)
@@ -84,6 +95,13 @@ internal class CompanionSender(
                 }
             }, main).thenApplyAsync({ result ->
                 if (retry === send) retry = null
+                if (onDrawingSent != null) {
+                    send.drafts.forEachIndexed { index, draft ->
+                        draft.drawing?.let { selected ->
+                            onDrawingSent(send.captures[index].toString(), selected.attachment.anchor(selected.expanded))
+                        }
+                    }
+                }
                 result
             }, main)
         }, main)

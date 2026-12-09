@@ -12,6 +12,7 @@ internal class LiveWatchInput(
     private val view: View,
     private val delegate: Window.Callback,
     pause: () -> Unit,
+    private val companionPanel: View? = null,
 ) : Window.Callback by delegate, AutoCloseable {
     private var pauseIfLive: (() -> Unit)? = pause
 
@@ -40,10 +41,14 @@ internal class LiveWatchInput(
     }
 
     private fun overPage(event: MotionEvent): Boolean {
-        if (!view.isShown) return false
-        val location = IntArray(2).also(view::getLocationInWindow)
-        return event.x >= location[0] && event.x < location[0] + view.width &&
-            event.y >= location[1] && event.y < location[1] + view.height
+        return contains(view, event) && (companionPanel == null || !contains(companionPanel, event))
+    }
+
+    private fun contains(surface: View, event: MotionEvent): Boolean {
+        if (!surface.isShown) return false
+        val location = IntArray(2).also(surface::getLocationInWindow)
+        return event.x >= location[0] && event.x < location[0] + surface.width &&
+            event.y >= location[1] && event.y < location[1] + surface.height
     }
 
     override fun close() {

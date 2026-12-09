@@ -23,6 +23,9 @@ import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.companion.CompanionDefault
 import org.lemma.browser.shell.companion.CompanionFilePicker
 import org.lemma.browser.shell.companion.CompanionHost
+import org.lemma.browser.shell.companion.CompanionProtectedSurfaces
+import org.lemma.browser.agent.watch.WatchAudit
+import org.lemma.browser.agent.watch.WatchPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -71,6 +74,11 @@ class MainActivity : ComponentActivity() {
             openChat = { fixture?.openChat(it) == true },
             makeCard = { tab, answer -> saveAnswer("cards", "Card saved", tab.address, answer) },
             saveToNotes = { tab, answer -> saveAnswer("notes", "Note saved", tab.address, answer) },
+            watchPolicy = WatchPolicy { origin, _ ->
+                fixture != null && Uri.parse(origin.value).host?.endsWith(".localhost") == true
+            },
+            watchAudit = fixture?.let { fake -> WatchAudit { fake.watchAudit.add(it) } },
+            protectedSurfaces = { fixture?.protectedSurfaces ?: CompanionProtectedSurfaces() },
         )
         companion = CompanionBrowser.personal(this, CATALOGUE, host, privateEntry, b6Fixture + listOfNotNull(aiFixture))
         tray.menuRegistry.register(MenuIds.Settings) { showAiSettings() }

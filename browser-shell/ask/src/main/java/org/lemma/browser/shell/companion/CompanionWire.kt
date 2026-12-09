@@ -64,7 +64,22 @@ internal object CompanionWire {
             wire.put("image", JSONObject(image.toString()).put("blob", "${authority.ownerId}/$id"))
             envelope.put("image_base64", Base64.getEncoder().encodeToString(jpeg.bytes))
         }
+        val drawing = draft.drawing?.attachment
+        val strokeLabels = JSONArray()
+        if (drawing != null) {
+            val strokes = JSONObject().put("count", drawing.markCount).put("labels", strokeLabels)
+            wire.put("strokes", strokes)
+            meta.put("strokes", strokes)
+        }
         var available = 8_192 - jsonbBytes(meta)
+        if (drawing != null) {
+            for (label in drawing.labels) {
+                val size = JSONObject.quote(label).toByteArray(Charsets.UTF_8).size + 2
+                if (size > available) break
+                strokeLabels.put(label)
+                available -= size
+            }
+        }
         val video = meta.optJSONObject("video")
         if (video != null && draft.video != null) {
             val captions = video.getJSONArray("captions")

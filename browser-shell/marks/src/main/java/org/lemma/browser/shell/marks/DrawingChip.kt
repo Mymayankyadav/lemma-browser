@@ -15,9 +15,14 @@ import org.lemma.browser.shell.companion.DrawingAttachment
 class DrawingChip(
     context: Context,
     val attachment: DrawingAttachment,
+    initialExpanded: Boolean,
+    private val resize: (Boolean) -> Unit,
     remove: () -> Unit,
 ) : LinearLayout(context) {
-    var expanded: Boolean = false
+    constructor(context: Context, attachment: DrawingAttachment, remove: () -> Unit) :
+        this(context, attachment, false, {}, remove)
+
+    var expanded: Boolean = initialExpanded
         private set
     private var thumbnail: Bitmap? = null
     private val image = ImageView(context).apply {
@@ -29,19 +34,27 @@ class DrawingChip(
         setOnClickListener {
             expanded = !expanded
             render()
+            resize(expanded)
         }
+    }
+    private val dismiss = Button(context).apply {
+        text = "✕"
+        contentDescription = resources.getString(R.string.b35_remove_drawing)
+        setOnClickListener { remove() }
     }
 
     init {
+        id = R.id.b35_drawing_chip
         val size = (48 * resources.displayMetrics.density).toInt()
         addView(image, LayoutParams(size, size))
         addView(toggle, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        addView(Button(context).apply {
-            text = "✕"
-            contentDescription = resources.getString(R.string.b35_remove_drawing)
-            setOnClickListener { remove() }
-        })
+        addView(dismiss)
         render()
+    }
+
+    fun setEditable(editable: Boolean) {
+        toggle.isEnabled = editable
+        dismiss.isEnabled = editable
     }
 
     private fun render() {

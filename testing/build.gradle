@@ -135,6 +135,30 @@ def paymentLinksTest = tasks.register('paymentLinksTest', JavaExec) {
 def pageMapManifest = rootProject.layout.projectDirectory.file('guard-extension/pagemap/lemma-page-map/manifest.json')
 def pageMapAssets = project(':browser-core').tasks.named('secureFillPageMapAssets')
 def bundledPageMap = pageMapAssets.flatMap { it.outputDirectory }.map { it.dir('lemma-page-map') }
+// B35 extends the already assembled B23/B34 map on its existing authenticated session port.
+// Keeping the projection in this lexical scope shares the document, node IDs and redaction proof.
+def drawingGeometry = rootProject.file('guard-extension/view/companion-drawing-geometry.js')
+pageMapAssets.configure {
+    inputs.file(drawingGeometry)
+    doLast {
+        def directory = outputDirectory.get().dir('lemma-page-map')
+        def addHook = { name, marker, replacement ->
+            def script = directory.file(name).asFile
+            def source = script.getText('UTF-8')
+            if (source.count(marker) != 1) throw new GradleException("Update the drawing hook in ${name}")
+            script.setText(source.replace(marker, replacement), 'UTF-8')
+        }
+        def exports = '  return { read, review, validateRead,'
+        addHook('page-map.js', exports, drawingGeometry.getText('UTF-8') + '\n  return { drawingGeometry, read, review, validateRead,')
+        def picker = "        case 'picker':"
+        addHook('bridge.js', picker, '''        case 'drawing-geometry':
+          data = await lemmaPageMap.drawingGeometry(() => {
+            if (shown && companionPort === port) postPageMessage(port, { event: 'drawing-invalidated' });
+          });
+          break;
+''' + picker)
+    }
+}
 def secureFillPageMapAssetsTest = tasks.register('secureFillPageMapAssetsTest') {
     group = 'verification'
     description = 'Checks version inheritance and the secure-fill scripts in the generated page-map assets.'
@@ -232,7 +256,8 @@ def watchAccessTest = tasks.register('watchAccessTest', JavaExec) {
 def companionPageMapTest = tasks.register('companionPageMapTest', Exec) {
     group = 'verification'
     description = 'Exercises the Companion picker, outline and pixel redaction plan on synthetic pages.'
-    commandLine 'node', '--test', 'companion/page-map.test.mjs', 'companion/drawn-fields.test.mjs'
+    dependsOn pageMapAssets
+    commandLine 'node', '--test', 'companion/page-map.test.mjs', 'companion/drawn-fields.test.mjs', 'companion/drawing-geometry.test.mjs'
     timeout.set(browserFixtureTimeout)
 }
 

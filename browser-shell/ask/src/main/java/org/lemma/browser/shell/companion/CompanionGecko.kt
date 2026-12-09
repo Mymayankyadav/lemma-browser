@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.os.Handler
 import org.json.JSONArray
 import org.json.JSONObject
+import org.lemma.browser.agent.CompanionJpeg
 import org.lemma.browser.agent.CompanionMask
 import org.lemma.browser.agent.CompanionMaskReason
 import org.lemma.browser.agent.CompanionOutline
@@ -20,6 +21,8 @@ import org.mozilla.geckoview.WebExtension
 import java.util.WeakHashMap
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
+import kotlin.math.ceil
+import kotlin.math.floor
 
 /** A session-local, read-only port on BF2's packaged extension. */
 internal class CompanionGecko(
@@ -39,6 +42,10 @@ internal class CompanionGecko(
     private var closed = false
     private val pending = mutableMapOf<Int, Pending>()
     val isReady: Boolean get() = !closed && port != null
+    val drawingPage = CompanionDrawingPage(
+        allowed = { tab -> isReady && access.refusal(tab, session.settings.usePrivateMode) == null },
+        request = { tab -> objectReply(tab, "drawing-geometry") },
+    )
 
     init {
         require(!session.settings.usePrivateMode)
@@ -68,6 +75,10 @@ internal class CompanionGecko(
     override fun onPortMessage(message: Any, port: WebExtension.Port) {
         if (this.port !== port || message !is String || message.length > 140_000) return
         val packet = runCatching { JSONObject(message) }.getOrNull() ?: return
+        if (packet.optString("event") == "drawing-invalidated") {
+            drawingPage.invalidate()
+            return
+        }
         val active = pending.remove(packet.optInt("request", -1)) ?: return
         handler.removeCallbacks(active.timeout)
         val data = packet.opt("data")
@@ -201,7 +212,19 @@ internal class CompanionGecko(
             else pixels(tab, view, JSONObject().put("id", id).put("media", mode)).thenApply { draft.copy(jpeg = it) }
         }
 
-    private fun pixels(tab: CompanionTab, view: GeckoView?, options: JSONObject) =
+    data class DrawingFrame(val label: PageLabel, val jpeg: CompanionJpeg, val masks: List<CompanionMask>)
+
+    /** Local drawing retains all proved masks, including covers without an OS-L46 wire reason. */
+    fun drawingFrame(tab: CompanionTab, view: GeckoView): CompletableFuture<DrawingFrame> =
+        label(tab).thenCompose { source ->
+            var masks = emptyList<CompanionMask>()
+            pixels(tab, view, JSONObject(), drawingMasks = { masks = it }).thenApply { jpeg ->
+                DrawingFrame(source, jpeg, masks)
+            }
+        }
+
+    private fun pixels(tab: CompanionTab, view: GeckoView?, options: JSONObject,
+        drawingMasks: ((List<CompanionMask>) -> Unit)? = null) =
         objectReply(tab, "begin", options).thenCompose { plan ->
             val boundPort = port
             val viewports = plan.getJSONObject("view")
@@ -237,8 +260,21 @@ internal class CompanionGecko(
                     frame
                 }.thenApplyAsync({ verifiedFrame ->
                     try {
-                        CompanionPixels.page(verifiedFrame, width, height, crop, covers + masks + CompanionMask(witnessBounds))
+                        val allMasks = covers + masks + CompanionMask(witnessBounds)
+                        val jpeg = CompanionPixels.page(verifiedFrame, width, height, crop, allMasks)
                             ?: throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
+                        // Drawing always freezes the whole viewport. Keep origin-free, bounded image coordinates
+                        // for overpainting ink; these come from the same plan that verified this frame.
+                        drawingMasks?.invoke(allMasks.map { mask ->
+                            val r = mask.rect
+                            CompanionMask(CompanionRect(
+                                floor(r.left * jpeg.width / width).coerceIn(0f, jpeg.width.toFloat()),
+                                floor(r.top * jpeg.height / height).coerceIn(0f, jpeg.height.toFloat()),
+                                ceil(r.right * jpeg.width / width).coerceIn(0f, jpeg.width.toFloat()),
+                                ceil(r.bottom * jpeg.height / height).coerceIn(0f, jpeg.height.toFloat()),
+                            ), mask.reason)
+                        })
+                        jpeg
                     } finally {
                         verifiedFrame.recycle()
                     }
@@ -279,6 +315,7 @@ internal class CompanionGecko(
 
     private fun retire() {
         port = null
+        drawingPage.retireDocument()
         val retired = pending.values.toList()
         pending.clear()
         for (request in retired) {

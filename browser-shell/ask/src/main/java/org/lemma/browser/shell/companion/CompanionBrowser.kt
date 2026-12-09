@@ -23,7 +23,12 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONObject
+import org.lemma.browser.agent.watch.ViewPageState
+import org.lemma.browser.agent.watch.ViewRefusal
+import org.lemma.browser.agent.watch.ViewSessionMode
+import org.lemma.browser.agent.watch.WatchAction
 import org.lemma.browser.rules.RuleDefaults
 import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.shell.ManualTabView
@@ -75,6 +80,9 @@ class CompanionBrowser private constructor(
     private val chips get() = localDrafts.chips
     private var tab: CompanionTab? = null
     private var gecko: GeckoView? = null
+    private var pageMarks: CompanionPageMarks? = null
+    private var drawingFromPanel = false
+    private val marksRail = LinearLayout(activity)
     private var selection: Pair<CompanionTab, CaptureDraft>? = null
     private var overlay: View? = null
     private var chooser: AlertDialog? = null
@@ -103,6 +111,13 @@ class CompanionBrowser private constructor(
         isAllCaps = false
         minWidth = activity.dp(48)
         setOnClickListener { open() }
+        setOnLongClickListener { drawOnPage(); true }
+    }
+    private val drawShortcut = Button(activity, null, android.R.attr.borderlessButtonStyle).apply {
+        id = R.id.b35_toolbar_draw
+        text = "✎"
+        contentDescription = activity.getString(R.string.b35_draw)
+        setOnClickListener { drawOnPage() }
     }
     private val panel: CompanionPanel = CompanionPanel(activity, object : CompanionPanel.Actions {
         override fun resize(distance: Float) = drag(distance)
@@ -120,6 +135,13 @@ class CompanionBrowser private constructor(
             panelDraft()
         }
         override fun send() = sendQuestion()
+        override fun draw() = drawOnPage()
+        override fun drawingSize(expanded: Boolean) {
+            if (!canCompose()) return
+            val draft = chips[CompanionChip.DRAWING]?.singleOrNull() ?: return
+            sender?.forget()
+            putChip(CompanionChip.DRAWING, listOf(draft.withDrawingSize(expanded)))
+        }
         override fun expand() { if (sheetHeight == SheetHeight.PEEK) changeHeight(SheetHeight.HALF) }
         override fun reveal(page: CompanionTab, reference: CompanionReference) = showReference(page, reference)
         override fun copy(answer: CompanionSay) {
@@ -181,7 +203,10 @@ class CompanionBrowser private constructor(
             }
         }
         val toolbar = address.parent as LinearLayout
+        browser.addView(marksRail, browser.indexOfChild(toolbar))
         toolbar.addView(entry, toolbar.indexOfChild(address) + 1)
+        // Reserve the same row before and after the first mark so Clear never shifts a frozen target.
+        marksRail.addView(drawShortcut, LinearLayout.LayoutParams(activity.dp(48), activity.dp(48)))
         browser.findViewById<View>(R.id.ask_actions).apply {
             setTag(R.id.companion_entry, { question: String -> open(question) })
             setTag(R.id.companion_transport, host.transport != null)
@@ -192,7 +217,7 @@ class CompanionBrowser private constructor(
         }
         browser.menuHost.askAbout = menuHandler
         browser.menuRegistry.register(MenuIds.DrawToAsk, visible = { !it.isPrivate }) { context ->
-            if (openFrom(context, defaultContext = false)) chooseArea()
+            if (openFrom(context, defaultContext = false)) drawAfterMenuDismiss()
         }
         subscription = runCatching { host.transport?.observe { event -> handler.post { onEvent(event) } } }.getOrNull()
         activity.application.registerActivityLifecycleCallbacks(lifecycle)
@@ -207,6 +232,8 @@ class CompanionBrowser private constructor(
     override fun onDetachedFromWindow() {
         handler.removeCallbacks(poll)
         deactivateAll()
+        pageMarks?.close()
+        pageMarks = null
         super.onDetachedFromWindow()
     }
 
@@ -229,6 +256,7 @@ class CompanionBrowser private constructor(
     /** The foreground activity calls this from onResume and onPause. */
     fun setOwnerVisible(visible: Boolean) {
         ownerVisible = visible
+        if (!visible) pageMarks?.stop()
         if (visible) activatePending()
         enforceVisibility()
         refreshHeader()
@@ -245,6 +273,7 @@ class CompanionBrowser private constructor(
 
     private fun openWith(question: String, defaultContext: Boolean) {
         if (closed) return
+        pageMarks?.cancelDrawing()
         syncPage()
         val current = tab
         val newlyOpened = !expanded
@@ -264,6 +293,7 @@ class CompanionBrowser private constructor(
 
     fun hide(): Boolean {
         if (!expanded) return false
+        pageMarks?.cancelDrawing()
         finishAlternate()
         localDrafts.closeSheet()
         generation++
@@ -281,6 +311,10 @@ class CompanionBrowser private constructor(
 
     /** Handles Back before the browser host closes, including the native picker. */
     fun back(): Boolean {
+        if (pageMarks?.drawing == true) {
+            pageMarks?.cancelDrawing()
+            return true
+        }
         if (picking) {
             finishPicking()
             return true
@@ -301,6 +335,7 @@ class CompanionBrowser private constructor(
             sessions.getOrPut(currentSession) { Session(CompanionGecko(currentSession, handler, access, io)) }.tab = next
         }
         sessions.keys.filter { !it.isOpen }.forEach { sessions.remove(it)?.bridge?.close() }
+        syncPageMarks(next.takeIf { alternate == null }, currentView, sessions[currentSession]?.bridge)
         alternate?.let { read ->
             if (next == null || next.id == read.target || next.id == read.origin.id) return
             alternate = null
@@ -335,6 +370,90 @@ class CompanionBrowser private constructor(
 
     private fun bridge(page: CompanionTab): CompanionGecko? =
         sessions.values.firstOrNull { it.tab == page && it.bridge.session.isOpen }?.bridge
+
+    private fun syncPageMarks(page: CompanionTab?, view: GeckoView?, bridge: CompanionGecko?) {
+        val mounted = pageMarks
+        if (mounted != null && (mounted.tab != page || mounted.gecko !== view || !mounted.gecko.isAttachedToWindow)) {
+            pageMarks = null
+            mounted.close()
+        }
+        drawShortcut.visibility = if (page != null) VISIBLE else GONE
+        if (page == null || view == null || bridge == null || !view.isAttachedToWindow || view.session !== bridge.session) return
+        val viewport = view.parent as? FrameLayout ?: return
+        if (pageMarks == null) {
+            pageMarks = CompanionPageMarks(activity, page, view, viewport, marksRail, panel, host, bridge,
+                authority = { drawingAuthority(page, view) },
+                stage = { attachment ->
+                    if (page == tab && page == selectedPage() && access.refusal(page) == null) {
+                        openWith("", defaultContext = false)
+                        putChip(CompanionChip.DRAWING, listOf(attachment.asDraft(page)))
+                    }
+                },
+                onDrawingClosed = ::restoreDrawingPanel,
+                onDocumentChanged = {
+                    if (chips.containsKey(CompanionChip.DRAWING)) {
+                        localDrafts.remove(CompanionChip.DRAWING)
+                        sender?.forget()
+                        panelChips()
+                    }
+                })
+        }
+        pageMarks?.refresh()
+    }
+
+    private fun selectedPage(): CompanionTab? = browser.selectedPersonalTab()?.let {
+        CompanionTab(it.id, host.groupForTab(it.id), it.address)
+    }
+
+    private fun drawingAuthority(page: CompanionTab, view: GeckoView): ViewPageState {
+        val selected = !closed && tab == page && selectedPage() == page && gecko === view && ownerCanListen()
+        val refusal = access.refusal(page, view.session?.settings?.usePrivateMode != false)
+        val surfaces = runCatching(host.protectedSurfaces).getOrElse { CompanionProtectedSurfaces(approvalWaiting = true) }
+        val active = (threads[page.group]?.presence?.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
+        val origin = webUri(page.address)?.takeIf { it.scheme.equals("https", ignoreCase = true) }?.let(::policyOrigin)
+        val allowed = selected && refusal == null && active != null && origin != null && runCatching {
+            host.watchPolicy.allows(origin, WatchAction.READ) && host.watchPolicy.allows(origin, WatchAction.VIEW)
+        }.getOrDefault(false)
+        return ViewPageState(null, mode = active?.mode ?: ViewSessionMode.NONE,
+            attachmentId = active?.marksId.takeIf { selected }, neverAsk = refusal == CaptureRefusal.NEVER_ASK,
+            privateTab = refusal == CaptureRefusal.PRIVATE, approvalWaiting = surfaces.approvalWaiting,
+            sheetOpen = !selected || refusal != null || picking || overlay != null || chooser?.isShowing == true ||
+                panel.visibility == VISIBLE || surfaces.sheetOpen || surfaces.paymentHandover,
+            viewAllowed = allowed)
+    }
+
+    private fun drawAfterMenuDismiss() {
+        val selected = selectedPage() ?: return
+        val deadline = android.os.SystemClock.uptimeMillis() + 1_000
+        fun launch() {
+            if (closed || !expanded || selectedPage() != selected || !ownerCanListen()) return
+            if (activity.hasWindowFocus()) drawOnPage()
+            else if (android.os.SystemClock.uptimeMillis() < deadline) postOnAnimation(::launch)
+        }
+        post(::launch)
+    }
+
+    private fun drawOnPage() {
+        syncPage()
+        val page = pageMarks ?: return
+        if (closed || !ownerCanListen() || sending || preparing || picking || page.drawing) return
+        drawingFromPanel = expanded
+        dismissKeyboard()
+        layoutPanel()
+        val result = page.beginDrawing()
+        if (result.refusal != null) {
+            restoreDrawingPanel()
+            if (result.refusal == ViewRefusal.REGION) {
+                Toast.makeText(activity, R.string.b35_capture_unavailable, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun restoreDrawingPanel() {
+        if (!drawingFromPanel) return
+        drawingFromPanel = false
+        layoutPanel()
+    }
 
     private fun thread(page: CompanionTab): CompanionThread = threads.getOrPut(page.group, ::CompanionThread)
 
@@ -387,6 +506,7 @@ class CompanionBrowser private constructor(
                 }
                 CompanionChip.ELEMENT, CompanionChip.IMAGE, CompanionChip.VIDEO_MOMENT -> chooseElement(choices[index])
                 CompanionChip.AREA -> chooseArea()
+                CompanionChip.DRAWING -> drawOnPage()
                 CompanionChip.WHOLE_PAGE -> prepare(page, CompanionChip.WHOLE_PAGE, CaptureRequest.Page())
                 CompanionChip.FILE -> chooseFile(page)
                 CompanionChip.ANOTHER_TAB -> chooseOtherTab(page)
@@ -631,7 +751,8 @@ class CompanionBrowser private constructor(
             syncPage()
             return !closed && sending && expanded && stamp == generation && topic == thread.topic &&
                 tab == page && ownerCanListen() && access.refusal(page) == null && drafts.all { draft ->
-                    access.refusal(draft.page) == null && bridge(draft.page) != null
+                    access.refusal(draft.page) == null && bridge(draft.page) != null &&
+                        (draft.drawing == null || chips[CompanionChip.DRAWING]?.singleOrNull() === draft)
                 } && (attached == null ||
                     (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment == attached)
         }
@@ -647,7 +768,17 @@ class CompanionBrowser private constructor(
             ?: CompletableFuture.completedFuture(PageLabel("", ""))
         label.thenComposeAsync({ source ->
             check(stillAllowed())
-            sender.send(page, question, drafts, attached, source, ::stillAllowed)
+            val marks = pageMarks
+            val prepared = if (attached?.mode == ViewSessionMode.LIVE) marks?.prepareSend(drafts) else null
+            (prepared ?: CompletableFuture.completedFuture(drafts)).thenComposeAsync({ selected ->
+                check(stillAllowed())
+                sender.send(page, question, selected, attached, source, onDrawingSent = { id, anchor ->
+                    marks?.rememberCapture(attached, id, anchor)
+                }, stillAllowed = ::stillAllowed).thenApply { sent ->
+                    if (attached != null && stillAllowed()) marks?.shared(drafts)
+                    sent
+                }
+            }, main)
         }, main).whenCompleteAsync({ sent, failure ->
             if (closed) return@whenCompleteAsync
             if (failure == null && sent is SendResult.HandOff) {
@@ -755,6 +886,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun stopGroup(group: String, cancelOffer: Boolean = true) {
+        if (group == pageMarks?.tab?.group) pageMarks?.stop()
         val thread = threads[group] ?: return
         val active = thread.presence.deactivate(Instant.now())
         val pending = thread.pendingAttachment.takeIf { cancelOffer }
@@ -778,9 +910,13 @@ class CompanionBrowser private constructor(
     }
 
     private fun onEvent(event: CompanionEvent) {
-        if (closed) return
+        if (closed) {
+            if (event is CompanionEvent.ViewStep) event.result(ViewRefusal.DENIED.wireResult)
+            return
+        }
         val thread = threads.getOrPut(event.group, ::CompanionThread)
         when (event) {
+            is CompanionEvent.ViewStep -> receiveViewStep(event)
             is CompanionEvent.Attachment -> {
                 val eligible = event.group == tab?.group && access.refusal(tab) == null
                 val offered = thread.attachOffer?.expiresAt?.let { it > Instant.now() } == true
@@ -798,7 +934,13 @@ class CompanionBrowser private constructor(
                     if (active != event.ended) return
                 }
                 if (event.state == null) thread.pendingAttachment = null
+                val previous = (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
                 thread.presence.confirmed(event.state, Instant.now())
+                val confirmed = (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
+                if (previous != confirmed && event.group == tab?.group) {
+                    if (previous != null) pageMarks?.attachmentChanged()
+                    pageMarks?.refresh()
+                }
                 if (!ownerInForeground() || !eligible) stopGroup(event.group)
                 else if (event.state != null && thread.presence.current(Instant.now()) is CompanionPresence.Listening) {
                     thread.attachOffer = null
@@ -824,6 +966,29 @@ class CompanionBrowser private constructor(
                 }
             }
         }
+    }
+
+    private fun receiveViewStep(event: CompanionEvent.ViewStep) {
+        syncPage()
+        val page = tab
+        val marks = pageMarks
+        val active = (threads[event.group]?.presence?.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
+        val refused = when {
+            closed || page == null || marks?.tab != page || !ownerCanListen() || page.id != event.tabId ||
+                page.group != event.group || active == null || active.sessionId != event.sessionId ||
+                active.version != event.attachmentVersion -> ViewRefusal.DENIED
+            access.refusal(page) == CaptureRefusal.NEVER_ASK -> ViewRefusal.NEVER_ASK
+            else -> null
+        }
+        if (refused != null || marks == null || active == null) {
+            event.result((refused ?: ViewRefusal.DENIED).wireResult)
+            return
+        }
+        val step = runCatching { JSONObject(event.stepJson) }.getOrNull()
+        if (step == null) event.result(ViewRefusal.REGION.wireResult)
+        else marks.applyViewStep(step, active).whenCompleteAsync({ result, _ ->
+            event.result(result?.wireResult ?: ViewRefusal.REGION.wireResult)
+        }, main)
     }
 
     private fun savedAnswer(page: CompanionTab, answer: CompanionSay): AskSayAnswer {
@@ -969,7 +1134,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun layoutPanel() {
-        if (!expanded) {
+        if (!expanded || drawingFromPanel) {
             panel.visibility = GONE
             browser.setEndMargin(0)
             return
@@ -1086,6 +1251,8 @@ class CompanionBrowser private constructor(
         hide()
         closed = true
         handler.removeCallbacks(poll)
+        pageMarks?.close()
+        pageMarks = null
         deactivateAll()
         runCatching { subscription?.close() }
         activity.application.unregisterActivityLifecycleCallbacks(lifecycle)

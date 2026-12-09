@@ -3,9 +3,12 @@ package org.lemma.browser.sample
 
 import org.json.JSONArray
 import org.json.JSONObject
+import org.lemma.browser.agent.watch.ViewSessionMode
+import org.lemma.browser.agent.watch.WatchAuditEvent
 import org.lemma.browser.shell.companion.CompanionAttachOffer
 import org.lemma.browser.shell.companion.CompanionAttachment
 import org.lemma.browser.shell.companion.CompanionEvent
+import org.lemma.browser.shell.companion.CompanionProtectedSurfaces
 import org.lemma.browser.shell.companion.CompanionSendAuthority
 import org.lemma.browser.shell.companion.CompanionTransport
 import java.time.Instant
@@ -18,6 +21,8 @@ internal class SampleCompanion : CompanionTransport {
     val captureRequests = mutableListOf<String>()
     val messages = linkedMapOf<UUID, JSONObject>()
     val stopped = mutableListOf<CompanionAttachment>()
+    val watchAudit = mutableListOf<WatchAuditEvent>()
+    var protectedSurfaces = CompanionProtectedSurfaces()
     var authorizations = 0
         private set
     var prompt: String? = null
@@ -37,11 +42,20 @@ internal class SampleCompanion : CompanionTransport {
     override fun offerAttachCode(group: String) =
         CompletableFuture.completedFuture(CompanionAttachOffer("K7Q-2PX", Instant.now().plusSeconds(900)))
 
-    fun confirm(group: String = "ungrouped", seconds: Long = 720): CompanionAttachment {
-        val attached = CompanionAttachment(SESSION, ++generation, Instant.now().plusSeconds(seconds))
+    fun confirm(group: String = "ungrouped", seconds: Long = 720, mode: ViewSessionMode = ViewSessionMode.LIVE): CompanionAttachment {
+        val attached = CompanionAttachment(SESSION, ++generation, Instant.now().plusSeconds(seconds), mode)
         attachment = attached
         receiver?.invoke(CompanionEvent.Attachment(group, attached))
         return attached
+    }
+
+    fun viewStep(
+        step: JSONObject, bound: CompanionAttachment, tabId: String, group: String = "ungrouped",
+    ): CompletableFuture<String> {
+        val reply = CompletableFuture<String>()
+        val receive = receiver ?: return CompletableFuture.completedFuture("refused:denied")
+        receive(CompanionEvent.ViewStep(group, tabId, bound.sessionId, bound.version, step.toString()) { reply.complete(it) })
+        return reply
     }
 
     override fun stop(group: String, attachment: CompanionAttachment) {

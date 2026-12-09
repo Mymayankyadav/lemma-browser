@@ -87,8 +87,9 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B35MarksFixture.contract(getInstrumentation());
     }
 
-    public void testB35DrawnCaptureRedactsBeforeEncoding() {
-        B35MarksFixture.capture(getActivity(), getInstrumentation());
+    public void testB35DrawnCaptureRedactsBeforeEncoding() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B35DrawingFixture.capture(activity, getInstrumentation()));
     }
 
     public void testB35MarksReanchorAndClear() {

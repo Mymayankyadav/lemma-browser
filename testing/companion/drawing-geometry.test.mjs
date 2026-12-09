@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { fixtureBrowser } from '../../tests/browser-fixture.mjs';
+
+// Use the same assembled BF2/B23/B34 map that Gecko installs on the production tab.
+const assets = new URL('../../browser-core/build/generated/assets/secureFillPageMapAssets/lemma-page-map/', import.meta.url);
+const scripts = [
+  'const browser = { dom: { openOrClosedShadowRoot(element) { return element.shadowRoot; } } };',
+  ...await Promise.all(['input-boundary.js', 'privacy.js', 'fill-fields.js', 'page-map.js']
+    .map(name => readFile(new URL(name, assets), 'utf8'))),
+];
+const html = await readFile(new URL('../fixtures/b35-drawing.html', import.meta.url), 'utf8');
+
+test('the packaged Companion drawing projection keeps B34 IDs, withholds field values, and follows scroll and reflow', async t => {
+  const browser = await fixtureBrowser(t, { '/': html }, scripts);
+  await browser.load('/');
+  const before = await browser.evaluate(`(async () => {
+    lemmaFillFields.enableDetection();
+    await document.fonts.ready;
+    const page = await lemmaPageMap.companionMap(false);
+    globalThis.invalidations = 0;
+    globalThis.readDrawing = () => lemmaPageMap.drawingGeometry(() => invalidations++);
+    return { page, drawing: await readDrawing() };
+  })()`, true);
+  const id = before.page.entries.find(item => item.name === 'Second row')?.id;
+  assert.ok(id, 'the shared page should contain the text node');
+  const target = map => map.entries.find(item => item.id === id);
+  assert.equal(target(before.drawing).name, 'Second row');
+  assert.doesNotMatch(JSON.stringify(before.drawing), /SyntheticPassword|4111111111111111|489266/);
+  const fields = before.drawing.entries.filter(item => item.secure);
+  assert.ok(fields.length >= 6);
+  for (const { name, bounds: [x, y, right, bottom] } of fields) {
+    assert.equal(name, '');
+    assert.ok(before.drawing.secureRegions.some(([l, t, r, b]) => l <= x && t <= y && r >= right && b >= bottom));
+  }
+  await browser.evaluate(`(async () => {
+    window.scrollTo(0, 26);
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  })()`, true);
+  const scrolled = await browser.evaluate(`(async () => ({ drawing: await readDrawing(), invalidations }))()`, true);
+  assert.ok(scrolled.invalidations > 0);
+  assert.ok(scrolled.drawing.viewport[1] > before.drawing.viewport[1]);
+  assert.deepEqual(target(scrolled.drawing).bounds, target(before.drawing).bounds);
+  assert.equal(scrolled.drawing.layoutId, before.drawing.layoutId, 'scroll must preserve a frozen capture anchor');
+  await browser.evaluate(`document.body.classList.add('shifted')`);
+  const shifted = await browser.evaluate(`(async () => ({ drawing: await readDrawing(), invalidations }))()`, true);
+  assert.ok(shifted.invalidations > scrolled.invalidations);
+  assert.equal(shifted.drawing.documentId, before.drawing.documentId);
+  assert.notEqual(shifted.drawing.layoutId, scrolled.drawing.layoutId);
+  assert.ok(target(shifted.drawing).bounds[0] > target(scrolled.drawing).bounds[0] + 100);
+});

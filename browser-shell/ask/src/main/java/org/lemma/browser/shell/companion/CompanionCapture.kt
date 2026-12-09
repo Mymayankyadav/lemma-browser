@@ -14,7 +14,7 @@ internal data class CaptureVideo(val time: Int, val duration: Int?, val captions
 }
 
 /** In-memory only. No IDs or persistence are assigned while composing. */
-internal data class CaptureDraft(
+internal data class CaptureDraft @JvmOverloads constructor(
     val page: CompanionTab,
     val kind: CaptureKind,
     val safeUrl: String = "",
@@ -25,6 +25,7 @@ internal data class CaptureDraft(
     val jpeg: CompanionJpeg? = null,
     val video: CaptureVideo? = null,
     val selectionCut: Boolean = false,
+    val drawing: DrawingChoice? = null,
 )
 
 internal data class PickerEntry(val id: String, val name: String, val rect: CompanionRect)

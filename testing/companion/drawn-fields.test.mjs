@@ -36,3 +36,29 @@ test('B35 drawing fixture exercises B34 classification for every credential and 
   assert.equal(result.unchanged, true);
   assert.doesNotMatch(JSON.stringify(result.plan), /SyntheticPassword|489266|1579|4111111111111111|Synthetic ordinary field/);
 });
+
+const template = await read('tests/b35/fixtures/b35/drawn-fields.html');
+for (const [name, source, reasons] of [
+  ['login', 'testing/fixtures/b10-login.html', ['password']],
+  ['secure-fill', 'tests/secure-fill/fixtures/fill.html', ['otp', 'otp', 'card', 'pin', 'card', 'payment', 'card', null]],
+]) {
+  test('B35 device drawing template classifies the ' + name + ' fields individually', async t => {
+    const browser = await fixtureBrowser(t, { '/': await read(source) + template }, scripts);
+    await browser.load('/');
+    const result = await browser.evaluate(`(() => {
+      lemmaFillFields.enableDetection();
+      const plan = lemmaPageMap.companionPlan({});
+      const targets = [...document.querySelectorAll('.drawing-field input, .drawing-field [role=listbox]')];
+      return { plan, fields: targets.map(element => {
+        const box = element.getBoundingClientRect();
+        return [box.left, box.top, box.right, box.bottom];
+      }) };
+    })()`, true);
+    assert.equal(result.fields.length, reasons.length);
+    for (const [i, [left, top, right, bottom]] of result.fields.entries()) {
+      assert.ok(result.plan.rectangles.some(([x1, y1, x2, y2], r) =>
+        result.plan.reasons[r] === reasons[i] && x1 <= left && y1 <= top && x2 >= right && y2 >= bottom),
+      `Missing ${name} field ${i}`);
+    }
+  });
+}

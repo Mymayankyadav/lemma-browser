@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.companion
 
+import org.lemma.browser.agent.watch.ViewSessionMode
 import org.lemma.browser.rules.Origin
 import java.net.URI
 import java.time.Instant
@@ -17,6 +18,7 @@ enum class CompanionDefault { NOTHING, SELECTION, VISIBLE_TEXT, PAGE_MAP }
 
 enum class CompanionChip {
     SELECTION, ELEMENT, IMAGE, VIDEO_MOMENT, AREA, WHOLE_PAGE, FILE, ANOTHER_TAB, VISIBLE_TEXT,
+    DRAWING,
 }
 
 internal fun defaultChip(setting: CompanionDefault, hasSelection: Boolean) = when (setting) {
@@ -82,10 +84,11 @@ internal class CompanionAccess(
 }
 
 /** Only an attachment update confirmed by the host can enter Listening. */
-data class CompanionAttachment(
+data class CompanionAttachment @JvmOverloads constructor(
     val sessionId: UUID,
     val version: Long,
     val expiresAt: Instant,
+    val mode: ViewSessionMode = ViewSessionMode.NONE,
 )
 
 sealed interface CompanionPresence {

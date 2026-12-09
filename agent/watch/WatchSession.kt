@@ -8,6 +8,8 @@ import android.view.Window
 import org.json.JSONObject
 import org.lemma.browser.agent.decodeGeckoPortMessage
 import org.lemma.browser.agent.requestPeerClose
+import org.lemma.browser.core.BrowserProfile
+import org.lemma.browser.core.BrowserRuntime
 import org.lemma.browser.guard.NetworkAudit
 import org.lemma.browser.guard.NetworkAuditPhase
 import org.lemma.browser.guard.NetworkDecision
@@ -42,6 +44,7 @@ class WatchSession internal constructor(
     private val policy: WatchPolicy,
     private val originOf: (URI) -> Origin?,
     ownerWindow: Window? = null,
+    companionPanel: View? = null,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
     constructor(view: WatchGeckoView, extension: WebExtension, isWatching: () -> Boolean, audit: WatchAudit, policy: WatchPolicy) :
         this(view, extension, isWatching, audit, policy, ::watchOrigin)
@@ -84,7 +87,7 @@ class WatchSession internal constructor(
             val delegate = requireNotNull(window.callback)
             check(liveMounts.put(view, Unit) == null) { "This GeckoView already has a Live Watch session" }
             view.addOnAttachStateChangeListener(liveLifecycle)
-            liveInput = LiveWatchInput(window, view, delegate, ::pauseFromView).also { window.callback = it }
+            liveInput = LiveWatchInput(window, view, delegate, ::pauseFromView, companionPanel).also { window.callback = it }
         }
         try {
             session.webExtensionController.setMessageDelegate(extension, this, NATIVE_APP)
@@ -302,11 +305,21 @@ class WatchSession internal constructor(
         private const val NATIVE_APP = "lemma.watch_view"
         private const val SETTINGS_APP = "lemma.watch_settings"
         private val liveMounts = WeakHashMap<GeckoView, Unit>()
+        private val installations = WeakHashMap<GeckoRuntime, GeckoResult<WebExtension>>()
+
+        /** Reuse the personal runtime's installed filters, settings delegate and network audit sink. */
+        fun extensionForLive(view: GeckoView): GeckoResult<WebExtension> {
+            checkMainThread()
+            require(view.session?.settings?.usePrivateMode == false)
+            val runtime = BrowserRuntime.engine(view.context, BrowserProfile.Personal)
+            return installations[runtime] ?: install(runtime)
+        }
 
         /**
          * Mount the existing guarded Watch overlay actor on the Companion's selected GeckoView.
          * The authenticated Live host supplies current listening and site policy and closes on Stop.
          */
+        @JvmOverloads
         fun attachLive(
             view: GeckoView,
             ownerWindow: Window,
@@ -314,7 +327,8 @@ class WatchSession internal constructor(
             isListening: () -> Boolean,
             audit: WatchAudit,
             policy: WatchPolicy,
-        ): WatchSession = WatchSession(view, extension, isListening, audit, policy, ::watchOrigin, ownerWindow)
+            companionPanel: View? = null,
+        ): WatchSession = WatchSession(view, extension, isListening, audit, policy, ::watchOrigin, ownerWindow, companionPanel)
 
         /** Installs runtime-wide saved filters. Ordinary tabs can read them without attaching Watch. */
         fun install(
@@ -331,6 +345,7 @@ class WatchSession internal constructor(
             val saved = filters.toList()
             val controller = runtime.webExtensionController
             val result = GeckoResult<WebExtension>()
+            installations[runtime] = result
             val main = Handler(Looper.getMainLooper())
             controller.ensureBuiltIn(asset, EXTENSION_ID).accept({ installed ->
                 main.post {
@@ -341,10 +356,12 @@ class WatchSession internal constructor(
                         extension.setMessageDelegate(SettingsDelegate(saved, networkAudit), SETTINGS_APP)
                         result.complete(extension)
                     } catch (failure: RuntimeException) {
+                        if (installations[runtime] === result) installations.remove(runtime)
                         result.completeExceptionally(failure)
                     }
                 }
             }, { failure ->
+                if (installations[runtime] === result) installations.remove(runtime)
                 result.completeExceptionally(failure ?: IllegalStateException("Watch extension installation failed"))
             })
             return result

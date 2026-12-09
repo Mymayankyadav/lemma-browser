@@ -2,8 +2,17 @@
 package org.lemma.browser.shell.companion
 
 import android.net.Uri
+import org.lemma.browser.agent.watch.WatchAudit
+import org.lemma.browser.agent.watch.WatchPolicy
 
 enum class CompanionFilePicker { PHOTO, PDF }
+
+/** Native surfaces controlled by the embedding app, outside the browser's own sheet and pickers. */
+data class CompanionProtectedSurfaces(
+    val sheetOpen: Boolean = false,
+    val approvalWaiting: Boolean = false,
+    val paymentHandover: Boolean = false,
+)
 
 /** Owner settings and native host actions for a personal browser surface. */
 class CompanionHost(
@@ -18,4 +27,7 @@ class CompanionHost(
     val showOnPage: ((CompanionTab, CompanionReference) -> Boolean)? = null,
     val makeCard: ((CompanionTab, String) -> Unit)? = null,
     val saveToNotes: ((CompanionTab, String) -> Unit)? = null,
+    val protectedSurfaces: () -> CompanionProtectedSurfaces = { CompanionProtectedSurfaces() },
+    val watchPolicy: WatchPolicy = WatchPolicy { _, _ -> false },
+    val watchAudit: WatchAudit? = null,
 )

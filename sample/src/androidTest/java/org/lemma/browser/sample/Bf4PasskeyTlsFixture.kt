@@ -68,6 +68,7 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
 
     val origin: URI = URI("https://$HOST:${listener.localPort}")
     private val pages = ConcurrentHashMap<String, URI>()
+    private val localPages = ConcurrentHashMap<String, ByteArray>()
     private val writes = ConcurrentHashMap<String, CopyOnWriteArrayList<Receipt>>()
     private val stages = ConcurrentHashMap<String, AtomicInteger>()
     private val error = AtomicReference<String?>()
@@ -151,6 +152,13 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
         check(pages.putIfAbsent(page.target(), fixture) == null &&
             writes.putIfAbsent(endpoint.target(), CopyOnWriteArrayList()) == null)
         return page to endpoint
+    }
+
+    /** A synthetic owner page for capture tests whose wire contract requires an HTTPS origin. */
+    fun registerPage(path: String, html: String): URI {
+        require(path.matches(Regex("/[a-z-]+")))
+        check(localPages.putIfAbsent(path, html.toByteArray(Charsets.UTF_8)) == null)
+        return origin.resolve(path)
     }
 
     fun receipts(endpoint: URI): List<Receipt> {
@@ -260,7 +268,10 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
             .associate { it.substringBefore(':').lowercase() to it.substringAfter(':').trim() }
         val page = pages[target]
         val receipts = writes[target]
-        if (method == "GET" && page != null) {
+        val local = localPages[target]
+        if (method == "GET" && local != null) {
+            respond(connection, "200 OK", local, "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n")
+        } else if (method == "GET" && page != null) {
             val upstream = page.toURL().openConnection() as HttpURLConnection
             try {
                 upstream.connectTimeout = 3_000

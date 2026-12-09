@@ -6,8 +6,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
-import android.os.Handler
-import android.os.Looper
 import org.lemma.browser.agent.CompanionMask
 import org.lemma.browser.agent.CompanionMaskReason
 import org.lemma.browser.agent.CompanionPixels
@@ -15,25 +13,24 @@ import org.lemma.browser.agent.CompanionRect
 import org.lemma.browser.agent.watch.CaptureRect
 import org.lemma.browser.agent.watch.PageBox
 import org.lemma.browser.agent.watch.ViewPageGeometry
-import org.lemma.browser.agent.watch.ViewPageState
 import org.lemma.browser.shell.companion.DrawingAttachment
 import org.lemma.browser.shell.companion.DrawingElement
 import org.lemma.browser.shell.companion.DrawingImage
 import org.lemma.browser.shell.companion.DrawingRedaction
 import org.lemma.browser.shell.companion.DrawingRedactionReason
-import org.mozilla.geckoview.GeckoView
-import java.util.concurrent.CompletableFuture
+import org.lemma.browser.shell.companion.PageLabel
 import kotlin.math.ceil
 import kotlin.math.floor
 
 /** The classified rectangle supplied by the Companion capture path, in document CSS pixels. */
 data class DrawingMask(val region: PageBox, val reason: DrawingRedactionReason? = null)
 
-/** A redacted, unencoded Gecko frame. The original's ownership stays with the capture provider. */
+/** Owner-local pixels verified and redacted by the Companion before ink is added. */
 class RedactedDrawingFrame private constructor(
     internal val pixels: Bitmap,
     val page: ViewPageGeometry,
     private val masks: List<DrawingMask>,
+    private val pageLabel: PageLabel,
 ) : AutoCloseable {
     internal fun attachment(strokes: List<DrawingStroke>): DrawingAttachment? {
         val selected = selectDrawing(page, strokes) ?: return null
@@ -49,7 +46,7 @@ class RedactedDrawingFrame private constructor(
             return DrawingAttachment(
                 cropped, if (whole == crop) cropped else encode(copy, whole) ?: return null,
                 selected.elementIds.map { id -> DrawingElement(id, page.elements.getValue(id).text) },
-                selected.strokes.mapNotNull(DrawingStroke::label), selected.strokes.size, page.documentId, page.layoutId,
+                selected.strokes.mapNotNull(DrawingStroke::label), selected.strokes.size, page.documentId, page.layoutId, pageLabel,
             )
         } finally {
             copy.recycle()
@@ -76,14 +73,16 @@ class RedactedDrawingFrame private constructor(
             val region = pixelRect(pageCrop.project(mask.region, bounds).inset(-4.0), jpeg.width, jpeg.height)
             if (region.isEmpty) null else CaptureRect(region.left, region.top, region.width(), region.height())
         }
-        return DrawingImage(jpeg.bytes, jpeg.width, jpeg.height, redactions, (painted + redactions.map { it.rect }).distinct(), pageCrop)
+        return DrawingImage(jpeg, redactions, (painted + redactions.map { it.rect }).distinct(), pageCrop)
     }
 
     override fun close() = pixels.recycle()
 
     companion object {
         /** The B34 verifier already checked the compositor frame and painted unreadable regions. */
-        internal fun fromCompanion(bitmap: Bitmap, page: ViewPageGeometry, redactions: List<CompanionMask>): RedactedDrawingFrame? {
+        internal fun fromCompanion(
+            bitmap: Bitmap, page: ViewPageGeometry, redactions: List<CompanionMask>, pageLabel: PageLabel,
+        ): RedactedDrawingFrame? {
             val image = PageBox(0.0, 0.0, bitmap.width.toDouble(), bitmap.height.toDouble())
             val classified = redactions.map { mask ->
                 val rect = mask.rect
@@ -92,72 +91,18 @@ class RedactedDrawingFrame private constructor(
                 DrawingMask(image.project(box, page.viewport),
                     DrawingRedactionReason.entries.firstOrNull { it.wireName == mask.reason?.wire })
             }
-            val unmapped = (page.secureRegions + page.elements.values.filter { it.secure }.map { it.bounds } + page.protectedRegions)
-                .filter { region -> classified.none { it.region.contains(region) } }.map { DrawingMask(it) }
-            return redact(bitmap, page, classified + unmapped)
-        }
-
-        /**
-         * Capture from the owner's mounted Gecko surface. Companion supplies its preflight mask and
-         * a verifier for the compositor frame before any pixels can reach the drawing overlay.
-         */
-        fun capture(
-            view: GeckoView,
-            current: () -> ViewPageState,
-            masks: List<DrawingMask>,
-            verifyFrame: (Bitmap) -> CompletableFuture<Boolean>,
-        ): CompletableFuture<RedactedDrawingFrame?> {
-            val session = view.session
-            val result = CompletableFuture<RedactedDrawingFrame?>()
-            val state = current()
-            val page = state.page
-            if (state.neverAsk || state.privateTab || state.approvalWaiting || state.sheetOpen || page == null ||
-                session == null || session.settings.usePrivateMode || !session.isOpen || !view.isShown) {
-                result.complete(null)
-                return result
-            }
-            val plan = masks.toList()
-            val main = Handler(Looper.getMainLooper())
-            try {
-                view.capturePixels().accept({ bitmap ->
-                    if (bitmap == null) {
-                        result.complete(null)
-                    } else {
-                        val confirmation = try {
-                            verifyFrame(bitmap)
-                        } catch (failure: RuntimeException) {
-                            CompletableFuture<Boolean>().apply { completeExceptionally(failure) }
-                        }
-                        confirmation.whenComplete { confirmed, failure ->
-                            main.post {
-                                try {
-                                    val now = current()
-                                    val redacted = if (failure == null && confirmed == true && view.session === session &&
-                                        session.isOpen && view.isShown && !now.neverAsk && !now.privateTab &&
-                                        !now.approvalWaiting && !now.sheetOpen && now.page == page) {
-                                        redact(bitmap, page, plan)
-                                    } else null
-                                    if (!result.complete(redacted)) redacted?.close()
-                                } catch (error: RuntimeException) {
-                                    result.completeExceptionally(error)
-                                } finally {
-                                    bitmap.recycle()
-                                }
-                            }
-                        }
-                    }
-                }, { result.complete(null) })
-            } catch (failure: RuntimeException) {
-                result.completeExceptionally(failure)
-            }
-            return result
+            // An uncovered protected region invalidates the proof. Only the production classifier
+            // can supply masks, including its non-wire masks for ordinary editors and overlays.
+            return redact(bitmap, page, classified, pageLabel)
         }
 
         /**
          * Shared native redaction after the Companion has matched the capture to its classification.
          * Refuse incomplete or malformed bounds. Paint on a software copy before scaling or encoding.
          */
-        internal fun redact(raw: Bitmap, page: ViewPageGeometry, masks: List<DrawingMask>): RedactedDrawingFrame? {
+        private fun redact(
+            raw: Bitmap, page: ViewPageGeometry, masks: List<DrawingMask>, pageLabel: PageLabel,
+        ): RedactedDrawingFrame? {
             if (raw.isRecycled || !page.viewport.valid || masks.any { !it.region.valid } ||
                 raw.width.toLong() * raw.height > 16_000_000L) return null
             val protected = page.secureRegions + page.elements.values.filter { it.secure }.map { it.bounds } +
@@ -171,7 +116,7 @@ class RedactedDrawingFrame private constructor(
             paintMasks(Canvas(copy), page.viewport, size, masks)
             // Treat coverage classified by B34 as secure even if the page map omitted it.
             val covered = page.copy(secureRegions = page.secureRegions + masks.map(DrawingMask::region))
-            return RedactedDrawingFrame(copy, covered, masks.toList())
+            return RedactedDrawingFrame(copy, covered, masks.toList(), pageLabel)
         }
     }
 }

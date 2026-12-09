@@ -3,19 +3,13 @@ package org.lemma.browser.sample
 
 import android.app.Instrumentation
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.Color
 import android.os.SystemClock
-import android.view.InputDevice
-import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
 import org.lemma.browser.agent.watch.PageBox
@@ -25,139 +19,20 @@ import org.lemma.browser.agent.watch.ViewPageState
 import org.lemma.browser.agent.watch.ViewSessionMode
 import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.core.DriveRuntimeFixture
-import org.lemma.browser.shell.MenuContext
-import org.lemma.browser.shell.MenuIds
-import org.lemma.browser.shell.MenuRegistry
-import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.companion.CompanionDrawingHost
 import org.lemma.browser.shell.companion.DrawingAttachment
-import org.lemma.browser.shell.companion.DrawingImage
-import org.lemma.browser.shell.companion.DrawingRedactionReason
 import org.lemma.browser.shell.marks.B35PageTools
-import org.lemma.browser.shell.marks.DrawingChip
-import org.lemma.browser.shell.companion.CompanionDrawingCapture
-import org.lemma.browser.shell.companion.CompanionTab
 import org.lemma.browser.shell.marks.RedactedDrawingFrame
 import org.lemma.browser.testing.b35.ViewStepContractCheck
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 
 internal object B35MarksFixture {
     @JvmStatic fun contract(instrumentation: Instrumentation) {
         instrumentation.context.assets.open("b35/browser-view-step.fixtures.json").bufferedReader().use {
             ViewStepContractCheck.verify(it.readText())
         }
-    }
-
-    @JvmStatic fun capture(activity: MainActivity, instrumentation: Instrumentation) = withPage(activity, instrumentation) { page ->
-        page.onUi {
-            neverAsk = true
-            check(tools.beginDrawing().wireResult == "refused:never_ask")
-            check(captures == 0)
-            neverAsk = false
-            val layout = checkNotNull(geometry)
-            val field = layout.elements.getValue("pm:pin").bounds
-            val (x, y) = coordinate(layout.viewport, field.centerX, field.centerY)
-            tap(viewport, x, y)
-        }
-        page.await("the web field has focus") { focused == "pin" }
-        page.onUi {
-            refuseNextCapture = true
-            check(ask.performLongClick())
-        }
-        page.await("the first redacted freeze recovers from an unavailable proof") {
-            captures >= 2 && drawingView() != null && frameReady
-        }
-        page.onUi { check(activity.currentFocus === drawingView() && !gecko.hasFocus()) }
-        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_5)
-        instrumentation.waitForIdleSync()
-        page.onUi {
-            check(pageKeys == 0)
-            tools.cancelDrawing()
-            check(attachment == null)
-            // Drop the editable's focus before checking the individual field masks.
-            tap(viewport, 10f, 110f)
-        }
-        page.await("focus left the editable") { focused != "pin" }
-        page.onUi {
-            frameReady = false
-            check(pen.performClick())
-        }
-        page.await("the composer pen opens drawing") { drawingView() != null && frameReady }
-        page.onUi {
-            tools.cancelDrawing()
-            frameReady = false
-            check(shortcut.performClick())
-        }
-        page.await("the toolbar shortcut opens drawing") { drawingView() != null && frameReady }
-        page.onUi {
-            tools.cancelDrawing()
-            frameReady = false
-            check(menu.perform(MenuIds.DrawToAsk, MenuContext(MenuTarget.PAGE, isPrivate = false)))
-        }
-        page.await("the B30 menu opens drawing") { drawingView() != null && frameReady }
-        val beforeGesture = page.onUi { captures }
-        page.onUi {
-            val drawing = checkNotNull(drawingView())
-            val window = checkNotNull(geometry).viewport
-            val from = coordinate(window, 21.0, 132.0)
-            val to = coordinate(window, 200.0, 494.0)
-            checkNotNull(findButton(drawing, "Pen · Rose"))
-            // A pen loop gives the attachment both an ink path and the enclosed page-map text.
-            draw(drawing, listOf(from, to.first to from.second, to, from.first to to.second, from))
-            check(attachment == null)
-            withholdGeometry = true
-            frameReady = false
-            pinch(drawing)
-            pinch(drawing)
-        }
-        SystemClock.sleep(350)
-        page.onUi {
-            check(drawingView() != null && captures == beforeGesture)
-            withholdGeometry = false
-        }
-        page.await("the latest multi-finger gesture refreezes without losing the drawing") {
-            captures > beforeGesture && frameReady && drawingView() != null
-        }
-        val baseline = page.onUi {
-            val pixels = CompletableFuture<Bitmap>()
-            gecko.capturePixels().accept(pixels::complete, pixels::completeExceptionally)
-            pixels
-        }.get(5, TimeUnit.SECONDS)
-        page.onUi {
-            val drawing = checkNotNull(drawingView())
-            val submit = checkNotNull(findButton(drawing, "Ask"))
-            check(submit.isEnabled)
-            check(submit.performClick())
-            val sentToComposer = checkNotNull(attachment)
-            check(sentToComposer.markCount == 1)
-            check(sentToComposer.elements.map { it.text } == listOf("Second row"))
-            check(sentToComposer.cropped.width < sentToComposer.wholeScreen.width)
-            val frame = checkNotNull(geometry)
-            try {
-                verifyOpaque(sentToComposer.cropped, sentToComposer.anchor(false).pageBounds, frame, baseline)
-                verifyOpaque(sentToComposer.wholeScreen, sentToComposer.anchor(true).pageBounds, frame, baseline)
-            } finally {
-                baseline.recycle()
-            }
-            val chip = DrawingChip(activity, sentToComposer) {}
-            val expand = checkNotNull(findButton(chip, "Drawing · 1 mark"))
-            check(!chip.expanded)
-            expand.performClick()
-            check(chip.expanded && sentToComposer.image(chip.expanded) === sentToComposer.wholeScreen)
-        }
-        val retained = AtomicReference<Bitmap>()
-        val failed = page.onUi {
-            RedactedDrawingFrame.capture(gecko, ::pageState, emptyList()) { original ->
-                retained.set(original)
-                error("Synthetic verifier failed")
-            }
-        }
-        check(failed.get(5, TimeUnit.SECONDS) == null)
-        page.await("the failing verifier's compositor frame was recycled") { retained.get()?.isRecycled == true }
     }
 
     @JvmStatic fun anchors(activity: MainActivity, instrumentation: Instrumentation) = withPage(activity, instrumentation) { page ->
@@ -232,27 +107,10 @@ internal object B35MarksFixture {
         val gecko = GeckoView(activity)
         val viewport = FrameLayout(activity)
         val chipRail = LinearLayout(activity)
-        val pen = Button(activity)
-        val ask = Button(activity)
-        val shortcut = Button(activity)
-        val menu = MenuRegistry()
         lateinit var tools: B35PageTools
-        private lateinit var capture: CompanionDrawingCapture
-        private var address = "about:blank"
         var geometry: ViewPageGeometry? = null
         var hideForSheet = false
-        var neverAsk = false
-        var frameReady = false
-        var withholdGeometry = false
-        var focused = ""
-        var pageKeys = 0
-        var captures = 0
-        var refuseNextCapture = false
-        var attachment: DrawingAttachment? = null
         private var documentNumber = 0
-        private val reasons = mapOf("password" to DrawingRedactionReason.PASSWORD, "otp" to DrawingRedactionReason.OTP,
-            "pin" to DrawingRedactionReason.PIN, "card" to DrawingRedactionReason.CARD,
-            "payment" to DrawingRedactionReason.PAYMENT, "suggestion" to DrawingRedactionReason.CARD, "editor" to null)
 
         fun start() {
             activity.setContentView(LinearLayout(activity).apply {
@@ -260,11 +118,6 @@ internal object B35MarksFixture {
                 chipRail.minimumHeight = (48 * resources.displayMetrics.density).toInt()
                 addView(chipRail, LinearLayout.LayoutParams(-1, -2))
                 addView(viewport, LinearLayout.LayoutParams(-1, 0, 1f))
-                addView(LinearLayout(activity).apply {
-                    addView(pen.apply { text = "Pen" })
-                    addView(ask.apply { text = "Ask" })
-                    addView(shortcut.apply { text = "Draw" })
-                })
             })
             session.contentDelegate = object : GeckoSession.ContentDelegate {
                 override fun onTitleChange(session: GeckoSession, title: String?) {
@@ -273,7 +126,6 @@ internal object B35MarksFixture {
             }
             session.progressDelegate = object : GeckoSession.ProgressDelegate {
                 override fun onPageStart(session: GeckoSession, url: String) {
-                    address = url
                     documentNumber++
                     geometry = null
                     tools.onNavigation()
@@ -282,11 +134,7 @@ internal object B35MarksFixture {
             session.open(DriveRuntimeFixture.runtime(activity))
             gecko.setSession(session)
             viewport.addView(gecko, FrameLayout.LayoutParams(-1, -1))
-            capture = checkNotNull(CompanionDrawingCapture.mount(gecko, {
-                CompanionTab("b35-fixture", "b35-fixture", address)
-            }))
             tools = B35PageTools(activity, viewport, gecko, chipRail, this)
-            tools.bindDrawingEntries(menu, pen, ask, shortcut) {}
             session.setActive(true)
             session.loadUri(CATALOGUE + "b35-drawing.html")
         }
@@ -294,35 +142,18 @@ internal object B35MarksFixture {
         private fun readGeometry(data: JSONObject) {
             val raw = data.getJSONObject("rects")
             val elements = raw.keys().asSequence().associate { id ->
-                "pm:$id" to ViewPageElement(box(raw.getJSONArray(id)), if (id == "answer") "Second row" else "",
-                    secure = id in reasons)
+                "pm:$id" to ViewPageElement(box(raw.getJSONArray(id)))
             }
             geometry = ViewPageGeometry("fixture-$documentNumber", box(data.getJSONArray("view")), elements)
-            focused = data.optString("focused")
-            pageKeys = data.optInt("pageKeys")
             viewport.postInvalidateOnAnimation()
         }
 
-        override fun pageState() = ViewPageState(geometry.takeUnless { withholdGeometry }, ViewSessionMode.LIVE, "fixture-attach",
-            neverAsk = neverAsk, sheetOpen = hideForSheet, viewAllowed = true)
+        override fun pageState() = ViewPageState(geometry, ViewSessionMode.LIVE, "fixture-attach",
+            sheetOpen = hideForSheet, viewAllowed = true)
 
-        override fun captureForDrawing(): CompletableFuture<RedactedDrawingFrame?> {
-            frameReady = false
-            captures++
-            if (refuseNextCapture) {
-                refuseNextCapture = false
-                return CompletableFuture.completedFuture(null)
-            }
-            val ready = capture.capture(::pageState)
-            ready.whenComplete { frame, _ ->
-                viewport.post { frameReady = frame != null }
-            }
-            return ready
-        }
+        override fun captureForDrawing(): CompletableFuture<RedactedDrawingFrame?> = error("Marks-only fixture")
+        override fun addDrawing(attachment: DrawingAttachment) = error("Marks-only fixture")
 
-        override fun addDrawing(attachment: DrawingAttachment) { this.attachment = attachment }
-
-        fun drawingView(): View? = viewport.findViewById(org.lemma.browser.shell.R.id.b35_drawing_overlay)
         fun clearChip(): Button = chipRail.findViewById(org.lemma.browser.shell.R.id.b35_marks_clear)
         fun coordinate(window: PageBox, x: Double, y: Double): Pair<Float, Float> =
             ((x - window.left) / window.width * gecko.width).toFloat() to
@@ -365,7 +196,6 @@ internal object B35MarksFixture {
 
         fun close() {
             tools.close()
-            capture.close()
             gecko.releaseSession()
             session.close()
         }
@@ -376,7 +206,9 @@ internal object B35MarksFixture {
     }
 
     private fun withPage(activity: MainActivity, instrumentation: Instrumentation, check: (Fixture) -> Unit) {
-        val page = Fixture(activity, instrumentation)
+        val created = CompletableFuture<Fixture>()
+        instrumentation.runOnMainSync { created.completeWith(runCatching { Fixture(activity, instrumentation) }) }
+        val page = created.join()
         try {
             page.onUi { start() }
             page.await("Gecko layout and owner focus") { geometry != null && gecko.width > 0 && activity.hasWindowFocus() }
@@ -386,74 +218,11 @@ internal object B35MarksFixture {
         }
     }
 
-    private fun verifyOpaque(saved: DrawingImage, imageOnPage: PageBox, geometry: ViewPageGeometry, baseline: Bitmap) {
-        check(saved.width <= 1600 && saved.height <= 1600 && saved.jpeg.size <= 1_048_576)
-        val bitmap = checkNotNull(BitmapFactory.decodeByteArray(saved.jpeg, 0, saved.jpeg.size))
-        try {
-            check(saved.redactions.map { it.reason }.toSet() == DrawingRedactionReason.entries.toSet())
-            val fields = geometry.elements.filterValues { it.secure }
-            check(fields.size == 7)
-            val output = PageBox(0.0, 0.0, bitmap.width.toDouble(), bitmap.height.toDouble())
-            val original = PageBox(0.0, 0.0, baseline.width.toDouble(), baseline.height.toDouble())
-            for ((id, field) in fields) {
-                val inside = field.bounds.inset(3.0)
-                check(imageOnPage.contains(inside)) { "$id is missing from the fixture crop" }
-                val region = imageOnPage.project(inside, output)
-                var highContrast = 0
-                for (y in region.top.toInt() + 1 until region.bottom.toInt() - 1) {
-                    for (x in region.left.toInt() + 1 until region.right.toInt() - 1) {
-                        val docX = imageOnPage.left + x * imageOnPage.width / output.width
-                        val docY = imageOnPage.top + y * imageOnPage.height / output.height
-                        val sourceX = ((docX - geometry.viewport.left) * original.width / geometry.viewport.width).toInt()
-                        val sourceY = ((docY - geometry.viewport.top) * original.height / geometry.viewport.height).toInt()
-                        val before = baseline.getPixel(sourceX, sourceY)
-                        if (Color.red(before) > Color.green(before) + 60 && Color.red(before) > Color.blue(before) + 60) highContrast++
-                        val pixel = bitmap.getPixel(x, y)
-                        check(Color.red(pixel) < 35 && Color.green(pixel) < 35 && Color.blue(pixel) < 35) { "$id painted through" }
-                    }
-                }
-                check(highContrast > 10) { "$id did not render its independent high-contrast template" }
-            }
-        } finally {
-            bitmap.recycle()
-        }
-    }
-
     private fun annotation(id: String) = JSONObject("""{"kind":"annotate","marks":[{"type":"box","target":{"element_id":"$id"}}]}""")
 
     private fun box(array: JSONArray) = PageBox(array.getDouble(0), array.getDouble(1), array.getDouble(2), array.getDouble(3))
 
-    private fun findButton(root: View, label: String): Button? {
-        if (root is Button && root.text.toString() == label) return root
-        if (root is ViewGroup) for (index in 0 until root.childCount) {
-            findButton(root.getChildAt(index), label)?.let { return it }
-        }
-        return null
-    }
-
     private fun tap(view: View, x: Float, y: Float) = draw(view, listOf(x to y, x to y))
-
-    private fun pinch(view: View) {
-        val now = SystemClock.uptimeMillis()
-        val first = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER }
-        val second = MotionEvent.PointerProperties().apply { id = 1; toolType = MotionEvent.TOOL_TYPE_FINGER }
-        val left = MotionEvent.PointerCoords().apply { x = view.width * 0.3f; y = view.height * 0.6f; pressure = 1f }
-        val right = MotionEvent.PointerCoords().apply { x = view.width * 0.7f; y = view.height * 0.6f; pressure = 1f }
-        fun event(action: Int, two: Boolean) {
-            val input = MotionEvent.obtain(now, SystemClock.uptimeMillis(), action, if (two) 2 else 1,
-                if (two) arrayOf(first, second) else arrayOf(first), if (two) arrayOf(left, right) else arrayOf(left),
-                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
-            try {
-                view.dispatchTouchEvent(input)
-            } finally {
-                input.recycle()
-            }
-        }
-        event(MotionEvent.ACTION_DOWN, false)
-        event(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), true)
-        event(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), true)
-        event(MotionEvent.ACTION_UP, false)
-    }
 
     private fun draw(view: View, points: List<Pair<Float, Float>>) {
         val time = SystemClock.uptimeMillis()
