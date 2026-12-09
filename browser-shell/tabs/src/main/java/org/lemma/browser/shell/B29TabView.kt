@@ -447,9 +447,10 @@ class ManualTabView private constructor(
         switcher.refresh()
     }
 
-    internal fun bindMiniTabs(provider: TabBadgeProvider, returnTab: (String) -> Unit) {
+    internal fun bindMiniTabs(provider: TabBadgeProvider, returnTab: (String) -> Unit, detach: () -> Unit) {
         if (privateMode || closed) return
-        miniTabs = MiniTabWindow(provider, returnTab)
+        miniTabs?.takeUnless { it.provider === provider }?.detach?.invoke()
+        miniTabs = MiniTabWindow(provider, returnTab, detach)
         setTabBadgeProvider(provider)
     }
 
@@ -462,7 +463,11 @@ class ManualTabView private constructor(
         if (!closed && badgeProvider === provider) switcher.refresh()
     }
 
-    private data class MiniTabWindow(val provider: TabBadgeProvider, val returnTab: (String) -> Unit)
+    private data class MiniTabWindow(
+        val provider: TabBadgeProvider,
+        val returnTab: (String) -> Unit,
+        val detach: () -> Unit,
+    )
 
     private fun returnMiniTab(id: String) {
         miniTabs?.returnTab?.invoke(id)

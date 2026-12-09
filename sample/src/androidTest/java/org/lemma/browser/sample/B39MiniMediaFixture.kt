@@ -36,11 +36,14 @@ internal object B39MiniMediaFixture {
     ) {
         requirePictureInPicture(activity)
         val fixture = instrumentation.onUi { MediaTab(activity) }
+        var audio: MediaController? = null
         try {
             awaitVisible(activity, instrumentation, fixture)
+            awaitNoPlayingNotification(activity)
             playFixtureAudio.run()
             awaitTitle(instrumentation, fixture, "Fixture audio playing")
-            val audio = awaitPlayingNotification(activity)
+            val playing = awaitPlayingNotification(activity)
+            audio = playing
 
             instrumentation.onUi {
                 check(fixture.mini.controller.snapshot.pageVisible)
@@ -51,15 +54,14 @@ internal object B39MiniMediaFixture {
             await("the same audio notification playing with the sample in the background") {
                 instrumentation.onUi { !activity.hasWindowFocus() } &&
                     mediaNotifications(activity).any {
-                        it.sessionToken == audio.sessionToken && it.playbackState?.state == PlaybackState.STATE_PLAYING
+                        it.sessionToken == playing.sessionToken && it.playbackState?.state == PlaybackState.STATE_PLAYING
                     }
             }
             instrumentation.onUi(fixture::checkBackgroundBubble)
         } finally {
             instrumentation.onUi {
                 try {
-                    mediaNotifications(activity).firstOrNull { it.fixtureTitle == "Lemma test tone" }
-                        ?.transportControls?.stop()
+                    audio?.transportControls?.stop()
                 } finally {
                     fixture.close()
                 }
@@ -94,8 +96,10 @@ internal object B39MiniMediaFixture {
 
     @JvmStatic
     fun playingFullTabKeepsBubbleControls(
-        activity: MainActivity, instrumentation: Instrumentation, click: Consumer<String>,
+        activity: MainActivity, instrumentation: Instrumentation, playFixtureAudio: Runnable, click: Consumer<String>,
     ) {
+        awaitNoPlayingNotification(activity)
+        playFixtureAudio.run()
         val audio = awaitPlayingNotification(activity)
         val mini = instrumentation.onUi {
             val root = activity.findViewById<ViewGroup>(android.R.id.content)
@@ -215,11 +219,17 @@ internal object B39MiniMediaFixture {
             detail = { mediaNotifications(context).map { it.fixtureTitle to it.playbackState?.state }.toString() },
         ) {
             playing = mediaNotifications(context).firstOrNull {
-                it.fixtureTitle == "Lemma test tone" && it.playbackState?.state == PlaybackState.STATE_PLAYING
+                it.playbackState?.state == PlaybackState.STATE_PLAYING
             }
             playing != null
         }
         return checkNotNull(playing)
+    }
+
+    private fun awaitNoPlayingNotification(context: Context) {
+        await("the sample to start with no playing media notification") {
+            mediaNotifications(context).none { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+        }
     }
 
     private val MediaController.fixtureTitle: String?

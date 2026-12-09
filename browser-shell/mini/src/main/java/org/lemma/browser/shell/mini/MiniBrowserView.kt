@@ -268,9 +268,19 @@ class MiniBrowserView(
     /** Connects the card badges and returns sessions when the full tab owner needs them. */
     fun bindTabSwitcher(tabs: ManualTabView?) {
         if (closed || tabSwitcher === tabs) return
-        tabSwitcher?.unbindMiniTabs(windowBadge)
+        val previous = tabSwitcher
+        if (previous != null) {
+            controller.returnTabsToFull()
+            if (tabSwitcher !== previous) return
+            previous.unbindMiniTabs(windowBadge)
+            tabSwitcher = null
+        }
+        tabs?.bindMiniTabs(
+            windowBadge,
+            returnTab = { controller.returnTabToFull(it) },
+            detach = { bindTabSwitcher(null) },
+        )
         tabSwitcher = tabs
-        tabs?.bindMiniTabs(windowBadge) { controller.returnTabToFull(it) }
     }
 
     fun setObscured(obscured: Boolean) = controller.setObscured(obscured)
@@ -425,7 +435,6 @@ class MiniBrowserView(
 
     override fun close() {
         if (closed) return
-        bindTabSwitcher(null)
         closed = true
         removePageVisibilityListener()
         controller.setPageVisible(false)
@@ -437,6 +446,8 @@ class MiniBrowserView(
             try {
                 controller.returnTabsToFull()
             } finally {
+                tabSwitcher?.unbindMiniTabs(windowBadge)
+                tabSwitcher = null
                 observer.close()
                 bindings.values.forEach(MiniTabBinding::close)
                 bindings.clear()

@@ -281,9 +281,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         withFreshPersonalTabs((activity, context, snapshot) -> {
             enterAddress(activity, CATALOGUE + "b9-media.html");
             awaitManualTitle(activity, "Fixture browser media");
-            clickTabControl("Play fixture audio");
-            awaitManualTitle(activity, "Fixture audio playing");
-            B39MiniMediaFixture.playingFullTabKeepsBubbleControls(activity, getInstrumentation(), this::clickTabControl);
+            B39MiniMediaFixture.playingFullTabKeepsBubbleControls(activity, getInstrumentation(), () -> {
+                clickTabControl("Play fixture audio");
+                awaitManualTitle(activity, "Fixture audio playing");
+            }, this::clickTabControl);
         });
     }
 

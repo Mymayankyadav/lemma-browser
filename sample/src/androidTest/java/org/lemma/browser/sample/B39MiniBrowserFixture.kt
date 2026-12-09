@@ -314,6 +314,18 @@ internal object B39MiniBrowserFixture {
                 check(close.performClick())
                 check(!mini.controller.hasWindowBadge(closing.id) && !mini.controller.selectTab(closing.id))
                 check(closing.fullView.session === closing.session) { "Undo should retain the returned session" }
+
+                val outstanding = mini.controller.miniTabs
+                check(outstanding.isNotEmpty())
+                mini.bindTabSwitcher(null)
+                check(mini.controller.miniTabs.isEmpty())
+                outstanding.forEach {
+                    check(it.fullView.session === it.session && !hasWindowBadge(shell, it.id))
+                }
+                mini.bindTabSwitcher(shell)
+                val borrowedAgain = outstanding.last()
+                check(mini.openTab(borrowedAgain, MiniState.BUBBLE) == MiniTabOpenResult.Opened(borrowedAgain, null))
+                check(hasWindowBadge(shell, borrowedAgain.id))
             }
         } finally {
             instrumentation.onUi(mini::close)
