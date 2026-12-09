@@ -202,19 +202,31 @@ internal object B39MiniBrowserFixture {
     @JvmStatic
     fun narrowDockAddress(activity: MainActivity, instrumentation: Instrumentation) {
         awaitWorkspace(activity, instrumentation)
-        B1LoopbackPage(page.toByteArray()).use { server ->
+        val title = "B39 narrow dock fixture"
+        val document = """
+            <!doctype html>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <title>$title</title>
+            <p>$title</p>
+        """.trimIndent()
+        B1LoopbackPage(document.toByteArray()).use { server ->
             val fixture = instrumentation.onUi {
-                LoadedTab(activity, server.url, controls = true, widthLimit = 640).also {
-                    it.mini.setWideLayout(true)
-                    it.open(MiniState.DOCK_SIDE)
-                }
+                LoadedTab(activity, server.url, controls = true, widthLimit = 640)
             }
             try {
-                await("the original document in the side dock") {
-                    instrumentation.onUi { fixture.events.location == server.url }
+                await("the original document to load in the full tab") {
+                    instrumentation.onUi { fixture.events.location == server.url && fixture.events.title == title }
                 }
-                await("the side-docked browser layout") {
-                    instrumentation.onUi { fixture.mini.controller.snapshot.pageVisible }
+                instrumentation.onUi {
+                    fixture.mini.setWideLayout(true)
+                    fixture.open(MiniState.DOCK_SIDE)
+                }
+                await("the original document visible in the side dock") {
+                    instrumentation.onUi {
+                        fixture.mini.controller.snapshot.pageVisible && fixture.events.location == server.url &&
+                            fixture.mini.geckoView.session === fixture.tab.session
+                    }
                 }
                 for (fraction in listOf(0.65f, 0.50f, 0.35f)) {
                     instrumentation.onUi { fixture.mini.controller.snapDock(fraction) }
