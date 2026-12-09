@@ -91,6 +91,30 @@ class CompanionStateTest {
         assertTrue(thread.draftRevision > sent)
     }
 
+    @Test fun startingANewTopicKeepsThePageForAGatewayAnswerToAnEarlierTurn() {
+        val thread = CompanionThread()
+        val topic = thread.topic
+        val route = CompanionAnswerRoute(topic, page, emptyMap())
+        thread.turns["QX7-K2P"] = route
+        thread.newTopic()
+        assertTrue(thread.topic > topic)
+        assertEquals(route, thread.turns["QX7-K2P"])
+        assertTrue(thread.messages.isEmpty())
+    }
+
+    @Test fun citationSourcesFollowTheCapturedTabAcrossBothReplyModes() {
+        val other = page.copy(id = "other-tab", address = "https://general.fixture.invalid/other")
+        val draft = CaptureDraft(other, CaptureKind.PAGE, safeUrl = other.address, elementIds = listOf("pm:other:heading"))
+        val route = CompanionAnswerRoute(0, page, emptyMap()).from(listOf(draft))
+        val thread = CompanionThread()
+        thread.liveReply = route
+        thread.turns["QX7-K2P"] = route
+        val answer = CompanionSay("Other tab [1]", listOf(CompanionReference(1, "pm:other:heading", "")))
+        thread.receive(answer, requireNotNull(thread.liveReply))
+        thread.receive(answer, requireNotNull(thread.turns["QX7-K2P"]))
+        assertTrue(thread.messages.all { it.page == page && it.referenceSources["pm:other:heading"] == other })
+    }
+
     @Test fun unicodeSelectionQuestionAndOutlineLimitsPreserveWholeCharacters() {
         val exact = "🌿".repeat(8_000)
         assertEquals(SelectionText(exact, false), selectionText(exact))

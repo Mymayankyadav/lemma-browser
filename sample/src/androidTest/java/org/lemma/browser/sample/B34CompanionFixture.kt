@@ -125,10 +125,13 @@ object B34CompanionFixture {
         }
         await(test) { described(activity.companion, "Remove Area") != null }
 
+        onUi(test) { main.confirm() }
+        await(test) { header(activity).contains("listening") }
         addContext(activity, test, "Another tab")
         clickWindowText(test, other)
         await(test, 16_000) { described(activity.companion, "Remove Another tab") != null &&
-            activity.tray.selectedPersonalTab()?.address == address }
+            activity.tray.selectedPersonalTab()?.address == address && header(activity).contains("listening") &&
+            main.stopped.isEmpty() && main.ownerVisible }
         onUi(test) {
             check(activity.companion.hide())
             check(main.authorizations == 0 && main.captureRequests.isEmpty() && main.uploads.isEmpty() && main.messages.isEmpty())

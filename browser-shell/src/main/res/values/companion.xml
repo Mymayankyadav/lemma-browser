@@ -2,6 +2,8 @@
 <resources>
     <item name="companion_action" type="id" />
     <item name="companion_entry" type="id" />
+    <item name="companion_transport" type="id" />
+    <item name="companion_legacy_allowed" type="id" />
     <item name="companion_panel" type="id" />
     <item name="companion_compose" type="id" />
     <item name="companion_send" type="id" />

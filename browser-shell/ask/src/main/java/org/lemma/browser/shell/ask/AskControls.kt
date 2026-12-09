@@ -62,7 +62,7 @@ internal class AskControls(
         this.input = input as? AddressBarInput.Ask
         val explicit = this.input?.companion == true
         val installed = actions.getTag(R.id.companion_entry) != null
-        val useCompanion = installed && (explicit || !attached)
+        val useCompanion = usesCompanion(installed, explicit, attached, actions.getTag(R.id.companion_transport) == true)
         actions.visibility = if (activity is PrivateTabsActivity || this.input == null || explicit && !installed) View.GONE else View.VISIBLE
         for (index in 0 until actions.childCount) {
             val item = actions.getChildAt(index)
@@ -90,6 +90,12 @@ internal class AskControls(
 
     private fun launch(provider: AskProvider) {
         val text = input?.takeUnless(AddressBarInput.Ask::companion)?.question ?: return
+        @Suppress("UNCHECKED_CAST")
+        val allowed = actions.getTag(R.id.companion_legacy_allowed) as? () -> Boolean
+        if (allowed?.invoke() == false) {
+            Toast.makeText(activity, R.string.companion_never, Toast.LENGTH_SHORT).show()
+            return
+        }
         try {
             openDraft(provider.draft(text))
             draftOpened(text)

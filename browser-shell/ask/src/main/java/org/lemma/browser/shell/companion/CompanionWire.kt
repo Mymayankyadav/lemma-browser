@@ -136,10 +136,12 @@ internal object CompanionWire {
         val raw = value.optJSONArray("refs")
         if (value.has("refs") && raw == null) return null
         val refs = raw?.objects()?.map { reference ->
-            if (!reference.fields(setOf("n", "element_id", "quote"))) return null
+            if (!reference.fields(setOf("n", "element_id"), setOf("quote"))) return null
             val n = reference.integer("n")?.takeIf { it > 0 } ?: return null
             val id = reference.string("element_id")?.takeIf(elementId::matches) ?: return null
-            val quote = reference.string("quote")?.takeIf { it.characters() <= 200 } ?: return null
+            val quote = if (reference.has("quote")) {
+                reference.string("quote")?.takeIf { it.characters() <= 200 } ?: return null
+            } else ""
             CompanionReference(n, id, quote)
         }
         if (raw != null && refs == null) return null
