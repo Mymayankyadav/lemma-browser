@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.widget.Button
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.OnBackPressedCallback
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.MenuAction
 import org.lemma.browser.shell.MenuGroup
@@ -34,9 +35,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val privateAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-        val privateEntry: (() -> Unit)? = if (privateAvailable) {
-            { PrivateTabsActivity.open(this, CATALOGUE) }
-        } else null
+        val privateEntry: () -> Unit = { PrivateTabsActivity.openSwitcher(this, CATALOGUE) }
         val fixtureAvailable = privateAvailable && applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         val b6Fixture = if (fixtureAvailable) listOf(Button(this).apply {
             setText(R.string.open_private_fixture)
@@ -60,6 +59,15 @@ class MainActivity : ComponentActivity() {
                 }
             }, saveToNotes = store::save))
         }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (!tray.onBackPressed()) {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                    isEnabled = true
+                }
+            }
+        })
     }
 
     private fun selectedPersonalTab(): ManualTabView.SelectedTab? =

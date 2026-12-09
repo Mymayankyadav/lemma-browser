@@ -12,6 +12,8 @@ function engine(type = 'video', fields = {}) {
   const sandbox = { lemmaOwnerMenuPost: value => notifications.push(JSON.parse(value)) };
   const document = { nodePrincipal: { originAttributes: { privateBrowsingId: 0, geckoViewSessionContextId: 'personal' } } };
   const listeners = new Map();
+  const touchListeners = new Map();
+  const synthesized = [];
   const node = {
     localName: type, ownerDocument: document, isConnected: true,
     currentSrc: type === 'a' ? '' : 'https://fixture.invalid/clear.mp4', src: '',
@@ -58,7 +60,7 @@ function engine(type = 'video', fields = {}) {
       const url = new URL(value);
       return { scheme: url.protocol.slice(0, -1), userPass: url.username || url.password,
         asciiHost: url.hostname, query: url.search.slice(1), ref: url.hash.slice(1), port: url.port ? Number(url.port) : -1 };
-    } }, tm: { mainThread: {} }, dns: { asyncResolve(...args) {
+    } }, prefs: { getIntPref: (_pref, fallback) => fallback }, tm: { mainThread: {} }, dns: { asyncResolve(...args) {
       dnsQueries.push(args);
       const addresses = [...dnsState.addresses];
       args[4].onLookupComplete({}, { QueryInterface() { return this; }, hasMore: () => addresses.length > 0,
@@ -75,15 +77,27 @@ function engine(type = 'video', fields = {}) {
   };
   vm.runInNewContext(source.replace('export class LemmaOwnerMenuChild', 'globalThis.Actor = class LemmaOwnerMenuChild'), context);
   const actor = new context.Actor();
-  actor.contentWindow = { document, windowUtils: { setHandlingUserInput: () => ({ destruct() {} }) } };
+  document.hasFocus = () => true;
+  document.elementFromPoint = () => node;
+  actor.contentWindow = { document, windowUtils: { setHandlingUserInput: () => ({ destruct() {} }) },
+    MouseEvent: { MOZ_SOURCE_TOUCH: 5 },
+    addEventListener: (name, listener) => touchListeners.set(name, listener),
+    removeEventListener: (name, listener) => { if (touchListeners.get(name) === listener) touchListeners.delete(name); },
+    synthesizeMouseEvent: (...args) => synthesized.push(args),
+  };
   actor.docShell = { QueryInterface: () => loadContext };
   const press = (isTrusted = true) => actor.handleEvent({ type: 'contextmenu', isTrusted, composedTarget: node, screenX: 70, screenY: 32 });
+  const touch = (type, timeStamp, fields = {}, override = {}) => {
+    const point = { target: node, identifier: 1, clientX: 44, clientY: 20, ...fields };
+    touchListeners.get(type)?.handleEvent({ type, timeStamp, isTrusted: true, changedTouches: [point],
+      touches: type === 'touchend' ? [] : [point], ...override });
+  };
   const command = async (operation, extra = {}) => {
     const replies = [];
     await actor.command({ operation, request: 1, token: actor.target?.token, ...extra }, reply => replies.push(reply));
     return replies;
   };
-  return { actor, node, document, notifications, calls, listeners, channels, press, command,
+  return { actor, node, document, notifications, calls, listeners, channels, press, command, touch, synthesized,
     dnsQueries, dnsState, loadContext, interfaces: context.Ci };
 }
 
@@ -117,6 +131,56 @@ test('untrusted page events cannot establish an owner target or native commands'
   await e.press(false);
   assert.equal(e.actor.target, undefined);
   assert.deepEqual(e.notifications, []);
+});
+
+test('a repeated image hold missing its Gecko context event requests only a fresh context hit test', async () => {
+  const e = engine('img');
+  e.touch('touchstart', 10);
+  e.touch('touchend', 900);
+  assert.equal(e.synthesized.length, 0);
+
+  await e.press();
+  const first = e.notifications.at(-1);
+  e.touch('touchstart', 1_100);
+  e.touch('touchend', 1_900);
+  e.touch('touchend', 2_000);
+  assert.equal(e.synthesized.length, 1);
+  const [type, x, y, data, options] = e.synthesized[0];
+  assert.deepEqual([type, x, y, data.identifier, data.inputSource, data.button, data.buttons, options.toWindow],
+    ['contextmenu', 44, 20, 1, 5, 0, 1, true]);
+
+  // Gecko dispatches the context event to the native delegate and the same actor as usual.
+  await e.press();
+  const next = e.notifications.at(-1);
+  assert.equal(next.elementId, first.elementId);
+  assert.notEqual(next.token, first.token);
+});
+
+test('repeat recovery yields to normal Gecko events and requires a completed owner hold on the same image', async () => {
+  for (const [name, during, endTime] of [
+    ['native context', async e => e.press()],
+    ['short tap', () => {}, 1_100],
+    ['touch cancelled', e => e.touch('touchcancel', 1_400)],
+    ['moved then returned', e => e.touch('touchmove', 1_400, { clientX: 62 })],
+    ['second finger', e => e.touch('touchstart', 1_400, {}, { touches: [{}, {}] })],
+    ['page prevented gesture', e => e.touch('touchmove', 1_400, {}, { defaultPrevented: true })],
+    ['another image is now under the point', e => { e.document.elementFromPoint = () => ({}); }],
+    ['image source replaced', e => { e.node.currentSrc = 'https://fixture.invalid/new.png'; }],
+    ['native window lost focus', e => { e.document.hasFocus = () => false; }],
+    ['page left', e => e.actor.handleEvent({ type: 'pagehide', isTrusted: true })],
+  ]) {
+    const e = engine('img');
+    await e.press();
+    e.touch('touchstart', 1_000);
+    await during(e);
+    e.touch('touchend', endTime ?? 1_800);
+    assert.equal(e.synthesized.length, 0, name);
+  }
+  const e = engine('img');
+  await e.press();
+  e.touch('touchstart', 1_000, {}, { isTrusted: false });
+  e.touch('touchend', 1_800);
+  assert.equal(e.synthesized.length, 0, 'a page-generated touch cannot start an owner hold');
 });
 
 test('inspect observes current encryption and position and rejects a changed or detached source', async () => {
