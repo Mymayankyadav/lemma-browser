@@ -9,6 +9,7 @@ internal fun ByteArray.sha256Hex(): String = MessageDigest.getInstance("SHA-256"
 /** Closed rule tables. These collections are captured from the validated loader and never exposed. */
 class RuleDefaults private constructor(
     val revision: String,
+    internal val supportsMediaSave: Boolean,
     private val classes: Map<ActionClass, Decision>,
     private val groups: Map<SiteGroup, Map<ActionClass, Decision>>,
     private val presets: Map<Preset, Map<ActionClass, Decision>>,
@@ -27,7 +28,7 @@ class RuleDefaults private constructor(
 
     companion object {
         private const val MAX_CONFIG_BYTES = 16 * 1024
-        private const val MAX_V3_CONFIG_BYTES = 32 * 1024 // Accommodates 64 maximum-length DNS names.
+        private const val MAX_NEVER_ASK_CONFIG_BYTES = 32 * 1024
         private const val MAX_SITES = 32
         private const val MAX_NEVER_ASK_NAMES = 64
         private val baseSections = setOf("classDefaults", "groups", "presets", "sites")
@@ -36,6 +37,11 @@ class RuleDefaults private constructor(
         private val v2Actions = setOf(
             ActionClass.DELETE, ActionClass.ACCOUNT_CHANGE, ActionClass.SECRET_FILL_CODE, ActionClass.SECRET_FILL_PASSWORD,
         )
+        private val archiveHosts = setOf(
+            "archive.org", "commons.wikimedia.org", "nptel.ac.in", "ocw.mit.edu", "arxiv.org",
+        )
+
+        fun isMediaArchiveHost(host: String): Boolean = archiveHosts.any { host == it || host.endsWith(".$it") }
 
         fun bundled(): RuleDefaults {
             val file = RuleDefaults::class.java.getResourceAsStream("/site-rules.defaults.yaml")
@@ -49,7 +55,9 @@ class RuleDefaults private constructor(
          * [RuleEngine.evaluate].
          */
         fun parse(yaml: String): RuleDefaults {
-            val maxBytes = if (yaml.startsWith("version: 3\n")) MAX_V3_CONFIG_BYTES else MAX_CONFIG_BYTES
+            val maxBytes = if (yaml.startsWith("version: 3\n") || yaml.startsWith("version: 4\n")) {
+                MAX_NEVER_ASK_CONFIG_BYTES
+            } else MAX_CONFIG_BYTES
             require(yaml.length in 1..maxBytes && yaml.all { it == '\n' || it in ' '..'~' }) {
                 "Invalid rule defaults encoding or size"
             }
@@ -58,10 +66,10 @@ class RuleDefaults private constructor(
                 "version: 1" -> 1
                 "version: 2" -> 2
                 "version: 3" -> 3
+                "version: 4" -> 4
                 else -> throw IllegalArgumentException("Unsupported rule defaults version")
             }
-            val legacy = version == 1
-            val requiredSections = if (version == 3) baseSections + "neverAsk" else baseSections
+            val requiredSections = if (version >= 3) baseSections + "neverAsk" else baseSections
             val sections = linkedMapOf<String, MutableList<String>>()
 
             for (line in lines.drop(1)) {
@@ -81,19 +89,19 @@ class RuleDefaults private constructor(
             }
             require(sections.keys == requiredSections) { "Missing rule defaults section" }
 
-            val classes = readDecisionTable(sections.getValue("classDefaults"), indent = 2, legacy = legacy)
-            val groups = readNamedTables(sections.getValue("groups"), SiteGroup.entries, SiteGroup::wireName, legacy)
-            val presets = readNamedTables(sections.getValue("presets"), Preset.entries, Preset::wireName, legacy)
+            val classes = readDecisionTable(sections.getValue("classDefaults"), indent = 2, version)
+            val groups = readNamedTables(sections.getValue("groups"), SiteGroup.entries, SiteGroup::wireName, version)
+            val presets = readNamedTables(sections.getValue("presets"), Preset.entries, Preset::wireName, version)
             require(presets.getValue(Preset.READ_ONLY).all { (action, decision) ->
-                !action.requiresPasskey || decision == Decision.BLOCKED
-            }) { "The read-only preset must block passkey classes" }
+                !(action.requiresPasskey || action == ActionClass.MEDIA_SAVE) || decision == Decision.BLOCKED
+            }) { "The read-only preset must block passkey classes and media saving" }
             val sites = readSites(sections.getValue("sites"))
             val neverAsk = sections["neverAsk"]?.let(::readNeverAsk) ?: emptySet()
             val revision = yaml.toByteArray(Charsets.US_ASCII).sha256Hex()
-            return RuleDefaults(revision, classes, groups, presets, sites, neverAsk)
+            return RuleDefaults(revision, version >= 4, classes, groups, presets, sites, neverAsk)
         }
 
-        private fun readDecisionTable(lines: List<String>, indent: Int, legacy: Boolean): Map<ActionClass, Decision> {
+        private fun readDecisionTable(lines: List<String>, indent: Int, version: Int): Map<ActionClass, Decision> {
             val table = linkedMapOf<ActionClass, Decision>()
             for (line in lines) {
                 val (name, value) = readEntry(line, indent)
@@ -101,12 +109,16 @@ class RuleDefaults private constructor(
                     ?: throw IllegalArgumentException("Unknown rule action")
                 val decision = Decision.entries.firstOrNull { it.wireName == value }
                     ?: throw IllegalArgumentException("Unknown rule decision")
-                require(action.accepts(decision) && (!legacy || (action !in v2Actions && decision != Decision.PASSKEY))) {
+                require(action.accepts(decision) &&
+                    (version >= 2 || action !in v2Actions && decision != Decision.PASSKEY) &&
+                    (version >= 4 || action != ActionClass.MEDIA_SAVE)
+                ) {
                     "Decision is outside the action's permitted policy"
                 }
                 require(table.putIfAbsent(action, decision) == null) { "Duplicate rule action" }
             }
-            if (legacy) v2Actions.forEach { table[it] = Decision.BLOCKED }
+            if (version == 1) v2Actions.forEach { table[it] = Decision.BLOCKED }
+            if (version < 4) table[ActionClass.MEDIA_SAVE] = Decision.BLOCKED
             require(table.size == ActionClass.entries.size) { "Incomplete action table" }
             return table.toMap()
         }
@@ -115,7 +127,7 @@ class RuleDefaults private constructor(
             lines: List<String>,
             names: Collection<T>,
             wireName: (T) -> String,
-            legacy: Boolean,
+            version: Int,
         ): Map<T, Map<ActionClass, Decision>> {
             val tables = linkedMapOf<T, MutableList<String>>()
             for (line in lines) {
@@ -131,7 +143,7 @@ class RuleDefaults private constructor(
                 }
             }
             require(tables.size == names.size) { "Missing named rule table" }
-            return tables.mapValues { (_, rows) -> readDecisionTable(rows, indent = 4, legacy = legacy) }
+            return tables.mapValues { (_, rows) -> readDecisionTable(rows, indent = 4, version) }
         }
 
         private fun readSites(lines: List<String>): Map<Origin, SiteGroup> {

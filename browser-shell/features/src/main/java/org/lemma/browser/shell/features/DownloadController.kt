@@ -266,7 +266,9 @@ class DownloadController private constructor(private val context: Context) {
         val source = downloadPageAddress(geckoWebAddress(address)?.toASCIIString() ?: address)
         val host = source?.let { URI(it).host }
             ?: geckoWebAddress(address.removePrefix("blob:"))?.host.orEmpty()
-        val canPause = repeatable && downloadAddress(address) != null
+        val canReplay = response.beforePublish == null
+        val canPause = canReplay && repeatable && downloadAddress(address) != null
+        val retryBlob = canReplay && networkDownload && address.startsWith("blob:")
         val record = DownloadRecord(
             id = UUID.randomUUID().toString(),
             name = response.name,
@@ -277,7 +279,7 @@ class DownloadController private constructor(private val context: Context) {
             totalBytes = response.totalBytes,
             state = DownloadState.DOWNLOADING,
             sourceAddress = source,
-            retryAddress = if (canPause || networkDownload && address.startsWith("blob:")) retryDownloadAddress(address) else null,
+            retryAddress = if (canPause || retryBlob) retryDownloadAddress(address) else null,
             location = null,
             generatedPdf = !networkDownload,
             declaredRisk = downloadRisk(response.name, response.mimeType),
@@ -350,7 +352,7 @@ class DownloadController private constructor(private val context: Context) {
         reopen: OpenDownload?,
     ) {
         var pending: DownloadFiles.Pending? = null
-        var containsCompleteBody = false
+        var canRetryPublication = false
         val saved = runCatching {
             val (input, generation) = if (initialResponse != null) initialResponse to 0L
                 else openRetryResponse(transfer, checkNotNull(reopen))
@@ -405,17 +407,18 @@ class DownloadController private constructor(private val context: Context) {
                     }
                 }
             }
-            containsCompleteBody = true
+            // A later Retry cannot recreate an owner's publication callback after process death.
+            canRetryPublication = input.beforePublish == null
             transfer.beginPublishing()
             val destination = checkNotNull(pending)
             disk.submit<Unit> {
                 val row = transfer.entry.record
-                updateTransfer(transfer, row.copy(bytesDownloaded = transfer.bytes, readyToPublish = true,
+                updateTransfer(transfer, row.copy(bytesDownloaded = transfer.bytes, readyToPublish = canRetryPublication,
                     fileIdentity = destination.fileIdentity))
             }.get()
-            destination.publish()
+            destination.publish(input.beforePublish)
         }
-        val retained = if (containsCompleteBody && !transfer.cancelled) pending?.location else null
+        val retained = if (canRetryPublication && !transfer.cancelled) pending?.location else null
         if (saved.isFailure && retained == null) runCatching { pending?.discard() }
         finishTransfer(transfer, saved, retained, result)
     }

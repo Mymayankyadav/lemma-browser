@@ -160,7 +160,7 @@ object B30MenuFixture {
             check(audio.srcUri == TONE)
             check(run.node("Audio", ShellR.id.browser_menu_sheet).isHeading)
             run.noRows("Ask about this moment")
-            run.rowsInOrder("Save this moment", "Copy media address", "Loop", "Show controls")
+            run.rowsInOrder("Save this moment", "Save options…", "Copy media address", "Loop", "Show controls")
             run.click("Copy media address", ShellR.id.browser_menu_sheet)
             run.expectClipboard(TONE)
 
@@ -170,9 +170,17 @@ object B30MenuFixture {
             check(run.expose("Loop", ShellR.id.browser_menu_sheet).isChecked)
             run.click("Show controls", ShellR.id.browser_menu_sheet)
             run.expectPlayback(playing = false)
+            run.click("Save options", ShellR.id.browser_media_controls_panel)
+            run.node("Save this moment")
+            clickDialogButton(instrumentation, activity.getString(android.R.string.cancel))
             run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
             check(run.expose("Show controls", ShellR.id.browser_menu_sheet).isChecked)
             run.click("Show controls", ShellR.id.browser_menu_sheet)
+            // Gecko rechecks the media target before the shell removes the native controls.
+            await("the media controls panel to close") {
+                instrumentation.onUi { run.tray.findViewById<View>(ShellR.id.browser_media_controls_panel) == null }
+                    .takeIf { it && !run.hasNode("Hide controls") }
+            }
             check(!run.hasNode("Hide controls"))
             run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
             check(!run.expose("Show controls", ShellR.id.browser_menu_sheet).isChecked)
@@ -197,7 +205,8 @@ object B30MenuFixture {
                     check(source.isNullOrEmpty() || source.startsWith("blob:"))
                     run.node("127.0.0.1", ShellR.id.browser_menu_sheet)
                 }
-                run.noRows("Copy media address", "Save options…")
+                run.noRows("Copy media address")
+                run.rowsInOrder("Save this moment", "Save options…")
                 run.click("Ask about this moment", ShellR.id.browser_menu_sheet)
                 val result = run.mediaActions.poll(10, TimeUnit.SECONDS)
                 check(result != null && result.context.url == run.url(target) && result.context.mediaPositionSeconds != null)
@@ -499,6 +508,17 @@ object B30MenuFixture {
         findNativePanel(ShellR.id.browser_menu_sheet)?.actions()?.firstOrNull { it.spokenLabel() == label }?.also { row ->
             row.requestRectangleOnScreen(Rect(0, 0, row.width, row.height), true)
         }
+    }
+
+    internal fun clickDialogButton(instrumentation: Instrumentation, label: String) {
+        val button = await("the Android dialog button $label") {
+            instrumentation.uiAutomation.rootInActiveWindow?.descendants()?.firstOrNull {
+                it.isVisibleToUser && it.className?.toString() == Button::class.java.name &&
+                    it.text?.toString()?.equals(label, ignoreCase = true) == true
+            }
+        }
+        check(button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not activate dialog button $label" }
+        instrumentation.waitForIdleSync()
     }
 
     @JvmStatic

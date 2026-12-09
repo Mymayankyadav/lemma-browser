@@ -21,7 +21,7 @@ internal object SiteGrantTest {
     private const val ISSUED_AT = 1_700_000_000L
     private const val NOW = ISSUED_AT + 120
     private const val APPROVAL_KEY_ID = "approval-b27-fixture"
-    private val yaml = resource("site-rules.defaults.yaml").readText()
+    private val yaml = resource("site-rules.defaults.yaml").readText().withoutMediaSave()
     private val defaults = RuleDefaults.parse(yaml)
     private val changedDefaults = RuleDefaults.parse(yaml.replace("restricted.fixture.invalid", "other.fixture.invalid"))
     private val fixture = RuleRequest(

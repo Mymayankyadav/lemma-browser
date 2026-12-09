@@ -19,12 +19,16 @@ import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.TabGroup
 import org.lemma.browser.shell.settings.BrowserActivityActions
+import org.lemma.browser.shell.media.MediaSaveAttachment
+import org.lemma.browser.shell.media.MediaSaveHooks
 
 internal const val CATALOGUE = "http://127.0.0.1:8765/"
 internal const val DRIVE_FIXTURE_WINDOW = "org.lemma.browser.sample.DRIVE_FIXTURE_WINDOW"
 
 class MainActivity : ComponentActivity() {
     private lateinit var tray: ManualTabView
+    private var mediaSave: MediaSaveAttachment? = null
+    internal val mediaSaveHooks = MediaSaveHooks()
     private var aiFixture: AiFixturePanel? = null
     private var researchFixture: B38ResearchSamplePanel? = null
     internal val researchTabTray: ManualTabView get() = tray
@@ -49,6 +53,7 @@ class MainActivity : ComponentActivity() {
         }) else emptyList()
         aiFixture = if (fixtureAvailable) AiFixturePanel(this, ::selectedPersonalTab) else null
         tray = ManualTabView.personal(this, CATALOGUE, privateEntry, b6Fixture + listOfNotNull(aiFixture))
+        mediaSave = MediaSaveAttachment(this, tray, mediaSaveHooks)
         researchFixture = if (fixtureAvailable && intent.getBooleanExtra("org.lemma.browser.sample.RESEARCH_FIXTURE", false)) {
             B38ResearchSamplePanel(this, tray, ::showCitedGroup)
         } else null
@@ -114,6 +119,16 @@ class MainActivity : ComponentActivity() {
         browserActivityActions()?.onUserLeaveHint()
     }
 
+    override fun onStart() {
+        super.onStart()
+        mediaSave?.setForeground(true)
+    }
+
+    override fun onStop() {
+        mediaSave?.setForeground(false)
+        super.onStop()
+    }
+
     override fun onPictureInPictureModeChanged(inPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(inPictureInPictureMode, newConfig)
         if (::tray.isInitialized) tray.onPictureInPictureModeChanged(inPictureInPictureMode)
@@ -121,6 +136,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        mediaSave?.close()
         researchFixture?.close()
         if (::tray.isInitialized) tray.close()
         super.onDestroy()

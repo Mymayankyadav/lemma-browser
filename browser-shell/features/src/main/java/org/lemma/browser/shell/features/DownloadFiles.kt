@@ -32,7 +32,9 @@ internal class DownloadFiles(private val context: Context) {
         fun output(offset: Long = 0): OutputStream
         fun snapshotIdentity(): String? = fileIdentity
         @Throws(IOException::class)
-        fun publish(): Saved
+        fun publish(): Saved = publish(null)
+        @Throws(IOException::class)
+        fun publish(beforePublish: BeforeDownloadPublish?): Saved
         fun discard()
     }
 
@@ -68,11 +70,13 @@ internal class DownloadFiles(private val context: Context) {
                     throw error
                 }
             }
-            override fun publish(): Saved {
-                val published = resolver.update(uri, ContentValues().apply {
-                    put(MediaStore.Downloads.IS_PENDING, 0)
-                }, null, null) == 1
-                if (!published) throw IOException("Could not publish download")
+            override fun publish(beforePublish: BeforeDownloadPublish?): Saved {
+                publishDownload(location, beforePublish) {
+                    val published = resolver.update(uri, ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    }, null, null) == 1
+                    if (!published) throw IOException("Could not publish download")
+                }
                 val savedName = runCatching {
                     resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use {
                         if (it.moveToFirst()) it.getString(0) else null
@@ -133,7 +137,7 @@ internal class DownloadFiles(private val context: Context) {
                 }
             }
 
-            override fun publish(): Saved {
+            override fun publish(beforePublish: BeforeDownloadPublish?): Saved {
                 val identity = fileIdentity
                 if (!LegacyDownloadFile.matches(partial, identity)) throw IOException("Pending download changed")
                 val base = name.substringBeforeLast('.', name)
@@ -141,14 +145,19 @@ internal class DownloadFiles(private val context: Context) {
                 var suffix = 0
                 var file = File(partial.parentFile, name)
                 while (!file.createNewFile()) file = File(partial.parentFile, "$base (${++suffix})$extension")
+                val finalLocation = Uri.fromFile(file).toString()
+                val reservation = LegacyDownloadFile.identity(file)
                 try {
-                    Files.move(partial.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+                    publishDownload(finalLocation, beforePublish) {
+                        if (!LegacyDownloadFile.matches(file, reservation)) throw IOException("Download destination changed")
+                        Files.move(partial.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+                        if (!LegacyDownloadFile.matches(file, identity)) throw IOException("Published download changed")
+                    }
                 } catch (error: Exception) {
-                    file.delete()
+                    LegacyDownloadFile.delete(file, reservation)
                     throw error
                 }
-                if (!LegacyDownloadFile.matches(file, identity)) throw IOException("Published download changed")
-                return Saved(Uri.fromFile(file).toString(), file.name, identity)
+                return Saved(finalLocation, file.name, identity)
             }
             override fun discard() {
                 LegacyDownloadFile.delete(partial, fileIdentity)

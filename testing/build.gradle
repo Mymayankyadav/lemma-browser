@@ -41,6 +41,7 @@ sourceSets {
             'classify/ClassifiedDrivePolicy.kt', 'classify/ClassifiedStepRunner.kt', 'classify/DriveClassifier.kt',
             'classify/ReviewReferences.kt',
             'collect/CollectionDraft.kt', 'collect/Collector.kt', 'watch/WatchAccess.kt', 'watch/WatchDispatch.kt',
+            'media/MediaSource.kt',
             'org/lemma/browser/agent/classify/**', 'org/lemma/browser/agent/collect/**',
             'org/lemma/browser/agent/watch/**',
             'org/lemma/browser/guard/DrivePolicy.kt', 'org/lemma/browser/guard/WorkerFetchPreference.kt',
@@ -54,7 +55,7 @@ sourceSets {
         kotlin.srcDirs(rootProject.file('agent'), 'src/test/payment/kotlin')
         kotlin.include('DriveStep.kt', 'StepRunner.kt', 'RequestApprovalLease.kt', 'payment/PaymentHandover.kt',
             'payment/PaymentProvenance.kt', 'payment/PendingGatewayNotices.kt',
-            'approval/**', '**/PaymentLinksCheck.kt')
+            'approval/**', 'media/MediaSource.kt', '**/PaymentLinksCheck.kt')
     }
 }
 
@@ -259,6 +260,14 @@ def collectorCheck = tasks.register('collectorCheck', JavaExec) {
     timeout.set(Duration.ofSeconds(20))
 }
 
+def mediaInfoTest = tasks.register('mediaInfoTest', Exec) {
+    group = 'verification'
+    description = 'Checks the media_info page map and its S-7 fixtures in Chromium.'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', 'tests/b36/media-info.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
 def b40Checks = [
     b40DrivePresentationTest: 'org.lemma.browser.approvals.B40DrivePresentationCheck',
     b40SendToDevicesTest: 'org.lemma.browser.shell.features.B40SendToDevicesCheck',
@@ -277,7 +286,7 @@ tasks.named('check') {
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
         recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, secureFillPageMapAssetsTest,
         classifierTrapsTest, classifierSafetyTest)
-    dependsOn(watchViewTest, watchAccessTest, collectorCheck)
+    dependsOn(watchViewTest, watchAccessTest, collectorCheck, mediaInfoTest)
     dependsOn(b40Checks)
 }
 
@@ -332,7 +341,9 @@ project(':browser-core').dependencies {
     api project(':rules')
 }
 
+// Register the separate feature root alongside the existing browser kit source roots.
 project(':browser-shell').plugins.withId('com.android.library') {
+    project(':browser-shell').android.sourceSets.main.java.srcDir(rootProject.file('browser-shell/media/src/main/java'))
     project(':browser-shell').android.sourceSets.debug {
         java.srcDir(file('src/shellDebug/kotlin'))
         manifest.srcFile(file('src/shellDebug/AndroidManifest.xml'))

@@ -7,7 +7,8 @@
       "enum": [
         1,
         2,
-        3
+        3,
+        4
       ]
     },
     "classDefaults": {
@@ -93,7 +94,7 @@
       "if": {
         "properties": {
           "version": {
-            "const": 3
+            "enum": [3, 4]
           }
         }
       },
@@ -103,6 +104,26 @@
       "else": {
         "not": {
           "required": ["neverAsk"]
+        }
+      }
+    },
+    {
+      "if": { "properties": { "version": { "const": 4 } } },
+      "then": {
+        "properties": {
+          "classDefaults": { "$ref": "#/$defs/version4Table" },
+          "groups": { "additionalProperties": { "$ref": "#/$defs/version4Table" } },
+          "presets": {
+            "patternProperties": { "^": { "$ref": "#/$defs/version4Table" } },
+            "properties": { "read-only": { "properties": { "media.save": { "const": "blocked" } } } }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "classDefaults": { "$ref": "#/$defs/legacyMediaTable" },
+          "groups": { "additionalProperties": { "$ref": "#/$defs/legacyMediaTable" } },
+          "presets": { "patternProperties": { "^": { "$ref": "#/$defs/legacyMediaTable" } } }
         }
       }
     }
@@ -116,6 +137,15 @@
         "session-only",
         "allow"
       ]
+    },
+    "mediaSaveDecision": {
+      "enum": ["blocked", "ask-every-time", "allow"]
+    },
+    "version4Table": {
+      "required": ["media.save"]
+    },
+    "legacyMediaTable": {
+      "propertyNames": { "not": { "const": "media.save" } }
     },
     "decisionTable": {
       "type": "object",
@@ -167,6 +197,9 @@
         },
         "secret.fill.password": {
           "$ref": "#/$defs/passkeyDecision"
+        },
+        "media.save": {
+          "$ref": "#/$defs/mediaSaveDecision"
         }
       },
       "required": [

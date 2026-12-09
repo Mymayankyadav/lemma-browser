@@ -114,6 +114,12 @@ public final class FixtureServer {
                 case "/b9-files.html", "/b9-date.html", "/b9-color.html", "/b9-permissions.html",
                     "/b9-media.html", "/b9-links.html", "/b10-login.html" -> send(exchange, HTML, readFixture(path));
                 case "/b9/tone.wav" -> send(exchange, "audio/wav", tone());
+                case "/b36/direct-off.html", "/b36/direct-ask.html", "/b36/hls.html",
+                    "/b36/dash.html", "/b36/mse.html", "/b36/eme.html" -> send(exchange, HTML, readFixture(path));
+                case "/b36/direct.mp4", "/b36/protected.mp4" -> send(exchange, "video/mp4", readFixture(path));
+                case "/b36/captions.vtt" -> send(exchange, "text/vtt; charset=utf-8", readFixture(path));
+                case "/b36/playlist.m3u8" -> send(exchange, "application/vnd.apple.mpegurl", readFixture(path));
+                case "/b36/manifest.mpd" -> send(exchange, "application/dash+xml", readFixture(path));
                 case "/b9/download" -> {
                     exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=lemma-fixture.txt");
                     send(exchange, "application/octet-stream", "Synthetic fixture file\n".getBytes(StandardCharsets.UTF_8));

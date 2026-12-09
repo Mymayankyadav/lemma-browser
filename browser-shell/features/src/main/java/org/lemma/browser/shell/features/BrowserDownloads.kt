@@ -94,6 +94,7 @@ internal data class DownloadResponse(
     val statusCode: Int = 200,
     val headers: Map<String, String> = emptyMap(),
     val address: String? = null,
+    val beforePublish: BeforeDownloadPublish? = null,
 )
 
 internal fun retryDownloadResponse(response: WebResponse, prior: DownloadRecord, body: InputStream): DownloadResponse {
