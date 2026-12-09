@@ -1,0 +1,16 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <color name="research_surface">#3B3B39</color>
+    <color name="research_field">#2E2E2C</color>
+    <color name="research_border">#767673</color>
+    <color name="research_ink">#F9F9F5</color>
+    <color name="research_secondary">#CAC9C1</color>
+    <color name="research_action">#E993B2</color>
+    <color name="research_on_action">#3A1424</color>
+    <color name="research_ai">#8DB8EA</color>
+    <color name="research_ai_soft">#283447</color>
+    <color name="research_warning">#F0B45A</color>
+    <color name="research_warning_soft">#3D3222</color>
+    <color name="research_danger">#F28570</color>
+    <color name="research_on_danger">#35130C</color>
+</resources>
