@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent.media
+
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
+import java.io.RandomAccessFile
+import java.net.URI
+import java.util.Locale
+
+private const val MAX_MEDIA_BYTES = 128L * 1024 * 1024
+
+/** A fresh HTTP response can differ from the source the decoder inspected. Fail closed before publication. */
+fun verifyDirectMediaFile(file: File, address: URI, mime: String?): Boolean {
+    val type = mime?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
+    if (!MediaSource.isDirectPath(address) || file.length() !in 1..MAX_MEDIA_BYTES) return false
+    val extension = address.path.substringAfterLast('.').lowercase(Locale.ROOT)
+    return runCatching {
+        RandomAccessFile(file, "r").use { input ->
+            when (extension) {
+                "mp4", "m4a" -> type in setOf("video/mp4", "audio/mp4", "audio/x-m4a", "application/octet-stream") &&
+                    input.isClearMp4()
+                "webm" -> type in setOf("video/webm", "audio/webm", "application/octet-stream") && input.isClearWebm()
+                "mp3" -> type in setOf("audio/mpeg", "audio/mp3", "application/octet-stream") && input.hasMp3Frame()
+                else -> false
+            }
+        }
+    }.getOrDefault(false)
+}
+
+private data class Mp4Box(val type: String, val data: Long, val end: Long)
+
+private fun RandomAccessFile.mp4Boxes(end: Long): Sequence<Mp4Box> = sequence {
+    while (filePointer < end) {
+        val start = filePointer
+        require(end - start >= 8)
+        val length = readInt().toLong() and 0xffffffffL
+        val type = ByteArray(4).also(::readFully).toString(Charsets.US_ASCII)
+        val actual = when (length) {
+            0L -> end - start
+            1L -> readLong()
+            else -> length
+        }
+        require(actual >= filePointer - start && actual <= end - start)
+        val box = Mp4Box(type, filePointer, start + actual)
+        yield(box)
+        seek(box.end)
+    }
+}
+
+private val encryptedMp4 = setOf("pssh", "sinf", "schm", "senc", "tenc", "encv", "enca", "encs", "enct", "drmi", "drms")
+private val mp4Containers = setOf("moov", "trak", "mdia", "minf", "stbl", "moof", "traf")
+private val playableMp4 = setOf("avc1", "avc3", "hvc1", "hev1", "av01", "vp08", "vp09", "mp4v", "mp4a", "Opus", "fLaC", "alac")
+
+private fun RandomAccessFile.isClearMp4(): Boolean {
+    var format = false
+    var hasMovie = false
+    var hasData = false
+    var samples = 0
+    fun walk(end: Long, depth: Int) {
+        require(depth <= 8)
+        for (box in mp4Boxes(end)) {
+            require(box.type !in encryptedMp4)
+            when {
+                depth == 0 && box.type == "ftyp" -> format = true
+                depth == 0 && box.type == "mdat" && box.end > box.data -> hasData = true
+                box.type in mp4Containers -> {
+                    if (depth == 0 && box.type == "moov") hasMovie = true
+                    walk(box.end, depth + 1)
+                }
+                box.type == "stsd" -> {
+                    require(box.end - box.data >= 8)
+                    readInt() // FullBox version and flags
+                    val count = readInt()
+                    require(count in 1..64)
+                    var entries = 0
+                    for (sample in mp4Boxes(box.end)) {
+                        require(sample.type !in encryptedMp4)
+                        if (sample.type in playableMp4) samples++
+                        entries++
+                    }
+                    require(entries == count)
+                }
+            }
+        }
+    }
+    walk(length(), 0)
+    return format && hasMovie && hasData && samples > 0
+}
+
+private data class EbmlElement(val id: Long, val end: Long)
+
+private fun RandomAccessFile.ebmlNumber(identifier: Boolean): Pair<Long, Boolean> {
+    val first = readUnsignedByte()
+    require(first != 0)
+    val width = Integer.numberOfLeadingZeros(first) - 23
+    require(width in 1..(if (identifier) 4 else 8))
+    var number = if (identifier) first.toLong() else (first and (0xff ushr width)).toLong()
+    repeat(width - 1) { number = (number shl 8) or readUnsignedByte().toLong() }
+    return number to (!identifier && number == ((1L shl (width * 7)) - 1))
+}
+
+private fun RandomAccessFile.ebmlElements(end: Long): Sequence<EbmlElement> = sequence {
+    while (filePointer < end) {
+        val (id) = ebmlNumber(identifier = true)
+        val (size, unknown) = ebmlNumber(identifier = false)
+        require(!unknown || id == 0x18538067L)
+        require(unknown || size <= end - filePointer)
+        val element = EbmlElement(id, if (unknown) end else filePointer + size)
+        yield(element)
+        seek(element.end)
+    }
+}
+
+private fun RandomAccessFile.isClearWebm(): Boolean {
+    var webm = false
+    var tracks = 0
+    var cluster = false
+    for (root in ebmlElements(length())) when (root.id) {
+        0x1a45dfa3L -> for (header in ebmlElements(root.end)) {
+            if (header.id == 0x4282L && header.end - filePointer == 4L) {
+                webm = ByteArray(4).also(::readFully).toString(Charsets.US_ASCII) == "webm"
+            }
+        }
+        0x18538067L -> for (section in ebmlElements(root.end)) {
+            if (section.id == 0x1f43b675L) cluster = true
+            if (section.id == 0x1654ae6bL) for (track in ebmlElements(section.end)) {
+                if (track.id != 0xaeL) continue
+                tracks++
+                for (setting in ebmlElements(track.end)) require(setting.id != 0x6d80L) // ContentEncodings
+            }
+        }
+    }
+    return webm && tracks > 0 && cluster
+}
+
+private fun RandomAccessFile.hasMp3Frame(): Boolean {
+    if (length() < 4) return false
+    if (length() >= 10 && readUnsignedByte() == 'I'.code && readUnsignedByte() == 'D'.code &&
+        readUnsignedByte() == '3'.code
+    ) {
+        seek(6)
+        var tagSize = 0
+        repeat(4) {
+            val size = readUnsignedByte()
+            require(size < 128)
+            tagSize = (tagSize shl 7) or size
+        }
+        seek(10L + tagSize)
+    } else seek(0)
+    val header = readInt()
+    return header ushr 21 == 0x7ff && (header ushr 17 and 3) == 1 &&
+        (header ushr 19 and 3) != 1 && (header ushr 12 and 15) in 1..14 && (header ushr 10 and 3) != 3
+}
+
+/** Preserve the ordinary Drive download path while excluding media concealed by an opaque response type. */
+fun screenMediaDownload(
+    body: InputStream, address: URI, mime: String?, verified: Boolean, cache: File,
+): InputStream? {
+    var file: File? = null
+    val screened = runCatching {
+        if (verified) {
+            val staged = File.createTempFile("drive-media-", ".part", cache).also { file = it }
+            body.use { input ->
+                staged.outputStream().use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        check(total <= MAX_MEDIA_BYTES)
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+            check(verifyDirectMediaFile(staged, address, mime))
+            object : FileInputStream(staged) {
+                override fun close() { try { super.close() } finally { staged.delete() } }
+            }
+        } else {
+            check(!MediaSource.mayBeDownload(address, mime))
+            val input = BufferedInputStream(body)
+            val prefix = ByteArray(512)
+            input.mark(prefix.size)
+            var used = 0
+            while (used < prefix.size) {
+                val count = input.read(prefix, used, prefix.size - used)
+                if (count <= 0) break
+                used += count
+            }
+            val text = String(prefix, 0, used, Charsets.ISO_8859_1)
+            val leading = text.trimStart('\u00ef', '\u00bb', '\u00bf', ' ', '\r', '\n', '\t')
+            val mp4 = text.length >= 8 && text.substring(4, 8) in setOf("ftyp", "moov", "mdat", "styp") &&
+                !(text.length >= 12 && text.substring(8, 12) in setOf("avif", "avis", "heic", "heix", "mif1", "msf1"))
+            check(!(text.startsWith("ID3") || text.startsWith("OggS") || text.startsWith("fLaC") ||
+                text.startsWith("\u001aE\u00df\u00a3") || text.startsWith("RIFF") && text.drop(8).startsWith("WAVE") ||
+                text.getOrNull(0) == '\u00ff' && (text.getOrNull(1)?.code ?: 0) and 0xe0 == 0xe0 && !text.startsWith("\u00ff\u00d8\u00ff") ||
+                mp4 || leading.startsWith("#EXTM3U", true) || Regex("<(?:[\\w-]+:)?MPD(?:\\s|>)").containsMatchIn(leading)))
+            input.reset()
+            input
+        }
+    }.getOrNull()
+    if (screened == null) {
+        file?.delete()
+        runCatching { body.close() }
+    }
+    return screened
+}

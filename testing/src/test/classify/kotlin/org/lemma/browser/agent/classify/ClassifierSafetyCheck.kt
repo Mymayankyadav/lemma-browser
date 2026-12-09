@@ -44,6 +44,7 @@ object ClassifierSafetyCheck {
         TrapSuiteCheck.secureFillActionSurvivesReview(policy)
         TrapSuiteCheck.cartWaitsForLiveRequest(policy)
         TrapSuiteCheck.hostReadsWaitForReview(policy, URI("https://shop.test/product"))
+        MediaDriveCheck.run()
         reviewCacheRegression(changed = false, stale = false)
         reviewCacheRegression(changed = true, stale = false)
         reviewCacheRegression(changed = false, stale = true)

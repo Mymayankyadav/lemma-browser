@@ -68,6 +68,50 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
         typeof sandbox.lemmaNativeWorkerController === 'function';
     }
 
+    // The Xray-unwrapped WebIDL accessor is available to chrome. DOM attributes,
+    // application events and window properties cannot prove that a decoder is clear.
+    const mediaEvidence = async (candidate, expected) => {
+      const node = Cu.unwaiveXrays(candidate);
+      const owner = node?.ownerDocument;
+      const current = () => window.document === document && node?.isConnected &&
+        owner?.defaultView?.top === window && (node.currentSrc || node.src) === expected;
+      if (!current() || !['video', 'audio'].includes(node.localName)) return null;
+      const protectedMedia = () => node.isEncrypted === true || Boolean(node.mediaKeys);
+      const streamed = () => Boolean(node.srcObject || node.mozMediaSourceObject);
+      if (protectedMedia()) return 'protected';
+      if (streamed()) return 'stream';
+      if (node.readyState < 1 || node.isEncrypted !== false) return null;
+      try {
+        const detail = await node.mozRequestDebugInfo();
+        if (!current()) return null;
+        if (protectedMedia()) return 'protected';
+        if (streamed()) return 'stream';
+        const type = detail?.decoder?.containerType?.toLowerCase();
+        if (['application/vnd.apple.mpegurl', 'application/x-mpegurl', 'audio/x-mpegurl',
+          'audio/mpegurl', 'application/dash+xml', 'application/vnd.ms-sstr+xml'].includes(type)) return 'stream';
+        if (node.isEncrypted === false &&
+            ['audio/mp4', 'audio/x-m4a', 'video/mp4', 'audio/mpeg', 'audio/webm', 'video/webm'].includes(type)) return 'direct';
+      } catch { /* Missing decoder evidence is classified as unknown. */ }
+      return null;
+    };
+    Cu.exportFunction((candidate, expected, reply) => {
+      if (typeof reply === 'function') mediaEvidence(candidate, expected).then(reply, () => reply(null));
+    }, sandbox, { defineAs: 'lemmaNativeMediaEvidence' });
+
+    Cu.exportFunction((candidate, expected, reply) => {
+      if (typeof reply !== 'function') return;
+      const node = Cu.unwaiveXrays(candidate);
+      const current = () => window.document === document && node?.isConnected && node.ownerDocument?.defaultView?.top === window &&
+        (node.currentSrc || node.src) === expected && node.isEncrypted === false && !node.mediaKeys;
+      try {
+        const uri = Services.io.newURI(expected);
+        if (!current() || !uri.schemeIs('https') || uri.userPass) { reply(false); return; }
+        const principal = Services.scriptSecurityManager.createContentPrincipal(uri, node.nodePrincipal.originAttributes);
+        const classifier = Cc['@mozilla.org/url-classifier/dbservice;1'].getService(Ci.nsIURIClassifier);
+        if (!classifier.classify(principal, status => reply(status === Cr.NS_OK && current()))) reply(current());
+      } catch { reply(false); }
+    }, sandbox, { defineAs: 'lemmaNativeMediaDownloadCheck' });
+
     // Use the current PresShell's visual transform, including the initial zoom
     // on pages without a mobile viewport. Return only widget pixel coordinates.
     Cu.exportFunction((left, top, right, bottom) => {

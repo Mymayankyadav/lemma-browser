@@ -10,7 +10,8 @@ function engine(type = 'video', fields = {}) {
   const notifications = [];
   const calls = [];
   const sandbox = { lemmaOwnerMenuPost: value => notifications.push(JSON.parse(value)) };
-  const document = { nodePrincipal: { originAttributes: { privateBrowsingId: 0, geckoViewSessionContextId: 'personal' } } };
+  const document = { URL: 'https://fixture.invalid/lesson',
+    nodePrincipal: { originAttributes: { privateBrowsingId: 0, geckoViewSessionContextId: 'personal' } } };
   const listeners = new Map();
   const node = {
     localName: type, ownerDocument: document, isConnected: true,
@@ -18,6 +19,8 @@ function engine(type = 'video', fields = {}) {
     href: type === 'a' ? 'https://fixture.invalid/file.txt' : '',
     srcObject: null, isEncrypted: false, readyState: 2, duration: 60, currentTime: 12, textContent: 'Complete link text',
     paused: true, ended: false, seekable: { length: 1 },
+    getAttribute: name => name === 'src' ? node.src || null : null,
+    querySelectorAll: () => [],
     mozRequestDebugInfo: async () => ({ decoder: { containerType: type === 'audio' ? 'audio/wave' : 'video/mp4' } }),
     closest: () => type === 'a' ? node : null,
     addEventListener: (name, listener) => listeners.set(name, listener),
@@ -27,9 +30,11 @@ function engine(type = 'video', fields = {}) {
     requestFullscreen: async () => { calls.push('fullscreen'); document.fullscreenElement = node; },
     ...fields,
   };
+  document.querySelectorAll = selector => selector === 'video,audio' ? [node] : [];
   const channels = [];
   const dnsQueries = [];
   const dnsState = { addresses: ['8.8.8.8'], status: 0 };
+  const safeBrowsing = { checked: [], status: 0 };
   const loadContext = { useTrackingProtection: true };
   let serial = 0;
   const imports = {
@@ -39,6 +44,7 @@ function engine(type = 'video', fields = {}) {
         const channel = { options, suspends: 0, resumes: 0, contentType: 'text/plain', contentLength: 7,
           loadFlags: 0, remoteAddress: '8.8.8.8', remotePort: 443,
           URI: { spec: options.uri, scheme: new URL(options.uri).protocol.slice(0, -1) }, requestSucceeded: true,
+          responseStatus: 200,
           QueryInterface() { return this; }, getResponseHeader: () => '',
           asyncOpen(listener) { this.listener = listener; },
           suspend() { this.suspends++; }, resume() { this.resumes++; }, cancel(status) { this.cancelled = status; },
@@ -54,10 +60,13 @@ function engine(type = 'video', fields = {}) {
   const context = {
     JSWindowActorChild: class {},
     ChromeUtils: { importESModule: () => imports, generateQI: () => function () { return this; } },
-    Services: { uuid: { generateUUID: () => `fixture-target-${++serial}` }, io: { newURI: value => {
+    Services: { uuid: { generateUUID: () => `fixture-target-${++serial}` }, scriptSecurityManager: {
+      createContentPrincipal: uri => uri,
+    }, io: { newURI: value => {
       const url = new URL(value);
       return { scheme: url.protocol.slice(0, -1), userPass: url.username || url.password,
-        asciiHost: url.hostname, query: url.search.slice(1), ref: url.hash.slice(1), port: url.port ? Number(url.port) : -1 };
+        spec: url.href, filePath: url.pathname, asciiHost: url.hostname, query: url.search.slice(1), ref: url.hash.slice(1),
+        port: url.port ? Number(url.port) : -1 };
     } }, tm: { mainThread: {} }, dns: { asyncResolve(...args) {
       dnsQueries.push(args);
       const addresses = [...dnsState.addresses];
@@ -66,6 +75,13 @@ function engine(type = 'video', fields = {}) {
       return { cancel() {} };
     } } },
     Cu: { waiveXrays: value => value, exportFunction: (fn, global, { defineAs }) => { global[defineAs] = fn; } },
+    Cc: { '@mozilla.org/url-classifier/dbservice;1': { getService: () => ({
+      classify(uri, complete) {
+        safeBrowsing.checked.push(uri.spec);
+        complete(safeBrowsing.status);
+        return true;
+      },
+    }) } },
     Ci: { nsILoadInfo: { SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL: 1, SEC_COOKIES_INCLUDE: 2, SEC_COOKIES_OMIT: 4 },
       nsIContentPolicy: { TYPE_SAVEAS_DOWNLOAD: 99, TYPE_IMAGE: 3 }, nsIHttpChannel: {}, nsIHttpChannelInternal: {},
       nsIDNSService: { RESOLVE_TYPE_DEFAULT: 0, RESOLVE_DEFAULT_FLAGS: 0 }, nsIDNSAddrRecord: {},
@@ -76,6 +92,7 @@ function engine(type = 'video', fields = {}) {
   vm.runInNewContext(source.replace('export class LemmaOwnerMenuChild', 'globalThis.Actor = class LemmaOwnerMenuChild'), context);
   const actor = new context.Actor();
   actor.contentWindow = { document, windowUtils: { setHandlingUserInput: () => ({ destruct() {} }) } };
+  document.defaultView = actor.contentWindow;
   actor.docShell = { QueryInterface: () => loadContext };
   const press = (isTrusted = true) => actor.handleEvent({ type: 'contextmenu', isTrusted, composedTarget: node, screenX: 70, screenY: 32 });
   const command = async (operation, extra = {}) => {
@@ -83,9 +100,52 @@ function engine(type = 'video', fields = {}) {
     await actor.command({ operation, request: 1, token: actor.target?.token, ...extra }, reply => replies.push(reply));
     return replies;
   };
+  async function media(operation, extra = {}) {
+    const replies = [];
+    await actor.mediaCommand(document, { operation, request: 1, ...extra }, reply => replies.push(reply));
+    return replies;
+  }
   return { actor, node, document, notifications, calls, listeners, channels, press, command,
-    dnsQueries, dnsState, loadContext, interfaces: context.Ci };
+    dnsQueries, dnsState, loadContext, interfaces: context.Ci, media, safeBrowsing };
 }
+
+test('B36 uses live decoder evidence for its own file format boundary', async () => {
+  for (const [fields, expected] of [
+    [{ currentSrc: 'https://fixture.invalid/playlist.m3u8' }, 'STREAM'],
+    [{ currentSrc: 'https://fixture.invalid/playlist.mpd' }, 'STREAM'],
+    [{ currentSrc: 'blob:https://fixture.invalid/source' }, 'STREAM'],
+    [{ mediaKeys: {} }, 'PROTECTED'],
+    [{ isEncrypted: true }, 'PROTECTED'],
+    [{ isEncrypted: undefined }, 'UNKNOWN'],
+    [{ currentSrc: 'https://fixture.invalid/extensionless' }, 'UNKNOWN'],
+    [{}, 'DIRECT_FILE'],
+  ]) {
+    const e = engine('video', fields);
+    const [result] = await e.media('b36-list');
+    assert.equal(result.media[0].kind, expected);
+    if (expected !== 'DIRECT_FILE') {
+      const [refused] = await e.media('b36-download', { id: result.media[0].id, source: e.node.currentSrc });
+      assert.equal(refused.ok, false);
+      assert.equal(e.channels.length, 0);
+    }
+  }
+});
+
+test('B36 refuses forged identities, a changed declared source and a Safe Browsing denial', async () => {
+  const e = engine();
+  const [result] = await e.media('b36-list');
+  const entry = result.media[0];
+  const [forged] = await e.media('b36-download', { id: entry.id, source: 'https://fixture.invalid/other.mp4' });
+  assert.equal(forged.ok, false);
+  e.safeBrowsing.status = -1;
+  const [denied] = await e.media('b36-download', entry);
+  assert.equal(denied.ok, false);
+  assert.deepEqual(e.safeBrowsing.checked, [entry.source]);
+  e.node.src = 'https://fixture.invalid/changed.mp4';
+  const [changed] = await e.media('b36-download', entry);
+  assert.equal(changed.ok, false);
+  assert.equal(e.channels.length, 0);
+});
 
 test('the shipped actor uses native decoder evidence for direct, encrypted and streaming targets', async () => {
   for (const [fields, expected] of [

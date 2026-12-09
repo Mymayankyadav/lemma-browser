@@ -13,6 +13,9 @@ import java.util.Base64
 internal fun String.withoutNeverAskSection(): String =
     replaceFirst(Regex("""(?m)^neverAsk:\n(?:  - [^\n]+\n)+"""), "")
 
+internal fun String.withoutMediaSave(): String =
+    replaceFirst("version: 4\n", "version: 3\n").replace(Regex("""(?m)^ +media\.save: [^\n]+\n"""), "")
+
 object RuleEngineTest {
     private const val NOW = 1_700_000_000L
     private const val APPROVAL_KEY_ID = "approval-one"
@@ -41,6 +44,7 @@ object RuleEngineTest {
         passkeyRelaxations()
         A5B11InteropTest.run()
         SiteGrantTest.run()
+        mediaSave()
         println("Policy matrix, tightening, step binding, defaults and dual-signature tests passed")
     }
 
@@ -140,9 +144,10 @@ object RuleEngineTest {
         check(RuleDefaults.parse(yaml).revision == defaults.revision)
         for (invalid in listOf(
             "",
-            yaml.replaceFirst("version: 3", "version: 4"),
-            yaml.replaceFirst("version: 3", "version: 03"),
-            yaml.replaceFirst("version: 3", "version: 1"),
+            yaml.replaceFirst("version: 4", "version: 5"),
+            yaml.replaceFirst("version: 4", "version: 04"),
+            yaml.replaceFirst("version: 4", "version: 3"),
+            yaml.replaceFirst("version: 4", "version: 1"),
             yaml.substringBefore("sites:\n"),
             yaml.replace("classDefaults:\n", "classDefaults:\nclassDefaults:\n"),
             yaml.replace("  read: session-only\n", ""),
@@ -210,11 +215,71 @@ object RuleEngineTest {
         check(runCatching { RuleDefaults.parse(sitesSection + siteEntries.joinToString("")) }
             .exceptionOrNull() is IllegalArgumentException)
 
-        val version2 = bundledYaml.withoutNeverAskSection().replaceFirst("version: 3", "version: 2")
+        val version2 = bundledYaml.withoutMediaSave().withoutNeverAskSection().replaceFirst("version: 3", "version: 2")
         val commentPrefix = version2 + "# "
         val maxSize = commentPrefix + "x".repeat(16_384 - commentPrefix.length)
         check(RuleDefaults.parse(maxSize).groupFor(general) == SiteGroup.GENERAL)
         check(runCatching { RuleDefaults.parse(maxSize + "x") }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    private fun mediaSave() {
+        val request = fixture.copy(action = ActionClass.MEDIA_SAVE)
+        for (hostname in listOf("archive.org", "ia600000.us.archive.org", "commons.wikimedia.org",
+            "nptel.ac.in", "ocw.mit.edu", "arxiv.org")) {
+            check(engine.evaluate(request.copy(origin = origin("https://$hostname"))) == Decision.ASK_EVERY_TIME)
+        }
+        for (hostname in listOf("archive.org.example.invalid", "notarchive.org", "mit.edu", "media.example.invalid")) {
+            val ordinary = request.copy(origin = origin("https://$hostname"))
+            check(engine.evaluate(ordinary) == Decision.BLOCKED)
+            check(engine.evaluate(ordinary, hasMediaLicenceHint = true) == Decision.ASK_EVERY_TIME)
+        }
+        val siteAllow = override(request, RuleScope.SITE, Decision.ALLOW)
+        val sessionOff = override(request, RuleScope.SESSION, Decision.BLOCKED)
+        val sessionAsk = override(request, RuleScope.SESSION, Decision.ASK_EVERY_TIME)
+        check(engine.evaluate(request, siteRule = siteAllow) == Decision.BLOCKED)
+        check(engine.evaluate(request, siteRule = siteAllow, hasMediaLicenceHint = true) == Decision.ASK_EVERY_TIME)
+        check(engine.evaluate(request, siteRule = siteAllow.copy(decision = Decision.SESSION_ONLY),
+            hasMediaLicenceHint = true) == Decision.BLOCKED)
+        check(engine.evaluate(request, siteRule = siteAllow.copy(decision = Decision.PASSKEY),
+            hasMediaLicenceHint = true) == Decision.BLOCKED)
+
+        val phone = syntheticKey()
+        val enrolled = checkNotNull(PhoneAuthority.fromPinnedKey(request.ownerId, request.phoneId, "key-one", phone.public.encoded))
+        val unlocked = checkNotNull(enrolled.withPinnedPasskey(APPROVAL_KEY_ID, approvalKey.public.encoded))
+        val signedEngine = RuleEngine(defaults, unlocked, clock)
+        val statement = RelaxationStatement("key-one", request, defaults.revision,
+            Decision.BLOCKED, Decision.ALLOW, NOW - 1, NOW + 15)
+        val proof = sign(statement, phone)
+        check(signedEngine.evaluate(request, siteRule = siteAllow, relaxation = proof) == Decision.ALLOW)
+        check(signedEngine.evaluate(request, siteRule = siteAllow, relaxation = proof.copy(passkeySignatureBase64 = null)) ==
+            Decision.BLOCKED)
+        check(signedEngine.evaluate(request, siteRule = siteAllow, sessionRule = sessionOff, relaxation = proof) ==
+            Decision.BLOCKED)
+        check(signedEngine.evaluate(request, siteRule = siteAllow, sessionRule = sessionAsk, relaxation = proof) ==
+            Decision.ASK_EVERY_TIME)
+        val askProof = sign(statement.copy(from = Decision.ASK_EVERY_TIME), phone)
+        check(signedEngine.evaluate(request, relaxation = askProof, hasMediaLicenceHint = true) == Decision.ALLOW)
+        val readOnly = request.copy(preset = Preset.READ_ONLY)
+        check(signedEngine.evaluate(readOnly, relaxation = sign(statement.copy(request = readOnly), phone)) == Decision.BLOCKED)
+        val neverAsk = request.copy(origin = origin("https://sub.never-ask.fixture.invalid"))
+        val neverAskProof = sign(statement.copy(request = neverAsk, from = Decision.ASK_EVERY_TIME), phone)
+        check(signedEngine.evaluateStep(neverAsk, null, relaxation = neverAskProof, hasMediaLicenceHint = true).blockedReason ==
+            UnlistedOriginBlockReason.NEVER_ASK)
+        val installedNeverAsk = RuleDefaults.parse(bundledYaml + "  ${neverAsk.origin.value}: general\n")
+        check(RuleEngine(installedNeverAsk).evaluate(neverAsk, hasMediaLicenceHint = true) == Decision.BLOCKED)
+        val v3 = bundledYaml.withoutMediaSave()
+        val archive = request.copy(origin = origin("https://archive.org"))
+        val v2 = v3.withoutNeverAskSection().replaceFirst("version: 3", "version: 2")
+        val v1 = checkNotNull(RuleEngineTest::class.java.getResource("/site-rules-v1.fixture.yaml")).readText()
+        for (legacy in listOf(v1, v2, v3)) {
+            check(RuleEngine(RuleDefaults.parse(legacy)).evaluate(archive, hasMediaLicenceHint = true) == Decision.BLOCKED)
+        }
+        for (invalid in listOf(
+            bundledYaml.replaceFirst("media.save: ask-every-time", "media.save: session-only"),
+            bundledYaml.replaceFirst("  media.save: ask-every-time\n", ""),
+            bundledYaml.replace("    media.save: blocked", "    media.save: allow"),
+        )) check(runCatching { RuleDefaults.parse(invalid) }.exceptionOrNull() is IllegalArgumentException)
+        println("B36 media-save defaults, scope, locked relaxation, and legacy revisions passed")
     }
 
     private fun phoneSignatures() {

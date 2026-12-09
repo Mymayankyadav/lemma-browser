@@ -1,4 +1,4 @@
-version: 3
+version: 4
 classDefaults:
   navigate: session-only
   read: session-only
@@ -16,6 +16,7 @@ classDefaults:
   account.change: passkey
   secret.fill.code: passkey
   secret.fill.password: passkey
+  media.save: ask-every-time
 groups:
   reference:
     navigate: allow
@@ -34,6 +35,7 @@ groups:
     account.change: blocked
     secret.fill.code: blocked
     secret.fill.password: blocked
+    media.save: allow
   general:
     navigate: allow
     read: allow
@@ -51,6 +53,7 @@ groups:
     account.change: passkey
     secret.fill.code: passkey
     secret.fill.password: passkey
+    media.save: allow
   transaction:
     navigate: ask-every-time
     read: ask-every-time
@@ -68,6 +71,7 @@ groups:
     account.change: blocked
     secret.fill.code: passkey
     secret.fill.password: passkey
+    media.save: allow
 presets:
   standard:
     navigate: allow
@@ -86,6 +90,7 @@ presets:
     account.change: passkey
     secret.fill.code: passkey
     secret.fill.password: passkey
+    media.save: allow
   read-only:
     navigate: allow
     read: allow
@@ -103,6 +108,7 @@ presets:
     account.change: blocked
     secret.fill.code: blocked
     secret.fill.password: blocked
+    media.save: blocked
 neverAsk:
   - never-ask.fixture.invalid
   - restricted.fixture.invalid

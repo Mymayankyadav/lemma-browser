@@ -37,7 +37,14 @@ data class PageRead(
     val snapshot: String? = null,
     val sinceLast: String? = null,
     val screenshot: Boolean = false,
-)
+) {
+    internal var mediaInfo = false
+        private set
+
+    internal companion object {
+        fun mediaInfo() = PageRead(PageScope.PAGE).apply { mediaInfo = true }
+    }
+}
 
 /** The JSON is untrusted page data. The optional bitmap contains only the redacted thumbnail. */
 data class MappedPage(val data: JSONObject, val screenshot: Bitmap? = null) {
@@ -134,7 +141,12 @@ class PageMapper(
         val options = JSONObject().put("scope", request.scope.wireName)
             .put("element", request.element).put("snapshot", request.snapshot).put("sinceLast", request.sinceLast)
             .put("secureFill", secureFillEnabled)
-        return send(active, if (reviewOnly) "read-review" else "read", options).whenComplete { _, failure ->
+        val operation = when {
+            reviewOnly -> "read-review"
+            request.mediaInfo -> "media-info"
+            else -> "read"
+        }
+        return send(active, operation, options).whenComplete { _, failure ->
             if (failure != null && port === active) updateOrigin(null)
         }.thenCompose { reply ->
             val data = reply.getJSONObject("data")
@@ -145,6 +157,16 @@ class PageMapper(
             if (!request.screenshot || view == null) CompletableFuture.completedFuture(mapped(null))
             else capture(active, view, JSONObject().put("readSnapshot", proof.snapshot)).thenApply(::mapped)
         }
+    }
+
+    internal fun mediaDownloadProof(destination: URI): CompletableFuture<MediaDownloadEvidence?> {
+        val active = port ?: return CompletableFuture.completedFuture(null)
+        return send(active, "media-download-proof", JSONObject().put("destination", destination.toASCIIString()))
+            .handle { reply, _ ->
+                reply?.optJSONObject("data")?.takeIf { it.opt("direct") == true }?.let {
+                    MediaDownloadEvidence(it.opt("licenceHint") == true)
+                }
+            }
     }
 
     internal fun validateRead(page: MappedPage): CompletableFuture<ReadPublication?> {

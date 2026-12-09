@@ -174,6 +174,13 @@ function connectLemmaPage() {
     try {
       let data;
       if (operation === 'read') data = await lemmaPageMap.read(options);
+      else if (operation === 'media-info' || operation === 'media-download-proof') {
+        if (typeof exportFunction === 'function' && typeof globalThis.lemmaNativeMediaEvidence !== 'function') {
+          await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }).catch(() => false);
+        }
+        data = operation === 'media-info' ? await lemmaPageMap.mediaInfo() :
+          await lemmaPageMap.mediaDownloadProof(options.destination);
+      }
       else if (operation === 'read-review') data = await lemmaPageMap.review();
       else if (operation === 'read-validate') data = lemmaPageMap.validateRead(options.snapshot);
       else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();

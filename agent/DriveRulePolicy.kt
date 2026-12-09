@@ -3,6 +3,7 @@ package org.lemma.browser.agent
 
 import org.lemma.browser.agent.approval.ApprovalDetails
 import org.lemma.browser.agent.approval.ApprovalSummary
+import org.lemma.browser.agent.media.MediaSource
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Decision
 import org.lemma.browser.rules.Origin
@@ -130,6 +131,13 @@ class DriveRulePolicy private constructor(
             )
         }
         val source = context.page.httpsDriveOrigin() ?: return StepPermission.Block
+        if (action == ActionClass.DOWNLOAD && context.destination?.let { MediaSource.mayBeDownload(it) } == true) {
+            val evidence = context.mediaDownload ?: return StepPermission.Block
+            val mediaRules = rulesFor(source, ActionClass.MEDIA_SAVE) ?: return StepPermission.Block
+            if (engine.evaluate(mediaRules.request, mediaRules.site, mediaRules.session, mediaRules.relaxation,
+                    hasMediaLicenceHint = evidence.hasLicenceHint) != Decision.ALLOW
+            ) return StepPermission.Block
+        }
         if (action.requiresPasskey) return if (passkeyEnabled) evaluatePasskey(context, source, action) else StepPermission.Block
         val awaitRequest = action == ActionClass.FORM_SUBMIT
         val expected = if (awaitRequest && target?.formMethod == null) {

@@ -14,7 +14,7 @@ this.lemmaOwnerMenu = class extends ExtensionAPI {
           matches: ['http://*/*', 'https://*/*'],
           child: {
             esModuleURI: `resource://${this.resource}/menu_child.mjs`,
-            events: { contextmenu: { capture: true, mozSystemGroup: true }, pagehide: {} },
+            events: { contextmenu: { capture: true, mozSystemGroup: true }, pageshow: {}, pagehide: {} },
           },
         });
         this.registered = true;
@@ -23,6 +23,10 @@ this.lemmaOwnerMenu = class extends ExtensionAPI {
         this.resources.setSubstitution(this.resource, null);
         throw error;
       }
+    }, bindMedia: async tabId => {
+      if (!this.registered) return false;
+      const global = this.extension.tabManager.get(tabId).browser.browsingContext.currentWindowGlobal;
+      return global ? global.getActor(ACTOR).sendQuery('BindMedia', this.extension.id) : false;
     } } };
   }
 

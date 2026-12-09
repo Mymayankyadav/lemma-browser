@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="license" href="https://creativecommons.org/licenses/by/4.0/">
+<title>B36 EME</title>
+<video id="fixture-media" width="240" controls preload="auto" src="protected.mp4"></video>
+<script>
+  const video = document.getElementById("fixture-media");
+  video.addEventListener("encrypted", () => {
+    document.title = "B36 EME encrypted";
+  });
+</script>
+</html>

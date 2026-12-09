@@ -39,11 +39,13 @@ enum class ActionClass(
     ACCOUNT_CHANGE("account.change", requiresPasskey = true),
     SECRET_FILL_CODE("secret.fill.code", requiresPasskey = true),
     SECRET_FILL_PASSWORD("secret.fill.password", requiresPasskey = true),
+    MEDIA_SAVE("media.save"),
     ;
 
     internal fun accepts(decision: Decision): Boolean = when {
         permanentlyBlocked -> decision == Decision.BLOCKED
         requiresPasskey -> decision == Decision.BLOCKED || decision == Decision.PASSKEY
+        this == MEDIA_SAVE -> decision in setOf(Decision.BLOCKED, Decision.ASK_EVERY_TIME, Decision.ALLOW)
         else -> true
     }
 }
@@ -177,7 +179,9 @@ class RuleEngine(
         relaxation: SignedRelaxation? = null,
         grants: List<SignedSiteGrant> = emptyList(),
         revokedGrantIds: Set<String> = emptySet(),
-    ): Decision = evaluateStep(request, null, siteRule, sessionRule, relaxation, grants, revokedGrantIds).decision
+        hasMediaLicenceHint: Boolean = false,
+    ): Decision = evaluateStep(request, null, siteRule, sessionRule, relaxation, grants, revokedGrantIds,
+        hasMediaLicenceHint).decision
 
     /** The trusted host supplies the canonical, redacted bytes for the step it will display. */
     fun evaluateStep(
@@ -188,6 +192,7 @@ class RuleEngine(
         relaxation: SignedRelaxation? = null,
         grants: List<SignedSiteGrant> = emptyList(),
         revokedGrantIds: Set<String> = emptySet(),
+        hasMediaLicenceHint: Boolean = false,
     ): RuleEvaluation {
         if (request == null || !request.isValid() || request.action.permanentlyBlocked) {
             return RuleEvaluation(Decision.BLOCKED)
@@ -197,6 +202,19 @@ class RuleEngine(
         // never-ask list as a navigation filter, including for installed transaction
         // sites. B24's owner-only handover is outside this AI policy API.
         val installedGroup = defaults.groupFor(request.origin)
+        if (request.action == ActionClass.MEDIA_SAVE) {
+            if (!defaults.supportsMediaSave) return RuleEvaluation(Decision.BLOCKED)
+            if (!requestable(request.origin)) {
+                return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.NEVER_ASK)
+            }
+            val baseline = if (hasMediaLicenceHint || RuleDefaults.isMediaArchiveHost(request.origin.host)) {
+                defaults.classDecision(ActionClass.MEDIA_SAVE).tighten(Decision.ASK_EVERY_TIME)
+            } else Decision.BLOCKED
+            // The owner can save a licensed file from an ordinary, unlisted site. This action
+            // does not grant that site to Drive or change any other action's origin policy.
+            return RuleEvaluation(decide(request, installedGroup ?: SiteGroup.GENERAL,
+                siteRule, sessionRule, relaxation, now, baseline))
+        }
         if (installedGroup != null) {
             return evaluateGroup(request, canonicalStepSummary, installedGroup, siteRule, sessionRule, relaxation, now)
         }
@@ -241,13 +259,13 @@ class RuleEngine(
         sessionRule: ScopedRule?,
         relaxation: SignedRelaxation?,
         now: Lazy<Long>,
+        baseline: Decision = defaults.classDecision(request.action),
     ): Decision {
         val action = request.action
         if (siteRule?.appliesTo(request, RuleScope.SITE) == false ||
             sessionRule?.appliesTo(request, RuleScope.SESSION) == false
         ) return Decision.BLOCKED
 
-        val baseline = defaults.classDecision(action)
         val permittedBaseline = if (relaxation == null) {
             baseline
         } else {

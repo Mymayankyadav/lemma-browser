@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent.classify
+
+import org.lemma.browser.agent.DriveRuleInputs
+import org.lemma.browser.agent.DriveStep
+import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.MediaDownloadEvidence
+import org.lemma.browser.agent.StepContext
+import org.lemma.browser.agent.StepPermission
+import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.TargetRect
+import org.lemma.browser.rules.ActionClass
+import org.lemma.browser.rules.Decision
+import org.lemma.browser.rules.Origin
+import org.lemma.browser.rules.PhoneAuthority
+import org.lemma.browser.rules.Preset
+import org.lemma.browser.rules.RelaxationStatement
+import org.lemma.browser.rules.RuleDefaults
+import org.lemma.browser.rules.RuleEngine
+import org.lemma.browser.rules.RuleRequest
+import org.lemma.browser.rules.SignedRelaxation
+import java.net.URI
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.Base64
+
+internal object MediaDriveCheck {
+    fun run() {
+        val origin = checkNotNull(Origin.parse("https://lectures.fixture.invalid"))
+        val defaults = RuleDefaults.parse(checkNotNull(RuleDefaults::class.java.getResource("/site-rules.defaults.yaml"))
+            .readText().replaceFirst("  download: blocked", "  download: allow") + "  ${origin.value}: general\n")
+        val now = 1_700_000_000L
+        val phone = key()
+        val lock = key()
+        val authority = checkNotNull(PhoneAuthority.fromPinnedKey("owner", "phone", "rules", phone.public.encoded)
+            ?.withPinnedPasskey("lock", lock.public.encoded))
+        val engine = RuleEngine(defaults, authority, Clock.fixed(Instant.ofEpochSecond(now), ZoneOffset.UTC))
+        val request = RuleRequest("owner", "phone", "drive", defaults.revision, origin, ActionClass.MEDIA_SAVE, Preset.STANDARD)
+        val statement = RelaxationStatement("rules", request, defaults.revision, Decision.ASK_EVERY_TIME,
+            Decision.ALLOW, now - 1, now + 60)
+        val signed = SignedRelaxation(statement, sign(phone, statement.signingBytes()),
+            sign(lock, statement.approvalSigningBytes("lock")))
+        var proof: SignedRelaxation? = null
+        val policy = ClassifiedDrivePolicy(DriveClassifier(), engine, { target, action ->
+            if (target != origin) null else DriveRuleInputs(request.copy(action = action),
+                relaxation = proof.takeIf { action == ActionClass.MEDIA_SAVE })
+        })
+        val target = ElementRef("fixture:snapshot", "download")
+        val direct = URI("${origin.value}/lecture.mp4")
+        val context = StepContext(DriveStep.Download(target), "tab", URI("${origin.value}/course"), direct,
+            StepTarget(target, "link", "Download lecture", "", false, direct, null, emptyList(),
+                true, TargetRect(10f, 20f, 30f, 40f), downloadTarget = true),
+            mediaDownload = MediaDownloadEvidence(true))
+        check(policy.evaluate(context) == StepPermission.Block) { "Drive must refuse a licensed Ask file" }
+        proof = signed.copy(passkeySignatureBase64 = null)
+        check(policy.evaluate(context) == StepPermission.Block) { "Drive must refuse an unlocked relaxation" }
+        proof = signed
+        check(policy.evaluate(context) == StepPermission.Allow)
+        check(policy.evaluate(context.copy(mediaDownload = null)) == StepPermission.Block)
+        check(policy.evaluate(context.copy(mediaDownload = MediaDownloadEvidence(false))) == StepPermission.Block)
+        println("B36 Drive save requires a direct decoder proof and a locked Allow rule")
+    }
+
+    private fun key() = KeyPairGenerator.getInstance("EC").apply {
+        initialize(ECGenParameterSpec("secp256r1"))
+    }.generateKeyPair()
+
+    private fun sign(key: KeyPair, bytes: ByteArray): String = Signature.getInstance("SHA256withECDSA").run {
+        initSign(key.private)
+        update(bytes)
+        Base64.getEncoder().encodeToString(sign())
+    }
+}

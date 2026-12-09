@@ -9,6 +9,84 @@ const DIRECT_CONTAINERS = new Set(['audio/wave', 'audio/x-wav', 'audio/wav', 'au
   'audio/ogg', 'video/ogg', 'application/ogg', 'audio/webm', 'video/webm', 'audio/flac', 'audio/x-flac']);
 const STREAM_CONTAINERS = new Set(['application/vnd.apple.mpegurl', 'application/x-mpegurl',
   'audio/x-mpegurl', 'audio/mpegurl', 'application/dash+xml', 'application/vnd.ms-sstr+xml']);
+const B36_FILE = /\.(?:mp4|webm|mp3|m4a)$/i;
+
+function mediaFile(value) {
+  return web(value) && B36_FILE.test(Services.io.newURI(value).filePath);
+}
+
+function mediaSelection(node) {
+  return JSON.stringify([node.getAttribute('src'), ...[...node.querySelectorAll('source[src]')].slice(0, 32)
+    .map(source => source.getAttribute('src'))]);
+}
+
+function safeMediaDownload(uri, document) {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve(false), 1_800);
+    const done = allowed => { clearTimeout(timer); resolve(allowed); };
+    try {
+      const principal = Services.scriptSecurityManager.createContentPrincipal(uri, document.nodePrincipal.originAttributes);
+      const classifier = Cc['@mozilla.org/url-classifier/dbservice;1'].getService(Ci.nsIURIClassifier);
+      if (!classifier.classify(principal, status => done(status === Cr.NS_OK))) done(true);
+    } catch { done(false); }
+  });
+}
+
+async function decoderType(node) {
+  let timer;
+  try {
+    const detail = await Promise.race([
+      node.mozRequestDebugInfo(),
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), 900); }),
+    ]);
+    return typeof detail?.decoder?.containerType === 'string' ? detail.decoder.containerType.toLowerCase() : '';
+  } catch { return ''; }
+  finally { clearTimeout(timer); }
+}
+
+function licenceHint(document, source) {
+  const links = [...document.querySelectorAll('[rel~="license"],[itemprop~="license"],a[href*="creativecommons.org/"]')].slice(0, 16);
+  const urls = links.map(link => link.getAttribute('href') || link.getAttribute('content'));
+  for (const script of [...document.querySelectorAll('script[type="application/ld+json"]')].slice(0, 8)) {
+    if (script.textContent.length > 65_536) continue;
+    try {
+      const data = JSON.parse(script.textContent);
+      const graph = Array.isArray(data?.['@graph']) ? data['@graph'].slice(0, 16) : [];
+      for (const item of [...(Array.isArray(data) ? data.slice(0, 16) : [data]), ...graph]) {
+        urls.push(typeof item?.license === 'string' ? item.license : item?.license?.['@id']);
+      }
+    } catch { /* Malformed markup provides no evidence. */ }
+  }
+  let generic = false;
+  for (const value of urls) {
+    if (typeof value !== 'string' || !value.trim() || value.length > 8192) continue;
+    try {
+      const uri = Services.io.newURI(value, null, document.baseURIObject);
+      if (!web(uri.spec) || uri.spec === source || mediaFile(uri.spec) || stream(uri.spec)) continue;
+      if (['creativecommons.org', 'www.creativecommons.org'].includes(uri.asciiHost)) {
+        if (/^\/publicdomain\/(?:zero|mark)\//i.test(uri.filePath)) return 'public_domain';
+        if (/^\/licenses\/[a-z-]+\/\d+\.\d+(?:\/(?:deed(?:\.[a-z-]+)?)?)?$/i.test(uri.filePath)) return 'cc';
+      } else generic = true;
+    } catch { /* Ignore non-URL metadata. */ }
+  }
+  for (const badge of [...document.querySelectorAll('img[alt*="creative commons" i][src]')].slice(0, 8)) {
+    try {
+      const uri = Services.io.newURI(badge.src);
+      if (web(uri.spec) && ['i.creativecommons.org', 'licensebuttons.net'].includes(uri.asciiHost) &&
+          /^\/l\/[a-z-]+\/\d+\.\d+\//i.test(uri.filePath)) return 'cc';
+    } catch { /* Ignore invalid badge addresses. */ }
+  }
+  return generic ? 'site' : '';
+}
+
+function offeredDownloads(document) {
+  return [...document.querySelectorAll('a[href],button')].filter(node =>
+    !node.disabled && node.getClientRects().length && !node.closest('[hidden],[inert],[aria-hidden="true"]') &&
+    document.defaultView.getComputedStyle(node).visibility === 'visible' &&
+    (node.hasAttribute('download') || /^download(?:\s|$)/i.test(node.textContent.trim())) &&
+    (node.localName === 'button' || web(node.href) && !stream(node.href))
+  ).slice(0, 8);
+}
 
 function web(value) {
   try {
@@ -74,14 +152,38 @@ function describe(node, container = '') {
 }
 
 export class LemmaOwnerMenuChild extends JSWindowActorChild {
+  receiveMessage({ name, data }) {
+    if (name !== 'BindMedia' || data !== EXTENSION) return false;
+    const extension = ExtensionProcessScript.getExtensionChild(EXTENSION);
+    return Boolean(extension && this.bindMedia(extension));
+  }
+
+  bindMedia(extension) {
+    const window = this.contentWindow;
+    const document = window?.document;
+    if (document?.nodePrincipal?.originAttributes?.privateBrowsingId !== 0) return false;
+    const sandbox = Cu.waiveXrays(extension.getContext(window).sandbox);
+    if (!Object.hasOwn(sandbox, 'lemmaOwnerMediaCommand')) {
+      Cu.exportFunction((json, callback) => {
+        let command;
+        try { command = JSON.parse(json); } catch { return; }
+        const reply = result => callback(JSON.stringify({ type: 'reply', request: command.request, ...result }));
+        this.mediaCommand(document, command, reply).catch(() => reply({ ok: false }));
+      }, sandbox, { defineAs: 'lemmaOwnerMediaCommand' });
+    }
+    return true;
+  }
+
   handleEvent(event) {
     if (event.type === 'pagehide') { this.release(); return; }
-    if (event.type !== 'contextmenu' || !event.isTrusted) return;
+    if (!event.isTrusted || (event.type !== 'contextmenu' && event.type !== 'pageshow')) return;
     const extension = ExtensionProcessScript.getExtensionChild(EXTENSION);
     if (!extension) return;
+    if (event.type === 'pageshow') { this.bindMedia(extension); return; }
     const document = this.contentWindow.document;
     const sandbox = Cu.waiveXrays(extension.getContext(this.contentWindow).sandbox);
     if (typeof sandbox.lemmaOwnerMenuPost !== 'function') return;
+    this.bindMedia(extension);
     let node = event.composedTarget || event.target;
     while (node && !['img', 'audio', 'video', 'a', 'area'].includes(node.localName)) node = node.parentElement;
     if (!node || node.ownerDocument !== document) return;
@@ -131,20 +233,202 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
   async prove(target) {
     target.container = '';
     target.classified = false;
-    let timer;
     try {
       const state = this.state(target);
       if (!state || !['audio', 'video'].includes(state.type) || state.kind === 'PROTECTED' || state.kind === 'STREAM') return;
       // The actual decoder type selects Gecko's HLS decoder even for extensionless or misleading URLs.
       // The large debug dictionary stays in the system actor; only this allowlisted classification leaves it.
-      const info = await Promise.race([
-        target.node.mozRequestDebugInfo(),
-        new Promise(resolve => { timer = setTimeout(() => resolve(null), 900); }),
-      ]);
-      if (this.state(target)) target.container = typeof info?.decoder?.containerType === 'string'
-        ? info.decoder.containerType.toLowerCase() : '';
-    } catch { /* Missing/failed native decoder evidence remains UNKNOWN. */ }
-    finally { clearTimeout(timer); target.classified = true; }
+      const container = await decoderType(target.node);
+      if (this.state(target)) target.container = container;
+    } finally { target.classified = true; }
+  }
+
+  liveMedia(entry) {
+    return entry && this.mediaEntries?.get(entry.id) === entry && this.contentWindow.document === entry.root &&
+      entry.node.isConnected && entry.document.defaultView?.document === entry.document && entry.node.ownerDocument === entry.document &&
+      entry.root.URL === entry.page && entry.document.URL === entry.frame &&
+      (entry.node.currentSrc || entry.node.src || '') === entry.source && mediaSelection(entry.node) === entry.declaration;
+  }
+
+  async inspectMedia(entry) {
+    if (!this.liveMedia(entry)) return null;
+    const { node, document } = entry;
+    const initial = describe(node);
+    const container = initial.kind === 'PROTECTED' || initial.kind === 'STREAM' || node.readyState < 1 ? '' : await decoderType(node);
+    if (!this.liveMedia(entry)) return null;
+    const state = describe(node, container);
+    const kind = node.mediaKeys ? 'PROTECTED' : state.kind === 'DIRECT_FILE' && !mediaFile(state.source) ? 'UNKNOWN' : state.kind;
+    entry.links = kind === 'DIRECT_FILE' ? offeredDownloads(document).map(link => ({ link, address: link.href || state.source })) : [];
+    entry.tracks = [...node.querySelectorAll('track[src]')].filter(track =>
+      ['captions', 'subtitles'].includes(track.kind) && web(track.src)
+    ).slice(0, 16);
+    return {
+      id: entry.id, kind, type: state.type, source: state.source, position: state.position, duration: state.duration,
+      title: (node.title || document.title || '').slice(0, 512), playing: state.playing, frame: entry.frame,
+      licence: licenceHint(document, state.source),
+      links: entry.links.map(item => item.address),
+      captions: entry.tracks.map(track => ({ lang: track.srclang || 'und', label: track.label.slice(0, 80) })),
+    };
+  }
+
+  async mediaCommand(document, command, reply) {
+    const { operation, request } = command;
+    if (operation === 'b36-release') {
+      this.releaseMedia();
+      return;
+    }
+    if (operation === 'b36-resource-ack' || operation === 'b36-resource-cancel') {
+      if (this.resource?.media && this.resource.request === request) {
+        await this.command({ operation: operation.slice(4), request }, reply);
+      }
+      return;
+    }
+    if (!Number.isSafeInteger(request) || this.contentWindow.document !== document ||
+        document.nodePrincipal.originAttributes.privateBrowsingId !== 0) { reply({ ok: false }); return; }
+    if (operation === 'b36-list') {
+      const target = command.token ? this.target : null;
+      if (command.token && (this.state(target)?.token !== command.token ||
+          !['video', 'audio'].includes(target.node.localName))) { reply({ ok: false }); return; }
+      const nodes = target ? [target.node] : [...document.querySelectorAll('video,audio')].slice(0, 16);
+      const entries = new Map();
+      this.mediaEntries = entries;
+      for (const node of nodes) {
+        const id = Services.uuid.generateUUID().toString();
+        entries.set(id, { id, node, root: document, document: node.ownerDocument, page: document.URL,
+          frame: node.ownerDocument.URL, source: node.currentSrc || node.src || '', declaration: mediaSelection(node) });
+      }
+      const media = (await Promise.all([...entries.values()].map(entry => this.inspectMedia(entry)))).filter(Boolean);
+      if (this.mediaEntries !== entries) { reply({ ok: false }); return; }
+      media.sort((first, second) => Number(second.playing) - Number(first.playing));
+      reply({ ok: true, media });
+      return;
+    }
+    if (operation === 'b36-resume') {
+      const result = await this.resumeMoment(document, command);
+      reply({ ok: result });
+      return;
+    }
+    const entry = this.mediaEntries?.get(command.id);
+    if (!this.liveMedia(entry)) { reply({ ok: false }); return; }
+    if (operation === 'b36-moment') {
+      const moment = this.captureMoment(entry);
+      reply({ ok: Boolean(moment), moment });
+      return;
+    }
+    if (operation === 'b36-captions') {
+      const cues = await this.readCaptions(entry, command.index);
+      reply({ ok: Boolean(cues), cues });
+      return;
+    }
+    const previousLink = entry.links?.[command.index];
+    const state = await this.inspectMedia(entry);
+    if (!state) { reply({ ok: false }); return; }
+    if (operation === 'b36-check') { reply({ ok: true, media: state }); return; }
+    if (state.kind !== 'DIRECT_FILE' || entry.source !== command.source) { reply({ ok: false }); return; }
+    if (operation === 'b36-download') {
+      if (!await safeMediaDownload(Services.io.newURI(entry.source), entry.document) || !this.liveMedia(entry)) {
+        reply({ ok: false }); return;
+      }
+      this.fetchResource(command, reply, entry);
+      return;
+    }
+    if (operation === 'b36-site-download' && previousLink && command.address === previousLink.address &&
+        entry.links.some(item => item.link === previousLink.link && item.address === previousLink.address) &&
+        await safeMediaDownload(Services.io.newURI(previousLink.address), entry.document) && this.liveMedia(entry) &&
+        previousLink.link.isConnected && (previousLink.link.href || entry.source) === previousLink.address) {
+      const input = entry.document.defaultView.windowUtils.setHandlingUserInput(true);
+      try { previousLink.link.click(); } finally { input.destruct(); }
+      reply({ ok: true });
+      return;
+    }
+    reply({ ok: false });
+  }
+
+  captureMoment(entry) {
+    const { node, document } = entry;
+    const ordinal = [...document.querySelectorAll(node.localName)].indexOf(node);
+    const position = node.currentTime;
+    if (ordinal < 0 || !Number.isFinite(position) || position < 0 || !this.liveMedia(entry)) return null;
+    let thumbnail = '';
+    if (node.localName === 'video' && !node.mediaKeys && node.isEncrypted === false && node.readyState >= 2 &&
+        node.videoWidth > 0 && node.videoHeight > 0) {
+      try {
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(1, 240 / Math.max(node.videoWidth, node.videoHeight));
+        canvas.width = Math.max(1, Math.round(node.videoWidth * scale));
+        canvas.height = Math.max(1, Math.round(node.videoHeight * scale));
+        canvas.getContext('2d').drawImage(node, 0, 0, canvas.width, canvas.height);
+        thumbnail = canvas.toDataURL('image/jpeg', 0.7).split(',')[1] || '';
+      } catch { /* The capture inbox uses its media icon when pixels are unavailable. */ }
+    }
+    return this.liveMedia(entry) ? { position, ordinal, domId: node.id.slice(0, 256),
+      kind: node.localName, frame: entry.frame, thumbnail: thumbnail.length <= 80_000 ? thumbnail : '' } : null;
+  }
+
+  async resumeMoment(document, { kind, ordinal, domId, seconds, frame }) {
+    if (!['video', 'audio'].includes(kind) || !Number.isInteger(ordinal) || ordinal < 0 ||
+        typeof domId !== 'string' || domId.length > 256 || !Number.isFinite(seconds) || seconds < 0 || frame !== document.URL) return false;
+    const node = domId ? document.getElementById(domId) : document.querySelectorAll(kind)[ordinal];
+    if (!node || node.localName !== kind) return false;
+    if (node.readyState < 1) {
+      let timer;
+      await new Promise(resolve => {
+        const settle = () => { clearTimeout(timer); node.removeEventListener('loadedmetadata', settle); resolve(); };
+        node.addEventListener('loadedmetadata', settle, { once: true });
+        timer = setTimeout(settle, 8_000);
+      });
+    }
+    if (this.contentWindow.document !== document || document.URL !== frame || !node.isConnected || node.readyState < 1) return false;
+    if (node.seekable.length) {
+      const first = node.seekable.start(0);
+      const last = node.seekable.end(node.seekable.length - 1);
+      if (seconds < first || seconds > last) return false;
+    }
+    node.currentTime = seconds;
+    return true;
+  }
+
+  async readCaptions(entry, index) {
+    const element = Number.isInteger(index) && entry.tracks?.[index];
+    if (!element?.isConnected || element.parentElement !== entry.node || !web(element.src)) return null;
+    const address = element.src;
+    const track = element.track;
+    const original = track.mode;
+    if (original === 'disabled') track.mode = 'hidden';
+    try {
+      if (element.readyState < 2) {
+        let timer;
+        await new Promise(resolve => {
+          const settle = () => {
+            clearTimeout(timer);
+            element.removeEventListener('load', settle);
+            element.removeEventListener('error', settle);
+            resolve();
+          };
+          element.addEventListener('load', settle, { once: true });
+          element.addEventListener('error', settle, { once: true });
+          timer = setTimeout(settle, 5_000);
+        });
+      }
+      if (!this.liveMedia(entry) || !element.isConnected || element.src !== address || !track.cues) return null;
+      let length = 0;
+      const cues = [];
+      for (const cue of track.cues) {
+        const text = (cue.getCueAsHTML?.().textContent || '').trim().slice(0, 1_000);
+        if (!text || !Number.isFinite(cue.startTime) || cue.startTime < 0) continue;
+        length += text.length;
+        if (length > 35_000 || cues.length === 1_000) return null;
+        cues.push({ t: cue.startTime, text });
+      }
+      return cues.length ? cues : null;
+    } finally {
+      if (original === 'disabled' && track.mode === 'hidden') track.mode = original;
+    }
+  }
+
+  releaseMedia() {
+    this.mediaEntries = null;
+    if (this.resource?.media) this.cancelResource();
   }
 
   async command(command, reply) {
@@ -329,23 +613,27 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     next();
   }
 
-  fetchResource(command, reply) {
+  fetchResource(command, reply, mediaEntry = null) {
     this.cancelResource();
     const target = this.target;
     const state = this.state(target);
-    const url = command.image === true && state?.type === 'image' ? state.source :
-      command.image === false && state?.type === 'link' ? state.link : null;
-    if (!url || !web(url) || stream(url)) { reply({ ok: false }); return; }
-    const privateMode = target.document.nodePrincipal.originAttributes.privateBrowsingId !== 0;
+    const document = mediaEntry?.document || target?.document;
+    const url = mediaEntry?.source || (command.image === true && state?.type === 'image' ? state.source :
+      command.image === false && state?.type === 'link' ? state.link : null);
+    if (!document || !url || !web(url) || stream(url)) { reply({ ok: false }); return; }
+    const privateMode = document.nodePrincipal.originAttributes.privateBrowsingId !== 0;
     if (privateMode && !url.startsWith('https:')) { reply({ ok: false }); return; }
     // loadingNode preserves the tab principal, contextId, partitioned cookies, cookie policy and private jar.
     // Cookies/authorization are never read into JavaScript or sent to Android.
-    const channel = NetUtil.newChannel({ uri: url, loadingNode: target.document,
+    const channel = NetUtil.newChannel({ uri: url, loadingNode: document,
       securityFlags: Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL | Ci.nsILoadInfo.SEC_COOKIES_INCLUDE,
       contentPolicyType: Ci.nsIContentPolicy.TYPE_SAVEAS_DOWNLOAD });
-    const resource = this.resource = { channel, request: command.request, waiting: false, size: 0, reply };
+    const resource = this.resource = { channel, request: command.request, waiting: false, size: 0, reply, media: Boolean(mediaEntry) };
     const emit = data => reply({ resource: true, ...data });
-    const valid = () => this.resource === resource && this.state(target);
+    const valid = () => this.resource === resource && (mediaEntry ?
+      this.liveMedia(mediaEntry) && mediaEntry.node.isEncrypted === false && !mediaEntry.node.mediaKeys &&
+        !mediaEntry.node.srcObject && !mediaEntry.node.mozMediaSourceObject :
+      this.state(target));
     let redirects = 0;
     const loadContext = this.docShell.QueryInterface(Ci.nsILoadContext);
     channel.notificationCallbacks = {
@@ -353,9 +641,14 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       getInterface(iid) { return iid.equals(Ci.nsILoadContext) ? loadContext : this.QueryInterface(iid); },
       asyncOnChannelRedirect: (_old, next, _flags, callback) => {
         const allowed = valid() && ++redirects <= 6 && web(next.URI.spec) &&
-          (!privateMode || next.URI.scheme === 'https');
-        if (allowed) resource.channel = next;
-        callback.onRedirectVerifyCallback(allowed ? Cr.NS_OK : Cr.NS_ERROR_ABORT);
+          (!privateMode || next.URI.scheme === 'https') &&
+          (!mediaEntry || mediaFile(next.URI.spec) && next.URI.scheme === 'https');
+        function settle(ok) {
+          if (ok) resource.channel = next;
+          callback.onRedirectVerifyCallback(ok ? Cr.NS_OK : Cr.NS_ERROR_ABORT);
+        }
+        if (allowed && mediaEntry) safeMediaDownload(next.URI, document).then(ok => settle(ok && valid()));
+        else settle(allowed);
       },
     };
     resource.timer = setTimeout(() => this.cancelResource(), 30_000);
@@ -365,6 +658,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
         try {
           const http = request.QueryInterface(Ci.nsIHttpChannel);
           if (!valid() || !http.requestSucceeded || stream(http.URI.spec)) throw new Error('Unavailable');
+          if (mediaEntry && (http.responseStatus !== 200 || !mediaFile(http.URI.spec))) throw new Error('Not a direct file');
           const header = name => { try { return http.getResponseHeader(name).slice(0, 8192); } catch { return ''; } };
           if (http.contentLength > LIMIT) throw new Error('Too large');
           emit({ phase: 'start', url: http.URI.spec, mime: http.contentType,
@@ -404,6 +698,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
   }
 
   release() {
+    this.releaseMedia();
     this.cancelResource();
     this.unobserve?.();
     this.unobserve = null;

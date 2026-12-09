@@ -1,0 +1,400 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.media
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.graphics.BitmapFactory
+import android.util.Base64
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONObject
+import org.lemma.browser.agent.media.MediaSource
+import org.lemma.browser.agent.media.resolveMediaApp
+import org.lemma.browser.agent.media.webMediaAddress
+import org.lemma.browser.rules.ActionClass
+import org.lemma.browser.rules.Decision
+import org.lemma.browser.rules.Origin
+import org.lemma.browser.rules.Preset
+import org.lemma.browser.rules.RuleDefaults
+import org.lemma.browser.rules.RuleEngine
+import org.lemma.browser.rules.RuleRequest
+import org.lemma.browser.shell.R
+import java.io.File
+import java.net.URI
+import java.util.Locale
+import java.util.concurrent.Executors
+
+internal class MediaSavePage(
+    val address: String,
+    val title: String,
+    val current: () -> Boolean,
+    val eme: () -> Boolean,
+    val request: (String, JSONObject, (JSONObject?) -> Unit) -> Unit,
+    val download: (JSONObject, String, String, () -> Boolean) -> Unit,
+    val siteDownload: (JSONObject, String, () -> Boolean) -> Unit,
+)
+
+private class OwnerMedia(
+    val id: String,
+    val video: Boolean,
+    val title: String,
+    val source: String,
+    val frame: String,
+    val kind: MediaSource,
+    val licence: String,
+    val links: List<String>,
+    val captions: List<String>,
+) {
+    fun request() = JSONObject().put("id", id).put("source", source)
+
+    companion object {
+        fun read(value: JSONObject?, eme: Boolean): OwnerMedia? {
+            value ?: return null
+            val id = value.optString("id").takeIf { it.length in 1..64 } ?: return null
+            val type = value.optString("type")
+            if (type !in setOf("video", "audio")) return null
+            val source = value.optString("source")
+            val frame = webMediaAddress(value.optString("frame"))?.toASCIIString() ?: return null
+            val native = when (value.optString("kind")) {
+                "DIRECT_FILE" -> MediaSource.DIRECT
+                "PROTECTED" -> MediaSource.PROTECTED
+                "STREAM" -> MediaSource.STREAM
+                else -> MediaSource.UNKNOWN
+            }
+            val links = value.optJSONArray("links")
+            val tracks = value.optJSONArray("captions")
+            return OwnerMedia(id, type == "video", safeMediaLabel(value.optString("title")), source, frame,
+                MediaSource.classify(source, native, eme), value.optString("licence"),
+                List((links?.length() ?: 0).coerceAtMost(8)) { links!!.optString(it) },
+                List((tracks?.length() ?: 0).coerceAtMost(16)) {
+                    val track = tracks!!.optJSONObject(it)
+                    safeMediaLabel(track?.optString("label").orEmpty()).ifBlank { track?.optString("lang", "und") ?: "und" }
+                })
+        }
+    }
+}
+
+private val mediaDisplayControls = Regex("[\\p{Cc}\\p{Cf}]")
+
+internal fun safeMediaLabel(value: String) = value.replace(mediaDisplayControls, " ").trim().take(200)
+
+internal class MediaSaveController(private val activity: Activity, private val hooks: MediaSaveHooks) : AutoCloseable {
+    private val defaults = RuleDefaults.bundled()
+    private val engine = RuleEngine(defaults)
+    private val inbox = MediaCaptureInbox(activity.applicationContext)
+    private val audit = File(activity.noBackupFilesDir, "media-save-audit.jsonl")
+    private val disk = Executors.newSingleThreadExecutor()
+    private var dialog: AlertDialog? = null
+    private var closed = false
+
+    fun show(page: MediaSavePage, momentOnly: Boolean = false) {
+        page.request("b36-list", JSONObject()) { reply ->
+            if (!page.current() || closed) return@request
+            val entries = reply?.optJSONArray("media")
+            val media = List((entries?.length() ?: 0).coerceAtMost(16)) {
+                OwnerMedia.read(entries?.optJSONObject(it), page.eme())
+            }.filterNotNull()
+            if (media.isEmpty()) { notice(R.string.browser_media_unavailable); return@request }
+            fun select(entry: OwnerMedia) {
+                if (!page.current()) return
+                if (momentOnly) saveMoment(page, entry) else showOptions(page, entry)
+            }
+            if (media.size == 1) select(media.first())
+            else showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_choose)
+                .setItems(media.map { title(page, it) }.toTypedArray()) { _, index ->
+                    activity.window.decorView.post { select(media[index]) }
+                }.setNegativeButton(android.R.string.cancel, null).create())
+        }
+    }
+
+    private fun showOptions(page: MediaSavePage, media: OwnerMedia) {
+        val app = resolveMediaApp(activity, page.address)
+        val options = mediaOptions(media.kind, decision(page, media), media.links.isNotEmpty(), app != null,
+            media.captions.isNotEmpty() && (hooks.notes != null || hooks.reader != null), hooks.lookup != null)
+        val items = options.map { option ->
+            activity.getString(when (option) {
+                MediaOption.SITE_DOWNLOAD -> R.string.browser_media_site_download
+                MediaOption.SAVE_FILE -> if (media.video) R.string.browser_media_save_video_file else R.string.browser_media_save_audio_file
+                MediaOption.APP -> R.string.browser_media_open_offline
+                MediaOption.CAPTIONS -> R.string.browser_media_captions
+                MediaOption.MOMENT -> R.string.browser_media_save_moment
+                MediaOption.LOOKUP -> R.string.browser_media_legitimate_copy
+                MediaOption.WHY -> R.string.browser_media_why
+            })
+        }
+        val builder = AlertDialog.Builder(activity).setCustomTitle(TextView(activity).apply {
+            val padding = (24 * resources.displayMetrics.density).toInt()
+            setPadding(padding, padding, padding, padding / 2)
+            textSize = 20f
+            text = listOfNotNull(activity.getString(R.string.browser_media_save_options), licenceLabel(page, media)).joinToString("\n")
+        }).setAdapter(ArrayAdapter(activity, android.R.layout.simple_list_item_1, items)) { _, index ->
+            activity.window.decorView.post {
+                if (page.current() && !closed) when (options[index]) {
+                    MediaOption.SITE_DOWNLOAD -> chooseSiteDownload(page, media)
+                    MediaOption.SAVE_FILE -> confirmSave(page, media)
+                    MediaOption.APP -> openApp(page, app?.getPackage())
+                    MediaOption.CAPTIONS -> chooseCaptions(page, media)
+                    MediaOption.MOMENT -> saveMoment(page, media)
+                    MediaOption.LOOKUP -> lookup(page, media)
+                    MediaOption.WHY -> showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_why)
+                        .setMessage(R.string.browser_media_stream_explanation)
+                        .setPositiveButton(android.R.string.ok, null).create())
+                }
+            }
+        }.setNegativeButton(android.R.string.cancel, null)
+        showDialog(builder.create())
+        dialog?.window?.apply {
+            setGravity(Gravity.BOTTOM)
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+    }
+
+    private fun chooseSiteDownload(page: MediaSavePage, media: OwnerMedia) {
+        if (media.links.size == 1) confirmSave(page, media, 0)
+        else showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_site_download)
+            .setItems(media.links.map { webMediaAddress(it)?.host.orEmpty() }.toTypedArray()) { _, index ->
+                activity.window.decorView.post { confirmSave(page, media, index) }
+            }.setNegativeButton(android.R.string.cancel, null).create())
+    }
+
+    private fun confirmSave(page: MediaSavePage, media: OwnerMedia, siteIndex: Int? = null) {
+        val policy = decision(page, media)
+        if (!page.current() || !canSave(media, policy)) return
+        fun begin() {
+            if (!page.current() || closed) return
+            page.request("b36-check", media.request()) { reply ->
+                val live = OwnerMedia.read(reply?.optJSONObject("media"), page.eme())
+                val expected = siteIndex?.let { media.links.getOrNull(it) }
+                if (!page.current() || live == null || live.source != media.source || live.id != media.id ||
+                    !canSave(live, decision(page, live)) || siteIndex != null && live.links.getOrNull(siteIndex) != expected
+                ) {
+                    if (page.current()) notice(R.string.browser_media_unavailable)
+                    return@request
+                }
+                val authorized = {
+                    val latest = decision(page, live)
+                    page.current() && !closed && canSave(live, latest) &&
+                        (policy == Decision.ASK_EVERY_TIME || latest == Decision.ALLOW)
+                }
+                recordSave(page, live, siteIndex != null) {
+                    if (!authorized()) return@recordSave
+                    if (siteIndex != null && expected != null) {
+                        page.siteDownload(live.request().put("index", siteIndex).put("address", expected), expected, authorized)
+                    } else page.download(live.request(), live.source, title(page, live), authorized)
+                }
+            }
+        }
+        if (policy == Decision.ASK_EVERY_TIME) {
+            val details = listOfNotNull(title(page, media), webMediaAddress(page.address)?.host, licenceLabel(page, media))
+            showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_confirm_save)
+                .setMessage(details.joinToString("\n")).setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.browser_save) { _, _ -> activity.window.decorView.post(::begin) }.create())
+        } else begin()
+    }
+
+    private fun decision(page: MediaSavePage, media: OwnerMedia): Decision {
+        val origin = webMediaAddress(page.address)?.let(::ruleOrigin) ?: return Decision.BLOCKED
+        val frame = webMediaAddress(media.frame)?.let(::ruleOrigin) ?: return Decision.BLOCKED
+        if (!engine.requestable(origin) || !engine.requestable(frame) || page.eme()) return Decision.BLOCKED
+        val hint = media.licence.isNotEmpty() && frame == origin
+        val supplied = hooks.rules?.invoke(origin)
+        if (supplied != null) {
+            if (supplied.request.origin != origin || supplied.request.action != ActionClass.MEDIA_SAVE) return Decision.BLOCKED
+            return supplied.engine.evaluate(supplied.request, supplied.site, supplied.session, supplied.relaxation,
+                hasMediaLicenceHint = hint)
+        }
+        val request = RuleRequest("local-owner", "browser-phone", "owner-browse", defaults.revision, origin,
+            ActionClass.MEDIA_SAVE, Preset.STANDARD)
+        return engine.evaluate(request, hasMediaLicenceHint = hint)
+    }
+
+    private fun canSave(media: OwnerMedia, decision: Decision) =
+        media.kind == MediaSource.DIRECT && decision in setOf(Decision.ALLOW, Decision.ASK_EVERY_TIME)
+
+    private fun recordSave(page: MediaSavePage, media: OwnerMedia, site: Boolean, recorded: () -> Unit) {
+        disk.execute {
+            val record = JSONObject().put("action", "media.save").put("time_ms", System.currentTimeMillis())
+                .put("site", webMediaAddress(page.address)?.let(::ruleOrigin)?.value)
+                .put("source", webMediaAddress(media.source)?.let(::ruleOrigin)?.value)
+                .put("licence", media.licence).put("option", if (site) "site" else "file")
+            val written = runCatching { audit.appendText(record.toString() + "\n") }.isSuccess
+            activity.runOnUiThread {
+                if (page.current() && !closed) {
+                    if (written) recorded() else notice(R.string.browser_media_unavailable)
+                }
+            }
+        }
+    }
+
+    private fun saveMoment(page: MediaSavePage, media: OwnerMedia) {
+        page.request("b36-moment", media.request()) { reply ->
+            if (!page.current() || closed) return@request
+            val data = reply?.optJSONObject("moment")
+            val frame = data?.optString("frame")
+            val seconds = data?.optDouble("position", -1.0) ?: -1.0
+            val ordinal = data?.optInt("ordinal", -1) ?: -1
+            if (frame == null || frame != media.frame || !seconds.isFinite() || seconds < 0 || ordinal < 0) {
+                notice(R.string.browser_media_unavailable)
+                return@request
+            }
+            val record = MediaMoment(title(page, media), page.address, frame, seconds,
+                checkNotNull(data).optString("thumbnail").take(80_000), if (media.video) "video" else "audio",
+                ordinal, data.optString("domId").take(256))
+            disk.execute {
+                val saved = inbox.store(record)
+                activity.runOnUiThread {
+                    if (!closed) notice(if (saved) R.string.browser_media_moment_saved else R.string.browser_media_unavailable)
+                }
+            }
+        }
+    }
+
+    fun showInbox(open: (MediaMoment) -> Unit) {
+        if (closed) return
+        disk.execute {
+            val entries = inbox.list()
+            activity.runOnUiThread {
+                if (closed) return@runOnUiThread
+                val builder = AlertDialog.Builder(activity).setTitle(R.string.browser_media_capture_inbox)
+                    .setPositiveButton(android.R.string.ok, null)
+                if (entries.isEmpty()) builder.setMessage(R.string.browser_media_capture_empty)
+                else builder.setView(ScrollView(activity).apply {
+                    addView(LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        entries.forEach { moment -> addView(inboxRow(moment, open)) }
+                    })
+                })
+                showDialog(builder.create())
+            }
+        }
+    }
+
+    private fun inboxRow(moment: MediaMoment, open: (MediaMoment) -> Unit) = LinearLayout(activity).apply {
+        minimumHeight = (56 * resources.displayMetrics.density).toInt()
+        gravity = Gravity.CENTER_VERTICAL
+        isFocusable = true
+        val image = ImageView(activity).apply {
+            val bitmap = runCatching {
+                val bytes = Base64.decode(moment.thumbnailJpeg, Base64.NO_WRAP)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }.getOrNull()
+            if (bitmap != null) setImageBitmap(bitmap) else setImageResource(android.R.drawable.ic_media_play)
+            importantForAccessibility = ImageView.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val size = (48 * resources.displayMetrics.density).toInt()
+        addView(image, size, size)
+        addView(TextView(activity).apply {
+            text = activity.getString(R.string.browser_media_inbox_item, moment.title, timestamp(moment.seconds))
+        })
+        setOnClickListener { dismiss(); open(moment) }
+    }
+
+    private fun chooseCaptions(page: MediaSavePage, media: OwnerMedia) {
+        fun chooseTrack(index: Int) {
+            if (!page.current()) return
+            val destinations = listOfNotNull(
+                hooks.notes?.let { R.string.browser_media_notes to it },
+                hooks.reader?.let { R.string.browser_media_reader to it },
+            )
+            if (destinations.isEmpty()) return
+            fun save(sink: (MediaTranscript) -> Boolean) {
+                if (!page.current()) return
+                page.request("b36-captions", media.request().put("index", index)) { reply ->
+                    if (!page.current() || closed) return@request
+                    val cues = reply?.optJSONArray("cues")
+                    val text = buildString {
+                        for (i in 0 until (cues?.length() ?: 0).coerceAtMost(1_000)) {
+                            val cue = cues?.optJSONObject(i) ?: continue
+                            val line = cue.optString("text").trim()
+                            if (line.isNotEmpty()) appendLine("[${timestamp(cue.optDouble("t"))}] $line")
+                        }
+                    }.trimEnd()
+                    if (text.isNotEmpty() && (sink === hooks.notes || sink === hooks.reader) &&
+                        runCatching { sink(MediaTranscript(title(page, media), page.address, media.captions[index], text)) }.getOrDefault(false)
+                    ) notice(R.string.browser_media_captions_saved)
+                    else notice(R.string.browser_media_unavailable)
+                }
+            }
+            if (destinations.size == 1) save(destinations.first().second)
+            else showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_captions)
+                .setItems(destinations.map { activity.getString(it.first) }.toTypedArray()) { _, choice ->
+                    activity.window.decorView.post { save(destinations[choice].second) }
+                }.setNegativeButton(android.R.string.cancel, null).create())
+        }
+        if (media.captions.size == 1) chooseTrack(0)
+        else showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_captions)
+            .setItems(media.captions.toTypedArray()) { _, track ->
+                activity.window.decorView.post { chooseTrack(track) }
+            }.setNegativeButton(android.R.string.cancel, null).create())
+    }
+
+    private fun openApp(page: MediaSavePage, packageName: String?) {
+        if (packageName == null) return
+        showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_open_app)
+            .setMessage(activity.getString(R.string.browser_open_app_description, webMediaAddress(page.address)?.host.orEmpty()))
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.browser_open) { _, _ ->
+                if (page.current()) {
+                    val target = resolveMediaApp(activity, page.address)?.takeIf { it.getPackage() == packageName }
+                    if (target == null || runCatching { activity.startActivity(target) }.isFailure) {
+                        notice(R.string.browser_open_app_failed)
+                    }
+                }
+            }.create())
+    }
+
+    private fun lookup(page: MediaSavePage, media: OwnerMedia) {
+        val origin = webMediaAddress(page.address)?.let(::ruleOrigin)?.value ?: return
+        val reference = if (webMediaAddress(page.address) == webMediaAddress(media.source)) origin else page.address
+        val title = title(page, media).takeUnless { it.contains("://") || it.contains("blob:") }.orEmpty()
+        runCatching { hooks.lookup?.invoke(OfficialMediaLookup(title, reference)) }
+    }
+
+    private fun title(page: MediaSavePage, media: OwnerMedia) =
+        media.title.ifBlank { safeMediaLabel(page.title) }.ifBlank { webMediaAddress(page.address)?.host.orEmpty() }
+
+    private fun licenceLabel(page: MediaSavePage, media: OwnerMedia): String? {
+        val label = when (media.licence) {
+            "cc" -> R.string.browser_media_licence_cc
+            "public_domain" -> R.string.browser_media_licence_public_domain
+            "site" -> R.string.browser_media_licence_site
+            else -> if (webMediaAddress(page.address)?.host?.lowercase(Locale.ROOT)?.let(RuleDefaults::isMediaArchiveHost) == true) {
+                R.string.browser_media_licence_archive
+            } else return null
+        }
+        return activity.getString(label)
+    }
+
+    private fun showDialog(next: AlertDialog) {
+        if (closed || activity.isFinishing || activity.isDestroyed) return
+        dismiss()
+        dialog = next
+        next.setOnDismissListener { if (dialog === next) dialog = null }
+        next.show()
+    }
+
+    fun dismiss() { dialog?.dismiss(); dialog = null }
+
+    private fun notice(text: Int) = Toast.makeText(activity, text, Toast.LENGTH_SHORT).show()
+
+    override fun close() {
+        closed = true
+        dismiss()
+        disk.shutdown()
+    }
+}
+
+private fun timestamp(seconds: Double) = android.text.format.DateUtils.formatElapsedTime(seconds.toLong().coerceAtLeast(0))
+
+internal fun ruleOrigin(uri: URI): Origin? {
+    if (!uri.scheme.equals("https", true)) return null
+    val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+    val port = if (uri.port == -1 || uri.port == 443) "" else ":${uri.port}"
+    return Origin.parse("https://$host$port")
+}

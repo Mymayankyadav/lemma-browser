@@ -1,0 +1,63 @@
+{
+  "valid": [
+    {
+      "group_id": "course-sites",
+      "site_id": "open-courses",
+      "origin": "https://courses.example.invalid",
+      "action_class": "media.save",
+      "decision": "blocked"
+    },
+    {
+      "group_id": "course-sites",
+      "site_id": "open-courses",
+      "origin": "https://courses.example.invalid",
+      "action_class": "media.save",
+      "decision": "ask-every-time"
+    },
+    {
+      "group_id": "course-sites",
+      "site_id": "open-courses",
+      "origin": "https://courses.example.invalid",
+      "action_class": "media.save",
+      "decision": "allow"
+    }
+  ],
+  "invalid": [
+    {
+      "group_id": "course-sites",
+      "site_id": "open-courses",
+      "origin": "https://courses.example.invalid",
+      "action_class": "media.save",
+      "decision": "session-only"
+    },
+    {
+      "group_id": "course-sites",
+      "site_id": "open-courses",
+      "origin": "https://courses.example.invalid",
+      "action_class": "media.save",
+      "decision": "approved"
+    },
+    {
+      "group_id": "course-sites",
+      "site_id": "open-courses",
+      "origin": "https://courses.example.invalid/lesson",
+      "action_class": "media.save",
+      "decision": "ask-every-time"
+    },
+    {
+      "group_id": "course-sites",
+      "site_id": "open-courses",
+      "origin": "https://courses.example.invalid",
+      "action_class": "payment",
+      "decision": "ask-every-time"
+    },
+    {
+      "group_id": "course-sites",
+      "site_id": "open-courses",
+      "origin": "https://courses.example.invalid",
+      "action_class": "media.save",
+      "decision": "ask-every-time",
+      "source": "mcp"
+    }
+  ]
+}

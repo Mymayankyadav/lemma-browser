@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="browser_media_choose">Choose video or audio</string>
+    <string name="browser_media_save_options">Save options</string>
+    <string name="browser_media_site_download">Download (offered by the site)</string>
+    <string name="browser_media_save_video_file">Save video file</string>
+    <string name="browser_media_save_audio_file">Save audio file</string>
+    <string name="browser_media_open_offline">Open in the app to save offline</string>
+    <string name="browser_media_captions">Save captions as text</string>
+    <string name="browser_media_save_moment">Save this moment</string>
+    <string name="browser_media_legitimate_copy">Ask Claude for a legitimate copy</string>
+    <string name="browser_media_why">Why can\'t I save this?</string>
+    <string name="browser_media_stream_explanation">This video is streamed in protected pieces, so Lemma can\'t save it. The site\'s app may offer offline viewing.</string>
+    <string name="browser_media_confirm_save">Save this file?</string>
+    <string name="browser_media_capture_inbox">Capture inbox</string>
+    <string name="browser_media_capture_empty">No saved moments</string>
+    <string name="browser_media_inbox_item">%1$s · %2$s</string>
+    <string name="browser_media_moment_saved">Saved to Capture inbox</string>
+    <string name="browser_media_captions_saved">Captions saved</string>
+    <string name="browser_media_unavailable">Media is unavailable</string>
+    <string name="browser_media_notes">Lemma notes</string>
+    <string name="browser_media_reader">Reader</string>
+    <string name="browser_media_licence_cc">Creative Commons licence</string>
+    <string name="browser_media_licence_public_domain">Public domain hint</string>
+    <string name="browser_media_licence_archive">Archive host</string>
+    <string name="browser_media_licence_site">Site licence</string>
+</resources>

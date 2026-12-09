@@ -12,6 +12,8 @@ import android.text.InputType
 import android.view.MotionEvent
 import android.view.inputmethod.EditorInfo
 import org.json.JSONObject
+import org.lemma.browser.agent.media.MediaSource
+import org.lemma.browser.agent.media.screenMediaDownload
 import org.lemma.browser.securefill.CodeDigits
 import org.lemma.browser.securefill.FillExposureBoundary
 import org.lemma.browser.securefill.FillKind
@@ -287,7 +289,9 @@ class GeckoDriveBrowser(
         val tabId: String,
         val uri: URI,
         val authorized: () -> Boolean,
+        val media: MediaDownloadEvidence?,
         var received: Boolean = false,
+        var checking: Boolean = false,
     )
 
     private val scheduler = AndroidDriveScheduler()
@@ -302,6 +306,7 @@ class GeckoDriveBrowser(
     private var touch: Touch? = null
     private var choiceCleanup: (() -> Unit)? = null
     private var download: Download? = null
+    private val downloadChecks = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var elementOperation: ElementOperation? = null
     private var agentLoad: GeckoSession? = null
     private var opening: Opening? = null
@@ -510,13 +515,21 @@ class GeckoDriveBrowser(
         if (step is DriveStep.Type) options.put("text", step.text)
         if (step is DriveStep.Select) options.put("option", step.option.ref)
         if (step is DriveStep.Check) options.put("checked", step.checked)
-        return source.mapper.input("prepare", options).thenApply { answer ->
-            val data = answer.optJSONObject("data") ?: return@thenApply null
-            val metadata = parseTarget(target, data) ?: return@thenApply null
+        return source.mapper.input("prepare", options).thenCompose { answer ->
+            val data = answer.optJSONObject("data") ?: return@thenCompose done(null)
+            val metadata = parseTarget(target, data) ?: return@thenCompose done(null)
             if (source.navigation != revision || initial.id != activeId ||
                 metadata.destination?.let { !allowsUri(it) } == true
-            ) return@thenApply null
-            Prepared(StepContext(step, tabId, page, metadata.destination, metadata), source, initial.id, revision, data)
+            ) return@thenCompose done(null)
+            val uri = metadata.destination
+            val evidence = if (step is DriveStep.Download && uri != null && MediaSource.isDirectPath(uri)) {
+                source.mapper.mediaDownloadProof(uri)
+            } else done(null)
+            evidence.thenApply { media ->
+                if (source.navigation != revision || source.uri != page || initial.id != activeId) null
+                else Prepared(StepContext(step, tabId, page, uri, metadata, mediaDownload = media),
+                    source, initial.id, revision, data)
+            }
         }
     }
 
@@ -716,6 +729,12 @@ class GeckoDriveBrowser(
             done(toSurface(tab, data) != null)
         }
         return aligned.thenCompose { ready ->
+            val evidence = prepared.context.mediaDownload
+            val uri = prepared.context.destination
+            if (ready && gestureCurrent() && evidence != null && uri != null) {
+                tab.mapper.mediaDownloadProof(uri).thenApply { it == evidence }
+            } else done(ready)
+        }.thenCompose { ready ->
             if (ready && gestureCurrent(traceRefusal = true)) tab.mapper.input("validate", args) else done(JSONObject())
         }.thenCompose { response ->
             val proof = response.optJSONObject("data") ?: return@thenCompose done(false)
@@ -726,7 +745,7 @@ class GeckoDriveBrowser(
             if (step is DriveStep.Select) installChoice(tab, args, proof, ::current)
             val downloads = if (step is DriveStep.Download) {
                 val uri = prepared.context.destination ?: return@thenCompose done(false)
-                Download(tab.id, uri, ::running).also { download = it }
+                Download(tab.id, uri, ::running, prepared.context.mediaDownload).also { download = it }
             } else null
             if (step is DriveStep.Type) editor = tab.session
             agentLoad = tab.session
@@ -1078,10 +1097,27 @@ class GeckoDriveBrowser(
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 val pending = download
-                if (pending?.tabId == id && !pending.received && parseUri(response.uri) == pending.uri &&
-                    pending.authorized() && runCatching { receiveDownload(response) }.getOrDefault(false)
-                ) pending.received = true
-                else runCatching { response.body?.close() }
+                val body = response.body ?: return
+                if (pending?.tabId != id || pending.received || pending.checking ||
+                    parseUri(response.uri) != pending.uri || !pending.authorized()
+                ) {
+                    runCatching { body.close() }
+                    return
+                }
+                pending.checking = true
+                downloadChecks.execute {
+                    val checked = screenMediaDownload(body, pending.uri, response.headers["Content-Type"],
+                        pending.media != null, view.context.cacheDir)
+                    scheduler.dispatch {
+                        if (checked == null) return@dispatch
+                        val screened = WebResponse.Builder(response.uri).statusCode(response.statusCode)
+                            .apply { response.headers.forEach { (key, value) -> header(key, value) } }.body(checked).build()
+                        if (download === pending && pending.authorized() &&
+                            runCatching { receiveDownload(screened) }.getOrDefault(false)
+                        ) pending.received = true
+                        else runCatching { checked.close() }
+                    }
+                }
             }
         }
         val defaultInput = session.textInput.delegate
@@ -1157,6 +1193,7 @@ class GeckoDriveBrowser(
         if (closed) return
         closed = true
         cancelInput()
+        downloadChecks.shutdownNow()
         view.releaseSession()
         tabs.values.toList().forEach(::closeTab)
         activeId = null
