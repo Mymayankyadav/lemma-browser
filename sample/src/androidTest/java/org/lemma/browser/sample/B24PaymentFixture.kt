@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
-import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.Matrix
 import android.os.SystemClock
@@ -12,6 +12,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
@@ -54,8 +56,7 @@ internal object B24PaymentFixture {
                 { installed.completeExceptionally(checkNotNull(it)) })
         }
         val extension = installed.get(90, TimeUnit.SECONDS)
-        val monitor = chooserMonitor(launches)
-        instrumentation.addMonitor(monitor)
+        val monitor = instrumentation.monitorChoosers(launches)
         val seat = instrumentation.onUi {
             GeckoDriveSeat(activity, runtime, extension, initial, LemmaTokens.warmPaper,
                 policy = DriveRulePolicy(RuleEngine(RuleDefaults.bundled()), inputs = { _, _ -> null }) { null },
@@ -74,6 +75,10 @@ internal object B24PaymentFixture {
                 host.showSetup(DriveSetupRequest("Claude", initial.host, "Checkout fixture",
                     listOf(DriveSetupPreset("fixture", "Fixture", emptyList())), "fixture")) { true }
             }
+        }
+        val hostPaused = AtomicBoolean()
+        val observeChooser = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) hostPaused.set(true)
         }
         try {
             val paymentLabel = "Your turn: pay ₹2,349 on 127.0.0.1 in your UPI app"
@@ -106,6 +111,7 @@ internal object B24PaymentFixture {
                 Triple("scripted button", 215f, "scripted@fixture.invalid"),
                 Triple("shadow link", 285f, "shadow@fixture.invalid"),
             )
+            instrumentation.onUi { activity.lifecycle.addObserver(observeChooser) }
             for ((option, y, payee) in options) {
                 tapCheckout(instrumentation, seat.view, y)
                 val chooser = checkNotNull(launches.poll(8, TimeUnit.SECONDS)) {
@@ -124,6 +130,9 @@ internal object B24PaymentFixture {
                 checkNotNull(seat.view.find { it is TextView && it.text == "Give back to Claude" }).performClick()
             }
             check(statuses.poll(5, TimeUnit.SECONDS)?.wireValue == "you finished")
+            // Include any activity result queued by the last launch, even if Give back ran first.
+            instrumentation.waitForIdleSync()
+            check(!hostPaused.get()) { "An intercepted chooser paused the owner activity" }
             check(runCatching { instrumentation.onUi { seat.read() }.get(5, TimeUnit.SECONDS) }.isFailure)
             check(runCatching { instrumentation.onUi { seat.listTabs() }.get(5, TimeUnit.SECONDS) }.isFailure)
 
@@ -148,8 +157,11 @@ internal object B24PaymentFixture {
             tapCheckout(instrumentation, seat.view, 75f)
             check(statuses.isEmpty() && launches.poll(600, TimeUnit.MILLISECONDS) == null)
         } finally {
-            instrumentation.onUi(seat::close)
-            instrumentation.removeMonitor(monitor)
+            instrumentation.onUi {
+                activity.lifecycle.removeObserver(observeChooser)
+                seat.close()
+            }
+            monitor.close()
         }
     }
 
@@ -182,8 +194,7 @@ internal object B24PaymentFixture {
                 .accept({ opened.complete(checkNotNull(it)) }, { opened.completeExceptionally(checkNotNull(it)) })
         }
         val checkout = opened.get(90, TimeUnit.SECONDS)
-        val monitor = chooserMonitor(launches)
-        instrumentation.addMonitor(monitor)
+        val monitor = instrumentation.monitorChoosers(launches)
         try {
             val detail = { instrumentation.onUi(checkout::trace) + " audits=" + networkEvents.map { "${it.phase}/${it.reason}" } }
             until("the merchant checkout is ready", detail) { instrumentation.onUi(checkout::start) }
@@ -244,16 +255,24 @@ internal object B24PaymentFixture {
             check(events.poll(500, TimeUnit.MILLISECONDS) == null && launches.isEmpty())
         } finally {
             instrumentation.onUi(checkout::close)
-            instrumentation.removeMonitor(monitor)
+            monitor.close()
         }
     }
 
-    private fun chooserMonitor(launches: LinkedBlockingQueue<Intent>) = object : Instrumentation.ActivityMonitor() {
-        override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
-            if (intent.action != Intent.ACTION_CHOOSER) return null
-            launches.add(intent)
-            // Observe the real framework launch without picking an app or making a payment.
-            return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+    private fun Instrumentation.monitorChoosers(launches: LinkedBlockingQueue<Intent>): AutoCloseable {
+        val observer = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.action == Intent.ACTION_CHOOSER) launches.add(intent)
+                return null
+            }
+        }
+        addMonitor(observer)
+        // Block after capturing the intent. Returning a synthetic result from the observer
+        // would pause and resume the host even though startActivity didn't request a result.
+        val blocker = addMonitor(IntentFilter(Intent.ACTION_CHOOSER), null, true)
+        return AutoCloseable {
+            removeMonitor(blocker)
+            removeMonitor(observer)
         }
     }
 
