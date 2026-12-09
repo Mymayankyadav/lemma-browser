@@ -346,13 +346,24 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
         }
         // The shell can publish the new title before the previous document's Companion port retires.
         B34GeckoFixture.awaitLabel(activity.companion, test, url.toASCIIString())
-        onUi {
+        var retiredAt: String? = null
+        val opened = onUi {
             val ask = view<View>(R.id.browser_ask)
             check(ask.isShown && ask.performLongClick())
-            check(drawing()?.isShown == true) { "The scrollable page did not open its drawing overlay" }
+            val opened = checkNotNull(drawing()?.takeIf { it.isShown }) { "The scrollable page did not open its drawing overlay" }
+            opened.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = Unit
+                override fun onViewDetachedFromWindow(v: View) {
+                    retiredAt = Throwable().stackTrace.asSequence()
+                        .filter { it.className.startsWith("org.lemma.browser.shell.") }.take(8)
+                        .joinToString(" <- ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+                }
+            })
+            opened
         }
-        await("the initial frame before scrolling", ::frameState) {
-            val overlay = checkNotNull(drawing()) { "The drawing overlay retired before the first stroke" }
+        fun drawingState() = "${frameState()} lastCaptureFailure=${opened.getTag(R.id.b35_drawing_overlay)} retiredAt=$retiredAt"
+        await("the initial frame before scrolling", ::drawingState) {
+            val overlay = checkNotNull(drawing()) { "The drawing overlay retired before the first stroke${drawingState()}" }
             if (!button(overlay, "Ask").isEnabled) loop(overlay)
             button(overlay, "Ask").isEnabled
         }

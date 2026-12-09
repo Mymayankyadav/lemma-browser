@@ -96,7 +96,10 @@ internal class CompanionPageMarks(
         }
     }
 
-    override fun captureForDrawing(): CompletableFuture<RedactedDrawingFrame?> = capture.capture(::pageState)
+    override fun captureForDrawing(): CompletableFuture<RedactedDrawingFrame?> {
+        val overlay = viewport.findViewById<View>(R.id.b35_drawing_overlay)
+        return capture.capture(::pageState) { stage -> overlay?.post { overlay.setTag(R.id.b35_drawing_overlay, stage) } }
+    }
 
     override fun addDrawing(attachment: DrawingAttachment) = stage(attachment)
 
