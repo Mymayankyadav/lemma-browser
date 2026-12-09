@@ -8,12 +8,18 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 /** Network Pause closes Gecko's unbounded response queue; Resume verifies the retained prefix. */
-internal class DownloadTransfer(val entry: DownloadEntry, initialBytes: Long = 0, private val replayable: Boolean = false) {
+internal class DownloadTransfer(
+    val entry: DownloadEntry,
+    initialBytes: Long = 0,
+    private val replayable: Boolean = false,
+    initialInput: InputStream? = null,
+) {
     private val lock = ReentrantLock()
     private val resumed = lock.newCondition()
     private var state = DownloadState.DOWNLOADING
     private var publishing = false
-    private var input: InputStream? = null
+    // The response can already be producing bytes before the copy worker starts.
+    private var input = initialInput
     private var copied = initialBytes
     private var generation = 0L
 
@@ -45,28 +51,47 @@ internal class DownloadTransfer(val entry: DownloadEntry, initialBytes: Long = 0
             if (publishing || state == DownloadState.CANCELLED) return false
             state = DownloadState.CANCELLED
             resumed.signalAll()
-            input
+            input.also { input = null }
         }
         stream?.let(discard)
         return true
     }
 
-    /** The caller owns both streams. Cancel also closes the bound input to unblock a reader. */
-    fun copy(initial: InputStream, destination: OutputStream, reopen: (() -> InputStream)? = null,
-        savedPrefix: (() -> InputStream)? = null, checkpoint: () -> Unit,
+    fun awaitRunningGeneration(): Long = lock.withLock {
+        awaitRunning()
+        generation
+    }
+
+    fun isObsolete(attempt: Long): Boolean = lock.withLock {
+        state == DownloadState.CANCELLED || generation != attempt
+    }
+
+    /** Bind only a response from the current generation. The caller closes any rejected stream. */
+    fun bindSource(source: InputStream, attempt: Long): Boolean = lock.withLock {
+        if (state == DownloadState.CANCELLED || generation != attempt) return false
+        input = source
+        true
+    }
+
+    fun copy(initial: InputStream, destination: OutputStream, reopen: ((Long) -> InputStream)? = null,
+        savedPrefix: (() -> InputStream)? = null, initialGeneration: Long = 0L, checkpoint: () -> Unit,
     ) {
         var source = initial
-        var attempt = lock.withLock { input = source; generation }
+        var attempt = initialGeneration
         try {
+            if (!bindSource(source, attempt)) runCatching { source.close() }
             val buffer = ByteArray(32 * 1024)
             while (true) {
-                val current = lock.withLock { awaitRunning(); generation }
+                val current = awaitRunningGeneration()
                 try {
                     if (current != attempt) {
-                        attempt = current
                         runCatching { source.close() }
-                        source = checkNotNull(reopen) { "Download cannot be replayed" }.invoke()
-                        lock.withLock { input = source }
+                        attempt = current
+                        source = checkNotNull(reopen) { "Download cannot be replayed" }.invoke(attempt)
+                        if (!bindSource(source, attempt)) {
+                            runCatching { source.close() }
+                            continue
+                        }
                         destination.flush()
                         checkAttempt(attempt)
                         checkNotNull(savedPrefix).invoke().use { prefix -> verifyPrefix(source, prefix, bytes, attempt) }
@@ -84,7 +109,7 @@ internal class DownloadTransfer(val entry: DownloadEntry, initialBytes: Long = 0
                     }
                     if (written) checkpoint()
                 } catch (error: IOException) {
-                    if (lock.withLock { generation == attempt }) throw error
+                    if (!isObsolete(attempt)) throw error
                 }
             }
         } finally {

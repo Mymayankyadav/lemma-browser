@@ -27,6 +27,7 @@ internal object BrowserDownloadRetry {
         cancelled: () -> Boolean,
     ): DownloadResponse {
         check(Looper.myLooper() != Looper.getMainLooper())
+        if (cancelled()) throw DownloadCancelled()
         val address = prior.retryAddress?.let(::retryDownloadAddress) ?: throw IOException("Download source unavailable")
         val ui = Handler(Looper.getMainLooper())
         val page = AtomicReference<BrowserPage?>()

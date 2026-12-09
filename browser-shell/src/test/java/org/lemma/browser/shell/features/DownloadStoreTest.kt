@@ -9,7 +9,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -17,7 +19,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.atomic.AtomicInteger
-import java.io.IOException
 
 class DownloadStoreTest {
     @get:Rule val temp = TemporaryFolder()
@@ -199,6 +200,73 @@ class DownloadStoreTest {
         }
     }
 
+    @Test fun networkPauseBeforeCopyClosesTheOriginalResponseAndReplaysOnResume() {
+        val bytes = byteArrayOf(23, 71)
+        val closed = CountDownLatch(1)
+        val original = unreadableResponse(closed)
+        val transfer = DownloadTransfer(DownloadEntry(record("early-pause", 0)),
+            replayable = true, initialInput = original)
+        val worker = Executors.newSingleThreadExecutor()
+        val replays = AtomicInteger()
+        val output = ByteArrayOutputStream()
+        try {
+            assertTrue(transfer.pause())
+            assertEquals("Pause closes the original response before copy starts", 0L, closed.count)
+            val done = worker.submit {
+                transfer.copy(original, output, reopen = {
+                    replays.incrementAndGet()
+                    ByteArrayInputStream(bytes)
+                }, savedPrefix = { ByteArrayInputStream(output.toByteArray()) }) {}
+            }
+            assertThrows(TimeoutException::class.java) { done.get(200, TimeUnit.MILLISECONDS) }
+            assertEquals(0, replays.get())
+            assertTrue(transfer.resume())
+            done.get(5, TimeUnit.SECONDS)
+            assertEquals(1, replays.get())
+            assertTrue(bytes.contentEquals(output.toByteArray()))
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    @Test fun networkPauseDiscardsAResponseThatArrivesDuringPause() {
+        val bytes = byteArrayOf(23, 71)
+        val opening = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val staleClosed = CountDownLatch(1)
+        val original = unreadableResponse(CountDownLatch(1))
+        val transfer = DownloadTransfer(DownloadEntry(record("late-response", 0)),
+            replayable = true, initialInput = original)
+        val worker = Executors.newSingleThreadExecutor()
+        val replays = AtomicInteger()
+        val output = ByteArrayOutputStream()
+        try {
+            assertTrue(transfer.pause())
+            assertTrue(transfer.resume())
+            val done = worker.submit {
+                transfer.copy(original, output, reopen = {
+                    if (replays.incrementAndGet() == 1) {
+                        opening.countDown()
+                        check(release.await(5, TimeUnit.SECONDS))
+                        unreadableResponse(staleClosed)
+                    } else ByteArrayInputStream(bytes)
+                }, savedPrefix = { ByteArrayInputStream(output.toByteArray()) }) {}
+            }
+            assertTrue(opening.await(5, TimeUnit.SECONDS))
+            assertTrue(transfer.pause())
+            release.countDown()
+            assertTrue("A response that races Pause is closed without waiting for Resume",
+                staleClosed.await(5, TimeUnit.SECONDS))
+            assertEquals(1, replays.get())
+            assertTrue(transfer.resume())
+            done.get(5, TimeUnit.SECONDS)
+            assertEquals(2, replays.get())
+            assertTrue(bytes.contentEquals(output.toByteArray()))
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
     @Test fun pdfProducerDrainsToDiskBeforeThePausableReaderStarts() {
         val directory = temp.newFolder()
         val bytes = ByteArray(256 * 1024) { (it * 7).toByte() }
@@ -213,6 +281,11 @@ class DownloadStoreTest {
             assertTrue(bytes.contentEquals(spool.readBytes()))
         } finally { spool.close(); executor.shutdownNow() }
         assertTrue(directory.listFiles().isNullOrEmpty())
+    }
+
+    private fun unreadableResponse(closed: CountDownLatch) = object : InputStream() {
+        override fun read(): Int = throw AssertionError("Read an invalidated response")
+        override fun close() { closed.countDown() }
     }
 
     private fun record(id: String, time: Long) = DownloadRecord(

@@ -9,7 +9,7 @@ import org.lemma.browser.shell.features.LegacyDownloadFile;
 import java.io.IOException;
 import java.io.StringReader;
 import java.io.StringWriter;
-import java.lang.reflect.InvocationHandler;
+import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Proxy;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -87,15 +87,15 @@ public class LibraryDataTest {
         var original = directory.resolve("report.pdf");
         var replacement = directory.resolve("replacement.pdf");
         try {
-            Files.writeString(original, "original");
+            Files.write(original, "original".getBytes(StandardCharsets.UTF_8));
             String identity = LegacyDownloadFile.identity(original.toFile());
             var modified = Files.getLastModifiedTime(original);
-            Files.writeString(replacement, "replaced");
+            Files.write(replacement, "replaced".getBytes(StandardCharsets.UTF_8));
             Files.setLastModifiedTime(replacement, modified);
             Files.move(replacement, original, StandardCopyOption.REPLACE_EXISTING);
             assertFalse(LegacyDownloadFile.matches(original.toFile(), identity));
             assertFalse(LegacyDownloadFile.delete(original.toFile(), identity));
-            assertEquals("replaced", Files.readString(original));
+            assertEquals("replaced", new String(Files.readAllBytes(original), StandardCharsets.UTF_8));
             assertFalse(LegacyDownloadFile.delete(original.toFile(), null));
             String current = LegacyDownloadFile.identity(original.toFile());
             assertTrue(LegacyDownloadFile.delete(original.toFile(), current));
@@ -121,13 +121,16 @@ public class LibraryDataTest {
         assertEquals(List.of("b", "d", "c", "a"), ids(rows));
     }
 
-    @Test public void selectedFolderMoveChecksDestinationAndBatchesEveryIdOnce() {
+    @Test public void selectedFolderMoveChecksDestinationAndBatchesEveryIdOnce() throws IllegalAccessException {
         List<List<String>> moved = new ArrayList<>();
         List<String> destinations = new ArrayList<>();
+        var lookup = MethodHandles.privateLookupIn(HistoryDao.class, MethodHandles.lookup());
         HistoryDao dao = (HistoryDao) Proxy.newProxyInstance(
                 HistoryDao.class.getClassLoader(), new Class<?>[] {HistoryDao.class},
                 (proxy, method, args) -> {
-                    if (method.isDefault()) return InvocationHandler.invokeDefault(proxy, method, args);
+                    if (method.isDefault()) {
+                        return lookup.unreflectSpecial(method, HistoryDao.class).bindTo(proxy).invokeWithArguments(args);
+                    }
                     return switch (method.getName()) {
                         case "bookmarkFolderExists" -> args[0].equals("orchids");
                         case "moveBookmarks" -> {
