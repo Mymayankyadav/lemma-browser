@@ -37,6 +37,7 @@ import java.net.URI
 import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -71,8 +72,15 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
                 }
                 restoreDelegates
             }
-            try { loaded.get(30, TimeUnit.SECONDS) }
-            finally { onUi(restore) }
+            try {
+                loaded.get(30, TimeUnit.SECONDS)
+            } catch (timeout: TimeoutException) {
+                val selected = onUi { activity.tray.selectedPersonalTab()?.address == loginUrl.toASCIIString() }
+                val titled = onUi { activity.title.toString() == "Fixture autofill sign-in" }
+                throw AssertionError("Drawing login fixture failed to load: selected=$selected title=$titled ${tls.diagnostics()}", timeout)
+            } finally {
+                onUi(restore)
+            }
             await("the login page in the selected tab") { activity.tray.selectedPersonalTab()?.address == loginUrl.toString() }
 
             // Both Cancel entry points exercise the real bindings and leave the relay untouched.

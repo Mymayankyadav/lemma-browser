@@ -140,7 +140,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testB35MarksReanchorAndClear() {
-        B35MarksFixture.anchors(getActivity(), getInstrumentation());
+        B35MarksFixture.anchors(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testB35LiveWatchOverlay() {
@@ -494,11 +494,18 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             connection.disconnect();
         }
 
-        awaitCatalogueTitle(getActivity());
+        openFreshCatalogue();
     }
 
     private void awaitCatalogueTitle(MainActivity activity) {
         PersonalTabsFixture.awaitCatalogueTitle(getInstrumentation(), activity);
+    }
+
+    private MainActivity openFreshCatalogue() throws IOException {
+        PersonalTabsFixture.reset(getInstrumentation().getTargetContext());
+        MainActivity activity = getActivity();
+        awaitCatalogueTitle(activity);
+        return activity;
     }
 
     public void testB7ManualPersonalTabsKeepSeparateIdsAndRestore() throws Exception {
@@ -1531,8 +1538,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testB6PersonalUsesPinnedRecommendedTrackingDefaults() throws Exception {
-        MainActivity activity = getActivity();
-        awaitCatalogueTitle(activity);
+        MainActivity activity = openFreshCatalogue();
         CountDownLatch read = new CountDownLatch(1);
         AtomicReference<String> mismatch = new AtomicReference<>();
         getInstrumentation().runOnMainSync(() -> PersonalTrackingFixture.checkConfiguredPreferences(detail -> {
@@ -1634,7 +1640,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testForegroundPrivateEntryUsesSeparateStrictRuntime() throws Exception {
-        MainActivity activity = getActivity();
+        MainActivity activity = openFreshCatalogue();
         ProfileManager profiles = new ProfileManager(activity, () -> true);
         PageOpener<BrowserPage> personal = (url, onTitle) ->
                 show(activity, profiles.openPersonal(activity, url, onTitle));
@@ -1908,8 +1914,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testStrictPrivateEntryConfirmsTheDedicatedRenderedHost() throws Exception {
-        MainActivity activity = getActivity();
-        awaitCatalogueTitle(activity);
+        MainActivity activity = openFreshCatalogue();
         awaitActivityFocus(activity, "Strict entry initial focus");
         var component = new ComponentName(activity.getPackageName(),
                 "org.lemma.browser.core.StrictPrivateHostActivity");
@@ -1944,8 +1949,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testStrictPrivateEntryRefusesOffMainAndCancelsOnce() throws Exception {
-        MainActivity activity = getActivity();
-        awaitCatalogueTitle(activity);
+        MainActivity activity = openFreshCatalogue();
         awaitActivityFocus(activity, "Refusal/cancellation initial focus");
         int before = appProcessPid(activity, ":lemma_private");
         var results = new LinkedBlockingQueue<StrictPrivateResult>();

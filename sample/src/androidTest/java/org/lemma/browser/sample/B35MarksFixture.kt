@@ -4,6 +4,9 @@ package org.lemma.browser.sample
 import android.app.Instrumentation
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Rect
+import android.graphics.RectF
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
@@ -27,6 +30,8 @@ import org.lemma.browser.testing.b35.ViewStepContractCheck
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
+import kotlin.math.abs
 
 internal object B35MarksFixture {
     @JvmStatic fun contract(instrumentation: Instrumentation) {
@@ -38,7 +43,8 @@ internal object B35MarksFixture {
     @JvmStatic fun anchors(activity: MainActivity, instrumentation: Instrumentation) = withPage(activity, instrumentation) { page ->
         page.onUi {
             check(clearChip().visibility == View.GONE)
-            check(tools.applyViewStep(annotation("pm:answer")).join().wireResult == "applied")
+            val reply = tools.applyViewStep(annotation("pm:answer")).join().wireResult
+            check(reply == "applied") { "The first annotation on the painted fixture returned $reply" }
             check(clearChip().visibility == View.VISIBLE)
         }
         page.await("the initial box is visible") { boxVisible(checkNotNull(geometry).elements.getValue("pm:answer").bounds) }
@@ -110,6 +116,7 @@ internal object B35MarksFixture {
         lateinit var tools: B35PageTools
         var geometry: ViewPageGeometry? = null
         var hideForSheet = false
+        var contentPainted = false
         private var documentNumber = 0
 
         fun start() {
@@ -123,10 +130,15 @@ internal object B35MarksFixture {
                 override fun onTitleChange(session: GeckoSession, title: String?) {
                     if (title?.startsWith("B35:") == true) readGeometry(JSONObject(title.removePrefix("B35:")))
                 }
+
+                override fun onFirstContentfulPaint(session: GeckoSession) {
+                    contentPainted = true
+                }
             }
             session.progressDelegate = object : GeckoSession.ProgressDelegate {
                 override fun onPageStart(session: GeckoSession, url: String) {
                     documentNumber++
+                    contentPainted = false
                     geometry = null
                     tools.onNavigation()
                 }
@@ -155,6 +167,19 @@ internal object B35MarksFixture {
         override fun addDrawing(attachment: DrawingAttachment) = error("Marks-only fixture")
 
         fun clearChip(): Button = chipRail.findViewById(org.lemma.browser.shell.R.id.b35_marks_clear)
+
+        fun viewportReady(): Boolean {
+            val css = geometry?.viewport ?: return false
+            val layer = viewport.findViewById<View>(org.lemma.browser.shell.R.id.b35_marks_layer)
+            if (layer.width <= 0 || layer.height <= 0 || gecko.width != layer.width || gecko.height != layer.height) return false
+            val bounds = Rect().also(session::getSurfaceBounds)
+            if (bounds.isEmpty) return false
+            val projected = RectF(css.left.toFloat(), css.top.toFloat(), css.right.toFloat(), css.bottom.toFloat())
+            Matrix().also(session::getPageToSurfaceMatrix).mapRect(projected)
+            return abs(projected.left - bounds.left) <= 2 && abs(projected.top - bounds.top) <= 2 &&
+                abs(projected.right - bounds.right) <= 2 && abs(projected.bottom - bounds.bottom) <= 2
+        }
+
         fun coordinate(window: PageBox, x: Double, y: Double): Pair<Float, Float> =
             ((x - window.left) / window.width * gecko.width).toFloat() to
                 ((y - window.top) / window.height * gecko.height).toFloat()
@@ -182,7 +207,11 @@ internal object B35MarksFixture {
         fun <T> onUi(block: Fixture.() -> T): T {
             val result = CompletableFuture<T>()
             instrumentation.runOnMainSync { result.completeWith(runCatching { block() }) }
-            return result.join()
+            try {
+                return result.join()
+            } catch (failure: CompletionException) {
+                throw failure.cause ?: failure
+            }
         }
 
         fun await(event: String, done: Fixture.() -> Boolean) {
@@ -211,7 +240,9 @@ internal object B35MarksFixture {
         val page = created.join()
         try {
             page.onUi { start() }
-            page.await("Gecko layout and owner focus") { geometry != null && gecko.width > 0 && activity.hasWindowFocus() }
+            page.await("painted Gecko viewport aligned with the native marks layer and owner focus") {
+                contentPainted && viewportReady() && activity.hasWindowFocus()
+            }
             check(page)
         } finally {
             page.onUi { close() }

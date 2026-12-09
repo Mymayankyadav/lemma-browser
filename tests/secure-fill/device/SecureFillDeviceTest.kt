@@ -2,12 +2,14 @@
 package org.lemma.browser.sample
 
 import android.app.Instrumentation
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.SystemClock
 import android.test.ActivityInstrumentationTestCase2
 import android.util.SparseArray
 import android.view.KeyEvent
+import android.view.WindowManager
 import android.view.autofill.AutofillValue
 import org.json.JSONObject
 import org.lemma.browser.agent.DriveGeckoView
@@ -36,6 +38,12 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
     private val passwordInvalidated = CompletableFuture<Boolean>()
     private val codeConsumed = CompletableFuture<Boolean>()
     private val invalidatePassword = CountDownLatch(1)
+
+    override fun setUp() {
+        super.setUp()
+        setActivityIntent(Intent(instrumentation.targetContext, MainActivity::class.java)
+            .putExtra(MainActivity.EXTRA_GECKO_FIXTURE_WINDOW, true))
+    }
 
     fun testSecurePromptFocusAndCheckoutDepartureUseDistinctLifecyclePaths() {
         val owner = activity
@@ -255,6 +263,8 @@ class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(Main
     private fun withFixture(path: String, password: Boolean = false, verify: (GeckoDriveBrowser, URI, ElementRef) -> Unit) {
         val owner = activity
         val device = instrumentation
+        device.ui { owner.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        await("the SecureFill fixture window to receive focus") { device.ui(owner::hasWindowFocus) }
         val html = device.context.assets.open("fill.html").use { it.readBytes() }
         val fixture = SecureFillFixtureServer(html) { route ->
             if (route.startsWith("/edit-done?private=")) {

@@ -41,7 +41,8 @@ import kotlin.concurrent.thread
 internal class Bf4PasskeyTlsFixture : AutoCloseable {
     data class Receipt(val method: String, val contentType: String, val body: String)
 
-    private val alias = "bf4-passkey-${UUID.randomUUID()}"
+    private val certificateId = UUID.randomUUID()
+    private val alias = "bf4-passkey-$certificateId"
     private val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private val certificate: X509Certificate
     private val listener: ServerSocket
@@ -52,6 +53,8 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
             generator.initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
                 .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                 .setCertificateSubject(X500Principal("CN=$HOST"))
+                // NSS identifies a certificate by issuer and serial across Gecko sessions.
+                .setCertificateSerialNumber(certificateId.toString().replace("-", "").toBigInteger(16))
                 // Android 35 Conscrypt signs its already-hashed TLS transcript with NONEwithECDSA.
                 .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
                 .build())

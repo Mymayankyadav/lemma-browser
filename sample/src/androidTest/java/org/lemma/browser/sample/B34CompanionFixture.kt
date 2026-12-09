@@ -29,6 +29,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 object B34CompanionFixture {
     @JvmStatic fun exerciseModes(activity: MainActivity, test: Instrumentation) = withHttpsPage(activity, test) { _, _ ->
@@ -382,15 +383,40 @@ object B34CompanionFixture {
         }
         assertLocal()
 
+        fun headingBounds(node: android.view.accessibility.AccessibilityNodeInfo): Rect? {
+            if (node.isVisibleToUser && (node.text?.toString() == "Compare plans" ||
+                    node.contentDescription?.toString() == "Compare plans")) {
+                return Rect().also(node::getBoundsInScreen).takeUnless { it.isEmpty }
+            }
+            for (index in 0 until node.childCount) {
+                node.getChild(index)?.let(::headingBounds)?.let { return it }
+            }
+            return null
+        }
+        val deadline = SystemClock.elapsedRealtime() + 8_000
+        var renderedHeading = test.uiAutomation.rootInActiveWindow?.let(::headingBounds)
+        while (renderedHeading == null && SystemClock.elapsedRealtime() < deadline) {
+            SystemClock.sleep(35)
+            renderedHeading = test.uiAutomation.rootInActiveWindow?.let(::headingBounds)
+        }
+        val heading = checkNotNull(renderedHeading) {
+            "The rendered page did not expose the Compare plans heading"
+        }
         addContext(activity, test, "Element")
-        await(test) { described(activity.companion, "Select an element on the page")?.width?.let { it > 0 } == true }
+        await(test) { described(activity.companion, "Select an element on the page")?.isLaidOut == true }
         onUi(test) {
             val overlay = checkNotNull(described(activity.companion, "Select an element on the page"))
-            val dp = activity.resources.displayMetrics.density
-            motion(overlay, MotionEvent.ACTION_DOWN, 25 * dp, 18 * dp)
-            motion(overlay, MotionEvent.ACTION_UP, 25 * dp, 18 * dp)
+            val origin = IntArray(2).also(overlay::getLocationOnScreen)
+            heading.offset(-origin[0], -origin[1])
+            check(heading.intersect(0, 0, overlay.width, overlay.height)) { "Heading is outside the element picker" }
+            motion(overlay, MotionEvent.ACTION_DOWN, heading.exactCenterX(), heading.exactCenterY())
+            motion(overlay, MotionEvent.ACTION_UP, heading.exactCenterX(), heading.exactCenterY())
         }
-        await(test) { described(activity.companion, "Remove Element") != null }
+        await(test) {
+            val status = activity.findViewById<TextView>(R.id.companion_status).text.toString()
+            check(status != activity.getString(R.string.companion_pick_failed)) { "Element capture failed after picking the heading" }
+            described(activity.companion, "Remove Element") != null
+        }
         assertLocal()
 
         addContext(activity, test, "Area")
@@ -433,8 +459,12 @@ object B34CompanionFixture {
             val delegates = onUi(test) { Triple(session.navigationDelegate, session.progressDelegate, session.contentDelegate) }
             try {
                 onUi(test) { tls.attachCertificate(session, page, "B34 Companion fixture", ready) }
-                navigate(activity, test, page.toASCIIString())
-                ready.get(12, TimeUnit.SECONDS)
+                navigate(activity, test, page.toASCIIString(), diagnostics = tls::diagnostics)
+                try {
+                    ready.get(12, TimeUnit.SECONDS)
+                } catch (timeout: TimeoutException) {
+                    throw AssertionError("Gecko did not confirm the exact HTTPS document: ${tls.diagnostics()}", timeout)
+                }
             } finally {
                 onUi(test) {
                     session.navigationDelegate = delegates.first
@@ -456,12 +486,16 @@ object B34CompanionFixture {
         }
     }.getOrDefault(false)
 
-    private fun navigate(activity: MainActivity, test: Instrumentation, url: String, title: String = "B34 Companion fixture") {
+    private fun navigate(activity: MainActivity, test: Instrumentation, url: String, title: String = "B34 Companion fixture",
+                         diagnostics: () -> String = { "" }) {
         onUi(test) {
             Bf1AskFixtures.edit(activity, url)
             activity.findViewById<EditText>(R.id.browser_address).onEditorAction(EditorInfo.IME_ACTION_GO)
         }
-        await(test, 15_000) { activity.tray.selectedPersonalTab()?.address == url && activity.title.toString() == title }
+        await(test, 15_000, failureDetail = {
+            val addressMatches = activity.tray.selectedPersonalTab()?.address == url
+            "at ${URI(url).rawPath} fragment=${URI(url).rawFragment} addressMatches=$addressMatches titleMatches=${activity.title.toString() == title} ${diagnostics()}"
+        }) { activity.tray.selectedPersonalTab()?.address == url && activity.title.toString() == title }
     }
 
     private fun header(activity: MainActivity) = activity.findViewById<TextView>(R.id.companion_state).text.toString()
@@ -535,14 +569,15 @@ object B34CompanionFixture {
         finally { event.recycle() }
     }
 
-    private fun await(test: Instrumentation, timeout: Long = 8_000, condition: () -> Boolean) {
+    private fun await(test: Instrumentation, timeout: Long = 8_000, failureDetail: () -> String = { "" }, condition: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + timeout
         do {
             if (onUi(test, condition)) return
             SystemClock.sleep(35)
         } while (SystemClock.elapsedRealtime() < deadline)
         val caller = Throwable().stackTrace.first { it.fileName == "B34CompanionFixture.kt" && !it.methodName.startsWith("await") }
-        error("Companion condition timed out at ${caller.methodName} (${caller.fileName}:${caller.lineNumber})")
+        val detail = onUi(test, failureDetail)
+        error("Companion condition timed out at ${caller.methodName} (${caller.fileName}:${caller.lineNumber}) $detail")
     }
 
     private fun <T> onUi(test: Instrumentation, execute: () -> T): T {
