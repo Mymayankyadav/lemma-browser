@@ -50,9 +50,21 @@ class CompanionStateTest {
         for (address in listOf("https://never-ask.fixture.invalid/payment", "http://login.never-ask.fixture.invalid/",
             "https://NEVER-ASK.FIXTURE.INVALID.:4443/", "https://restricted.fixture.invalid/")) {
             assertEquals("refused:never_ask", access.refusal(page.copy(address = address))?.wire)
+            assertEquals("refused:never_ask", access.captureRefusal(page.copy(address = address))?.wire)
         }
         assertEquals(CaptureRefusal.PRIVATE, access.refusal(page, private = true))
         assertNull(access.refusal(page))
+    }
+
+    @Test fun onlyEligibleHttpsDocumentsCanSupplyPageCaptures() {
+        val access = CompanionAccess({ true })
+        val http = page.copy(address = page.address.replaceFirst("https:", "http:"))
+        assertNull(access.refusal(http))
+        assertEquals(CaptureRefusal.UNAVAILABLE, access.captureRefusal(http))
+        assertNull(access.captureRefusal(page))
+        assertEquals(CaptureRefusal.PRIVATE, access.captureRefusal(page, private = true))
+        assertNull(CompanionWire.captureUrl(CaptureKind.PAGE, ""))
+        assertEquals("", CompanionWire.captureUrl(CaptureKind.FILE, ""))
     }
 
     @Test fun s3StagingAndDiscardingNeverStartAWireRequest() {

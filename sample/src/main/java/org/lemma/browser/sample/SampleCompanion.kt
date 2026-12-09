@@ -9,6 +9,7 @@ import org.lemma.browser.shell.companion.CompanionEvent
 import org.lemma.browser.shell.companion.CompanionSendAuthority
 import org.lemma.browser.shell.companion.CompanionTransport
 import java.time.Instant
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 
@@ -20,12 +21,14 @@ internal class SampleCompanion : CompanionTransport {
     val stopped = mutableListOf<CompanionAttachment>()
     var authorizations = 0
         private set
-    var prompt: String? = null
+    val prompts = mutableListOf<String>()
+    val prompt: String? get() = prompts.lastOrNull()
     var chatAvailable = true
     var uploadFailureAt: Int? = null
     private var receiver: ((CompanionEvent) -> Unit)? = null
     private var attachment: CompanionAttachment? = null
     private var generation = 0L
+    private val turnCodes = linkedMapOf<String, String>()
     var ownerVisible = false
         private set
 
@@ -69,7 +72,10 @@ internal class SampleCompanion : CompanionTransport {
             return CompletableFuture.completedFuture(null)
         }
         val turn = request.getJSONObject("turn")
-        val reply = JSONObject().put("code", HANDOFF).put("question", turn.getString("question"))
+        val code = turnCodes.getOrPut(turn.getString("turn_id")) {
+            "QX7-" + ("K2P".toInt(36) + turnCodes.size).toString(36).uppercase(Locale.ROOT)
+        }
+        val reply = JSONObject().put("code", code).put("question", turn.getString("question"))
             .put("capture_ids", turn.getJSONArray("capture_ids")).put("url", turn.getString("url"))
             .put("title", turn.getString("title")).put("state", "open")
             .put("expires_at", Instant.now().plusSeconds(900).truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString())
@@ -94,7 +100,7 @@ internal class SampleCompanion : CompanionTransport {
     }
 
     fun openChat(value: String): Boolean {
-        prompt = value
+        prompts.add(value)
         return chatAvailable
     }
 

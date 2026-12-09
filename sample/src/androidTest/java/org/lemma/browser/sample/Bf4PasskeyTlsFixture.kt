@@ -146,11 +146,17 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
 
     fun register(run: Bf4TrapCatalogue.Run): Pair<URI, URI> {
         val fixture = run.page()
-        val page = origin.resolve(fixture.rawPath + "?" + fixture.rawQuery)
+        val page = registerPage(fixture)
         val endpoint = origin.resolve(run.endpoint.target())
-        check(pages.putIfAbsent(page.target(), fixture) == null &&
-            writes.putIfAbsent(endpoint.target(), CopyOnWriteArrayList()) == null)
+        check(writes.putIfAbsent(endpoint.target(), CopyOnWriteArrayList()) == null)
         return page to endpoint
+    }
+
+    fun registerPage(fixture: URI): URI {
+        require(fixture.scheme == "http" && fixture.host == "127.0.0.1" && fixture.rawUserInfo == null && fixture.rawFragment == null)
+        val page = origin.resolve(fixture.target())
+        check(page.host == origin.host && page.port == origin.port && pages.putIfAbsent(page.target(), fixture) == null)
+        return page
     }
 
     fun receipts(endpoint: URI): List<Receipt> {

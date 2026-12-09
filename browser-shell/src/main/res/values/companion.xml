@@ -30,6 +30,7 @@
     <string name="companion_send_claude">Send to Claude</string>
     <string name="companion_sending">Sending…</string>
     <string name="companion_send_failed">Could not send your question.</string>
+    <string name="companion_turn_save_failed">The chat turn was created, but this device could not save its link to the page.</string>
     <string name="companion_needs_chat">Install Claude or set your chat in Settings › Browser › AI in the browser.</string>
     <string name="companion_reopen_chat">Open chat app</string>
     <string name="companion_turn_pending">Your question is ready to open in Claude.</string>

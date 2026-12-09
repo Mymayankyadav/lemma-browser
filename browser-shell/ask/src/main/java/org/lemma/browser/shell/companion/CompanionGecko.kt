@@ -109,8 +109,9 @@ internal class CompanionGecko(
     fun label(tab: CompanionTab): CompletableFuture<PageLabel> =
         objectReply(tab, "label").thenApply(::labels)
 
-    fun picker(tab: CompanionTab, kind: String, source: String? = null): CompletableFuture<PickerMap> =
-        objectReply(tab, "picker", JSONObject().put("kind", kind).put("source", source)).thenApply { reply ->
+    fun picker(tab: CompanionTab, kind: String, source: String? = null): CompletableFuture<PickerMap> {
+        access.captureRefusal(tab, session.settings.usePrivateMode)?.let { return unavailable(it) }
+        return objectReply(tab, "picker", JSONObject().put("kind", kind).put("source", source)).thenApply { reply ->
             val raw = reply.getJSONArray("entries")
             val entries = (0 until raw.length()).mapNotNull { index ->
                 val entry = raw.getJSONObject(index)
@@ -121,6 +122,7 @@ internal class CompanionGecko(
             }
             PickerMap(reply.getDouble("width").toFloat(), reply.getDouble("height").toFloat(), entries)
         }
+    }
 
     fun reveal(tab: CompanionTab, id: String): CompletableFuture<PickerMap> =
         objectReply(tab, "reveal", JSONObject().put("id", id)).thenApply { reply ->
@@ -134,6 +136,11 @@ internal class CompanionGecko(
         request: CaptureRequest,
         view: GeckoView?,
         capturePixels: (GeckoView) -> GeckoResult<Bitmap> = GeckoView::capturePixels,
+    ): CompletableFuture<CaptureDraft> = access.captureRefusal(tab, session.settings.usePrivateMode)?.let { unavailable(it) }
+        ?: prepareAllowed(tab, request, view, capturePixels)
+
+    private fun prepareAllowed(
+        tab: CompanionTab, request: CaptureRequest, view: GeckoView?, capturePixels: (GeckoView) -> GeckoResult<Bitmap>,
     ): CompletableFuture<CaptureDraft> = when (request) {
         is CaptureRequest.Selection -> objectReply(tab, "selection", JSONObject()
             .put("text", request.raw?.limitCharacters(SELECTION_LIMIT + 1))).thenApply { reply ->

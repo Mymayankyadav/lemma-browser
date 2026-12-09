@@ -64,7 +64,6 @@ class CompanionBrowser private constructor(
     private val activity: Activity,
     val browser: ManualTabView,
     private val host: CompanionHost,
-    private val ownsBrowser: Boolean,
 ) : FrameLayout(activity), AutoCloseable {
     private data class Session(val bridge: CompanionGecko, var tab: CompanionTab? = null)
     private data class AlternateRead(val origin: CompanionTab, val target: String)
@@ -75,6 +74,8 @@ class CompanionBrowser private constructor(
     private val ruleEngine = RuleEngine(RuleDefaults.bundled())
     private val access = CompanionAccess(ruleEngine::requestable, host.askOffForSite)
     private val pins = PinnedAnswers(activity.applicationContext)
+    private val handOffs = CompanionHandOffStore(activity.applicationContext)
+    private val pinningHandOffs = mutableSetOf<PendingHandOff>()
     private val sessions = mutableMapOf<GeckoSession, Session>()
     private val threads = mutableMapOf<String, CompanionThread>()
     private val localDrafts = CompanionDrafts(host.transport?.let { CompanionSender(it, main, Instant::now) })
@@ -201,7 +202,7 @@ class CompanionBrowser private constructor(
         if (omnibox != null) omnibox.setCompanion(askEntry)
         else browser.findViewById<View>(R.id.ask_actions)?.companionEntry = askEntry
         browser.menuHost.askAbout = menuHandler
-        browser.menuRegistry.register(MenuIds.DrawToAsk, visible = { !it.isPrivate }) { context ->
+        browser.menuRegistry.register(MenuIds.DrawToAsk, visible = { !it.isPrivate && access.captureRefusal(tab) == null }) { context ->
             if (openFrom(context, defaultContext = false)) chooseArea()
         }
         subscription = runCatching { host.transport?.observe { event -> handler.post { onEvent(event) } } }.getOrNull()
@@ -377,6 +378,7 @@ class CompanionBrowser private constructor(
     private fun thread(page: CompanionTab): CompanionThread = threads.getOrPut(page.group, ::CompanionThread)
 
     private fun defaults(page: CompanionTab) {
+        if (access.captureRefusal(page) != null) return
         when (defaultChip(host.contextDefault(), hasSelection = true)) {
             CompanionChip.SELECTION -> prepare(page, CompanionChip.SELECTION, CaptureRequest.Selection(), quiet = true)
             CompanionChip.VISIBLE_TEXT -> prepare(page, CompanionChip.VISIBLE_TEXT, CaptureRequest.Page(visibleOnly = true))
@@ -394,6 +396,7 @@ class CompanionBrowser private constructor(
             }, defaultContext = context.target == MenuTarget.PAGE)
         ) return
         val page = tab ?: return
+        if (access.captureRefusal(page) != null) return
         when (context.target) {
             MenuTarget.SELECTION -> context.quote?.let { prepare(page, CompanionChip.SELECTION, CaptureRequest.Selection(it)) }
             MenuTarget.IMAGE -> chooseElement(CompanionChip.IMAGE, context.imageUrl)
@@ -415,6 +418,7 @@ class CompanionBrowser private constructor(
     private fun chooseChip() {
         if (!canCompose() || preparing) return
         val page = tab ?: return
+        if (access.captureRefusal(page) != null) return
         if (sheetHeight == SheetHeight.PEEK) changeHeight(SheetHeight.HALF)
         val choices = CompanionChip.entries.filter { it != CompanionChip.VISIBLE_TEXT }
         choose(activity.getString(R.string.companion_attachment), choices.map { activity.getString(it.label()) }) { index ->
@@ -434,7 +438,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun chooseOtherTab(current: CompanionTab) {
-        val candidates = personalTabs().filter { it.id != current.id && access.refusal(it) == null }
+        val candidates = personalTabs().filter { it.id != current.id && access.captureRefusal(it) == null }
         if (candidates.isEmpty()) return status(R.string.companion_pick_failed)
         choose(activity.getString(R.string.companion_tab), candidates.map { it.title.ifBlank { it.address } }) { index ->
             val choice = candidates[index]
@@ -479,7 +483,7 @@ class CompanionBrowser private constructor(
             if (alternate !== read || closed) return
             val source = gecko?.session?.let(sessions::get)?.takeIf { it.tab?.id == target }
             val page = source?.tab
-            val refused = page?.let { access.refusal(it) }
+            val refused = page?.let { access.captureRefusal(it) }
             if (refused != null) {
                 finishAlternate()
                 status(CaptureRefused(refused), R.string.companion_pick_failed)
@@ -531,7 +535,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun prepareFile(page: CompanionTab, uri: Uri, request: Long) {
-        access.requireAllowed(page)
+        access.captureRefusal(page)?.let { return status(CaptureRefused(it), R.string.companion_pick_failed) }
         val slots = COMPANION_MAX_ATTACHMENTS - chips.filterKeys { it != CompanionChip.FILE }.values.sumOf { it.size }
         preparing = true
         status(R.string.companion_picking)
@@ -539,7 +543,7 @@ class CompanionBrowser private constructor(
             .whenCompleteAsync({ drafts, failure ->
                 if (request != generation || closed) return@whenCompleteAsync
                 preparing = false
-                if (failure == null && access.refusal(page) == null) putChip(CompanionChip.FILE, drafts)
+                if (failure == null && access.captureRefusal(page) == null) putChip(CompanionChip.FILE, drafts)
                 else status(failure?.cause ?: failure, R.string.companion_pick_failed)
             }, main)
     }
@@ -548,7 +552,7 @@ class CompanionBrowser private constructor(
         val page = tab ?: return
         val gecko = gecko ?: return
         val bridge = bridge(page) ?: return status(R.string.companion_pick_failed)
-        if (!canCompose()) return
+        if (!canCompose() || access.captureRefusal(page) != null) return
         val kind = when (chip) {
             CompanionChip.IMAGE -> "image"
             CompanionChip.VIDEO_MOMENT -> "video"
@@ -588,7 +592,7 @@ class CompanionBrowser private constructor(
     private fun chooseArea() {
         val page = tab ?: return
         val view = gecko ?: return
-        if (!canCompose()) return
+        if (!canCompose() || access.captureRefusal(page) != null) return
         beginPicking()
         val stamp = generation
         showOverlay(view, CompanionOverlay(activity, draw = { area: CompanionRect? ->
@@ -599,7 +603,7 @@ class CompanionBrowser private constructor(
 
     private fun prepare(page: CompanionTab, chip: CompanionChip, request: CaptureRequest, quiet: Boolean = false) {
         val current = tab ?: return
-        val refusal = access.refusal(current) ?: access.refusal(page)
+        val refusal = access.captureRefusal(current) ?: access.captureRefusal(page)
         if (refusal != null) {
             status(CaptureRefused(refusal), R.string.companion_pick_failed)
             return
@@ -613,7 +617,7 @@ class CompanionBrowser private constructor(
         bridge.prepare(page, request, view).whenCompleteAsync({ draft, failure ->
             if (stamp != generation || !expanded || closed) return@whenCompleteAsync
             preparing = false
-            if (failure != null || access.refusal(page) != null) {
+            if (failure != null || access.captureRefusal(page) != null) {
                 if (quiet) panelDraft()
                 else status(failure, if (chip == CompanionChip.SELECTION) R.string.companion_no_selection else R.string.companion_pick_failed)
                 return@whenCompleteAsync
@@ -626,6 +630,9 @@ class CompanionBrowser private constructor(
     }
 
     private fun putChip(chip: CompanionChip, drafts: List<CaptureDraft>) {
+        if (drafts.any { draft -> access.captureRefusal(draft.page) != null || CompanionWire.captureUrl(draft.kind, draft.safeUrl) == null
+            }
+        ) return status(R.string.companion_pick_failed)
         if (!localDrafts.stage(chip, drafts)) {
             status(R.string.companion_limits)
         } else {
@@ -651,9 +658,6 @@ class CompanionBrowser private constructor(
         val question = thread.draft.trim()
         if (!validQuestion(question)) return
         val draftRevision = thread.draftRevision
-        if (thread.pendingLaunches[page]?.let { it.question == question && it.expiresAt > Instant.now() } == true) {
-            return reopenTurn()
-        }
         val drafts = chips.values.flatten()
         val labels = chips.keys.toList()
         val attached = (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
@@ -664,7 +668,7 @@ class CompanionBrowser private constructor(
             syncPage()
             return !closed && sending && expanded && stamp == generation && topic == thread.topic &&
                 tab == page && ownerCanListen() && access.refusal(page) == null && drafts == chips.values.flatten() && drafts.all { draft ->
-                    access.refusal(draft.page) == null && bridge(draft.page) != null
+                    access.captureRefusal(draft.page) == null && bridge(draft.page) != null
                 } && (attached == null ||
                     (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment == attached)
         }
@@ -681,9 +685,13 @@ class CompanionBrowser private constructor(
         label.thenComposeAsync({ source ->
             check(stillAllowed())
             localDrafts.send(page, question, attached, source, ::stillAllowed)
-        }, main).whenCompleteAsync({ sent, failure ->
+        }, main).whenCompleteAsync({ sent, requestFailure ->
+            val persistenceFailure = if (sent is SendResult.HandOff) runCatching {
+                handOffs.remember(sent.turn, page, Instant.now())
+            }.exceptionOrNull() else null
+            val failure = requestFailure ?: persistenceFailure
             if (closed) return@whenCompleteAsync
-            if (sent is SendResult.HandOff) thread.rememberHandOff(sent.turn.code, route)
+            if (failure == null && sent is SendResult.HandOff) thread.rememberHandOff(sent.turn.code, route)
             if (topic != thread.topic) return@whenCompleteAsync
             if (failure == null) {
                 thread.messages.add(CompanionMessage(question = question, page = page, chips = labels))
@@ -698,7 +706,7 @@ class CompanionBrowser private constructor(
             }
             sending = false
             if (failure != null) {
-                status(failure, R.string.companion_send_failed)
+                status(failure, if (persistenceFailure != null) R.string.companion_turn_save_failed else R.string.companion_send_failed)
             } else {
                 localDrafts.clear()
                 panelChips()
@@ -722,8 +730,9 @@ class CompanionBrowser private constructor(
             status(null)
         } else {
             hasStatus = true
-            panel.status(activity.getString(R.string.companion_needs_chat), reopen = true)
+            panel.status(activity.getString(R.string.companion_needs_chat))
         }
+        refreshHeader()
     }
 
     private fun keepHere() {
@@ -842,13 +851,16 @@ class CompanionBrowser private constructor(
                 val turn = event.turnCode
                 if (turn != null) {
                     if (event.sessionId != null) return
-                    val page = thread.receiveHandOff(turn, answer) { access.refusal(it) == null } ?: return
-                    if (thread.pendingLaunches[page]?.code == turn) {
-                        thread.pendingLaunches.remove(page)
-                        if (page == tab) status(null)
+                    val pending = runCatching { handOffs.find(event.group, turn, Instant.now()) }.getOrNull() ?: return
+                    if (access.refusal(pending.page) != null || !pinningHandOffs.add(pending)) return
+                    val page = thread.receiveHandOff(turn, answer, pending.page) { access.refusal(it) == null }
+                    val launchPage = thread.pendingLaunches.entries.firstOrNull { it.value.code == turn }?.key
+                    if (launchPage != null) {
+                        thread.pendingLaunches.remove(launchPage)
+                        if (launchPage == tab) status(null)
                     }
-                    pinAnswer(page, answer, true, null)
-                    if (page.group == tab?.group) refreshMessages()
+                    pinAnswer(pending.page, answer, true, null, pending)
+                    if (page != null && page.group == tab?.group) refreshMessages()
                     return
                 }
                 val active = (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
@@ -871,10 +883,15 @@ class CompanionBrowser private constructor(
             page.title.takeIf(String::isNotBlank), sourceUrl)
     }
 
-    private fun pinAnswer(page: CompanionTab, answer: CompanionSay, auto: Boolean, button: Button?) {
+    private fun pinAnswer(page: CompanionTab, answer: CompanionSay, auto: Boolean, button: Button?, handOff: PendingHandOff? = null) {
         val stored = savedAnswer(page, answer)
         button?.isEnabled = false
-        pins.run({ setPinned(stored, auto || stored !in list()) }) { result ->
+        pins.run({
+            setPinned(stored, auto || stored !in list()).also { pinned ->
+                if (pinned && handOff != null) handOffs.remove(handOff, Instant.now())
+            }
+        }) { result ->
+            if (handOff != null) pinningHandOffs.remove(handOff)
             if (!closed) {
                 button?.isEnabled = true
                 result.onSuccess { pinned -> button?.setText(if (pinned) R.string.ask_unpin else R.string.ask_pin) }
@@ -1056,7 +1073,7 @@ class CompanionBrowser private constructor(
         val page = tab
         if (page != null && thread(page).pendingLaunches[page]?.expiresAt?.let { it > Instant.now() } == true) {
             hasStatus = true
-            panel.status(activity.getString(R.string.companion_turn_pending), reopen = true)
+            panel.status(activity.getString(R.string.companion_turn_pending))
         }
     }
 
@@ -1097,7 +1114,9 @@ class CompanionBrowser private constructor(
             }
             else -> activity.getString(R.string.companion_unavailable)
         }
-        panel.state(label, presence is CompanionPresence.Listening, refusal == null, host.transport != null)
+        val canReopen = page?.let { thread?.pendingLaunches?.get(it)?.expiresAt }?.let { it > now } == true
+        panel.state(label, presence is CompanionPresence.Listening, refusal == null, host.transport != null,
+            access.captureRefusal(page) == null, canReopen)
     }
 
     private fun dismissKeyboard() {
@@ -1138,23 +1157,10 @@ class CompanionBrowser private constructor(
         sessions.clear()
         groupStore?.close()
         io.shutdown()
-        if (ownsBrowser) browser.close()
+        browser.close()
     }
 
     companion object {
-        /** Use the existing personal shell when a host has not installed a Companion-aware wrapper. */
-        internal fun mount(activity: Activity, browser: ManualTabView) {
-            if (!browser.isAttachedToWindow || activity.isFinishing || activity.isDestroyed) return
-            val parent = browser.parent as? ViewGroup ?: return
-            if (parent !== activity.findViewById<View>(android.R.id.content) ||
-                browser.findViewById<View>(R.id.ask_actions)?.companionEntry != null
-            ) return
-            val position = parent.indexOfChild(browser)
-            val layout = browser.layoutParams
-            parent.removeViewAt(position)
-            parent.addView(CompanionBrowser(activity, browser, CompanionHost(), ownsBrowser = false), position, layout)
-        }
-
         fun personal(
             activity: Activity,
             startPage: String,
@@ -1162,7 +1168,7 @@ class CompanionBrowser private constructor(
             openPrivate: (() -> Unit)? = null,
             extraControls: List<View> = emptyList(),
         ): CompanionBrowser = CompanionBrowser(
-            activity, ManualTabView.personal(activity, startPage, openPrivate, extraControls), host, ownsBrowser = true,
+            activity, ManualTabView.personal(activity, startPage, openPrivate, extraControls), host,
         )
     }
 }

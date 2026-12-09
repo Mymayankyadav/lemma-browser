@@ -10,9 +10,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.Toast
 import org.lemma.browser.shell.R
-import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.PrivateTabsActivity
-import org.lemma.browser.shell.companion.CompanionBrowser
 
 internal data class CompanionEntry(val canSend: Boolean, val open: (String) -> Unit, val canOpenDraft: () -> Boolean)
 
@@ -53,13 +51,6 @@ internal class AskControls(
         addButton(R.string.ask_chatgpt, R.id.ask_chatgpt, AskProvider.CHATGPT)
         addView(send, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         addView(companion, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        if (activity !is PrivateTabsActivity) addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(view: View) {
-                val browser = view.parent as? ManualTabView ?: return
-                if (view.companionEntry == null) view.post { CompanionBrowser.mount(activity, browser) }
-            }
-            override fun onViewDetachedFromWindow(view: View) = Unit
-        })
     }
 
     fun update(input: AddressBarInput) {

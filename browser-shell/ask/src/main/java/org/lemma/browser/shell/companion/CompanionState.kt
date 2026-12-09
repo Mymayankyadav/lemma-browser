@@ -76,9 +76,8 @@ internal class CompanionAccess(
         return null
     }
 
-    fun requireAllowed(tab: CompanionTab?) {
-        refusal(tab)?.let { throw CaptureRefused(it) }
-    }
+    fun captureRefusal(tab: CompanionTab?, private: Boolean = false): CaptureRefusal? =
+        refusal(tab, private) ?: CaptureRefusal.UNAVAILABLE.takeIf { tab?.address?.let(CompanionWire::safePage) == null }
 }
 
 /** Only an attachment update confirmed by the host can enter Listening. */
@@ -138,6 +137,7 @@ internal data class CompanionMessage(
     val page: CompanionTab? = null,
     val chips: List<CompanionChip> = emptyList(),
     val referenceSources: Map<String, CompanionTab> = emptyMap(),
+    val pinPage: CompanionTab? = null,
 )
 
 internal data class CompanionAnswerRoute(
@@ -177,18 +177,18 @@ internal class CompanionThread {
         topic++
     }
 
-    fun receive(answer: CompanionSay, route: CompanionAnswerRoute) {
-        messages.add(CompanionMessage(answer = answer, page = route.page, referenceSources = route.sources))
+    fun receive(answer: CompanionSay, route: CompanionAnswerRoute, pinPage: CompanionTab? = null) {
+        messages.add(CompanionMessage(answer = answer, page = route.page, referenceSources = route.sources, pinPage = pinPage))
     }
 
     fun rememberHandOff(code: String, route: CompanionAnswerRoute) {
         turns[code] = route
     }
 
-    fun receiveHandOff(code: String, answer: CompanionSay, allowed: (CompanionTab) -> Boolean): CompanionTab? {
+    fun receiveHandOff(code: String, answer: CompanionSay, pinPage: CompanionTab? = null, allowed: (CompanionTab) -> Boolean): CompanionTab? {
         val turn = turns.remove(code) ?: return null
         if (!allowed(turn.page)) return null
-        if (turn.topic == topic) receive(answer, turn)
+        if (turn.topic == topic) receive(answer, turn, pinPage)
         return turn.page
     }
 }

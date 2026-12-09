@@ -290,6 +290,21 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 B34CompanionFixture.exerciseLateHandOff(activity, getInstrumentation()));
     }
 
+    public void testB34HandOffPinsAfterActivityRecreation() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseRestoredHandOff(activity, getInstrumentation()));
+    }
+
+    public void testB34SendUsesCurrentHttpsContextAfterChatOpenFails() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseSendWithContext(activity, getInstrumentation()));
+    }
+
+    public void testB34ExistingHostKeepsItsAskAboutCallback() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseExistingAskHost(activity, getInstrumentation()));
+    }
+
     public void testB34TabGroupsKeepSeparateDrafts() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B34CompanionFixture.exerciseTabGroups(activity, getInstrumentation()));

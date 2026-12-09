@@ -21,7 +21,7 @@ import kotlin.math.sqrt
 
 internal object CompanionFiles {
     fun prepare(context: Context, tab: CompanionTab, uri: Uri, slots: Int, access: CompanionAccess): List<CaptureDraft> {
-        access.requireAllowed(tab)
+        access.captureRefusal(tab)?.let { throw CaptureRefused(it) }
         if (uri.scheme != "content" || slots <= 0) throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
         val file = File.createTempFile("companion-", ".picker", context.cacheDir)
         try {
