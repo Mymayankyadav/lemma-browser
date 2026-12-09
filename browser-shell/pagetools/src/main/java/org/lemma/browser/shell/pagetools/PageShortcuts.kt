@@ -115,7 +115,7 @@ class PageShortcutActivity : Activity(), BrowserPage.Events {
         }
         browser = page
         val session = (page.view as? GeckoView)?.session
-        runtime = session?.let(::shortcutRuntime)
+        runtime = session?.let(::pageToolRuntime)
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(origin, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -164,7 +164,7 @@ class PageShortcutActivity : Activity(), BrowserPage.Events {
     companion object { internal const val APP_SCOPE = "org.lemma.browser.shell.PWA_SCOPE" }
 }
 
-private fun shortcutRuntime(session: GeckoSession): GeckoRuntime? = runCatching {
+internal fun pageToolRuntime(session: GeckoSession): GeckoRuntime? = runCatching {
     val getter = GeckoSession::class.java.getDeclaredMethod("getRuntime").apply { isAccessible = true }
     getter.invoke(session) as? GeckoRuntime
 }.getOrNull()

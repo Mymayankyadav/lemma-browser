@@ -24,6 +24,7 @@ import android.os.Debug;
 import android.os.Environment;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
 import android.provider.MediaStore;
@@ -74,6 +75,9 @@ import org.lemma.browser.core.StrictPrivateLifecycleFixture;
 import org.lemma.browser.core.StrictPrivateRequest;
 import org.lemma.browser.core.StrictPrivateResult;
 import org.lemma.browser.core.WatchRuntimeFixture;
+import org.lemma.browser.shell.features.MediaPlaybackService;
+import org.lemma.browser.shell.features.PrivateMediaPlaybackService;
+import org.lemma.browser.shell.pagetools.NarrationCommands;
 
 @SuppressWarnings("deprecation")
 public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> {
@@ -371,6 +375,96 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 clickTabControl("Close QR code");
             });
         }
+    }
+
+    public void testB31FindOptionsStayActiveAcrossMatchNavigation() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            String article = CATALOGUE + "b31-reader.html";
+            enterAddress(activity, article);
+            awaitManualTitle(activity, "The library on the hill");
+            awaitAddress(activity, article);
+            clickTabControl("Menu");
+            if (!tabControl("Find in page", true, 1_500)) {
+                B30MenuFixture.clickPageMenuItem(getInstrumentation(), "Find in page");
+            }
+            setFindQuery(activity, "Orchid");
+            assertTrue(tabControl("1 of 3 matches", false, 5_000));
+            clickTabControl("Find options");
+            clickTabControl("Whole words");
+            assertTrue(tabControl("1 of 2 matches", false, 5_000));
+            clickTabControl("Next");
+            assertTrue(tabControl("2 of 2 matches", false, 5_000));
+            clickTabControl("Previous");
+            assertTrue(tabControl("1 of 2 matches", false, 5_000));
+            clickTabControl("Find options");
+            clickTabControl("Match case");
+            assertTrue(tabControl("1 of 1 matches", false, 5_000));
+            clickTabControl("Close find");
+        });
+    }
+
+    public void testB31NarrationControlsUseTheB9ServiceWithTheScreenOff() throws Exception {
+        MainActivity activity = getActivity();
+        awaitActivityFocus(activity, "start the Reader narration fixture");
+        var privateService = activity.getPackageManager().getServiceInfo(
+                new ComponentName(activity, PrivateMediaPlaybackService.class), 0);
+        assertFalse(privateService.exported);
+        assertEquals(activity.getPackageName() + ":lemma_private", privateService.processName);
+        var notification = MediaPlaybackService.narrationNotification(activity, false);
+        String title = "B31 fixture narration";
+        var operations = new LinkedBlockingQueue<String>();
+        NarrationCommands commands = new NarrationCommands() {
+            @Override public void play() { notification.started(this, title); operations.add("play"); }
+            @Override public void pause() { notification.paused(this, title); operations.add("pause"); }
+            @Override public void stop() { notification.clear(this); operations.add("stop"); }
+        };
+        var display = activity.getSystemService(PowerManager.class);
+        getInstrumentation().runOnMainSync(() -> notification.started(commands, title));
+        try {
+            awaitNarrationNotification(activity, title, PlaybackState.STATE_PLAYING);
+            runNarrationShellCommand("input keyevent KEYCODE_SLEEP");
+            long deadline = SystemClock.elapsedRealtime() + 5_000;
+            while (display.isInteractive() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(50);
+            assertFalse("The display should be asleep before using playback controls", display.isInteractive());
+            var playing = awaitNarrationNotification(activity, title, PlaybackState.STATE_PLAYING);
+            playing.actions[0].actionIntent.send();
+            assertEquals("pause", operations.poll(5, TimeUnit.SECONDS));
+            var paused = awaitNarrationNotification(activity, title, PlaybackState.STATE_PAUSED);
+            paused.actions[0].actionIntent.send();
+            assertEquals("play", operations.poll(5, TimeUnit.SECONDS));
+            awaitNarrationNotification(activity, title, PlaybackState.STATE_PLAYING).actions[1].actionIntent.send();
+            assertEquals("stop", operations.poll(5, TimeUnit.SECONDS));
+            assertFalse("The playback controls should leave the display asleep", display.isInteractive());
+        } finally {
+            getInstrumentation().runOnMainSync(() -> notification.clear(commands));
+            runNarrationShellCommand("input keyevent KEYCODE_WAKEUP");
+            runNarrationShellCommand("wm dismiss-keyguard");
+        }
+    }
+
+    private void runNarrationShellCommand(String command) throws IOException {
+        try (var output = new ParcelFileDescriptor.AutoCloseInputStream(
+                getInstrumentation().getUiAutomation().executeShellCommand(command))) {
+            output.readAllBytes();
+        }
+    }
+
+    private static Notification awaitNarrationNotification(Context context, String title, int expected) {
+        var notifications = context.getSystemService(NotificationManager.class);
+        long deadline = SystemClock.elapsedRealtime() + 10_000;
+        do {
+            for (var posted : notifications.getActiveNotifications()) {
+                var notification = posted.getNotification();
+                if (!"lemma_browser_media".equals(notification.getChannelId()) ||
+                        !title.contentEquals(notification.extras.getCharSequence(Notification.EXTRA_TITLE, ""))) continue;
+                MediaSession.Token token = notification.extras.getParcelable(Notification.EXTRA_MEDIA_SESSION);
+                if (token == null || notification.actions == null || notification.actions.length != 2) continue;
+                var state = new MediaController(context, token).getPlaybackState();
+                if (state != null && state.getState() == expected) return notification;
+            }
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        throw new AssertionError("The B9 narration notification did not reach playback state " + expected);
     }
 
     private int waitForLabelWidth(String label, int smallerThanExpected) {

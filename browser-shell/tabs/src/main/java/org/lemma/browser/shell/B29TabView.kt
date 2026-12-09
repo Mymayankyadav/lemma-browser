@@ -7,6 +7,8 @@ import android.annotation.TargetApi
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -16,6 +18,7 @@ import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.os.SystemClock
 import android.text.TextUtils
 import android.view.Gravity
@@ -36,6 +39,7 @@ import android.widget.TextView
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import java.io.IOException
+import org.json.JSONObject
 import org.lemma.browser.core.BrowserPage
 import org.lemma.browser.core.ManualTabIcons
 import org.lemma.browser.core.ProfileManager
@@ -75,6 +79,9 @@ import org.lemma.browser.shell.omnibox.OmniboxHostHooks
 import org.lemma.browser.shell.omnibox.OmniboxOverlay
 import org.lemma.browser.shell.omnibox.OmniboxTab
 import org.lemma.browser.shell.omnibox.SuggestionProvider
+import org.lemma.browser.shell.pagetools.PageReaderHost
+import org.lemma.browser.shell.pagetools.PageTools
+import org.lemma.browser.shell.pagetools.pageToolRuntime
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
@@ -210,6 +217,11 @@ class ManualTabView private constructor(
     private var findBar: FindBar? = null
     private var attached: Page? = null
     private var closed = false
+    private val pageTools = PageTools(
+        activity, privateMode, MediaPlaybackService.narrationNotification(activity, privateMode),
+        shareLink = ::share, copyLink = ::copyPageToolLink, notice = ::showNotice,
+        sendToReader = { PageReaderHost.sendToReader(this) },
+    )
     private val privateLock = NewTabPrivateLock(
         enabled = { preferences.lockPrivateTabs },
         setEnabled = { preferences.setLockPrivateTabs(it) },
@@ -328,6 +340,7 @@ class ManualTabView private constructor(
         })
         browserChrome.apply {
             addView(toolbar.top, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(pageTools.translateBar, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(viewportArea, LayoutParams(MATCH_PARENT, 0, 1f))
             addView(fullscreenControls)
             extraControls.forEach(::addView)
@@ -335,6 +348,8 @@ class ManualTabView private constructor(
             answers?.view?.let(::addView)
             addView(toolbar.bottom, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
+        val pill = toolbar.address.parent as LinearLayout
+        pill.addView(pageTools.readerIcon, pill.indexOfChild(toolbar.address) + 1, LayoutParams(dp(48), dp(48)))
         updatePlacement()
         change { tabs.initialize() }
         if (restoreFailed) showNotice(R.string.tab_restore_failed)
@@ -356,7 +371,14 @@ class ManualTabView private constructor(
         omnibox.dismiss()
         preferenceObserver?.close()
         preferenceObserver = null
+        pageTools.setChromeVisible(false)
+        pageTools.select(null)
         super.onDetachedFromWindow()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus && !closed) pageTools.onHostFocus()
     }
 
     @TargetApi(Build.VERSION_CODES.TIRAMISU)
@@ -564,6 +586,7 @@ class ManualTabView private constructor(
         hideFind()
         viewport.removeAllViews()
         attached = null
+        syncPageTools()
     }
 
     private data class PendingClose(val entry: ClosedTabs, val label: Int)
@@ -795,6 +818,7 @@ class ManualTabView private constructor(
             setText(ASK_PREFIX)
             setSelection(text.length)
         }
+        syncPageTools()
         updateUndo()
     }
 
@@ -804,6 +828,7 @@ class ManualTabView private constructor(
             if (!privateMode) browserChrome.importantForAutofill = IMPORTANT_FOR_AUTOFILL_AUTO
         }
         ask?.hide()
+        syncPageTools()
         updateUndo()
     }
 
@@ -990,6 +1015,18 @@ class ManualTabView private constructor(
         }
     }
 
+    private fun copyPageToolLink(address: String) {
+        val clip = ClipData.newPlainText(resources.getString(R.string.browser_clipboard_label), address.take(65_536))
+        if (privateMode) {
+            clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+        }
+        try {
+            activity.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+        } catch (_: SecurityException) {
+            showNotice(R.string.browser_clipboard_unavailable)
+        }
+    }
+
     private fun showFind(browser: BrowserPage) {
         hideFind()
         omnibox.dismiss()
@@ -1109,6 +1146,17 @@ class ManualTabView private constructor(
         val showChrome = fullscreenPage == null && !pictureInPicture
         revealToolbar.visibility = if (showChrome && autoHidden) VISIBLE else GONE
         slowLoad.visibility = if (showChrome && page?.isSlow == true) VISIBLE else GONE
+        syncPageTools()
+    }
+
+    private fun syncPageTools() {
+        val page = attached?.takeUnless {
+            closed || !isAttachedToWindow || privateLocked || switcherOpen || omnibox.isShowing ||
+                fullscreenPage != null || pictureInPicture || it.navigation.atNativeHome || it.failure != null
+        }
+        if (page == null || autoHidden) pageTools.setChromeVisible(false)
+        pageTools.select(page?.tools)
+        if (page != null && !autoHidden) pageTools.setChromeVisible(true)
     }
 
     private fun pageTitle(page: Page): String {
@@ -1154,6 +1202,7 @@ class ManualTabView private constructor(
     override fun close() {
         if (closed) return
         closed = true
+        pageTools.close()
         navigationRules = null
         preferenceObserver?.close()
         preferenceObserver = null
@@ -1199,6 +1248,8 @@ class ManualTabView private constructor(
         }
         val scroll = ChromeScroll(dp(16))
         var browser: BrowserPage? = null
+            private set
+        var tools: PageTools.Document? = null
             private set
         private var gecko: GeckoChromeSession? = null
         private val visits = history?.let { store ->
@@ -1332,10 +1383,13 @@ class ManualTabView private constructor(
         fun bind(page: BrowserPage) {
             browser = page
             val view = page.view as GeckoView
+            val session = checkNotNull(view.session)
             AndroidPasswordFilling.configure(view, personal = !privateMode)
             bindFavicon()
+            if (!privateMode) observePageManifest(session)
+            bindPageTools()
             gecko = GeckoChromeSession(
-                checkNotNull(view.session), navigation,
+                session, navigation,
                 changed = { if (attached === this) updateToolbar() },
                 progressChanged = { percent ->
                     loadProgress = percent
@@ -1343,6 +1397,7 @@ class ManualTabView private constructor(
                 },
                 security = { info ->
                     security = info
+                    tools?.secure = info.isSecure && !info.isException
                     if (attached === this) updateToolbar()
                 },
                 scroll = { scrollY ->
@@ -1357,6 +1412,41 @@ class ManualTabView private constructor(
                     showFailure(BrowserFailure(BrowserError.fromGecko(error, offline()), target, error.code))
                 },
             )
+        }
+
+        private fun bindPageTools(): PageTools.Document? {
+            tools?.let { return it }
+            val view = browser?.view as? GeckoView ?: return null
+            val session = view.session ?: return null
+            val runtime = pageToolRuntime(session) ?: return null
+            val document = pageTools.createDocument(view, session, runtime, features::download)
+            tools = document
+            (pendingAddress ?: location)?.let(document::startNavigation)
+            location?.let(document::location)
+            document.title = title
+            document.secure = security?.let { it.isSecure && !it.isException } == true
+            if (painted) document.finishNavigation(true)
+            if (attached === this) syncPageTools()
+            return document
+        }
+
+        private fun observePageManifest(session: GeckoSession) {
+            val previous = session.contentDelegate ?: return
+            session.contentDelegate = object : GeckoSession.ContentDelegate {
+                override fun onTitleChange(session: GeckoSession, title: String?) = previous.onTitleChange(session, title)
+                override fun onCloseRequest(session: GeckoSession) = previous.onCloseRequest(session)
+                override fun onFullScreen(session: GeckoSession, fullscreen: Boolean) = previous.onFullScreen(session, fullscreen)
+                override fun onExternalResponse(session: GeckoSession, response: WebResponse) = previous.onExternalResponse(session, response)
+                override fun onContextMenu(session: GeckoSession, screenX: Int, screenY: Int, element: GeckoSession.ContentDelegate.ContextElement) =
+                    previous.onContextMenu(session, screenX, screenY, element)
+                override fun onCrash(session: GeckoSession) = previous.onCrash(session)
+                override fun onKill(session: GeckoSession) = previous.onKill(session)
+
+                override fun onWebAppManifest(session: GeckoSession, manifest: JSONObject) {
+                    tools?.manifest = manifest
+                    previous.onWebAppManifest(session, manifest)
+                }
+            }
         }
 
         fun navigate(address: String) {
@@ -1483,6 +1573,8 @@ class ManualTabView private constructor(
 
         fun closeBrowser() {
             finishLoad()
+            tools?.close()
+            tools = null
             iconConnection?.close()
             iconConnection = null
             icon = null
@@ -1496,6 +1588,7 @@ class ManualTabView private constructor(
         override fun onTitle(title: String) {
             if (failure != null || navigation.atNativeHome || title.isBlank()) return
             this.title = title
+            tools?.title = title
             visits?.onTitle(title)
             if (attached === this) updateTitle(this)
             if (privateLocked || released) return
@@ -1517,6 +1610,7 @@ class ManualTabView private constructor(
                 ?: location.takeIf { it.startsWith("file:") }
             val changed = this.location != address
             this.location = address
+            bindPageTools()?.location(address)
             pendingAddress = null
             if (address != null) navigation.hasWebPage = true
             if (changed) {
@@ -1548,6 +1642,7 @@ class ManualTabView private constructor(
             painted = false
             visits?.onPageStart(location)
             pendingAddress = geckoWebAddress(location)?.toASCIIString()
+            tools?.startNavigation(pendingAddress ?: location) ?: bindPageTools()
             security = null
             loadProgress = 0
             loadStarted = SystemClock.elapsedRealtime()
@@ -1562,6 +1657,7 @@ class ManualTabView private constructor(
 
         override fun onPageStop(success: Boolean) {
             val loaded = success && failure == null
+            tools?.finishNavigation(loaded)
             visits?.onPageStop(loaded)
             finishLoad()
             if (attached === this) updateToolbar()

@@ -6,6 +6,7 @@ import android.app.Dialog
 import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -22,6 +23,8 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.TranslationsController.RuntimeTranslation
+import org.mozilla.geckoview.WebResponse
+import java.io.InputStream
 import java.util.Locale
 
 /** Coordinates tools for the selected foreground document. Browser and lookup core expose no entry point. */
@@ -29,7 +32,6 @@ internal class PageTools(
     private val activity: Activity,
     private val privateMode: Boolean,
     private val notification: NarrationNotification,
-    private val savePdf: () -> Unit,
     private val shareLink: (String) -> Unit,
     private val copyLink: (String) -> Unit,
     private val notice: (Int) -> Unit,
@@ -107,23 +109,23 @@ internal class PageTools(
     }
 
     fun select(document: Document?) {
-        if (selected !== document) {
-            dismissDocumentTools()
-            selected = document
-            explicitOffer = null
-        }
+        if (selected === document) return
+        dismissDocumentTools()
+        selected = document
+        explicitOffer = null
         refresh()
     }
 
     fun onHostFocus() { refresh() }
 
     fun setChromeVisible(visible: Boolean) {
+        if (chromeVisible == visible) return
         chromeVisible = visible
         if (!visible) dismissDocumentTools()
         refresh()
     }
 
-    fun createDocument(view: GeckoView, session: GeckoSession, runtime: GeckoRuntime): Document {
+    fun createDocument(view: GeckoView, session: GeckoSession, runtime: GeckoRuntime, download: (WebResponse) -> Unit): Document {
         if (supported == null) {
             supported = false
             RuntimeTranslation.isTranslationsEngineSupported().accept({
@@ -133,7 +135,7 @@ internal class PageTools(
                 }
             }, {})
         }
-        return Document(view, session, runtime)
+        return Document(view, session, runtime, download)
     }
 
     private fun available(): Document? = selected?.takeIf { isCurrent(it) && toolUrl(it.url) != null }
@@ -257,17 +259,40 @@ internal class PageTools(
         val generation = page.generation
         choices(R.string.page_print_or_pdf, listOf(
             R.string.page_print to { if (isCurrent(page) && page.generation == generation) printPage(page) },
-            R.string.page_save_pdf to { if (isCurrent(page) && page.generation == generation) savePdf() },
+            R.string.page_save_pdf to { if (isCurrent(page) && page.generation == generation) savePagePdf(page) },
         ))
     }
 
-    private fun printPage(page: Document) {
+    private fun pagePdf(page: Document, receive: (InputStream, () -> Boolean) -> Unit) {
         val generation = page.generation
+        val url = page.url
+        val current = { isCurrent(page) && page.generation == generation && page.url == url }
         page.session.saveAsPdf().accept({ input ->
-            if (input == null || !isCurrent(page) || page.generation != generation) {
-                BrowserDownloads.discard(input)
-                return@accept
+            if (input != null && current()) receive(input, current)
+            else BrowserDownloads.discard(input)
+        }, { if (current()) notice(R.string.page_print_unavailable) })
+    }
+
+    private fun savePagePdf(page: Document) {
+        val address = page.url ?: return
+        pagePdf(page) { input, current ->
+            val deadline = SystemClock.uptimeMillis() + 1_000L
+            fun offerWhenFocused() {
+                when {
+                    !current() || SystemClock.uptimeMillis() > deadline -> BrowserDownloads.discard(input)
+                    !activity.hasWindowFocus() -> main.postDelayed({ offerWhenFocused() }, 32L)
+                    else -> page.download(WebResponse.Builder(address)
+                        .header("Content-Type", "application/pdf")
+                        .header("Content-Disposition", "attachment; filename=page.pdf")
+                        .body(input).build())
+                }
             }
+            offerWhenFocused()
+        }
+    }
+
+    private fun printPage(page: Document) {
+        pagePdf(page) { input, current ->
             val previous = page.view.activityContextDelegate
             try {
                 page.view.activityContextDelegate = GeckoView.ActivityContextDelegate { activity }
@@ -277,7 +302,7 @@ internal class PageTools(
                     notice(R.string.page_print_unavailable)
                 } else result.accept({}, {
                     BrowserDownloads.discard(input)
-                    if (isCurrent(page)) notice(R.string.page_print_unavailable)
+                    if (current()) notice(R.string.page_print_unavailable)
                 })
             } catch (_: RuntimeException) {
                 BrowserDownloads.discard(input)
@@ -285,7 +310,7 @@ internal class PageTools(
             } finally {
                 page.view.activityContextDelegate = previous
             }
-        }, { if (isCurrent(page)) notice(R.string.page_print_unavailable) })
+        }
     }
 
     private fun showShare(page: Document) {
@@ -373,6 +398,7 @@ internal class PageTools(
         val view: GeckoView,
         val session: GeckoSession,
         val runtime: GeckoRuntime,
+        val download: (WebResponse) -> Unit,
     ) : AutoCloseable {
         var url: String? = null
             private set

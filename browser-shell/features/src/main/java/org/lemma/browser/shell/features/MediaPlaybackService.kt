@@ -15,11 +15,13 @@ import android.media.session.PlaybackState
 import android.os.Build
 import android.os.IBinder
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.pagetools.NarrationCommands
+import org.lemma.browser.shell.pagetools.NarrationNotification
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.MediaSession
 
-/** The notification controls the same Gecko media session the owner started in the shell. */
-class MediaPlaybackService : Service() {
+/** The notification controls the owner's current browser playback or Reader narration. */
+open class MediaPlaybackService : Service() {
     private lateinit var session: AndroidMediaSession
 
     override fun onCreate() {
@@ -29,8 +31,8 @@ class MediaPlaybackService : Service() {
         )
         session = AndroidMediaSession(this, "Lemma browser media").apply {
             setCallback(object : AndroidMediaSession.Callback() {
-                override fun onPlay() { current?.engine?.play() }
-                override fun onPause() { current?.engine?.pause() }
+                override fun onPlay() { playCurrent() }
+                override fun onPause() { pauseCurrent() }
                 override fun onStop() { stopPlayback() }
             })
             isActive = true
@@ -41,18 +43,32 @@ class MediaPlaybackService : Service() {
         instance = this
         refresh()
         when (intent?.action) {
-            PLAY -> current?.engine?.play()
-            PAUSE -> current?.engine?.pause()
+            PLAY -> playCurrent()
+            PAUSE -> pauseCurrent()
             STOP -> stopPlayback()
         }
         return START_NOT_STICKY
+    }
+
+    private fun playCurrent() {
+        when (val engine = current?.engine) {
+            is MediaSession -> engine.play()
+            is NarrationCommands -> engine.play()
+        }
+    }
+
+    private fun pauseCurrent() {
+        when (val engine = current?.engine) {
+            is MediaSession -> engine.pause()
+            is NarrationCommands -> engine.pause()
+        }
     }
 
     private fun refresh() {
         val playback = current
         val playing = playback?.playing == true
         val title = playback?.title?.takeIf(String::isNotBlank) ?: getString(R.string.browser_media)
-        val openApp = packageManager.getLaunchIntentForPackage(packageName)?.let {
+        val openApp = if (this is PrivateMediaPlaybackService) null else packageManager.getLaunchIntentForPackage(packageName)?.let {
             PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         }
         session.setSessionActivity(openApp)
@@ -74,10 +90,11 @@ class MediaPlaybackService : Service() {
             .setDeleteIntent(command(STOP))
             .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(0, 1))
             .build()
+        val id = if (this is PrivateMediaPlaybackService) NOTIFICATION + 1 else NOTIFICATION
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            startForeground(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         } else {
-            startForeground(NOTIFICATION, notification)
+            startForeground(id, notification)
         }
         if (playback == null) stopNotification()
     }
@@ -87,13 +104,16 @@ class MediaPlaybackService : Service() {
     ).build()
 
     private fun command(action: String) = PendingIntent.getService(
-        this, 0, Intent(this, MediaPlaybackService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE,
+        this, 0, Intent(this, javaClass).setAction(action), PendingIntent.FLAG_IMMUTABLE,
     )
 
     private fun stopPlayback() {
         val playback = current ?: return stopNotification()
-        clear(playback.engine)
-        playback.engine.stop()
+        removePlayback(playback.engine)
+        when (val engine = playback.engine) {
+            is MediaSession -> engine.stop()
+            is NarrationCommands -> engine.stop()
+        }
     }
 
     private fun stopNotification() {
@@ -116,11 +136,14 @@ class MediaPlaybackService : Service() {
         private const val PLAY = "org.lemma.browser.media.PLAY"
         private const val PAUSE = "org.lemma.browser.media.PAUSE"
         private const val STOP = "org.lemma.browser.media.STOP"
-        private val sessions = MediaPlaybackSessions<MediaSession>()
+        private val sessions = MediaPlaybackSessions<Any>()
         private val current get() = sessions.current
         private var instance: MediaPlaybackService? = null
 
-        internal fun publish(context: Context, playback: Playback<MediaSession>) {
+        internal fun publish(context: Context, playback: Playback<MediaSession>) =
+            publish(context, playback, MediaPlaybackService::class.java)
+
+        private fun publish(context: Context, playback: Playback<Any>, component: Class<out MediaPlaybackService>) {
             sessions.play(playback)
             val service = instance
             if (service != null) {
@@ -128,7 +151,7 @@ class MediaPlaybackService : Service() {
                 return
             }
             try {
-                context.startForegroundService(Intent(context, MediaPlaybackService::class.java))
+                context.startForegroundService(Intent(context, component))
             } catch (_: IllegalStateException) {
                 sessions.remove(playback.engine)
             } catch (_: SecurityException) {
@@ -136,22 +159,46 @@ class MediaPlaybackService : Service() {
             }
         }
 
-        internal fun update(playback: Playback<MediaSession>) {
+        internal fun update(playback: Playback<MediaSession>) = updatePlayback(playback)
+
+        private fun updatePlayback(playback: Playback<Any>) {
             val previous = current
             sessions.update(playback)
             if (previous != current) instance?.refresh()
         }
 
-        internal fun clear(engine: MediaSession) {
+        internal fun clear(engine: MediaSession) = removePlayback(engine)
+
+        private fun removePlayback(engine: Any) {
             val previous = current
             sessions.remove(engine)
             if (previous == current) return
             if (current == null) instance?.stopNotification() else instance?.refresh()
         }
+
+        @JvmStatic
+        @JvmName("narrationNotification")
+        internal fun narrationNotification(context: Context, privateMode: Boolean): NarrationNotification {
+            val app = context.applicationContext
+            val component = if (privateMode) PrivateMediaPlaybackService::class.java else MediaPlaybackService::class.java
+            fun playbackTitle(title: String) = if (privateMode) app.getString(R.string.page_listen) else title
+            return object : NarrationNotification {
+                override fun started(commands: NarrationCommands, title: String) =
+                    publish(app, Playback(commands, playbackTitle(title), true), component)
+
+                override fun paused(commands: NarrationCommands, title: String) =
+                    updatePlayback(Playback(commands, playbackTitle(title), false))
+
+                override fun clear(commands: NarrationCommands) = removePlayback(commands)
+            }
+        }
     }
 }
 
-internal data class Playback<Engine : Any>(val engine: Engine, val title: String, val playing: Boolean)
+/** The Strict Private host keeps its playback queue and controls in its own process. */
+class PrivateMediaPlaybackService : MediaPlaybackService()
+
+internal data class Playback<out Engine : Any>(val engine: Engine, val title: String, val playing: Boolean)
 
 /** Prefer the most recently started playing tab. Paused tabs remain available for resume. */
 internal class MediaPlaybackSessions<Engine : Any> {
