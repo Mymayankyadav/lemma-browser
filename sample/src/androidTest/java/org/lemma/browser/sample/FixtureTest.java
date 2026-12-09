@@ -246,6 +246,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 B30MenuFixture.ordinaryAttachment(activity, getInstrumentation()));
     }
 
+    public void testB30TabMenuActionsUseTheLiveSwitcher() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B30MenuFixture.tabMenuActions(activity, getInstrumentation()));
+    }
+
     public void testB30RepeatedImageContextAfterCancelledDownload() throws Exception {
         try (AutoCloseable inputLogging = B30MenuFixture.nativeInputLogging()) {
             withFreshPersonalTabs((activity, context, snapshot) ->
