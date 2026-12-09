@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.pagetools
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.PlaybackParams
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import java.io.File
+import java.util.Locale
+
+internal interface NarrationCommands {
+    fun play()
+    fun pause()
+    fun stop()
+}
+
+internal interface NarrationNotification {
+    fun started(commands: NarrationCommands, title: String)
+    fun paused(commands: NarrationCommands, title: String)
+    fun clear(commands: NarrationCommands)
+}
+
+internal class AndroidNarration(
+    context: Context,
+    private val title: String,
+    private val text: String,
+    private val locale: Locale,
+    private val notification: NarrationNotification,
+    private val changed: (AndroidNarration) -> Unit,
+    private val highlight: (SpeechSentence?) -> Unit,
+) : NarrationCommands, AutoCloseable {
+    enum class State { PREPARING, READY, UNAVAILABLE }
+
+    private val cacheDir = context.cacheDir
+    private val ui = Handler(Looper.getMainLooper())
+    private val sentences = speechSentences(text, locale)
+    private val cursor = ListenCursor(sentences.size)
+    private val audio = context.getSystemService(AudioManager::class.java)
+    private val attributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        .setAudioAttributes(attributes)
+        .setOnAudioFocusChangeListener({ change -> if (change < 0) pause() }, ui)
+        .build()
+    private val clips = LinkedHashMap<Int, ParcelFileDescriptor>(20, 0.75f, true)
+    private var rendering: RenderJob? = null
+    private var player: MediaPlayer? = null
+    private var playerSentence: Int? = null
+    private var playerReady = false
+    private var nextId = 0L
+    private var wantsPlay = false
+    private var ownsFocus = false
+    private var closed = false
+    var state = State.PREPARING
+        private set
+    val playing get() = cursor.playing
+    val speed get() = cursor.speed
+    val buffering get() = playing && !playerReady
+    private val tts = TextToSpeech(context.applicationContext) { status -> ui.post { initialize(status) } }
+
+    private fun initialize(status: Int) {
+        if (closed) return
+        val voice = if (status == TextToSpeech.SUCCESS) runCatching {
+            tts.voices.orEmpty().filter {
+                !it.isNetworkConnectionRequired && it.locale.language == locale.language &&
+                    "notInstalled" !in it.features.orEmpty()
+            }.maxWithOrNull(compareBy({ it.locale.country == locale.country }, { it.quality }))
+        }.getOrNull() else null
+        if (voice == null || tts.setVoice(voice) != TextToSpeech.SUCCESS || sentences.isEmpty()) {
+            fail()
+            return
+        }
+        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String?) = Unit
+            override fun onDone(id: String?) { ui.post { completeSynthesis(id, success = true) } }
+            override fun onError(id: String?) { ui.post { completeSynthesis(id, success = false) } }
+        })
+        state = State.READY
+        changed(this)
+        if (wantsPlay) play()
+    }
+
+    override fun play() {
+        if (closed || state == State.UNAVAILABLE || playing) return
+        wantsPlay = true
+        if (state != State.READY) return
+        if (audio?.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return
+        ownsFocus = true
+        cursor.play()
+        notification.started(this, title)
+        prepareAudio()
+    }
+
+    override fun pause() {
+        wantsPlay = false
+        if (!playing) return
+        rememberPosition()
+        cursor.pause()
+        releasePlayer()
+        releaseFocus()
+        notification.paused(this, title)
+        changed(this)
+    }
+
+    override fun stop() {
+        val pending = rendering
+        rendering = null
+        tts.stop()
+        pending?.close()
+        finish()
+        cursor.moveTo(0)
+    }
+
+    fun move(seconds: Int) {
+        if (closed || state != State.READY) return
+        rememberPosition()
+        releasePlayer()
+        cursor.seek(seconds)
+        prepareAudio()
+    }
+
+    fun setSpeed(speed: Float) {
+        cursor.rate(speed)
+        val playingNow = player
+        if (playing && playerReady && playingNow != null) {
+            runCatching { playingNow.playbackParams = playbackParams() }.onFailure { fail() }
+        }
+        changed(this)
+    }
+
+    private fun prepareAudio() {
+        val point = cursor.point()
+        if (playing && cursor.fullyRendered && point == null) {
+            finish()
+            return
+        }
+        if (player == null) {
+            highlight(point?.let { sentences[it.sentence] })
+            if (playing && point != null) clips[point.sentence]?.let { startPlayer(point, it) }
+        }
+        if (rendering == null && state == State.READY) {
+            val missing = point?.sentence?.takeIf { it !in clips }
+            val ahead = !cursor.fullyRendered && cursor.renderedMillis - cursor.positionMillis < PREFETCH_MILLIS &&
+                cursor.renderedCount - (point?.sentence ?: cursor.renderedCount) < MAX_CLIPS - 4
+            val needsMoreAudio = (playing && ahead) || (!cursor.fullyRendered && point == null)
+            val next = missing ?: cursor.renderedCount.takeIf { needsMoreAudio }
+            next?.let(::renderSentence)
+        }
+        changed(this)
+    }
+
+    private fun renderSentence(index: Int) {
+        val sentence = sentences[index]
+        val id = (++nextId).toString()
+        val params = Bundle().apply { putString(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, "false") }
+        val result = runCatching {
+            val file = File.createTempFile("reader-audio-", ".wav", cacheDir)
+            try {
+                val reader = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                rendering = RenderJob(id, index, reader)
+                val speech = text.substring(sentence.start, sentence.end)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_WRITE_ONLY).use { writer ->
+                        check(file.delete())
+                        tts.synthesizeToFile(speech, params, writer, id)
+                    }
+                } else {
+                    tts.synthesizeToFile(speech, params, file, id)
+                }
+            } finally {
+                // A decoder gets the descriptor, never a stable filename. The audio disappears on close.
+                file.delete()
+            }
+        }.getOrDefault(TextToSpeech.ERROR)
+        if (result != TextToSpeech.SUCCESS) fail()
+    }
+
+    private fun completeSynthesis(id: String?, success: Boolean) {
+        val job = rendering?.takeIf { it.id == id } ?: return
+        rendering = null
+        val duration = if (success) renderedAudioDuration(job, cursor) else null
+        if (duration == null) {
+            job.close()
+            fail()
+            return
+        }
+        if (job.index == cursor.renderedCount) cursor.rendered(duration)
+        clips[job.index] = job.file
+        while (clips.size > MAX_CLIPS) {
+            val current = cursor.point()?.sentence ?: cursor.renderedCount
+            val farthest = clips.keys.maxBy { kotlin.math.abs(it - current) }
+            closeFile(clips.remove(farthest))
+        }
+        prepareAudio()
+    }
+
+    private fun startPlayer(point: SpeechPosition, file: ParcelFileDescriptor) {
+        val next = MediaPlayer()
+        player = next
+        playerReady = false
+        playerSentence = point.sentence
+        try {
+            next.setAudioAttributes(attributes)
+            next.setDataSource(file.fileDescriptor)
+            next.setOnPreparedListener {
+                if (player !== next || !playing) return@setOnPreparedListener
+                if (point.offsetMillis > 0) {
+                    next.setOnSeekCompleteListener { startPrepared(next) }
+                    next.seekTo(point.offsetMillis.coerceIn(0L, (next.duration - 1L).coerceAtLeast(0L)),
+                        MediaPlayer.SEEK_CLOSEST)
+                } else startPrepared(next)
+            }
+            next.setOnCompletionListener {
+                if (player !== next) return@setOnCompletionListener
+                cursor.moveTo(cursor.startOf(point.sentence + 1))
+                releasePlayer()
+                prepareAudio()
+            }
+            next.setOnErrorListener { _, _, _ ->
+                if (player === next) fail()
+                true
+            }
+            next.prepareAsync()
+        } catch (_: Exception) {
+            fail()
+        }
+    }
+
+    private fun startPrepared(next: MediaPlayer) {
+        if (player !== next || !playing) return
+        runCatching {
+            playerReady = true
+            next.playbackParams = playbackParams()
+            next.start()
+            changed(this)
+        }.onFailure { fail() }
+    }
+
+    private fun playbackParams() = PlaybackParams().allowDefaults().setSpeed(speed).setPitch(1f)
+
+    private fun rememberPosition() {
+        if (!playerReady) return
+        val sentence = playerSentence ?: return
+        player?.let { cursor.moveTo(cursor.startOf(sentence) + it.currentPosition) }
+    }
+
+    private fun releasePlayer() {
+        val previous = player
+        player = null
+        playerSentence = null
+        playerReady = false
+        previous?.release()
+    }
+
+    private fun releaseFocus() {
+        if (ownsFocus) audio?.abandonAudioFocusRequest(focus)
+        ownsFocus = false
+    }
+
+    private fun fail() {
+        state = State.UNAVAILABLE
+        rendering?.close()
+        rendering = null
+        finish()
+    }
+
+    private fun finish() {
+        wantsPlay = false
+        cursor.pause()
+        releasePlayer()
+        releaseFocus()
+        notification.clear(this)
+        highlight(null)
+        if (!closed) changed(this)
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        finish()
+        tts.shutdown()
+        rendering?.close()
+        rendering = null
+        clips.values.forEach(::closeFile)
+        clips.clear()
+        ui.removeCallbacksAndMessages(null)
+    }
+
+    private class RenderJob(val id: String, val index: Int, val file: ParcelFileDescriptor) {
+        fun close() = closeFile(file)
+    }
+
+    private companion object {
+        const val PREFETCH_MILLIS = 32_000L
+        const val MAX_CLIPS = 18
+
+        fun closeFile(file: ParcelFileDescriptor?) { runCatching { file?.close() } }
+
+        fun renderedAudioDuration(job: RenderJob, cursor: ListenCursor): Long? {
+            if (job.index < cursor.renderedCount) return cursor.startOf(job.index + 1) - cursor.startOf(job.index)
+            val header = ByteArray(44)
+            return runCatching {
+                if (android.system.Os.pread(job.file.fileDescriptor, header, 0, header.size, 0) == header.size) {
+                    renderedSpeechMillis(header)
+                } else null
+            }.getOrNull()
+        }
+    }
+}

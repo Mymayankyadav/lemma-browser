@@ -13,6 +13,9 @@
     <uses-feature android:name="android.hardware.location" android:required="false" />
     <queries>
         <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.BROWSABLE" />
             <data android:scheme="https" />
@@ -24,6 +27,8 @@
         </intent>
     </queries>
     <application>
+        <activity android:name="org.lemma.browser.shell.pagetools.PageShortcutActivity"
+            android:exported="false" />
         <activity
             android:name="org.lemma.browser.shell.features.BrowserSystemActivity"
             android:exported="false"
@@ -38,6 +43,11 @@
             android:name="org.lemma.browser.shell.features.MediaPlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+        <service
+            android:name="org.lemma.browser.shell.features.PrivateMediaPlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback"
+            android:process=":lemma_private" />
         <service
             android:name="org.lemma.browser.shell.memory.MemorySignalJob"
             android:exported="false"

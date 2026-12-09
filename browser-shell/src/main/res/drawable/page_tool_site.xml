@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp"
+    android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="#223650" android:pathData="M0,0L48,0L48,48L0,48Z" />
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#FFFFFF" android:strokeWidth="2"
+        android:pathData="M24,11A13,13 0,1 0,24 37A13,13 0,1 0,24 11M11,24L37,24M24,11A6,13 0,1 0,24 37A6,13 0,1 0,24 11" />
+</vector>

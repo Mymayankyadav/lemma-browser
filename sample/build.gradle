@@ -56,9 +56,16 @@ def b30MenuEngineTest = tasks.register('b30MenuEngineTest', Exec) {
     workingDir rootProject.projectDir
     commandLine 'node', '--test', 'tests/b30/menu-engine.test.mjs'
 }
+def b31ReaderViewTest = tasks.register('b31ReaderViewTest', Exec) {
+    group = 'verification'
+    description = 'Checks the isolated reader with the pinned component’s packaged parser.'
+    dependsOn ':browser-shell:prepareReaderAssets'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', 'tests/b31/reader-view.test.mjs'
+}
 tasks.matching { it.name == 'testDebugUnitTest' }.configureEach {
     dependsOn ':browser-shell:testDebugUnitTest'
-    dependsOn b30MenuEngineTest
+    dependsOn b30MenuEngineTest, b31ReaderViewTest
 }
 
 if (providers.gradleProperty('b2Shell').isPresent()) {
