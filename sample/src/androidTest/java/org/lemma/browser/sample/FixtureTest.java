@@ -585,6 +585,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 awaitAddress(activity, zoomSite);
                 assertEquals("Tab focus should reapply the selected site's zoom without reloading",
                         larger, waitForLabelWidth("Zoom sample kept", independent));
+                new B32BrowserFixture(activity, getInstrumentation()).verifySettingsPreserveSiteZoom(130);
                 var monitor = getInstrumentation().addMonitor(
                         org.lemma.browser.shell.pagetools.PageShortcutActivity.class.getName(), null, false);
                 Activity shortcut = null;
@@ -954,15 +955,15 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     public void testB29PrivateDirectOpenRetainsTabsAlongsideNativeHome() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             enableSwitcherViewIds();
-            try {
+            try (AutoCloseable cleanup = () -> closePrivateFixtureTabs(activity)) {
                 getInstrumentation().runOnMainSync(() ->
                         org.lemma.browser.shell.PrivateTabsActivity.Companion.open(activity, CATALOGUE + "book.html"));
                 assertTrue(tabControl("Sample book record", false, 60_000));
-                openTabTray();
+                openTabTray("from the directly opened Private document");
                 awaitPrivateCards(1);
                 clickActiveSwitcherView("tab_switcher_add", 0);
                 assertPrivateNativeHome(activity);
-                openTabTray();
+                openTabTray("from the first new Private home");
                 awaitPrivateCards(2);
                 clickTabControl("Personal tabs");
                 awaitActivityFocus(activity, "return before configuring retained Private tray");
@@ -972,13 +973,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 clickActiveSwitcherView("tab_switcher_tab", 0);
                 assertTrue("The retained tab lost its directly opened document",
                         tabControl("Sample book record", false, 15_000));
-                openTabTray();
+                openTabTray("from the retained Private document");
                 clickActiveSwitcherView("tab_switcher_add", 0);
                 assertPrivateNativeHome(activity);
-                openTabTray();
+                openTabTray("from the second new Private home");
                 awaitPrivateCards(3);
-            } finally {
-                closePrivateFixtureTabs(activity);
             }
         });
     }
@@ -1780,11 +1779,15 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private void openTabTray() {
+        openTabTray("from the browser toolbar");
+    }
+
+    private void openTabTray(String stage) {
         if (actOnBrowserWindowView(org.lemma.browser.shell.R.id.omnibox_close, 100,
                 node -> node.performAction(AccessibilityNodeInfo.ACTION_CLICK))) {
             getInstrumentation().waitForIdleSync();
         }
-        assertTrue("Could not open the tab tray", actOnBrowserWindowView(
+        assertTrue("Could not open the tab tray " + stage, actOnBrowserWindowView(
                 org.lemma.browser.shell.R.id.browser_tabs, 15_000,
                 node -> node.performAction(AccessibilityNodeInfo.ACTION_CLICK)));
         getInstrumentation().waitForIdleSync();
@@ -2224,7 +2227,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                     org.lemma.browser.shell.PrivateTabsActivity.Companion.openSwitcher(personal, CATALOGUE));
             awaitPrivateSwitcher();
         }
-        if (activeSwitcherViews("tab_switcher_private").isEmpty()) openTabTray();
+        if (activeSwitcherViews("tab_switcher_private").isEmpty()) openTabTray("during Private fixture cleanup");
         awaitPrivateSwitcher();
         clickActiveSwitcherView("tab_switcher_overflow", 0);
         clickTabControl("Close all tabs");

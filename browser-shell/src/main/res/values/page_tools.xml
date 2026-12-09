@@ -61,4 +61,6 @@
     <string name="page_add_home">Add to Home screen</string>
     <string name="page_install">Install</string>
     <string name="page_shortcut_unavailable">The Home screen could not add this shortcut.</string>
+    <string name="page_models_empty">No downloaded models</string>
+    <string name="page_model_size">%1$s · %2$s</string>
 </resources>

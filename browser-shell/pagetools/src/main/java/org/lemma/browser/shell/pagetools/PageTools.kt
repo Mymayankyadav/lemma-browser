@@ -4,6 +4,7 @@ package org.lemma.browser.shell.pagetools
 import android.app.Activity
 import android.app.Dialog
 import android.content.SharedPreferences
+import android.text.format.Formatter
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -18,6 +19,10 @@ import mozilla.components.concept.engine.manifest.WebAppManifest
 import org.json.JSONObject
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.features.BrowserDownloads
+import org.lemma.browser.shell.settings.BrowserSettingsHost
+import org.lemma.browser.shell.settings.BrowserSettingsLink
+import org.lemma.browser.shell.settings.ReaderSettings
+import org.lemma.browser.shell.settings.TranslationSettings
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
@@ -39,7 +44,6 @@ internal class PageTools(
     private val main = Handler(Looper.getMainLooper())
     private val preferenceRefresh = Runnable { if (!closed) refresh() }
     private val preferences = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-        // Settings also applies runtime defaults synchronously. The selected site's override wins.
         main.removeCallbacks(preferenceRefresh)
         main.post(preferenceRefresh)
     }
@@ -104,6 +108,32 @@ internal class PageTools(
             available()?.let(::showHomeScreen)
         }
         register("page.share", { available() != null }) { available()?.let(::showShare) }
+    }
+
+    fun registerSettings(host: BrowserSettingsHost): BrowserSettingsHost {
+        val qrPage = available()
+        val qrAddress = qrPage?.url
+        val models = if (supported == true) BrowserSettingsLink(::modelSummary) {
+            show(android.app.AlertDialog.Builder(activity)
+                .setTitle(R.string.b32_settings_downloaded_models)
+                .setMessage(modelSummary()).setPositiveButton(android.R.string.ok, null).create())
+        } else null
+        return host.copy(
+            reader = host.reader ?: ReaderSettings(),
+            translations = host.translations ?: models?.let(::TranslationSettings),
+            qrCodes = host.qrCodes ?: if (qrPage != null && qrAddress != null) {
+                BrowserSettingsLink({ qrAddress }) { showQr(qrPage, qrAddress) }
+            } else null,
+        )
+    }
+
+    private fun modelSummary(): String {
+        val entries = settings.values(PageToolPreferences.DOWNLOADED_MODELS).sorted().mapNotNull { entry ->
+            val size = entry.substringAfter('=', "").toLongOrNull() ?: return@mapNotNull null
+            val languages = entry.substringBefore('=').split(':').joinToString(" → ", transform = ::languageName)
+            activity.getString(R.string.page_model_size, languages, Formatter.formatFileSize(activity, size))
+        }
+        return entries.joinToString("\n").ifEmpty { activity.getString(R.string.page_models_empty) }
     }
 
     fun select(document: Document?) {

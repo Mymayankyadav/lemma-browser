@@ -52,6 +52,25 @@ import kotlin.math.roundToInt
 internal class B32BrowserFixture(private val activity: MainActivity, private val instrumentation: Instrumentation) {
     private val automation get() = instrumentation.uiAutomation
 
+    fun verifySettingsPreserveSiteZoom(percent: Int) = onMain {
+        val session = checkNotNull(activity.window.decorView.descendants().filterIsInstance<GeckoView>().single().session)
+        val settings = checkNotNull(LemmaSessionRuntime.forSession(session)).settings
+        val expected = percent / 100f * activity.resources.configuration.fontScale
+        assertEquals("The selected site's zoom must be active", expected, settings.fontSizeFactor, 0.001f)
+
+        val preferences = BrowserPreferences.from(activity)
+        val key = BrowserPreferences.BackgroundPlay
+        val previous = preferences[key]
+        try {
+            // Each open tab applies this change synchronously to its session.
+            preferences.set(key, !previous)
+            assertEquals("A session policy update changed the selected site's zoom",
+                expected, settings.fontSizeFactor, 0.001f)
+        } finally {
+            preferences.set(key, previous)
+        }
+    }
+
     @ExperimentalGeckoViewApi
     fun verifyCamera() = verifyCapture(SitePermission.CAMERA, "camera", "Camera")
 
@@ -268,6 +287,17 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         } finally {
             onMain { preferences.set(javascript, oldJavascript); preferences.set(storage, oldStorage) }
         }
+    }
+
+    fun verifyPageToolSettings() = B32SiteFixture().use { fixture ->
+        navigate("${fixture.origin}/b32/languages", "B32 language fixture")
+        openSettings()
+        searchSettings("Reader view suggestion")
+        requireNode("Reader view suggestion")
+        searchSettings("QR code sharing")
+        click("QR code sharing")
+        requireNode("QR code for the page address")
+        click("Close QR code")
     }
 
     fun verifyReadingLanguages() = B32SiteFixture().use { fixture ->

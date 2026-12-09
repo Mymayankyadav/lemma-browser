@@ -624,7 +624,7 @@ class ManualTabView private constructor(
             isAttachedToWindow && isShown && windowVisibility == VISIBLE && !closed && attached === page &&
                 !activity.isFinishing && !activity.isDestroyed
         }
-        page.browserSettings = GeckoBrowserSettings(session, browserPreferences) {
+        page.browserSettings = GeckoBrowserSettings(session, browserPreferences, globalZoomResources = resources) {
             if (!closed) showNotice(R.string.b32_runtime_setting_failed)
         }
     }

@@ -56,6 +56,10 @@ public final class B32FixtureTest extends ActivityInstrumentationTestCase2<MainA
         withFreshTabs(B32BrowserFixture::verifyResetPermissions);
     }
 
+    public void testB32SettingsRegisterPageToolsForTheSelectedDocument() throws Exception {
+        withFreshTabs(B32BrowserFixture::verifyPageToolSettings);
+    }
+
     public void testB32ReadingLanguagesWorkWithoutTranslations() throws Exception {
         withFreshTabs(B32BrowserFixture::verifyReadingLanguages);
     }

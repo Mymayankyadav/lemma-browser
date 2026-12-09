@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.settings
 
+import android.content.res.Resources
 import android.os.Handler
 import android.os.Looper
 import org.mozilla.geckoview.ContentBlocking
@@ -12,6 +13,7 @@ import org.mozilla.geckoview.LemmaSessionRuntime
 internal class GeckoBrowserSettings(
     private val session: GeckoSession,
     private val preferences: BrowserPreferences,
+    private val globalZoomResources: Resources?,
     private val retainedForUndo: () -> Boolean = { false },
     private val onFailure: () -> Unit,
 ) : AutoCloseable {
@@ -20,8 +22,10 @@ internal class GeckoBrowserSettings(
     private var closed = false
     private var syncingExceptions = false
     private var syncAgain = false
+    private val observedKeys = if (globalZoomResources == null) runtimeKeys else
+        runtimeKeys + setOf(BrowserPreferences.TextSizePercent, BrowserPreferences.ForceEnableZoom)
     private val observer = preferences.observe { key ->
-        if (key in runtimeKeys || key === BrowserPreferences.HttpsOnlyExceptions) {
+        if (key in observedKeys || key === BrowserPreferences.HttpsOnlyExceptions) {
             if (Looper.myLooper() == Looper.getMainLooper()) changed(key)
             else main.post { changed(key) }
         }
@@ -34,7 +38,10 @@ internal class GeckoBrowserSettings(
         if (key === BrowserPreferences.HttpsOnlyExceptions) syncHttpsExceptions() else apply()
     }
 
-    /** Pop-ups acquire their runtime after their new-session handoff, so the host also calls this on load. */
+    /**
+     * Pop-ups acquire their runtime after their new-session handoff, so the host also calls this on load.
+     * Hosts with PageTools let the focused site set zoom for the shared runtime.
+     */
     fun apply() {
         if (closed) return
         val policy = BrowserRuntimePolicy.resolve(
@@ -48,9 +55,11 @@ internal class GeckoBrowserSettings(
             runtime.settings.apply {
                 allowInsecureConnections = if (policy.httpsOnly) GeckoRuntimeSettings.HTTPS_ONLY
                     else GeckoRuntimeSettings.HTTPS_ONLY_PRIVATE
-                automaticFontSizeAdjustment = false
-                fontSizeFactor = preferences[BrowserPreferences.TextSizePercent] / 100f
-                forceUserScalableEnabled = preferences[BrowserPreferences.ForceEnableZoom]
+                globalZoomResources?.let { resources ->
+                    automaticFontSizeAdjustment = false
+                    fontSizeFactor = preferences[BrowserPreferences.TextSizePercent] / 100f * resources.configuration.fontScale
+                    forceUserScalableEnabled = preferences[BrowserPreferences.ForceEnableZoom]
+                }
                 setGlobalPrivacyControl(preferences[BrowserPreferences.GlobalPrivacyControl])
                 val languages = preferences[BrowserPreferences.ReadingLanguages]
                 locales = languages.takeUnless { it.isEmpty() }?.toTypedArray()
@@ -137,7 +146,7 @@ internal class GeckoBrowserSettings(
         val runtimeKeys = setOf(
             BrowserPreferences.HttpsOnly, BrowserPreferences.TrackingProtection, BrowserPreferences.ThirdPartyCookies,
             BrowserPreferences.SafeBrowsing, BrowserPreferences.GlobalPrivacyControl, BrowserPreferences.SecureDns,
-            BrowserPreferences.TextSizePercent, BrowserPreferences.ForceEnableZoom, BrowserPreferences.ReadingLanguages,
+            BrowserPreferences.ReadingLanguages,
             BrowserPreferences.BackgroundPlay,
             BrowserPreferences.ShowCaptions,
         )

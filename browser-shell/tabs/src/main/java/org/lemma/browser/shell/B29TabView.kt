@@ -464,7 +464,7 @@ class ManualTabView private constructor(
         val siteSettings = if (privateMode) null else {
             attached?.siteInformation ?: pages.values.firstNotNullOfOrNull { it.siteInformation }
         }
-        val host = settingsHost.copy(
+        val host = pageTools.registerSettings(settingsHost).copy(
             toolbarShortcuts = setOf(ToolbarShortcut.NEW_TAB, ToolbarShortcut.SHARE, ToolbarShortcut.BOOKMARK),
             newTabShortcutsAvailable = !privateMode,
             tabSettings = TabSetting.entries.toSet(),
@@ -3090,7 +3090,8 @@ class ManualTabView private constructor(
             siteInformation = GeckoSiteInformation(activity, session, browserPreferences, ::ownsVisiblePage).also {
                 it.refreshPolicy(firstAddress)
             }
-            browserSettings = GeckoBrowserSettings(session, browserPreferences, retainedForUndo = { retainedForUndo }) {
+            browserSettings = GeckoBrowserSettings(session, browserPreferences,
+                globalZoomResources = null, retainedForUndo = { retainedForUndo }) {
                 if (!closed) showNotice(R.string.b32_runtime_setting_failed)
             }
             installMenuDelegates()
