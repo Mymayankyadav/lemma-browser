@@ -172,7 +172,7 @@ class DownloadStoreTest {
             try {
                 val done = executor.submit {
                     transfer.copy(DownloadCopyInput(original, bytes.size.toLong()),
-                        { joining -> FileOutputStream(partial, joining) }, reopen = { _, offset, _ ->
+                        { offset -> FileOutputStream(partial, offset > 0) }, reopen = { _, offset, _ ->
                             assertEquals(prefixSize.toLong(), offset)
                             replays.incrementAndGet()
                             val resumed = if (append) expected.copyOfRange(prefixSize, expected.size) else expected

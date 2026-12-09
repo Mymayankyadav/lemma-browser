@@ -73,7 +73,7 @@ internal class DownloadTransfer(
 
     fun copy(
         initial: DownloadCopyInput,
-        openOutput: (append: Boolean) -> OutputStream,
+        openOutput: (offset: Long) -> OutputStream,
         reopen: ((attempt: Long, offset: Long, range: DownloadRange?) -> DownloadCopyInput)? = null,
         initialGeneration: Long = 0L,
         resumedWith: (attempt: Long, response: DownloadCopyInput) -> Unit = { _, _ -> },
@@ -99,7 +99,7 @@ internal class DownloadTransfer(
                     }
                     val output = lock.withLock {
                         checkAttempt(attempt)
-                        outputOperation { openOutput(response.append) }.also {
+                        outputOperation { openOutput(if (response.append) copied else 0) }.also {
                             if (!response.append) copied = 0
                             range = response.range
                         }

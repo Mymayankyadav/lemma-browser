@@ -12,12 +12,12 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import org.lemma.browser.shell.R
 import java.io.File
 import java.io.FileNotFoundException
-import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.nio.file.Files
@@ -28,7 +28,8 @@ internal class DownloadFiles(private val context: Context) {
     data class Saved(val location: String, val name: String, val fileIdentity: String? = null)
     interface Pending {
         val location: String
-        fun output(append: Boolean = false): OutputStream
+        val fileIdentity: String? get() = null
+        fun output(offset: Long = 0): OutputStream
         fun publish(): Saved
         fun discard()
     }
@@ -54,8 +55,17 @@ internal class DownloadFiles(private val context: Context) {
     private fun scoped(uri: Uri, name: String): Pending {
         return object : Pending {
             override val location = uri.toString()
-            override fun output(append: Boolean) =
-                resolver.openOutputStream(uri, if (append) "wa" else "wt") ?: throw IOException("Could not open download")
+            override fun output(offset: Long): OutputStream {
+                if (offset == 0L) return resolver.openOutputStream(uri, "wt") ?: throw IOException("Could not open download")
+                val descriptor = resolver.openFileDescriptor(uri, "rw") ?: throw IOException("Could not open pending download")
+                try {
+                    if (descriptor.statSize != offset) throw IOException("Pending download length changed")
+                    return ParcelFileDescriptor.AutoCloseOutputStream(descriptor).also { it.channel.position(offset) }
+                } catch (error: Exception) {
+                    descriptor.close()
+                    throw error
+                }
+            }
             override fun publish(): Saved {
                 val published = resolver.update(uri, ContentValues().apply {
                     put(MediaStore.Downloads.IS_PENDING, 0)
@@ -82,12 +92,41 @@ internal class DownloadFiles(private val context: Context) {
         return legacy(partial, name)
     }
 
-    private fun legacy(partial: File, name: String): Pending {
+    @JvmName("legacyPending")
+    internal fun legacy(partial: File, name: String, expectedIdentity: String? = null): Pending {
         return object : Pending {
             override val location = Uri.fromFile(partial).toString()
-            override fun output(append: Boolean) = FileOutputStream(partial, append)
+            override var fileIdentity = expectedIdentity ?: LegacyDownloadFile.identity(partial)
+                private set
+
+            override fun output(offset: Long): OutputStream {
+                // Open without create or truncate. Verify and write through the same descriptor.
+                val descriptor = ParcelFileDescriptor.open(partial, ParcelFileDescriptor.MODE_READ_WRITE)
+                val opened = File("/proc/self/fd/${descriptor.fd}")
+                try {
+                    if (!LegacyDownloadFile.matchesOpened(opened, fileIdentity) ||
+                        offset > 0 && descriptor.statSize != offset) throw IOException("Pending download changed")
+                    val stream = object : ParcelFileDescriptor.AutoCloseOutputStream(descriptor) {
+                        private var closed = false
+                        override fun close() {
+                            if (closed) return
+                            closed = true
+                            try { fileIdentity = LegacyDownloadFile.identityOpened(opened) }
+                            finally { super.close() }
+                        }
+                    }
+                    if (offset == 0L) stream.channel.truncate(0)
+                    stream.channel.position(offset)
+                    return stream
+                } catch (error: Exception) {
+                    descriptor.close()
+                    throw error
+                }
+            }
+
             override fun publish(): Saved {
-                val identity = LegacyDownloadFile.identity(partial)
+                val identity = fileIdentity
+                if (!LegacyDownloadFile.matches(partial, identity)) throw IOException("Pending download changed")
                 val base = name.substringBeforeLast('.', name)
                 val extension = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
                 var suffix = 0
@@ -99,10 +138,11 @@ internal class DownloadFiles(private val context: Context) {
                     file.delete()
                     throw error
                 }
+                if (!LegacyDownloadFile.matches(file, identity)) throw IOException("Published download changed")
                 return Saved(Uri.fromFile(file).toString(), file.name, identity)
             }
             override fun discard() {
-                Files.deleteIfExists(partial.toPath())
+                LegacyDownloadFile.delete(partial, fileIdentity)
             }
         }
     }
@@ -146,7 +186,8 @@ internal class DownloadFiles(private val context: Context) {
                 try { readable(it) } catch (_: FileNotFoundException) { false }
             }?.let { scoped(it, record.name) }
         } else {
-            legacyPartial(record)?.takeIf(File::isFile)?.let { legacy(it, record.name) }
+            legacyPartial(record)?.takeIf { it.isFile && it.length() == record.bytesDownloaded }
+                ?.let { legacy(it, record.name, record.fileIdentity) }
         }
     }
 

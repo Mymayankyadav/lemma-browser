@@ -26,7 +26,11 @@ public final class LegacyDownloadFile {
 
     /** /proc/self/fd is supplied only by the provider after opening its own descriptor. */
     public static boolean matchesOpened(File descriptor, String expected) throws IOException {
-        return expected != null && expected.equals(identity(Files.readAttributes(descriptor.toPath(), BasicFileAttributes.class)));
+        return expected != null && expected.equals(identityOpened(descriptor));
+    }
+
+    public static String identityOpened(File descriptor) throws IOException {
+        return identity(Files.readAttributes(descriptor.toPath(), BasicFileAttributes.class));
     }
 
     public static boolean matches(File file, String expected) throws IOException {

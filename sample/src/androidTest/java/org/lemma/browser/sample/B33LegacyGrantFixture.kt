@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit
 object B33LegacyGrantFixture {
     @Suppress("DEPRECATION")
     @JvmStatic fun run(context: Context) {
+        B33DownloadTestHooks.verifyLegacyResume(context)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val resolver = context.contentResolver
         val id = UUID.randomUUID().toString()

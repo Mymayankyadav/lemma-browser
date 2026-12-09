@@ -99,9 +99,6 @@ class DownloadController private constructor(private val context: Context) {
                 DownloadCommand.CANCEL -> if (transfer.cancel(::discardBody)) DownloadState.CANCELLED else null
             } ?: return@execute
             val previous = transfer.entry.record
-            if (next == DownloadState.CANCELLED) {
-                downloadWorkers.execute { runCatching { files.discardUnpublished(previous) } }
-            }
             updateTransfer(transfer, previous.copy(state = next, bytesDownloaded = transfer.bytes, restarted = false))
         }
     }
@@ -395,7 +392,8 @@ class DownloadController private constructor(private val context: Context) {
             val destination = checkNotNull(pending)
             disk.submit<Unit> {
                 val row = transfer.entry.record
-                updateTransfer(transfer, row.copy(bytesDownloaded = transfer.bytes, readyToPublish = true))
+                updateTransfer(transfer, row.copy(bytesDownloaded = transfer.bytes, readyToPublish = true,
+                    fileIdentity = destination.fileIdentity))
             }.get()
             destination.publish()
         }
