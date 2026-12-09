@@ -100,7 +100,7 @@ class DriveChrome(
     private var passkey: PasskeyPrompt? = null
     private var passkeySheet: PasskeySheet? = null
     private var paymentPrompt: PaymentPrompt? = null
-    private var paymentPayee: Pair<String, String>? = null
+    private var paymentPayee: String? = null
     private var paymentCheckoutVisible = false
     private val paymentLaunch = PaymentLaunchSignal()
     private var retryPayment: () -> Unit = {}
@@ -272,13 +272,18 @@ class DriveChrome(
         renderActivity()
     }
 
-    /** A display-only merchant label from the trusted host for the current checkout. */
-    fun setPaymentPayee(merchantSite: String, payee: String?) {
-        if (paymentPrompt?.site?.let { it != merchantSite } == true) return
-        val value = payee?.takeIf(String::isNotBlank)?.let { merchantSite to it }
-        if (paymentPayee == value) return
-        paymentPayee = value
-        if (usesV8Surfaces && paymentPrompt?.site == merchantSite && !paymentCheckoutVisible) render()
+    /** Bind independently verified payee information to the checkout that requested it. */
+    fun paymentPayeeUpdater(): ((String?) -> Boolean)? {
+        val checkout = paymentPrompt ?: return null
+        return update@{ payee ->
+            if (paymentPrompt !== checkout || state.mode == DriveMode.STOPPED) return@update false
+            val label = payee?.trim()?.takeIf(String::isNotEmpty)
+            if (paymentPayee != label) {
+                paymentPayee = label
+                if (usesV8Surfaces && !paymentCheckoutVisible) render()
+            }
+            true
+        }
     }
 
     /**
@@ -317,8 +322,8 @@ class DriveChrome(
         this.passkey = approval
         if (payment == null || payment.site != paymentPrompt?.site) {
             paymentCheckoutVisible = false
-            if (paymentPrompt != null) paymentPayee = null
         }
+        if (paymentPrompt !== payment) paymentPayee = null
         this.paymentPrompt = payment
         this.retryPayment = retry
         this.client = client
@@ -518,8 +523,7 @@ class DriveChrome(
     }
 
     private fun renderPaymentSheet(payment: PaymentPrompt, version: Long) {
-        val payee = paymentPayee?.takeIf { it.first == payment.site }?.second
-        val body = createPaymentSheet(payment, payee, {
+        val body = createPaymentSheet(payment, paymentPayee, {
             if (rev == version && paymentPrompt === payment) revealPaymentCheckout()
         }, {
             if (rev == version && paymentPrompt === payment) retryPayment()

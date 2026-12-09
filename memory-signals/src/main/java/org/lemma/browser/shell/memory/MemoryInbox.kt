@@ -41,10 +41,12 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
         val ids = interrupted.map(BrowsingMemory::id).toSet()
         val savedIds = before.kept.map(BrowsingMemory::id).toSet()
         val restored = interrupted.filter { it.id in savedIds && it.id !in before.dismissed && it.category in before.categories }
+        val removed = restored.map(BrowsingMemory::id).toSet() + ids.intersect(before.dismissed)
         val after = before.copy(
             pending = (restored + before.pending)
                 .distinctBy(BrowsingMemory::id),
-            kept = before.kept.filterNot { it.id in ids },
+            // A disabled category only suppresses suggestions. Preserve the owner's local Keep.
+            kept = before.kept.filterNot { it.id in removed },
             uncommittedKeeps = emptyList(),
             editedDrafts = before.editedDrafts + restored.map(BrowsingMemory::id),
         )
@@ -146,12 +148,14 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
     fun commit(change: MemoryChange, sink: KeptMemorySink?): Boolean {
         val id = change.memory.id
         if (undoable[id] !== change) return true
-        if (change is MemoryChange.Kept && sink != null && !runCatching { sink.keep(change.saved) }.getOrDefault(false)) {
-            undo(change)
-            return false
-        }
+        var delivered = true
         if (change is MemoryChange.Kept) {
+            delivered = sink == null || runCatching { sink.keep(change.saved) }.getOrDefault(false)
             val before = state()
+            if (!delivered && change.saved.category in before.categories) {
+                undo(change)
+                return false
+            }
             stateFile.write(before.copy(uncommittedKeeps = before.uncommittedKeeps.filterNot { it.id == id }))
         }
         if (change is MemoryChange.Rejected) {
@@ -159,7 +163,7 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
             if (id in before.editedDrafts) stateFile.write(before.copy(editedDrafts = before.editedDrafts - id))
         }
         undoable.remove(id)
-        return true
+        return delivered
     }
 
     private fun keepChange(before: MemoryInboxState, id: String, ownerText: String): MemoryChange.Kept? {

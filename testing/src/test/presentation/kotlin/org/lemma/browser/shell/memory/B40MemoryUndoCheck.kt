@@ -14,6 +14,7 @@ object B40MemoryUndoCheck {
         undoOfOverlappingRemovalRestoresTheEditedSavedMemory()
         restartDoesNotResurrectAnAlreadyRemovedKeep()
         failedDeliveryReturnsDraft()
+        disablingCategoriesPreservesTheOwnersUndeliveredKeep()
         rejectUndoAndCategoryChanges()
         interruptedKeepReturnsEditedDraftAfterRestart()
         undoPreservesSuggestionsAddedWhileSnackbarIsVisible()
@@ -116,6 +117,23 @@ object B40MemoryUndoCheck {
         val retry = checkNotNull(inbox.keepForUndo(first.id, "Edited"))
         check(!inbox.commit(retry, KeptMemorySink { error("simulated unavailable host") }))
         check(inbox.state().pending == listOf(first.copy(text = "Edited"), second) && inbox.state().kept.isEmpty())
+    }
+
+    private fun disablingCategoriesPreservesTheOwnersUndeliveredKeep() {
+        for (interrupted in listOf(false, true)) {
+            val file = InMemoryFile()
+            val inbox = inbox(file)
+            val edited = first.copy(text = "My orchid preference")
+            val keep = checkNotNull(inbox.keepForUndo(first.id, edited.text))
+            inbox.choose(emptySet())
+            if (!interrupted) check(!inbox.commit(keep, KeptMemorySink { false }))
+            val reopened = MemoryInbox(file)
+            val state = reopened.state()
+            check(state.kept == listOf(edited) && state.pending.isEmpty() && state.uncommittedKeeps.isEmpty())
+            reopened.choose(setOf(first.category))
+            reopened.propose(listOf(first))
+            check(reopened.state().pending.isEmpty() && reopened.state().kept == listOf(edited))
+        }
     }
 
     private fun rejectUndoAndCategoryChanges() {

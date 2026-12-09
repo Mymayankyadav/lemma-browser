@@ -102,8 +102,10 @@ object B40SurfaceScreenshotFixture {
             verifySheet(chrome, actual, approval, siteChip, panel, details, action, headline, APPROVAL)
         }
 
-        chrome.setPaymentPayee(MERCHANT, PAYEE)
+        check(chrome.paymentPayeeUpdater() == null)
         chrome.update(DriveState(DriveMode.YOUR_TURN), "Claude", TASK, DEADLINE, PaymentPrompt(MERCHANT, AMOUNT))
+        val updatePayee = checkNotNull(chrome.paymentPayeeUpdater())
+        check(updatePayee(PAYEE))
         val openUpi = chrome.landmark<Button>(R.id.b40_open_upi)
         check(chrome.paymentAppLaunchAcknowledgement() == null)
         chrome.withScreenshot { actual ->
@@ -132,6 +134,8 @@ object B40SurfaceScreenshotFixture {
         var retries = 0
         chrome.update(DriveState(DriveMode.YOUR_TURN), "Claude", TASK, DEADLINE,
             PaymentPrompt(MERCHANT, AMOUNT, canRetry = true)) { retries++ }
+        check(!updatePayee(PAYEE))
+        chrome.landmark<View>(R.id.b40_payment_details).visibleLabel("Shown in your UPI app")
         check(chrome.landmark<View>(R.id.b40_payment_sheet).visibleButton("Give back").performClick())
         check(handbacks == 2)
         check(chrome.dismissSheet())
