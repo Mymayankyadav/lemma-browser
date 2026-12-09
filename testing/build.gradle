@@ -195,6 +195,8 @@ def provenanceFixtureTest = tasks.register('provenanceFixtureTest', Exec) {
     group = 'verification'
     description = 'Checks the shipped provenance reader and the owner image bridge.'
     dependsOn sourceSets.recipeTest.runtimeClasspath
+    // When the AAR and APKs are built in the same invocation, let their workers finish before starting Chromium.
+    mustRunAfter ':browser-core:assembleDebug', ':sample:assembleDebug', ':sample:assembleDebugAndroidTest'
     doFirst {
         environment 'PROVENANCE_REPORT_CLASSPATH', sourceSets.recipeTest.runtimeClasspath.asPath
         environment 'PROVENANCE_REPORT_JAVA', javaToolchains.launcherFor(java.toolchain).get().executablePath.asFile
