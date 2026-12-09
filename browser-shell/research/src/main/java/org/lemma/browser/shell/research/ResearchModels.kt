@@ -96,6 +96,8 @@ fun interface ResearchTabGroups {
 interface ResearchTabGroup : AutoCloseable {
     /** Show the pending public source. The controller owns the only network load. */
     fun open(url: String): ResearchTab
+    /** Remove previously read projections after the owner excludes their site. */
+    fun discardSources(urls: Set<String>) = Unit
     /** Opens the owner's cited URLs in the new group after the research session ends. */
     fun openSources(urls: List<String>): Boolean
     override fun close()

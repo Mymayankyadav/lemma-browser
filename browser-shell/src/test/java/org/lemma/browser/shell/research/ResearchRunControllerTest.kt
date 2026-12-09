@@ -200,7 +200,8 @@ class ResearchRunControllerTest {
     @Test
     fun skipSiteRevokesItsPendingAndCachedSourcesAndKeepsOtherSites() {
         val fixture = Fixture(completeReads = false)
-        val run = fixture.start()
+        fixture.controller.ownerWatchChanged(WATCHING)
+        val run = fixture.start(visible = true)
         val first = run.addSource("$SITE/one")
         fixture.completeLast()
         assertEquals(ResearchSourceStatus.READ, first.join()?.source?.status)
@@ -209,10 +210,13 @@ class ResearchRunControllerTest {
         assertFalse(fixture.controller.skipSite("file:///not-a-site"))
         assertTrue(fixture.controller.skipSite())
         assertTrue(fixture.lookups[1].future.isCancelled)
+        assertTrue(fixture.tabs[0].closed)
+        assertTrue(fixture.tabs[1].closed)
         assertNull(second.join())
         assertEquals("https://other.fixture.invalid/three", fixture.lookups.last().url)
         fixture.completeLast()
         assertEquals(ResearchSourceStatus.READ, queued.join()?.source?.status)
+        assertFalse(fixture.tabs.last().closed)
         assertNull(run.addSource("$SITE/four").join())
         assertFalse(run.finish(REPORT, listOf("$SITE/one")))
         assertEquals(listOf(ResearchSourceStatus.SKIPPED, ResearchSourceStatus.SKIPPED, ResearchSourceStatus.READ),
@@ -238,7 +242,10 @@ class ResearchRunControllerTest {
             tabGroups = ResearchTabGroups { name, colour, badge ->
                 groupDetails = listOf(name, colour, badge)
                 object : ResearchTabGroup {
-                    override fun open(url: String): ResearchTab = Tab().also(tabs::add)
+                    override fun open(url: String): ResearchTab = Tab(url).also(tabs::add)
+                    override fun discardSources(urls: Set<String>) {
+                        tabs.filter { it.url in urls }.forEach(Tab::close)
+                    }
                     override fun openSources(urls: List<String>) = false
                     override fun close() {
                         groupClosed = true
@@ -277,7 +284,7 @@ class ResearchRunControllerTest {
         }
     }
 
-    private class Tab : ResearchTab {
+    private class Tab(val url: String) : ResearchTab {
         var closed = false
         override fun show(source: ResearchSource, publicText: String?) = Unit
         override fun close() { closed = true }

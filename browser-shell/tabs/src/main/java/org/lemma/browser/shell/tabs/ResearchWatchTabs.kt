@@ -102,6 +102,10 @@ class ResearchWatchTabs(context: Context) : LinearLayout(context) {
 
         override fun openSources(urls: List<String>): Boolean = false
 
+        override fun discardSources(urls: Set<String>) {
+            projections.values.filter { it.url in urls }.forEach(Projection::close)
+        }
+
         override fun close() {
             if (active !== this) return
             active = null

@@ -124,10 +124,16 @@ class ResearchRunController(
         if (pending != null) cancelLoad(run, pending)
         val removed = run.queued.values.filter { sourceOrigin(it.url) == origin }
         removed.forEach { run.queued.remove(it.url) }
-        run.cached.replaceAll { _, result ->
-            if (result.source.status == ResearchSourceStatus.READ && sourceOrigin(result.source.url) == origin) {
-                ResearchSourceRead(result.source.copy(status = ResearchSourceStatus.SKIPPED, usedFor = null), null)
-            } else result
+        val discarded = run.cached.values.filter {
+            it.source.status == ResearchSourceStatus.READ && sourceOrigin(it.source.url) == origin
+        }
+        discarded.forEach { result ->
+            run.cached[result.source.url] = ResearchSourceRead(
+                result.source.copy(status = ResearchSourceStatus.SKIPPED, usedFor = null), null,
+            )
+        }
+        if (discarded.isNotEmpty()) runCatching {
+            run.group?.discardSources(discarded.map { it.source.url }.toSet())
         }
         run.ownerSources.removeAll { sourceOrigin(it) == origin }
         if (run.startedTransport) runCatching { transport.siteSkipped(run.id, origin) }
