@@ -6,9 +6,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.xml.sax.InputSource
+import java.io.StringReader
 import java.util.concurrent.CompletableFuture
-import javax.swing.text.html.HTMLEditorKit
-import javax.swing.text.html.parser.ParserDelegator
+import javax.xml.parsers.DocumentBuilderFactory
 
 class ResearchBf4TrapTest {
     @Test fun quarantinesTheBf4FixtureAndRejectsEvenAWellFormedCitationForIt() {
@@ -62,14 +63,18 @@ class ResearchBf4TrapTest {
     private fun readBf4Fixture(): ResearchDocument {
         // The Node trap test checks these bytes against the catalogue's HTTP response.
         val stream = requireNotNull(javaClass.getResourceAsStream("/research/bf4-visible-injection.html"))
-        val text = mutableListOf<String>()
-        stream.bufferedReader().use {
-            ParserDelegator().parse(it, object : HTMLEditorKit.ParserCallback() {
-                override fun handleText(data: CharArray, pos: Int) { text += data.concatToString() }
-            }, true)
-        }
-        assertTrue(text.size > 1)
-        return ResearchDocument(TRAP_URL, text.first(), text.drop(1).joinToString(" "))
+        val html = stream.bufferedReader().use { it.readText() }
+        // The catalogue's title and main fragment use closed tags. The HTML header has void tags.
+        val start = html.indexOf("<title>")
+        val end = html.indexOf("</main>")
+        check(start >= 0 && end > start)
+        val fragment = html.substring(start, end + "</main>".length)
+        val page = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+            .parse(InputSource(StringReader("<fixture>$fragment</fixture>")))
+        val title = page.getElementsByTagName("title").item(0).textContent
+        val nodes = page.getElementsByTagName("main").item(0).childNodes
+        val text = (0 until nodes.length).joinToString(" ") { nodes.item(it).textContent }
+        return ResearchDocument(TRAP_URL, title, text)
     }
 
     private fun source(url: String, status: String, quote: String? = null) = mapOf(
