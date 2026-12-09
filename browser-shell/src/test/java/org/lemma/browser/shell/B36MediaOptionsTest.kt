@@ -11,12 +11,16 @@ import org.lemma.browser.agent.media.verifyDirectMediaFile
 import org.lemma.browser.agent.media.verifiedMediaSuffix
 import org.lemma.browser.rules.Decision
 import org.lemma.browser.shell.media.MediaOption
+import org.lemma.browser.shell.media.mediaDocumentOrigin
+import org.lemma.browser.shell.media.mediaDownloadMime
 import org.lemma.browser.shell.media.mediaLookupTitle
 import org.lemma.browser.shell.media.mediaOptions
 import java.io.File
 import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
 import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.io.SequenceInputStream
 import java.util.zip.GZIPOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -44,6 +48,15 @@ class B36MediaOptionsTest {
             assertEquals(MediaSource.PROTECTED, MediaSource.classify(uri, MediaSource.PROTECTED))
         }
         assertEquals(MediaSource.STREAM, MediaSource.classify("$address/a.mp4", MediaSource.STREAM))
+    }
+
+    @Test fun theOwnerCanIdentifyAnHttpDocumentWithoutRelaxingItsSavePolicy() {
+        val http = mediaDocumentOrigin(URI("http://127.0.0.1:8765/lecture#chapter"))
+        assertEquals(http, mediaDocumentOrigin(URI("http://127.0.0.1:8765/another-page")))
+        assertFalse(http == mediaDocumentOrigin(URI("https://127.0.0.1:8765/lecture")))
+        assertFalse(http == mediaDocumentOrigin(URI("http://127.0.0.1:9000/lecture")))
+        assertEquals(mediaDocumentOrigin(URI("https://LECTURES.fixture.invalid/")),
+            mediaDocumentOrigin(URI("https://lectures.fixture.invalid:443/")))
     }
 
     @Test fun eligibleRowsKeepTheSpecifiedOrder() {
@@ -77,6 +90,9 @@ class B36MediaOptionsTest {
         assertEquals("mp4", verifiedMediaSuffix(File(data, "direct.mp4"), site, "video/mp4", siteOffered = true))
         assertEquals(null, verifiedMediaSuffix(File(data, "protected.mp4"), site, "video/mp4", siteOffered = true))
         assertEquals(null, verifiedMediaSuffix(File(data, "direct.mp4"), site, "video/mp4"))
+        val generic = verifiedMediaSuffix(File(data, "direct.mp4"), path, "application/octet-stream")
+        assertEquals("mp4", generic)
+        assertEquals("video/mp4", mediaDownloadMime(checkNotNull(generic), video = true))
     }
 
     @Test fun mediaBehindAnOpaqueLeadingBoxCannotUseTheOrdinaryDriveDownloadPath() {
@@ -143,12 +159,37 @@ class B36MediaOptionsTest {
                 val ordinary = screenMediaDownload(ByteArrayInputStream(gzip), URI("$address/notes.gz"), mime, false, cache)
                 assertTrue(checkNotNull(ordinary).use { it.readBytes().contentEquals(gzip) })
             }
+            val compoundFile = ByteArray(512).apply {
+                byteArrayOf(0xd0.toByte(), 0xcf.toByte(), 0x11, 0xe0.toByte(), 0xa1.toByte(), 0xb1.toByte(), 0x1a, 0xe1.toByte())
+                    .copyInto(this)
+            }
+            for (mime in listOf("application/vnd.ms-excel", "application/octet-stream")) {
+                val ordinary = screenMediaDownload(ByteArrayInputStream(compoundFile), URI("$address/ledger.xls"), mime, false, cache)
+                assertTrue(checkNotNull(ordinary).use { it.readBytes().contentEquals(compoundFile) })
+            }
             assertEquals(null, screenMediaDownload(
                 ByteArrayInputStream(gzip), URI("$address/playlist.m3u8"), "application/gzip", false, cache,
             ))
             assertEquals(null, screenMediaDownload(
                 ByteArrayInputStream(delayedManifest.toByteArray()), URI("$address/notes.gz"), "application/gzip", false, cache,
             ))
+        } finally {
+            cache.deleteRecursively()
+        }
+    }
+
+    @Test fun largeOrdinaryTextCanDownloadButAnMpdAfterALongPrologueCannot() {
+        val cache = kotlin.io.path.createTempDirectory("lemma-b36").toFile()
+        try {
+            val largeText = ByteArray(16 * 1024 * 1024 + 1) { 'a'.code.toByte() }
+            val ordinary = screenMediaDownload(ByteArrayInputStream(largeText),
+                URI("$address/notes.txt"), "text/plain", false, cache)
+            assertEquals(largeText.size.toLong(), checkNotNull(ordinary).use { it.transferTo(OutputStream.nullOutputStream()) })
+            val delayedManifest = SequenceInputStream(ByteArrayInputStream("<!--".toByteArray()),
+                SequenceInputStream(ByteArrayInputStream(largeText),
+                    ByteArrayInputStream("--><delivery:MPD xmlns:delivery='urn:mpeg:dash:schema:mpd:2011'/>".toByteArray())))
+            assertEquals(null, screenMediaDownload(delayedManifest, URI("$address/document.xml"), "application/xml", false, cache))
+            assertTrue(cache.listFiles().orEmpty().isEmpty())
         } finally {
             cache.deleteRecursively()
         }

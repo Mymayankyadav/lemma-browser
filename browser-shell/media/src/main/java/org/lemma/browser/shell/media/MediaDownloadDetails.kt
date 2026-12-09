@@ -10,6 +10,7 @@ import java.util.UUID
 
 internal class MediaDownloadDetails(
     val title: String,
+    val video: Boolean,
     val pageOrigin: String,
     val licence: String?,
 ) {

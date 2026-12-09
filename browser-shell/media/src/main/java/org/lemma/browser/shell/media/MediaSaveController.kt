@@ -188,7 +188,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
                 recordSave(page, live, siteIndex != null) {
                     if (!authorized()) return@recordSave
                     val origin = webMediaAddress(page.address)?.let(::ruleOrigin)?.value ?: return@recordSave
-                    val metadata = MediaDownloadDetails(title(page, live), origin, licenceLabel(page, live))
+                    val metadata = MediaDownloadDetails(title(page, live), live.video, origin, licenceLabel(page, live))
                     val request = live.request()
                     if (siteIndex != null && expected != null) request.put("index", siteIndex).put("address", expected)
                     page.download(request, metadata, authorized) { address ->

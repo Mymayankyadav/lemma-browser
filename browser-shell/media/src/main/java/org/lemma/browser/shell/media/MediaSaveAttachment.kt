@@ -165,7 +165,7 @@ class MediaSaveAttachment @JvmOverloads constructor(
         val current = { connection.contains(document) && document.address == documentAddress && authorized() }
         val offered = parameters.has("index")
         var request = -1L
-        val transfer = MediaDownloadTransfer(activity, disk, details.title, offered, current, destination,
+        val transfer = MediaDownloadTransfer(activity, disk, details, offered, current, destination,
             { connection.send(document, it) }) { response ->
             connection.forget(request)
             if (response != null) downloads.offer(response, details, current)
@@ -218,7 +218,7 @@ class MediaSaveAttachment @JvmOverloads constructor(
     private fun selection(): Selection? {
         if (!canPresent() || !browser.isAttachedToWindow) return null
         val tab = browser.selectedPersonalTab() ?: return null
-        val session = shownGeckoView(browser)?.session?.takeIf { it.isOpen } ?: return null
+        val session = shownGeckoView(browser)?.session?.takeIf { it.isOpen && !it.settings.usePrivateMode } ?: return null
         return Selection(tab, session)
     }
 

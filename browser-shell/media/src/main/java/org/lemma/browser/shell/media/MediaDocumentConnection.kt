@@ -12,11 +12,10 @@ import org.mozilla.geckoview.GeckoSession.PermissionDelegate
 import org.mozilla.geckoview.WebExtension
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
+import java.net.URI
 
 private const val EXTENSION_ID = "owner-menu@lemma.invalid"
 private const val NATIVE_APP = "lemma.media_save"
-
-internal fun mediaDocumentAddress(value: String?) = webMediaAddress(value)?.toASCIIString()
 
 internal fun mediaMenuExtension(session: GeckoSession): GeckoResult<WebExtension> = try {
     // B30 keeps this Gecko 145 method for access to the runtime that owns the session.
@@ -34,7 +33,7 @@ internal class MediaDocumentConnection(
     private val navigationStarted: () -> Unit,
     private val changed: () -> Unit,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
-    class Document(val port: WebExtension.Port, val origin: String) {
+    class Document(val port: WebExtension.Port, val origin: URI) {
         val topLevel: Boolean get() = port.sender.isTopLevel
         var address: String? = null
         var hasMedia = false
@@ -94,7 +93,7 @@ internal class MediaDocumentConnection(
 
     override fun onConnect(port: WebExtension.Port) {
         val sender = port.sender
-        val origin = webMediaAddress(sender.url)?.let(::ruleOrigin)?.value
+        val origin = webMediaAddress(sender.url)?.let(::mediaDocumentOrigin)
         if (closed || origin == null || sender.session !== session || sender.webExtension.id != EXTENSION_ID ||
             sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT ||
             !sender.isTopLevel && documents.size >= 64) {
@@ -114,7 +113,7 @@ internal class MediaDocumentConnection(
         when (data.optString("type")) {
             "b36-media-present" -> {
                 val address = webMediaAddress(data.optString("address")) ?: return
-                if (ruleOrigin(address)?.value != document.origin) return
+                if (mediaDocumentOrigin(address) != document.origin) return
                 document.address = address.toASCIIString()
                 document.hasMedia = data.optBoolean("present")
                 changed()

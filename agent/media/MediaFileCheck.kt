@@ -2,11 +2,12 @@
 package org.lemma.browser.agent.media
 
 import java.io.BufferedInputStream
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
+import java.io.BufferedReader
 import java.io.File
 import java.io.FileInputStream
+import java.io.FilterInputStream
 import java.io.InputStream
+import java.io.InputStreamReader
 import java.io.RandomAccessFile
 import java.net.URI
 import java.util.Locale
@@ -175,28 +176,32 @@ fun screenMediaDownload(
     progress: () -> Boolean = { true },
 ): InputStream? {
     var file: File? = null
-    val screened = runCatching {
-        if (verified) {
-            val staged = File.createTempFile("drive-media-", ".part", cache).also { file = it }
-            body.use { input ->
-                staged.outputStream().use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    var total = 0L
-                    while (true) {
-                        check(progress())
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        total += count
-                        check(total <= MAX_STAGED_MEDIA_BYTES)
-                        output.write(buffer, 0, count)
-                    }
+    fun stage(source: InputStream, media: Boolean): File {
+        val staged = File.createTempFile("drive-download-", ".part", cache).also { file = it }
+        source.use { input ->
+            staged.outputStream().use { output ->
+                val buffer = ByteArray(16 * 1024)
+                var total = 0L
+                while (true) {
+                    check(progress())
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    if (media) check(total <= MAX_STAGED_MEDIA_BYTES)
+                    else check((0 until count).none { buffer[it].isNonTextControl() })
+                    output.write(buffer, 0, count)
                 }
             }
-            check(progress())
+        }
+        check(progress())
+        return staged
+    }
+
+    val screened = runCatching {
+        if (verified) {
+            val staged = stage(body, media = true)
             check(verifyDirectMediaFile(staged, address, mime))
-            object : FileInputStream(staged) {
-                override fun close() { try { super.close() } finally { staged.delete() } }
-            }
+            staged.replay()
         } else {
             check(!MediaSource.mayBeDownload(address, mime))
             val input = BufferedInputStream(body)
@@ -223,7 +228,11 @@ fun screenMediaDownload(
                         type?.startsWith("application/vnd.openxmlformats-officedocument.") == true ||
                         type?.startsWith("application/vnd.oasis.opendocument.") == true
                 text.startsWith("\u001f\u008b\u0008") -> type in setOf("application/gzip", "application/x-gzip") ||
-                    type == "application/octet-stream" && address.path.endsWith(".gz", ignoreCase = true)
+                    type == "application/octet-stream" && address.path.orEmpty().endsWith(".gz", ignoreCase = true)
+                text.startsWith("\u00d0\u00cf\u0011\u00e0\u00a1\u00b1\u001a\u00e1") -> type in setOf(
+                    "application/msword", "application/vnd.ms-excel", "application/vnd.ms-powerpoint",
+                    "application/vnd.ms-office", "application/octet-stream",
+                )
                 else -> false
             }
             // Opaque binary requires positive non-media identification. Container headers can follow a free/skip box.
@@ -232,7 +241,10 @@ fun screenMediaDownload(
                 check(type?.startsWith("text/") == true ||
                     type in setOf(null, "application/octet-stream", "application/json", "application/xml",
                         "application/typescript", "application/x-typescript"))
-                ordinaryTextDownload(input, progress)
+                check(used > 0 && !hasTransportPackets(prefix, used))
+                val staged = stage(input, media = false)
+                checkOrdinaryText(staged, progress)
+                staged.replay()
             }
         }
     }.getOrNull()
@@ -243,74 +255,124 @@ fun screenMediaDownload(
     return screened
 }
 
-/** XML permits an arbitrarily long prologue before MPD. Screen the complete bounded text before replaying it. */
-private fun ordinaryTextDownload(input: InputStream, progress: () -> Boolean): ByteArrayInputStream {
-    val bytes = input.use {
-        val output = ByteArrayOutputStream()
-        val buffer = ByteArray(16 * 1024)
-        while (true) {
-            check(progress())
-            val n = it.read(buffer)
-            if (n < 0) break
-            check(output.size() + n <= 16 * 1024 * 1024)
-            output.write(buffer, 0, n)
-        }
-        output.toByteArray()
-    }
-    check(bytes.isNotEmpty() && bytes.none { it.toInt() in 0..31 && it != 9.toByte() && it != 10.toByte() && it != 13.toByte() })
-    val transport = listOf(0 to 188, 4 to 192, 0 to 204).any { (start, packet) ->
-        bytes.size > start + packet * 2 && (0..2).all { bytes[start + it * packet] == 0x47.toByte() }
-    }
-    check(!transport)
-    val text = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
-    check(!text.isStreamingManifest())
-    return ByteArrayInputStream(bytes)
+private fun File.replay(): InputStream = object : FileInputStream(this) {
+    override fun close() { try { super.close() } finally { this@replay.delete() } }
 }
 
-private val dashRoot = Regex("<(?:[\\w.-]+:)?MPD(?:[\\s>/])", RegexOption.IGNORE_CASE)
+private fun Byte.isNonTextControl(): Boolean {
+    val value = toInt()
+    return value in 0..31 && value != 9 && value != 10 && value != 13
+}
 
-private fun String.isStreamingManifest(): Boolean {
-    var offset = if (startsWith('\uFEFF')) 1 else 0
-    fun skipWhitespace() { while (offset < length && this[offset].isWhitespace()) offset++ }
-    fun skipThrough(end: String, start: Int) {
-        val marker = indexOf(end, start)
-        offset = if (marker < 0) length else marker + end.length
+private fun hasTransportPackets(prefix: ByteArray, size: Int): Boolean =
+    listOf(0 to 188, 4 to 192, 0 to 204).any { (start, packet) ->
+        size > start + packet * 2 && (0..2).all { prefix[start + it * packet] == 0x47.toByte() }
     }
+
+/** XML permits a long prologue before MPD. Check the full text with bounded memory. */
+private fun checkOrdinaryText(file: File, progress: () -> Boolean) {
+    val input = object : FilterInputStream(file.inputStream()) {
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            check(progress())
+            return super.read(buffer, offset, length)
+        }
+    }
+    InputStreamReader(input, Charsets.UTF_8.newDecoder()).buffered().use { reader ->
+        check(!reader.isStreamingManifest())
+        val buffer = CharArray(16 * 1024)
+        while (reader.read(buffer) >= 0) { /* Validate UTF-8 through EOF. */ }
+    }
+    check(progress())
+}
+
+private fun BufferedReader.isStreamingManifest(): Boolean {
+    consume("\uFEFF")
     skipWhitespace()
-    if (regionMatches(offset, "#EXTM3U", 0, 7, ignoreCase = true) &&
-        getOrNull(offset + 7)?.let { !it.isWhitespace() } != true) return true
-    while (offset < length) {
+    if (consume("#EXTM3U", ignoreCase = true)) {
+        val next = read()
+        return next < 0 || next.toChar().isWhitespace()
+    }
+    while (true) {
         when {
-            startsWith("<!--", offset) -> skipThrough("-->", offset + 4)
-            startsWith("<?", offset) -> skipThrough("?>", offset + 2)
-            startsWith("<!DOCTYPE", offset, ignoreCase = true) -> offset = endOfDoctype(offset + 9)
-            else -> return dashRoot.matchAt(this, offset) != null
+            consume("<!--") -> skipThrough("-->")
+            consume("<?") -> skipThrough("?>")
+            consume("<!DOCTYPE", ignoreCase = true) -> skipDoctype()
+            else -> return hasDashRoot()
         }
         skipWhitespace()
     }
-    return false
 }
 
-private fun String.endOfDoctype(start: Int): Int {
+private fun BufferedReader.hasDashRoot(): Boolean {
+    if (!consume("<")) return false
+    val dash = "MPD"
+    var matched = true
+    var length = 0
+    var qualified = false
+    while (true) {
+        val token = read()
+        if (token < 0) return false
+        val character = token.toChar()
+        when {
+            character == ':' && !qualified && length > 0 -> {
+                qualified = true
+                length = 0
+                matched = true
+            }
+            character.isLetterOrDigit() || character in ".-_" -> {
+                matched = matched && length < dash.length && dash[length].equals(character, ignoreCase = true)
+                length = (length + 1).coerceAtMost(dash.length + 1)
+            }
+            else -> return matched && length == dash.length && (character.isWhitespace() || character in ">/")
+        }
+    }
+}
+
+private fun BufferedReader.skipDoctype() {
     var quote: Char? = null
     var subset = 0
-    var offset = start
-    while (offset < length) {
-        val token = this[offset]
-        if (quote == null && startsWith("<!--", offset)) {
-            val end = indexOf("-->", offset + 4)
-            if (end < 0) return length
-            offset = end + 3
-            continue
-        }
+    while (true) {
+        val next = read()
+        if (next < 0) return
+        val token = next.toChar()
         when {
             quote != null -> if (token == quote) quote = null
+            token == '<' && consume("!--") -> skipThrough("-->")
             token == '\'' || token == '"' -> quote = token
             token == '[' -> subset++
             token == ']' -> subset--
-            token == '>' && subset == 0 -> return offset + 1
+            token == '>' && subset == 0 -> return
         }
-        offset++
     }
-    return length
+}
+
+private fun BufferedReader.consume(token: String, ignoreCase: Boolean = false): Boolean {
+    mark(token.length)
+    for (expected in token) {
+        val next = read()
+        if (next < 0 || !expected.equals(next.toChar(), ignoreCase)) {
+            reset()
+            return false
+        }
+    }
+    return true
+}
+
+private fun BufferedReader.skipThrough(token: String) {
+    val suffix = token.substring(1)
+    while (true) {
+        val next = read()
+        if (next < 0 || next == token[0].code && consume(suffix)) return
+    }
+}
+
+private fun BufferedReader.skipWhitespace() {
+    while (true) {
+        mark(1)
+        val next = read()
+        if (next < 0 || !next.toChar().isWhitespace()) {
+            reset()
+            return
+        }
+    }
 }

@@ -117,8 +117,13 @@ object B36MediaFixture {
                 check(metadata.getString("licence_hint") == licence)
                 val uri = Uri.parse(metadata.getString("saved"))
                 saved = uri
-                activity.contentResolver.query(uri, arrayOf(MediaStore.Downloads.IS_PENDING), null, null, null)?.use {
-                    it.moveToFirst() && it.getInt(0) == 0
+                val columns = arrayOf(MediaStore.Downloads.IS_PENDING, MediaStore.Downloads.MIME_TYPE, MediaStore.Downloads.DISPLAY_NAME)
+                activity.contentResolver.query(uri, columns, null, null, null)?.use {
+                    if (!it.moveToFirst() || it.getInt(0) != 0) false
+                    else {
+                        check(it.getString(1) == "video/mp4" && it.getString(2).endsWith(".mp4"))
+                        true
+                    }
                 } == true
             }
             val payload = checkNotNull(activity.contentResolver.openInputStream(checkNotNull(saved))).use { it.readBytes() }

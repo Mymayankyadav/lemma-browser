@@ -9,23 +9,25 @@ import org.json.JSONObject
 import org.lemma.browser.agent.media.verifiedMediaSuffix
 import org.lemma.browser.agent.media.webMediaAddress
 import org.lemma.browser.agent.media.MAX_STAGED_MEDIA_BYTES
-import org.mozilla.geckoview.WebResponse
 import java.io.File
 import java.io.FileInputStream
+import java.io.InputStream
 import java.io.OutputStream
 import java.net.URI
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal class VerifiedMediaDownload(val address: String, val filename: String, val mime: String, val body: InputStream)
+
 internal class MediaDownloadTransfer(
     private val activity: Activity,
     private val disk: Executor,
-    private val title: String,
+    private val details: MediaDownloadDetails,
     private val siteOffered: Boolean,
     private val current: () -> Boolean,
     private val permittedDestination: (URI) -> Boolean,
     private val send: (JSONObject) -> Unit,
-    private val complete: (WebResponse?) -> Unit,
+    private val complete: (VerifiedMediaDownload?) -> Unit,
 ) {
     private val settled = AtomicBoolean()
     private val handler = Handler(Looper.getMainLooper())
@@ -113,15 +115,12 @@ internal class MediaDownloadTransfer(
                 val address = checkNotNull(source)
                 check(success && file != null && file.length() == bytes)
                 val extension = checkNotNull(verifiedMediaSuffix(file, address, mime, siteOffered))
-                val filename = safeMediaLabel(title).replace(Regex("[^A-Za-z0-9 ._-]"), "_")
+                val filename = safeMediaLabel(details.title).replace(Regex("[^A-Za-z0-9 ._-]"), "_")
                     .trim('.', ' ').take(60).ifBlank { "media" }
                 val input = object : FileInputStream(file) {
                     override fun close() { try { super.close() } finally { file.delete() } }
                 }
-                WebResponse.Builder(address.toASCIIString()).statusCode(200).header("Content-Type", mime)
-                    .header("Content-Length", bytes.toString())
-                    .header("Content-Disposition", "attachment; filename=\"$filename.$extension\"")
-                    .body(input).build()
+                VerifiedMediaDownload(address.toASCIIString(), "$filename.$extension", mediaDownloadMime(extension, details.video), input)
             }.getOrNull()
             if (response == null) file?.delete()
             activity.runOnUiThread { complete(response) }

@@ -12,14 +12,12 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.AtomicFile
-import android.webkit.URLUtil
 import android.widget.Toast
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.features.BrowserDownloads
 import org.lemma.browser.shell.features.BrowserSystemActivity
 import org.lemma.browser.shell.features.OwnerInteraction
 import org.lemma.browser.shell.features.safeFileName
-import org.mozilla.geckoview.WebResponse
 import java.io.File
 import java.io.InputStream
 import java.util.concurrent.Executor
@@ -30,16 +28,15 @@ internal class MediaOwnerDownloads(
     private val disk: Executor,
     canPresent: () -> Boolean,
 ) {
-    private val owner = OwnerInteraction(secureDialogs = false, canPresent)
+    private val owner = OwnerInteraction(secureDialogs = false, canPresent = canPresent)
 
-    fun offer(response: WebResponse, details: MediaDownloadDetails, authorized: () -> Boolean) {
-        val input = response.body ?: return
+    fun offer(download: VerifiedMediaDownload, details: MediaDownloadDetails, authorized: () -> Boolean) {
+        val input = download.body
         if (!authorized()) {
             BrowserDownloads.discard(input)
             return
         }
-        val type = response.headers["Content-Type"]?.substringBefore(';')?.trim().orEmpty()
-        val name = safeFileName(URLUtil.guessFileName(response.uri, response.headers["Content-Disposition"], type))
+        val name = safeFileName(download.filename)
         val request = owner.begin { BrowserDownloads.discard(input) } ?: return
         val description = listOfNotNull(activity.getString(R.string.browser_download_description, name),
             details.title, details.pageOrigin, details.licence).joinToString("\n")
@@ -50,7 +47,7 @@ internal class MediaOwnerDownloads(
                 val permissions = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) arrayOf(WRITE_EXTERNAL_STORAGE)
                     else emptyArray()
                 BrowserSystemActivity.permit(activity, permissions) { allowed ->
-                    if (allowed && authorized()) request.finish { publish(response.uri, input, name, type, details) }
+                    if (allowed && authorized()) request.finish { publish(download.address, input, name, download.mime, details) }
                     else request.cancel()
                 }
             }.create())
