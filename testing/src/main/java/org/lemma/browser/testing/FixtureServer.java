@@ -111,7 +111,7 @@ public final class FixtureServer {
                 case "/b3-probe-regressions.html" -> send(exchange, HTML, probeRegressions);
                 case "/b7-opener.html", "/b7-sign-in.html", "/b7-tools.html" ->
                     send(exchange, HTML, readFixture(path));
-                case "/b9-files.html", "/b9-date.html", "/b9-color.html", "/b9-permissions.html",
+                case "/b34-companion.html", "/b9-files.html", "/b9-date.html", "/b9-color.html", "/b9-permissions.html",
                     "/b9-media.html", "/b9-links.html", "/b10-login.html" -> send(exchange, HTML, readFixture(path));
                 case "/b9/tone.wav" -> send(exchange, "audio/wav", tone());
                 case "/b9/download" -> {

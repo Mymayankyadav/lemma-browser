@@ -1,0 +1,63 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <item name="companion_action" type="id" />
+    <item name="companion_entry" type="id" />
+    <item name="companion_panel" type="id" />
+    <item name="companion_compose" type="id" />
+    <item name="companion_send" type="id" />
+    <item name="companion_state" type="id" />
+    <item name="companion_status" type="id" />
+    <string name="companion_ask">Ask</string>
+    <string name="companion_ask_hint">Ask about this page…</string>
+    <string name="companion_handoff">Claude · not attached · Hand-off</string>
+    <string name="companion_listening">Claude · listening · %1$d min</string>
+    <plurals name="companion_lapsed">
+        <item quantity="one">Claude stopped listening %1$d min ago. In Claude, say keep watching.</item>
+        <item quantity="other">Claude stopped listening %1$d min ago. In Claude, say keep watching.</item>
+    </plurals>
+    <string name="companion_lapsed_now">Claude stopped listening just now. In Claude, say keep watching.</string>
+    <string name="companion_keep">Keep Claude here</string>
+    <string name="companion_attach_code">In Claude, say “Watch my Lemma browser” and enter %1$s.</string>
+    <string name="companion_stop">Stop</string>
+    <string name="companion_more">More Companion options</string>
+    <string name="companion_topic">New topic</string>
+    <string name="companion_hide">Hide Companion</string>
+    <string name="companion_resize">Resize Companion</string>
+    <string name="companion_never">Ask is off on this site</string>
+    <string name="companion_unavailable">This page is unavailable to Ask.</string>
+    <string name="companion_send">Send</string>
+    <string name="companion_send_claude">Send to Claude</string>
+    <string name="companion_sending">Sending…</string>
+    <string name="companion_send_failed">Could not send your question.</string>
+    <string name="companion_needs_chat">Install Claude or set your chat in Settings › Browser › AI in the browser.</string>
+    <string name="companion_reopen_chat">Open chat app</string>
+    <string name="companion_prompt">Answer my Lemma browser question: %1$s</string>
+    <string name="companion_attachment">Add context</string>
+    <string name="companion_remove">Remove %1$s</string>
+    <string name="companion_selection">Selection</string>
+    <string name="companion_cut">Selection · cut to 8,000 characters</string>
+    <string name="companion_element">Element</string>
+    <string name="companion_image">Image</string>
+    <string name="companion_video">Video moment</string>
+    <string name="companion_area">Area</string>
+    <string name="companion_page">Whole page</string>
+    <string name="companion_file">File or photo</string>
+    <string name="companion_photo">Photo</string>
+    <string name="companion_pdf">PDF</string>
+    <string name="companion_tab">Another tab</string>
+    <string name="companion_visible">Visible text</string>
+    <string name="companion_pick_failed">Could not prepare this attachment.</string>
+    <string name="companion_no_selection">Select text on the page to share it.</string>
+    <string name="companion_limits">You can share up to 12 attachments. Photos and PDFs can be up to 10 MB.</string>
+    <string name="companion_show">Show on page</string>
+    <string name="companion_reference">[%1$d] %2$s</string>
+    <string name="companion_reference_missing">This reference is unavailable on the current page.</string>
+    <string name="companion_card">Make a card</string>
+    <string name="companion_notes">Save to notes</string>
+    <string name="companion_pin_failed">Could not update the pin.</string>
+    <string name="companion_explain">Explain this.</string>
+    <string name="companion_define">Define this.</string>
+    <string name="companion_draw_hint">Draw over the area to share</string>
+    <string name="companion_pick_element">Select an element on the page</string>
+    <string name="companion_picking">Preparing context…</string>
+</resources>

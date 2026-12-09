@@ -19,36 +19,50 @@ internal class AskControls(
         activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address)).addCategory(Intent.CATEGORY_BROWSABLE))
     },
 ) {
-    private var question: String? = null
+    private var input: AddressBarInput.Ask? = null
     private var attached = false
 
     private val send = Button(activity).apply {
         id = R.id.ask_attached
         setText(R.string.ask_attached_chat)
         isAllCaps = false
-        setOnClickListener { question?.let(sendToChat) }
+        setOnClickListener { input?.question?.let(sendToChat) }
     }
 
-    val actions = LinearLayout(activity).apply {
+    private val companion: Button = Button(activity).apply {
+        setText(R.string.companion_ask)
+        isAllCaps = false
+        setOnClickListener {
+            @Suppress("UNCHECKED_CAST")
+            val open = actions.getTag(R.id.companion_entry) as? (String) -> Unit
+            input?.question?.let { open?.invoke(it.drop(4).trim()) }
+        }
+    }
+
+    val actions: LinearLayout = LinearLayout(activity).apply {
         id = R.id.ask_actions
         visibility = View.GONE
         addButton(R.string.ask_claude, R.id.ask_claude, AskProvider.CLAUDE)
         addButton(R.string.ask_chatgpt, R.id.ask_chatgpt, AskProvider.CHATGPT)
         addView(send, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        addView(companion, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
     }
 
     fun update(input: AddressBarInput) {
-        question = (input as? AddressBarInput.Ask)?.question
-        actions.visibility = if (question == null) View.GONE else View.VISIBLE
+        this.input = input as? AddressBarInput.Ask
+        val explicit = this.input?.companion == true
+        actions.visibility = if (this.input == null || explicit && actions.getTag(R.id.companion_entry) == null) View.GONE else View.VISIBLE
         for (index in 0 until actions.childCount) {
             val item = actions.getChildAt(index)
-            item.visibility = if ((item === send) == attached) View.VISIBLE else View.GONE
+            item.visibility = if (if (explicit) item === companion else item !== companion && (item === send) == attached) {
+                View.VISIBLE
+            } else View.GONE
         }
     }
 
     fun setAttached(available: Boolean) {
         attached = available
-        update(question?.let { AddressBarInput.Ask(it) } ?: AddressBarInput.Empty)
+        update(input ?: AddressBarInput.Empty)
     }
 
     fun hide() = update(AddressBarInput.Empty)
@@ -63,7 +77,7 @@ internal class AskControls(
     }
 
     private fun launch(provider: AskProvider) {
-        val text = question ?: return
+        val text = input?.takeUnless(AddressBarInput.Ask::companion)?.question ?: return
         try {
             openDraft(provider.draft(text))
             draftOpened(text)

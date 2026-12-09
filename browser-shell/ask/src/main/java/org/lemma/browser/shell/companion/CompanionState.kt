@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.companion
+
+import org.lemma.browser.rules.Origin
+import java.net.URI
+import java.time.Instant
+import java.util.Locale
+import java.util.UUID
+
+const val COMPANION_MAX_ATTACHMENTS = 12
+internal const val SELECTION_LIMIT = 8_000
+internal const val QUESTION_LIMIT = 2_000
+internal const val MAX_FILE_BYTES = 10 * 1024 * 1024
+
+/** Defaults from Settings › Browser › AI in the browser. */
+enum class CompanionDefault { NOTHING, SELECTION, VISIBLE_TEXT, PAGE_MAP }
+
+enum class CompanionChip {
+    SELECTION, ELEMENT, IMAGE, VIDEO_MOMENT, AREA, WHOLE_PAGE, FILE, ANOTHER_TAB, VISIBLE_TEXT,
+}
+
+internal fun defaultChip(setting: CompanionDefault, hasSelection: Boolean) = when (setting) {
+    CompanionDefault.NOTHING -> null
+    CompanionDefault.SELECTION -> CompanionChip.SELECTION.takeIf { hasSelection }
+    CompanionDefault.VISIBLE_TEXT -> CompanionChip.VISIBLE_TEXT
+    CompanionDefault.PAGE_MAP -> CompanionChip.WHOLE_PAGE
+}
+
+internal fun String.limitCharacters(limit: Int): String =
+    if (codePointCount(0, length) > limit) substring(0, offsetByCodePoints(0, limit)) else this
+
+internal data class SelectionText(val text: String, val cut: Boolean)
+
+internal fun selectionText(text: String): SelectionText =
+    SelectionText(text.limitCharacters(SELECTION_LIMIT), text.codePointCount(0, text.length) > SELECTION_LIMIT)
+
+internal fun validQuestion(value: String): Boolean =
+    value.isNotBlank() && value.codePointCount(0, value.length) <= QUESTION_LIMIT &&
+        value.none { it.isISOControl() && it !in "\t\r\n" }
+
+data class CompanionTab(val id: String, val group: String, val address: String, val title: String = "")
+
+internal fun webUri(address: String): URI? {
+    val uri = runCatching { URI(address) }.getOrNull() ?: return null
+    return uri.takeIf {
+        it.scheme?.lowercase(Locale.ROOT) in setOf("http", "https") &&
+            it.host != null && it.rawUserInfo == null && it.port in -1..65535
+    }
+}
+
+/** Use the B11 canonical origin for both HTTP and HTTPS representations of a host. */
+internal fun policyOrigin(uri: URI): Origin? {
+    val host = uri.host.lowercase(Locale.ROOT).trimEnd('.')
+    val port = uri.port.takeIf { it > 0 && it != 443 && !(it == 80 && uri.scheme.equals("http", true)) }
+    return Origin.parse("https://$host" + (port?.let { ":$it" } ?: ""))
+}
+
+internal enum class CaptureRefusal(val wire: String) {
+    NEVER_ASK("refused:never_ask"), PRIVATE("refused:private"), UNAVAILABLE("refused:unavailable"),
+    LIMIT("refused:limit"),
+}
+
+internal class CaptureRefused(val refusal: CaptureRefusal) : IllegalStateException(refusal.wire)
+
+internal class CompanionAccess(
+    private val requestable: (Origin) -> Boolean,
+    private val additionallyOff: (String) -> Boolean = { false },
+) {
+    fun refusal(tab: CompanionTab?, private: Boolean = false): CaptureRefusal? {
+        if (private) return CaptureRefusal.PRIVATE
+        val address = tab?.address ?: return CaptureRefusal.UNAVAILABLE
+        val uri = webUri(address) ?: return CaptureRefusal.UNAVAILABLE
+        if (additionallyOff(address) || policyOrigin(uri)?.let { !requestable(it) } == true) {
+            return CaptureRefusal.NEVER_ASK
+        }
+        return null
+    }
+
+    fun requireAllowed(tab: CompanionTab?) {
+        refusal(tab)?.let { throw CaptureRefused(it) }
+    }
+}
+
+/** Only an attachment update confirmed by the host can enter Listening. */
+data class CompanionAttachment(
+    val sessionId: UUID,
+    val version: Long,
+    val expiresAt: Instant,
+)
+
+sealed interface CompanionPresence {
+    data object HandOff : CompanionPresence
+    data class Listening(val attachment: CompanionAttachment) : CompanionPresence
+    data class Lapsed(val at: Instant) : CompanionPresence
+}
+
+internal class CompanionPresenceState {
+    private var attachment: CompanionAttachment? = null
+    private var blocked: Pair<UUID, Long>? = null
+    private var stoppedAt: Instant? = null
+
+    fun confirmed(value: CompanionAttachment?, now: Instant) {
+        if (value != null && blocked?.let { (session, version) ->
+                session == value.sessionId && value.version <= version
+            } == true
+        ) return
+        val previous = attachment
+        if (value != null && previous?.sessionId == value.sessionId && value.version < previous.version) return
+        attachment = value
+        if (value != null) stoppedAt = null
+        else if (previous != null) stoppedAt = minOf(now, previous.expiresAt)
+    }
+
+    fun deactivate(now: Instant): CompanionAttachment? {
+        val stopped = attachment ?: return null
+        blocked = stopped.sessionId to stopped.version
+        stoppedAt = minOf(now, stopped.expiresAt)
+        attachment = null
+        return stopped
+    }
+
+    fun current(now: Instant): CompanionPresence {
+        val active = attachment
+        if (active != null && now < active.expiresAt) return CompanionPresence.Listening(active)
+        val lapse = active?.expiresAt ?: stoppedAt
+        return lapse?.let(CompanionPresence::Lapsed) ?: CompanionPresence.HandOff
+    }
+}
+
+data class CompanionReference(val number: Int, val elementId: String, val quote: String)
+data class CompanionSay(val text: String, val references: List<CompanionReference>)
+
+internal data class CompanionMessage(
+    val question: String? = null,
+    val answer: CompanionSay? = null,
+    val page: CompanionTab? = null,
+    val chips: List<CompanionChip> = emptyList(),
+)
+
+internal class CompanionThread {
+    val messages = mutableListOf<CompanionMessage>()
+    val presence = CompanionPresenceState()
+    var topic = 0L
+        private set
+    var draft: String = ""
+    var liveTopic: Long? = null
+    val turns = mutableMapOf<String, Pair<Long, CompanionTab>>()
+    var lastLivePage: CompanionTab? = null
+    var attachOffer: CompanionAttachOffer? = null
+
+    fun newTopic() {
+        messages.clear()
+        turns.clear()
+        lastLivePage = null
+        draft = ""
+        topic++
+    }
+
+    fun receive(answer: CompanionSay, page: CompanionTab) {
+        messages.add(CompanionMessage(answer = answer, page = page))
+    }
+}

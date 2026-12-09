@@ -245,6 +245,20 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         }
     }
 
+    public void testB34OsL46Contracts() throws Exception {
+        B34ContractFixture.run(getInstrumentation());
+    }
+
+    public void testB34GeckoJpegRedaction() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseRedaction(activity, getInstrumentation()));
+    }
+
+    public void testB34CompanionModes() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseModes(activity, getInstrumentation()));
+    }
+
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
         URL ready = new URL("http://127.0.0.1:8765/ready");
         HttpURLConnection connection = (HttpURLConnection) ready.openConnection();

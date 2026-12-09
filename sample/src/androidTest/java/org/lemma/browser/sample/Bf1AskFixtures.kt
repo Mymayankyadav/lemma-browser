@@ -49,8 +49,7 @@ object Bf1AskFixtures {
     }
 
     @JvmStatic fun attach(activity: Activity, chat: FakeChat?) {
-        val parent = activity.findViewById<ViewGroup>(android.R.id.content)
-        (parent.getChildAt(0) as ManualTabView).setAttachedAskChat(chat)
+        (activity as MainActivity).tray.setAttachedAskChat(chat)
     }
 
     @JvmStatic fun edit(activity: Activity, text: String) {

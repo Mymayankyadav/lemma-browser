@@ -1,0 +1,892 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.companion
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.KeyguardManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.res.Configuration
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.accessibility.AccessibilityManager
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.TextView
+import org.json.JSONObject
+import org.lemma.browser.rules.RuleDefaults
+import org.lemma.browser.rules.RuleEngine
+import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.MenuAskIntent
+import org.lemma.browser.shell.MenuAskRequest
+import org.lemma.browser.shell.MenuContext
+import org.lemma.browser.shell.MenuIds
+import org.lemma.browser.shell.MenuQuote
+import org.lemma.browser.shell.MenuTarget
+import org.lemma.browser.shell.R
+import org.lemma.browser.shell.ask.AskSayAnswer
+import org.lemma.browser.shell.ask.AskSource
+import org.lemma.browser.shell.ask.PinnedAnswers
+import org.lemma.browser.agent.CompanionRect
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
+import java.time.Duration
+import java.time.Instant
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+
+/**
+ * The owner-facing B34 surface. The existing tab view still owns navigation and B30 menus.
+ * Only the personal browser factory can install Companion controls.
+ */
+class CompanionBrowser private constructor(
+    private val activity: Activity,
+    val browser: ManualTabView,
+    private val host: CompanionHost,
+) : FrameLayout(activity), AutoCloseable {
+    private data class Session(val bridge: CompanionGecko, var tab: CompanionTab? = null)
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val main = Executor { handler.post(it) }
+    private val io = Executors.newSingleThreadExecutor()
+    private val ruleEngine = RuleEngine(RuleDefaults.bundled())
+    private val access = CompanionAccess(ruleEngine::requestable, host.askOffForSite)
+    private val pins = PinnedAnswers(activity.applicationContext)
+    private val sender = host.transport?.let { CompanionSender(it, main, Instant::now) }
+    private val sessions = mutableMapOf<GeckoSession, Session>()
+    private val threads = mutableMapOf<String, CompanionThread>()
+    private val chips = linkedMapOf<CompanionChip, List<CaptureDraft>>()
+    private var tab: CompanionTab? = null
+    private var gecko: GeckoView? = null
+    private var selection: Pair<CompanionTab, CaptureDraft>? = null
+    private var overlay: View? = null
+    private var chooser: AlertDialog? = null
+    private var picking = false
+    private var expanded = false
+    private var ownerVisible = true
+    private var bubble = false
+    private var closed = false
+    private var generation = 0L
+    private var sending = false
+    private var preparing = false
+    private var hasStatus = false
+    private var insetTop = 0
+    private var insetBottom = 0
+    private var insetEnd = 0
+    private var turnToOpen: Pair<CompanionTab, CompanionWire.Turn>? = null
+    private var sheetHeight = SheetHeight.HALF
+    private var sideWidth = 360
+    private var side = false
+    private val subscription: AutoCloseable?
+    private val address = browser.findViewById<View>(R.id.browser_address)
+    private val entry = Button(activity, null, android.R.attr.borderlessButtonStyle).apply {
+        id = R.id.companion_action
+        setText(R.string.companion_ask)
+        isAllCaps = false
+        minWidth = activity.dp(48)
+        setOnClickListener { open() }
+    }
+    private val panel: CompanionPanel = CompanionPanel(activity, object : CompanionPanel.Actions {
+        override fun resize(distance: Float) = drag(distance)
+        override fun menu(anchor: View) = menuFor(anchor)
+        override fun stop() { tab?.group?.let(::stopGroup); refreshHeader() }
+        override fun keep() = keepHere()
+        override fun addContext() = chooseChip()
+        override fun dismissChip(chip: CompanionChip) {
+            chips.remove(chip)
+            sender?.forget()
+            panelChips()
+        }
+        override fun draft(text: String) {
+            tab?.let { thread(it).draft = text }
+            panelDraft()
+        }
+        override fun send() = sendQuestion()
+        override fun expand() { if (sheetHeight == SheetHeight.PEEK) changeHeight(SheetHeight.HALF) }
+        override fun reveal(page: CompanionTab, reference: CompanionReference) = showReference(page, reference)
+        override fun copy(answer: CompanionSay) {
+            activity.getSystemService(ClipboardManager::class.java)
+                ?.setPrimaryClip(ClipData.newPlainText(activity.getString(R.string.ask_answer_title), answer.text))
+        }
+        override fun pin(page: CompanionTab, answer: CompanionSay, auto: Boolean, button: Button?) =
+            this@CompanionBrowser.pinAnswer(page, answer, auto, button)
+        override fun card(page: CompanionTab, answer: CompanionSay) {
+            host.makeCard?.invoke(page, answer.text)
+                ?: browser.menuHost.makeCard?.invoke(MenuQuote(answer.text, page.address, page.title))
+        }
+        override fun notes(page: CompanionTab, answer: CompanionSay) { host.saveToNotes?.invoke(page, answer.text) }
+        override fun reopenChat() { reopenTurn() }
+    }).apply { visibility = GONE }
+    private val poll = object : Runnable {
+        override fun run() {
+            if (closed || !isAttachedToWindow) return
+            syncPage()
+            enforceVisibility()
+            refreshHeader()
+            postDelayed(this, 250)
+        }
+    }
+    private val menuHandler: (MenuAskRequest) -> Unit = ::askFromMenu
+
+    init {
+        isSaveFromParentEnabled = false
+        addView(browser, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            setOnApplyWindowInsetsListener { _, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+                insetTop = bars.top
+                insetBottom = bars.bottom
+                insetEnd = if (layoutDirection == LAYOUT_DIRECTION_RTL) bars.left else bars.right
+                layoutPanel()
+                insets
+            }
+        }
+        val toolbar = address.parent as LinearLayout
+        toolbar.addView(entry, toolbar.indexOfChild(address) + 1)
+        browser.findViewById<View>(R.id.ask_actions).setTag(R.id.companion_entry, { question: String -> open(question) })
+        browser.menuHost.askAbout = menuHandler
+        browser.menuRegistry.register(MenuIds.DrawToAsk, visible = { !it.isPrivate }) { context ->
+            if (openFrom(context, defaultContext = false)) chooseArea()
+        }
+        subscription = runCatching { host.transport?.observe { event -> handler.post { onEvent(event) } } }.getOrNull()
+        syncPage()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        handler.post(poll)
+    }
+
+    override fun onDetachedFromWindow() {
+        handler.removeCallbacks(poll)
+        deactivateAll()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE && isAttachedToWindow) deactivateAll()
+    }
+
+    override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
+        super.onSizeChanged(width, height, oldWidth, oldHeight)
+        post { layoutPanel() }
+    }
+
+    /** The foreground activity calls this from onResume and onPause. */
+    fun setOwnerVisible(visible: Boolean) {
+        ownerVisible = visible
+        enforceVisibility()
+        refreshHeader()
+    }
+
+    /** The mini-browser host calls this as it moves into or out of its bubble. */
+    fun setBubble(collapsed: Boolean) {
+        bubble = collapsed
+        enforceVisibility()
+        refreshHeader()
+    }
+
+    fun open(question: String = "") = openWith(question, defaultContext = true)
+
+    private fun openWith(question: String, defaultContext: Boolean) {
+        if (closed) return
+        syncPage()
+        val current = tab
+        val newlyOpened = !expanded
+        if (current != null && question.isNotBlank() && access.refusal(current) == null) {
+            thread(current).draft = question.trim().limitCharacters(QUESTION_LIMIT)
+        }
+        expanded = true
+        if (newlyOpened) {
+            sheetHeight = SheetHeight.HALF
+            dismissKeyboard()
+            requestFocus()
+        }
+        layoutPanel()
+        refreshContent()
+        if (defaultContext && newlyOpened && current != null && access.refusal(current) == null) defaults(current)
+    }
+
+    fun hide(): Boolean {
+        if (!expanded) return false
+        expanded = false
+        generation++
+        sending = false
+        preparing = false
+        chips.clear()
+        sender?.forget()
+        hasStatus = false
+        panel.status(null)
+        removeOverlay()
+        chooser?.dismiss()
+        dismissKeyboard()
+        layoutPanel()
+        return true
+    }
+
+    /** Handles Back before the browser host closes, including the native picker. */
+    fun back(): Boolean {
+        if (picking) {
+            finishPicking()
+            return true
+        }
+        return hide()
+    }
+
+    private fun syncPage() {
+        if (closed) return
+        val currentView = childGecko(browser)
+        val selected = browser.selectedPersonalTab()
+        val currentSession = currentView?.session
+        val next = if (selected != null && currentSession != null && !currentSession.settings.usePrivateMode) {
+            CompanionTab(selected.id, host.groupForTab(selected.id), selected.address)
+        } else null
+        gecko = currentView
+        if (currentSession != null && !currentSession.settings.usePrivateMode) {
+            sessions.getOrPut(currentSession) { Session(CompanionGecko(currentSession, handler, access, io)) }.tab = next
+        }
+        sessions.keys.filter { !it.isOpen }.forEach { sessions.remove(it)?.bridge?.close() }
+        val previous = tab
+        if (next == previous) return
+        tab = next
+        if (previous != null && (previous.group != next?.group || access.refusal(next) != null)) stopGroup(previous.group)
+        generation++
+        sending = false
+        preparing = false
+        selection = null
+        chips.clear()
+        sender?.forget()
+        finishPicking()
+        removeOverlay()
+        status(null)
+        if (expanded) {
+            refreshContent()
+            if (next != null && access.refusal(next) == null) defaults(next)
+        }
+    }
+
+    private fun childGecko(root: View): GeckoView? {
+        if (root is GeckoView) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) childGecko(root.getChildAt(index))?.let { return it }
+        }
+        return null
+    }
+
+    private fun bridge(page: CompanionTab): CompanionGecko? =
+        sessions.values.firstOrNull { it.tab == page && it.bridge.session.isOpen }?.bridge
+
+    private fun thread(page: CompanionTab): CompanionThread = threads.getOrPut(page.group, ::CompanionThread)
+
+    private fun defaults(page: CompanionTab) {
+        when (defaultChip(host.contextDefault(), selection?.first == page)) {
+            CompanionChip.SELECTION -> selection?.second?.let { putChip(CompanionChip.SELECTION, listOf(it)) }
+            CompanionChip.VISIBLE_TEXT -> prepare(page, CompanionChip.VISIBLE_TEXT, CaptureRequest.Page(visibleOnly = true))
+            CompanionChip.WHOLE_PAGE -> prepare(page, CompanionChip.WHOLE_PAGE, CaptureRequest.Page())
+            else -> Unit
+        }
+    }
+
+    private fun askFromMenu(request: MenuAskRequest) {
+        val context = request.context
+        if (!openFrom(context, when (request.intent) {
+                MenuAskIntent.ASK -> ""
+                MenuAskIntent.EXPLAIN -> activity.getString(R.string.companion_explain)
+                MenuAskIntent.DEFINE -> activity.getString(R.string.companion_define)
+            }, defaultContext = context.target == MenuTarget.PAGE)
+        ) return
+        val page = tab ?: return
+        when (context.target) {
+            MenuTarget.SELECTION -> context.quote?.let { prepare(page, CompanionChip.SELECTION, CaptureRequest.Selection(it)) }
+            MenuTarget.IMAGE -> chooseElement(CompanionChip.IMAGE, context.imageUrl)
+            MenuTarget.MEDIA -> chooseElement(CompanionChip.VIDEO_MOMENT, context.mediaUrl)
+            MenuTarget.LINK -> chooseElement(CompanionChip.ELEMENT, context.linkUrl, link = true)
+            MenuTarget.PAGE -> Unit
+        }
+    }
+
+    private fun openFrom(context: MenuContext, question: String = "", defaultContext: Boolean = true): Boolean {
+        if (closed || context.isPrivate) return false
+        syncPage()
+        val page = tab ?: return false
+        if (context.url != null && webUri(context.url) != webUri(page.address)) return false
+        openWith(question, defaultContext)
+        return access.refusal(page) == null
+    }
+
+    private fun chooseChip() {
+        if (!canCompose() || preparing) return
+        val page = tab ?: return
+        if (sheetHeight == SheetHeight.PEEK) changeHeight(SheetHeight.HALF)
+        val choices = CompanionChip.entries.filter { it != CompanionChip.VISIBLE_TEXT }
+        choose(activity.getString(R.string.companion_attachment), choices.map { activity.getString(it.label()) }) { index ->
+            when (choices[index]) {
+                CompanionChip.SELECTION -> {
+                    // A toolbar selection is held only as a sanitized local draft.
+                    selection?.takeIf { it.first == page }?.second?.let { putChip(CompanionChip.SELECTION, listOf(it)) }
+                        ?: status(R.string.companion_no_selection)
+                }
+                CompanionChip.ELEMENT, CompanionChip.IMAGE, CompanionChip.VIDEO_MOMENT -> chooseElement(choices[index])
+                CompanionChip.AREA -> chooseArea()
+                CompanionChip.WHOLE_PAGE -> prepare(page, CompanionChip.WHOLE_PAGE, CaptureRequest.Page())
+                CompanionChip.FILE -> chooseFile(page)
+                CompanionChip.ANOTHER_TAB -> chooseOtherTab(page)
+                CompanionChip.VISIBLE_TEXT -> Unit
+            }
+        }
+    }
+
+    private fun chooseOtherTab(current: CompanionTab) {
+        val candidates = sessions.values.mapNotNull(Session::tab).distinctBy(CompanionTab::id)
+            .filter { it.id != current.id && access.refusal(it) == null }
+        if (candidates.isEmpty()) return status(R.string.companion_pick_failed)
+        choose(activity.getString(R.string.companion_tab), candidates.map(CompanionTab::address)) { index ->
+            prepare(candidates[index], CompanionChip.ANOTHER_TAB, CaptureRequest.Page())
+        }
+    }
+
+    private fun chooseFile(page: CompanionTab) {
+        val picker = host.pickFile ?: return status(R.string.companion_pick_failed)
+        choose(activity.getString(R.string.companion_file), listOf(
+            activity.getString(R.string.companion_photo), activity.getString(R.string.companion_pdf),
+        )) { index ->
+            if (!canCompose()) return@choose
+            val which = if (index == 0) CompanionFilePicker.PHOTO else CompanionFilePicker.PDF
+            val request = generation
+            picker(which) { uri ->
+                handler.post {
+                    if (uri != null && request == generation && page == tab && canCompose()) prepareFile(page, uri, request)
+                }
+            }
+        }
+    }
+
+    private fun prepareFile(page: CompanionTab, uri: Uri, request: Long) {
+        access.requireAllowed(page)
+        val slots = COMPANION_MAX_ATTACHMENTS - chips.filterKeys { it != CompanionChip.FILE }.values.sumOf { it.size }
+        preparing = true
+        status(R.string.companion_picking)
+        CompletableFuture.supplyAsync({ CompanionFiles.prepare(activity.applicationContext, page, uri, slots) }, io)
+            .whenCompleteAsync({ drafts, failure ->
+                if (request != generation || closed) return@whenCompleteAsync
+                preparing = false
+                if (failure == null && access.refusal(page) == null) putChip(CompanionChip.FILE, drafts)
+                else status(failure?.cause ?: failure, R.string.companion_pick_failed)
+            }, main)
+    }
+
+    private fun chooseElement(chip: CompanionChip, source: String? = null, link: Boolean = false) {
+        val page = tab ?: return
+        val gecko = gecko ?: return
+        val bridge = bridge(page) ?: return status(R.string.companion_pick_failed)
+        if (!canCompose()) return
+        val kind = when (chip) {
+            CompanionChip.IMAGE -> "image"
+            CompanionChip.VIDEO_MOMENT -> "video"
+            else -> if (link) "link" else "element"
+        }
+        fun pick(entry: PickerEntry) {
+            val request = when (chip) {
+                CompanionChip.IMAGE -> CaptureRequest.Image(entry.id)
+                CompanionChip.VIDEO_MOMENT -> CaptureRequest.Video(entry.id)
+                else -> CaptureRequest.Element(entry.id)
+            }
+            prepare(page, chip, request)
+        }
+        beginPicking()
+        val request = generation
+        bridge.picker(page, kind, source).whenCompleteAsync({ map, failure ->
+            if (request != generation || !picking || closed) return@whenCompleteAsync
+            if (failure != null || map.entries.isEmpty()) {
+                finishPicking()
+                status(failure, R.string.companion_pick_failed)
+            } else if (source != null && map.entries.size == 1) {
+                finishPicking()
+                pick(map.entries.single())
+            } else if (activity.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true) {
+                choose(activity.getString(R.string.companion_pick_element), map.entries.map(PickerEntry::name),
+                    onDismiss = ::finishPicking) { index -> pick(map.entries[index]) }
+            } else {
+                val view = CompanionOverlay(activity, map, pick = { entry ->
+                    finishPicking()
+                    if (entry != null && request == generation) pick(entry)
+                })
+                showOverlay(gecko, view)
+            }
+        }, main)
+    }
+
+    private fun chooseArea() {
+        val page = tab ?: return
+        val view = gecko ?: return
+        if (!canCompose()) return
+        beginPicking()
+        val stamp = generation
+        showOverlay(view, CompanionOverlay(activity, draw = { area: CompanionRect? ->
+            finishPicking()
+            if (area != null && stamp == generation) prepare(page, CompanionChip.AREA, CaptureRequest.Area(area))
+        }))
+    }
+
+    private fun prepare(page: CompanionTab, chip: CompanionChip, request: CaptureRequest) {
+        val current = tab ?: return
+        val refusal = access.refusal(current) ?: access.refusal(page)
+        if (refusal != null) {
+            status(CaptureRefused(refusal), R.string.companion_pick_failed)
+            return
+        }
+        val bridge = bridge(page) ?: return status(R.string.companion_pick_failed)
+        if (!expanded || sending || closed) return
+        preparing = true
+        status(R.string.companion_picking)
+        val stamp = generation
+        val view = gecko?.takeIf { it.session === bridge.session }
+        bridge.prepare(page, request, view).whenCompleteAsync({ draft, failure ->
+            if (stamp != generation || !expanded || closed) return@whenCompleteAsync
+            preparing = false
+            if (failure != null || access.refusal(page) != null) {
+                status(failure, R.string.companion_pick_failed)
+                return@whenCompleteAsync
+            }
+            if (chip == CompanionChip.SELECTION) {
+                selection = page to draft
+            }
+            putChip(chip, listOf(draft))
+        }, main)
+    }
+
+    private fun putChip(chip: CompanionChip, drafts: List<CaptureDraft>) {
+        if (chips.filterKeys { it != chip }.values.sumOf { it.size } + drafts.size > COMPANION_MAX_ATTACHMENTS) {
+            status(R.string.companion_limits)
+        } else {
+            chips[chip] = drafts
+            panelChips()
+            status(null)
+        }
+    }
+
+    private fun canCompose(): Boolean =
+        expanded && !closed && !sending && !preparing && access.refusal(tab) == null
+
+    private fun sendQuestion() {
+        syncPage()
+        val page = tab ?: return
+        if (access.refusal(page) != null) return refreshHeader()
+        if (!canCompose() || !ownerCanListen()) return
+        if (sheetHeight == SheetHeight.PEEK && chips.isNotEmpty()) {
+            changeHeight(SheetHeight.HALF)
+            return
+        }
+        val sender = sender ?: return status(R.string.ask_chat_unavailable)
+        val thread = thread(page)
+        val question = thread.draft.trim()
+        if (!validQuestion(question)) return
+        val drafts = chips.values.flatten()
+        val labels = chips.keys.toList()
+        val attached = (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
+        val stamp = generation
+        val topic = thread.topic
+        fun stillAllowed(): Boolean {
+            syncPage()
+            return !closed && sending && expanded && stamp == generation && topic == thread.topic &&
+                tab == page && ownerCanListen() && access.refusal(page) == null && drafts.all { draft ->
+                    access.refusal(draft.page) == null && bridge(draft.page) != null
+                } && (attached == null ||
+                    (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment == attached)
+        }
+        sending = true
+        if (attached != null) {
+            thread.liveTopic = topic
+            thread.lastLivePage = page
+        }
+        panelDraft()
+        status(R.string.companion_sending)
+        dismissKeyboard()
+        val label = bridge(page)?.label(page)?.exceptionally { PageLabel("", "") }
+            ?: CompletableFuture.completedFuture(PageLabel("", ""))
+        label.thenComposeAsync({ source ->
+            check(stillAllowed())
+            sender.send(page, question, drafts, attached, source, ::stillAllowed)
+        }, main).whenCompleteAsync({ sent, failure ->
+            if (closed || topic != thread.topic) return@whenCompleteAsync
+            if (failure == null) {
+                thread.messages.add(CompanionMessage(question = question, page = page, chips = labels))
+                thread.draft = ""
+                if (sent is SendResult.HandOff) thread.turns[sent.turn.code] = topic to page
+            }
+            if (stamp != generation || tab != page || !expanded) return@whenCompleteAsync
+            sending = false
+            if (failure != null) {
+                status(failure, R.string.companion_send_failed)
+            } else {
+                chips.clear()
+                panelChips()
+                refreshMessages()
+                status(null)
+                if (sent is SendResult.HandOff) {
+                    turnToOpen = page to sent.turn
+                    reopenTurn()
+                }
+            }
+            panelDraft()
+        }, main)
+    }
+
+    private fun reopenTurn() {
+        val (page, turn) = turnToOpen ?: return
+        if (tab != page || access.refusal(page) != null || turn.expiresAt <= Instant.now()) return
+        val prompt = activity.getString(R.string.companion_prompt, turn.code)
+        val opened = runCatching { host.openChat(prompt) }.getOrDefault(false)
+        if (opened) {
+            turnToOpen = null
+            status(null)
+        } else {
+            hasStatus = true
+            panel.status(activity.getString(R.string.companion_needs_chat), reopen = true)
+        }
+    }
+
+    private fun keepHere() {
+        val transport = host.transport ?: return status(R.string.ask_chat_unavailable)
+        val page = tab ?: return
+        if (!canCompose() || !ownerCanListen()) return
+        val stamp = generation
+        val thread = thread(page)
+        val existing = thread.attachOffer?.takeIf { it.expiresAt > Instant.now() }
+        if (existing != null) return attachCode(existing)
+        val request = runCatching { transport.offerAttachCode(page.group) }.getOrElse {
+            status(R.string.ask_chat_unavailable)
+            return
+        }
+        request.whenCompleteAsync({ offer, failure ->
+            if (stamp != generation || !canCompose() || !ownerCanListen()) return@whenCompleteAsync
+            if (failure != null || offer == null || offer.expiresAt <= Instant.now() || !CompanionWire.validCode(offer.code)) {
+                status(R.string.ask_chat_unavailable)
+            } else {
+                thread.attachOffer = offer
+                attachCode(offer)
+            }
+        }, main)
+    }
+
+    private fun attachCode(offer: CompanionAttachOffer) {
+        hasStatus = true
+        panel.status(activity.getString(R.string.companion_attach_code, offer.code))
+    }
+
+    private fun enforceVisibility() {
+        if (!ownerCanListen()) deactivateAll()
+        else if (access.refusal(tab) != null) tab?.group?.let(::stopGroup)
+    }
+
+    private fun ownerCanListen(): Boolean =
+        ownerVisible && !bubble && isShown && !activity.isFinishing &&
+            activity.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != true
+
+    private fun deactivateAll() = threads.keys.toList().forEach(::stopGroup)
+
+    private fun stopGroup(group: String) {
+        val thread = threads[group] ?: return
+        val stopped = thread.presence.deactivate(Instant.now()) ?: return
+        thread.attachOffer = null
+        runCatching { host.transport?.stop(group, stopped) }
+    }
+
+    private fun onEvent(event: CompanionEvent) {
+        if (closed) return
+        val thread = threads.getOrPut(event.group, ::CompanionThread)
+        when (event) {
+            is CompanionEvent.Attachment -> {
+                thread.presence.confirmed(event.state, Instant.now())
+                if (!ownerCanListen() || event.group != tab?.group || access.refusal(tab) != null) stopGroup(event.group)
+                else if (event.state != null && thread.presence.current(Instant.now()) is CompanionPresence.Listening) {
+                    thread.attachOffer = null
+                    status(null)
+                }
+                refreshHeader()
+            }
+            is CompanionEvent.Say -> {
+                val answer = runCatching { CompanionWire.readSay(JSONObject(event.stepJson)) }.getOrNull() ?: return
+                val turn = event.turnCode
+                val page = if (turn != null && event.sessionId == null) {
+                    thread.turns.remove(turn)?.takeIf { it.first == thread.topic }?.second
+                } else {
+                    val active = (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
+                    thread.lastLivePage?.takeIf { turn == null && active != null && active.sessionId == event.sessionId &&
+                        ownerCanListen() && thread.liveTopic == thread.topic }
+                } ?: return
+                if (access.refusal(page) != null) return
+                thread.receive(answer, page)
+                if (turn != null) pinAnswer(page, answer, true, null)
+                if (page.group == tab?.group) refreshMessages()
+            }
+        }
+    }
+
+    private fun pinAnswer(page: CompanionTab, answer: CompanionSay, auto: Boolean, button: Button?) {
+        val sourceUrl = webUri(page.address)?.let { uri ->
+            runCatching { java.net.URI(uri.scheme, null, uri.host, uri.port, uri.path, null, null).toASCIIString() }.getOrNull()
+        }
+        val stored = AskSayAnswer(answer.text, answer.references.take(50).map { AskSource("[${it.number}] ${it.quote}") },
+            page.title.takeIf(String::isNotBlank), sourceUrl)
+        button?.isEnabled = false
+        pins.run({ setPinned(stored, auto || stored !in list()) }) { result ->
+            if (!closed) {
+                button?.isEnabled = true
+                result.onSuccess { pinned -> button?.setText(if (pinned) R.string.ask_unpin else R.string.ask_pin) }
+                    .onFailure { status(R.string.companion_pin_failed) }
+            }
+        }
+    }
+
+    private fun showReference(page: CompanionTab, reference: CompanionReference) {
+        if (closed || page != tab || access.refusal(page) != null) return status(R.string.companion_reference_missing)
+        if (host.showOnPage?.invoke(page, reference) == true) return
+        val view = gecko ?: return status(R.string.companion_reference_missing)
+        val bridge = bridge(page) ?: return status(R.string.companion_reference_missing)
+        if (!side) changeHeight(SheetHeight.PEEK)
+        val stamp = generation
+        bridge.reveal(page, reference.elementId).whenCompleteAsync({ map, failure ->
+            if (closed || tab != page || stamp != generation) return@whenCompleteAsync
+            if (failure != null) status(R.string.companion_reference_missing)
+            else {
+                val outline = CompanionOverlay(activity, map)
+                showOverlay(view, outline)
+                handler.postDelayed({ if (overlay === outline) removeOverlay() }, 3_000)
+            }
+        }, main)
+    }
+
+    private fun choose(title: String, labels: List<String>, onDismiss: () -> Unit = {}, onClick: (Int) -> Unit) {
+        chooser?.dismiss()
+        val dialog = AlertDialog.Builder(activity).setTitle(title).setItems(labels.toTypedArray()) { _, index -> onClick(index) }
+            .setNegativeButton(android.R.string.cancel, null).create()
+        dialog.setOnDismissListener {
+            if (chooser === dialog) chooser = null
+            onDismiss()
+        }
+        chooser = dialog
+        dialog.show()
+    }
+
+    private fun beginPicking() {
+        dismissKeyboard()
+        picking = true
+        layoutPanel()
+    }
+
+    private fun finishPicking() {
+        if (!picking) return
+        picking = false
+        removeOverlay()
+        layoutPanel()
+    }
+
+    private fun showOverlay(gecko: GeckoView, view: CompanionOverlay) {
+        removeOverlay()
+        val rootLocation = IntArray(2).also(::getLocationInWindow)
+        val geckoLocation = IntArray(2).also(gecko::getLocationInWindow)
+        overlay = view
+        addView(view, LayoutParams(gecko.width, gecko.height, Gravity.TOP or Gravity.LEFT).apply {
+            leftMargin = geckoLocation[0] - rootLocation[0]
+            topMargin = geckoLocation[1] - rootLocation[1]
+        })
+    }
+
+    private fun removeOverlay() {
+        overlay?.let(::removeView)
+        overlay = null
+    }
+
+    private fun menuFor(anchor: View) {
+        val menu = PopupMenu(activity, anchor)
+        menu.menu.add(R.string.companion_topic).setOnMenuItemClickListener {
+            tab?.let { page ->
+                if (!sending) {
+                    thread(page).newTopic()
+                    generation++
+                    preparing = false
+                    chips.clear()
+                    turnToOpen = null
+                    sender?.forget()
+                    refreshContent()
+                }
+            }
+            true
+        }
+        if (!side) {
+            for ((label, height) in listOf("Peek" to SheetHeight.PEEK, "Half" to SheetHeight.HALF, "Full" to SheetHeight.FULL)) {
+                menu.menu.add(label).setOnMenuItemClickListener { changeHeight(height); true }
+            }
+        }
+        menu.menu.add(R.string.companion_hide).setOnMenuItemClickListener { hide(); true }
+        menu.show()
+    }
+
+    private fun drag(distance: Float) {
+        val step = activity.dp(20)
+        if (side) {
+            sideWidth = (sideWidth - (distance / resources.displayMetrics.density).toInt()).coerceIn(360, 480)
+            layoutPanel()
+        } else if (distance <= -step) {
+            changeHeight(if (sheetHeight == SheetHeight.PEEK) SheetHeight.HALF else SheetHeight.FULL)
+        } else if (distance >= step) {
+            when (sheetHeight) {
+                SheetHeight.PEEK -> hide()
+                SheetHeight.HALF -> changeHeight(SheetHeight.PEEK)
+                SheetHeight.FULL -> changeHeight(SheetHeight.HALF)
+            }
+        }
+    }
+
+    private fun changeHeight(height: SheetHeight) {
+        sheetHeight = height
+        layoutPanel()
+    }
+
+    private fun layoutPanel() {
+        if (!expanded) {
+            panel.visibility = GONE
+            browser.setEndMargin(0)
+            return
+        }
+        val configuration = resources.configuration
+        side = configuration.smallestScreenWidthDp >= 600 || configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        panel.resize(!side && sheetHeight == SheetHeight.PEEK)
+        val available = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val fullHeight = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val availableHeight = (fullHeight - insetTop - insetBottom).coerceAtLeast(1)
+        val dock = activity.dp(sideWidth).coerceAtMost((available - activity.dp(96)).coerceAtLeast(activity.dp(240)))
+        val params = if (side) LayoutParams(dock, LayoutParams.MATCH_PARENT, Gravity.END) else {
+            val size = when (sheetHeight) {
+                SheetHeight.PEEK -> activity.dp(88)
+                SheetHeight.HALF -> (availableHeight * 0.54f).toInt().coerceAtLeast(activity.dp(180))
+                SheetHeight.FULL -> availableHeight
+            }
+            LayoutParams(LayoutParams.MATCH_PARENT, size.coerceAtMost(availableHeight), Gravity.BOTTOM)
+        }
+        params.topMargin = if (side) insetTop else 0
+        params.bottomMargin = insetBottom
+        params.marginEnd = if (side) insetEnd else 0
+        val previous = panel.layoutParams as LayoutParams
+        if (previous.width != params.width || previous.height != params.height || previous.gravity != params.gravity ||
+            previous.topMargin != params.topMargin || previous.bottomMargin != params.bottomMargin || previous.marginEnd != params.marginEnd
+        ) panel.layoutParams = params
+        browser.setEndMargin(if (side) dock + insetEnd else 0)
+        panel.visibility = if (picking) INVISIBLE else VISIBLE
+    }
+
+    private fun View.setEndMargin(end: Int) {
+        val params = layoutParams as LayoutParams
+        if (params.marginEnd != end) {
+            params.marginEnd = end
+            layoutParams = params
+        }
+    }
+
+    private fun refreshContent() {
+        refreshHeader()
+        refreshMessages()
+        panelChips()
+        panelDraft()
+    }
+
+    private fun refreshMessages() {
+        val messages = tab?.let { thread(it).messages }.orEmpty()
+        panel.messages(messages, host.makeCard != null || browser.menuHost.makeCard != null, host.saveToNotes != null)
+    }
+
+    private fun panelChips() { panel.chips(chips) }
+    private fun panelDraft() { panel.draft(tab?.let { thread(it).draft }.orEmpty(), sending || preparing) }
+
+    private fun refreshHeader() {
+        if (!expanded) return
+        val page = tab
+        val refusal = access.refusal(page)
+        val now = Instant.now()
+        val thread = page?.let(::thread)
+        val presence = thread?.presence?.current(now) ?: CompanionPresence.HandOff
+        if (thread?.attachOffer?.expiresAt?.let { it <= now } == true) {
+            thread.attachOffer = null
+            status(null)
+        }
+        if (turnToOpen?.second?.expiresAt?.let { it <= now } == true) {
+            turnToOpen = null
+            if (hasStatus) status(null)
+        }
+        val label = when (refusal) {
+            CaptureRefusal.NEVER_ASK -> activity.getString(R.string.companion_never)
+            null -> when (presence) {
+                is CompanionPresence.HandOff -> activity.getString(R.string.companion_handoff)
+                is CompanionPresence.Listening -> activity.getString(R.string.companion_listening,
+                    ((Duration.between(now, presence.attachment.expiresAt).seconds + 59) / 60).coerceAtLeast(1))
+                is CompanionPresence.Lapsed -> {
+                    val minutes = Duration.between(presence.at, now).toMinutes().coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+                    if (minutes == 0) activity.getString(R.string.companion_lapsed_now)
+                    else resources.getQuantityString(R.plurals.companion_lapsed, minutes, minutes)
+                }
+            }
+            else -> activity.getString(R.string.companion_unavailable)
+        }
+        panel.state(label, presence is CompanionPresence.Listening, refusal == null, host.transport != null)
+    }
+
+    private fun dismissKeyboard() {
+        val current = activity.currentFocus ?: return
+        activity.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(current.windowToken, 0)
+        if (current === address || current === panel.input()) current.clearFocus()
+    }
+
+    private fun status(label: Int?) {
+        hasStatus = label != null
+        panel.status(label?.let(activity::getString))
+        panelDraft()
+    }
+
+    private fun status(failure: Throwable?, otherwise: Int) {
+        val reason = (failure as? CaptureRefused ?: failure?.cause as? CaptureRefused)?.refusal
+        status(when (reason) {
+            CaptureRefusal.NEVER_ASK -> R.string.companion_never
+            CaptureRefusal.LIMIT -> R.string.companion_limits
+            else -> otherwise
+        })
+    }
+
+    override fun close() {
+        if (closed) return
+        hide()
+        closed = true
+        handler.removeCallbacks(poll)
+        deactivateAll()
+        runCatching { subscription?.close() }
+        if (browser.menuHost.askAbout === menuHandler) browser.menuHost.askAbout = null
+        browser.menuRegistry.unregister(MenuIds.DrawToAsk)
+        for (session in sessions.values) session.bridge.close()
+        sessions.clear()
+        io.shutdown()
+        browser.close()
+    }
+
+    companion object {
+        fun personal(
+            activity: Activity,
+            startPage: String,
+            host: CompanionHost = CompanionHost(),
+            openPrivate: (() -> Unit)? = null,
+            extraControls: List<View> = emptyList(),
+        ): CompanionBrowser = CompanionBrowser(
+            activity, ManualTabView.personal(activity, startPage, openPrivate, extraControls), host,
+        )
+    }
+}
