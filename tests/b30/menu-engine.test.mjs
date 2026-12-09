@@ -4,7 +4,22 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const source = readFileSync(new URL('../../browser-shell/src/main/res/raw/menu_child.mjs', import.meta.url), 'utf8');
+const menuAssets = new URL('../../browser-shell/menu/src/main/assets/lemma-owner-menu/', import.meta.url);
+const source = readFileSync(new URL('menu_child.mjs', menuAssets), 'utf8');
+
+test('the menu and the Personal download observer have separate extension identities and permissions', () => {
+  const menu = JSON.parse(readFileSync(new URL('manifest.json', menuAssets), 'utf8'));
+  const observer = JSON.parse(readFileSync(new URL('../../browser-shell/src/main/res/raw/manifest.json', import.meta.url), 'utf8'));
+  assert.equal(menu.browser_specific_settings.gecko.id, 'owner-menu@lemma.invalid');
+  assert.equal(observer.browser_specific_settings.gecko.id, 'download-requests@lemma.invalid');
+  assert.equal(observer.incognito, 'not_allowed');
+  assert.ok(!menu.permissions.includes('webRequestBlocking'));
+  assert.ok(!observer.permissions.includes('nativeMessagingFromContent'));
+  for (const script of [...menu.background.scripts, ...menu.content_scripts[0].js,
+    menu.experiment_apis.lemmaOwnerMenu.parent.script, menu.experiment_apis.lemmaOwnerMenu.schema]) {
+    assert.ok(readFileSync(new URL(script, menuAssets)).length > 0);
+  }
+});
 
 function engine(type = 'video', fields = {}) {
   const notifications = [];

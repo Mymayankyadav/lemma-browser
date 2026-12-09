@@ -27,6 +27,7 @@ import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.annotation.OptIn
+import androidx.room.Room
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.MenuAskIntent
 import org.lemma.browser.shell.MenuAskRequest
@@ -34,6 +35,8 @@ import org.lemma.browser.shell.MenuMediaSource
 import org.lemma.browser.shell.MenuQuote
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.TabGroupColour
+import org.lemma.browser.shell.history.Bookmark
+import org.lemma.browser.shell.history.HistoryDatabase
 import org.lemma.browser.shell.R as ShellR
 import org.mozilla.geckoview.ExperimentalGeckoViewApi
 import org.mozilla.geckoview.GeckoPreferenceController
@@ -43,6 +46,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.ContentDelegate.ContextElement
 import org.mozilla.geckoview.GeckoView
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -259,6 +263,49 @@ object B30MenuFixture {
         }
 
     @JvmStatic
+    fun bookmarkIdentity(activity: MainActivity, instrumentation: Instrumentation) =
+        Run(activity, instrumentation).use { run ->
+            run.load("link")
+            val url = run.url("link")
+            val moved = "$url&edited=1"
+            val path = File(activity.noBackupFilesDir, "lemma-browsing.db").absolutePath
+            val database = Room.databaseBuilder(activity, HistoryDatabase::class.java, path)
+                .addMigrations(HistoryDatabase.MIGRATION_1_2).build()
+            val dao = database.history()
+            try {
+                // Migrated bookmarks keep the original URL as their ID when the Library edits the address.
+                dao.bookmark(Bookmark(url, "Original", 100L))
+                dao.editBookmark(url, "Moved", moved)
+                run.click("Menu")
+                await("the star for the original address") {
+                    run.expose("Bookmark", ShellR.id.browser_menu_sheet).takeIf {
+                        it.isEnabled && it.stateDescription.toString() == "Not bookmarked"
+                    }
+                }
+                run.click("Bookmark", ShellR.id.browser_menu_sheet)
+                run.node("Saved to Bookmarks")
+                val saved = checkNotNull(dao.bookmarkByAddress(url))
+                check(saved.id != url && dao.bookmarkByAddress(moved)?.id == url)
+                dao.markBookmarkOpened(saved.id, 200L)
+                run.click("Edit")
+                val dialog = await("the bookmark editor") {
+                    instrumentation.onUi { findNativePanel(android.R.id.button1)?.rootView }
+                }
+                instrumentation.onUi {
+                    dialog.descendants().filterIsInstance<EditText>().single().setText("Renamed")
+                    check(dialog.findViewById<View>(android.R.id.button1).performClick())
+                }
+                val renamed = await("the saved bookmark title") { dao.bookmarkByAddress(url)?.takeIf { it.title == "Renamed" } }
+                check(renamed.id == saved.id && renamed.lastOpenedAt == 200L)
+                check(dao.bookmarkByAddress(moved)?.title == "Moved")
+            } finally {
+                dao.removeBookmark(url)
+                dao.removeBookmark(moved)
+                database.close()
+            }
+        }
+
+    @JvmStatic
     fun tabMenuActions(activity: MainActivity, instrumentation: Instrumentation) =
         Run(activity, instrumentation).use { run ->
             val groupName = "B30 fixture study group"
@@ -331,8 +378,8 @@ object B30MenuFixture {
             run.goBackToLink()
             run.checkPendingBookmark()
             run.rowsInOrder("Forward", "Bookmark", "Download page", "Site information", "Reload", "New tab",
-                "Bookmarks", "History", "Find in page", "Desktop site")
-            run.noRows("Last 15 minutes", "Watch with Claude", "Let Claude drive")
+                "Bookmarks", "History", "Downloads", "Reading list", "Find in page", "Desktop site", "Last 15 minutes")
+            run.noRows("Watch with Claude", "Let Claude drive")
             await("the initial bookmark state") {
                 run.expose("Bookmark", ShellR.id.browser_menu_sheet).takeIf { it.isEnabled && it.stateDescription.toString() == "Not bookmarked" }
             }
@@ -352,7 +399,11 @@ object B30MenuFixture {
             await("the restored TalkBack bookmark state") {
                 run.expose("Bookmark", ShellR.id.browser_menu_sheet).stateDescription.toString().takeIf { it == "Not bookmarked" }
             }
-            run.backFromSheet()
+            run.click("Last 15 minutes", ShellR.id.browser_menu_sheet)
+            val range = activity.getString(ShellR.string.library_label_value,
+                activity.getString(ShellR.string.library_time_range), activity.getString(ShellR.string.library_last_15_minutes))
+            run.node(range)
+            run.click(activity.getString(ShellR.string.library_back))
 
             val deleteRequests = LinkedBlockingQueue<Int>()
             instrumentation.onUi { run.tray.menuHost.clearData = { deleteRequests.add(it) } }

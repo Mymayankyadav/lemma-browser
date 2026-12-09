@@ -39,10 +39,8 @@ internal fun ensureMenuExtension(session: GeckoSession): GeckoResult<WebExtensio
     val method = GeckoSession::class.java.getDeclaredMethod("getRuntime").apply { isAccessible = true }
     val runtime = method.invoke(session) as GeckoRuntime
     menuExtensions.getOrPut(runtime) {
-        // Resource IDs also keep these packaged files when the host enables resource shrinking.
-        intArrayOf(R.raw.manifest, R.raw.menu_schema, R.raw.menu_api, R.raw.menu_background, R.raw.menu_bridge, R.raw.menu_child)
         val controller = runtime.webExtensionController
-        controller.ensureBuiltIn("resource://android/res/raw/", MENU_EXTENSION_ID).then { extension ->
+        controller.ensureBuiltIn("resource://android/assets/lemma-owner-menu/", MENU_EXTENSION_ID).then { extension ->
             val installed = checkNotNull(extension)
             if (installed.metaData.allowedInPrivateBrowsing) GeckoResult.fromValue(installed)
             else controller.setAllowedInPrivateBrowsing(installed, true)

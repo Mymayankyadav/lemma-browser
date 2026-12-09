@@ -1,2 +1,0 @@
-<resources xmlns:tools="http://schemas.android.com/tools"
-    tools:keep="@raw/manifest,@raw/menu_schema,@raw/menu_api,@raw/menu_background,@raw/menu_bridge,@raw/menu_child" />

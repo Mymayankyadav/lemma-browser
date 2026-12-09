@@ -52,6 +52,11 @@ dependencies {
 }
 
 // The PR gate runs the packaged actor tests alongside the sample's device-independent tests.
+def menuShell = project(':browser-shell')
+menuShell.plugins.withId('com.android.library') {
+    menuShell.android.sourceSets.main.assets.srcDir(menuShell.file('menu/src/main/assets'))
+}
+
 def b30MenuEngineTest = tasks.register('b30MenuEngineTest', Exec) {
     group = 'verification'
     description = 'Checks the packaged owner-menu actor and its resource and media boundaries.'
