@@ -682,15 +682,16 @@ object B28ToolbarFixtures {
         val delegate = instrumentation.onMain { checkNotNull(session.historyDelegate) }
         var catalogueInBackList = false
         // The dialog takes a snapshot of this callback's entries. The native Home entry alone enables Back.
-        val observer = object : GeckoSession.HistoryDelegate by delegate {
-            override fun onHistoryStateChange(session: GeckoSession, historyList: GeckoSession.HistoryDelegate.HistoryList) {
-                delegate.onHistoryStateChange(session, historyList)
-                val current = historyList.currentIndex
-                catalogueInBackList = historyList.getOrNull(current)?.uri == book && historyList.take(current.coerceAtLeast(0)).any {
-                    it.uri == CATALOGUE && it.title == "Lemma browser fixture"
+        val observer = B30MenuFixture.forwarding(GeckoSession.HistoryDelegate::class.java, delegate,
+            object : GeckoSession.HistoryDelegate {
+                override fun onHistoryStateChange(session: GeckoSession, historyList: GeckoSession.HistoryDelegate.HistoryList) {
+                    delegate.onHistoryStateChange(session, historyList)
+                    val current = historyList.currentIndex
+                    catalogueInBackList = historyList.getOrNull(current)?.uri == book && historyList.take(current.coerceAtLeast(0)).any {
+                        it.uri == CATALOGUE && it.title == "Lemma browser fixture"
+                    }
                 }
-            }
-        }
+            })
         instrumentation.onMain { session.historyDelegate = observer }
         try {
             navigate()

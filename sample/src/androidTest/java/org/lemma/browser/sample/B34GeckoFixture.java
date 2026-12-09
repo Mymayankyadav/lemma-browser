@@ -227,6 +227,10 @@ final class B34GeckoFixture {
                 .findFirst().map(StackTraceElement::toString).orElse(cause.getClass().getSimpleName());
             String stage = cause instanceof CaptureRefused refused && refused.getStage() != null
                 ? " (" + refused.getStage() + ")" : "";
+            if (cause instanceof CaptureRefused refused && !refused.getPaintCounters().isEmpty()) {
+                stage += " paint counters [start ID/paints, sealed ID/paints/events, end ID/paints, last ack/events/damaged]: "
+                    + refused.getPaintCounters();
+            }
             throw new ExecutionException(request.getClass().getSimpleName() + " capture failed at " + location + stage, failed.getCause());
         }
     }

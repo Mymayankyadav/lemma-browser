@@ -160,7 +160,7 @@ test('a focused editable masks the dropdown region and an animated layout is ref
 
 test('a changed layout retires its native paint proof before any frame can be encoded', async t => {
   const shim = `
-    const channels = new Map(), replies = new Map(), failures = new Map();
+    const channels = new Map(), replies = new Map(), failures = new Map(), counters = new Map();
     const browser = {
       dom: { openOrClosedShadowRoot(element) { return element.shadowRoot; } },
       runtime: {
@@ -172,6 +172,7 @@ test('a changed layout retires its native paint proof before any frame can be en
             postMessage(raw) {
               const message = JSON.parse(raw);
               if (replies.has(message.request)) failures.set(message.request, message.captureFailure);
+              if (message.captureCounters) counters.set(message.request, message.captureCounters);
               replies.get(message.request)?.(message.data);
             }
           };
@@ -219,4 +220,14 @@ test('a changed layout retires its native paint proof before any frame can be en
   assert.equal(result.cssUnchanged, true);
   assert.ok(result.proof);
   assert.equal(result.paint.regions.slice(-4).filter(box => box[4] !== '#000000').length, 4);
+  const mismatch = await browser.evaluate(`(async () => {
+    document.getAnimations().forEach(animation => animation.cancel());
+    const values = [20, 3, 21, 4, 1, 22, 5, 22, 2, 1];
+    globalThis.lemmaNativeCompanionCover = () => operation =>
+      operation === 'counters' ? JSON.stringify(values) : operation === 'seal';
+    const plan = await request(6, 'begin');
+    const verified = await request(7, 'end', { proof: plan.proof });
+    return { verified, stage: failures.get(7), counters: counters.get(7) };
+  })()`, true);
+  assert.deepEqual(mismatch, { verified: false, stage: 'transaction', counters: [20, 3, 21, 4, 1, 22, 5, 22, 2, 1] });
 });

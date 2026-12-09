@@ -65,8 +65,11 @@ internal enum class CaptureRefusal(val wire: String) {
     LIMIT("refused:limit"),
 }
 
-internal class CaptureRefused @JvmOverloads constructor(val refusal: CaptureRefusal, val stage: String? = null) :
-    IllegalStateException(refusal.wire)
+internal class CaptureRefused @JvmOverloads constructor(
+    val refusal: CaptureRefusal,
+    val stage: String? = null,
+    val paintCounters: List<Long> = emptyList(),
+) : IllegalStateException(refusal.wire)
 
 internal class CompanionAccess(
     private val requestable: (Origin) -> Boolean,

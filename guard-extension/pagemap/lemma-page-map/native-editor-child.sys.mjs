@@ -96,9 +96,15 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
         const beforePaint = utils.paintCount;
         const events = window.windowRoot;
         let acknowledged = null;
+        let ownerEvents = 0, laterDamageEvents = 0;
+        let transaction = null, sealedPaint = null, sealedEvents = 0;
         const afterPaint = event => {
           if (event.isTrusted && event.target === window && Number.isSafeInteger(event.transactionId) &&
-              event.transactionId > beforeId) acknowledged = event.transactionId;
+              event.transactionId > beforeId) {
+            acknowledged = event.transactionId;
+            ownerEvents++;
+            if (transaction !== null && event.transactionId > transaction && event.clientRects.length) laterDamageEvents++;
+          }
         };
         events.addEventListener('MozAfterPaint', afterPaint, true);
         unobservePaint = () => events.removeEventListener('MozAfterPaint', afterPaint, true);
@@ -124,7 +130,6 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
           try { document.removeAnonymousContent(content); } catch { /* The canvas frame has been retired. */ }
         };
         this.releaseCompanionCover = release;
-        let transaction = null;
         return Cu.exportFunction(operation => {
           if (operation === 'release') {
             release();
@@ -137,9 +142,14 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
             // rAF runs before paint. Wait for the compositor to acknowledge this
             // document's new paint, including any later queued transaction.
             if (utils.isMozAfterPaintPending || utils.paintCount <= beforePaint || acknowledged !== current) return 'pending';
-            unobservePaint();
             transaction = current;
+            sealedPaint = utils.paintCount;
+            sealedEvents = ownerEvents;
             return true;
+          }
+          if (operation === 'counters' && transaction !== null) {
+            return JSON.stringify([beforeId, beforePaint, transaction, sealedPaint, sealedEvents,
+              current, utils.paintCount, acknowledged, ownerEvents, laterDamageEvents]);
           }
           return operation === 'verify' && transaction === current;
         }, sandbox);

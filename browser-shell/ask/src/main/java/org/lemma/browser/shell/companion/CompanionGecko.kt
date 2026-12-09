@@ -90,7 +90,10 @@ internal class CompanionGecko(
         if (refusal != null) active.future.completeExceptionally(CaptureRefused(refusal))
         else if (!sameDocument(active.tab.address, packet.optString("address")) || data == null || data === JSONObject.NULL ||
             active.operation == "end" && data == false && proofStage != null) {
-            active.future.completeExceptionally(CaptureRefused(CaptureRefusal.UNAVAILABLE, proofStage ?: active.operation))
+            val counters = if (active.operation == "end" && data == false && proofStage == "transaction") {
+                paintCounters(packet.optJSONArray("captureCounters"))
+            } else emptyList()
+            active.future.completeExceptionally(CaptureRefused(CaptureRefusal.UNAVAILABLE, proofStage ?: active.operation, counters))
         }
         else active.future.complete(data)
     }
@@ -369,6 +372,15 @@ internal class CompanionGecko(
     }
 
     companion object {
+        private fun paintCounters(raw: JSONArray?): List<Long> {
+            if (raw == null || raw.length() != 10) return emptyList()
+            return (0 until raw.length()).map { index ->
+                val value = raw.opt(index)
+                if (value !is Int && value !is Long) return emptyList()
+                (value as Number).toLong().takeIf { it in 0L..9_007_199_254_740_991L } ?: return emptyList()
+            }
+        }
+
         private val captureFailureStages = setOf("document", "classifier", "cover-unavailable", "plan", "viewport",
             "node-limit", "cover-insert", "event", "layout", "mutated", "timeout", "paint-pending", "seal", "transaction", "retired", "capture-error")
         private const val EXTENSION_ID = "page-map@lemma.invalid"

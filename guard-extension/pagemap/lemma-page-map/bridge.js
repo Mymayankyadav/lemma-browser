@@ -393,8 +393,15 @@ function endCompanionCapture(proof, refuse) {
   if (capture.mutations.takeRecords().length) reason = 'mutated';
   else if (!capture.unchanged()) reason = 'layout';
   else if (!capture.unpaint('verify')) reason = 'transaction';
+  let counters;
+  if (reason === 'transaction') {
+    try {
+      const values = JSON.parse(capture.unpaint('counters'));
+      if (Array.isArray(values) && values.length === 10 && values.every(n => Number.isSafeInteger(n) && n >= 0)) counters = values;
+    } catch { /* Diagnostics cannot change a refusal. */ }
+  }
   stopCompanionCapture(reason);
-  return reason ? refuse(reason) : true;
+  return reason ? refuse(reason, counters) : true;
 }
 
 function connectCompanion(retries = 8) {
@@ -413,9 +420,10 @@ function connectCompanion(retries = 8) {
         !options || options.address !== location.href) return;
     const root = document.documentElement;
     const isCapture = operation === 'begin' || operation === 'end';
-    let captureFailure;
-    const refuse = reason => {
+    let captureFailure, captureCounters;
+    const refuse = (reason, counters) => {
       captureFailure = reason;
+      captureCounters = counters;
       return operation === 'end' ? false : null;
     };
     try {
@@ -443,7 +451,7 @@ function connectCompanion(retries = 8) {
         default: return;
       }
       if (shown && companionPort === port && document.documentElement === root && options.address === location.href) {
-        postPageMessage(port, { request, data, captureFailure, address: location.href });
+        postPageMessage(port, { request, data, captureFailure, captureCounters, address: location.href });
       }
     } catch {
       if (isCapture) captureFailure ??= 'capture-error';

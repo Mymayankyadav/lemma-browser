@@ -1328,7 +1328,7 @@ object B30MenuFixture {
     }
 
     /** Java interface default methods must reach the real shell, including title, navigation and clipboard callbacks. */
-    private fun <T : Any> forwarding(type: Class<T>, original: T, observer: T): T = checkNotNull(type.cast(
+    internal fun <T : Any> forwarding(type: Class<T>, original: T, observer: T): T = checkNotNull(type.cast(
         java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, arguments ->
             val override = observer.javaClass.declaredMethods.firstOrNull {
                 it.name == method.name && it.parameterTypes.contentEquals(method.parameterTypes) && !it.isSynthetic

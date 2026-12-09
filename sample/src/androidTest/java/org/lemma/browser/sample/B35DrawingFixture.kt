@@ -312,18 +312,30 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
             activity.companion.hide()
             val session = checkNotNull(gecko().session)
             val content = checkNotNull(session.contentDelegate)
-            session.contentDelegate = object : GeckoSession.ContentDelegate by content {
-                override fun onFirstContentfulPaint(session: GeckoSession) {
-                    content.onFirstContentfulPaint(session)
-                    painted = true
-                }
-            }
+            val observer = B30MenuFixture.forwarding(GeckoSession.ContentDelegate::class.java, content,
+                object : GeckoSession.ContentDelegate {
+                    override fun onFirstContentfulPaint(session: GeckoSession) {
+                        content.onFirstContentfulPaint(session)
+                        painted = true
+                    }
+                })
+            session.contentDelegate = observer
             navigate(url)
-            val restoreDelegate = { session.contentDelegate = content }
+            val restoreDelegate = { if (session.contentDelegate === observer) session.contentDelegate = content }
             restoreDelegate
         }
+        fun frameState(): String {
+            val page = gecko()
+            val insets = ViewCompat.getRootWindowInsets(page)
+            val surface = Rect().also { page.session?.getSurfaceBounds(it) }
+            val overlay = drawing()
+            return " selected=${activity.tray.selectedPersonalTab()?.address == url.toString()}" +
+                " titled=${activity.title.startsWith("B35:")} painted=$painted windowFocus=${activity.hasWindowFocus()}" +
+                " omnibox=${view<View>(R.id.omnibox_overlay).isShown} ime=${insets?.isVisible(WindowInsetsCompat.Type.ime())}" +
+                " gecko=${page.width}x${page.height} surface=$surface overlay=${overlay?.width}x${overlay?.height}"
+        }
         try {
-            await("the painted scrollable drawing page with the omnibox and keyboard closed") {
+            await("the painted scrollable drawing page with the omnibox and keyboard closed", ::frameState) {
                 val insets = ViewCompat.getRootWindowInsets(gecko())
                 painted && activity.hasWindowFocus() && insets?.isVisible(WindowInsetsCompat.Type.ime()) == false &&
                     !view<View>(R.id.omnibox_overlay).isShown && activity.tray.selectedPersonalTab()?.address == url.toString() &&
@@ -332,12 +344,14 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
         } finally {
             onUi(restore)
         }
+        // The shell can publish the new title before the previous document's Companion port retires.
+        B34GeckoFixture.awaitLabel(activity.companion, test, url.toASCIIString())
         onUi {
             val ask = view<View>(R.id.browser_ask)
             check(ask.isShown && ask.performLongClick())
             check(drawing()?.isShown == true) { "The scrollable page did not open its drawing overlay" }
         }
-        await("the initial frame before scrolling") {
+        await("the initial frame before scrolling", ::frameState) {
             val overlay = checkNotNull(drawing()) { "The drawing overlay retired before the first stroke" }
             if (!button(overlay, "Ask").isEnabled) loop(overlay)
             button(overlay, "Ask").isEnabled
@@ -609,13 +623,13 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
         return result.get(10, TimeUnit.SECONDS)
     }
 
-    private fun await(event: String, ready: () -> Boolean) {
+    private fun await(event: String, onTimeout: () -> String = { "" }, ready: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + 15_000
         do {
             if (onUi(ready)) return
             SystemClock.sleep(50)
         } while (SystemClock.elapsedRealtime() < deadline)
-        error("B35 did not observe $event")
+        error("B35 did not observe $event${onUi(onTimeout)}")
     }
 
     companion object {

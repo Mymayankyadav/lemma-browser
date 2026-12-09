@@ -65,6 +65,11 @@ test('a Companion shield seals only after its document paint is acknowledged and
   assert.equal(cover('verify'), true);
   utils.lastTransactionId++;
   assert.equal(cover('verify'), false);
+  assert.deepEqual(JSON.parse(cover('counters')), [20, 3, 21, 4, 1, 22, 4, 21, 1, 0]);
+  utils.paintCount++;
+  notifyPaint({ target: window, isTrusted: true, transactionId: 22, clientRects: [{}] });
+  assert.equal(cover('verify'), false);
+  assert.deepEqual(JSON.parse(cover('counters')), [20, 3, 21, 4, 1, 22, 5, 22, 2, 1]);
   assert.equal(cover('release'), true);
   assert.equal(removed, true);
 });
