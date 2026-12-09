@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.pagetools
+
+import android.net.Uri
+import org.json.JSONObject
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.WebExtension
+import java.util.UUID
+import java.util.WeakHashMap
+
+internal class ReaderSource(
+    private val session: GeckoSession,
+    private val runtime: GeckoRuntime,
+    private val privateMode: Boolean,
+    private val currentUrl: () -> String?,
+    private val changed: () -> Unit,
+) : AutoCloseable {
+    private var extension: WebExtension? = null
+    private var port: WebExtension.Port? = null
+    private var closed = false
+    private var readable = false
+    val available get() = readable && matchingPort() != null
+
+    fun install(): GeckoResult<Void> =
+        readerExtension(runtime, privateMode).then { loaded ->
+            if (!closed && session.isOpen && loaded != null) {
+                extension = loaded
+                session.webExtensionController.setMessageDelegate(loaded, object : WebExtension.MessageDelegate {
+                    override fun onConnect(candidate: WebExtension.Port) {
+                        val sender = candidate.sender
+                        if (closed || sender.session !== session || sender.webExtension.id != EXTENSION_ID ||
+                            !sender.isTopLevel || sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT ||
+                            toolUrl(sender.url) == null) {
+                            candidate.disconnect()
+                            return
+                        }
+                        port?.disconnect()
+                        port = candidate
+                        readable = false
+                        candidate.setDelegate(object : WebExtension.PortDelegate {
+                            override fun onPortMessage(message: Any, candidate: WebExtension.Port) {
+                                if (candidate !== matchingPort()) return
+                                val data = message as? JSONObject ?: return
+                                if (data.optString("type") == "checkReaderState") {
+                                    readable = data.optBoolean("readerable")
+                                    changed()
+                                }
+                            }
+
+                            override fun onDisconnect(candidate: WebExtension.Port) {
+                                if (port === candidate) {
+                                    port = null
+                                    readable = false
+                                    changed()
+                                }
+                            }
+                        })
+                        checkDocument()
+                    }
+                }, SOURCE_PORT)
+            }
+            GeckoResult.fromValue<Void>(null)
+        }
+
+    fun reset() {
+        readable = false
+        val old = port
+        port = null
+        old?.disconnect()
+    }
+
+    fun checkDocument() {
+        matchingPort()?.postMessage(JSONObject().put("action", "checkReaderState"))
+    }
+
+    fun prepare(): ReaderRequest? {
+        if (!available) return null
+        val selected = matchingPort() ?: return null
+        val addon = extension ?: return null
+        val source = currentUrl() ?: return null
+        val id = UUID.randomUUID().toString()
+        val internalPage = Uri.parse(addon.metaData.baseUrl).buildUpon()
+            .appendPath("readerview.html").appendQueryParameter("url", source).appendQueryParameter("id", id).build()
+        return ReaderRequest(addon, internalPage.toString()) {
+            if (closed || matchingPort() !== selected) false
+            else {
+                selected.postMessage(JSONObject().put("action", "cachePage").put("id", id))
+                true
+            }
+        }
+    }
+
+    private fun matchingPort(): WebExtension.Port? {
+        val current = toolUrl(currentUrl()) ?: return null
+        // Page start and the component's pagehide disconnect invalidate the port. A pushState URL
+        // within that document keeps the same top-level port and its original sender URL.
+        return port?.takeIf { candidate ->
+            toolUrl(candidate.sender.url)?.let { sameOrigin(it, current) } == true
+        }
+    }
+
+    override fun close() {
+        closed = true
+        reset()
+        extension?.let { session.webExtensionController.setMessageDelegate(it, null, SOURCE_PORT) }
+        extension = null
+    }
+
+    companion object {
+        internal const val EXTENSION_ID = "reader@lemma.invalid"
+        internal const val VIEW_PORT = "lemmaReaderView"
+        private const val SOURCE_PORT = "mozacReaderview"
+        private const val EXTENSION_ROOT = "resource://android/assets/extensions/lemma-reader/"
+        private val installed = WeakHashMap<GeckoRuntime, GeckoResult<WebExtension>>()
+
+        private fun readerExtension(runtime: GeckoRuntime, privateMode: Boolean): GeckoResult<WebExtension> =
+            installed.getOrPut(runtime) {
+                val controller = runtime.webExtensionController
+                controller.ensureBuiltIn(EXTENSION_ROOT, EXTENSION_ID).then { extension ->
+                    val loaded = checkNotNull(extension)
+                    if (!privateMode || loaded.metaData.allowedInPrivateBrowsing) GeckoResult.fromValue(loaded)
+                    else controller.setAllowedInPrivateBrowsing(loaded, true)
+                }
+            }
+    }
+}
+
+internal class ReaderRequest(
+    val extension: WebExtension,
+    val viewerUrl: String,
+    val cache: () -> Boolean,
+)

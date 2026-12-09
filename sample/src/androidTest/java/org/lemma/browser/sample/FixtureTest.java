@@ -77,6 +77,9 @@ import org.lemma.browser.core.StrictPrivateLifecycleFixture;
 import org.lemma.browser.core.StrictPrivateRequest;
 import org.lemma.browser.core.StrictPrivateResult;
 import org.lemma.browser.core.WatchRuntimeFixture;
+import org.lemma.browser.shell.features.MediaPlaybackService;
+import org.lemma.browser.shell.features.PrivateMediaPlaybackService;
+import org.lemma.browser.shell.pagetools.NarrationCommands;
 
 @SuppressWarnings("deprecation")
 public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> {
@@ -483,6 +486,358 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     public void testB36MediaSaveOptions() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B36MediaFixture.run(activity, getInstrumentation()));
+    }
+
+    public void testB31ReaderFindZoomAndQrAccessibility() throws Exception {
+        try (AutoCloseable fontScale = B30MenuFixture.largeText(getInstrumentation())) {
+            withFreshPersonalTabs((activity, context, snapshot) -> {
+                String article = CATALOGUE + "b31-reader.html";
+                enterAddress(activity, article);
+                awaitManualTitle(activity, "The library on the hill");
+                awaitAddress(activity, article);
+                var imported = new AtomicReference<org.lemma.browser.shell.pagetools.ReaderArticle>();
+                getInstrumentation().runOnMainSync(() -> {
+                    android.view.ViewGroup content = activity.findViewById(android.R.id.content);
+                    org.lemma.browser.shell.pagetools.PageReaderHost.setSendToReader(content.getChildAt(0),
+                            data -> { imported.set(data); return kotlin.Unit.INSTANCE; });
+                });
+                clickTabControl("Reader view");
+                assertTrue("Reader view should expose the article title on its own screen",
+                        tabControl("The library on the hill", false, 10_000));
+                clickTabControl("Send to Reader");
+                var reader = imported.get();
+                assertNotNull("The isolated Reader view should deliver its article payload", reader);
+                assertEquals(article, reader.getUrl());
+                assertEquals("The library on the hill", reader.getTitle());
+                assertTrue(reader.getText().contains("The hill library welcomes readers"));
+                assertFalse(reader.getText().contains("B31_DO_NOT_READ"));
+                assertTrue(tabControl("Listen to this page", false, 2_000));
+                clickTabControl("Reader appearance");
+                assertTrue(tabControl("Larger text", false, 2_000));
+                clickTabControl("Larger text");
+                assertTrue(tabControl("Text size, 3 of 4", false, 2_000));
+                getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+                clickTabControl("Close Reader view");
+                awaitActivityFocus(activity, "return from the isolated reader");
+                clickTabControl("Change article route");
+                awaitAddress(activity, article + "?chapter=second");
+                clickTabControl("Reader view");
+                clickTabControl("Send to Reader");
+                assertEquals(article + "?chapter=second", imported.get().getUrl());
+                clickTabControl("Close Reader view");
+                awaitActivityFocus(activity, "return from the updated article");
+
+                clickPageMenu("Find in page");
+                setFindQuery(activity, "Orchid");
+                assertTrue(tabControl("1 of 3 matches", false, 5_000));
+                clickTabControl("Find options");
+                clickTabControl("Whole words");
+                assertTrue(tabControl("1 of 2 matches", false, 5_000));
+                clickTabControl("Find options");
+                clickTabControl("Match case");
+                assertTrue(tabControl("1 of 1 matches", false, 5_000));
+                clickTabControl("Close find");
+
+                String zoomSite = CATALOGUE + "b31-zoom.html";
+                enterAddress(activity, zoomSite);
+                awaitManualTitle(activity, "Zoom page fixture");
+                clickTabControl("Zoom sample");
+                int before = waitForLabelWidth("Zoom sample kept", -1);
+                clickPageMenu("Zoom");
+                clickTabControl("Zoom in");
+                clickTabControl("Zoom in");
+                clickTabControl("Zoom in");
+                assertTrue(tabControl("130%", false, 2_000));
+                getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+                awaitActivityFocus(activity, "return from zoom controls");
+                int larger = waitForLabelWidth("Zoom sample kept", before);
+                assertTrue("Gecko must reflow the current page at the new zoom", larger > before);
+
+                clickPageMenu("New tab");
+                enterAddress(activity, "http://localhost:8765/b31-zoom.html");
+                awaitManualTitle(activity, "Zoom page fixture");
+                clickTabControl("Zoom sample");
+                int independent = waitForLabelWidth("Zoom sample kept", -1);
+                assertTrue("A different site should use its own zoom", independent < larger);
+                if (!tabControl("Personal tab 1", false, 500)) clickTabControl("2 tabs");
+                clickTabControl("Personal tab 1");
+                awaitAddress(activity, zoomSite);
+                assertEquals("Tab focus should reapply the selected site's zoom without reloading",
+                        larger, waitForLabelWidth("Zoom sample kept", independent));
+                var monitor = getInstrumentation().addMonitor(
+                        org.lemma.browser.shell.pagetools.PageShortcutActivity.class.getName(), null, false);
+                Activity shortcut = null;
+                try {
+                    var target = new org.lemma.browser.shell.pagetools.ShortcutTarget(
+                            "org.lemma.browser.shell.OPEN_SITE_SHORTCUT", "http://localhost:8765/b31-zoom.html");
+                    var intent = org.lemma.browser.shell.pagetools.PageShortcutsKt.shortcutIntent(context, target, null);
+                    getInstrumentation().runOnMainSync(() -> activity.startActivity(intent));
+                    shortcut = getInstrumentation().waitForMonitorWithTimeout(monitor, 10_000);
+                    assertNotNull("The shortcut must open its own browser window", shortcut);
+                    clickTabControl("Zoom sample");
+                    assertEquals(independent, waitForLabelWidth("Zoom sample kept", -1));
+                } finally {
+                    if (shortcut != null) getInstrumentation().runOnMainSync(shortcut::finish);
+                    getInstrumentation().removeMonitor(monitor);
+                }
+                awaitActivityFocus(activity, "return to the already loaded browser window");
+                assertEquals("Window focus should restore the foreground site's zoom",
+                        larger, waitForLabelWidth("Zoom sample kept", independent));
+                clickPageMenu("Zoom");
+                assertTrue(tabControl("130%", false, 2_000));
+                clickTabControl("Reset zoom");
+                getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+
+                awaitActivityFocus(activity, "return from zoom controls before sharing");
+                clickPageMenu("Share…");
+                clickTabControl("QR code");
+                assertTrue(tabControl("QR code for the page address", false, 3_000));
+                clickTabControl("Close QR code");
+            });
+        }
+    }
+
+    public void testB31FindOptionsStayActiveAcrossMatchNavigation() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            String article = CATALOGUE + "b31-reader.html";
+            enterAddress(activity, article);
+            awaitManualTitle(activity, "The library on the hill");
+            awaitAddress(activity, article);
+            clickPageMenu("Find in page");
+            setFindQuery(activity, "Orchid");
+            assertTrue(tabControl("1 of 3 matches", false, 5_000));
+            clickTabControl("Find options");
+            clickTabControl("Whole words");
+            assertTrue(tabControl("1 of 2 matches", false, 5_000));
+            clickTabControl("Next");
+            assertTrue(tabControl("2 of 2 matches", false, 5_000));
+            clickTabControl("Previous");
+            assertTrue(tabControl("1 of 2 matches", false, 5_000));
+            clickTabControl("Find options");
+            clickTabControl("Match case");
+            assertTrue(tabControl("1 of 1 matches", false, 5_000));
+            clickTabControl("Close find");
+        });
+    }
+
+    public void testB31ReaderIsAvailableOnTheFirstPageOfANewTab() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            clickPageMenu("New tab");
+            String article = CATALOGUE + "b31-reader.html";
+            enterAddress(activity, article);
+            awaitManualTitle(activity, "The library on the hill");
+            assertTrue("The first document must connect the Reader icon", tabControl("Reader view", false, 10_000));
+            clickPageMenu("Reader view");
+            assertTrue("The menu must open the isolated article", tabControl("The library on the hill", false, 10_000));
+            clickTabControl("Close Reader view");
+        });
+    }
+
+    public void testB31NarrationControlsUseTheB9ServiceWithTheScreenOff() throws Exception {
+        MainActivity activity = getActivity();
+        awaitActivityFocus(activity, "start the Reader narration fixture");
+        var privateService = activity.getPackageManager().getServiceInfo(
+                new ComponentName(activity, PrivateMediaPlaybackService.class), 0);
+        assertFalse(privateService.exported);
+        assertEquals(activity.getPackageName() + ":lemma_private", privateService.processName);
+        var notification = MediaPlaybackService.narrationNotification(activity, false);
+        String title = "B31 fixture narration";
+        var operations = new LinkedBlockingQueue<String>();
+        NarrationCommands commands = new NarrationCommands() {
+            @Override public void play() { notification.started(this, title); operations.add("play"); }
+            @Override public void pause() { notification.paused(this, title); operations.add("pause"); }
+            @Override public void stop() { notification.clear(this); operations.add("stop"); }
+        };
+        var display = activity.getSystemService(PowerManager.class);
+        getInstrumentation().runOnMainSync(() -> notification.started(commands, title));
+        try {
+            awaitNarrationNotification(activity, title, PlaybackState.STATE_PLAYING);
+            runNarrationShellCommand("input keyevent KEYCODE_SLEEP");
+            long deadline = SystemClock.elapsedRealtime() + 5_000;
+            while (display.isInteractive() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(50);
+            assertFalse("The display should be asleep before using playback controls", display.isInteractive());
+            var playing = awaitNarrationNotification(activity, title, PlaybackState.STATE_PLAYING);
+            playing.actions[0].actionIntent.send();
+            assertEquals("pause", operations.poll(5, TimeUnit.SECONDS));
+            var paused = awaitNarrationNotification(activity, title, PlaybackState.STATE_PAUSED);
+            paused.actions[0].actionIntent.send();
+            assertEquals("play", operations.poll(5, TimeUnit.SECONDS));
+            awaitNarrationNotification(activity, title, PlaybackState.STATE_PLAYING).actions[1].actionIntent.send();
+            assertEquals("stop", operations.poll(5, TimeUnit.SECONDS));
+            assertFalse("The playback controls should leave the display asleep", display.isInteractive());
+        } finally {
+            getInstrumentation().runOnMainSync(() -> notification.clear(commands));
+            runNarrationShellCommand("input keyevent KEYCODE_WAKEUP");
+            runNarrationShellCommand("wm dismiss-keyguard");
+        }
+    }
+
+    private void runNarrationShellCommand(String command) throws IOException {
+        try (var output = new ParcelFileDescriptor.AutoCloseInputStream(
+                getInstrumentation().getUiAutomation().executeShellCommand(command))) {
+            output.readAllBytes();
+        }
+    }
+
+    private static Notification awaitNarrationNotification(Context context, String title, int expected) {
+        var notifications = context.getSystemService(NotificationManager.class);
+        long deadline = SystemClock.elapsedRealtime() + 10_000;
+        do {
+            for (var posted : notifications.getActiveNotifications()) {
+                var notification = posted.getNotification();
+                if (!"lemma_browser_media".equals(notification.getChannelId()) ||
+                        !title.contentEquals(notification.extras.getCharSequence(Notification.EXTRA_TITLE, ""))) continue;
+                MediaSession.Token token = notification.extras.getParcelable(Notification.EXTRA_MEDIA_SESSION);
+                if (token == null || notification.actions == null || notification.actions.length != 2) continue;
+                var state = new MediaController(context, token).getPlaybackState();
+                if (state != null && state.getState() == expected) return notification;
+            }
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        throw new AssertionError("The B9 narration notification did not reach playback state " + expected);
+    }
+
+    private int waitForLabelWidth(String label, int smallerThanExpected) {
+        long deadline = SystemClock.elapsedRealtime() + 8_000;
+        do {
+            AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
+            if (root != null) {
+                for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(label)) {
+                    if (node.isVisibleToUser() && label.equals(String.valueOf(node.getText()))) {
+                        var bounds = new Rect();
+                        node.getBoundsInScreen(bounds);
+                        if (bounds.width() > Math.max(smallerThanExpected, 0)) return bounds.width();
+                    }
+                }
+            }
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        throw new AssertionError("Missing or unchanged Gecko text geometry for " + label);
+    }
+
+    public void testB31PinnedShortcutIntentsTargetTheBrowser() throws Exception {
+        Context context = getInstrumentation().getTargetContext();
+        var component = new ComponentName(context, org.lemma.browser.shell.pagetools.PageShortcutActivity.class);
+        assertFalse(context.getPackageManager().getActivityInfo(component, 0).exported);
+        String link = CATALOGUE + "b31-reader.html?chapter=second";
+        var site = org.lemma.browser.shell.pagetools.PageShortcutsKt.shortcutIntent(context,
+                new org.lemma.browser.shell.pagetools.ShortcutTarget("org.lemma.browser.shell.OPEN_SITE_SHORTCUT", link), null);
+        assertEquals(component, site.getComponent());
+        assertEquals(link, site.getDataString());
+        String start = "https://books.example.test/app/start";
+        String scope = "https://books.example.test/app/";
+        var install = org.lemma.browser.shell.pagetools.PageShortcutsKt.shortcutIntent(context,
+                new org.lemma.browser.shell.pagetools.ShortcutTarget("org.lemma.browser.shell.OPEN_INSTALLED_WEB_APP", start), scope);
+        assertEquals(component, install.getComponent());
+        assertEquals(start, install.getDataString());
+        assertEquals("org.lemma.browser.shell.OPEN_INSTALLED_WEB_APP", install.getAction());
+        assertEquals(scope, install.getStringExtra("org.lemma.browser.shell.PWA_SCOPE"));
+
+        MainActivity activity = getActivity();
+        awaitActivityFocus(activity, "open the pinned shortcut window");
+        var monitor = getInstrumentation().addMonitor(component.getClassName(), null, false);
+        Activity shortcut = null;
+        try {
+            getInstrumentation().runOnMainSync(() -> activity.startActivity(site));
+            shortcut = getInstrumentation().waitForMonitorWithTimeout(monitor, 10_000);
+            assertNotNull("A pinned link should start Lemma’s Gecko shortcut window", shortcut);
+            assertTrue("The shortcut should render its link in the personal browser",
+                    tabControl("Change article route", false, 10_000));
+        } finally {
+            if (shortcut != null) getInstrumentation().runOnMainSync(shortcut::finish);
+            getInstrumentation().removeMonitor(monitor);
+        }
+    }
+
+    public void testB31HindiFixtureAndOwnerPdfDownload() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            String hindi = CATALOGUE + "b31-hindi.html";
+            enterAddress(activity, hindi);
+            awaitManualTitle(activity, "Hindi page tools fixture");
+            awaitAddress(activity, hindi);
+            assertTrue("Opening the fixture should leave the original Hindi text visible",
+                    tabControl("पुस्तकालय की यात्रा", false, 10_000));
+            if (engineSupportsHindiToEnglish()) {
+                assertTrue("Gecko advertised this pair, but the Hindi translation offer was missing",
+                        tabControl("Translate from Hindi to English", false, 10_000));
+                clickTabControl("Translation options");
+                assertTrue(tabControl("Always translate this language", false, 2_000));
+                assertTrue(tabControl("Never translate this site", false, 2_000));
+                getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            } else {
+                getInstrumentation().runOnMainSync(() -> {
+                    View strip = activity.findViewById(org.lemma.browser.shell.R.id.page_translation_bar);
+                    assertNotNull(strip);
+                    assertEquals("Unsupported translations should hide the offer strip", View.GONE, strip.getVisibility());
+                });
+            }
+
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
+            awaitActivityFocus(activity, "save the Hindi fixture as PDF");
+            var previous = b31PdfDownloads(context);
+            clickPageMenu("Print or save as PDF");
+            clickTabControl("Save as PDF");
+            assertTrue(tabControl("Download file?", false, 10_000));
+            assertEquals(previous, b31PdfDownloads(context));
+            clickDialogButton("SAVE");
+            var resolver = context.getContentResolver();
+            long deadline = SystemClock.elapsedRealtime() + 15_000;
+            do {
+                for (Uri file : b31PdfDownloads(context)) {
+                    if (previous.contains(file)) continue;
+                    try {
+                        try (var input = resolver.openInputStream(file)) {
+                            assertNotNull(input);
+                            assertEquals("%PDF-", new String(input.readNBytes(5), StandardCharsets.US_ASCII));
+                        }
+                        try (var descriptor = resolver.openFileDescriptor(file, "r");
+                             var pdf = new android.graphics.pdf.PdfRenderer(descriptor)) {
+                            assertTrue("Gecko's saved PDF should have a rendered page", pdf.getPageCount() > 0);
+                        }
+                    } finally {
+                        resolver.delete(file, null, null);
+                    }
+                    return;
+                }
+                SystemClock.sleep(100);
+            } while (SystemClock.elapsedRealtime() < deadline);
+            fail("The owner-confirmed PDF was not published in Downloads");
+        });
+    }
+
+    private boolean engineSupportsHindiToEnglish() throws InterruptedException {
+        var supported = new AtomicBoolean();
+        var checked = new CountDownLatch(1);
+        getInstrumentation().runOnMainSync(() -> org.mozilla.geckoview.TranslationsController.RuntimeTranslation
+                .isTranslationsEngineSupported().accept(capable -> {
+                    if (!Boolean.TRUE.equals(capable)) {
+                        checked.countDown();
+                        return;
+                    }
+                    org.mozilla.geckoview.TranslationsController.RuntimeTranslation.listSupportedLanguages().accept(languages -> {
+                        supported.set(languages != null && languages.fromLanguages != null && languages.toLanguages != null
+                                && languages.fromLanguages.stream().anyMatch(language -> "hi".equals(language.code))
+                                && languages.toLanguages.stream().anyMatch(language -> "en".equals(language.code)));
+                        checked.countDown();
+                    }, error -> checked.countDown());
+                }, error -> checked.countDown()));
+        assertTrue("The Gecko translation capability query did not complete", checked.await(20, TimeUnit.SECONDS));
+        return supported.get();
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.Q)
+    private static List<Uri> b31PdfDownloads(Context context) {
+        var result = new ArrayList<Uri>();
+        var collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        String id = MediaStore.Downloads._ID;
+        try (var cursor = context.getContentResolver().query(collection, new String[]{id},
+                MediaStore.Downloads.DISPLAY_NAME + " LIKE ? AND " + MediaStore.Downloads.MIME_TYPE
+                        + " = ? AND " + MediaStore.Downloads.IS_PENDING + " = 0",
+                new String[] {"page%.pdf", "application/pdf"}, id)) {
+            assertNotNull(cursor);
+            while (cursor.moveToNext()) result.add(ContentUris.withAppendedId(collection, cursor.getLong(0)));
+        }
+        return result;
     }
 
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
@@ -1165,6 +1520,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             getInstrumentation().addMonitor(chooser);
             try {
                 clickPageMenu("Share…");
+                clickTabControl("Share with Android");
                 Intent chosen = shared.poll(5, TimeUnit.SECONDS);
                 assertNotNull("Share did not launch the Android chooser", chosen);
                 Intent send = chosen.getParcelableExtra(Intent.EXTRA_INTENT);

@@ -1,0 +1,64 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <item name="page_translation_bar" type="id" />
+    <item name="page_reader_button" type="id" />
+    <item name="page_reader_host" type="id" />
+    <string name="page_translate">Translate</string>
+    <string name="page_translate_pair">Translate from %1$s to %2$s</string>
+    <string name="page_translate_options">Translation options</string>
+    <string name="page_translate_always">Always translate this language</string>
+    <string name="page_translate_never_site">Never translate this site</string>
+    <string name="page_translating">Translating…</string>
+    <string name="page_translation_unavailable">Translation unavailable. Tap Translate to try again.</string>
+    <string name="page_translation_restore">Show original page</string>
+    <string name="page_reader">Reader view</string>
+    <string name="page_reader_close">Close Reader view</string>
+    <string name="page_reader_unavailable">Reader view is unavailable for this page.</string>
+    <string name="page_reader_appearance">Reader appearance</string>
+    <string name="page_reader_size_level">Text size, %1$d of %2$d</string>
+    <string name="page_reader_smaller">Smaller text</string>
+    <string name="page_reader_larger">Larger text</string>
+    <string name="page_reader_spacing">Line spacing</string>
+    <string name="page_reader_compact">Compact</string>
+    <string name="page_reader_regular">Regular</string>
+    <string name="page_reader_wide">Wide</string>
+    <string name="page_reader_theme">Reader theme</string>
+    <string name="page_reader_day">Day</string>
+    <string name="page_reader_night">Night</string>
+    <string name="page_reader_sepia">Sepia</string>
+    <string name="page_reader_send">Send to Reader</string>
+    <string name="page_listen">Listen to this page</string>
+    <string name="page_listen_loading">Preparing to read…</string>
+    <string name="page_listen_unavailable">An offline voice is unavailable for this article.</string>
+    <string name="page_listen_previous">Back 15 seconds</string>
+    <string name="page_listen_next">Forward 15 seconds</string>
+    <string name="page_listen_speed">Playback speed, %1$s×</string>
+    <string name="page_listen_choose_speed">Playback speed</string>
+    <string name="page_listen_rate">%1$s×</string>
+    <string name="page_listen_playing">Reading</string>
+    <string name="page_listen_paused">Paused</string>
+    <string name="page_find_options">Find options</string>
+    <string name="page_find_match_case">Match case</string>
+    <string name="page_find_whole_words">Whole words</string>
+    <string name="page_zoom">Zoom</string>
+    <string name="page_zoom_percent">%1$d%%</string>
+    <string name="page_zoom_out">Zoom out</string>
+    <string name="page_zoom_in">Zoom in</string>
+    <string name="page_zoom_reset">Reset zoom</string>
+    <string name="page_print_or_pdf">Print or save as PDF</string>
+    <string name="page_print">Print</string>
+    <string name="page_save_pdf">Save as PDF</string>
+    <string name="page_print_unavailable">Could not open Android printing.</string>
+    <string name="page_share">Share</string>
+    <string name="page_share_android">Share with Android</string>
+    <string name="page_copy_link">Copy link</string>
+    <string name="page_qr">QR code</string>
+    <string name="page_qr_image">QR code for the page address</string>
+    <string name="page_close_qr">Close QR code</string>
+    <string name="page_qr_private_warning">Anyone who scans this code can see this private tab’s address.</string>
+    <string name="page_show_qr">Show QR code</string>
+    <string name="page_qr_unavailable">Could not encode this page address.</string>
+    <string name="page_add_home">Add to Home screen</string>
+    <string name="page_install">Install</string>
+    <string name="page_shortcut_unavailable">The Home screen could not add this shortcut.</string>
+</resources>

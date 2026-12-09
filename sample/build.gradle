@@ -63,8 +63,14 @@ def b30MenuEngineTest = tasks.register('b30MenuEngineTest', Exec) {
     workingDir rootProject.projectDir
     commandLine 'node', '--test', 'tests/b30/menu-engine.test.mjs'
 }
+def b31DocumentTranslationTest = tasks.register('b31DocumentTranslationTest', Exec) {
+    group = 'verification'
+    description = 'Checks Gecko parent translation dispatch and Private preference handling.'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', 'tests/b31/document-translation.test.mjs'
+}
 tasks.matching { it.name == 'testDebugUnitTest' }.configureEach {
-    dependsOn b30MenuEngineTest
+    dependsOn b30MenuEngineTest, b31DocumentTranslationTest, ':browser-shell:b31ReaderViewTest'
 }
 
 androidComponents.finalizeDsl { sample ->

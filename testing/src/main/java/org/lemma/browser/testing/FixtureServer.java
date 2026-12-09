@@ -109,7 +109,8 @@ public final class FixtureServer {
                 case "/book.html" -> send(exchange, HTML, book);
                 case "/b3-input.html" -> send(exchange, HTML, input);
                 case "/b3-probe-regressions.html" -> send(exchange, HTML, probeRegressions);
-                case "/b7-opener.html", "/b7-sign-in.html", "/b7-tools.html" ->
+                case "/b7-opener.html", "/b7-sign-in.html", "/b7-tools.html",
+                    "/b31-hindi.html", "/b31-reader.html", "/b31-zoom.html" ->
                     send(exchange, HTML, readFixture(path));
                 case "/b9-files.html", "/b9-date.html", "/b9-color.html", "/b9-permissions.html",
                     "/b9-media.html", "/b9-links.html", "/b10-login.html" -> send(exchange, HTML, readFixture(path));

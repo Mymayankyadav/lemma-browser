@@ -118,6 +118,9 @@ import org.lemma.browser.shell.settings.ToolbarShortcut
 import org.lemma.browser.shell.settings.openBrowserSettingsDialog
 import org.lemma.browser.shell.siteinfo.ClaudeSiteAccessHost
 import org.lemma.browser.shell.siteinfo.GeckoSiteInformation
+import org.lemma.browser.shell.pagetools.PageReaderHost
+import org.lemma.browser.shell.pagetools.PageTools
+import org.lemma.browser.shell.pagetools.pageToolRuntime
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.BasicSelectionActionDelegate
 import org.mozilla.geckoview.GeckoResult
@@ -287,6 +290,13 @@ class ManualTabView private constructor(
     private var attached: Page? = null
     private var lastForegroundTabId: String? = null
     private var closed = false
+    private val pageTools = PageTools(
+        activity, privateMode, MediaPlaybackService.narrationNotification(activity, privateMode),
+        savePdf = { attached?.let { downloadPage(PageStamp(it)) } },
+        shareLink = ::share, copyLink = ::copyText, notice = ::showNotice,
+        sendToReader = { PageReaderHost.sendToReader(this) },
+    )
+
     /** Register owner-supplied menu capabilities on the main thread. */
     val menuHost = MenuHost()
     val menuRegistry = MenuRegistry(menuHost)
@@ -557,6 +567,7 @@ class ManualTabView private constructor(
         })
         browserChrome.apply {
             addView(toolbar.top, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(pageTools.translateBar, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(viewportArea, LayoutParams(MATCH_PARENT, 0, 1f))
             addView(fullscreenControls)
             extraControls.forEach(::addView)
@@ -564,6 +575,8 @@ class ManualTabView private constructor(
             answers?.view?.let(::addView)
             addView(toolbar.bottom, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
+        val pill = toolbar.address.parent as LinearLayout
+        pill.addView(pageTools.readerIcon, pill.indexOfChild(toolbar.address) + 1, LayoutParams(dp(48), dp(48)))
         updatePlacement()
         change { tabs.initialize() }
         if (restoreFailed) showNotice(R.string.tab_restore_failed)
@@ -589,7 +602,14 @@ class ManualTabView private constructor(
         attached?.cancelSiteInteraction()
         preferenceObserver?.close()
         preferenceObserver = null
+        pageTools.setChromeVisible(false)
+        pageTools.select(null)
         super.onDetachedFromWindow()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus && !closed) pageTools.onHostFocus()
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
@@ -886,6 +906,7 @@ class ManualTabView private constructor(
         hideFind()
         viewport.removeAllViews()
         attached = null
+        syncPageTools()
     }
 
     private data class PendingClose(val entry: ClosedTabs, val label: Int)
@@ -1160,6 +1181,7 @@ class ManualTabView private constructor(
             setText(ASK_PREFIX)
             setSelection(text.length)
         }
+        syncPageTools()
         updateUndo()
     }
 
@@ -1169,6 +1191,7 @@ class ManualTabView private constructor(
             if (!privateMode) browserChrome.importantForAutofill = IMPORTANT_FOR_AUTOFILL_AUTO
         }
         ask?.hide()
+        syncPageTools()
         updateUndo()
     }
 
@@ -1363,9 +1386,6 @@ class ManualTabView private constructor(
                 switcher.showRecentlyClosed()
             }
         }
-        registerMenuAction(MenuIds.SharePage, { _, context -> context.url != null }) { _, context ->
-            context.url?.let(::share)
-        }
         registerMenuAction(MenuIds.FindInPage, { page, _ -> page.hasWebDocument }) { page, _ -> page.browser?.let(::showFind) }
         registerMenuAction(MenuIds.PagePictureInPicture, { page, _ ->
             page.hasWebDocument && fullscreen.supportsPictureInPicture
@@ -1450,6 +1470,10 @@ class ManualTabView private constructor(
         registerMenuAction(MenuIds.SelectionSelectAll, { _, _ ->
             activeSelection?.isActionAvailable(SelectionActionDelegate.ACTION_SELECT_ALL) == true
         }) { _, _ -> activeSelection?.selectAll() }
+
+        pageTools.register { id, visible, action ->
+            registerMenuAction(id, { page, _ -> page.hasWebDocument && visible() }) { _, _ -> action() }
+        }
     }
 
     private fun registerMenuAction(
@@ -2194,6 +2218,17 @@ class ManualTabView private constructor(
         val showChrome = fullscreenPage == null && !pictureInPicture
         revealToolbar.visibility = if (showChrome && autoHidden) VISIBLE else GONE
         slowLoad.visibility = if (showChrome && page?.isSlow == true) VISIBLE else GONE
+        syncPageTools()
+    }
+
+    private fun syncPageTools() {
+        val page = attached?.takeUnless {
+            closed || !isAttachedToWindow || privateLocked || switcherOpen || omnibox.isShowing ||
+                fullscreenPage != null || pictureInPicture || it.navigation.atNativeHome || it.failure != null
+        }
+        if (page == null || autoHidden) pageTools.setChromeVisible(false)
+        pageTools.select(page?.tools)
+        if (page != null && !autoHidden) pageTools.setChromeVisible(true)
     }
 
     private fun pageTitle(page: Page): String {
@@ -2239,6 +2274,7 @@ class ManualTabView private constructor(
     override fun close() {
         if (closed) return
         closed = true
+        pageTools.close()
         navigationRules.close()
         privateMenuImages.forEach(::deleteMenuImage)
         privateMenuImages.clear()
@@ -2303,6 +2339,8 @@ class ManualTabView private constructor(
         }
         val scroll = ChromeScroll(dp(16))
         var browser: BrowserPage? = null
+            private set
+        var tools: PageTools.Document? = null
             private set
         private var gecko: GeckoChromeSession? = null
         var siteInformation: GeckoSiteInformation? = null
@@ -2810,12 +2848,19 @@ class ManualTabView private constructor(
 
                 override fun onCrash(session: GeckoSession) {
                     invalidateMenuActions()
+                    tools?.startNavigation(BLANK)
                     content.onCrash(session)
                 }
 
                 override fun onKill(session: GeckoSession) {
                     invalidateMenuActions()
+                    tools?.startNavigation(BLANK)
                     content.onKill(session)
+                }
+
+                override fun onWebAppManifest(session: GeckoSession, manifest: JSONObject) {
+                    content.onWebAppManifest(session, manifest)
+                    if (!privateMode) tools?.manifest = manifest
                 }
             })
             val shellSelection = menuDelegate(SelectionActionDelegate::class.java, selection, object : SelectionActionDelegate {
@@ -3017,6 +3062,8 @@ class ManualTabView private constructor(
             AndroidPasswordFilling.configure(view, personal = !privateMode)
             view.setTag(R.id.mini_full_tab_media, media)
             bindFavicon()
+            // Gecko injects the Reader script into existing pages and queues its port until the delegate binds.
+            bindPageTools()
             gecko = GeckoChromeSession(
                 session, navigation,
                 changed = { if (attached === this) updateToolbar() },
@@ -3026,6 +3073,7 @@ class ManualTabView private constructor(
                 },
                 security = { info ->
                     security = info
+                    tools?.secure = info.isSecure && !info.isException
                     if (attached === this) updateToolbar()
                 },
                 scroll = { scrollY ->
@@ -3048,6 +3096,23 @@ class ManualTabView private constructor(
             }
             installMenuDelegates()
             installMenuBridge()
+        }
+
+        private fun bindPageTools(): PageTools.Document? {
+            tools?.let { return it }
+            val view = browser?.view as? GeckoView ?: return null
+            val session = view.session ?: return null
+            val runtime = pageToolRuntime(session) ?: return null
+            val document = pageTools.createDocument(view, session, runtime)
+            tools = document
+            (pendingAddress ?: location)?.let(document::startNavigation)
+            location?.let(document::location)
+            document.title = title
+            document.secure = security?.let { it.isSecure && !it.isException } == true
+            if (painted) document.finishNavigation(true)
+            document.readerReady.accept({ document.source.checkDocument() }, {})
+            if (attached === this) syncPageTools()
+            return document
         }
 
         fun navigate(address: String, checkInitialAttachment: Boolean) {
@@ -3186,6 +3251,8 @@ class ManualTabView private constructor(
             browserSettings = null
             siteInformation?.close()
             siteInformation = null
+            tools?.close()
+            tools = null
             iconConnection?.close()
             iconConnection = null
             icon = null
@@ -3199,6 +3266,7 @@ class ManualTabView private constructor(
         override fun onTitle(title: String) {
             if (failure != null || navigation.atNativeHome || title.isBlank()) return
             this.title = title
+            tools?.title = title
             visits?.onTitle(title)
             if (attached === this) updateTitle(this)
             if (privateLocked || released) return
@@ -3220,6 +3288,7 @@ class ManualTabView private constructor(
                 ?: location.takeIf { it.startsWith("file:") }
             val changed = this.location != address
             this.location = address
+            bindPageTools()?.location(address)
             pendingAddress = null
             if (address != null) navigation.hasWebPage = true
             if (changed) {
@@ -3261,6 +3330,7 @@ class ManualTabView private constructor(
             painted = false
             visits?.onPageStart(location)
             pendingAddress = geckoWebAddress(location)?.toASCIIString()
+            tools?.startNavigation(pendingAddress ?: location) ?: bindPageTools()
             security = null
             loadProgress = 0
             loadStarted = SystemClock.elapsedRealtime()
@@ -3275,6 +3345,7 @@ class ManualTabView private constructor(
 
         override fun onPageStop(success: Boolean) {
             val loaded = success && failure == null
+            tools?.finishNavigation(loaded)
             if (loaded && loadingInitialDocument) checkInitialAttachment = false
             loadingInitialDocument = false
             if (!released && !retainedForUndo) tabActivity.loaded(loaded, actionAddress != null)

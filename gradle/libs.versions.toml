@@ -1,0 +1,10 @@
+[versions]
+mozilla-components = "145.0.2"
+zxing = "3.5.4"
+
+[libraries]
+mozilla-browser-state = { module = "org.mozilla.components:browser-state", version.ref = "mozilla-components" }
+mozilla-engine-concept = { module = "org.mozilla.components:concept-engine", version.ref = "mozilla-components" }
+mozilla-reader-view = { module = "org.mozilla.components:feature-readerview", version.ref = "mozilla-components" }
+mozilla-pwa = { module = "org.mozilla.components:feature-pwa", version.ref = "mozilla-components" }
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }

@@ -719,7 +719,7 @@ class ManualTabView private constructor(
 
         fun open(): BrowserPage? = try {
             val page = if (privateMode) {
-                profiles.openPrivate(activity, "about:blank", this)
+                profiles.openPrivate(activity, initialAddress, this)
             } else {
                 profiles.openPersonal(activity, "about:blank", this)
             }
@@ -728,6 +728,7 @@ class ManualTabView private constructor(
                 configurePage(this, it)
                 if (initialAddress != "about:blank") it.navigate(initialAddress)
             }
+            page.also { browser = it; configureAutofill(it) }
         } catch (_: IllegalStateException) {
             null
         } catch (_: IOException) {
