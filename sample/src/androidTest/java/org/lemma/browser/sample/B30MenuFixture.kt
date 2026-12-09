@@ -8,6 +8,7 @@ import android.content.ClipboardManager
 import android.graphics.Matrix
 import android.graphics.BitmapFactory
 import android.graphics.Rect
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.system.Os
@@ -396,9 +397,13 @@ object B30MenuFixture {
             val explained = asks.poll(10, TimeUnit.SECONDS)
             check(explained != null && explained.intent == MenuAskIntent.EXPLAIN && explained.context.quote == QUOTE)
 
-            instrumentation.onUi { PrivateTabsActivity.open(activity, run.url("link")) }
+            instrumentation.onUi { PrivateTabsActivity.open(activity, LINK) }
             try {
-                run.node(LINK_TEXT)
+                run.node("Temporary marker unset")
+                check(PersonalTabsFixture.findControl(instrumentation, "Set temporary tab marker", true, 15_000, null)) {
+                    "Could not mark the live Private document"
+                }
+                run.node("Temporary marker set")
                 run.click("Menu")
                 run.node("New tab", ShellR.id.browser_menu_sheet)
                 val rows = run.privateMenuLabels()
@@ -409,7 +414,17 @@ object B30MenuFixture {
                     instrumentation.onUi { activity.hasWindowFocus() }.takeIf { it }
                 }
                 instrumentation.onUi { PrivateTabsActivity.openSwitcher(activity, "about:blank") }
-                run.click("Close ${run.expectedTitle("link")}")
+                val closeLabel = activity.getString(ShellR.string.close_tab, "Sample book record")
+                val close = run.privateSwitcherControl(ShellR.id.tab_switcher_close_tab) { it.spokenLabel() == closeLabel }
+                check(close.isEnabled && close.isClickable) { "The retained tab's Close button is unavailable at 200% text" }
+                val card = run.privateSwitcherControl(ShellR.id.tab_switcher_tab) { it.isSelected }
+                check(card.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not reopen the retained Private tab" }
+                // The marker lives only in this page instance. Recreating the tab or reloading it clears the marker.
+                run.node("Temporary marker set")
+                val tabs = await("the Private toolbar's tab switcher button") { run.visibleControl(ShellR.id.browser_tabs) }
+                check(tabs.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not reopen the Private switcher" }
+                check(run.privateSwitcherControl(ShellR.id.tab_switcher_close_tab) { it.spokenLabel() == closeLabel }
+                    .performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not close the Private fixture tab" }
             } finally {
                 if (!instrumentation.onUi { activity.hasWindowFocus() }) {
                     if (run.privateMenuIsOpen()) instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
@@ -925,6 +940,32 @@ object B30MenuFixture {
 
         fun node(label: String, panel: Int? = null): AccessibilityNodeInfo =
             await("the Android accessibility node for $label") { findNode(label, panel) }
+
+        fun visibleControl(id: Int) = accessiblePanel(id)?.takeIf { it.isVisibleToUser }
+
+        fun privateSwitcherControl(id: Int, matches: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
+            val name = activity.resources.getResourceName(id)
+            val profile = activity.resources.getResourceName(ShellR.id.tab_switcher_private)
+            try {
+                return await("the Private switcher's $name") {
+                    // The Private window is in another process. Read the current tree after switching tasks.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) automation.clearCache()
+                    val switcher = visibleControl(ShellR.id.tab_switcher) ?: return@await null
+                    if (switcher.findAccessibilityNodeInfosByViewId(profile).none { it.isVisibleToUser && it.isSelected }) {
+                        return@await null
+                    }
+                    switcher.findAccessibilityNodeInfosByViewId(name).singleOrNull { it.isVisibleToUser && matches(it) }
+                }
+            } catch (failure: IllegalStateException) {
+                val personalFocused = instrumentation.onUi { activity.hasWindowFocus() }
+                val locked = visibleControl(ShellR.id.private_tab_lock_heading) != null
+                val controls = accessiblePanel(ShellR.id.tab_switcher)?.descendants()?.filter {
+                    it.viewIdResourceName == profile || it.viewIdResourceName?.endsWith("/tab_switcher_tab") == true ||
+                        it.viewIdResourceName?.endsWith("/tab_switcher_close_tab") == true
+                }?.take(8)?.map { "${it.spokenLabel()} (visible=${it.isVisibleToUser}, selected=${it.isSelected})" }?.toList()
+                throw IllegalStateException("${failure.message}; personalFocused=$personalFocused, locked=$locked, controls=$controls", failure)
+            }
+        }
 
         fun tabCards(count: Int): List<AccessibilityNodeInfo> = await("$count tab switcher cards") {
             automation.rootInActiveWindow?.descendants()?.filter {
