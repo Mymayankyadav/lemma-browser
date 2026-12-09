@@ -31,6 +31,7 @@ import android.os.Process;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.test.ActivityInstrumentationTestCase2;
+import android.text.TextUtils;
 import android.util.Log;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -695,9 +696,14 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             playing.actions[0].actionIntent.send();
             assertEquals("pause", operations.poll(5, TimeUnit.SECONDS));
             var paused = awaitNarrationNotification(activity, title, PlaybackState.STATE_PAUSED);
+            assertFalse("The previous Pause button cannot resume paused narration",
+                    hasNarrationControls(activity, playing, PlaybackState.STATE_PAUSED));
             paused.actions[0].actionIntent.send();
             assertEquals("play", operations.poll(5, TimeUnit.SECONDS));
-            awaitNarrationNotification(activity, title, PlaybackState.STATE_PLAYING).actions[1].actionIntent.send();
+            var resumed = awaitNarrationNotification(activity, title, PlaybackState.STATE_PLAYING);
+            assertFalse("The previous Play button cannot pause resumed narration",
+                    hasNarrationControls(activity, paused, PlaybackState.STATE_PLAYING));
+            resumed.actions[1].actionIntent.send();
             assertEquals("stop", operations.poll(5, TimeUnit.SECONDS));
             assertFalse("The playback controls should leave the display asleep", display.isInteractive());
         } finally {
@@ -730,14 +736,25 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 var notification = posted.getNotification();
                 if (!"lemma_browser_media".equals(notification.getChannelId()) ||
                         !title.contentEquals(notification.extras.getCharSequence(Notification.EXTRA_TITLE, ""))) continue;
-                MediaSession.Token token = notification.extras.getParcelable(Notification.EXTRA_MEDIA_SESSION);
-                if (token == null || notification.actions == null || notification.actions.length != 2) continue;
-                var state = new MediaController(context, token).getPlaybackState();
-                if (state != null && state.getState() == expected) return notification;
+                if (hasNarrationControls(context, notification, expected)) return notification;
             }
             SystemClock.sleep(100);
         } while (SystemClock.elapsedRealtime() < deadline);
         throw new AssertionError("The B9 narration notification did not reach playback state " + expected);
+    }
+
+    private static boolean hasNarrationControls(Context context, Notification posted, int expectedState) {
+        MediaSession.Token token = posted.extras.getParcelable(Notification.EXTRA_MEDIA_SESSION);
+        if (token == null || posted.actions == null || posted.actions.length != 2) return false;
+        // An older notification keeps its own PendingIntents but shares the current MediaSession token.
+        int primary = expectedState == PlaybackState.STATE_PLAYING
+                ? org.lemma.browser.shell.R.string.browser_pause : org.lemma.browser.shell.R.string.browser_play;
+        CharSequence stop = context.getText(org.lemma.browser.shell.R.string.browser_stop);
+        if (!TextUtils.equals(posted.actions[0].title, context.getText(primary)) ||
+                !TextUtils.equals(posted.actions[1].title, stop) ||
+                posted.actions[0].actionIntent == null || posted.actions[1].actionIntent == null) return false;
+        var state = new MediaController(context, token).getPlaybackState();
+        return state != null && state.getState() == expectedState;
     }
 
     private int waitForLabelWidth(String label, int smallerThanExpected) {
