@@ -383,16 +383,23 @@ export function installGuard(api, {
   }
 
   blockRequests(api, beforeRequest);
+  const documentFilter = { urls: ['https://*/*'], types: ['main_frame'] };
+  api.webRequest.onBeforeSendHeaders.addListener(details => {
+    if (!documents.get(details.requestId)?.scope.omitCookies) return undefined;
+    return { requestHeaders: (details.requestHeaders ?? []).filter(header => header.name.toLowerCase() !== 'cookie') };
+  }, documentFilter, ['blocking', 'requestHeaders']);
   api.webRequest.onHeadersReceived.addListener(details => {
     const request = documents.get(details.requestId);
     if (!request) return undefined;
     if (request.scope !== active?.scope) return request.finish(false, 'lookup-response');
+    const received = details.responseHeaders ?? [];
+    const headers = request.scope.omitCookies
+      ? received.filter(header => header.name.toLowerCase() !== 'set-cookie') : received;
     if (details.statusCode < 200 || details.statusCode >= 300) {
       request.next = documentRedirect(details, request);
-      if (request.next) return undefined;
+      if (request.next) return headers.length === received.length ? undefined : { responseHeaders: headers };
       return request.finish(false, 'lookup-response');
     }
-    const headers = details.responseHeaders ?? [];
     const isHtml = headers.some(header => header.name.toLowerCase() === 'content-type' &&
       /^text\/html(?:\s*;|$)/i.test(header.value ?? ''));
     if (!isHtml) return request.finish(false, 'lookup-response');
@@ -400,7 +407,7 @@ export function installGuard(api, {
       ...headers.filter(header => header.name.toLowerCase() !== 'refresh'),
       { name: 'Content-Security-Policy', value: DOCUMENT_CSP },
     ] };
-  }, { urls: ['https://*/*'], types: ['main_frame'] }, ['blocking', 'responseHeaders']);
+  }, documentFilter, ['blocking', 'responseHeaders']);
   for (const event of [api.webRequest.onCompleted, api.webRequest.onErrorOccurred]) {
     event.addListener(details => documents.delete(details.requestId), { urls: ['https://*/*'] });
   }

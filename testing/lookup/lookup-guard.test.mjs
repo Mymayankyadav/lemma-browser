@@ -42,13 +42,17 @@ test('only HTML arrives at the reader, with scripts, form posts and page refresh
   await guard.configure('read-document', { document });
   assert.deepEqual(await guard.request(details(document)), { cancel: false });
   const html = [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }];
+  const setCookie = { name: 'Set-Cookie', value: 'catalogue=fixture' };
+  const outgoing = [{ name: 'Cookie', value: 'catalogue=fixture' }];
+  assert.equal(guard.sendHeaders({ ...details(document), requestHeaders: outgoing }), undefined);
   assert.deepEqual(await guard.headers({ requestId: '1', statusCode: 302, responseHeaders: html }), { cancel: true });
   assert.deepEqual(await guard.headers({ requestId: '1', statusCode: 200, responseHeaders: [] }), { cancel: true });
   const result = guard.headers({
     requestId: '1',
     statusCode: 200,
-    responseHeaders: [...html, { name: 'Refresh', value: '1; url=/cart/add?id=5' }],
+    responseHeaders: [...html, setCookie, { name: 'Refresh', value: '1; url=/cart/add?id=5' }],
   });
+  assert.ok(result.responseHeaders.includes(setCookie));
   assert.equal(result.responseHeaders.some(header => header.name === 'Refresh'), false);
   const csp = result.responseHeaders.find(header => header.name === 'Content-Security-Policy').value;
   for (const directive of ["default-src 'none'", "script-src 'none'", "form-action 'none'", "base-uri 'none'"]) {
@@ -74,10 +78,19 @@ test('lookup follows only the returned GET on the configured origin and path, on
     assert.equal(message.document, lensResult);
     return { id: message.id, epoch: message.epoch, decision: 'allow' };
   });
-  await guard.configure('read-document', { document: lensStart, redirectRoute: lensRoute });
+  await guard.configure('read-document', { document: lensStart, redirectRoute: lensRoute, omitCookies: true });
   assert.deepEqual(await guard.request(details(lensStart)), { cancel: false });
+  const accept = { name: 'Accept', value: 'text/html' };
+  const initial = [accept, { name: 'Cookie', value: 'prior=synthetic' }];
+  const sentInitially = guard.sendHeaders({ ...details(lensStart), requestHeaders: initial });
+  assert.deepEqual(sentInitially?.requestHeaders ?? initial, [accept]);
   assert.deepEqual(await guard.request(details(lensResult)), { cancel: true });
-  assert.equal(await guard.headers(redirectResponse(lensStart, lensResult)), undefined);
+  const redirect = redirectResponse(lensStart, lensResult);
+  const location = redirect.responseHeaders[0];
+  const setCookie = { name: 'Set-Cookie', value: 'lens=synthetic; Domain=google.com; Path=/; Secure; HttpOnly' };
+  redirect.responseHeaders.push(setCookie, { name: 'set-cookie', value: 'second=synthetic; Domain=google.com' });
+  const admitted = await guard.headers(redirect);
+  assert.deepEqual(admitted?.responseHeaders ?? redirect.responseHeaders, [location]);
   for (const other of [
     details(lensRoute + '?udm=26&request=different'),
     details(lensResult, { id: '2' }), details(lensResult, { type: 'sub_frame' }),
@@ -85,6 +98,14 @@ test('lookup follows only the returned GET on the configured origin and path, on
   ]) assert.deepEqual(await guard.request(other), { cancel: true });
   assert.equal(guard.holds.length, 0);
   assert.deepEqual(await guard.request(details(lensResult)), { cancel: false });
+  const outgoing = [accept, { name: 'cOoKiE', value: 'lens=synthetic; second=synthetic' }];
+  const sent = guard.sendHeaders({ ...details(lensResult), requestHeaders: outgoing });
+  assert.deepEqual(sent?.requestHeaders ?? outgoing, [accept]);
+  const result = await guard.headers({
+    ...details(lensResult), statusCode: 200,
+    responseHeaders: [{ name: 'Content-Type', value: 'text/html' }, setCookie],
+  });
+  assert.equal(result.responseHeaders.some(h => h.name.toLowerCase() === 'set-cookie'), false);
   assert.equal(guard.holds.length, 1);
   assert.deepEqual(guard.audits().filter(a => a.allow).map(a => [a.method, a.destination, a.reason]), [
     ['GET', 'https://lens.google.com', 'lookup-document'], ['GET', 'https://www.google.com', 'lookup-redirect'],

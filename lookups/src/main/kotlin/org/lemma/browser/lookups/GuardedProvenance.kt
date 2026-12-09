@@ -77,7 +77,8 @@ private class ProvenanceDocumentReader(
             val config = JSONObject().put("imageProvenance", "matches").put("engine", engine.name)
                 .put("image", image?.toString()).put("timeoutMs", 6_000)
             val redirect = if (lensRedirect && rules.allowsEngine(ImageSearchEngine.GOOGLE_LENS, LENS_RESULTS)) LENS_ROUTE else null
-            documents.read(PROFILE, address.toASCIIString(), config, redirect, ::redirectAllowed).map {
+            documents.read(PROFILE, address.toASCIIString(), config, redirect,
+                omitCookies = true, allowRedirect = ::redirectAllowed).map {
                 it.getJSONObject("provenance")
             }
         }.map { response ->

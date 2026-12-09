@@ -187,6 +187,11 @@ def provenanceJvmTest = tasks.register('provenanceJvmTest', JavaExec) {
 def provenanceFixtureTest = tasks.register('provenanceFixtureTest', Exec) {
     group = 'verification'
     description = 'Checks the shipped provenance reader and the owner image bridge.'
+    dependsOn sourceSets.recipeTest.runtimeClasspath
+    doFirst {
+        environment 'PROVENANCE_REPORT_CLASSPATH', sourceSets.recipeTest.runtimeClasspath.asPath
+        environment 'PROVENANCE_REPORT_JAVA', javaToolchains.launcherFor(java.toolchain).get().executablePath.asFile
+    }
     commandLine 'node', '--test', 'provenance/provenance.test.mjs', 'provenance/lens-upload.test.mjs',
         'provenance/peer.test.mjs'
     timeout.set(browserFixtureTimeout)

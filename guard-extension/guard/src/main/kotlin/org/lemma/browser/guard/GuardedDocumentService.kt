@@ -65,7 +65,8 @@ class GuardedDocumentService : Service() {
             val redirect = data.getString("redirectRoute")?.let { route ->
                 DocumentRedirect(route, checkNotNull(data.getBinder("redirectRule")))
             }
-            owned = DocumentLoad(client, profile.id, uri, config, sink, redirect).also { load ->
+            val omitCookies = data.getBoolean("omitCookies")
+            owned = DocumentLoad(client, profile.id, uri, config, sink, redirect, omitCookies).also { load ->
                 DocumentProcess.active = load
                 load.start(applicationContext)
             }
@@ -145,6 +146,7 @@ private class DocumentLoad(
     private val config: JSONObject,
     private val auditSink: AuditChannel,
     private val redirect: DocumentRedirect?,
+    private val omitCookies: Boolean,
 ) : WebExtension.MessageDelegate {
     private val handler = Handler(Looper.getMainLooper())
     private val deadline = Runnable(::failed)
@@ -181,7 +183,7 @@ private class DocumentLoad(
             audited = true
             deliver()
         }, { failed() })
-        installed.document(uri, audit, auditSink, redirect).accept({
+        installed.document(uri, audit, auditSink, redirect, omitCookies).accept({
             if (active) {
                 try {
                     open(installed, engine)

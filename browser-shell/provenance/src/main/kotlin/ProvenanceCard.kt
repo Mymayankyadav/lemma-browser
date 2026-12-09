@@ -45,8 +45,8 @@ internal class ProvenanceCard(
         if (original == null) line(activity.getString(R.string.provenance_unconfirmed))
         else appearance(original)
         result.firstSeen?.let { line(activity.getString(R.string.provenance_first_seen, it)) }
-        result.creator?.let { line(activity.getString(R.string.provenance_creator, it)) }
-        result.licence?.let { line(activity.getString(R.string.provenance_licence, it)) }
+        credit(R.string.provenance_creator, result.creatorCredit)
+        credit(R.string.provenance_licence, result.licenceCredit)
         line(activity.getString(when (result.confidence) {
             ProvenanceConfidence.HIGH -> R.string.provenance_confidence_high
             ProvenanceConfidence.MODERATE -> R.string.provenance_confidence_moderate
@@ -123,6 +123,11 @@ internal class ProvenanceCard(
     private fun appearance(item: ProvenanceAppearance) {
         val label = listOfNotNull(item.title, item.source.host, item.date?.toString()).joinToString(" · ")
         link(label, item.source)
+    }
+
+    private fun credit(label: Int, credit: ProvenanceQuote?) {
+        credit ?: return
+        link("${activity.getString(label, credit.text)} · ${credit.source.host}", credit.source)
     }
 
     private fun quote(quote: ProvenanceQuote) {

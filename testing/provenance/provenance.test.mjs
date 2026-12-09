@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -18,7 +19,9 @@ async function guardedFixturePage(entry) {
     assert.equal(message.action, 'lookup-redirect');
     return { id: message.id, epoch: message.epoch, decision: 'allow' };
   });
-  await guard.configure('read-document', { document: entry.url, redirectRoute: entry.redirectRoute });
+  await guard.configure('read-document', {
+    document: entry.url, redirectRoute: entry.redirectRoute, omitCookies: entry.config.imageProvenance === 'matches',
+  });
   let url = entry.url;
   const request = () => guard.request({ method: 'GET', type: 'main_frame', requestId: 'fixture', tabId: 1, url });
   assert.deepEqual(await request(), { cancel: false });
@@ -36,7 +39,7 @@ async function guardedFixturePage(entry) {
 }
 
 test('read-only provider and publisher fixtures preserve exact evidence and drop unrelated captions',
-  { skip: !browserAvailable && 'Chromium is unavailable' }, async () => {
+  { skip: !browserAvailable && 'Chromium is unavailable' }, async t => {
     const cases = [{
       url: 'https://tineye.com/search/fixture',
       config: { imageProvenance: 'matches', engine: 'TINEYE', image },
@@ -119,6 +122,12 @@ test('read-only provider and publisher fixtures preserve exact evidence and drop
     assert.equal(evidence.creator, 'Fixture photographer');
     assert.equal(evidence.license, 'CC BY');
     assert.equal(evidence.original, 'https://reuters.com/photos/harbour');
+    await t.test('the production report retains sourced credit while the original is unread',
+      { skip: !process.env.PROVENANCE_REPORT_CLASSPATH && 'Run :testing:provenanceFixtureTest with the JVM report' }, () => {
+        execFileSync(process.env.PROVENANCE_REPORT_JAVA, ['-cp', process.env.PROVENANCE_REPORT_CLASSPATH,
+          'org.lemma.browser.lookups.PublisherCreditCheck', publisher, image, evidence.shownImage, evidence.original,
+          String(evidence.claimsOriginal), evidence.creator, evidence.license]);
+      });
     assert.equal(outputs[5].provenance.shownImage, image);
     assert.deepEqual(outputs[5].provenance.captions, ['Boats at the pier. Photo by Riley Example', 'Open harbour']);
     assert.deepEqual(outputs[5].provenance.namedPeople, []);

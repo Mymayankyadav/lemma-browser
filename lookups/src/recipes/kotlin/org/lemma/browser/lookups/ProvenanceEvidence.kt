@@ -51,8 +51,8 @@ enum class ProvenanceConfidence { HIGH, MODERATE, LOW }
 data class ProvenanceResult internal constructor(
     val original: ProvenanceAppearance?,
     val firstSeen: LocalDate?,
-    val creator: String?,
-    val licence: String?,
+    val creatorCredit: ProvenanceQuote?,
+    val licenceCredit: ProvenanceQuote?,
     val confidence: ProvenanceConfidence,
     val quotes: List<ProvenanceQuote>,
     val attribution: ProvenanceAttribution?,
@@ -62,8 +62,10 @@ data class ProvenanceResult internal constructor(
     val reuse: List<ProvenanceQuote>,
     val unavailable: Set<ImageSearchEngine>,
 ) {
-    val source: URI? get() = original?.source ?: quotes.firstOrNull()?.source ?: elsewhere.firstOrNull()?.source
-        ?: related.firstOrNull()?.source
+    val creator: String? get() = creatorCredit?.text
+    val licence: String? get() = licenceCredit?.text
+    val source: URI? get() = original?.source ?: creatorCredit?.source ?: licenceCredit?.source
+        ?: quotes.firstOrNull()?.source ?: elsewhere.firstOrNull()?.source ?: related.firstOrNull()?.source
 }
 
 internal object ProvenanceEvidence {
@@ -135,6 +137,9 @@ internal object ProvenanceEvidence {
             .sortedWith(compareBy<PublisherEvidence>({ it.published ?: LocalDate.MAX }, { !preferred(it.url) }))
             .firstOrNull()
         val cited = known.sortedWith(compareBy({ it.url != original?.url }, { !preferred(it.url) }, { it.url.toString() }))
+        val creditSources = original?.let(::listOf) ?: cited
+        val creator = creditSources.firstNotNullOfOrNull { site -> site.creator?.let { ProvenanceQuote(it, site.url) } }
+        val licence = creditSources.firstNotNullOfOrNull { site -> site.licence?.let { ProvenanceQuote(it, site.url) } }
         val quotes = cited.flatMap { site -> site.captions.map { ProvenanceQuote(it, site.url) } }.distinct().take(8)
         val sites = cited.associateBy(PublisherEvidence::url)
         val names = quotes.flatMap { quote ->
@@ -168,7 +173,7 @@ internal object ProvenanceEvidence {
         val confirmed = (appearances.map { it.source } + listOfNotNull(original?.url)).toSet()
         val related = matches.asSequence().filter { it.kind == ImageMatchKind.RELATED && it.page !in confirmed }
             .map { ProvenanceAppearance(it.page, it.title, null) }.distinctBy(ProvenanceAppearance::source).take(4).toList()
-        return ProvenanceResult(originalAppearance, firstSeen, original?.creator, original?.licence,
+        return ProvenanceResult(originalAppearance, firstSeen, creator, licence,
             confidence, sourceQuotes, attribution, appearances, related, exif,
             sourceQuotes.filter { reuseClaim.containsMatchIn(it.text) }, unavailable.toSet())
     }

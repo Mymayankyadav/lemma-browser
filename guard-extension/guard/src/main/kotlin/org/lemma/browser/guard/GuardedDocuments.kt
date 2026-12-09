@@ -28,9 +28,11 @@ internal class GuardedDocuments(context: Context, audit: AuditDestination) {
 
     fun read(
         profileId: String, document: String, extraction: JSONObject,
-        redirectRoute: String? = null, allowRedirect: (String) -> Boolean = { false },
-    ): CompletableFuture<JSONObject> =
-        Request(app, auditEndpoint, profileId, document, extraction.toString(), redirectRoute, allowRedirect).start()
+        redirectRoute: String? = null, omitCookies: Boolean = false,
+        allowRedirect: (String) -> Boolean = { false },
+    ): CompletableFuture<JSONObject> = Request(
+        app, auditEndpoint, profileId, document, extraction.toString(), redirectRoute, omitCookies, allowRedirect,
+    ).start()
 
     private class Request(
         private val app: Context,
@@ -39,6 +41,7 @@ internal class GuardedDocuments(context: Context, audit: AuditDestination) {
         private val document: String,
         private val extraction: String,
         private val redirectRoute: String?,
+        private val omitCookies: Boolean,
         private val allowRedirect: (String) -> Boolean,
     ) : ServiceConnection {
         private val result = CompletableFuture<JSONObject>()
@@ -78,6 +81,7 @@ internal class GuardedDocuments(context: Context, audit: AuditDestination) {
                         putString("profile", profile)
                         putString("document", document)
                         putString("extraction", extraction)
+                        putBoolean("omitCookies", omitCookies)
                         putBundle("audit", auditEndpoint)
                         if (redirectRoute != null) {
                             putString("redirectRoute", redirectRoute)
