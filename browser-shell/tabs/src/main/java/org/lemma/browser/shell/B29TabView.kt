@@ -1038,9 +1038,6 @@ class ManualTabView private constructor(
                 menu.add(R.string.library_reading_list).setOnMenuItemClickListener { openLibrary(LibraryPage.READING_LIST); true }
                 menu.add(R.string.library_downloads).setOnMenuItemClickListener { openLibrary(LibraryPage.DOWNLOADS); true }
             }
-            memories?.let { controls ->
-                menu.add(R.string.memory_browsing).setOnMenuItemClickListener { controls.open(); true }
-            }
             answers?.let { panel ->
                 menu.add(R.string.ask_pinned_answers).setOnMenuItemClickListener { panel.showPins(); true }
             }
@@ -1071,6 +1068,9 @@ class ManualTabView private constructor(
                     if (attached === page) fullscreen.enterPictureInPicture()
                     true
                 }
+            }
+            memories?.let { controls ->
+                menu.add(R.string.memory_browsing).setOnMenuItemClickListener { controls.open(); true }
             }
             if (history != null) {
                 menu.add(R.string.library_add_to_reading_list).setEnabled(page.actionAddress != null).setOnMenuItemClickListener {
