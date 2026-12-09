@@ -115,7 +115,8 @@ def prepareReaderAssets = tasks.register('prepareReaderAssets', PrepareReaderAss
 // Hosts add their tab manifest and menu assets when they configure the shell.
 // Accessing variant.sources here captures the source sets before those registrations.
 android.sourceSets.main.assets.srcDir(prepareReaderAssets.flatMap { it.outputDirectory })
-tasks.matching { it.name.startsWith('merge') && it.name.endsWith('Assets') }.configureEach {
+// Both packaging and lint consume this generated asset directory.
+tasks.named('preBuild') {
     dependsOn prepareReaderAssets
 }
 
